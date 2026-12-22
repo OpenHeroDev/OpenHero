@@ -1210,6 +1210,24 @@ pub(crate) fn shown() -> Option<u32> {
     SHOWN.lock().ok().and_then(|s| *s)
 }
 
+/// Looks up a saved character by its numeric id.
+pub(crate) fn load_toon_by_id(id: u32) -> Option<Toon> {
+    roster().into_iter().find(|t| t.id == id)
+}
+
+/// The currently selected character on the Character Select screen.
+pub(crate) fn selected_toon() -> Option<Toon> {
+    let id = shown()?;
+    load_toon_by_id(id)
+}
+
+/// Queues launching straight into the world with `toon`.
+pub(crate) fn queue_play_toon(commands: &mut Commands, toon: Toon) {
+    commands.queue(move |world: &mut World| {
+        play(world, &toon);
+    });
+}
+
 /// Commands the movie sent (`cssSelect`, `login`, `ccsCreate`, ...), which
 /// the HUD's command loop hands over here.
 static INBOX: Mutex<Vec<(String, Vec<Value>)>> = Mutex::new(Vec::new());

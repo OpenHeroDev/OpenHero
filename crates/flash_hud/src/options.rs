@@ -131,7 +131,6 @@ pub struct OpenHeroOptions {
     pub unlock_all_appearances: bool,
     pub cloth_physics: bool,
     pub sim_pop: bool,
-    pub bevy_char_sheet: bool,
     pub show_perf_overlay: bool,
     /// The prop detail level's name, such as "High".
     pub prop_detail: String,
@@ -180,7 +179,6 @@ impl Default for OpenHeroOptions {
             unlock_all_appearances: false,
             cloth_physics: true,
             sim_pop: false,
-            bevy_char_sheet: false,
             show_perf_overlay: false,
             prop_detail: "High".to_string(),
             shadow_quality: "Medium".to_string(),
@@ -808,16 +806,6 @@ pub(crate) fn option_description_data_with_root(
         "Populate hub areas with wandering simulated civilian characters.",
         false,
         opts.sim_pop,
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Testing",
-        "openhero_bevy_char_sheet",
-        "Bevy Character Sheet",
-        "Dock an experimental native Bevy Character Sheet inside the SWTOR window frame.",
-        false,
-        opts.bevy_char_sheet,
     );
     push_bool(
         &mut out,

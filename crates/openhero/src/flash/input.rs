@@ -17,8 +17,7 @@ fn scripted(key: KeyCode) -> bool {
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
 use super::{
-    Overlay, SavedProfiles, bevy_char_sheet, commands as hud_commands, flytext_ui, inventory_ui,
-    menubar_ui,
+    Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui, menubar_ui,
 };
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
@@ -44,20 +43,14 @@ pub(super) fn pointer(
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
 ) {
-    let opts_hash =
-        options_fingerprint(&game, overlay.bevy_char_sheet_enabled, &cmd_ctx.display);
+    let opts_hash = options_fingerprint(&game, &cmd_ctx.display);
     if overlay.last_options_hash != Some(opts_hash) {
         overlay.last_options_hash = Some(opts_hash);
         let window_size = windows
             .iter()
             .next()
             .map(|(w, _)| UVec2::new(w.physical_width(), w.physical_height()));
-        let opts = build_options(
-            &game,
-            overlay.bevy_char_sheet_enabled,
-            &cmd_ctx.display,
-            window_size,
-        );
+        let opts = build_options(&game, &cmd_ctx.display, window_size);
         if overlay.last_options.as_ref() != Some(&opts) {
             overlay.thread.set_options(opts.clone());
             overlay.last_options = Some(opts);
@@ -318,25 +311,26 @@ pub(super) fn pointer(
             let [x0, y0, x1, y1] = menubar_ui::issue_button_rect(rect, o.size);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_bevy_char_sheet = !modal_open
-        && o.bevy_char_sheet_enabled
-        && dock.char_sheet_open
-        && dock.char_sheet_rect.is_some_and(|rect| {
-            let [x0, y0, x1, y1] = bevy_char_sheet::inset_char_sheet_rect(rect);
+    let in_char_select_play_dock = !modal_open
+        && crate::charselect::active()
+        && dock.char_select_play_rect.is_some_and(|raw| {
+            let [x0, y0, x1, y1] = super::docks::char_select_play_dock_rect(raw, o.size);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_wardrobe = o.wardrobe_open
-        && super::wardrobe_ui::covers(
-            (x / f64::from(o.size.0.max(1))) as f32,
-            (y / f64::from(o.size.1.max(1))) as f32,
-        );
-    let in_save_menu = cmd_ctx.save_menu.as_deref().is_some_and(|s| {
-        let nx = x as f32 / o.size.0.max(1) as f32;
-        let ny = y as f32 / o.size.1.max(1) as f32;
-        s.pointer_over(nx, ny)
-    });
+    let nx = (x / f64::from(o.size.0.max(1))) as f32;
+    let ny = (y / f64::from(o.size.1.max(1))) as f32;
+    let in_modern_dock = !modal_open
+        && [
+            super::wardrobe_ui::WARDROBE_ID,
+            super::custom_menus::SAVE_GAME_ID,
+            super::custom_menus::LOAD_GAME_ID,
+            super::custom_menus::TRAVEL_ID,
+            super::custom_menus::SPAWNER_ID,
+        ]
+        .into_iter()
+        .any(|id| o.windows.is_open(id) && super::docks::modern_window_covers(o, id, nx, ny));
     let in_dock =
-        in_menubar_dock || in_issue_dock || in_bevy_char_sheet || in_wardrobe || in_save_menu;
+        in_menubar_dock || in_issue_dock || in_char_select_play_dock || in_modern_dock;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -484,8 +478,6 @@ pub(super) fn reconcile_shipped_windows(
         .reconcile_shipped_escape("__shipped:crew_skills", o.crew_skills_open);
     o.windows
         .reconcile_shipped_escape("__shipped:layout", o.layout_editor_open);
-    o.windows
-        .reconcile_shipped_escape("__shipped:wardrobe", o.wardrobe_open);
     o.windows.reconcile_shipped_escape("__shipped:taxi", taxi_open);
     o.windows
         .reconcile_shipped_escape("__shipped:elevator", elevator_open);
@@ -527,7 +519,6 @@ pub(super) fn window_open(
         || o.ship_open
         || o.crew_skills_open
         || o.loot_open
-        || o.wardrobe_open
         || taxi_open
         || elevator_open
         || vendor_open
@@ -541,6 +532,7 @@ pub(super) fn window_open(
 /// the Escape stack (covering both shipped game windows and custom menus with
 /// `close_on_escape: true`), then clears the target, and only with nothing
 /// open or targeted opens the game options (Quit Game, Logout, Preferences, ...).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn escape(
     mut overlay: ResMut<Overlay>,
     mut game: ResMut<crate::Game>,
@@ -549,23 +541,35 @@ pub(super) fn escape(
     mut vendor: Option<ResMut<super::vendor::VendorSession>>,
     mut pending_rewards: Option<ResMut<super::mission_reward::PendingRewards>>,
     mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
+    picker: Option<Res<viewer::chooser::Picker>>,
+    enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
 ) {
     if !std::mem::take(&mut game.escape) {
         return;
     }
-    if save_menu
-        .as_deref_mut()
-        .is_some_and(|s| s.close_modal())
-    {
+    let _ = &mut save_menu;
+    // Map picker and enemy spawner handle Escape themselves (clearing search
+    // filter first, then closing the picker, which hides the Flash shell).
+    if picker.is_some() || enemy_list.is_some() {
         return;
     }
     let o = &mut *overlay;
+    // When a Flash TextInput/SearchBar or Bevy Wardrobe text box holds focus,
+    // Escape blurs the field instead of closing the window.
+    if o.wardrobe_typing || o.thread.text_focused() {
+        return;
+    }
     let g = &mut *game;
     let taxi_open = taxi.is_some();
     let elevator_open = elevator.is_some();
     let vendor_open = vendor.as_deref().is_some_and(|v| v.open);
     let rewards_open = pending_rewards.as_deref().is_some_and(|r| r.window_open);
     reconcile_shipped_windows(o, g, taxi_open, elevator_open, vendor_open, rewards_open);
+
+    // A modal custom menu with `close_on_escape: false` blocks Escape fallthrough.
+    if o.windows.has_blocking_modal() {
+        return;
+    }
 
     if let Some(top_id) = o.windows.pop_topmost_escape() {
         match top_id.as_str() {
@@ -618,9 +622,6 @@ pub(super) fn escape(
                 o.layout_editor_open = false;
                 o.thread
                     .invoke("asInvokeOnToggleEditMode", vec![Value::Bool(false)]);
-            }
-            "__shipped:wardrobe" => {
-                o.wardrobe_open = false;
             }
             "__shipped:taxi" => {
                 crate::taxi::close();

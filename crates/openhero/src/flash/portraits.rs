@@ -220,7 +220,7 @@ pub(super) fn update_portraits(
 
     let bevy_cs_active = overlay
         .as_deref()
-        .is_some_and(|o| o.bevy_char_sheet_enabled || o.wardrobe_open);
+        .is_some_and(|o| o.char_sheet_open || o.wardrobe_open);
     let preview = virtual_room
         .as_deref()
         .filter(|vr| !bevy_cs_active && vr.active)

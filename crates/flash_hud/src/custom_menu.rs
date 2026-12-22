@@ -413,6 +413,14 @@ pub enum WidgetSpec {
         image_url: String,
         quality: u8,
         count: u32,
+        #[serde(default)]
+        clickable: bool,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        alpha: Option<f32>,
     },
     Divider {
         id: String,
@@ -423,7 +431,33 @@ pub enum WidgetSpec {
         id: String,
         rect: Rect,
         visible: bool,
+        #[serde(default)]
+        wheel_events: bool,
         children: Vec<WidgetSpec>,
+    },
+    Viewport {
+        id: String,
+        rect: Rect,
+        image_url: String,
+    },
+    ColorSwatch {
+        id: String,
+        rect: Rect,
+        rgb: u32,
+        #[serde(default)]
+        selected: bool,
+        #[serde(default)]
+        clickable: bool,
+    },
+    ColorGrid {
+        id: String,
+        rect: Rect,
+        cols: u32,
+        rows: u32,
+        #[serde(default)]
+        colors: Vec<u32>,
+        #[serde(default)]
+        selected: Option<i32>,
     },
 }
 
@@ -444,7 +478,10 @@ impl WidgetSpec {
             | Self::ProgressBar { id, .. }
             | Self::IconSlot { id, .. }
             | Self::Divider { id, .. }
-            | Self::Container { id, .. } => id,
+            | Self::Container { id, .. }
+            | Self::Viewport { id, .. }
+            | Self::ColorSwatch { id, .. }
+            | Self::ColorGrid { id, .. } => id,
         }
     }
 
@@ -464,7 +501,10 @@ impl WidgetSpec {
             | Self::ProgressBar { rect, .. }
             | Self::IconSlot { rect, .. }
             | Self::Divider { rect, .. }
-            | Self::Container { rect, .. } => *rect,
+            | Self::Container { rect, .. }
+            | Self::Viewport { rect, .. }
+            | Self::ColorSwatch { rect, .. }
+            | Self::ColorGrid { rect, .. } => *rect,
         }
     }
 
@@ -611,25 +651,79 @@ impl WidgetSpec {
                 image_url,
                 quality,
                 count,
+                clickable,
+                label,
+                selected,
+                alpha,
                 ..
             } => {
                 map.insert("kind".into(), Value::String("IconSlot".into()));
                 map.insert("image_url".into(), Value::String(image_url.clone()));
                 map.insert("quality".into(), Value::Number(f64::from(*quality)));
                 map.insert("count".into(), Value::Number(f64::from(*count)));
+                map.insert("clickable".into(), Value::Bool(*clickable));
+                map.insert("label".into(), Value::String(label.clone()));
+                map.insert("selected".into(), Value::Bool(*selected));
+                map.insert(
+                    "alpha".into(),
+                    alpha.map_or(Value::Null, |a| Value::Number(f64::from(a))),
+                );
             }
             Self::Divider { style, .. } => {
                 map.insert("kind".into(), Value::String("Divider".into()));
                 map.insert("style".into(), Value::String(style.as_str().into()));
             }
             Self::Container {
-                visible, children, ..
+                visible,
+                wheel_events,
+                children,
+                ..
             } => {
                 map.insert("kind".into(), Value::String("Container".into()));
                 map.insert("visible".into(), Value::Bool(*visible));
+                map.insert("wheel_events".into(), Value::Bool(*wheel_events));
                 map.insert(
                     "children".into(),
                     Value::List(children.iter().map(Self::to_external_value).collect()),
+                );
+            }
+            Self::Viewport { image_url, .. } => {
+                map.insert("kind".into(), Value::String("Viewport".into()));
+                map.insert("image_url".into(), Value::String(image_url.clone()));
+            }
+            Self::ColorSwatch {
+                rgb,
+                selected,
+                clickable,
+                ..
+            } => {
+                map.insert("kind".into(), Value::String("ColorSwatch".into()));
+                map.insert("rgb".into(), Value::Number(f64::from(*rgb)));
+                map.insert("selected".into(), Value::Bool(*selected));
+                map.insert("clickable".into(), Value::Bool(*clickable));
+            }
+            Self::ColorGrid {
+                cols,
+                rows,
+                colors,
+                selected,
+                ..
+            } => {
+                map.insert("kind".into(), Value::String("ColorGrid".into()));
+                map.insert("cols".into(), Value::Number(f64::from(*cols)));
+                map.insert("rows".into(), Value::Number(f64::from(*rows)));
+                map.insert(
+                    "colors".into(),
+                    Value::List(
+                        colors
+                            .iter()
+                            .map(|c| Value::Number(f64::from(*c)))
+                            .collect(),
+                    ),
+                );
+                map.insert(
+                    "selected".into(),
+                    selected.map_or(Value::Null, |s| Value::Number(f64::from(s))),
                 );
             }
         }
@@ -673,6 +767,37 @@ pub enum MenuPatch {
         fraction: f32,
         tint_rgb: Option<u32>,
     },
+    SetColor {
+        widget_id: String,
+        rgb: u32,
+        #[serde(default)]
+        selected: Option<bool>,
+    },
+    SetColors {
+        widget_id: String,
+        colors: Vec<u32>,
+        #[serde(default)]
+        selected: Option<i32>,
+    },
+    SetTextColor {
+        widget_id: String,
+        rgb: u32,
+    },
+    SetAlpha {
+        widget_id: String,
+        alpha: f32,
+    },
+    SetSelected {
+        widget_id: String,
+        selected: bool,
+    },
+    SetQuality {
+        widget_id: String,
+        quality: u8,
+    },
+    SetFocus {
+        widget_id: String,
+    },
 }
 
 impl MenuPatch {
@@ -685,7 +810,14 @@ impl MenuPatch {
             | Self::SetVisible { widget_id, .. }
             | Self::SetEnabled { widget_id, .. }
             | Self::SetImage { widget_id, .. }
-            | Self::SetProgress { widget_id, .. } => widget_id,
+            | Self::SetProgress { widget_id, .. }
+            | Self::SetColor { widget_id, .. }
+            | Self::SetColors { widget_id, .. }
+            | Self::SetTextColor { widget_id, .. }
+            | Self::SetAlpha { widget_id, .. }
+            | Self::SetSelected { widget_id, .. }
+            | Self::SetQuality { widget_id, .. }
+            | Self::SetFocus { widget_id } => widget_id,
         }
     }
 
@@ -733,6 +865,51 @@ impl MenuPatch {
                     "tint_rgb".into(),
                     tint_rgb.map_or(Value::Null, |c| Value::Number(f64::from(c))),
                 );
+            }
+            Self::SetColor { rgb, selected, .. } => {
+                map.insert("kind".into(), Value::String("SetColor".into()));
+                map.insert("rgb".into(), Value::Number(f64::from(*rgb)));
+                map.insert(
+                    "selected".into(),
+                    selected.map_or(Value::Null, Value::Bool),
+                );
+            }
+            Self::SetColors {
+                colors, selected, ..
+            } => {
+                map.insert("kind".into(), Value::String("SetColors".into()));
+                map.insert(
+                    "colors".into(),
+                    Value::List(
+                        colors
+                            .iter()
+                            .map(|c| Value::Number(f64::from(*c)))
+                            .collect(),
+                    ),
+                );
+                map.insert(
+                    "selected".into(),
+                    selected.map_or(Value::Null, |s| Value::Number(f64::from(s))),
+                );
+            }
+            Self::SetTextColor { rgb, .. } => {
+                map.insert("kind".into(), Value::String("SetTextColor".into()));
+                map.insert("rgb".into(), Value::Number(f64::from(*rgb)));
+            }
+            Self::SetAlpha { alpha, .. } => {
+                map.insert("kind".into(), Value::String("SetAlpha".into()));
+                map.insert("alpha".into(), Value::Number(f64::from(*alpha)));
+            }
+            Self::SetSelected { selected, .. } => {
+                map.insert("kind".into(), Value::String("SetSelected".into()));
+                map.insert("selected".into(), Value::Bool(*selected));
+            }
+            Self::SetQuality { quality, .. } => {
+                map.insert("kind".into(), Value::String("SetQuality".into()));
+                map.insert("quality".into(), Value::Number(f64::from(*quality)));
+            }
+            Self::SetFocus { .. } => {
+                map.insert("kind".into(), Value::String("SetFocus".into()));
             }
         }
         Value::Object(map)
@@ -790,6 +967,9 @@ pub enum CustomMenuEventKind {
     RowDoubleClick,
     Close,
     Moved,
+    Drag,
+    Wheel,
+    Release,
     Custom(String),
 }
 
@@ -804,6 +984,9 @@ impl CustomMenuEventKind {
             "row_double_click" => Self::RowDoubleClick,
             "close" => Self::Close,
             "moved" => Self::Moved,
+            "drag" => Self::Drag,
+            "wheel" => Self::Wheel,
+            "release" => Self::Release,
             other => Self::Custom(other.to_string()),
         }
     }
@@ -822,6 +1005,9 @@ impl CustomMenuEventKind {
             Self::RowDoubleClick => "row_double_click",
             Self::Close => "close",
             Self::Moved => "moved",
+            Self::Drag => "drag",
+            Self::Wheel => "wheel",
+            Self::Release => "release",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -862,8 +1048,11 @@ impl std::error::Error for MenuValidationError {}
 impl MenuSpec {
     /// Validate menu identifiers, dimensions, anchor alignment, and widget invariants.
     pub fn validate(&self) -> Result<(), MenuValidationError> {
-        if self.id.trim().is_empty() {
-            return Err(MenuValidationError::new("menu id must not be empty"));
+        if !is_valid_avm1_id(&self.id) {
+            return Err(MenuValidationError::new(format!(
+                "menu id '{}' must be non-empty ASCII [A-Za-z0-9_-]",
+                self.id
+            )));
         }
         if !self.size[0].is_finite()
             || !self.size[1].is_finite()
@@ -924,6 +1113,17 @@ impl MenuSpec {
     }
 }
 
+fn is_valid_avm1_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(crate) fn has_path_traversal(path: &str) -> bool {
+    path.replace('\\', "/").split('/').any(|seg| seg == "..")
+}
+
 fn validate_widgets<'a>(
     menu_id: &str,
     widgets: &'a [WidgetSpec],
@@ -931,9 +1131,9 @@ fn validate_widgets<'a>(
 ) -> Result<(), MenuValidationError> {
     for widget in widgets {
         let wid = widget.id();
-        if wid.trim().is_empty() {
+        if !is_valid_avm1_id(wid) {
             return Err(MenuValidationError::new(format!(
-                "menu '{menu_id}' contains a widget with an empty id"
+                "menu '{menu_id}' widget id '{wid}' must be non-empty ASCII [A-Za-z0-9_-]"
             )));
         }
         if !seen_ids.insert(wid) {
@@ -977,6 +1177,46 @@ fn validate_widgets<'a>(
                 if !fraction.is_finite() {
                     return Err(MenuValidationError::new(format!(
                         "menu '{menu_id}' progress bar '{wid}' fraction must be finite"
+                    )));
+                }
+            }
+            WidgetSpec::IconSlot {
+                image_url, alpha, ..
+            } => {
+                if has_path_traversal(image_url) {
+                    return Err(MenuValidationError::new(format!(
+                        "menu '{menu_id}' icon slot '{wid}' image_url must not contain `..`"
+                    )));
+                }
+                if let Some(a) = alpha
+                    && (!a.is_finite() || !(0.0..=100.0).contains(a))
+                {
+                    return Err(MenuValidationError::new(format!(
+                        "menu '{menu_id}' icon slot '{wid}' alpha must be in 0..=100"
+                    )));
+                }
+            }
+            WidgetSpec::Viewport { image_url, .. } => {
+                if has_path_traversal(image_url) {
+                    return Err(MenuValidationError::new(format!(
+                        "menu '{menu_id}' viewport '{wid}' image_url must not contain `..`"
+                    )));
+                }
+            }
+            WidgetSpec::ScrollingList { rows, .. } => {
+                for row in rows {
+                    if has_path_traversal(&row.icon) {
+                        return Err(MenuValidationError::new(format!(
+                            "menu '{menu_id}' list '{wid}' row '{}' icon must not contain `..`",
+                            row.id
+                        )));
+                    }
+                }
+            }
+            WidgetSpec::ColorGrid { cols, rows, .. } => {
+                if *cols == 0 || *rows == 0 {
+                    return Err(MenuValidationError::new(format!(
+                        "menu '{menu_id}' color grid '{wid}' cols and rows must be positive"
                     )));
                 }
             }

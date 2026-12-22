@@ -203,7 +203,11 @@ pub(super) fn drain_hud_commands(
                         .copied()
                         .reduce(f64::max)
                         .map_or(o.size.1 as f32 / 720.0, |s| s as f32);
-                    vr.activate(rtt, size, scale);
+                    if rtt.eq_ignore_ascii_case("rtt_csheet_pc") {
+                        vr.activate(rtt, None, 1.0);
+                    } else {
+                        vr.activate(rtt, size, scale);
+                    }
                 }
             }
             ("cmdDeactivateVirtualRoom", _) => {
@@ -1197,9 +1201,6 @@ pub(super) fn drain_hud_commands(
                         game.menu.gameplay.sim_pop = if on { 2 } else { 0 };
                         crate::config::save_gameplay(game);
                     }
-                    "openhero_bevy_char_sheet" => {
-                        o.bevy_char_sheet_enabled = val == "true" || val == "1";
-                    }
                     "openhero_perf_overlay" => {
                         game.menu.gameplay.graphics.show_perf_overlay =
                             val == "true" || val == "1";
@@ -1360,6 +1361,10 @@ pub(super) fn drain_hud_commands(
                             "onChangedPreferencesWindowEnabled",
                             vec![Value::Bool(false)],
                         );
+                        super::custom_menus::open_builtin_menu(
+                            o,
+                            super::custom_menus::SPAWNER_ID,
+                        );
                         commands.insert_resource(crate::spawner::OpenRequest);
                     }
                     "openhero_remove_enemies" => {
@@ -1372,6 +1377,7 @@ pub(super) fn drain_hud_commands(
                             "onChangedPreferencesWindowEnabled",
                             vec![Value::Bool(false)],
                         );
+                        super::custom_menus::open_builtin_menu(o, super::custom_menus::TRAVEL_ID);
                         commands.insert_resource(crate::area_stream::OpenPickerRequest);
                     }
                     "openhero_test_area" => {
@@ -1744,8 +1750,28 @@ pub(super) fn drain_hud_commands(
                     }
                     _ => None,
                 };
-                if let (Some(mode), Some(save_menu)) = (mode, ctx.save_menu.as_deref_mut()) {
-                    save_menu.open_modal(mode);
+                if let Some(mode) = mode {
+                    let (open_id, other_id) = match mode {
+                        crate::save_menu::SaveModalMode::Save => (
+                            super::custom_menus::SAVE_GAME_ID,
+                            super::custom_menus::LOAD_GAME_ID,
+                        ),
+                        crate::save_menu::SaveModalMode::Load => (
+                            super::custom_menus::LOAD_GAME_ID,
+                            super::custom_menus::SAVE_GAME_ID,
+                        ),
+                    };
+                    if o.windows.is_open(other_id) {
+                        o.thread.set_custom_menu_visible(other_id, false);
+                        o.windows.set_custom_state(
+                            other_id,
+                            flash_hud::custom_menu::CustomMenuState::Hidden,
+                        );
+                    }
+                    super::custom_menus::open_builtin_menu(o, open_id);
+                    if let Some(save_menu) = ctx.save_menu.as_deref_mut() {
+                        save_menu.open_modal(mode);
+                    }
                 }
             }
             ("cmdOpenHeroMenubarSelect", _) => {
@@ -1762,23 +1788,41 @@ pub(super) fn drain_hud_commands(
                         commands.insert_resource(crate::creator::CreatorRequest);
                     }
                     "openhero_wardrobe" => {
-                        o.wardrobe_open = !o.wardrobe_open;
+                        let opening = !o.windows.is_open(super::wardrobe_ui::WARDROBE_ID);
                         // Both show the preview.
-                        if o.wardrobe_open && std::mem::take(&mut o.char_sheet_open) {
+                        if opening && std::mem::take(&mut o.char_sheet_open) {
                             o.open_panel(
                                 "onChangedCharacterSheetEnabled",
                                 vec![Value::Bool(false)],
                             );
                         }
+                        super::custom_menus::toggle_builtin_menu(
+                            o,
+                            super::wardrobe_ui::WARDROBE_ID,
+                        );
                     }
                     "openhero_spawner" => {
-                        commands.insert_resource(crate::spawner::OpenRequest);
+                        let opening = !o.windows.is_open(super::custom_menus::SPAWNER_ID);
+                        super::custom_menus::toggle_builtin_menu(
+                            o,
+                            super::custom_menus::SPAWNER_ID,
+                        );
+                        if opening {
+                            commands.insert_resource(crate::spawner::OpenRequest);
+                        }
                     }
                     "openhero_remove_enemies" => {
                         commands.insert_resource(crate::spawner::RemoveRequest);
                     }
                     "openhero_map_picker" => {
-                        commands.insert_resource(crate::area_stream::OpenPickerRequest);
+                        let opening = !o.windows.is_open(super::custom_menus::TRAVEL_ID);
+                        super::custom_menus::toggle_builtin_menu(
+                            o,
+                            super::custom_menus::TRAVEL_ID,
+                        );
+                        if opening {
+                            commands.insert_resource(crate::area_stream::OpenPickerRequest);
+                        }
                     }
                     "openhero_test_area" => {
                         commands.insert_resource(crate::TestAreaRequest);
@@ -1844,6 +1888,7 @@ pub(super) fn drain_hud_commands(
                         if std::mem::take(&mut o.map_open) {
                             o.open_panel("showWorldMap", vec![Value::Bool(false)]);
                         }
+                        super::custom_menus::open_builtin_menu(o, super::custom_menus::TRAVEL_ID);
                         commands.insert_resource(crate::area_stream::OpenPickerRequest);
                     }
                     "interface_editor" => {

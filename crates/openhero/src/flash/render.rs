@@ -566,6 +566,7 @@ pub(super) fn start(
         .unwrap_or_default();
     commands.insert_resource(SavedProfiles(saved.0));
     menubar_ui::setup_dock(&mut commands);
+    super::docks::setup_char_select_dock(&mut commands, None);
     bevy_char_sheet::setup_dock(&mut commands);
     commands.insert_resource(Overlay::fresh(
         thread,
@@ -917,7 +918,6 @@ impl Overlay {
             dock_open: false,
             frame_dock: flash_hud::PrefsDockState::default(),
             frame_size: size,
-            bevy_char_sheet_enabled: false,
             wardrobe_open: false,
             wardrobe_typing: false,
             last_options: None,
@@ -1052,6 +1052,11 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
         guard.pending_nameplates_frame = None;
     }
     thread.change_root(root);
+    if let Some(mut custom_menus) =
+        world.get_resource_mut::<super::custom_menus::CustomMenusState>()
+    {
+        custom_menus.initialized = false;
+    }
     if let Some(game) = world.get_resource::<crate::Game>() {
         prime(&thread, game, size);
     }

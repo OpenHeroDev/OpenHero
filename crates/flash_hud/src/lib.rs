@@ -1458,11 +1458,28 @@ impl FlashHud {
     /// Configure the dynamic buttons injected into `GameOptionsWindow` (`FA-33` / `AV-01`).
     pub fn set_escape_menu_buttons(&mut self, buttons: Vec<(String, String)>) {
         self.escape_menu_buttons = buttons;
+        if self.stage == Stage::Ready
+            && self
+                .get(
+                    "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions",
+                    "m_loaded",
+                )
+                .as_deref()
+                == Some("Bool(true)")
+        {
+            self.inject_game_options_pending = true;
+        }
     }
 
     /// Drain pending custom menu events emitted via `cmdOpenHeroCustomEvent` (`BR-01`).
     pub fn drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent> {
-        self.bridge.borrow_mut().drain_custom_menu_events()
+        let events = self.bridge.borrow_mut().drain_custom_menu_events();
+        for ev in &events {
+            if matches!(ev.kind, CustomMenuEventKind::Close) {
+                self.custom_menu_rects.remove(&ev.menu_id);
+            }
+        }
+        events
     }
 
     /// Returns the active frame's Scaleform multiply tint (`[r, g, b]`) when
@@ -1642,16 +1659,22 @@ impl FlashHud {
                 }
             }
             if self.inject_game_options_pending {
-                self.inject_game_options_pending = false;
                 let buttons = self.escape_menu_buttons.clone();
-                if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
-                    if !buttons.is_empty() {
-                        player.inject_game_options_buttons(&buttons);
+                let injected =
+                    if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
+                    {
+                        if !buttons.is_empty() {
+                            player.inject_game_options_buttons(&buttons)
+                        } else {
+                            player.mutate_with_update_context(
+                                ruffle_core::external::inject_game_options_save_buttons,
+                            )
+                        }
                     } else {
-                        player.mutate_with_update_context(
-                            ruffle_core::external::inject_game_options_save_buttons,
-                        );
-                    }
+                        false
+                    };
+                if injected {
+                    self.inject_game_options_pending = false;
                 }
             }
             // For a stretch of time rather than for a number of ticks: the

@@ -10,6 +10,7 @@
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let c = textureSample(picture, picture_sampler, in.uv);
-    let covered = any(c.rgb > vec3<f32>(0.0));
-    return select(vec4<f32>(0.0), vec4<f32>(c.rgb, 1.0), covered);
+    let peak = max(c.r, max(c.g, c.b));
+    let alpha = smoothstep(0.002, 0.035, peak);
+    return vec4<f32>(c.rgb, alpha);
 }

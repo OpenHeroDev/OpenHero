@@ -192,10 +192,21 @@ pub fn resolve_loc_tokens(
             };
             if let Some(found) = lookup(table, id) {
                 let mut consumed = consumed_table;
-                if after[consumed..].starts_with(":u") {
+                let after_table = &after[consumed..];
+                if let Some(rest_u) = after_table.strip_prefix(":u")
+                    && !rest_u
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
                     out.push_str(&found.to_uppercase());
                     consumed += 2;
-                } else if after[consumed..].starts_with(":l") {
+                } else if let Some(rest_l) = after_table.strip_prefix(":l")
+                    && !rest_l
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
                     out.push_str(&found.to_lowercase());
                     consumed += 2;
                 } else {
@@ -346,8 +357,17 @@ where
     let mut image_url = String::new();
     let mut quality: u8 = 0;
     let mut count: u32 = 1;
+    let mut clickable = false;
+    let mut selected_flag = false;
+    let mut alpha: Option<f32> = None;
+    let mut rgb: u32 = 0;
+    let mut cols: u32 = 1;
+    let mut rows_count: u32 = 1;
+    let mut colors: Vec<u32> = Vec::new();
+    let mut grid_selected: Option<i32> = None;
     let mut divider_style = DividerStyle::FadeBoth;
     let mut visible = true;
+    let mut wheel_events = false;
     let mut children: Vec<WidgetSpec> = Vec::new();
     let mut closed = false;
 
@@ -409,7 +429,24 @@ where
                     .collect();
             }
             "option" => options.push(resolve_loc_tokens(&unquote(val), resolve_loc)),
-            "selected" => selected = parse_usize(val, line_no, "selected")?,
+            "selected" => {
+                if kind == "ColorSwatch" || kind == "IconSlot" {
+                    selected_flag = parse_bool(val, line_no, "selected")?;
+                } else if kind == "ColorGrid" {
+                    let trimmed = val.trim();
+                    grid_selected = if trimmed == "none" || trimmed == "null" {
+                        None
+                    } else {
+                        Some(
+                            trimmed
+                                .parse::<i32>()
+                                .map_err(|_| err(line_no, format!("invalid index for `selected`: `{val}`")))?,
+                        )
+                    };
+                } else {
+                    selected = parse_usize(val, line_no, "selected")?;
+                }
+            }
             "min" => min = parse_f64(val, line_no, "min")?,
             "max" => max = parse_f64(val, line_no, "max")?,
             "step" => step = parse_f64(val, line_no, "step")?,
@@ -453,7 +490,19 @@ where
             }
             "quality" => quality = parse_u8(val, line_no, "quality")?,
             "count" => count = parse_u32(val, line_no, "count")?,
+            "clickable" => clickable = parse_bool(val, line_no, "clickable")?,
+            "alpha" => alpha = Some(parse_f32(val, line_no, "alpha")?),
+            "rgb" => rgb = parse_hex_u32(val, line_no, "rgb")?,
+            "cols" => cols = parse_u32(val, line_no, "cols")?,
+            "rows" => rows_count = parse_u32(val, line_no, "rows")?,
+            "colors" => {
+                colors = parse_string_array(val, line_no)?
+                    .into_iter()
+                    .map(|s| parse_hex_u32(&s, line_no, "colors"))
+                    .collect::<Result<_, _>>()?;
+            }
             "visible" => visible = parse_bool(val, line_no, "visible")?,
+            "wheel_events" => wheel_events = parse_bool(val, line_no, "wheel_events")?,
             other => {
                 return Err(err(
                     line_no,
@@ -551,6 +600,10 @@ where
             image_url,
             quality,
             count,
+            clickable,
+            label,
+            selected: selected_flag,
+            alpha,
         }),
         "Divider" => Ok(WidgetSpec::Divider {
             id,
@@ -561,7 +614,28 @@ where
             id,
             rect,
             visible,
+            wheel_events,
             children,
+        }),
+        "Viewport" => Ok(WidgetSpec::Viewport {
+            id,
+            rect,
+            image_url,
+        }),
+        "ColorSwatch" => Ok(WidgetSpec::ColorSwatch {
+            id,
+            rect,
+            rgb,
+            selected: selected_flag,
+            clickable,
+        }),
+        "ColorGrid" => Ok(WidgetSpec::ColorGrid {
+            id,
+            rect,
+            cols,
+            rows: rows_count,
+            colors,
+            selected: grid_selected,
         }),
         other => Err(err(header_line, format!("unknown widget kind `{other}`"))),
     }
@@ -900,7 +974,8 @@ fn parse_usize(val: &str, line: usize, name: &str) -> Result<usize, MenuTextErro
 }
 
 fn parse_hex_u32(val: &str, line: usize, name: &str) -> Result<u32, MenuTextError> {
-    let s = val.trim();
+    let unquoted = unquote(val);
+    let s = unquoted.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         u32::from_str_radix(hex, 16)
             .map_err(|_| err(line, format!("invalid hex color for `{name}`: `{val}`")))
@@ -1195,5 +1270,59 @@ Container nested_box {
         )
         .unwrap_err();
         assert!(dup.message.contains("duplicate"), "{dup}");
+
+        // Quoted hex color and `:u`/`:l` word-boundary behavior.
+        let quoted_hex = parse_menu_text_with_loc(
+            "id x\ntitle \"loc:1:t:units\"\nsize 200 200\nProgressBar p {\nrect 0 0 100 10\ntint_rgb \"0x3A8CE8\"\n}\n",
+            |table, id| match (table, id) {
+                ("t", 1) => Some("Dmg".to_string()),
+                _ => None,
+            },
+        )
+        .expect("quoted hex and :units boundary");
+        assert_eq!(quoted_hex.title, "Dmg:units");
+        assert!(matches!(
+            &quoted_hex.children[0],
+            WidgetSpec::ProgressBar { tint_rgb: Some(0x3A8CE8), .. }
+        ));
+
+        // New Wardrobe widgets & properties.
+        let wardrobe_widgets = parse_menu_text(
+            r#"
+id w
+size 400 300
+Viewport vp {
+    rect 0 0 200 200
+    image_url "img://rtt_csheet_pc"
+}
+ColorSwatch sw {
+    rect 210 0 24 24
+    rgb 0xFF00AA
+    selected true
+    clickable true
+}
+ColorGrid cg {
+    rect 210 30 160 60
+    cols 4
+    rows 2
+    colors ["0x111111", "0x222222"]
+    selected 0
+}
+IconSlot ic {
+    rect 210 100 36 36
+    image_url "img://gfx/icons/a.dds"
+    clickable true
+    label "Helm"
+    selected true
+    alpha 30
+}
+Container box {
+    rect 0 210 200 80
+    wheel_events true
+}
+"#,
+        )
+        .expect("wardrobe widgets");
+        assert_eq!(wardrobe_widgets.children.len(), 5);
     }
 }

@@ -21,7 +21,7 @@ pub(crate) mod custom_menus;
 pub(crate) mod death_window;
 pub(crate) mod destroy;
 mod discipline;
-mod docks;
+pub(crate) mod docks;
 mod flytext_ui;
 mod graphics_opts;
 mod holocom;
@@ -41,6 +41,7 @@ mod panels_sync;
 mod portraits;
 mod render;
 mod sync;
+pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
 mod wardrobe_ui;
@@ -384,6 +385,7 @@ pub(crate) struct WindowSpec {
     pub(crate) close_aliases: Vec<String>,
     pub(crate) frees_cursor: bool,
     pub(crate) closes_on_escape: bool,
+    pub(crate) modal: bool,
     pub(crate) is_custom: bool,
     pub(crate) custom_state: Option<flash_hud::custom_menu::CustomMenuState>,
     pub(crate) custom_spec: Option<flash_hud::custom_menu::MenuSpec>,
@@ -424,9 +426,11 @@ impl WindowRegistry {
     ) {
         let id = spec.id.clone();
         let closes_on_escape = spec.close_on_escape;
+        let modal = spec.modal;
         if let Some(existing) = self.entries.iter_mut().find(|w| w.id == id) {
             existing.frees_cursor = frees_cursor;
             existing.closes_on_escape = closes_on_escape;
+            existing.modal = modal;
             existing.is_custom = true;
             if existing.custom_state.is_none() {
                 existing.custom_state = Some(flash_hud::custom_menu::CustomMenuState::Registered);
@@ -442,6 +446,7 @@ impl WindowRegistry {
             close_aliases: Vec::new(),
             frees_cursor,
             closes_on_escape,
+            modal,
             is_custom: true,
             custom_state: Some(flash_hud::custom_menu::CustomMenuState::Registered),
             custom_spec: Some(spec),
@@ -698,6 +703,12 @@ impl WindowRegistry {
         self.entries.iter().any(|w| w.open && w.frees_cursor)
     }
 
+    pub(crate) fn has_blocking_modal(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|w| w.open && w.modal && !w.closes_on_escape)
+    }
+
     pub(crate) fn iter_entries(&self) -> impl Iterator<Item = &WindowSpec> {
         self.entries.iter()
     }
@@ -737,9 +748,7 @@ pub(crate) struct Overlay {
     /// on screen, so docked Bevy panels never lag or drift behind Flash windows.
     pub(super) frame_dock: flash_hud::PrefsDockState,
     pub(super) frame_size: (u32, u32),
-    /// Whether the optional native Bevy Character Sheet replacement is enabled.
-    pub(crate) bevy_char_sheet_enabled: bool,
-    /// Whether the wardrobe window is open.
+    /// Whether the wardrobe custom Flash window is open.
     pub(crate) wardrobe_open: bool,
     /// Whether one of the wardrobe's text boxes has the keys.
     pub(super) wardrobe_typing: bool,
@@ -953,6 +962,12 @@ impl Plugin for FlashHudPlugin {
         worn_look::install_filter();
         custom_menus::register_builtin_custom_menus();
         bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
+        let mut mod_hot_reload = mod_hot_reload::ModHotReloadState::default();
+        if mod_hot_reload.enabled
+            && let Some(mods_dir) = tor_vfs::overrides::default_dir()
+        {
+            mod_hot_reload.discover_mod_packages(&mods_dir);
+        }
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
@@ -963,7 +978,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<wardrobe_ui::WardrobeState>()
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<custom_menus::CustomMenusState>()
-            .init_resource::<mod_hot_reload::ModHotReloadState>()
+            .insert_resource(mod_hot_reload)
             .init_resource::<bevy_char_sheet::BevyCharSheetState>()
             .init_resource::<portraits::PortraitState>()
             .add_systems(
@@ -1008,6 +1023,7 @@ impl Plugin for FlashHudPlugin {
                     (
                         docks::menubar_dock,
                         docks::issue_dock,
+                        docks::char_select_play_dock,
                         bevy_char_sheet::update_dock,
                         docks::step_aside,
                     ),

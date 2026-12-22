@@ -1027,12 +1027,53 @@ pub struct PrefsDockState {
     pub rect: Option<[f32; 4]>,
     pub char_sheet_open: bool,
     pub char_sheet_rect: Option<[f32; 4]>,
+    pub char_select_play_rect: Option<[f32; 4]>,
+}
+
+fn transform_bounds_to_pixels(
+    b: swf::Rectangle<swf::Twips>,
+    vm: ruffle_render::matrix::Matrix,
+) -> [f32; 4] {
+    let p0 = vm * swf::Point::new(b.x_min, b.y_min);
+    let p1 = vm * swf::Point::new(b.x_max, b.y_max);
+    [
+        p0.x.to_pixels() as f32,
+        p0.y.to_pixels() as f32,
+        p1.x.to_pixels() as f32,
+        p1.y.to_pixels() as f32,
+    ]
+}
+
+fn find_rtt_clip_recursive<'gc>(
+    dobj: crate::display_object::DisplayObject<'gc>,
+    activation: &mut Avm1Activation<'_, 'gc>,
+    rtt_name: &str,
+) -> Option<crate::display_object::DisplayObject<'gc>> {
+    use crate::display_object::{TDisplayObject as _, TDisplayObjectContainer as _};
+    if !dobj.visible() {
+        return None;
+    }
+    if let Some(obj) = dobj.object1()
+        && let Ok(rtt_val) = obj.get(AvmString::new_utf8(activation.gc(), "_rtt"), activation)
+        && let Ok(rtt_s) = rtt_val.coerce_to_string(activation)
+        && rtt_s.to_utf8_lossy() == rtt_name
+    {
+        return Some(dobj);
+    }
+    if let Some(container) = dobj.as_container() {
+        for child in container.iter_render_list() {
+            if let Some(found) = find_rtt_clip_recursive(child, activation, rtt_name) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 fn find_character_sheet_rect<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> Option<[f32; 4]> {
     use crate::display_object::{TDisplayObject as _, TDisplayObjectContainer as _};
     let root = activation.context.stage.root_clip()?.as_container()?;
-    let mut found_content = None;
+    let mut found_layout = None;
     for child in root.iter_render_list() {
         if !child.visible() {
             continue;
@@ -1046,7 +1087,7 @@ fn find_character_sheet_rect<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> O
         }
         // Walk `panelwindow -> windowContainer -> window -> content -> panelBase -> container -> bwaui_layout_charactersheet`.
         let mut cur = child;
-        let mut content_dobj = None;
+        let mut ok = true;
         for step in [
             "panelwindow",
             "windowContainer",
@@ -1057,43 +1098,190 @@ fn find_character_sheet_rect<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> O
             "bwaui_layout_charactersheet",
         ] {
             let Some(container) = cur.as_container() else {
-                content_dobj = None;
+                ok = false;
                 break;
             };
             let Some(next) =
                 container.child_by_name(crate::string::WStr::from_units(step.as_bytes()), false)
             else {
-                content_dobj = None;
+                ok = false;
                 break;
             };
             if !next.visible() {
-                content_dobj = None;
+                ok = false;
                 break;
-            }
-            if step == "content" {
-                content_dobj = Some(next);
             }
             cur = next;
         }
-        if let Some(content) = content_dobj {
-            found_content = Some(content);
+        if ok {
+            found_layout = Some(cur);
             break;
         }
     }
-    let dobj = found_content?;
-    let b = dobj.world_bounds(crate::display_object::BoundsMode::Engine);
+    let layout_dobj = found_layout?;
+    let vr_dobj = find_rtt_clip_recursive(layout_dobj, activation, "rtt_csheet_pc")?;
     let vm = activation.context.stage.view_matrix();
-    let p0 = vm * swf::Point::new(b.x_min, b.y_min);
-    let p1 = vm * swf::Point::new(b.x_max, b.y_max);
-    let x0 = p0.x.to_pixels() as f32;
-    let y0 = p0.y.to_pixels() as f32;
-    let x1 = p1.x.to_pixels() as f32;
-    let y1 = p1.y.to_pixels() as f32;
-    if (x1 - x0) > 40.0 && (y1 - y0) > 40.0 {
-        Some([x0, y0, x1, y1])
+
+    let cont_dobj = vr_dobj
+        .as_container()
+        .and_then(|c| c.child_by_name(crate::string::WStr::from_units(b"container"), false))
+        .filter(|d| d.visible());
+
+    if let Some(cont) = cont_dobj {
+        if let Some(cont_obj) = cont.object1() {
+            let _ = cont_obj.set(
+                AvmString::new_utf8(activation.gc(), "_alpha"),
+                Avm1Value::Number(0.0),
+                activation,
+            );
+        }
+        let rect = transform_bounds_to_pixels(
+            cont.world_bounds(crate::display_object::BoundsMode::Engine),
+            vm,
+        );
+        if (rect[2] - rect[0]) > 40.0 && (rect[3] - rect[1]) > 40.0 {
+            return Some(rect);
+        }
+    }
+
+    let vr_rect = transform_bounds_to_pixels(
+        vr_dobj.world_bounds(crate::display_object::BoundsMode::Engine),
+        vm,
+    );
+    if (vr_rect[2] - vr_rect[0]) > 40.0 && (vr_rect[3] - vr_rect[1]) > 40.0 {
+        Some(vr_rect)
     } else {
         None
     }
+}
+
+fn find_char_select_play_rect<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> Option<[f32; 4]> {
+    use crate::display_object::TDisplayObject as _;
+    let sp = avm1_object_at_path(
+        activation,
+        "as.CharacterSelect.SelectionPanel._selectionPanelInstance",
+    )?;
+    let mc = sp
+        .get(
+            AvmString::new_utf8(activation.gc(), "m_movieClip"),
+            activation,
+        )
+        .ok()
+        .and_then(|v| v.as_object(activation))?;
+    if !mc.as_display_object().is_some_and(|d| d.visible()) {
+        return None;
+    }
+
+    // Hide the bottom SelectionPanel.btnPlay if present.
+    for holder in [mc, sp] {
+        if let Ok(bp_val) = holder.get(AvmString::new_utf8(activation.gc(), "btnPlay"), activation)
+            && let Some(bp) = bp_val.as_object(activation)
+        {
+            let _ = bp.set(
+                AvmString::new_utf8(activation.gc(), "_visible"),
+                Avm1Value::Bool(false),
+                activation,
+            );
+        }
+    }
+
+    let lst = mc
+        .get(
+            AvmString::new_utf8(activation.gc(), "lstCharacters"),
+            activation,
+        )
+        .ok()
+        .and_then(|v| v.as_object(activation))
+        .or_else(|| {
+            sp.get(
+                AvmString::new_utf8(activation.gc(), "lstCharacters"),
+                activation,
+            )
+            .ok()
+            .and_then(|v| v.as_object(activation))
+        })?;
+    let renderers = lst
+        .get(AvmString::new_utf8(activation.gc(), "renderers"), activation)
+        .ok()
+        .and_then(|v| v.as_object(activation))
+        .or_else(|| {
+            lst.get(
+                AvmString::new_utf8(activation.gc(), "m_renderers"),
+                activation,
+            )
+            .ok()
+            .and_then(|v| v.as_object(activation))
+        })?;
+
+    let len = renderers.length(activation).unwrap_or(0).clamp(0, 64);
+    let vm = activation.context.stage.view_matrix();
+    let mut result = None;
+    for i in 0..len {
+        let Some(r) = renderers
+            .get_element(activation, i)
+            .coerce_to_object(activation)
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let selected = r
+            .get(AvmString::new_utf8(activation.gc(), "_selected"), activation)
+            .is_ok_and(|v| v.as_bool(activation.swf_version()));
+        let nested_vis = r
+            .get(
+                AvmString::new_utf8(activation.gc(), "mcNestedPlayState"),
+                activation,
+            )
+            .ok()
+            .and_then(|v| v.as_object(activation))
+            .and_then(|m| {
+                m.get(AvmString::new_utf8(activation.gc(), "_visible"), activation)
+                    .ok()
+            })
+            .is_some_and(|v| v.as_bool(activation.swf_version()));
+        let Ok(bp_val) = r.get(AvmString::new_utf8(activation.gc(), "btnPlay"), activation) else {
+            continue;
+        };
+        let Some(bp) = bp_val.as_object(activation) else {
+            continue;
+        };
+        if selected && nested_vis {
+            let _ = bp.set(
+                AvmString::new_utf8(activation.gc(), "_alpha"),
+                Avm1Value::Number(0.0),
+                activation,
+            );
+            let _ = bp.set(
+                AvmString::new_utf8(activation.gc(), "enabled"),
+                Avm1Value::Bool(false),
+                activation,
+            );
+            if result.is_none()
+                && let Some(bp_dobj) = bp.as_display_object()
+            {
+                let rect = transform_bounds_to_pixels(
+                    bp_dobj.world_bounds(crate::display_object::BoundsMode::Engine),
+                    vm,
+                );
+                if (rect[2] - rect[0]) > 10.0 && (rect[3] - rect[1]) > 10.0 {
+                    result = Some(rect);
+                }
+            }
+        } else {
+            let _ = bp.set(
+                AvmString::new_utf8(activation.gc(), "_alpha"),
+                Avm1Value::Number(100.0),
+                activation,
+            );
+            let _ = bp.set(
+                AvmString::new_utf8(activation.gc(), "enabled"),
+                Avm1Value::Bool(true),
+                activation,
+            );
+        }
+    }
+    result
 }
 
 fn find_prefs_window<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> Option<Avm1Object<'gc>> {
@@ -1201,10 +1389,12 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
     );
     let char_sheet_rect = find_character_sheet_rect(&mut activation);
     let char_sheet_open = char_sheet_rect.is_some();
+    let char_select_play_rect = find_char_select_play_rect(&mut activation);
     let Some(win) = find_prefs_window(&mut activation) else {
         return PrefsDockState {
             char_sheet_open,
             char_sheet_rect,
+            char_select_play_rect,
             ..PrefsDockState::default()
         };
     };
@@ -1221,6 +1411,7 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
         return PrefsDockState {
             char_sheet_open,
             char_sheet_rect,
+            char_select_play_rect,
             ..PrefsDockState::default()
         };
     }
@@ -1392,6 +1583,7 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
         rect,
         char_sheet_open,
         char_sheet_rect,
+        char_select_play_rect,
     }
 }
 
@@ -4248,6 +4440,22 @@ fn game_options_button_on_release<'gc>(
     Ok(call_openhero_game_options_button(activation, &id))
 }
 
+fn game_options_save_on_release<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    _this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    Ok(call_openhero_game_options_button(activation, "save"))
+}
+
+fn game_options_load_on_release<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    _this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    Ok(call_openhero_game_options_button(activation, "load"))
+}
+
 /// Injects `SAVE GAME` and `LOAD GAME` buttons into SWTOR's Escape (`GameOptions`) menu.
 /// Kept as a thin wrapper around [`inject_game_options_buttons`] for backward compatibility.
 pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool {
@@ -4267,9 +4475,6 @@ pub fn inject_game_options_buttons(
     context: &mut UpdateContext<'_>,
     buttons: &[(String, String)],
 ) -> bool {
-    if buttons.is_empty() {
-        return false;
-    }
     let Some(base_clip) = context.stage.root_clip() else {
         return false;
     };
@@ -4360,7 +4565,7 @@ pub fn inject_game_options_buttons(
         }
     };
 
-    if already_injected {
+    if !buttons.is_empty() && already_injected {
         let last_id = &buttons[buttons.len() - 1].0;
         let last_mc_name = format!("mc_oh_{last_id}Btn");
         let last_y = mc
@@ -4442,6 +4647,10 @@ pub fn inject_game_options_buttons(
         }
     }
 
+    if buttons.is_empty() && prev_ids_str.is_empty() {
+        return false;
+    }
+
     let Ok(cancel_btn_val) = go.get(
         AvmString::new_utf8(activation.gc(), "m_cancelBtn"),
         &mut activation,
@@ -4501,6 +4710,46 @@ pub fn inject_game_options_buttons(
         fn_proto,
         None,
     );
+    let save_fn = crate::avm1::FunctionObject::native(game_options_save_on_release).build(
+        activation.strings(),
+        fn_proto,
+        None,
+    );
+    let load_fn = crate::avm1::FunctionObject::native(game_options_load_on_release).build(
+        activation.strings(),
+        fn_proto,
+        None,
+    );
+    let delegate_cls = avm1_object_at_path(&mut activation, "mx.utils.Delegate");
+    fn bind_release_fn<'gc>(
+        act: &mut Avm1Activation<'_, 'gc>,
+        btn: Avm1Object<'gc>,
+        id: &str,
+        save_fn: Avm1Object<'gc>,
+        load_fn: Avm1Object<'gc>,
+        release_fn: Avm1Object<'gc>,
+        delegate_cls: Option<Avm1Object<'gc>>,
+    ) -> Avm1Value<'gc> {
+        match id {
+            "save" => Avm1Value::Object(save_fn),
+            "load" => Avm1Value::Object(load_fn),
+            _ => {
+                if let Some(d_cls) = delegate_cls
+                    && let Ok(bound) = d_cls.call_method(
+                        AvmString::new_utf8(act.gc(), "create"),
+                        &[Avm1Value::Object(btn), Avm1Value::Object(release_fn)],
+                        act,
+                        crate::avm1::ExecutionReason::Special,
+                    )
+                    && bound.as_object(act).is_some()
+                {
+                    bound
+                } else {
+                    Avm1Value::Object(release_fn)
+                }
+            }
+        }
+    }
 
     let mut created_btns: Vec<Avm1Object<'_>> = Vec::with_capacity(buttons.len() + 1);
     for (id, label) in buttons {
@@ -4527,6 +4776,30 @@ pub fn inject_game_options_buttons(
             let _ = btn_mc.set(
                 AvmString::new_utf8(activation.gc(), "_visible"),
                 Avm1Value::Bool(true),
+                &mut activation,
+            );
+            let _ = btn_mc.set(
+                AvmString::new_utf8(activation.gc(), "__ohBtnId"),
+                Avm1Value::String(AvmString::new_utf8(activation.gc(), id)),
+                &mut activation,
+            );
+            let _ = btn.set(
+                AvmString::new_utf8(activation.gc(), "__ohBtnId"),
+                Avm1Value::String(AvmString::new_utf8(activation.gc(), id)),
+                &mut activation,
+            );
+            let bound_rel = bind_release_fn(
+                &mut activation,
+                btn,
+                id,
+                save_fn,
+                load_fn,
+                release_fn,
+                delegate_cls,
+            );
+            let _ = btn.set(
+                AvmString::new_utf8(activation.gc(), "onRelease"),
+                bound_rel,
                 &mut activation,
             );
             let _ = btn.call_method(
@@ -4582,14 +4855,30 @@ pub fn inject_game_options_buttons(
             go_val,
             &mut activation,
         );
+        if let Some(dup_mc) = dup_val.as_object(&mut activation) {
+            let _ = dup_mc.set(
+                AvmString::new_utf8(activation.gc(), "__ohBtnId"),
+                Avm1Value::String(AvmString::new_utf8(activation.gc(), id)),
+                &mut activation,
+            );
+        }
         let _ = btn.set(
             AvmString::new_utf8(activation.gc(), "__ohBtnId"),
             Avm1Value::String(AvmString::new_utf8(activation.gc(), id)),
             &mut activation,
         );
+        let bound_rel = bind_release_fn(
+            &mut activation,
+            btn,
+            id,
+            save_fn,
+            load_fn,
+            release_fn,
+            delegate_cls,
+        );
         let _ = btn.set(
             AvmString::new_utf8(activation.gc(), "onRelease"),
-            Avm1Value::Object(release_fn),
+            bound_rel,
             &mut activation,
         );
         let _ = btn.call_method(
@@ -4704,20 +4993,25 @@ pub fn inject_game_options_buttons(
         );
     }
 
-    let _ = mc.set(
-        injected_k,
-        Avm1Value::String(AvmString::new_utf8(activation.gc(), &sig)),
-        &mut activation,
-    );
-    let ids_str: String = buttons
-        .iter()
-        .map(|(id, _)| id.as_str())
-        .collect::<Vec<_>>()
-        .join("|");
-    let _ = mc.set(
-        prev_ids_k,
-        Avm1Value::String(AvmString::new_utf8(activation.gc(), &ids_str)),
-        &mut activation,
-    );
+    if buttons.is_empty() {
+        let _ = mc.delete(&mut activation, injected_k);
+        let _ = mc.delete(&mut activation, prev_ids_k);
+    } else {
+        let _ = mc.set(
+            injected_k,
+            Avm1Value::String(AvmString::new_utf8(activation.gc(), &sig)),
+            &mut activation,
+        );
+        let ids_str: String = buttons
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        let _ = mc.set(
+            prev_ids_k,
+            Avm1Value::String(AvmString::new_utf8(activation.gc(), &ids_str)),
+            &mut activation,
+        );
+    }
     true
 }

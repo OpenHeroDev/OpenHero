@@ -1383,25 +1383,30 @@ pub(crate) fn hud(
     // hidden, so none of it is built. The feed above is still filled, because
     // the SWTOR HUD draws from it.
     #[cfg(feature = "flash_hud")]
+    let flash_docks_pickers = overlay.as_deref().is_some_and(|o| o.shown);
+    #[cfg(feature = "flash_hud")]
     let covered = g.flash_hud
         && overlay.as_deref().is_some_and(|o| o.shown)
         && !g.menu.open
         && g.talk.is_none()
         && g.defeat.is_none()
         && creating.is_none()
-        && picker.is_none()
-        && enemy_picker.is_none();
+        && (flash_docks_pickers || (picker.is_none() && enemy_picker.is_none()));
+    #[cfg(not(feature = "flash_hud"))]
+    let flash_docks_pickers = false;
     #[cfg(not(feature = "flash_hud"))]
     let covered = false;
     if !covered {
-        let mut model = build_hud(g, picker.as_deref());
+        let mut model = build_hud(g, picker.as_deref().filter(|_| !flash_docks_pickers));
         model.hide_combat = g.flash_hud;
         #[cfg(feature = "flash_hud")]
         {
             model.hide_combat |= overlay.as_deref().is_some_and(|o| o.shown);
         }
         portrait::faces(&portraits, &mut model);
-        if let Some(enemies) = enemy_picker.as_deref() {
+        if !flash_docks_pickers
+            && let Some(enemies) = enemy_picker.as_deref()
+        {
             model.picker = Some(spawner::pick_list(enemies));
         }
         model.creator = creating

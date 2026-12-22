@@ -406,9 +406,10 @@ fn trace_compiled_flash_hud_vertical_pipeline() {
             eprintln!("  UI: {el:?}");
         }
     }
+    let [x0, y0, x1, y1] = cs_rect.expect("CharacterSheet did not become visible with valid bounds");
     assert!(
-        cs_rect.is_some(),
-        "CharacterSheet did not become visible with valid bounds"
+        (x1 - x0) > 40.0 && (y1 - y0) > 40.0,
+        "CharacterSheet viewport bounds too small: [{x0}, {y0}, {x1}, {y1}]"
     );
     assert!(
         saw_activate_vr.is_some(),
@@ -783,10 +784,10 @@ fn trace_game_options_save_buttons() {
         if hud
             .get(
                 "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip",
-                "__openhero_save_injected",
+                "__openhero_btns_sig",
             )
             .as_deref()
-            == Some("Bool(true)")
+            .is_some_and(|s| s.starts_with("String(\"save:"))
         {
             injected = true;
             break;
@@ -794,12 +795,12 @@ fn trace_game_options_save_buttons() {
     }
     if !injected {
         eprintln!(
-            "diag: m_gameOptions={:?} m_loaded={:?} m_movieClip={:?} mc_cancelBtn={:?} mc_saveGameBtn={:?}",
+            "diag: m_gameOptions={:?} m_loaded={:?} m_movieClip={:?} mc_cancelBtn={:?} mc_oh_saveBtn={:?}",
             hud.get("_global.as.UI.Window.GameOptionsWindow.GameOptions", "m_gameOptions"),
             hud.get(go_path, "m_loaded"),
             hud.get(go_path, "m_movieClip"),
             hud.get(&format!("{go_path}.m_movieClip"), "mc_cancelBtn"),
-            hud.get(&format!("{go_path}.m_movieClip"), "mc_saveGameBtn"),
+            hud.get(&format!("{go_path}.m_movieClip"), "mc_oh_saveBtn"),
         );
         for el in hud.inspect_ui(Some("cancel")).into_iter().take(10) {
             eprintln!("  UI cancel: {el:?}");
@@ -809,19 +810,19 @@ fn trace_game_options_save_buttons() {
 
     // Advance one tick for layout/text rendering to settle.
     hud.tick(dt);
-    let save_elements = hud.inspect_ui(Some("mc_saveGameBtn"));
-    let load_elements = hud.inspect_ui(Some("mc_loadGameBtn"));
+    let save_elements = hud.inspect_ui(Some("mc_oh_saveBtn"));
+    let load_elements = hud.inspect_ui(Some("mc_oh_loadBtn"));
     assert!(
         save_elements
             .iter()
             .any(|el| el.text.as_deref().is_some_and(|t| t.contains("SAVE GAME"))),
-        "SAVE GAME text not found in mc_saveGameBtn: {save_elements:?}"
+        "SAVE GAME text not found in mc_oh_saveBtn: {save_elements:?}"
     );
     assert!(
         load_elements
             .iter()
             .any(|el| el.text.as_deref().is_some_and(|t| t.contains("LOAD GAME"))),
-        "LOAD GAME text not found in mc_loadGameBtn: {load_elements:?}"
+        "LOAD GAME text not found in mc_oh_loadBtn: {load_elements:?}"
     );
 
     fn as_num(hud: &mut FlashHud, path: &str, prop: &str) -> f64 {
@@ -837,8 +838,8 @@ fn trace_game_options_save_buttons() {
             .unwrap_or_else(|e| panic!("expected number for {path}.{prop}, got {raw:?}: {e}"))
     }
     let mc_base = "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip";
-    let save_y = as_num(&mut hud, &format!("{mc_base}.mc_saveGameBtn"), "_y");
-    let load_y = as_num(&mut hud, &format!("{mc_base}.mc_loadGameBtn"), "_y");
+    let save_y = as_num(&mut hud, &format!("{mc_base}.mc_oh_saveBtn"), "_y");
+    let load_y = as_num(&mut hud, &format!("{mc_base}.mc_oh_loadBtn"), "_y");
     let cancel_y = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
     let cancel_h = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_height");
     let bg_h = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
@@ -852,8 +853,8 @@ fn trace_game_options_save_buttons() {
     );
 
     let _ = hud.take_commands();
-    hud.call(&format!("{go_path}.m_saveGameBtn"), "onRelease", vec![]);
-    hud.call(&format!("{go_path}.m_loadGameBtn"), "onRelease", vec![]);
+    hud.call(&format!("{go_path}.m_oh_saveBtn"), "onRelease", vec![]);
+    hud.call(&format!("{go_path}.m_oh_loadBtn"), "onRelease", vec![]);
     let cmds = hud.take_commands();
     assert!(
         cmds.iter().any(|(c, a)| c == "cmdOpenHeroSaveMenu" && a == &[Value::String("save".into())]),
@@ -873,8 +874,8 @@ fn trace_game_options_save_buttons() {
     for _ in 0..10 {
         hud.tick(dt);
     }
-    let save_y2 = as_num(&mut hud, &format!("{mc_base}.mc_saveGameBtn"), "_y");
-    let load_y2 = as_num(&mut hud, &format!("{mc_base}.mc_loadGameBtn"), "_y");
+    let save_y2 = as_num(&mut hud, &format!("{mc_base}.mc_oh_saveBtn"), "_y");
+    let load_y2 = as_num(&mut hud, &format!("{mc_base}.mc_oh_loadBtn"), "_y");
     let cancel_y2 = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
     let bg_h2 = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
     assert_eq!(save_y, save_y2);
@@ -908,6 +909,7 @@ fn custom_menu_spec_validation_checks_invariants() {
                 id: "box".into(),
                 rect: Rect::new(10.0, 40.0, 200.0, 100.0),
                 visible: true,
+                wheel_events: false,
                 children: vec![WidgetSpec::Slider {
                     id: "sld".into(),
                     rect: Rect::new(0.0, 0.0, 180.0, 24.0),
@@ -941,7 +943,7 @@ fn custom_menu_spec_validation_checks_invariants() {
     });
     assert!(dup_widget.validate().is_err());
 
-    let mut bad_slider = valid;
+    let mut bad_slider = valid.clone();
     bad_slider.children = vec![WidgetSpec::Slider {
         id: "sld".into(),
         rect: Rect::new(0.0, 0.0, 100.0, 20.0),
@@ -951,11 +953,116 @@ fn custom_menu_spec_validation_checks_invariants() {
         value: 20.0,
     }];
     assert!(bad_slider.validate().is_err());
+
+    // Path-unsafe IDs (dots, slashes, spaces) must be rejected.
+    let mut dot_menu_id = valid.clone();
+    dot_menu_id.id = "bad.menu".into();
+    assert!(dot_menu_id.validate().is_err());
+
+    let mut dot_widget_id = valid.clone();
+    dot_widget_id.children = vec![WidgetSpec::Label {
+        id: "bad.lbl".into(),
+        rect: Rect::new(0.0, 0.0, 50.0, 20.0),
+        text: "x".into(),
+        style: LabelStyle::Body,
+    }];
+    assert!(dot_widget_id.validate().is_err());
+
+    // NaN/Infinity, negative rect/step, alignment == 0, and `..` in img:// must be rejected.
+    let mut nan_size = valid.clone();
+    nan_size.size = [f32::NAN, 100.0];
+    assert!(nan_size.validate().is_err());
+
+    let mut zero_align = valid.clone();
+    zero_align.anchor.alignment = 0;
+    assert!(zero_align.validate().is_err());
+
+    let mut neg_rect = valid.clone();
+    neg_rect.children = vec![WidgetSpec::Label {
+        id: "l".into(),
+        rect: Rect::new(0.0, 0.0, -5.0, 10.0),
+        text: "x".into(),
+        style: LabelStyle::Body,
+    }];
+    assert!(neg_rect.validate().is_err());
+
+    let mut neg_step = valid.clone();
+    neg_step.children = vec![WidgetSpec::Slider {
+        id: "s".into(),
+        rect: Rect::new(0.0, 0.0, 100.0, 20.0),
+        min: 0.0,
+        max: 10.0,
+        step: -1.0,
+        value: 5.0,
+    }];
+    assert!(neg_step.validate().is_err());
+
+    let mut traversal_icon = valid;
+    traversal_icon.children = vec![WidgetSpec::IconSlot {
+        id: "ico".into(),
+        rect: Rect::new(0.0, 0.0, 32.0, 32.0),
+        image_url: "img://../secret.dds".into(),
+        quality: 0,
+        count: 1,
+        clickable: false,
+        label: String::new(),
+        selected: false,
+        alpha: None,
+    }];
+    assert!(traversal_icon.validate().is_err());
 }
 
 #[test]
 fn custom_menu_patch_and_spec_serde_roundtrip() {
     use crate::custom_menu::*;
+
+    let spec = MenuSpec {
+        id: "wardrobe_test".into(),
+        title: "Wardrobe".into(),
+        chrome: WindowChrome::ModernWindow,
+        size: [800.0, 600.0],
+        anchor: MenuAnchor::centered(0.0, 0.0),
+        draggable: true,
+        modal: false,
+        close_on_escape: true,
+        cache_static_chrome: true,
+        children: vec![
+            WidgetSpec::Viewport {
+                id: "vp".into(),
+                rect: Rect::new(10.0, 40.0, 240.0, 400.0),
+                image_url: "img://rtt_csheet_pc".into(),
+            },
+            WidgetSpec::ColorSwatch {
+                id: "sw".into(),
+                rect: Rect::new(260.0, 40.0, 24.0, 24.0),
+                rgb: 0x3A8CE8,
+                selected: true,
+                clickable: true,
+            },
+            WidgetSpec::ColorGrid {
+                id: "cg".into(),
+                rect: Rect::new(260.0, 80.0, 220.0, 60.0),
+                cols: 22,
+                rows: 3,
+                colors: vec![0xFF0000, 0x00FF00, 0x0000FF],
+                selected: Some(1),
+            },
+        ],
+    };
+    let spec_json = serde_json::to_string(&spec).expect("serialize MenuSpec");
+    let spec_decoded: MenuSpec = serde_json::from_str(&spec_json).expect("deserialize MenuSpec");
+    assert_eq!(spec, spec_decoded);
+
+    let event = CustomMenuEvent {
+        menu_id: "wardrobe_test".into(),
+        widget_id: "vp".into(),
+        kind: CustomMenuEventKind::Drag,
+        payload: Value::Number(1.5),
+    };
+    let ev_json = serde_json::to_string(&event).expect("serialize CustomMenuEvent");
+    let ev_decoded: CustomMenuEvent =
+        serde_json::from_str(&ev_json).expect("deserialize CustomMenuEvent");
+    assert_eq!(event, ev_decoded);
 
     let patches = vec![
         MenuPatch::SetText {
@@ -990,6 +1097,35 @@ fn custom_menu_patch_and_spec_serde_roundtrip() {
             widget_id: "bar".into(),
             fraction: 0.75,
             tint_rgb: Some(0x3A8CE8),
+        },
+        MenuPatch::SetColor {
+            widget_id: "sw".into(),
+            rgb: 0x112233,
+            selected: Some(false),
+        },
+        MenuPatch::SetColors {
+            widget_id: "cg".into(),
+            colors: vec![0xABCDEF],
+            selected: None,
+        },
+        MenuPatch::SetTextColor {
+            widget_id: "lbl".into(),
+            rgb: 0xFFCC00,
+        },
+        MenuPatch::SetAlpha {
+            widget_id: "ico".into(),
+            alpha: 30.0,
+        },
+        MenuPatch::SetSelected {
+            widget_id: "ico".into(),
+            selected: true,
+        },
+        MenuPatch::SetQuality {
+            widget_id: "ico".into(),
+            quality: 4,
+        },
+        MenuPatch::SetFocus {
+            widget_id: "inp".into(),
         },
     ];
     let json = serde_json::to_string(&patches).expect("serialize MenuPatch");
@@ -1293,6 +1429,10 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
                 image_url: String::new(),
                 quality: 2,
                 count: 3,
+                clickable: false,
+                label: String::new(),
+                selected: false,
+                alpha: None,
             },
             WidgetSpec::Divider {
                 id: "div_rule".into(),
@@ -1303,6 +1443,7 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
                 id: "grp_box".into(),
                 rect: Rect::new(24.0, 432.0, 300.0, 40.0),
                 visible: true,
+                wheel_events: false,
                 children: vec![WidgetSpec::Label {
                     id: "grp_lbl".into(),
                     rect: Rect::new(0.0, 0.0, 200.0, 20.0),

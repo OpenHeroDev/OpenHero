@@ -198,6 +198,11 @@ pub struct EditTextData<'gc> {
     /// when its height changes.
     vertical_autosize: Cell<Option<TextVerticalAlign>>,
 
+    /// Tracks whether `verticalAutoSize` auto-enabled `autosize` and `word_wrap`
+    /// so setting `verticalAutoSize = "none"` can restore them.
+    vertical_autosize_set_autosize: Cell<bool>,
+    vertical_autosize_set_word_wrap: Cell<bool>,
+
     /// OpenHero patch: Scaleform's text shadow (`shadowColor`, `shadowBlurX`
     /// and the rest), drawn as one glow or drop-shadow filter after the
     /// filters ActionScript sets.
@@ -399,6 +404,8 @@ impl<'gc> EditText<'gc> {
                 autosize_lazy_bounds: Cell::new(None),
                 autosize: Cell::new(autosize),
                 vertical_autosize: Cell::new(None),
+                vertical_autosize_set_autosize: Cell::new(false),
+                vertical_autosize_set_word_wrap: Cell::new(false),
                 scaleform_shadow: Cell::new(ScaleformShadow::default()),
                 text_alpha: Cell::new(match swf_tag.color() {
                     Some(color) if color.a != 0 => color.a,
@@ -749,9 +756,20 @@ impl<'gc> EditText<'gc> {
             // authored width. Only enable autosize when horizontal autoSize is
             // None so we do not override Left/Right alignment on wheel labels.
             if !self.is_word_wrap() {
+                self.0.vertical_autosize_set_word_wrap.set(true);
                 self.set_word_wrap(true, context);
             }
+            self.0.vertical_autosize_set_autosize.set(true);
             self.set_autosize(AutoSizeMode::Left, context);
+        } else if anchor.is_none() {
+            if self.0.vertical_autosize_set_autosize.take()
+                && self.autosize() == AutoSizeMode::Left
+            {
+                self.set_autosize(AutoSizeMode::None, context);
+            }
+            if self.0.vertical_autosize_set_word_wrap.take() && self.is_word_wrap() {
+                self.set_word_wrap(false, context);
+            }
         }
         self.0.vertical_autosize.set(anchor);
         self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);

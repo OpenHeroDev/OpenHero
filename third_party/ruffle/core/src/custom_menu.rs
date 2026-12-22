@@ -10,7 +10,9 @@ use crate::avm1::{
     Object as Avm1Object, Value as Avm1Value,
 };
 use crate::context::UpdateContext;
-use crate::display_object::{BoundsMode, DisplayObject, TDisplayObject, TDisplayObjectContainer};
+use crate::display_object::{
+    BoundsMode, DisplayObject, TDisplayObject, TDisplayObjectContainer, TInteractiveObject,
+};
 use crate::external::{Value, avm1_object_at_path};
 use crate::string::AvmString;
 use std::collections::BTreeMap;
@@ -59,6 +61,22 @@ fn obj_list<'a>(map: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a [Valu
         Some(Value::List(l)) => Some(l.as_slice()),
         _ => None,
     }
+}
+
+fn obj_u32_list(map: &BTreeMap<String, Value>, key: &str) -> Vec<u32> {
+    let Some(list) = obj_list(map, key) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|v| match v {
+            Value::Number(n) if n.is_finite() => Some(n.max(0.0) as u32),
+            _ => None,
+        })
+        .collect()
+}
+
+fn obj_i32(map: &BTreeMap<String, Value>, key: &str) -> Option<i32> {
+    obj_f64(map, key).map(|n| n as i32)
 }
 
 fn value_to_avm1<'gc>(activation: &mut Avm1Activation<'_, 'gc>, value: &Value) -> Avm1Value<'gc> {
@@ -140,6 +158,28 @@ fn manifest_on_load_init<'gc>(
     Ok(Avm1Value::Undefined)
 }
 
+fn manifest_on_load_error<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    if let Ok(host_val) = this.get(AvmString::new_utf8(activation.gc(), "__ohHost"), activation)
+        && let Some(host) = host_val.as_object(activation)
+    {
+        let _ = host.set(
+            AvmString::new_utf8(activation.gc(), "__ohManifestLoaded"),
+            Avm1Value::Bool(false),
+            activation,
+        );
+        let _ = host.set(
+            AvmString::new_utf8(activation.gc(), "__ohManifestLoading"),
+            Avm1Value::Bool(false),
+            activation,
+        );
+    }
+    Ok(Avm1Value::Undefined)
+}
+
 fn noop_press_handler<'gc>(
     _activation: &mut Avm1Activation<'_, 'gc>,
     _this: Avm1Object<'gc>,
@@ -148,7 +188,30 @@ fn noop_press_handler<'gc>(
     Ok(Avm1Value::Undefined)
 }
 
-fn clear_menu_focus<'gc>(activation: &mut Avm1Activation<'_, 'gc>) {
+fn is_descendant_or_self<'gc>(
+    dobj: DisplayObject<'gc>,
+    ancestor: DisplayObject<'gc>,
+) -> bool {
+    let mut cur = Some(dobj);
+    while let Some(node) = cur {
+        if DisplayObject::ptr_eq(node, ancestor) {
+            return true;
+        }
+        cur = node.parent();
+    }
+    false
+}
+
+fn clear_menu_focus<'gc>(activation: &mut Avm1Activation<'_, 'gc>, menu_obj: Avm1Object<'gc>) {
+    let Some(menu_dobj) = menu_obj.as_display_object() else {
+        return;
+    };
+    let Some(focused) = activation.context.focus_tracker.get() else {
+        return;
+    };
+    if !is_descendant_or_self(focused.as_displayobject(), menu_dobj) {
+        return;
+    }
     if let Some(sel) = avm1_object_at_path(activation, "Selection") {
         let _ = sel.call_method(
             AvmString::new_utf8(activation.gc(), "setFocus"),
@@ -396,13 +459,23 @@ fn widget_event_handler<'gc>(
                 ) && let Some(ti) = ti_val.as_object(activation)
                 {
                     ti.get(AvmString::new_utf8(activation.gc(), "text"), activation)
-                        .unwrap_or(Avm1Value::String(AvmString::new_utf8(activation.gc(), "")))
+                        .ok()
+                        .filter(|v| !matches!(v, Avm1Value::Undefined | Avm1Value::Null))
+                        .unwrap_or_else(|| {
+                            Avm1Value::String(AvmString::new_utf8(activation.gc(), ""))
+                        })
                 } else {
                     t.get(AvmString::new_utf8(activation.gc(), "text"), activation)
-                        .or_else(|_| {
+                        .ok()
+                        .filter(|v| !matches!(v, Avm1Value::Undefined | Avm1Value::Null))
+                        .or_else(|| {
                             t.get(AvmString::new_utf8(activation.gc(), "label"), activation)
+                                .ok()
+                                .filter(|v| !matches!(v, Avm1Value::Undefined | Avm1Value::Null))
                         })
-                        .unwrap_or(Avm1Value::String(AvmString::new_utf8(activation.gc(), "")))
+                        .unwrap_or_else(|| {
+                            Avm1Value::String(AvmString::new_utf8(activation.gc(), ""))
+                        })
                 }
             } else {
                 Avm1Value::String(AvmString::new_utf8(activation.gc(), ""))
@@ -1030,6 +1103,667 @@ fn style_and_raise_dropdown_popup<'gc>(
     }
 }
 
+fn is_world_visible<'gc>(mut dobj: DisplayObject<'gc>) -> bool {
+    loop {
+        if dobj.avm1_removed() || !dobj.visible() {
+            return false;
+        }
+        let Some(parent) = dobj.parent() else {
+            return true;
+        };
+        dobj = parent;
+    }
+}
+
+fn mouse_wheel_hit_handler<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    let Some(target) = this
+        .get(AvmString::new_utf8(activation.gc(), "__ohTarget"), activation)
+        .ok()
+        .and_then(|v| v.as_object(activation))
+    else {
+        return Ok(Avm1Value::Undefined);
+    };
+    let Some(dobj) = target.as_display_object() else {
+        return Ok(Avm1Value::Undefined);
+    };
+    if !is_world_visible(dobj) {
+        return Ok(Avm1Value::Undefined);
+    }
+    let w = target
+        .get(AvmString::new_utf8(activation.gc(), "__ohWidth"), activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0);
+    let h = target
+        .get(AvmString::new_utf8(activation.gc(), "__ohHeight"), activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0);
+    if w <= 0.0 || h <= 0.0 {
+        return Ok(Avm1Value::Undefined);
+    }
+    let Some(local) = dobj.global_to_local(*activation.context.mouse_position) else {
+        return Ok(Avm1Value::Undefined);
+    };
+    let lx = local.x.to_pixels();
+    let ly = local.y.to_pixels();
+    if lx < 0.0 || lx > w || ly < 0.0 || ly > h {
+        return Ok(Avm1Value::Undefined);
+    }
+    let delta = args
+        .first()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0);
+    if delta.abs() < f64::EPSILON {
+        return Ok(Avm1Value::Undefined);
+    }
+    let get_str = |act: &mut Avm1Activation<'_, 'gc>, k: &str| {
+        this.get(AvmString::new_utf8(act.gc(), k), act)
+            .ok()
+            .and_then(|v| v.coerce_to_string(act).ok())
+            .map(|s| s.to_utf8_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let menu_id = get_str(activation, "__ohMenuId");
+    let widget_id = get_str(activation, "__ohWidgetId");
+    emit_custom_event(
+        activation,
+        &menu_id,
+        &widget_id,
+        "wheel",
+        Avm1Value::Number(delta),
+    );
+    Ok(Avm1Value::Undefined)
+}
+
+fn register_mouse_wheel_listener<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    menu_id: &str,
+    widget_id: &str,
+    target: Avm1Object<'gc>,
+) {
+    let Some(mouse_obj) = avm1_object_at_path(activation, "Mouse") else {
+        return;
+    };
+    let listener = Avm1Object::new(
+        &activation.context.strings,
+        Some(activation.prototypes().object),
+    );
+    set_listener_metadata(
+        activation,
+        listener,
+        menu_id,
+        widget_id,
+        "wheel",
+        "arg0",
+        None,
+        Some(target),
+    );
+    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+    let fn_proto = activation.resolve_prototype([fn_key]);
+    let wheel_fn = FunctionObject::native(mouse_wheel_hit_handler).build(
+        activation.strings(),
+        fn_proto,
+        None,
+    );
+    let _ = listener.set(
+        AvmString::new_utf8(activation.gc(), "onMouseWheel"),
+        Avm1Value::Object(wheel_fn),
+        activation,
+    );
+    let _ = mouse_obj.call_method(
+        AvmString::new_utf8(activation.gc(), "addListener"),
+        &[Avm1Value::Object(listener)],
+        activation,
+        ExecutionReason::Special,
+    );
+
+    let menu_path = format!("_root.{HOST_NAME}.{menu_id}");
+    if let Some(menu_obj) = avm1_object_at_path(activation, &menu_path) {
+        let list_k = AvmString::new_utf8(activation.gc(), "__ohMouseListeners");
+        let list = menu_obj
+            .get(list_k, activation)
+            .ok()
+            .and_then(|v| v.as_object(activation))
+            .unwrap_or_else(|| {
+                let arr = Avm1ArrayBuilder::new(activation).with([]);
+                let _ = menu_obj.set(list_k, Avm1Value::Object(arr), activation);
+                arr
+            });
+        let _ = list.call_method(
+            AvmString::new_utf8(activation.gc(), "push"),
+            &[Avm1Value::Object(listener)],
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+}
+
+fn cleanup_mouse_listeners<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    menu_obj: Avm1Object<'gc>,
+) {
+    let Some(mouse_obj) = avm1_object_at_path(activation, "Mouse") else {
+        return;
+    };
+    let list_k = AvmString::new_utf8(activation.gc(), "__ohMouseListeners");
+    if let Ok(list_val) = menu_obj.get(list_k, activation)
+        && let Some(list) = list_val.as_object(activation)
+        && let Ok(len_val) = list.get(AvmString::new_utf8(activation.gc(), "length"), activation)
+        && let Ok(len) = len_val.coerce_to_f64(activation)
+    {
+        let n = (len.max(0.0) as usize).min(256);
+        for i in 0..n {
+            if let Ok(item) =
+                list.get(AvmString::new_utf8(activation.gc(), &i.to_string()), activation)
+            {
+                let _ = mouse_obj.call_method(
+                    AvmString::new_utf8(activation.gc(), "removeListener"),
+                    &[item],
+                    activation,
+                    ExecutionReason::Special,
+                );
+            }
+        }
+    }
+    let _ = menu_obj.delete(activation, list_k);
+}
+
+fn viewport_press_handler<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    let _ = this.set(
+        AvmString::new_utf8(activation.gc(), "__ohDragging"),
+        Avm1Value::Bool(true),
+        activation,
+    );
+    let x = activation.context.mouse_position.x.to_pixels();
+    let y = activation.context.mouse_position.y.to_pixels();
+    let _ = this.set(
+        AvmString::new_utf8(activation.gc(), "__ohLastX"),
+        Avm1Value::Number(x),
+        activation,
+    );
+    let _ = this.set(
+        AvmString::new_utf8(activation.gc(), "__ohLastY"),
+        Avm1Value::Number(y),
+        activation,
+    );
+    Ok(Avm1Value::Undefined)
+}
+
+fn viewport_mouse_move_handler<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    let dragging = this
+        .get(
+            AvmString::new_utf8(activation.gc(), "__ohDragging"),
+            activation,
+        )
+        .is_ok_and(|v| v.as_bool(activation.swf_version()));
+    if !dragging {
+        return Ok(Avm1Value::Undefined);
+    }
+    let cur_x = activation.context.mouse_position.x.to_pixels();
+    let cur_y = activation.context.mouse_position.y.to_pixels();
+    let last_x = this
+        .get(AvmString::new_utf8(activation.gc(), "__ohLastX"), activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(cur_x);
+    let last_y = this
+        .get(AvmString::new_utf8(activation.gc(), "__ohLastY"), activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(cur_y);
+    let _ = this.set(
+        AvmString::new_utf8(activation.gc(), "__ohLastX"),
+        Avm1Value::Number(cur_x),
+        activation,
+    );
+    let _ = this.set(
+        AvmString::new_utf8(activation.gc(), "__ohLastY"),
+        Avm1Value::Number(cur_y),
+        activation,
+    );
+    let dx = cur_x - last_x;
+    let dy = cur_y - last_y;
+    if dx.abs() < 1e-3 && dy.abs() < 1e-3 {
+        return Ok(Avm1Value::Undefined);
+    }
+    let get_str = |act: &mut Avm1Activation<'_, 'gc>, k: &str| {
+        this.get(AvmString::new_utf8(act.gc(), k), act)
+            .ok()
+            .and_then(|v| v.coerce_to_string(act).ok())
+            .map(|s| s.to_utf8_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let menu_id = get_str(activation, "__ohMenuId");
+    let widget_id = get_str(activation, "__ohWidgetId");
+    let payload = Avm1Object::new(
+        &activation.context.strings,
+        Some(activation.prototypes().object),
+    );
+    let _ = payload.set(
+        AvmString::new_utf8(activation.gc(), "dx"),
+        Avm1Value::Number(dx),
+        activation,
+    );
+    let _ = payload.set(
+        AvmString::new_utf8(activation.gc(), "dy"),
+        Avm1Value::Number(dy),
+        activation,
+    );
+    emit_custom_event(
+        activation,
+        &menu_id,
+        &widget_id,
+        "drag",
+        Avm1Value::Object(payload),
+    );
+    Ok(Avm1Value::Undefined)
+}
+
+fn viewport_release_handler<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    let _ = this.set(
+        AvmString::new_utf8(activation.gc(), "__ohDragging"),
+        Avm1Value::Bool(false),
+        activation,
+    );
+    Ok(Avm1Value::Undefined)
+}
+
+fn slider_knob_release_wrapper<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    if let Ok(orig) = this.get(
+        AvmString::new_utf8(activation.gc(), "__ohOrigRelease"),
+        activation,
+    ) && orig.as_object(activation).is_some()
+    {
+        let _ = this.call_method(
+            AvmString::new_utf8(activation.gc(), "__ohOrigRelease"),
+            args,
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+    widget_event_handler(activation, this, args)
+}
+
+fn slider_knob_release_outside_wrapper<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    if let Ok(orig) = this.get(
+        AvmString::new_utf8(activation.gc(), "__ohOrigReleaseOutside"),
+        activation,
+    ) && orig.as_object(activation).is_some()
+    {
+        let _ = this.call_method(
+            AvmString::new_utf8(activation.gc(), "__ohOrigReleaseOutside"),
+            args,
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+    widget_event_handler(activation, this, args)
+}
+
+fn draw_rect_clip<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    clip: Avm1Object<'gc>,
+    w: f64,
+    h: f64,
+    fill_rgb: Option<(u32, f64)>,
+    border: Option<(f64, u32, f64)>,
+) {
+    let _ = clip.call_method(
+        AvmString::new_utf8(activation.gc(), "clear"),
+        &[],
+        activation,
+        ExecutionReason::Special,
+    );
+    if let Some((thickness, rgb, alpha)) = border {
+        let _ = clip.call_method(
+            AvmString::new_utf8(activation.gc(), "lineStyle"),
+            &[
+                Avm1Value::Number(thickness),
+                Avm1Value::Number(f64::from(rgb & 0xFFFFFF)),
+                Avm1Value::Number(alpha),
+            ],
+            activation,
+            ExecutionReason::Special,
+        );
+    } else {
+        let _ = clip.call_method(
+            AvmString::new_utf8(activation.gc(), "lineStyle"),
+            &[],
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+    if let Some((rgb, alpha)) = fill_rgb {
+        let _ = clip.call_method(
+            AvmString::new_utf8(activation.gc(), "beginFill"),
+            &[
+                Avm1Value::Number(f64::from(rgb & 0xFFFFFF)),
+                Avm1Value::Number(alpha),
+            ],
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+    let _ = clip.call_method(
+        AvmString::new_utf8(activation.gc(), "moveTo"),
+        &[Avm1Value::Number(0.0), Avm1Value::Number(0.0)],
+        activation,
+        ExecutionReason::Special,
+    );
+    let _ = clip.call_method(
+        AvmString::new_utf8(activation.gc(), "lineTo"),
+        &[Avm1Value::Number(w), Avm1Value::Number(0.0)],
+        activation,
+        ExecutionReason::Special,
+    );
+    let _ = clip.call_method(
+        AvmString::new_utf8(activation.gc(), "lineTo"),
+        &[Avm1Value::Number(w), Avm1Value::Number(h)],
+        activation,
+        ExecutionReason::Special,
+    );
+    let _ = clip.call_method(
+        AvmString::new_utf8(activation.gc(), "lineTo"),
+        &[Avm1Value::Number(0.0), Avm1Value::Number(h)],
+        activation,
+        ExecutionReason::Special,
+    );
+    let _ = clip.call_method(
+        AvmString::new_utf8(activation.gc(), "lineTo"),
+        &[Avm1Value::Number(0.0), Avm1Value::Number(0.0)],
+        activation,
+        ExecutionReason::Special,
+    );
+    if fill_rgb.is_some() {
+        let _ = clip.call_method(
+            AvmString::new_utf8(activation.gc(), "endFill"),
+            &[],
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+}
+
+fn draw_color_swatch<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    clip: Avm1Object<'gc>,
+    w: f64,
+    h: f64,
+    rgb: u32,
+    selected: bool,
+) {
+    let _ = clip.set(
+        AvmString::new_utf8(activation.gc(), "__ohRgb"),
+        Avm1Value::Number(f64::from(rgb & 0xFFFFFF)),
+        activation,
+    );
+    let _ = clip.set(
+        AvmString::new_utf8(activation.gc(), "__ohSelected"),
+        Avm1Value::Bool(selected),
+        activation,
+    );
+    let border = if selected {
+        (2.0, 0xFFD700, 100.0)
+    } else {
+        (1.0, 0x2F6690, 100.0)
+    };
+    draw_rect_clip(
+        activation,
+        clip,
+        w,
+        h,
+        Some((rgb, 100.0)),
+        Some(border),
+    );
+}
+
+fn draw_color_grid<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    grid: Avm1Object<'gc>,
+    menu_id: &str,
+    widget_id: &str,
+    w: f64,
+    h: f64,
+    cols: u32,
+    rows: u32,
+    colors: &[u32],
+    selected: Option<i32>,
+) {
+    let prev_count = grid
+        .get(
+            AvmString::new_utf8(activation.gc(), "__ohCellCount"),
+            activation,
+        )
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| (v as usize).min(512))
+        .unwrap_or(0);
+    for i in 0..prev_count {
+        let cell_name = format!("__cell_{i}");
+        if let Ok(cell_val) = grid.get(AvmString::new_utf8(activation.gc(), &cell_name), activation)
+            && let Some(cell) = cell_val.as_object(activation)
+        {
+            let _ = cell.call_method(
+                AvmString::new_utf8(activation.gc(), "removeMovieClip"),
+                &[],
+                activation,
+                ExecutionReason::Special,
+            );
+        }
+    }
+
+    let cols = cols.max(1) as usize;
+    let rows = rows.max(1) as usize;
+    let max_cells = cols.saturating_mul(rows).min(colors.len()).min(512);
+    let cell_w = (w / cols as f64).max(4.0);
+    let cell_h = (h / rows as f64).max(4.0);
+    let draw_w = (cell_w - 2.0).max(2.0);
+    let draw_h = (cell_h - 2.0).max(2.0);
+
+    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+    let fn_proto = activation.resolve_prototype([fn_key]);
+    let release_fn =
+        FunctionObject::native(widget_event_handler).build(activation.strings(), fn_proto, None);
+
+    for (i, &rgb) in colors.iter().take(max_cells).enumerate() {
+        let col = i % cols;
+        let row = i / cols;
+        let cell_name = format!("__cell_{i}");
+        let Some(cell) = create_empty_clip(activation, grid, &cell_name) else {
+            continue;
+        };
+        let _ = cell.set(
+            AvmString::new_utf8(activation.gc(), "_x"),
+            Avm1Value::Number(col as f64 * cell_w + 1.0),
+            activation,
+        );
+        let _ = cell.set(
+            AvmString::new_utf8(activation.gc(), "_y"),
+            Avm1Value::Number(row as f64 * cell_h + 1.0),
+            activation,
+        );
+        let is_sel = selected == Some(i as i32);
+        let border = if is_sel {
+            (2.0, 0xFFD700, 100.0)
+        } else {
+            (1.0, 0x1E3A54, 100.0)
+        };
+        draw_rect_clip(
+            activation,
+            cell,
+            draw_w,
+            draw_h,
+            Some((rgb, 100.0)),
+            Some(border),
+        );
+        let _ = cell.set(
+            AvmString::new_utf8(activation.gc(), "useHandCursor"),
+            Avm1Value::Bool(true),
+            activation,
+        );
+        set_listener_metadata(
+            activation,
+            cell,
+            menu_id,
+            widget_id,
+            "row_select",
+            "radio_index",
+            None,
+            Some(cell),
+        );
+        let _ = cell.set(
+            AvmString::new_utf8(activation.gc(), "__ohRadioIndex"),
+            Avm1Value::Number(i as f64),
+            activation,
+        );
+        let _ = cell.set(
+            AvmString::new_utf8(activation.gc(), "onRelease"),
+            Avm1Value::Object(release_fn),
+            activation,
+        );
+    }
+
+    let _ = grid.set(
+        AvmString::new_utf8(activation.gc(), "__ohCellCount"),
+        Avm1Value::Number(max_cells as f64),
+        activation,
+    );
+}
+
+fn load_viewport_bitmap<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    viewport: Avm1Object<'gc>,
+    image_url: &str,
+    w: f64,
+    h: f64,
+) {
+    if image_url.is_empty() {
+        return;
+    }
+    let bmp_clip_k = AvmString::new_utf8(activation.gc(), "__ohViewportBmp");
+    let bmp_clip = viewport
+        .get(bmp_clip_k, activation)
+        .ok()
+        .and_then(|v| v.as_object(activation))
+        .or_else(|| create_empty_clip(activation, viewport, "__ohViewportBmp"));
+    let Some(bmp_clip) = bmp_clip else {
+        return;
+    };
+
+    let url_val = Avm1Value::String(AvmString::new_utf8(activation.gc(), image_url));
+    if let Some(bd_cls) = avm1_object_at_path(activation, "flash.display.BitmapData")
+        && let Ok(bmp_val) = bd_cls.call_method(
+            AvmString::new_utf8(activation.gc(), "loadBitmap"),
+            &[url_val],
+            activation,
+            ExecutionReason::Special,
+        )
+        && bmp_val.as_object(activation).is_some()
+    {
+        let _ = bmp_clip.call_method(
+            AvmString::new_utf8(activation.gc(), "attachBitmap"),
+            &[
+                bmp_val,
+                Avm1Value::Number(1.0),
+                Avm1Value::String(AvmString::new_utf8(activation.gc(), "auto")),
+                Avm1Value::Bool(true),
+            ],
+            activation,
+            ExecutionReason::Special,
+        );
+        let _ = bmp_clip.set(
+            AvmString::new_utf8(activation.gc(), "_width"),
+            Avm1Value::Number(w),
+            activation,
+        );
+        let _ = bmp_clip.set(
+            AvmString::new_utf8(activation.gc(), "_height"),
+            Avm1Value::Number(h),
+            activation,
+        );
+    } else {
+        let _ = bmp_clip.call_method(
+            AvmString::new_utf8(activation.gc(), "loadMovie"),
+            &[url_val],
+            activation,
+            ExecutionReason::Special,
+        );
+    }
+}
+
+fn update_selection_border<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    widget: Avm1Object<'gc>,
+    selected: bool,
+) {
+    let border_k = AvmString::new_utf8(activation.gc(), "__ohSelBorder");
+    let existing = widget
+        .get(border_k, activation)
+        .ok()
+        .and_then(|v| v.as_object(activation));
+    if !selected {
+        if let Some(b) = existing {
+            let _ = b.set(
+                AvmString::new_utf8(activation.gc(), "_visible"),
+                Avm1Value::Bool(false),
+                activation,
+            );
+        }
+        return;
+    }
+    let w = widget
+        .get(AvmString::new_utf8(activation.gc(), "__ohWidth"), activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(36.0);
+    let h = widget
+        .get(AvmString::new_utf8(activation.gc(), "__ohHeight"), activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(activation).ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(36.0);
+    if let Some(b) = existing.or_else(|| create_empty_clip(activation, widget, "__ohSelBorder")) {
+        draw_rect_clip(activation, b, w, h, None, Some((2.0, 0xFFD700, 100.0)));
+        let _ = b.set(
+            AvmString::new_utf8(activation.gc(), "_visible"),
+            Avm1Value::Bool(true),
+            activation,
+        );
+    }
+}
+
 fn bind_clik_event<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     widget: Avm1Object<'gc>,
@@ -1498,6 +2232,17 @@ pub fn ensure_custom_menu_host(context: &mut UpdateContext<'_>, manifest_url: &s
         return false;
     }
 
+    if let Ok(old_m_val) = host.get(AvmString::new_utf8(activation.gc(), "manifest"), &mut activation)
+        && let Some(old_m) = old_m_val.as_object(&mut activation)
+    {
+        let _ = old_m.call_method(
+            AvmString::new_utf8(activation.gc(), "removeMovieClip"),
+            &[],
+            &mut activation,
+            ExecutionReason::Special,
+        );
+    }
+
     let Some(manifest_clip) = create_empty_clip(&mut activation, host, "manifest") else {
         return false;
     };
@@ -1530,6 +2275,16 @@ pub fn ensure_custom_menu_host(context: &mut UpdateContext<'_>, manifest_url: &s
     let _ = listener.set(
         AvmString::new_utf8(activation.gc(), "onLoadInit"),
         Avm1Value::Object(on_init_fn),
+        &mut activation,
+    );
+    let on_err_fn = FunctionObject::native(manifest_on_load_error).build(
+        activation.strings(),
+        fn_proto,
+        None,
+    );
+    let _ = listener.set(
+        AvmString::new_utf8(activation.gc(), "onLoadError"),
+        Avm1Value::Object(on_err_fn),
         &mut activation,
     );
     let _ = mcl.call_method(
@@ -1603,9 +2358,91 @@ pub fn mount_custom_menu(
     let Some(host) = get_or_create_host(&mut activation) else {
         return Err("Failed to create _root.openheroMenuHost".to_string());
     };
+
+    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+    let fn_proto = activation.resolve_prototype([fn_key]);
+    let noop_fn =
+        FunctionObject::native(noop_press_handler).build(activation.strings(), fn_proto, None);
+
+    // Optional modal blocker mounted on `host` directly below `menu_clip` so
+    // dragging `menu_clip` does not move the blocker off-screen.
+    let mut modal_blocker: Option<Avm1Object<'_>> = None;
+    if modal {
+        let blocker_name = format!("__ohModalBlocker_{menu_id}");
+        if let Some(blocker) = attach_clip(&mut activation, host, "disabled", &blocker_name) {
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "_x"),
+                Avm1Value::Number(0.0),
+                &mut activation,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "_y"),
+                Avm1Value::Number(0.0),
+                &mut activation,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "_width"),
+                Avm1Value::Number(f64::from(stage_w)),
+                &mut activation,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "_height"),
+                Avm1Value::Number(f64::from(stage_h)),
+                &mut activation,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "useHandCursor"),
+                Avm1Value::Bool(false),
+                &mut activation,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "onPress"),
+                Avm1Value::Object(noop_fn),
+                &mut activation,
+            );
+            modal_blocker = Some(blocker);
+        } else if let Some(blocker) = create_empty_clip(&mut activation, host, &blocker_name) {
+            draw_rect_clip(
+                &mut activation,
+                blocker,
+                f64::from(stage_w),
+                f64::from(stage_h),
+                Some((0, 0.0)),
+                None,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "useHandCursor"),
+                Avm1Value::Bool(false),
+                &mut activation,
+            );
+            let _ = blocker.set(
+                AvmString::new_utf8(activation.gc(), "onPress"),
+                Avm1Value::Object(noop_fn),
+                &mut activation,
+            );
+            modal_blocker = Some(blocker);
+        }
+    }
+
     let Some(menu_clip) = create_empty_clip(&mut activation, host, menu_id) else {
+        if let Some(blocker) = modal_blocker {
+            let _ = blocker.call_method(
+                AvmString::new_utf8(activation.gc(), "removeMovieClip"),
+                &[],
+                &mut activation,
+                ExecutionReason::Special,
+            );
+        }
         return Err(format!("Failed to create menu clip {menu_id}"));
     };
+
+    if let Some(blocker) = modal_blocker {
+        let _ = menu_clip.set(
+            AvmString::new_utf8(activation.gc(), "__ohModalBlocker"),
+            Avm1Value::Object(blocker),
+            &mut activation,
+        );
+    }
 
     let _ = menu_clip.set(
         AvmString::new_utf8(activation.gc(), "__ohCustomWindow"),
@@ -1642,47 +2479,6 @@ pub fn mount_custom_menu(
         Avm1Value::Number(pos_y),
         &mut activation,
     );
-
-    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
-    let fn_proto = activation.resolve_prototype([fn_key]);
-    let noop_fn =
-        FunctionObject::native(noop_press_handler).build(activation.strings(), fn_proto, None);
-
-    // Optional modal blocker
-    if modal {
-        if let Some(blocker) = attach_clip(&mut activation, menu_clip, "disabled", "__ohModalBlocker") {
-            let _ = blocker.set(
-                AvmString::new_utf8(activation.gc(), "_x"),
-                Avm1Value::Number(-pos_x),
-                &mut activation,
-            );
-            let _ = blocker.set(
-                AvmString::new_utf8(activation.gc(), "_y"),
-                Avm1Value::Number(-pos_y),
-                &mut activation,
-            );
-            let _ = blocker.set(
-                AvmString::new_utf8(activation.gc(), "_width"),
-                Avm1Value::Number(f64::from(stage_w)),
-                &mut activation,
-            );
-            let _ = blocker.set(
-                AvmString::new_utf8(activation.gc(), "_height"),
-                Avm1Value::Number(f64::from(stage_h)),
-                &mut activation,
-            );
-            let _ = blocker.set(
-                AvmString::new_utf8(activation.gc(), "useHandCursor"),
-                Avm1Value::Bool(false),
-                &mut activation,
-            );
-            let _ = blocker.set(
-                AvmString::new_utf8(activation.gc(), "onPress"),
-                Avm1Value::Object(noop_fn),
-                &mut activation,
-            );
-        }
-    }
 
     // Invisible background hit-catcher so mouse_hits_stage() returns true (FA-44)
     if let Some(hit_catcher) = create_empty_clip(&mut activation, menu_clip, "__ohHitCatcher") {
@@ -2424,6 +3220,66 @@ fn mount_widget<'gc>(
                     activation,
                     ExecutionReason::Special,
                 );
+                if let Ok(knob_val) =
+                    s.get(AvmString::new_utf8(activation.gc(), "mc_knobButton"), activation)
+                    && let Some(knob) = knob_val.as_object(activation)
+                {
+                    set_listener_metadata(
+                        activation,
+                        knob,
+                        menu_id,
+                        &id,
+                        "release",
+                        "value",
+                        None,
+                        Some(s),
+                    );
+                    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+                    let fn_proto = activation.resolve_prototype([fn_key]);
+                    if let Ok(orig_rel) =
+                        knob.get(AvmString::new_utf8(activation.gc(), "onRelease"), activation)
+                        && orig_rel.as_object(activation).is_some()
+                    {
+                        let _ = knob.set(
+                            AvmString::new_utf8(activation.gc(), "__ohOrigRelease"),
+                            orig_rel,
+                            activation,
+                        );
+                    }
+                    let rel_fn = FunctionObject::native(slider_knob_release_wrapper).build(
+                        activation.strings(),
+                        fn_proto,
+                        None,
+                    );
+                    let _ = knob.set(
+                        AvmString::new_utf8(activation.gc(), "onRelease"),
+                        Avm1Value::Object(rel_fn),
+                        activation,
+                    );
+
+                    if let Ok(orig_rel_out) = knob.get(
+                        AvmString::new_utf8(activation.gc(), "onReleaseOutside"),
+                        activation,
+                    ) && orig_rel_out.as_object(activation).is_some()
+                    {
+                        let _ = knob.set(
+                            AvmString::new_utf8(activation.gc(), "__ohOrigReleaseOutside"),
+                            orig_rel_out,
+                            activation,
+                        );
+                    }
+                    let rel_out_fn =
+                        FunctionObject::native(slider_knob_release_outside_wrapper).build(
+                            activation.strings(),
+                            fn_proto,
+                            None,
+                        );
+                    let _ = knob.set(
+                        AvmString::new_utf8(activation.gc(), "onReleaseOutside"),
+                        Avm1Value::Object(rel_out_fn),
+                        activation,
+                    );
+                }
             }
             sl
         }
@@ -2937,14 +3793,28 @@ fn mount_widget<'gc>(
             }
             pb
         }
-        "IconSlot" => {
+        "IconSlot" | "icon_slot" => {
             let image_url = obj_str(map, "image_url").unwrap_or("");
             let quality = obj_u32(map, "quality").unwrap_or(0);
             let count = obj_u32(map, "count").unwrap_or(1);
+            let clickable = obj_bool(map, "clickable").unwrap_or(false);
+            let label = obj_str(map, "label").unwrap_or("");
+            let selected = obj_bool(map, "selected").unwrap_or(false);
+            let alpha = obj_f64(map, "alpha");
             let slot = attach_clip(activation, parent, "IconSlot", &id)
                 .or_else(|| attach_clip(activation, parent, "ConversionSlot", &id));
             if let Some(s) = slot {
                 set_clip_pos_and_size(activation, s, x, y, w, h);
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                    Avm1Value::Number(w),
+                    activation,
+                );
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                    Avm1Value::Number(h),
+                    activation,
+                );
                 if !image_url.is_empty() {
                     apply_icon_slot_image(activation, s, image_url);
                 }
@@ -2963,6 +3833,60 @@ fn mount_widget<'gc>(
                     let _ = s.set(
                         AvmString::new_utf8(activation.gc(), "quality"),
                         Avm1Value::Number(f64::from(quality)),
+                        activation,
+                    );
+                }
+                if clickable {
+                    let _ = s.set(
+                        AvmString::new_utf8(activation.gc(), "useHandCursor"),
+                        Avm1Value::Bool(true),
+                        activation,
+                    );
+                    bind_button_click_or_release(activation, s, menu_id, &id, "click", None);
+                }
+                if !label.is_empty() {
+                    let depth = next_depth(activation, s);
+                    if let Ok(tf_val) = s.call_method(
+                        AvmString::new_utf8(activation.gc(), "createTextField"),
+                        &[
+                            Avm1Value::String(AvmString::new_utf8(
+                                activation.gc(),
+                                "__ohSlotLabel",
+                            )),
+                            depth,
+                            Avm1Value::Number(0.0),
+                            Avm1Value::Number((h - 16.0).max(0.0)),
+                            Avm1Value::Number(w.max(40.0)),
+                            Avm1Value::Number(18.0),
+                        ],
+                        activation,
+                        ExecutionReason::Special,
+                    ) && let Some(tf) = tf_val.as_object(activation)
+                    {
+                        let _ = tf.set(
+                            AvmString::new_utf8(activation.gc(), "selectable"),
+                            Avm1Value::Bool(false),
+                            activation,
+                        );
+                        let _ = tf.set(
+                            AvmString::new_utf8(activation.gc(), "textColor"),
+                            Avm1Value::Number(f64::from(0xD8E6F2)),
+                            activation,
+                        );
+                        let _ = tf.set(
+                            AvmString::new_utf8(activation.gc(), "text"),
+                            Avm1Value::String(AvmString::new_utf8(activation.gc(), label)),
+                            activation,
+                        );
+                    }
+                }
+                if selected {
+                    update_selection_border(activation, s, true);
+                }
+                if let Some(a) = alpha {
+                    let _ = s.set(
+                        AvmString::new_utf8(activation.gc(), "_alpha"),
+                        Avm1Value::Number(a.clamp(0.0, 100.0)),
                         activation,
                     );
                 }
@@ -2986,8 +3910,182 @@ fn mount_widget<'gc>(
             }
             div
         }
-        "Container" => {
+        "Viewport" | "viewport" => {
+            let image_url = obj_str(map, "image_url").unwrap_or("");
+            let vp = create_empty_clip(activation, parent, &id);
+            if let Some(v) = vp {
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "_x"),
+                    Avm1Value::Number(x),
+                    activation,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "_y"),
+                    Avm1Value::Number(y),
+                    activation,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                    Avm1Value::Number(w),
+                    activation,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                    Avm1Value::Number(h),
+                    activation,
+                );
+                draw_rect_clip(activation, v, w, h, Some((0, 0.0)), None);
+                load_viewport_bitmap(activation, v, image_url, w, h);
+
+                set_listener_metadata(
+                    activation,
+                    v,
+                    menu_id,
+                    &id,
+                    "drag",
+                    "null",
+                    None,
+                    Some(v),
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "useHandCursor"),
+                    Avm1Value::Bool(false),
+                    activation,
+                );
+                let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+                let fn_proto = activation.resolve_prototype([fn_key]);
+                let press_fn = FunctionObject::native(viewport_press_handler).build(
+                    activation.strings(),
+                    fn_proto,
+                    None,
+                );
+                let move_fn = FunctionObject::native(viewport_mouse_move_handler).build(
+                    activation.strings(),
+                    fn_proto,
+                    None,
+                );
+                let release_fn = FunctionObject::native(viewport_release_handler).build(
+                    activation.strings(),
+                    fn_proto,
+                    None,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "onPress"),
+                    Avm1Value::Object(press_fn),
+                    activation,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "onMouseMove"),
+                    Avm1Value::Object(move_fn),
+                    activation,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "onRelease"),
+                    Avm1Value::Object(release_fn),
+                    activation,
+                );
+                let _ = v.set(
+                    AvmString::new_utf8(activation.gc(), "onReleaseOutside"),
+                    Avm1Value::Object(release_fn),
+                    activation,
+                );
+                register_mouse_wheel_listener(activation, menu_id, &id, v);
+            }
+            vp
+        }
+        "ColorSwatch" | "color_swatch" => {
+            let rgb = obj_u32(map, "rgb").unwrap_or(0);
+            let selected = obj_bool(map, "selected").unwrap_or(false);
+            let clickable = obj_bool(map, "clickable").unwrap_or(false);
+            let sw = create_empty_clip(activation, parent, &id);
+            if let Some(s) = sw {
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "_x"),
+                    Avm1Value::Number(x),
+                    activation,
+                );
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "_y"),
+                    Avm1Value::Number(y),
+                    activation,
+                );
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                    Avm1Value::Number(w),
+                    activation,
+                );
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                    Avm1Value::Number(h),
+                    activation,
+                );
+                draw_color_swatch(activation, s, w, h, rgb, selected);
+                let _ = s.set(
+                    AvmString::new_utf8(activation.gc(), "useHandCursor"),
+                    Avm1Value::Bool(clickable),
+                    activation,
+                );
+                if clickable {
+                    bind_button_click_or_release(activation, s, menu_id, &id, "click", None);
+                }
+            }
+            sw
+        }
+        "ColorGrid" | "color_grid" => {
+            let cols = obj_u32(map, "cols").unwrap_or(1).max(1);
+            let rows = obj_u32(map, "rows").unwrap_or(1).max(1);
+            let colors = obj_u32_list(map, "colors");
+            let selected = obj_i32(map, "selected");
+            let cg = create_empty_clip(activation, parent, &id);
+            if let Some(g) = cg {
+                let _ = g.set(
+                    AvmString::new_utf8(activation.gc(), "_x"),
+                    Avm1Value::Number(x),
+                    activation,
+                );
+                let _ = g.set(
+                    AvmString::new_utf8(activation.gc(), "_y"),
+                    Avm1Value::Number(y),
+                    activation,
+                );
+                let _ = g.set(
+                    AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                    Avm1Value::Number(w),
+                    activation,
+                );
+                let _ = g.set(
+                    AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                    Avm1Value::Number(h),
+                    activation,
+                );
+                let _ = g.set(
+                    AvmString::new_utf8(activation.gc(), "__ohCols"),
+                    Avm1Value::Number(f64::from(cols)),
+                    activation,
+                );
+                let _ = g.set(
+                    AvmString::new_utf8(activation.gc(), "__ohRows"),
+                    Avm1Value::Number(f64::from(rows)),
+                    activation,
+                );
+                draw_color_grid(
+                    activation,
+                    g,
+                    menu_id,
+                    &id,
+                    w,
+                    h,
+                    cols,
+                    rows,
+                    &colors,
+                    selected,
+                );
+            }
+            cg
+        }
+        "Container" | "container" => {
             let visible = obj_bool(map, "visible").unwrap_or(true);
+            let wheel_events = obj_bool(map, "wheel_events").unwrap_or(false);
             let sub_children = obj_list(map, "children").unwrap_or(&[]);
             let cont = create_empty_clip(activation, parent, &id);
             if let Some(c) = cont {
@@ -3006,6 +4104,19 @@ fn mount_widget<'gc>(
                     Avm1Value::Bool(visible),
                     activation,
                 );
+                let _ = c.set(
+                    AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                    Avm1Value::Number(w),
+                    activation,
+                );
+                let _ = c.set(
+                    AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                    Avm1Value::Number(h),
+                    activation,
+                );
+                if wheel_events {
+                    register_mouse_wheel_listener(activation, menu_id, &id, c);
+                }
                 for (i, sub) in sub_children.iter().enumerate() {
                     let is_dropdown = matches!(sub, Value::Object(m) if obj_str(m, "kind") == Some("Dropdown"));
                     if !is_dropdown {
@@ -3180,6 +4291,17 @@ pub fn patch_custom_menu(
                 ) && let Some(tf) = tf_val.as_object(&mut activation)
                 {
                     let _ = tf.set(
+                        AvmString::new_utf8(activation.gc(), "text"),
+                        avm_s,
+                        &mut activation,
+                    );
+                }
+                if let Ok(slot_tf_val) = widget.get(
+                    AvmString::new_utf8(activation.gc(), "__ohSlotLabel"),
+                    &mut activation,
+                ) && let Some(slot_tf) = slot_tf_val.as_object(&mut activation)
+                {
+                    let _ = slot_tf.set(
                         AvmString::new_utf8(activation.gc(), "text"),
                         avm_s,
                         &mut activation,
@@ -3362,8 +4484,36 @@ pub fn patch_custom_menu(
             }
             "SetRows" => {
                 let rows = obj_list(&map, "rows").unwrap_or(&[]);
-                let dp = Avm1ArrayBuilder::new(&mut activation)
-                    .with(rows.iter().map(|v| value_to_avm1(&mut activation, v)));
+                let is_dropdown = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohDropdownWidth"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .is_some_and(|v| v.is_finite());
+                let dp = Avm1ArrayBuilder::new(&mut activation).with(
+                    rows.iter().enumerate().map(|(idx, v)| match v {
+                        Value::String(s) if is_dropdown => {
+                            let obj = Avm1Object::new(
+                                &activation.context.strings,
+                                Some(activation.prototypes().object),
+                            );
+                            let _ = obj.set(
+                                AvmString::new_utf8(activation.gc(), "label"),
+                                Avm1Value::String(AvmString::new_utf8(activation.gc(), s)),
+                                &mut activation,
+                            );
+                            let _ = obj.set(
+                                AvmString::new_utf8(activation.gc(), "data"),
+                                Avm1Value::Number(idx as f64),
+                                &mut activation,
+                            );
+                            Avm1Value::Object(obj)
+                        }
+                        _ => value_to_avm1(&mut activation, v),
+                    }),
+                );
                 let dp_val: Avm1Value<'_> = dp.into();
                 let _ = widget.set(
                     AvmString::new_utf8(activation.gc(), "dataProvider"),
@@ -3438,13 +4588,278 @@ pub fn patch_custom_menu(
             }
             "SetImage" => {
                 let image_url = obj_str(&map, "image_url").unwrap_or("");
-                apply_icon_slot_image(&mut activation, widget, image_url);
+                let is_viewport = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohViewportBmp"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.as_object(&mut activation))
+                    .is_some();
+                if is_viewport {
+                    let w = widget
+                        .get(
+                            AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                            &mut activation,
+                        )
+                        .ok()
+                        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(100.0);
+                    let h = widget
+                        .get(
+                            AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                            &mut activation,
+                        )
+                        .ok()
+                        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(100.0);
+                    load_viewport_bitmap(&mut activation, widget, image_url, w, h);
+                } else {
+                    apply_icon_slot_image(&mut activation, widget, image_url);
+                }
                 applied += 1;
             }
             "SetProgress" => {
                 let fraction = obj_f64(&map, "fraction").unwrap_or(0.0);
                 let tint_rgb = obj_u32(&map, "tint_rgb");
                 apply_progress_bar_state(&mut activation, widget, fraction, tint_rgb);
+                applied += 1;
+            }
+            "SetColor" | "set_color" => {
+                let rgb = obj_u32(&map, "rgb").unwrap_or(0);
+                let selected = obj_bool(&map, "selected").unwrap_or_else(|| {
+                    widget
+                        .get(
+                            AvmString::new_utf8(activation.gc(), "__ohSelected"),
+                            &mut activation,
+                        )
+                        .is_ok_and(|v| v.as_bool(activation.swf_version()))
+                });
+                let w = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(32.0);
+                let h = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(32.0);
+                draw_color_swatch(&mut activation, widget, w, h, rgb, selected);
+                applied += 1;
+            }
+            "SetColors" | "set_colors" => {
+                let colors = obj_u32_list(&map, "colors");
+                let selected = obj_i32(&map, "selected");
+                let w = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(100.0);
+                let h = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(100.0);
+                let cols = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohCols"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .filter(|v| v.is_finite() && *v >= 1.0)
+                    .map(|v| v as u32)
+                    .unwrap_or(1);
+                let rows = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohRows"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .filter(|v| v.is_finite() && *v >= 1.0)
+                    .map(|v| v as u32)
+                    .unwrap_or(1);
+                draw_color_grid(
+                    &mut activation,
+                    widget,
+                    menu_id,
+                    widget_id,
+                    w,
+                    h,
+                    cols,
+                    rows,
+                    &colors,
+                    selected,
+                );
+                applied += 1;
+            }
+            "SetTextColor" | "set_text_color" => {
+                let rgb = obj_u32(&map, "rgb").unwrap_or(0xD8E6F2) & 0xFFFFFF;
+                let _ = widget.set(
+                    AvmString::new_utf8(activation.gc(), "textColor"),
+                    Avm1Value::Number(f64::from(rgb)),
+                    &mut activation,
+                );
+                if let Ok(tf_val) = widget.get(
+                    AvmString::new_utf8(activation.gc(), "textField"),
+                    &mut activation,
+                ) && let Some(tf) = tf_val.as_object(&mut activation)
+                {
+                    let _ = tf.set(
+                        AvmString::new_utf8(activation.gc(), "textColor"),
+                        Avm1Value::Number(f64::from(rgb)),
+                        &mut activation,
+                    );
+                }
+                applied += 1;
+            }
+            "SetAlpha" | "set_alpha" => {
+                let alpha = obj_f64(&map, "alpha").unwrap_or(100.0).clamp(0.0, 100.0);
+                let _ = widget.set(
+                    AvmString::new_utf8(activation.gc(), "_alpha"),
+                    Avm1Value::Number(alpha),
+                    &mut activation,
+                );
+                applied += 1;
+            }
+            "SetSelected" | "set_selected" => {
+                let selected = obj_bool(&map, "selected").unwrap_or(false);
+                let _ = widget.set(
+                    AvmString::new_utf8(activation.gc(), "selected"),
+                    Avm1Value::Bool(selected),
+                    &mut activation,
+                );
+                let _ = widget.call_method(
+                    AvmString::new_utf8(activation.gc(), "setIsSelected"),
+                    &[Avm1Value::Bool(selected)],
+                    &mut activation,
+                    ExecutionReason::Special,
+                );
+                if widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "__ohRgb"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                    .is_some_and(|v| v.is_finite())
+                {
+                    let rgb = obj_u32(
+                        &[(
+                            "rgb".to_string(),
+                            Value::Number(
+                                widget
+                                    .get(
+                                        AvmString::new_utf8(activation.gc(), "__ohRgb"),
+                                        &mut activation,
+                                    )
+                                    .ok()
+                                    .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                                    .unwrap_or(0.0),
+                            ),
+                        )]
+                        .into_iter()
+                        .collect(),
+                        "rgb",
+                    )
+                    .unwrap_or(0);
+                    let w = widget
+                        .get(
+                            AvmString::new_utf8(activation.gc(), "__ohWidth"),
+                            &mut activation,
+                        )
+                        .ok()
+                        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(32.0);
+                    let h = widget
+                        .get(
+                            AvmString::new_utf8(activation.gc(), "__ohHeight"),
+                            &mut activation,
+                        )
+                        .ok()
+                        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(32.0);
+                    draw_color_swatch(&mut activation, widget, w, h, rgb, selected);
+                } else {
+                    update_selection_border(&mut activation, widget, selected);
+                }
+                let _ = widget.call_method(
+                    AvmString::new_utf8(activation.gc(), "invalidate"),
+                    &[],
+                    &mut activation,
+                    ExecutionReason::Special,
+                );
+                applied += 1;
+            }
+            "SetQuality" | "set_quality" => {
+                let quality = obj_u32(&map, "quality").unwrap_or(0);
+                let _ = widget.set(
+                    AvmString::new_utf8(activation.gc(), "quality"),
+                    Avm1Value::Number(f64::from(quality)),
+                    &mut activation,
+                );
+                let _ = widget.call_method(
+                    AvmString::new_utf8(activation.gc(), "setQuality"),
+                    &[Avm1Value::Number(f64::from(quality))],
+                    &mut activation,
+                    ExecutionReason::Special,
+                );
+                let _ = widget.call_method(
+                    AvmString::new_utf8(activation.gc(), "invalidate"),
+                    &[],
+                    &mut activation,
+                    ExecutionReason::Special,
+                );
+                applied += 1;
+            }
+            "SetFocus" | "set_focus" => {
+                let focus_target = widget
+                    .get(
+                        AvmString::new_utf8(activation.gc(), "textInput"),
+                        &mut activation,
+                    )
+                    .ok()
+                    .and_then(|v| v.as_object(&mut activation))
+                    .or_else(|| {
+                        widget
+                            .get(
+                                AvmString::new_utf8(activation.gc(), "textField"),
+                                &mut activation,
+                            )
+                            .ok()
+                            .and_then(|v| v.as_object(&mut activation))
+                    })
+                    .unwrap_or(widget);
+                if let Some(sel) = avm1_object_at_path(&mut activation, "Selection") {
+                    let _ = sel.call_method(
+                        AvmString::new_utf8(activation.gc(), "setFocus"),
+                        &[Avm1Value::Object(focus_target)],
+                        &mut activation,
+                        ExecutionReason::Special,
+                    );
+                }
                 applied += 1;
             }
             _ => {}
@@ -3485,8 +4900,19 @@ pub fn set_custom_menu_visible(
             ExecutionReason::Special,
         );
         if was_visible {
-            clear_menu_focus(&mut activation);
+            clear_menu_focus(&mut activation, menu_obj);
         }
+    }
+    if let Ok(blocker_val) = menu_obj.get(
+        AvmString::new_utf8(activation.gc(), "__ohModalBlocker"),
+        &mut activation,
+    ) && let Some(blocker) = blocker_val.as_object(&mut activation)
+    {
+        let _ = blocker.set(
+            AvmString::new_utf8(activation.gc(), "_visible"),
+            Avm1Value::Bool(visible),
+            &mut activation,
+        );
     }
     let _ = menu_obj.set(
         AvmString::new_utf8(activation.gc(), "_visible"),
@@ -3544,7 +4970,22 @@ pub fn unmount_custom_menu(context: &mut UpdateContext<'_>, menu_id: &str) -> bo
         ExecutionReason::Special,
     );
     if was_visible {
-        clear_menu_focus(&mut activation);
+        clear_menu_focus(&mut activation, menu_obj);
+    }
+
+    cleanup_mouse_listeners(&mut activation, menu_obj);
+
+    if let Ok(blocker_val) = menu_obj.get(
+        AvmString::new_utf8(activation.gc(), "__ohModalBlocker"),
+        &mut activation,
+    ) && let Some(blocker) = blocker_val.as_object(&mut activation)
+    {
+        let _ = blocker.call_method(
+            AvmString::new_utf8(activation.gc(), "removeMovieClip"),
+            &[],
+            &mut activation,
+            ExecutionReason::Special,
+        );
     }
 
     if let Some(dobj) = menu_obj.as_display_object() {

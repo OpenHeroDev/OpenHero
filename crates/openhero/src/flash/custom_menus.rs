@@ -1,34 +1,72 @@
-//! Production custom Flash menus (`openhero_mod_manager`, `openhero_wardrobe_preview`),
-//! dynamic Escape menu buttons, and `PreferencesWindow` `OptionPageProvider` integration.
+//! Production custom Flash menus (`openhero_mod_manager`, `openhero_wardrobe`),
+//! dynamic Escape menu buttons, `ModUiBridge` integration, and `PreferencesWindow`
+//! `OptionPageProvider` integration.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::custom_menu::{
-    ButtonSkin, CustomMenuEvent, CustomMenuEventKind, CustomMenuState, DividerStyle, LabelStyle,
-    ListRow, MenuAnchor, MenuPatch, MenuSpec, Rect, WidgetSpec, WindowChrome,
+    ButtonSkin, CustomMenuEvent, CustomMenuEventKind, CustomMenuState, DividerStyle, ListRow,
+    MenuAnchor, MenuPatch, MenuSpec, Rect, WidgetSpec, WindowChrome,
 };
+use flash_hud::mod_script_api::{ModUiBridge, UiHostCommand};
 use flash_hud::options::{
     CustomOptionDef, CustomOptionPage, OptionControlKind, OptionPageProvider,
     register_option_page_provider,
 };
 
 use super::Overlay;
+use super::docks::modern_window_shell_spec_at;
+use super::wardrobe_ui::{WARDROBE_ID, shell_spec as wardrobe_shell_spec};
 
 pub(crate) const MOD_MANAGER_ID: &str = "openhero_mod_manager";
-pub(crate) const WARDROBE_PREVIEW_ID: &str = "openhero_wardrobe_preview";
+pub(crate) const SAVE_GAME_ID: &str = "openhero_save_game";
+pub(crate) const LOAD_GAME_ID: &str = "openhero_load_game";
+pub(crate) const TRAVEL_ID: &str = "openhero_travel";
+pub(crate) const SPAWNER_ID: &str = "openhero_spawner";
+
+pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [640.0, 560.0];
+pub(crate) const TRAVEL_MENU_SIZE: [f32; 2] = [860.0, 620.0];
+pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
+
+pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
+    match id {
+        WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
+        SAVE_GAME_ID => Some(modern_window_shell_spec_at(
+            SAVE_GAME_ID,
+            "SAVE GAME",
+            SAVE_MENU_SIZE,
+            saved_position,
+        )),
+        LOAD_GAME_ID => Some(modern_window_shell_spec_at(
+            LOAD_GAME_ID,
+            "LOAD GAME",
+            SAVE_MENU_SIZE,
+            saved_position,
+        )),
+        TRAVEL_ID => Some(modern_window_shell_spec_at(
+            TRAVEL_ID,
+            "SELECT MAP",
+            TRAVEL_MENU_SIZE,
+            saved_position,
+        )),
+        SPAWNER_ID => Some(modern_window_shell_spec_at(
+            SPAWNER_ID,
+            "SPAWN NPC",
+            SPAWNER_MENU_SIZE,
+            saved_position,
+        )),
+        _ => None,
+    }
+}
 
 /// Registers built-in custom menubar entries and the `"OpenHero" / "Mods"`
 /// `OptionPageProvider` in `flash_hud`'s global registries.
 pub(crate) fn register_builtin_custom_menus() {
     flash_hud::menubar::register_custom_item(MOD_MANAGER_ID, "Mod Manager", "options");
-    flash_hud::menubar::register_custom_item(
-        WARDROBE_PREVIEW_ID,
-        "Wardrobe Preview",
-        "character",
-    );
     register_option_page_provider(Arc::new(ModOptionsProvider::default()));
 }
 
@@ -388,207 +426,7 @@ impl ModManagerState {
     }
 }
 
-/// Wardrobe Quick-Preview custom menu (`openhero_wardrobe_preview`), proving
-/// multi-window `DepthManager` z-ordering and live patching alongside Mod Manager.
-#[derive(Clone, Debug)]
-pub(crate) struct WardrobePreviewState {
-    pub tabs: Vec<String>,
-    pub active_tab: usize,
-    pub search_query: String,
-    pub selected_item: Option<String>,
-    pub saved_position: Option<[f32; 2]>,
-}
-
-impl Default for WardrobePreviewState {
-    fn default() -> Self {
-        Self {
-            tabs: vec![
-                "Armor".to_string(),
-                "Weapons".to_string(),
-                "Dyes".to_string(),
-            ],
-            active_tab: 0,
-            search_query: String::new(),
-            selected_item: None,
-            saved_position: None,
-        }
-    }
-}
-
-impl WardrobePreviewState {
-    pub(crate) fn filtered_rows(&self) -> Vec<ListRow> {
-        let catalog: &[(&str, &str, &str)] = match self.active_tab {
-            0 => &[
-                ("armor_revan", "Revan's Robes", "Chest • Adaptive"),
-                ("armor_malgus", "Darth Malgus Armor", "Chest • Heavy"),
-                ("armor_havoc", "Havoc Squad Plate", "Chest • Heavy"),
-            ],
-            1 => &[
-                ("wpn_lightsaber", "Ziost Guardian's Lightsaber", "Mainhand"),
-                ("wpn_blaster", "VL-10 ST Rifle", "Blaster Rifle"),
-                ("wpn_dual", "Unstable Arbiter's Saber", "Mainhand"),
-            ],
-            _ => &[
-                ("dye_black_black", "Black and Black Dye", "Primary/Secondary"),
-                ("dye_white_gold", "White and Pale Gold Dye", "Primary/Secondary"),
-                ("dye_crimson", "Deep Red and Black Dye", "Primary/Secondary"),
-            ],
-        };
-        let q = self.search_query.trim().to_ascii_lowercase();
-        catalog
-            .iter()
-            .filter(|(id, label, sub)| {
-                q.is_empty()
-                    || id.to_ascii_lowercase().contains(&q)
-                    || label.to_ascii_lowercase().contains(&q)
-                    || sub.to_ascii_lowercase().contains(&q)
-            })
-            .map(|(id, label, sub)| ListRow {
-                id: (*id).to_string(),
-                label: (*label).to_string(),
-                sublabel: (*sub).to_string(),
-                icon: String::new(),
-                enabled: true,
-                checked: self.selected_item.as_deref() == Some(*id),
-            })
-            .collect()
-    }
-
-    pub(crate) fn spec(&self) -> MenuSpec {
-        let anchor = match self.saved_position {
-            Some([x, y]) => MenuAnchor::top_left(x, y),
-            None => MenuAnchor::centered(180.0, 20.0),
-        };
-        MenuSpec {
-            id: WARDROBE_PREVIEW_ID.to_string(),
-            title: "WARDROBE QUICK-PREVIEW".to_string(),
-            chrome: WindowChrome::ModernSmallWindow,
-            size: [460.0, 440.0],
-            anchor,
-            draggable: true,
-            modal: false,
-            close_on_escape: true,
-            cache_static_chrome: true,
-            children: vec![
-                WidgetSpec::TabBar {
-                    id: "preview_tabs".to_string(),
-                    rect: Rect::new(20.0, 70.0, 420.0, 28.0),
-                    tabs: self.tabs.clone(),
-                    active: self.active_tab,
-                },
-                WidgetSpec::SearchBar {
-                    id: "preview_search".to_string(),
-                    rect: Rect::new(20.0, 106.0, 420.0, 28.0),
-                    query: self.search_query.clone(),
-                },
-                WidgetSpec::ScrollingList {
-                    id: "preview_list".to_string(),
-                    rect: Rect::new(20.0, 142.0, 420.0, 216.0),
-                    rows: self.filtered_rows(),
-                    item_renderer: "OldListItemRenderer".to_string(),
-                },
-                WidgetSpec::Label {
-                    id: "preview_status".to_string(),
-                    rect: Rect::new(20.0, 366.0, 420.0, 22.0),
-                    text: self
-                        .selected_item
-                        .as_deref()
-                        .map_or_else(|| "Select an item to preview.".to_string(), |s| {
-                            format!("Previewing: {s}")
-                        }),
-                    style: LabelStyle::BodySmall,
-                },
-                WidgetSpec::Button {
-                    id: "btn_clear".to_string(),
-                    rect: Rect::new(212.0, 394.0, 108.0, 32.0),
-                    label: "CLEAR".to_string(),
-                    skin: ButtonSkin::NotchedDefault,
-                    sound: Some("play_gui_interface_buttonclick".to_string()),
-                },
-                WidgetSpec::Button {
-                    id: "btn_close".to_string(),
-                    rect: Rect::new(332.0, 394.0, 108.0, 32.0),
-                    label: "CLOSE".to_string(),
-                    skin: ButtonSkin::NotchedDefault,
-                    sound: Some("play_gui_interface_buttonclick".to_string()),
-                },
-            ],
-        }
-    }
-
-    pub(crate) fn handle_event(&mut self, ev: &CustomMenuEvent) -> MenuEventOutcome {
-        if ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close" {
-            return MenuEventOutcome::Close;
-        }
-        if ev.kind == CustomMenuEventKind::Moved {
-            if let Some(pos) = parse_moved_payload(&ev.payload) {
-                self.saved_position = Some(pos);
-                return MenuEventOutcome::Moved(pos);
-            }
-            return MenuEventOutcome::None;
-        }
-        match ev.widget_id.as_str() {
-            "preview_tabs" => {
-                if let Some(idx) = parse_selected_index(&ev.payload, &self.tabs) {
-                    self.active_tab = idx;
-                }
-                MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                    widget_id: "preview_list".to_string(),
-                    rows: self.filtered_rows(),
-                }])
-            }
-            "preview_search" => {
-                if let Value::String(ref q) = ev.payload {
-                    self.search_query = q.clone();
-                }
-                MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                    widget_id: "preview_list".to_string(),
-                    rows: self.filtered_rows(),
-                }])
-            }
-            "preview_list" => {
-                let picked = match &ev.payload {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Number(n) if *n >= 0.0 => {
-                        self.filtered_rows().get(*n as usize).map(|r| r.id.clone())
-                    }
-                    _ => None,
-                };
-                if let Some(id) = picked {
-                    self.selected_item = Some(id.clone());
-                    return MenuEventOutcome::Patches(vec![
-                        MenuPatch::SetText {
-                            widget_id: "preview_status".to_string(),
-                            text: format!("Previewing: {id}"),
-                        },
-                        MenuPatch::SetRows {
-                            widget_id: "preview_list".to_string(),
-                            rows: self.filtered_rows(),
-                        },
-                    ]);
-                }
-                MenuEventOutcome::None
-            }
-            "btn_clear" => {
-                self.selected_item = None;
-                MenuEventOutcome::Patches(vec![
-                    MenuPatch::SetText {
-                        widget_id: "preview_status".to_string(),
-                        text: "Select an item to preview.".to_string(),
-                    },
-                    MenuPatch::SetRows {
-                        widget_id: "preview_list".to_string(),
-                        rows: self.filtered_rows(),
-                    },
-                ])
-            }
-            "btn_close" => MenuEventOutcome::Close,
-            _ => MenuEventOutcome::None,
-        }
-    }
-}
-
-fn parse_moved_payload(payload: &Value) -> Option<[f32; 2]> {
+pub(crate) fn parse_moved_payload(payload: &Value) -> Option<[f32; 2]> {
     match payload {
         Value::Object(map) => {
             let x = match map.get("x") {
@@ -627,16 +465,26 @@ fn parse_selected_index(payload: &Value, items: &[String]) -> Option<usize> {
     }
 }
 
-/// Bevy resource holding production custom menu states and one-time initialization flags.
+/// Bevy resource holding production custom menu states, the mod UI script
+/// bridge, and one-time initialization flags.
 #[derive(Resource, Default)]
 pub(crate) struct CustomMenusState {
     pub initialized: bool,
     pub mod_manager: ModManagerState,
-    pub wardrobe_preview: WardrobePreviewState,
+    pub docked_positions: BTreeMap<String, [f32; 2]>,
+    pub mod_bridge: ModUiBridge,
 }
 
+const BUILTIN_DOCKED_IDS: [&str; 5] = [
+    WARDROBE_ID,
+    SAVE_GAME_ID,
+    LOAD_GAME_ID,
+    TRAVEL_ID,
+    SPAWNER_ID,
+];
+
 pub(crate) fn is_builtin_custom_menu(id: &str) -> bool {
-    id == MOD_MANAGER_ID || id == WARDROBE_PREVIEW_ID
+    id == MOD_MANAGER_ID || BUILTIN_DOCKED_IDS.contains(&id)
 }
 
 fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
@@ -646,11 +494,13 @@ fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
             .unwrap_or_else(|| ModManagerState::default().spec());
         o.windows.register_custom_menu(spec, true);
     }
-    if o.windows.custom_spec(WARDROBE_PREVIEW_ID).is_none() {
-        let spec = state
-            .map(|s| s.wardrobe_preview.spec())
-            .unwrap_or_else(|| WardrobePreviewState::default().spec());
-        o.windows.register_custom_menu(spec, true);
+    for id in BUILTIN_DOCKED_IDS {
+        if o.windows.custom_spec(id).is_none() {
+            let pos = state.and_then(|s| s.docked_positions.get(id).copied());
+            if let Some(spec) = docked_shell_spec(id, pos) {
+                o.windows.register_custom_menu(spec, true);
+            }
+        }
     }
 }
 
@@ -662,6 +512,52 @@ pub(crate) fn toggle_builtin_menu(o: &mut Overlay, id: &str) {
         o.windows.remove_escape("__shipped:game_options");
     }
     o.windows.toggle(id, &o.thread);
+}
+
+/// Opens a built-in custom menu if it is not already open.
+pub(crate) fn open_builtin_menu(o: &mut Overlay, id: &str) {
+    ensure_registered(o, None);
+    if o.game_options_open {
+        super::close_game_options(o);
+        o.windows.remove_escape("__shipped:game_options");
+    }
+    if !o.windows.is_open(id) {
+        o.windows.toggle(id, &o.thread);
+    } else {
+        o.windows.set_focused(id, true);
+    }
+}
+
+fn flush_mod_bridge_commands(o: &mut Overlay, bridge: &mut ModUiBridge) {
+    for cmd in bridge.drain_commands() {
+        match cmd {
+            UiHostCommand::RegisterMenu { spec, .. } => {
+                o.windows.register_custom_menu(spec, true);
+            }
+            UiHostCommand::OpenMenu { menu_id, spec, .. } => {
+                o.windows.register_custom_menu(spec.clone(), true);
+                o.thread.open_custom_menu(spec);
+                o.windows
+                    .set_custom_state(&menu_id, CustomMenuState::Mounted);
+            }
+            UiHostCommand::CloseMenu { menu_id, .. } => {
+                o.thread.set_custom_menu_visible(&menu_id, false);
+                o.windows
+                    .set_custom_state(&menu_id, CustomMenuState::Hidden);
+            }
+            UiHostCommand::PatchMenu {
+                menu_id, patches, ..
+            } => {
+                if o.windows.is_open(&menu_id) {
+                    o.thread.patch_custom_menu(&menu_id, patches);
+                }
+            }
+            UiHostCommand::UnmountMenu { menu_id, .. } => {
+                o.thread.unmount_custom_menu(&menu_id);
+                o.windows.unregister_custom_menu(&menu_id);
+            }
+        }
+    }
 }
 
 /// Syncs dynamic Escape-menu buttons once and drains custom menu events every frame.
@@ -680,6 +576,8 @@ pub(super) fn sync_and_drain(
         ]);
     }
 
+    flush_mod_bridge_commands(o, &mut state.mod_bridge);
+
     for ev in o.thread.drain_custom_menu_events() {
         if ev.menu_id == "game_options"
             && ev.widget_id == MOD_MANAGER_ID
@@ -688,42 +586,75 @@ pub(super) fn sync_and_drain(
             toggle_builtin_menu(o, MOD_MANAGER_ID);
             continue;
         }
-        let outcome = match ev.menu_id.as_str() {
-            MOD_MANAGER_ID => {
-                let res = state.mod_manager.handle_event(&ev);
-                if let Some(spec) = o.windows.custom_spec_mut(MOD_MANAGER_ID) {
-                    *spec = state.mod_manager.spec();
-                }
-                res
-            }
-            WARDROBE_PREVIEW_ID => {
-                let res = state.wardrobe_preview.handle_event(&ev);
-                if let Some(spec) = o.windows.custom_spec_mut(WARDROBE_PREVIEW_ID) {
-                    *spec = state.wardrobe_preview.spec();
-                }
-                res
-            }
-            _ => MenuEventOutcome::None,
-        };
-
-        match outcome {
-            MenuEventOutcome::None => {}
-            MenuEventOutcome::Patches(patches) => {
-                if o.windows.is_open(&ev.menu_id) {
-                    o.windows.set_focused(&ev.menu_id, true);
-                    o.thread.patch_custom_menu(&ev.menu_id, patches);
-                }
-            }
-            MenuEventOutcome::Close => {
+        if BUILTIN_DOCKED_IDS.contains(&ev.menu_id.as_str()) {
+            if ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close" {
                 o.thread.set_custom_menu_visible(&ev.menu_id, false);
-                o.windows.set_custom_state(&ev.menu_id, CustomMenuState::Hidden);
-            }
-            MenuEventOutcome::Moved(_) => {
+                o.windows
+                    .set_custom_state(&ev.menu_id, CustomMenuState::Hidden);
+            } else if ev.kind == CustomMenuEventKind::Moved
+                && let Some(pos) = parse_moved_payload(&ev.payload)
+            {
+                state.docked_positions.insert(ev.menu_id.clone(), pos);
+                if let (Some(spec), Some(updated)) = (
+                    o.windows.custom_spec_mut(&ev.menu_id),
+                    docked_shell_spec(&ev.menu_id, Some(pos)),
+                ) {
+                    *spec = updated;
+                }
                 if o.windows.is_open(&ev.menu_id) {
                     o.windows.set_focused(&ev.menu_id, true);
                 }
             }
+            continue;
         }
+        if ev.menu_id == MOD_MANAGER_ID {
+            let outcome = state.mod_manager.handle_event(&ev);
+            if let Some(spec) = o.windows.custom_spec_mut(MOD_MANAGER_ID) {
+                *spec = state.mod_manager.spec();
+            }
+            match outcome {
+                MenuEventOutcome::None => {}
+                MenuEventOutcome::Patches(patches) => {
+                    if o.windows.is_open(&ev.menu_id) {
+                        o.windows.set_focused(&ev.menu_id, true);
+                        o.thread.patch_custom_menu(&ev.menu_id, patches);
+                    }
+                }
+                MenuEventOutcome::Close => {
+                    o.thread.set_custom_menu_visible(&ev.menu_id, false);
+                    o.windows
+                        .set_custom_state(&ev.menu_id, CustomMenuState::Hidden);
+                }
+                MenuEventOutcome::Moved(_) => {
+                    if o.windows.is_open(&ev.menu_id) {
+                        o.windows.set_focused(&ev.menu_id, true);
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Generic handling for non-builtin (mod-registered) custom menus.
+        let is_close = ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close";
+        if is_close && o.windows.custom_spec(&ev.menu_id).is_some() {
+            o.thread.set_custom_menu_visible(&ev.menu_id, false);
+            o.windows
+                .set_custom_state(&ev.menu_id, CustomMenuState::Hidden);
+        } else if ev.kind == CustomMenuEventKind::Moved
+            && let Some([x, y]) = parse_moved_payload(&ev.payload)
+        {
+            if let Some(spec) = o.windows.custom_spec_mut(&ev.menu_id) {
+                spec.anchor = MenuAnchor::top_left(x, y);
+            }
+            if o.windows.is_open(&ev.menu_id) {
+                o.windows.set_focused(&ev.menu_id, true);
+            }
+        } else if o.windows.is_open(&ev.menu_id) {
+            o.windows.set_focused(&ev.menu_id, true);
+        }
+
+        state.mod_bridge.dispatch_event(&ev);
+        flush_mod_bridge_commands(o, &mut state.mod_bridge);
     }
 }
 
@@ -736,20 +667,16 @@ mod tests {
     fn ordered_escape_stack_closes_topmost_only() {
         let mut reg = WindowRegistry::default();
         reg.register_custom_menu(ModManagerState::default().spec(), true);
-        reg.register_custom_menu(WardrobePreviewState::default().spec(), true);
+        reg.register_custom_menu(wardrobe_shell_spec(None), true);
 
-        // Open inventory (shipped), then Mod Manager, then Wardrobe Preview.
+        // Open inventory (shipped), then Mod Manager, then Wardrobe.
         reg.reconcile_shipped_escape("__shipped:inventory", true);
         reg.set_custom_state(MOD_MANAGER_ID, CustomMenuState::Mounted);
-        reg.set_custom_state(WARDROBE_PREVIEW_ID, CustomMenuState::Mounted);
+        reg.set_custom_state(WARDROBE_ID, CustomMenuState::Mounted);
 
         assert_eq!(
             reg.escape_stack(),
-            &[
-                "__shipped:inventory",
-                MOD_MANAGER_ID,
-                WARDROBE_PREVIEW_ID
-            ]
+            &["__shipped:inventory", MOD_MANAGER_ID, WARDROBE_ID]
         );
         assert!(reg.any_custom_open_or_focused());
 
@@ -757,11 +684,7 @@ mod tests {
         reg.set_focused(MOD_MANAGER_ID, true);
         assert_eq!(
             reg.escape_stack(),
-            &[
-                "__shipped:inventory",
-                WARDROBE_PREVIEW_ID,
-                MOD_MANAGER_ID
-            ]
+            &["__shipped:inventory", WARDROBE_ID, MOD_MANAGER_ID]
         );
 
         // First Escape closes only Mod Manager.
@@ -771,13 +694,10 @@ mod tests {
             Some(CustomMenuState::Hidden)
         );
         assert!(!reg.is_open(MOD_MANAGER_ID));
-        assert!(reg.is_open(WARDROBE_PREVIEW_ID));
+        assert!(reg.is_open(WARDROBE_ID));
 
-        // Second Escape closes only Wardrobe Preview.
-        assert_eq!(
-            reg.pop_topmost_escape().as_deref(),
-            Some(WARDROBE_PREVIEW_ID)
-        );
+        // Second Escape closes only Wardrobe.
+        assert_eq!(reg.pop_topmost_escape().as_deref(), Some(WARDROBE_ID));
         assert!(!reg.any_custom_open_or_focused());
 
         // Third Escape closes shipped inventory.
@@ -801,12 +721,29 @@ mod tests {
             close_aliases: Vec::new(),
             frees_cursor: false,
             closes_on_escape: false,
+            modal: false,
             is_custom: false,
             custom_state: None,
             custom_spec: None,
         });
         assert_eq!(reg.pop_topmost_escape(), None);
         assert!(reg.is_open("pinned_hud"));
+        assert!(!reg.has_blocking_modal());
+    }
+
+    #[test]
+    fn non_escapable_modal_custom_menu_blocks_escape() {
+        let mut reg = WindowRegistry::default();
+        let mut spec = ModManagerState::default().spec();
+        spec.id = "blocking_modal".to_string();
+        spec.modal = true;
+        spec.close_on_escape = false;
+        reg.register_custom_menu(spec, true);
+        reg.set_custom_state("blocking_modal", CustomMenuState::Mounted);
+        assert!(reg.has_blocking_modal());
+
+        reg.set_custom_state("blocking_modal", CustomMenuState::Hidden);
+        assert!(!reg.has_blocking_modal());
     }
 
     #[test]
@@ -940,35 +877,11 @@ mod tests {
     }
 
     #[test]
-    fn wardrobe_preview_tabs_and_selection_emit_patches() {
-        let mut state = WardrobePreviewState::default();
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: WARDROBE_PREVIEW_ID.to_string(),
-            widget_id: "preview_tabs".to_string(),
-            kind: CustomMenuEventKind::TabSelect,
-            payload: Value::Number(1.0),
-        });
-        let MenuEventOutcome::Patches(patches) = outcome else {
-            panic!("expected patches");
-        };
-        let MenuPatch::SetRows { rows, .. } = &patches[0] else {
-            panic!("expected SetRows");
-        };
-        assert_eq!(rows[0].id, "wpn_lightsaber");
-
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: WARDROBE_PREVIEW_ID.to_string(),
-            widget_id: "preview_list".to_string(),
-            kind: CustomMenuEventKind::RowSelect,
-            payload: Value::String("wpn_lightsaber".to_string()),
-        });
-        let MenuEventOutcome::Patches(patches) = outcome else {
-            panic!("expected patches");
-        };
-        assert!(matches!(
-            &patches[0],
-            MenuPatch::SetText { widget_id, text } if widget_id == "preview_status" && text.contains("wpn_lightsaber")
-        ));
+    fn wardrobe_spec_validates() {
+        let spec = wardrobe_shell_spec(None);
+        assert_eq!(spec.id, WARDROBE_ID);
+        assert!(spec.children.is_empty());
+        assert!(spec.validate().is_ok(), "wardrobe shell spec must validate cleanly");
     }
 
     #[test]

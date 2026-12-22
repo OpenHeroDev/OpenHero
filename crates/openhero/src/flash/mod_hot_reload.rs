@@ -136,7 +136,6 @@ impl ModHotReloadState {
 
     /// Scans `mods_dir` packages for `ui_menus` (`.menu.txt`), `scripts/*.lua`,
     /// and `files/*.swf` / `files/*.gfx` assets.
-    #[allow(dead_code)]
     pub(crate) fn discover_mod_packages(&mut self, mods_dir: &Path) {
         let (packages, _notices) = tor_vfs::package::scan(mods_dir);
         for pkg in packages {
@@ -155,24 +154,32 @@ impl ModHotReloadState {
                     }
                 }
             }
-            self.discover_swf_files(&pkg.dir.join("files"));
+            let files_dir = pkg.dir.join("files");
+            self.discover_swf_files(&files_dir, &files_dir);
         }
     }
 
-    fn discover_swf_files(&mut self, dir: &Path) {
+    fn discover_swf_files(&mut self, root_dir: &Path, dir: &Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                self.discover_swf_files(&path);
+                self.discover_swf_files(root_dir, &path);
             } else if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("swf") || e.eq_ignore_ascii_case("gfx"))
-                && let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned())
             {
-                self.watch_custom_swf(path, name, None);
+                let rel = path
+                    .strip_prefix(root_dir)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()));
+                if let Some(name) = rel {
+                    self.watch_custom_swf(path, name, None);
+                }
             }
         }
     }
@@ -204,10 +211,9 @@ impl ModHotReloadState {
         self.last_poll = Some(now);
 
         let mut actions = Vec::new();
-        for entry in &mut self.watched {
+        for entry in &self.watched {
             let current = file_mtime(&entry.path);
             if current.is_some() && current != entry.last_modified {
-                entry.last_modified = current;
                 match &entry.kind {
                     WatchedModAssetKind::MenuText { menu_id } => {
                         actions.push(ReloadAction::MenuText {
@@ -251,11 +257,14 @@ impl ModHotReloadState {
             match action {
                 ReloadAction::MenuText { path, menu_id } => {
                     match reload_menu_text(&path, menu_id.as_deref(), thread, registry) {
-                        Ok(resolved_id) => {
-                            if let Some(entry) = self.watched.iter_mut().find(|w| w.path == path)
-                                && let WatchedModAssetKind::MenuText { menu_id } = &mut entry.kind
-                            {
-                                *menu_id = Some(resolved_id);
+                        Ok((resolved_id, mtime)) => {
+                            if let Some(entry) = self.watched.iter_mut().find(|w| w.path == path) {
+                                if let Some(m) = mtime {
+                                    entry.last_modified = Some(m);
+                                }
+                                if let WatchedModAssetKind::MenuText { menu_id } = &mut entry.kind {
+                                    *menu_id = Some(resolved_id);
+                                }
                             }
                             self.last_error = None;
                         }
@@ -270,13 +279,20 @@ impl ModHotReloadState {
                     overlay_name,
                     menu_id,
                 } => {
-                    if let Err(err) =
-                        reload_custom_swf(&path, &overlay_name, menu_id.as_deref(), thread, registry)
+                    match reload_custom_swf(&path, &overlay_name, menu_id.as_deref(), thread, registry)
                     {
-                        warn!("mod hot reload: failed to reload {}: {err}", path.display());
-                        self.last_error = Some(err);
-                    } else {
-                        self.last_error = None;
+                        Ok(mtime) => {
+                            if let Some(entry) = self.watched.iter_mut().find(|w| w.path == path)
+                                && let Some(m) = mtime
+                            {
+                                entry.last_modified = Some(m);
+                            }
+                            self.last_error = None;
+                        }
+                        Err(err) => {
+                            warn!("mod hot reload: failed to reload {}: {err}", path.display());
+                            self.last_error = Some(err);
+                        }
                     }
                 }
                 ReloadAction::LuaScript {
@@ -284,6 +300,11 @@ impl ModHotReloadState {
                     mod_id,
                     menu_ids,
                 } => {
+                    if let Some(entry) = self.watched.iter_mut().find(|w| w.path == path)
+                        && let Some(m) = file_mtime(&path)
+                    {
+                        entry.last_modified = Some(m);
+                    }
                     for id in &menu_ids {
                         thread.unmount_custom_menu(id.as_str());
                     }
@@ -303,7 +324,8 @@ fn reload_menu_text(
     previous_menu_id: Option<&str>,
     thread: &HudThread,
     registry: &mut WindowRegistry,
-) -> Result<String, String> {
+) -> Result<(String, Option<SystemTime>), String> {
+    let mtime = file_mtime(path);
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
     let spec: MenuSpec = parse_menu_text(&text).map_err(|e| e.to_string())?;
@@ -324,7 +346,7 @@ fn reload_menu_text(
         "mod hot reload: reloaded `.menu.txt` `{new_id}` (remounted={was_open}) from {}",
         path.display()
     );
-    Ok(new_id)
+    Ok((new_id, mtime))
 }
 
 fn update_registry_for_menu_text(
@@ -347,7 +369,7 @@ fn update_registry_for_menu_text(
     if was_open {
         registry.set_custom_state(new_id, CustomMenuState::Mounted);
     } else {
-        registry.set_custom_state(new_id, CustomMenuState::Hidden);
+        registry.set_custom_state(new_id, CustomMenuState::Registered);
     }
     was_open
 }
@@ -358,7 +380,8 @@ fn reload_custom_swf(
     menu_id: Option<&str>,
     thread: &HudThread,
     registry: &mut WindowRegistry,
-) -> Result<(), String> {
+) -> Result<Option<SystemTime>, String> {
+    let mtime = file_mtime(path);
     let bytes =
         std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
     let was_open = menu_id.is_some_and(|id| registry.is_open(id));
@@ -369,17 +392,20 @@ fn reload_custom_swf(
     // Invalidate FA-15 custom movie overlay entry, then register updated bytes.
     thread.unregister_custom_movie(overlay_name);
     thread.register_custom_movie(overlay_name, Arc::new(bytes));
-    if was_open
-        && let Some(id) = menu_id
-        && let Some(spec) = registry.custom_spec(id).cloned()
-    {
-        thread.open_custom_menu(spec);
+    if was_open {
+        if let Some(id) = menu_id
+            && let Some(spec) = registry.custom_spec(id).cloned()
+        {
+            thread.open_custom_menu(spec);
+        }
+    } else if let Some(id) = menu_id {
+        registry.set_custom_state(id, CustomMenuState::Registered);
     }
     info!(
         "mod hot reload: invalidated and reloaded custom SWF `{overlay_name}` from {}",
         path.display()
     );
-    Ok(())
+    Ok(mtime)
 }
 
 fn file_mtime(path: &Path) -> Option<SystemTime> {
@@ -467,7 +493,7 @@ mod tests {
         let pkg = dir.join("dps-mod");
         std::fs::create_dir_all(pkg.join("ui")).unwrap();
         std::fs::create_dir_all(pkg.join("scripts")).unwrap();
-        std::fs::create_dir_all(pkg.join("files")).unwrap();
+        std::fs::create_dir_all(pkg.join("files/nested")).unwrap();
         std::fs::write(
             pkg.join("mod.txt"),
             "id dps-mod\nui_menus = [\"ui/dps_meter.menu.txt\"]\n",
@@ -475,11 +501,68 @@ mod tests {
         .unwrap();
         std::fs::write(pkg.join("ui/dps_meter.menu.txt"), "id dps_meter\nsize 300 200\n").unwrap();
         std::fs::write(pkg.join("scripts/main.lua"), "-- hello\n").unwrap();
-        std::fs::write(pkg.join("files/overlay.swf"), b"FWS").unwrap();
+        std::fs::write(pkg.join("files/nested/overlay.swf"), b"FWS").unwrap();
 
         let mut state = ModHotReloadState::new(true);
         state.discover_mod_packages(&dir);
         assert_eq!(state.watched.len(), 3);
+        assert!(state.watched.iter().any(|w| matches!(
+            &w.kind,
+            WatchedModAssetKind::CustomSwf { overlay_name, .. } if overlay_name == "nested/overlay.swf"
+        )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closed_menu_reload_resets_state_to_registered_not_hidden() {
+        let mut reg = WindowRegistry::default();
+        let initial = parse_menu_text("id closed_panel\ntitle \"Closed\"\nsize 240 160\n").unwrap();
+        reg.register_custom_menu(initial, true);
+        reg.set_custom_state("closed_panel", CustomMenuState::Hidden);
+
+        let updated = parse_menu_text("id closed_panel\ntitle \"Updated\"\nsize 280 180\n").unwrap();
+        let was_open = update_registry_for_menu_text(None, &updated, &mut reg);
+        assert!(!was_open);
+        assert_eq!(
+            reg.custom_state("closed_panel"),
+            Some(CustomMenuState::Registered),
+            "closed menu reload must set Registered so next toggle calls open_custom_menu"
+        );
+    }
+
+    #[test]
+    fn failed_reload_does_not_advance_last_modified_and_retries() {
+        let dir = temp_test_dir("retry");
+        let menu_path = dir.join("retry.menu.txt");
+        std::fs::write(&menu_path, "id retry_panel\nsize 200 120\n").unwrap();
+
+        let mut state = ModHotReloadState::new(true);
+        state.watch_menu_text(menu_path.clone(), Some("retry_panel".to_string()));
+        let t0 = Instant::now();
+        assert!(state.poll_changes(t0).is_empty());
+
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&menu_path, "id retry_panel\nsize -10 120\n").unwrap();
+        let actions = state.poll_changes(t0 + Duration::from_secs(1));
+        assert_eq!(actions.len(), 1);
+
+        let thread = HudThread::start(|| Err("headless".into()), 64, 64);
+        let mut reg = WindowRegistry::default();
+        state.apply_reloads(&thread, &mut reg, actions);
+        assert!(state.last_error.is_some());
+
+        // Because the reload failed, the next poll still sees the unapplied change and retries.
+        let retry_actions = state.poll_changes(t0 + Duration::from_secs(2));
+        assert_eq!(retry_actions.len(), 1);
+
+        // Once the file is valid, apply_reloads commits last_modified and clears last_error.
+        std::fs::write(&menu_path, "id retry_panel\nsize 220 140\n").unwrap();
+        let ok_actions = state.poll_changes(t0 + Duration::from_secs(3));
+        assert_eq!(ok_actions.len(), 1);
+        state.apply_reloads(&thread, &mut reg, ok_actions);
+        assert!(state.last_error.is_none());
+        assert!(state.poll_changes(t0 + Duration::from_secs(4)).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -54,7 +54,7 @@ pub fn open(commands: &mut Commands, game: &mut Game, list: Option<&EnemyList>) 
     game.creating = true;
 }
 
-fn close(commands: &mut Commands, game: &mut Game) {
+pub(crate) fn close(commands: &mut Commands, game: &mut Game) {
     commands.remove_resource::<EnemyPicker>();
     game.creating = false;
 }

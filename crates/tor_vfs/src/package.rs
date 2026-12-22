@@ -187,9 +187,28 @@ fn ids(value: &str) -> Vec<String> {
 
 /// Parses a `ui_menus` value in either bracketed array form
 /// (`["ui/dps_meter.menu.txt", "ui/other.menu.txt"]`) or bare comma/space list
-/// form (`ui/dps_meter.menu.txt, ui/other.menu.txt`), preserving order and
-/// deduplicating entries.
+/// form (`ui/dps_meter.menu.txt, ui/other.menu.txt`), normalizing slashes,
+/// rejecting empty, absolute, or `..` traversal paths, and deduplicating entries.
 fn parse_string_list(value: &str) -> Result<Vec<String>, String> {
+    let normalize = |raw: &str| -> Result<String, String> {
+        let norm = raw.trim().replace('\\', "/");
+        if norm.is_empty() {
+            return Err("`ui_menus` contains an empty path".to_string());
+        }
+        if norm.starts_with('/')
+            || norm.as_bytes().get(1) == Some(&b':')
+            || norm.split('/').any(|seg| seg == "..")
+        {
+            return Err(format!(
+                "`ui_menus` path `{raw}` must be relative and must not contain `..`"
+            ));
+        }
+        let collapsed: Vec<&str> = norm.split('/').filter(|seg| !seg.is_empty()).collect();
+        if collapsed.is_empty() {
+            return Err("`ui_menus` contains an empty path".to_string());
+        }
+        Ok(collapsed.join("/"))
+    };
     let trimmed = value.trim();
     if let Some(after_open) = trimmed.strip_prefix('[') {
         let Some(inner) = after_open.strip_suffix(']') else {
@@ -205,18 +224,22 @@ fn parse_string_list(value: &str) -> Result<Vec<String>, String> {
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
                 .or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                .unwrap_or(item)
-                .trim();
-            if unquoted.is_empty() {
-                return Err("`ui_menus` contains an empty path".to_string());
-            }
-            if !out.iter().any(|seen| seen == unquoted) {
-                out.push(unquoted.to_string());
+                .unwrap_or(item);
+            let norm = normalize(unquoted)?;
+            if !out.iter().any(|seen| seen == &norm) {
+                out.push(norm);
             }
         }
         return Ok(out);
     }
-    Ok(ids(trimmed))
+    let mut out = Vec::new();
+    for raw in ids(trimmed) {
+        let norm = normalize(&raw)?;
+        if !out.iter().any(|seen| seen == &norm) {
+            out.push(norm);
+        }
+    }
+    Ok(out)
 }
 
 /// What is wrong with an id it cannot have, if anything: lower case, and
@@ -624,5 +647,16 @@ ui_menus = [\"ui/dps_meter.menu.txt\", \"ui/dps_settings.menu.txt\"]
         let unclosed = parse("id broken\nui_menus = [\"ui/dps_meter.menu.txt\"\n")
             .expect_err("unclosed bracket must fail");
         assert!(unclosed.to_string().contains("closing `]`"));
+
+        let traversal = parse("id bad\nui_menus = [\"../secret.menu.txt\"]\n")
+            .expect_err("traversal must fail");
+        assert!(traversal.to_string().contains(".."));
+
+        let abs = parse("id bad\nui_menus = [\"/etc/passwd\"]\n")
+            .expect_err("absolute path must fail");
+        assert!(abs.to_string().contains("relative"));
+
+        let slashes = parse("id win\nui_menus = [\"ui\\\\win.menu.txt\"]\n").expect("slashes");
+        assert_eq!(slashes.ui_menus, ["ui/win.menu.txt"]);
     }
 }

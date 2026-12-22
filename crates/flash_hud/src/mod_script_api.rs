@@ -276,6 +276,9 @@ impl ModUiBridge {
     /// Unregisters `menu_id` and queues an unmount command.
     pub fn unregister_menu(&mut self, mod_id: &str, menu_id: &str) -> Result<(), ModScriptError> {
         let _ = self.get_owned_mut(mod_id, menu_id)?;
+        if self.pending_commands.len() >= MAX_PENDING_COMMANDS {
+            return Err(ModScriptError::QueueFull);
+        }
         self.menus.remove(menu_id);
         self.push_command(UiHostCommand::UnmountMenu {
             mod_id: mod_id.to_string(),
@@ -429,6 +432,9 @@ impl ModUiHost for ModUiBridge {
     }
 
     fn open_menu(&mut self, mod_id: &str, id: &str) -> Result<(), ModScriptError> {
+        if self.pending_commands.len() >= MAX_PENDING_COMMANDS {
+            return Err(ModScriptError::QueueFull);
+        }
         let entry = self.get_owned_mut(mod_id, id)?;
         entry.open = true;
         let spec = entry.spec.clone();
@@ -440,6 +446,9 @@ impl ModUiHost for ModUiBridge {
     }
 
     fn close_menu(&mut self, mod_id: &str, id: &str) -> Result<(), ModScriptError> {
+        if self.pending_commands.len() >= MAX_PENDING_COMMANDS {
+            return Err(ModScriptError::QueueFull);
+        }
         let entry = self.get_owned_mut(mod_id, id)?;
         entry.open = false;
         self.push_command(UiHostCommand::CloseMenu {
@@ -454,6 +463,39 @@ impl ModUiHost for ModUiBridge {
         id: &str,
         patches: Vec<MenuPatch>,
     ) -> Result<(), ModScriptError> {
+        for patch in &patches {
+            match patch {
+                MenuPatch::SetImage { image_url, .. } => {
+                    if crate::custom_menu::has_path_traversal(image_url) {
+                        return Err(ModScriptError::InvalidMenuSpec(format!(
+                            "SetImage image_url `{image_url}` must not contain `..`"
+                        )));
+                    }
+                }
+                MenuPatch::SetAlpha { alpha, .. } => {
+                    if !alpha.is_finite() || !(0.0..=100.0).contains(alpha) {
+                        return Err(ModScriptError::InvalidMenuSpec(
+                            "SetAlpha alpha must be in 0..=100".to_string(),
+                        ));
+                    }
+                }
+                MenuPatch::SetProgress { fraction, .. } => {
+                    if !fraction.is_finite() {
+                        return Err(ModScriptError::InvalidMenuSpec(
+                            "SetProgress fraction must be finite".to_string(),
+                        ));
+                    }
+                }
+                MenuPatch::SetValue { value, .. } => {
+                    if !value.is_finite() {
+                        return Err(ModScriptError::InvalidMenuSpec(
+                            "SetValue value must be finite".to_string(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
         let _ = self.get_owned_mut(mod_id, id)?;
         self.push_command(UiHostCommand::PatchMenu {
             mod_id: mod_id.to_string(),
@@ -773,5 +815,30 @@ mod tests {
         assert!(matches!(err, ModScriptError::QueueFull));
         assert_eq!(bridge.menu_spec("menu_a").unwrap().title, "Sample");
         assert_eq!(bridge.menus.get("menu_a").unwrap().callbacks.len(), 1);
+
+        // open_menu, close_menu, and unregister_menu must not mutate state on QueueFull.
+        assert!(!bridge.is_menu_open("menu_a"));
+        assert!(matches!(
+            bridge.open_menu("mod_a", "menu_a"),
+            Err(ModScriptError::QueueFull)
+        ));
+        assert!(!bridge.is_menu_open("menu_a"));
+        assert!(matches!(
+            bridge.unregister_menu("mod_a", "menu_a"),
+            Err(ModScriptError::QueueFull)
+        ));
+        assert!(bridge.menu_spec("menu_a").is_some());
+
+        // SetImage with `..` traversal must be rejected.
+        let _ = bridge.drain_commands();
+        let bad_patch = bridge.patch_menu(
+            "mod_a",
+            "menu_a",
+            vec![MenuPatch::SetImage {
+                widget_id: "status".to_string(),
+                image_url: "img://../secret.dds".to_string(),
+            }],
+        );
+        assert!(matches!(bad_patch, Err(ModScriptError::InvalidMenuSpec(_))));
     }
 }

@@ -1755,7 +1755,10 @@ fn run(
                 // can change the dock, so the stage is walked for those and
                 // for a 150 ms safety net, not after every drawn frame.
                 if discrete_event
-                    || (pointer_moved && (dock_state.open || dock_state.char_sheet_open))
+                    || (pointer_moved
+                        && (dock_state.open
+                            || dock_state.char_sheet_open
+                            || dock_state.char_select_play_rect.is_some()))
                     || last_dock_poll.elapsed() >= Duration::from_millis(150)
                 {
                     dock_state = hud.prefs_dock_state();
@@ -1852,6 +1855,10 @@ fn run(
                 if let Some((width, height, texture, view, in_image, target_generation)) = drawn {
                     let drawn_at = Instant::now();
                     number += 1;
+                    dock_state = hud.prefs_dock_state();
+                    if let Ok(mut d) = prefs_dock.lock() {
+                        *d = dock_state;
+                    }
                     if let Ok(mut slot) = latest_gpu.lock() {
                         *slot = Some(GpuFrame {
                             width,
