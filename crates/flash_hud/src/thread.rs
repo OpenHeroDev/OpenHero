@@ -78,6 +78,15 @@ enum Command {
     Set(String, String, Value),
     CompanionState(crate::ext::companion::CompanionHudState),
     AllianceState(crate::ext::alliance::AllianceHudState),
+    OpenCustomMenu(crate::MenuSpec),
+    PatchCustomMenu(String, Vec<crate::MenuPatch>),
+    SetCustomMenuVisible(String, bool),
+    UnmountCustomMenu(String),
+    RegisterCustomMovie(String, Arc<Vec<u8>>),
+    UnregisterCustomMovie(String),
+    RegisterCustomAsset(String, Arc<Vec<u8>>),
+    UnregisterCustomAsset(String),
+    SetEscapeMenuButtons(Vec<(String, String)>),
     Stop,
 }
 
@@ -112,6 +121,8 @@ pub struct HudThread {
     outbox: Outbox,
     /// Unhandled `fscommand` calls (`_SF_GFx_OnFsCommand`), oldest first.
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
+    /// Custom menu events (`cmdOpenHeroCustomEvent`), oldest first (`BR-01`).
+    custom_events_outbox: Arc<Mutex<Vec<crate::CustomMenuEvent>>>,
     /// Cached `NameplateMaximumDistance` read from SWTOR's configuration.
     nameplate_max_distance: Arc<Mutex<f32>>,
     companion_state: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
@@ -286,6 +297,7 @@ impl HudThread {
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let fs_outbox = Arc::new(Mutex::new(Vec::new()));
+        let custom_events_outbox = Arc::new(Mutex::new(Vec::new()));
         let nameplate_max_distance = Arc::new(Mutex::new(
             crate::nameplates::NameplateConfig::default().maximum_distance,
         ));
@@ -352,6 +364,7 @@ impl HudThread {
             dock_slot,
             mail,
             fs_mail,
+            custom_events_mail,
             np_dist_slot,
             in_mail,
             target_slot,
@@ -370,6 +383,7 @@ impl HudThread {
             prefs_dock.clone(),
             outbox.clone(),
             fs_outbox.clone(),
+            custom_events_outbox.clone(),
             nameplate_max_distance.clone(),
             input_sent.clone(),
             draw_target.clone(),
@@ -424,6 +438,7 @@ impl HudThread {
                             dock_slot,
                             mail,
                             fs_mail,
+                            custom_events_mail,
                             in_mail,
                             target_slot,
                             live_slot,
@@ -458,6 +473,7 @@ impl HudThread {
             prefs_dock,
             outbox,
             fs_outbox,
+            custom_events_outbox,
             nameplate_max_distance,
             companion_state,
             alliance_state,
@@ -923,6 +939,59 @@ impl HudThread {
         self.try_send_command(Command::Set(path.to_string(), name.to_string(), value));
     }
 
+    /// Open or update a custom Flash menu (`MenuSpec`).
+    pub fn open_custom_menu(&self, spec: crate::MenuSpec) {
+        self.try_send_command(Command::OpenCustomMenu(spec));
+    }
+
+    /// Apply incremental widget patches to a mounted custom menu.
+    pub fn patch_custom_menu(&self, menu_id: impl Into<String>, patches: Vec<crate::MenuPatch>) {
+        self.try_send_command(Command::PatchCustomMenu(menu_id.into(), patches));
+    }
+
+    /// Show or hide a mounted custom menu.
+    pub fn set_custom_menu_visible(&self, menu_id: impl Into<String>, visible: bool) {
+        self.try_send_command(Command::SetCustomMenuVisible(menu_id.into(), visible));
+    }
+
+    /// Unmount and dispose a custom menu.
+    pub fn unmount_custom_menu(&self, menu_id: impl Into<String>) {
+        self.try_send_command(Command::UnmountCustomMenu(menu_id.into()));
+    }
+
+    /// Register a custom `.swf` or `.gfx` movie overlay (`FA-15`).
+    pub fn register_custom_movie(&self, name: impl Into<String>, bytes: Arc<Vec<u8>>) {
+        self.try_send_command(Command::RegisterCustomMovie(name.into(), bytes));
+    }
+
+    /// Unregister a custom movie overlay (`FA-15`).
+    pub fn unregister_custom_movie(&self, name: impl Into<String>) {
+        self.try_send_command(Command::UnregisterCustomMovie(name.into()));
+    }
+
+    /// Register a custom raw asset overlay (`FA-15`).
+    pub fn register_custom_asset(&self, path: impl Into<String>, bytes: Arc<Vec<u8>>) {
+        self.try_send_command(Command::RegisterCustomAsset(path.into(), bytes));
+    }
+
+    /// Unregister a custom raw asset overlay (`FA-15`).
+    pub fn unregister_custom_asset(&self, path: impl Into<String>) {
+        self.try_send_command(Command::UnregisterCustomAsset(path.into()));
+    }
+
+    /// Configure the dynamic buttons injected into `GameOptionsWindow` (`FA-33` / `AV-01`).
+    pub fn set_escape_menu_buttons(&self, buttons: Vec<(String, String)>) {
+        self.try_send_command(Command::SetEscapeMenuButtons(buttons));
+    }
+
+    /// Drain pending custom menu events emitted via `cmdOpenHeroCustomEvent` (`BR-01`).
+    pub fn drain_custom_menu_events(&self) -> Vec<crate::CustomMenuEvent> {
+        self.custom_events_outbox
+            .lock()
+            .map(|mut o| std::mem::take(&mut *o))
+            .unwrap_or_default()
+    }
+
     /// Typing into the HUD's focused text field (the creator's name).
     pub fn type_text(&self, typing: crate::Typing) {
         self.key(typing.key());
@@ -1242,6 +1311,7 @@ fn run(
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     outbox: Outbox,
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
+    custom_events_outbox: Arc<Mutex<Vec<crate::CustomMenuEvent>>>,
     input_sent: Arc<Mutex<Option<Instant>>>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
     live_slot: LiveSlot,
@@ -1495,6 +1565,49 @@ fn run(
                     hud.game().set_alliance_state(next);
                     discrete_event = true;
                 }
+                Ok(Command::OpenCustomMenu(spec)) => {
+                    hud.open_custom_menu(spec);
+                    let rects = Arc::new(hud.visible_window_rects());
+                    if let Ok(mut r) = hit_rects.lock() {
+                        *r = rects;
+                    }
+                    discrete_event = true;
+                }
+                Ok(Command::PatchCustomMenu(menu_id, patches)) => {
+                    hud.patch_custom_menu(&menu_id, patches);
+                    discrete_event = true;
+                }
+                Ok(Command::SetCustomMenuVisible(menu_id, visible)) => {
+                    hud.set_custom_menu_visible(&menu_id, visible);
+                    let rects = Arc::new(hud.visible_window_rects());
+                    if let Ok(mut r) = hit_rects.lock() {
+                        *r = rects;
+                    }
+                    discrete_event = true;
+                }
+                Ok(Command::UnmountCustomMenu(menu_id)) => {
+                    hud.unmount_custom_menu(&menu_id);
+                    let rects = Arc::new(hud.visible_window_rects());
+                    if let Ok(mut r) = hit_rects.lock() {
+                        *r = rects;
+                    }
+                    discrete_event = true;
+                }
+                Ok(Command::RegisterCustomMovie(name, bytes)) => {
+                    hud.register_custom_movie(&name, bytes);
+                }
+                Ok(Command::UnregisterCustomMovie(name)) => {
+                    hud.unregister_custom_movie(&name);
+                }
+                Ok(Command::RegisterCustomAsset(path, bytes)) => {
+                    hud.register_custom_asset(&path, bytes);
+                }
+                Ok(Command::UnregisterCustomAsset(path)) => {
+                    hud.unregister_custom_asset(&path);
+                }
+                Ok(Command::SetEscapeMenuButtons(buttons)) => {
+                    hud.set_escape_menu_buttons(buttons);
+                }
                 Ok(Command::ChangeRoot(root)) => {
                     crate::use_root(root);
                     if root == crate::HUD_ROOT {
@@ -1533,6 +1646,9 @@ fn run(
                             }
                             if let Ok(mut fo) = fs_outbox.lock() {
                                 fo.clear();
+                            }
+                            if let Ok(mut ce) = custom_events_outbox.lock() {
+                                ce.clear();
                             }
                             if let Ok(mut r) = hit_rects.lock() {
                                 *r = Arc::new(Vec::new());
@@ -1669,6 +1785,12 @@ fn run(
                 && let Ok(mut fo) = fs_outbox.lock()
             {
                 fo.extend(fs_sent);
+            }
+            let custom_events = hud.drain_custom_menu_events();
+            if !custom_events.is_empty()
+                && let Ok(mut ce) = custom_events_outbox.lock()
+            {
+                push_custom_events_bounded(&mut ce, custom_events);
             }
             tick_total += now.elapsed();
             ticks += 1;
@@ -1822,6 +1944,19 @@ fn run(
     }
 }
 
+const MAX_CUSTOM_EVENTS_OUTBOX: usize = 1024;
+
+fn push_custom_events_bounded(
+    outbox: &mut Vec<crate::CustomMenuEvent>,
+    events: Vec<crate::CustomMenuEvent>,
+) {
+    outbox.extend(events);
+    if outbox.len() > MAX_CUSTOM_EVENTS_OUTBOX {
+        let excess = outbox.len() - MAX_CUSTOM_EVENTS_OUTBOX;
+        outbox.drain(..excess);
+    }
+}
+
 #[cfg(test)]
 mod vendor_tests {
     use super::*;
@@ -1833,5 +1968,25 @@ mod vendor_tests {
         assert!(vendor_enabled_arg(&[Value::Number(1.0)]));
         assert!(!vendor_enabled_arg(&[Value::Number(0.0)]));
         assert!(!vendor_enabled_arg(&[]));
+    }
+
+    #[test]
+    fn custom_events_outbox_drops_oldest_beyond_cap() {
+        let mut outbox = Vec::new();
+        let batch: Vec<_> = (0..(MAX_CUSTOM_EVENTS_OUTBOX + 12))
+            .map(|i| crate::CustomMenuEvent {
+                menu_id: "m".to_string(),
+                widget_id: format!("w_{i}"),
+                kind: crate::CustomMenuEventKind::Click,
+                payload: Value::Null,
+            })
+            .collect();
+        push_custom_events_bounded(&mut outbox, batch);
+        assert_eq!(outbox.len(), MAX_CUSTOM_EVENTS_OUTBOX);
+        assert_eq!(outbox.first().unwrap().widget_id, "w_12");
+        assert_eq!(
+            outbox.last().unwrap().widget_id,
+            format!("w_{}", MAX_CUSTOM_EVENTS_OUTBOX + 11)
+        );
     }
 }

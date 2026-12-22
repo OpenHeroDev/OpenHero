@@ -17,8 +17,10 @@
 //! Ruffle draws on its own wgpu device into a texture. [`FlashHud::render`]
 //! reads that texture back as RGBA for the host to show over its own frame.
 
+pub mod avm2_host;
 pub mod collections;
 pub mod convert;
+pub mod custom_menu;
 pub mod dialog;
 pub mod ext;
 pub mod flytext;
@@ -28,7 +30,10 @@ pub mod gpu_blit;
 pub mod hsl_enums;
 pub mod invoke_table;
 pub mod live_image;
+pub mod manifest_swf;
+pub mod menu_text;
 pub mod menubar;
+pub mod mod_script_api;
 pub mod nameplates;
 pub mod panels;
 pub mod quad;
@@ -38,7 +43,7 @@ pub mod ttf;
 
 mod backends;
 mod bridge;
-mod options;
+pub mod options;
 #[cfg(test)]
 mod tests;
 
@@ -50,10 +55,17 @@ pub use ruffle_core::external::{PrefsDockState, Value};
 pub use ruffle_core::{ScaleformConfig, SwfFontCache, WindowHitRect};
 pub use ruffle_render_wgpu::wgpu;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+pub use avm2_host::Avm2MenuHost;
+pub use custom_menu::{
+    BarSkin, ButtonSkin, CustomMenuEvent, CustomMenuEventKind, CustomMenuState, DialogKind,
+    DividerStyle, GridColumn, LabelStyle, ListRow, MenuAnchor, MenuPatch, MenuSpec,
+    MenuValidationError, Rect, WidgetSpec, WindowChrome,
+};
 
 use ruffle_core::backend::navigator::{NullExecutor, NullNavigatorBackend};
 use ruffle_core::backend::ui::FontDefinition;
@@ -335,6 +347,10 @@ impl MovieHostBuilder {
         let (width, height) = (width.max(1), height.max(1));
         let scale_factor = sanitize_scale_factor(scale_factor);
         let (renderer, gpu_blitter) = build_renderer(width, height, shared_gpu, stem)?;
+        game.register_custom_movie(
+            manifest_swf::WIDGET_MANIFEST_NAME,
+            Arc::new(manifest_swf::build_widget_manifest_swf()),
+        );
         let base = movie_folder()?;
         let executor = NullExecutor::new();
         let (local_files, translator, image_provider) = make_player_hooks(game);
@@ -391,6 +407,59 @@ impl MovieHostBuilder {
     }
 }
 
+pub(crate) fn mouse_to_player_event(input: Mouse) -> ruffle_core::events::PlayerEvent {
+    use ruffle_core::events::{MouseButton, MouseWheelDelta, PlayerEvent};
+    match input {
+        Mouse::Move { x, y } => PlayerEvent::MouseMove { x, y },
+        Mouse::Down { x, y, right } => PlayerEvent::MouseDown {
+            x,
+            y,
+            button: if right {
+                MouseButton::Right
+            } else {
+                MouseButton::Left
+            },
+            index: None,
+        },
+        Mouse::Up { x, y, right } => PlayerEvent::MouseUp {
+            x,
+            y,
+            button: if right {
+                MouseButton::Right
+            } else {
+                MouseButton::Left
+            },
+        },
+        Mouse::MiddleDown { x, y } => PlayerEvent::MouseDown {
+            x,
+            y,
+            button: MouseButton::Middle,
+            index: None,
+        },
+        Mouse::MiddleUp { x, y } => PlayerEvent::MouseUp {
+            x,
+            y,
+            button: MouseButton::Middle,
+        },
+        Mouse::Wheel(lines) => PlayerEvent::MouseWheel {
+            delta: MouseWheelDelta::Lines(lines),
+        },
+        Mouse::Leave => PlayerEvent::MouseLeave,
+    }
+}
+
+pub(crate) fn key_to_player_event(input: KeyInput) -> ruffle_core::events::PlayerEvent {
+    use ruffle_core::events::PlayerEvent;
+    match input {
+        KeyInput::Down(key) => PlayerEvent::KeyDown { key },
+        KeyInput::Up(key) => PlayerEvent::KeyUp { key },
+        KeyInput::Text(codepoint) => PlayerEvent::TextInput { codepoint },
+        KeyInput::Control(code) => PlayerEvent::TextControl { code },
+        KeyInput::Focus(true) => PlayerEvent::FocusGained,
+        KeyInput::Focus(false) => PlayerEvent::FocusLost,
+    }
+}
+
 impl MovieHost {
     pub fn tick(&mut self, dt: Duration) {
         self.executor.run();
@@ -401,59 +470,14 @@ impl MovieHost {
     }
 
     pub fn mouse(&mut self, input: Mouse) {
-        use ruffle_core::events::{MouseButton, MouseWheelDelta, PlayerEvent};
-        let event = match input {
-            Mouse::Move { x, y } => PlayerEvent::MouseMove { x, y },
-            Mouse::Down { x, y, right } => PlayerEvent::MouseDown {
-                x,
-                y,
-                button: if right {
-                    MouseButton::Right
-                } else {
-                    MouseButton::Left
-                },
-                index: None,
-            },
-            Mouse::Up { x, y, right } => PlayerEvent::MouseUp {
-                x,
-                y,
-                button: if right {
-                    MouseButton::Right
-                } else {
-                    MouseButton::Left
-                },
-            },
-            Mouse::MiddleDown { x, y } => PlayerEvent::MouseDown {
-                x,
-                y,
-                button: MouseButton::Middle,
-                index: None,
-            },
-            Mouse::MiddleUp { x, y } => PlayerEvent::MouseUp {
-                x,
-                y,
-                button: MouseButton::Middle,
-            },
-            Mouse::Wheel(lines) => PlayerEvent::MouseWheel {
-                delta: MouseWheelDelta::Lines(lines),
-            },
-            Mouse::Leave => PlayerEvent::MouseLeave,
-        };
+        let event = mouse_to_player_event(input);
         if let Ok(mut player) = self.player.lock() {
             player.handle_event(event);
         }
     }
 
     pub fn key(&mut self, input: KeyInput) {
-        use ruffle_core::events::PlayerEvent;
-        let event = match input {
-            KeyInput::Down(key) => PlayerEvent::KeyDown { key },
-            KeyInput::Up(key) => PlayerEvent::KeyUp { key },
-            KeyInput::Text(codepoint) => PlayerEvent::TextInput { codepoint },
-            KeyInput::Control(code) => PlayerEvent::TextControl { code },
-            KeyInput::Focus(true) => PlayerEvent::FocusGained,
-            KeyInput::Focus(false) => PlayerEvent::FocusLost,
-        };
+        let event = key_to_player_event(input);
         if let Ok(mut player) = self.player.lock() {
             player.handle_event(event);
         }
@@ -803,6 +827,10 @@ enum QueuedCommand {
     Function(String, Vec<Value>),
     Call(String, String, Vec<Value>),
     Set(String, String, Value),
+    OpenCustomMenu(MenuSpec),
+    PatchCustomMenu(String, Vec<MenuPatch>),
+    SetCustomMenuVisible(String, bool),
+    UnmountCustomMenu(String),
 }
 
 pub struct FlashHud {
@@ -860,6 +888,12 @@ pub struct FlashHud {
     motion_frames: u8,
     last_motion_at: Instant,
     low_quality_active: bool,
+    /// Whether `_root.openheroMenuHost` has preloaded `openhero_widget_manifest.swf`.
+    custom_menu_host_preloaded: bool,
+    /// Visible custom menu bounding rectangles for lock-free hit-testing (`IN-02`).
+    custom_menu_rects: HashMap<String, WindowHitRect>,
+    /// Dynamic Escape-menu buttons (`(id, label)`) injected into `GameOptionsWindow`.
+    escape_menu_buttons: Vec<(String, String)>,
 }
 
 /// How long held mouse input waits for the host's `setDragger`.
@@ -1117,6 +1151,10 @@ impl FlashHud {
             .map(|gpu| live_image::LiveBlitter::new(gpu.device.clone(), gpu.queue.clone()));
         let (renderer, gpu_blitter) = build_renderer(width, height, shared_gpu, root_name)?;
 
+        game.register_custom_movie(
+            manifest_swf::WIDGET_MANIFEST_NAME,
+            Arc::new(manifest_swf::build_widget_manifest_swf()),
+        );
         let base = movie_folder()?;
         let executor = NullExecutor::new();
         let (local_files, translator, image_provider) = make_player_hooks(&game);
@@ -1209,6 +1247,12 @@ impl FlashHud {
             motion_frames: 0,
             last_motion_at: Instant::now(),
             low_quality_active: false,
+            custom_menu_host_preloaded: false,
+            custom_menu_rects: HashMap::new(),
+            escape_menu_buttons: vec![
+                ("save".to_string(), "SAVE GAME".to_string()),
+                ("load".to_string(), "LOAD GAME".to_string()),
+            ],
         })
     }
 }
@@ -1228,6 +1272,17 @@ fn lock_player_slot<'a>(
     }
 }
 
+pub(crate) fn merge_fallback_window_rects(
+    rects: &mut Vec<WindowHitRect>,
+    fallback: impl IntoIterator<Item = WindowHitRect>,
+) {
+    for rect in fallback {
+        if !rects.iter().any(|r| r.name == rect.name) {
+            rects.push(rect);
+        }
+    }
+}
+
 impl FlashHud {
     /// Returns and clears any `Player` mutex poison error recorded on this HUD.
     pub fn take_poison_error(&mut self) -> Option<String> {
@@ -1237,9 +1292,177 @@ impl FlashHud {
     /// Z-ordered (front-to-back) visible top-level window bounding rectangles
     /// in logical stage coordinates, for lock-free host hit-testing.
     pub fn visible_window_rects(&mut self) -> Vec<WindowHitRect> {
-        lock_player_slot(&self.player, &mut self.poison_error)
+        let mut rects = lock_player_slot(&self.player, &mut self.poison_error)
             .map(|mut p| p.visible_window_rects())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        merge_fallback_window_rects(&mut rects, self.custom_menu_rects.values().cloned());
+        rects
+    }
+
+    /// Mount or update a custom Flash menu. Queued before `Stage::Ready` (`FA-10`).
+    pub fn open_custom_menu(&mut self, spec: MenuSpec) {
+        if let Err(err) = spec.validate() {
+            eprintln!("flash hud: invalid MenuSpec '{}': {err}", spec.id);
+            return;
+        }
+        if self.stage != Stage::Ready {
+            self.queued.push_back(QueuedCommand::OpenCustomMenu(spec));
+            return;
+        }
+        self.open_custom_menu_now(spec);
+    }
+
+    fn open_custom_menu_now(&mut self, spec: MenuSpec) {
+        let menu_id = spec.id.clone();
+        let val = spec.to_external_value();
+        if !self.custom_menu_host_preloaded {
+            let mut ready = false;
+            for _ in 0..16 {
+                let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+                    return;
+                };
+                if player.ensure_custom_menu_host(manifest_swf::WIDGET_MANIFEST_NAME) {
+                    ready = true;
+                    break;
+                }
+                drop(player);
+                self.executor.run();
+                if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+                    player.tick(FloatDuration::from_std(Duration::from_millis(16)));
+                }
+                self.executor.run();
+            }
+            if !ready {
+                eprintln!(
+                    "flash hud: custom menu host manifest preload timed out after 16 ticks; skipping mount of '{menu_id}'"
+                );
+                return;
+            }
+            self.custom_menu_host_preloaded = true;
+        }
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        match player.mount_custom_menu(val) {
+            Ok([x_min, y_min, x_max, y_max]) => {
+                self.custom_menu_rects.insert(
+                    menu_id.clone(),
+                    WindowHitRect {
+                        name: menu_id,
+                        x_min: f64::from(x_min),
+                        y_min: f64::from(y_min),
+                        x_max: f64::from(x_max),
+                        y_max: f64::from(y_max),
+                    },
+                );
+            }
+            Err(err) => {
+                eprintln!("flash hud: failed to mount custom menu '{menu_id}': {err}");
+            }
+        }
+    }
+
+    /// Apply incremental widget patches to a mounted custom menu.
+    pub fn patch_custom_menu(&mut self, menu_id: &str, patches: Vec<MenuPatch>) {
+        if patches.is_empty() {
+            return;
+        }
+        if self.stage != Stage::Ready {
+            self.queued
+                .push_back(QueuedCommand::PatchCustomMenu(menu_id.to_string(), patches));
+            return;
+        }
+        self.patch_custom_menu_now(menu_id, &patches);
+    }
+
+    fn patch_custom_menu_now(&mut self, menu_id: &str, patches: &[MenuPatch]) {
+        let val = custom_menu::patches_to_external_value(patches);
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            let _ = player.patch_custom_menu(menu_id, val);
+        }
+    }
+
+    /// Show or hide a mounted custom menu and update its hit-test rectangle.
+    pub fn set_custom_menu_visible(&mut self, menu_id: &str, visible: bool) {
+        if self.stage != Stage::Ready {
+            self.queued.push_back(QueuedCommand::SetCustomMenuVisible(
+                menu_id.to_string(),
+                visible,
+            ));
+            return;
+        }
+        self.set_custom_menu_visible_now(menu_id, visible);
+    }
+
+    fn set_custom_menu_visible_now(&mut self, menu_id: &str, visible: bool) {
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        match (visible, player.set_custom_menu_visible(menu_id, visible)) {
+            (true, Some([x_min, y_min, x_max, y_max])) => {
+                self.custom_menu_rects.insert(
+                    menu_id.to_string(),
+                    WindowHitRect {
+                        name: menu_id.to_string(),
+                        x_min: f64::from(x_min),
+                        y_min: f64::from(y_min),
+                        x_max: f64::from(x_max),
+                        y_max: f64::from(y_max),
+                    },
+                );
+            }
+            (false, _) => {
+                self.custom_menu_rects.remove(menu_id);
+            }
+            (true, None) => {}
+        }
+    }
+
+    /// Unmount and dispose a custom menu and remove its hit-test rectangle.
+    pub fn unmount_custom_menu(&mut self, menu_id: &str) {
+        if self.stage != Stage::Ready {
+            self.queued
+                .push_back(QueuedCommand::UnmountCustomMenu(menu_id.to_string()));
+            return;
+        }
+        self.unmount_custom_menu_now(menu_id);
+    }
+
+    fn unmount_custom_menu_now(&mut self, menu_id: &str) {
+        self.custom_menu_rects.remove(menu_id);
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            let _ = player.unmount_custom_menu(menu_id);
+        }
+    }
+
+    /// Register a custom `.swf` or `.gfx` movie overlay (`FA-15`).
+    pub fn register_custom_movie(&self, name: &str, bytes: Arc<Vec<u8>>) {
+        self.game.register_custom_movie(name, bytes);
+    }
+
+    /// Unregister a custom movie overlay (`FA-15`).
+    pub fn unregister_custom_movie(&self, name: &str) {
+        self.game.unregister_custom_movie(name);
+    }
+
+    /// Register a custom raw asset overlay (`FA-15`).
+    pub fn register_custom_asset(&self, path: &str, bytes: Arc<Vec<u8>>) {
+        self.game.register_custom_asset(path, bytes);
+    }
+
+    /// Unregister a custom raw asset overlay (`FA-15`).
+    pub fn unregister_custom_asset(&self, path: &str) {
+        self.game.unregister_custom_asset(path);
+    }
+
+    /// Configure the dynamic buttons injected into `GameOptionsWindow` (`FA-33` / `AV-01`).
+    pub fn set_escape_menu_buttons(&mut self, buttons: Vec<(String, String)>) {
+        self.escape_menu_buttons = buttons;
+    }
+
+    /// Drain pending custom menu events emitted via `cmdOpenHeroCustomEvent` (`BR-01`).
+    pub fn drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent> {
+        self.bridge.borrow_mut().drain_custom_menu_events()
     }
 
     /// Returns the active frame's Scaleform multiply tint (`[r, g, b]`) when
@@ -1381,6 +1604,18 @@ impl FlashHud {
                         QueuedCommand::Set(path, name, value) => {
                             self.set_now(&path, &name, value);
                         }
+                        QueuedCommand::OpenCustomMenu(spec) => {
+                            self.open_custom_menu_now(spec);
+                        }
+                        QueuedCommand::PatchCustomMenu(menu_id, patches) => {
+                            self.patch_custom_menu_now(&menu_id, &patches);
+                        }
+                        QueuedCommand::SetCustomMenuVisible(menu_id, visible) => {
+                            self.set_custom_menu_visible_now(&menu_id, visible);
+                        }
+                        QueuedCommand::UnmountCustomMenu(menu_id) => {
+                            self.unmount_custom_menu_now(&menu_id);
+                        }
                     }
                 }
                 self.game.clear_startup_caches();
@@ -1408,10 +1643,15 @@ impl FlashHud {
             }
             if self.inject_game_options_pending {
                 self.inject_game_options_pending = false;
+                let buttons = self.escape_menu_buttons.clone();
                 if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
-                    player.mutate_with_update_context(
-                        ruffle_core::external::inject_game_options_save_buttons,
-                    );
+                    if !buttons.is_empty() {
+                        player.inject_game_options_buttons(&buttons);
+                    } else {
+                        player.mutate_with_update_context(
+                            ruffle_core::external::inject_game_options_save_buttons,
+                        );
+                    }
                 }
             }
             // For a stretch of time rather than for a number of ticks: the
