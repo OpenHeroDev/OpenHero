@@ -684,7 +684,7 @@ const GROUP_MODE_SOLO: f64 = 0.0;
 /// Frames to wait after the last component loads before the profile is
 /// replayed. The HUD builds its window layouts in the frame after the load
 /// completes.
-const SETTLE_FRAMES: u32 = 5;
+const SETTLE_FRAMES: u32 = 6;
 
 /// The client's starting values for HUD settings (`as.UI.GUIOptions` keys).
 const DEFAULT_GUI_OPTIONS: &[(&str, bool)] = &[("GUI_TrackerQuestVisible", true)];
@@ -765,11 +765,12 @@ const PANEL_FIXUP_PATIENCE: Duration = Duration::from_secs(4);
 
 /// SWTOR's HUD, playing.
 /// The panels that build a window of their own, and the event that opens each.
-static PANEL_EVENTS: [(&str, &str); 4] = [
+static PANEL_EVENTS: [(&str, &str); 5] = [
     ("onChangedCharacterSheetEnabled", "character sheet"),
     ("onChangedGuiInventoryEnabled", "inventory"),
     ("onChangedMissionLogEnabled", "mission log"),
     ("onChangedAbilityPageEnabled", "abilities"),
+    ("showWorldMap", "world map"),
 ];
 
 /// Log how long a panel took to reach the screen, once for each ask.
@@ -2615,13 +2616,21 @@ impl FlashHud {
     /// has nothing to load.
     fn warm_panel(&mut self, tick: u32) {
         if let Some(event) = self.warming.take() {
-            self.call_now(INVOKE_FUNCTIONS, event, vec![Value::Bool(false)]);
+            if invoke_table::mutates_variables(event) {
+                self.call_now(INVOKE_FUNCTIONS, event, vec![Value::Bool(false)]);
+            } else {
+                self.dispatch(event, vec![Value::Bool(false)]);
+            }
         }
         if !self.custom_functions_ready {
             return;
         }
         if let Some((event, _)) = PANEL_EVENTS.get(tick as usize) {
-            self.call_now(INVOKE_FUNCTIONS, event, vec![Value::Bool(true)]);
+            if invoke_table::mutates_variables(event) {
+                self.call_now(INVOKE_FUNCTIONS, event, vec![Value::Bool(true)]);
+            } else {
+                self.dispatch(event, vec![Value::Bool(true)]);
+            }
             self.warming = Some(*event);
         }
     }

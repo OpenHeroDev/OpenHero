@@ -385,6 +385,7 @@ pub struct PortraitPlugin;
 struct SnapshotState {
     player_entity: Option<Entity>,
     player_frames_left: u8,
+    player_settle_after: Option<f32>,
     target_entity: Option<Entity>,
     target_frames_left: u8,
     companion_entity: Option<Entity>,
@@ -798,6 +799,7 @@ fn mark_pieces(
                 vr.request_refresh();
             } else if is_player {
                 snap.player_frames_left = snap.player_frames_left.max(12);
+                snap.player_settle_after = Some(1.5);
                 vr.request_refresh();
             } else if is_companion {
                 snap.companion_frames_left = snap.companion_frames_left.max(12);
@@ -947,7 +949,17 @@ fn aim(
         };
         // Keep the player and companion portraits as frozen snapshots once
         // captured (only re-shooting on entity change, gear/mesh attachment,
-        // or empty retry).
+        // or empty retry, plus one 1.5 s settle pass for async SkinB/HairC
+        // shader compilation).
+        if *kind == Portrait::Player
+            && let Some(left) = snap.player_settle_after.as_mut()
+        {
+            *left -= time.delta_secs();
+            if *left <= 0.0 {
+                snap.player_settle_after = None;
+                *frames_left = (*frames_left).max(12);
+            }
+        }
         if *kind == Portrait::Target {
             *refresh -= time.delta_secs();
             if *frames_left == 0 && *refresh <= 0.0 {
@@ -963,6 +975,9 @@ fn aim(
             *frames_left = 12;
             *retries = 0;
             empty.store(false, Ordering::Relaxed);
+            if *kind == Portrait::Player {
+                snap.player_settle_after = Some(1.5);
+            }
         } else if empty.swap(false, Ordering::Relaxed) && *retries < RETRIES {
             *retries += 1;
             *frames_left = 30;

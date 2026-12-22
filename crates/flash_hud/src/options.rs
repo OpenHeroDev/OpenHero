@@ -151,6 +151,15 @@ pub struct OpenHeroOptions {
     pub cnv_sharpen: bool,
     pub char_upscale: bool,
     pub skin_normal_strength: String,
+    pub nameplate_show_self: bool,
+    pub nameplate_show_friendly_npcs: bool,
+    pub nameplate_show_enemy_npcs: bool,
+    pub nameplate_show_companion: bool,
+    pub nameplate_always_show: bool,
+    pub nameplate_scale_with_distance: bool,
+    pub nameplate_friendly_health_bar: bool,
+    pub nameplate_enemy_health_bar: bool,
+    pub nameplate_health_only_damaged: bool,
 }
 
 impl Default for OpenHeroOptions {
@@ -186,6 +195,15 @@ impl Default for OpenHeroOptions {
             cnv_sharpen: false,
             char_upscale: false,
             skin_normal_strength: "Off".to_string(),
+            nameplate_show_self: false,
+            nameplate_show_friendly_npcs: true,
+            nameplate_show_enemy_npcs: true,
+            nameplate_show_companion: true,
+            nameplate_always_show: true,
+            nameplate_scale_with_distance: true,
+            nameplate_friendly_health_bar: false,
+            nameplate_enemy_health_bar: true,
+            nameplate_health_only_damaged: false,
         }
     }
 }
@@ -1026,6 +1044,98 @@ pub(crate) fn option_description_data_with_root(
         "Off",
         &opts.skin_normal_strength,
         &["Off", "2x", "4x"],
+    );
+
+    // Nameplates page (matches retail SWTOR nameplate visibility options)
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_self",
+        "Nameplate on Self",
+        "Display your own nameplate above your character.",
+        false,
+        opts.nameplate_show_self,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_friendly_npcs",
+        "Friendly NPC Nameplates",
+        "Display nameplates above friendly non-player characters.",
+        true,
+        opts.nameplate_show_friendly_npcs,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_enemy_npcs",
+        "Enemy NPC Nameplates",
+        "Display nameplates above hostile and neutral enemy characters.",
+        true,
+        opts.nameplate_show_enemy_npcs,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_show_companion",
+        "Companion Nameplate",
+        "Display the nameplate above your active companion.",
+        true,
+        opts.nameplate_show_companion,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_always_show",
+        "Always Show Nameplates",
+        "When off, nameplates show only for your current target, damaged units, or units in combat.",
+        true,
+        opts.nameplate_always_show,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_scale_distance",
+        "Scale Nameplates with Distance",
+        "Scale nameplate size based on distance from the camera.",
+        true,
+        opts.nameplate_scale_with_distance,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_friendly_health",
+        "Health Bar on Friendly NPCs",
+        "Show health bars on friendly NPC, companion, and self nameplates.",
+        false,
+        opts.nameplate_friendly_health_bar,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_enemy_health",
+        "Health Bar on Enemy NPCs",
+        "Show health bars on enemy NPC nameplates.",
+        true,
+        opts.nameplate_enemy_health_bar,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Nameplates",
+        "openhero_np_health_only_damaged",
+        "Health Bar Only When Damaged",
+        "Hide nameplate health bars while a unit is at full health.",
+        false,
+        opts.nameplate_health_only_damaged,
     );
 
     // Menubar page (docked Bevy drag-and-drop panel covers this area)

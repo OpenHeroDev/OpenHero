@@ -1150,6 +1150,48 @@ pub(super) fn drain_hud_commands(
                     "openhero_cloth_physics" => {
                         game.menu.gameplay.cloth_physics = val == "true" || val == "1";
                     }
+                    "openhero_np_show_self" => {
+                        game.menu.gameplay.nameplate_show_self = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_show_friendly_npcs" => {
+                        game.menu.gameplay.nameplate_show_friendly_npcs =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_show_enemy_npcs" => {
+                        game.menu.gameplay.nameplate_show_enemy_npcs =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_show_companion" => {
+                        game.menu.gameplay.nameplate_show_companion = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_always_show" => {
+                        game.menu.gameplay.nameplate_always_show = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_scale_distance" => {
+                        game.menu.gameplay.nameplate_scale_with_distance =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_friendly_health" => {
+                        game.menu.gameplay.nameplate_friendly_health_bar =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_enemy_health" => {
+                        game.menu.gameplay.nameplate_enemy_health_bar =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_np_health_only_damaged" => {
+                        game.menu.gameplay.nameplate_health_only_damaged =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_sim_pop" => {
                         let on = val == "true" || val == "1";
                         game.menu.gameplay.sim_pop = if on { 2 } else { 0 };

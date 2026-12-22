@@ -1045,8 +1045,41 @@ pub(super) fn sync_nameplates(
     let mut changed = false;
     let mut count = 0usize;
     const FLASH_NAMEPLATE_HEIGHT: f32 = 2.45;
+    let np_opts = &game.menu.gameplay;
+    let companion_id = game
+        .world
+        .unit(crate::PLAYER)
+        .and_then(|p| p.companion);
+    let show_health_for = |hostile: bool, ratio: f32| -> bool {
+        let base = if hostile {
+            np_opts.nameplate_enemy_health_bar
+        } else {
+            np_opts.nameplate_friendly_health_bar
+        };
+        base && (!np_opts.nameplate_health_only_damaged || ratio < 0.999)
+    };
     for u in &game.world.units {
-        if u.id == crate::PLAYER || !u.alive() || !scratch.embodied.contains(&u.id) {
+        if !u.alive() || !scratch.embodied.contains(&u.id) {
+            continue;
+        }
+        let is_self = u.id == crate::PLAYER;
+        let is_companion = companion_id == Some(u.id);
+        let category_enabled = if is_self {
+            np_opts.nameplate_show_self
+        } else if is_companion {
+            np_opts.nameplate_show_companion
+        } else if u.hostile {
+            np_opts.nameplate_show_enemy_npcs
+        } else {
+            np_opts.nameplate_show_friendly_npcs
+        };
+        if !category_enabled {
+            continue;
+        }
+        let selected = Some(u.id) == selected_id;
+        let damaged = u.max_hp > 0 && u.hp < u.max_hp;
+        let in_combat = u.brain.as_ref().is_some_and(|b| b.aggro > 0);
+        if !np_opts.nameplate_always_show && !selected && !damaged && !in_combat {
             continue;
         }
         let head = crate::to_bevy(u.position) + Vec3::Y * FLASH_NAMEPLATE_HEIGHT;
@@ -1073,8 +1106,10 @@ pub(super) fn sync_nameplates(
             PlateLook {
                 hostile: u.hostile,
                 neutral: u.hostile && u.brain.as_ref().is_some_and(|b| b.aggro <= 0),
-                selected: Some(u.id) == selected_id,
+                selected,
                 visible,
+                show_health_bar: show_health_for(u.hostile, health_ratio),
+                scale_with_distance: np_opts.nameplate_scale_with_distance,
             },
         );
         count += 1;
@@ -1117,6 +1152,18 @@ pub(super) fn sync_nameplates(
             .get(&npc.record)
             .copied()
             .unwrap_or((false, false));
+        let category_enabled = if hostile {
+            np_opts.nameplate_show_enemy_npcs
+        } else {
+            np_opts.nameplate_show_friendly_npcs
+        };
+        if !category_enabled {
+            continue;
+        }
+        let selected = selected_id.is_none() && game.picked_npc == Some(idx);
+        if !np_opts.nameplate_always_show && !selected {
+            continue;
+        }
         changed |= set_plate(
             &mut overlay.nameplates,
             count,
@@ -1129,8 +1176,10 @@ pub(super) fn sync_nameplates(
             PlateLook {
                 hostile,
                 neutral: hostile && !aggressive,
-                selected: selected_id.is_none() && game.picked_npc == Some(idx),
+                selected,
                 visible,
+                show_health_bar: show_health_for(hostile, 1.0),
+                scale_with_distance: np_opts.nameplate_scale_with_distance,
             },
         );
         count += 1;
@@ -1168,6 +1217,8 @@ struct PlateLook {
     neutral: bool,
     selected: bool,
     visible: bool,
+    show_health_bar: bool,
+    scale_with_distance: bool,
 }
 
 /// Write one plate into `plates` at `index`, growing the list when the plate
@@ -1189,6 +1240,8 @@ fn set_plate(
         neutral,
         selected,
         visible,
+        show_health_bar,
+        scale_with_distance,
     } = look;
     let (screen_x, screen_y) = (px(screen_x), px(screen_y));
     let (health_ratio, distance) = (percent(health_ratio), metres(distance));
@@ -1205,6 +1258,8 @@ fn set_plate(
             neutral,
             selected,
             visible,
+            show_health_bar,
+            scale_with_distance,
         });
         return true;
     }
@@ -1249,6 +1304,14 @@ fn set_plate(
     }
     if plate.visible != visible {
         plate.visible = visible;
+        changed = true;
+    }
+    if plate.show_health_bar != show_health_bar {
+        plate.show_health_bar = show_health_bar;
+        changed = true;
+    }
+    if plate.scale_with_distance != scale_with_distance {
+        plate.scale_with_distance = scale_with_distance;
         changed = true;
     }
     changed

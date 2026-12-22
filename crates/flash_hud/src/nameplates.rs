@@ -96,6 +96,8 @@ pub struct NameplateEntry {
     pub neutral: bool,
     pub selected: bool,
     pub visible: bool,
+    pub show_health_bar: bool,
+    pub scale_with_distance: bool,
 }
 
 struct NameplateBridge {
@@ -182,6 +184,7 @@ struct CachedNameplate {
     health_milli: i32,
     hostility: u8,
     selected: bool,
+    show_health_bar: bool,
 }
 
 /// Hosted `bwaui_nameplates.gfx` Scaleform movie.
@@ -415,7 +418,11 @@ impl NameplateMovie {
         self.scratch_changed.clear();
         for (rank, &idx) in self.scratch_order.iter().enumerate() {
             let entry = &entries[idx];
-            let scale_pct = config.scale_percent(entry.distance, screen_scale);
+            let scale_pct = if entry.scale_with_distance {
+                config.scale_percent(entry.distance, screen_scale)
+            } else {
+                f64::from((config.scale_modifier * screen_scale).clamp(0.15, 2.5)) * 100.0
+            };
             let in_range = entry.visible
                 && entry.distance >= 0.0
                 && entry.distance <= config.maximum_distance;
@@ -441,6 +448,7 @@ impl NameplateMovie {
                     && prev.health_milli == health_milli
                     && prev.hostility == hostility
                     && prev.selected == entry.selected
+                    && prev.show_health_bar == entry.show_health_bar
                     && prev.name == entry.name
                     && prev.title == entry.title
             });
@@ -458,6 +466,7 @@ impl NameplateMovie {
                         health_milli,
                         hostility,
                         selected: entry.selected,
+                        show_health_bar: entry.show_health_bar,
                     },
                 );
                 self.scratch_changed.push((
@@ -502,6 +511,20 @@ impl NameplateMovie {
                             f64::from(entry.health_ratio),
                             hostility,
                             entry.selected,
+                        );
+                        let plate_path = format!("_root.__openhero_nameplates.{}", entry.id);
+                        let _ = ruffle_core::external::call_avm1_path(
+                            ctx,
+                            &plate_path,
+                            "setAlwaysShowHP",
+                            vec![Value::Bool(entry.show_health_bar)],
+                        );
+                        let hp_bar_path = format!("{plate_path}.m_movieClip.m_healthBar");
+                        let _ = ruffle_core::external::set_avm1_path(
+                            ctx,
+                            &hp_bar_path,
+                            "_visible",
+                            Value::Bool(entry.show_health_bar),
                         );
                         hide_unused_indicators(ctx, entry.id);
                     }
