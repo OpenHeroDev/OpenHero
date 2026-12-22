@@ -14,7 +14,34 @@ use fmt_swtor::gom::fields::{Field, Fields, Value};
 use fmt_swtor::gom::known::ItemRecord;
 use tor_vfs::Install;
 
-use crate::catalog::PrototypeCatalog;
+use swtor_world::catalog::PrototypeCatalog;
+
+/// A companion's appearance from its NPC record, with any equipped gear
+/// layered over its dressed base look (`npp.*` / `ipp.companion.*`).
+pub fn appearance_for_companion(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    npc_record: &str,
+    container: Option<&EquipmentContainer>,
+    equipped: &[(usize, u64)],
+    class_id: Option<u64>,
+    hide_helmet: bool,
+) -> Result<(Appearance, Vec<EquippedSlotReport>), String> {
+    let mut appearance = swtor_world::appearance::appearance_for_record(install, catalog, npc_record)?;
+    let reports = match container {
+        Some(c) if !equipped.is_empty() || hide_helmet => apply_companion_gear(
+            install,
+            catalog,
+            &mut appearance,
+            c,
+            equipped,
+            class_id,
+            hide_helmet,
+        ),
+        _ => Vec::new(),
+    };
+    Ok((appearance, reports))
+}
 
 /// `chrCompanionInfo_Prototype` prototype name.
 pub const INFO_TABLE: &str = "chrCompanionInfo_Prototype";
@@ -368,7 +395,7 @@ fn load_undersuit(install: &Install, catalog: &PrototypeCatalog, female: bool) -
     let Ok(fields) = catalog.fields_by_name(install, "appdefaultparts") else {
         return Vec::new();
     };
-    crate::creator::read_undersuit(&fields)
+    swtor_world::creator::read_undersuit(&fields)
         .into_iter()
         .map(|r| {
             let (model, material) = if female { r.female } else { r.male };
@@ -429,7 +456,7 @@ pub fn apply_companion_gear(
                 let resolved = resolve_item_slot(install, catalog, id, class_id);
                 let ipp_name = resolved.as_ref().map(|(n, _)| n.clone());
                 let ok = ipp_name.is_some()
-                    || crate::appearance::weapon_mesh_from_item(install, catalog, id).is_some();
+                    || swtor_world::appearance::weapon_mesh_from_item(install, catalog, id).is_some();
                 (ipp_name, ok)
             }
             (None, _) => (None, false),

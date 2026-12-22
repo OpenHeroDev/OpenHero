@@ -1153,7 +1153,7 @@ impl PhaseTrigger {
 }
 
 fn collect_triggers<T>(
-    parsed: &crate::areas::ParsedArea,
+    parsed: &swtor_world::areas::ParsedArea,
     build: &mut dyn FnMut(&str, [f32; 3], [f32; 3], f32) -> Option<T>,
 ) -> Vec<T> {
     use fmt_swtor::area::Prop;
@@ -1181,7 +1181,7 @@ fn collect_triggers<T>(
             }) else {
                 continue;
             };
-            let Some((at, turn)) = crate::spawners::world_transform(&objects, inst.id) else {
+            let Some((at, turn)) = swtor_world::spawners::world_transform(&objects, inst.id) else {
                 continue;
             };
             let scale = inst.scale().unwrap_or([1.0; 3]);
@@ -1194,7 +1194,7 @@ fn collect_triggers<T>(
                     })
                     .unwrap_or(0.1)
             });
-            let m = crate::spawners::GR2_TO_METRES;
+            let m = swtor_world::spawners::GR2_TO_METRES;
             let centre = [at.x * m, at.y * m, at.z * m];
             let half = [0, 1, 2].map(|i| (size[i] * scale[i]).abs() * m * 0.5);
             let fwd = turn.rotate(fmt_swtor::math::V3::new(0.0, 0.0, 1.0));
@@ -1208,7 +1208,7 @@ fn collect_triggers<T>(
 }
 
 /// Every trigger volume of an area that runs a Hydra script (`hyd.*`).
-pub fn area_triggers(parsed: &crate::areas::ParsedArea) -> Vec<Trigger> {
+pub fn area_triggers(parsed: &swtor_world::areas::ParsedArea) -> Vec<Trigger> {
     collect_triggers(parsed, &mut |script, centre, half, yaw_rad| {
         script.starts_with("hyd.").then(|| Trigger {
             script: script.to_string(),
@@ -1220,7 +1220,7 @@ pub fn area_triggers(parsed: &crate::areas::ParsedArea) -> Vec<Trigger> {
 }
 
 /// Every non-Hydra trigger volume of an area (such as phase gateway triggers).
-pub fn phase_triggers(parsed: &crate::areas::ParsedArea) -> Vec<PhaseTrigger> {
+pub fn phase_triggers(parsed: &swtor_world::areas::ParsedArea) -> Vec<PhaseTrigger> {
     collect_triggers(parsed, &mut |script, centre, half, yaw_rad| {
         (!script.starts_with("hyd.")).then(|| PhaseTrigger {
             name: script.to_string(),

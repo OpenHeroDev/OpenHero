@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 /// The catalog and what a conversation's objects resolve to, re-exported
 /// so a caller needs one path for both.
-pub use crate::catalog::{Objects, PrototypeCatalog, find_conversation};
+pub use swtor_world::catalog::{Objects, PrototypeCatalog, find_conversation};
 use swtor_prep::camera::{self, CameraClip, CameraPose, Conventions, Easing, Placement};
 use swtor_prep::conventions::{self, FramedCamera};
 use swtor_prep::math::{Quat, Transform, V3};
@@ -792,13 +792,13 @@ mod tests {
     }
 
     use super::*;
-    use crate::catalog::{
+    use swtor_world::catalog::{
         CONVERSATION_NAME, ENCOUNTER_SPAWNERS, HYD_ACTION, HYD_ARGUMENT, HYD_EVENT_GROUPS,
         HYD_EVENTS, HYD_GROUP_ACTIONS, HYD_GROUP_CONDITION, HYD_GUARDS, NPC_CONVERSATION,
         PLACEABLE_CONVERSATION, PLACEABLE_PROGRAM, PrototypeSource, SPAWNED_FQN, SPAWNED_ID,
         SPAWNER_ROWS, as_id, as_text, conversation_specs, object_field, rows, unguarded_actions,
     };
-    use crate::spawners::{Spawner, SpawnerKind};
+    use swtor_world::spawners::{Spawner, SpawnerKind};
     use fmt_swtor::cnv::{Node, QuestCondition};
     use fmt_swtor::gom::fields::{Field, Fields, Value};
     use fmt_swtor::qst::{Branch, Step, Task};
@@ -1323,7 +1323,7 @@ mod tests {
             rotation: Quat::IDENTITY,
         };
         assert_eq!(
-            crate::catalog::conversation_spec_for_spawner_from(&source, &spawner).unwrap(),
+            swtor_world::catalog::conversation_spec_for_spawner_from(&source, &spawner).unwrap(),
             format!("{conversation_id:016x}")
         );
     }
@@ -1334,7 +1334,7 @@ mod tests {
             path: "\\fixture.spn".into(),
             fqn: encounter.into(),
             kind,
-            encounter: Some(crate::spawners::EncounterSlot {
+            encounter: Some(swtor_world::spawners::EncounterSlot {
                 fqn: encounter.into(),
                 slot: slot.into(),
             }),
@@ -1349,7 +1349,7 @@ mod tests {
         let source = fixture();
         let spawner = fixture_spawner(SpawnerKind::Creature, "enc.ship.crew", "CREW");
         let (name, conversation) =
-            crate::catalog::conversation_for_spawner_from(&source, &spawner).unwrap();
+            swtor_world::catalog::conversation_for_spawner_from(&source, &spawner).unwrap();
         assert_eq!(name, "cnv.ship.crew");
         assert_eq!(conversation.nodes.len(), 1);
     }
@@ -1359,7 +1359,7 @@ mod tests {
         let source = fixture();
         let spawner = fixture_spawner(SpawnerKind::Placeable, "enc.ship.placeable", "SHOP");
         let (name, conversation) =
-            crate::catalog::conversation_for_spawner_from(&source, &spawner).unwrap();
+            swtor_world::catalog::conversation_for_spawner_from(&source, &spawner).unwrap();
         assert_eq!(name, "cnv.ship.placeable");
         assert_eq!(conversation.nodes.len(), 1);
     }
@@ -1369,7 +1369,7 @@ mod tests {
         let source = fixture();
         let spawner = fixture_spawner(SpawnerKind::Placeable, "enc.ship.direct", "DIRECT");
         let (name, conversation) =
-            crate::catalog::conversation_for_spawner_from(&source, &spawner).unwrap();
+            swtor_world::catalog::conversation_for_spawner_from(&source, &spawner).unwrap();
         assert_eq!(name, "cnv.ship.direct");
         assert_eq!(conversation.nodes.len(), 1);
     }
@@ -1431,7 +1431,7 @@ mod tests {
             position: [0.0; 3],
             rotation: Quat::IDENTITY,
         };
-        let error = crate::catalog::conversation_for_spawner_from(&source, &spawner).unwrap_err();
+        let error = swtor_world::catalog::conversation_for_spawner_from(&source, &spawner).unwrap_err();
         assert!(
             error.contains("dynamic conversation: 2 conditional Play Conversation choices"),
             "unexpected error: {error}"
@@ -1451,7 +1451,7 @@ mod tests {
         let source = fixture();
         let spawner = fixture_spawner(SpawnerKind::Creature, "enc.ship.crew", "MISSING");
         let error =
-            crate::catalog::conversation_spec_for_spawner_from(&source, &spawner).unwrap_err();
+            swtor_world::catalog::conversation_spec_for_spawner_from(&source, &spawner).unwrap_err();
         assert!(
             error.contains("no spawner for slot MISSING"),
             "unexpected error: {error}"

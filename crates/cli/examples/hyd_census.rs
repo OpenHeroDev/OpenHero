@@ -17,7 +17,7 @@ fn main() {
         let Ok(fields) = catalog.fields_by_name(&install, name) else {
             continue;
         };
-        let script = swtor_world::hydra::read(name, &fields.fields);
+        let script = swtor_story::hydra::read(name, &fields.fields);
         for e in &script.events {
             let event = if e.name.starts_with("On Custom") {
                 "On Custom:*".to_string()

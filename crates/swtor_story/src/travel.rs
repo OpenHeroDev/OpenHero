@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::map_notes::AreaNote;
+use swtor_world::map_notes::AreaNote;
 use crate::save::{SCHEMA_VERSION, atomic_write_str, travel_path};
 
 /// Proximity radius in metres within which a bind terminal is discovered.
@@ -247,7 +247,7 @@ fn infer_galaxy_metadata(name: &str) -> (&'static str, &'static str, u8, u8) {
 /// Filters `areas` (from `data/areas.txt` / `mapAreasDataProto`) to reachable
 /// planetary spaceports, fleets, and orbital stations for the player's faction.
 pub fn galaxy_destinations_from_areas(
-    areas: &[crate::arealist::Area],
+    areas: &[swtor_world::arealist::Area],
     republic: Option<bool>,
 ) -> Vec<GalaxyDestination> {
     let mut out = Vec::new();
@@ -615,23 +615,23 @@ mod tests {
     #[test]
     fn filters_galaxy_destinations_and_persists_docked_planet() {
         let areas = vec![
-            crate::arealist::Area {
+            swtor_world::arealist::Area {
                 id: "4611686019869492753".into(),
                 name: "(Republic) Tython".into(),
             },
-            crate::arealist::Area {
+            swtor_world::arealist::Area {
                 id: "4611686022825732973".into(),
                 name: "(Empire) Korriban".into(),
             },
-            crate::arealist::Area {
+            swtor_world::arealist::Area {
                 id: "4611686018427650020".into(),
                 name: "Tatooine".into(),
             },
-            crate::arealist::Area {
+            swtor_world::arealist::Area {
                 id: "4611686051284476033".into(),
                 name: "(Republic) Defender (Jedi Knight)".into(),
             },
-            crate::arealist::Area {
+            swtor_world::arealist::Area {
                 id: "4611686073553282778".into(),
                 name: "Huttball".into(),
             },

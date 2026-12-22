@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
 use swtor_world::elevators::{self, Marker, Package};
-use swtor_world::hydra::{self, Action, Script};
+use swtor_story::hydra::{self, Action, Script};
 
 use crate::Game;
 use crate::hydra_runner;
@@ -217,11 +217,11 @@ pub fn read(
     catalog: &swtor_world::catalog::PrototypeCatalog,
     here: &str,
     parsed: Option<&swtor_world::areas::ParsedArea>,
-    infos: &[swtor_world::placeables::PlaceableInfo],
+    infos: &[swtor_story::placeables::PlaceableInfo],
 ) -> Vec<(usize, Panel)> {
     let all = packages(install, catalog);
     let strings = elevator_strings(install);
-    let found: Vec<(usize, &swtor_world::placeables::PlaceableInfo, &Package, Arc<Script>)> = infos
+    let found: Vec<(usize, &swtor_story::placeables::PlaceableInfo, &Package, Arc<Script>)> = infos
         .iter()
         .enumerate()
         .filter_map(|(i, info)| {
@@ -510,7 +510,7 @@ fn rows_for(
     panel: &Panel,
     here: &str,
     log: &sim::quests::Log,
-    missions: Option<&swtor_world::quests::Missions>,
+    missions: Option<&swtor_story::quests::Missions>,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     marker_names: &HashSet<String>,

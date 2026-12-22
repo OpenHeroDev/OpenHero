@@ -27,7 +27,7 @@ pub fn show(install: &Install, id: &str) {
                     install,
                 };
                 let (placed, problems) =
-                    swtor_world::placeables::placeable_lamps_from(&parsed, &source);
+                    swtor_story::placeables::placeable_lamps_from(&parsed, &source);
                 println!("placeable lamps:");
                 for line in report(&placed) {
                     println!("  {line}");

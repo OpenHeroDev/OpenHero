@@ -17,12 +17,12 @@ use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gr2;
 use fmt_swtor::math::{Quat, V3};
 
-use crate::areas::{Placed, read_model};
-use crate::catalog::{
+use swtor_world::areas::{Placed, read_model};
+use swtor_world::catalog::{
     PrototypeSource, SPAWNER_ROWS, as_text, field, object_field, rows, spawned_records_from,
     spawner_fields_from,
 };
-use crate::spawners::{GR2_TO_METRES, Spawner, SpawnerKind, placement_turn};
+use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind, placement_turn};
 
 /// Field ids of `plc.` and `dyn.` records, named as the field census names
 /// them.
@@ -117,7 +117,7 @@ pub struct PlaceableInfo {
     /// Placeables that share a script share one copy.
     pub script: Option<Arc<crate::hydra::Script>>,
     /// The elevator package the placeable belongs to (`wnkPackageID`): an
-    /// elevator panel's floors ([`crate::elevators`]).
+    /// elevator panel's floors ([`swtor_world::elevators`]).
     pub elevator_package: Option<i64>,
 }
 
@@ -292,7 +292,7 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
                 .and_then(as_text)
                 .is_some_and(|k| k.to_ascii_lowercase().contains("destroy"));
         let use_ability = ability.as_ref().map(|(name, _)| name.clone());
-        let script = match field(fields, crate::catalog::PLACEABLE_PROGRAM) {
+        let script = match field(fields, swtor_world::catalog::PLACEABLE_PROGRAM) {
             Some(Value::Ref(id)) => scripts
                 .entry(*id)
                 .or_insert_with(|| {
@@ -327,7 +327,7 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
         });
         let gathering_skill = gathering_skill_of(rec_name, use_ability.as_deref());
         let use_ms = use_ms.or_else(|| gathering_skill.map(|_| DEFAULT_GATHER_CHANNEL_MS));
-        let elevator_package = crate::elevators::package_of(fields);
+        let elevator_package = swtor_world::elevators::package_of(fields);
         if has_interact_ability
             || has_loot_ability
             || has_loot_package
@@ -905,9 +905,9 @@ pub fn placeable_models_with_placements(
 /// strength is 0 is left out. A spawner whose record cannot be read is named
 /// in the second list.
 pub fn placeable_lamps_from(
-    parsed: &crate::areas::ParsedArea,
+    parsed: &swtor_world::areas::ParsedArea,
     source: &(dyn PrototypeSource + Sync),
-) -> (Vec<crate::lighting::Lamp>, Vec<String>) {
+) -> (Vec<swtor_world::lighting::Lamp>, Vec<String>) {
     let assets = parsed.area.asset_map();
     // Every placeable spawner, with its room.
     let mut spawners = vec![];
@@ -916,7 +916,7 @@ pub fn placeable_lamps_from(
             continue;
         };
         spawners.extend(
-            crate::spawners::spawners_in_room_with_assets(&assets, instances)
+            swtor_world::spawners::spawners_in_room_with_assets(&assets, instances)
                 .into_iter()
                 .filter(|s| s.kind == SpawnerKind::Placeable)
                 .map(|s| (room.as_str(), s)),
@@ -1007,7 +1007,7 @@ pub fn placeable_lamps_from(
                 .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
             let rotation = placement_angles(spawner.rotation * placement_turn(turn));
             let named = |name: &str| lamp_setting(object, name);
-            let lamp = crate::lighting::Lamp::of_named(
+            let lamp = swtor_world::lighting::Lamp::of_named(
                 room,
                 position.to_array(),
                 rotation,
@@ -1037,8 +1037,8 @@ fn is_lamp_row(object: &Value) -> bool {
 
 /// One lamp setting of a `dyn.` row, looked up by name in each of its
 /// setting maps.
-fn lamp_setting<'a>(object: &'a Value, name: &str) -> Option<crate::lighting::LampValue<'a>> {
-    use crate::lighting::LampValue;
+fn lamp_setting<'a>(object: &'a Value, name: &str) -> Option<swtor_world::lighting::LampValue<'a>> {
+    use swtor_world::lighting::LampValue;
     let key = DYN_LAMP_SETTINGS.iter().find(|(_, n)| *n == name)?.0;
     DYN_SETTING_MAPS.iter().find_map(|&map_id| {
         let Some(Value::Map(entries)) = object_field(object, map_id) else {
@@ -1079,10 +1079,10 @@ pub fn area_models_with_placeables(
     install: &tor_vfs::Install,
     area_id: &str,
 ) -> Result<(fmt_swtor::area::Area, Vec<Placed>, Vec<String>), String> {
-    let (area, mut placed, mut problems) = crate::areas::area_models(install, area_id)?;
-    let spawners = crate::spawners::area_spawners(install, area_id)?;
-    let catalog = crate::catalog::PrototypeCatalog::new(install);
-    let source = crate::catalog::InstallSource {
+    let (area, mut placed, mut problems) = swtor_world::areas::area_models(install, area_id)?;
+    let spawners = swtor_world::spawners::area_spawners(install, area_id)?;
+    let catalog = swtor_world::catalog::PrototypeCatalog::new(install);
+    let source = swtor_world::catalog::InstallSource {
         catalog: &catalog,
         install,
     };

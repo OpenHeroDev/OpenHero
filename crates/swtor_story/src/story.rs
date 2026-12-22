@@ -24,7 +24,7 @@
 //! Other variables (`go_taxi_to_gnarls`) feed the game's quest scripts,
 //! which are not read; those are reported, not acted on.
 
-use crate::catalog::PrototypeCatalog;
+use swtor_world::catalog::PrototypeCatalog;
 use crate::quests::{Change, Missions};
 use fmt_swtor::cnv::{self, Conversation, Node};
 use fmt_swtor::gom::fields::{Field, Value};

@@ -19,7 +19,7 @@ fn main() {
     let n = catalog.records_starting_with(&install, "cnv.").len();
     println!("cnv records walk ({n}) {:?}", t.elapsed());
     let t = std::time::Instant::now();
-    let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
+    let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
     println!("missions {:?}", t.elapsed());
     let t = std::time::Instant::now();
     let mut found = 0;
@@ -38,7 +38,7 @@ fn main() {
     );
     let t = std::time::Instant::now();
     let start =
-        swtor_world::story::class_start(&install, &catalog, &missions, &class).expect("start");
+        swtor_story::story::class_start(&install, &catalog, &missions, &class).expect("start");
     println!("class_start {:?}", t.elapsed());
     let t = std::time::Instant::now();
     let area = start.area.map(|a| a.to_string()).unwrap_or_default();

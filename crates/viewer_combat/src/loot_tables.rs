@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use swtor_combat_data::arsenal::rank_of_toughness;
-use swtor_world::item_catalog::{ItemCatalog, ItemCategory};
+use swtor_story::item_catalog::{ItemCatalog, ItemCategory};
 
 /// The item quality values `as.HSLEnums.Enums` names (`ITM_QUALITY_*`).
 pub const QUALITY_CHEAP: u32 = 1;
@@ -1251,7 +1251,7 @@ mod tests {
 
     #[test]
     fn item_catalog_zone_boss_pools_and_smart_loot_weighting() {
-        use swtor_world::item_catalog::ItemCatalogEntry;
+        use swtor_story::item_catalog::ItemCatalogEntry;
 
         let mut catalog = ItemCatalog::default();
         catalog.insert_entry(ItemCatalogEntry {

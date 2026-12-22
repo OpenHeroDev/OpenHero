@@ -15,8 +15,8 @@ use fmt_swtor::cnv::{
 use fmt_swtor::math::{Quat, V3};
 use fmt_swtor::stg;
 
-use crate::catalog::PrototypeCatalog;
-use crate::spawners::{GR2_TO_METRES, placement_turn, turn_product, world_transform};
+use swtor_world::catalog::PrototypeCatalog;
+use swtor_world::spawners::{GR2_TO_METRES, placement_turn, turn_product, world_transform};
 
 /// One `.stg` instance placed in an area's room `.dat`.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +66,7 @@ pub fn stage_asset_fqn(path: &str) -> Option<String> {
 }
 
 /// Reads every placed `.stg` instance from an already-parsed area.
-pub fn area_stages_from(parsed: &crate::areas::ParsedArea) -> Result<Vec<PlacedStage>, String> {
+pub fn area_stages_from(parsed: &swtor_world::areas::ParsedArea) -> Result<Vec<PlacedStage>, String> {
     let assets = parsed.area.asset_map();
     let mut out = Vec::new();
     for (room, instances) in &parsed.rooms {
@@ -98,7 +98,7 @@ pub fn area_stages_from(parsed: &crate::areas::ParsedArea) -> Result<Vec<PlacedS
 
 /// Reads every placed `.stg` instance in an area's rooms.
 pub fn area_stages(install: &tor_vfs::Install, area_id: &str) -> Result<Vec<PlacedStage>, String> {
-    let parsed = crate::areas::ParsedArea::read(install, area_id)?;
+    let parsed = swtor_world::areas::ParsedArea::read(install, area_id)?;
     area_stages_from(&parsed)
 }
 
@@ -674,8 +674,8 @@ pub const WEAPON_ROLE: &str = "weapon role:";
 /// the weapon's stance walk or run in (`mv_rifle_ready_walk_enter`). The
 /// role's stance in brackets picks `ready` or `threaten`; `Test` roles are
 /// the editor's own.
-pub fn weapon_role_clip(role: &str, weapon: crate::clipset::Weapon) -> Option<String> {
-    use crate::clipset::Weapon;
+pub fn weapon_role_clip(role: &str, weapon: swtor_world::clipset::Weapon) -> Option<String> {
+    use swtor_world::clipset::Weapon;
     let role = role.trim().to_ascii_lowercase();
     let token = weapon.token();
     let stance = if role.contains("threaten") {
@@ -824,7 +824,7 @@ pub fn companion_cinematic_exclusions(
     catalog: &PrototypeCatalog,
 ) -> std::collections::HashSet<u64> {
     catalog
-        .fields_by_name(install, "chrCompanionInfo_Prototype")
+        .fields_by_name(install, crate::companions::INFO_TABLE)
         .map(|fields| companion_cinematic_exclusions_from_fields(&fields))
         .unwrap_or_default()
 }
@@ -4355,7 +4355,7 @@ mod tests {
 
     #[test]
     fn weapon_type_roles_play_the_carried_weapons_clip() {
-        use crate::clipset::Weapon;
+        use swtor_world::clipset::Weapon;
         assert_eq!(
             weapon_role_clip("Kill (Normal)", Weapon::Saber).as_deref(),
             Some("cb_saber_kill_attack_right_1")

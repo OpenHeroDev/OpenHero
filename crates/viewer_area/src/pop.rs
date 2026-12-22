@@ -14,8 +14,8 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use fmt_swtor::gom::known::PathTraversalStyle;
 use swtor_world::creator::{BODY_TYPES, Catalog, Creator, Outfit, SPECIES};
-use swtor_world::patrols::PatrolWaypoint;
-use swtor_world::pop::{
+use swtor_story::patrols::PatrolWaypoint;
+use swtor_story::pop::{
     AMBIENT_EMOTE_CLIPS, AMBIENT_SIT_ENTER, AMBIENT_SIT_EXIT, AMBIENT_SIT_LOOP,
     AMBIENT_TALK_CLIPS, AreaPopDef, PoolDef, SeatAnchor, ZoneArchetype, ZoneDef, ZoneTraversal,
     budget_for_density, distribute_zone_budgets, find_area, find_pool, load_areas, load_pools,

@@ -1,0 +1,20 @@
+[package]
+name = "swtor_story"
+description = "SWTOR quests, conversations, cutscenes, companions, crafting, items, saves, travel, and world scripts built on top of swtor_world and swtor_combat_data."
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fmt_swtor.workspace = true
+play.workspace = true
+sim.workspace = true
+store.workspace = true
+swtor_combat_data.workspace = true
+swtor_prep.workspace = true
+swtor_world.workspace = true
+tor_vfs.workspace = true
+
+[dev-dependencies]
+miniz_oxide.workspace = true

@@ -10,11 +10,11 @@ use fmt_swtor::gom::known::{
     SPN_HYDRA_SCRIPT, SPN_NPC_PATH_SPEED, SPN_PATH_LIST, SPN_WANDER_PACKAGE,
 };
 
-use crate::catalog::{
+use swtor_world::catalog::{
     PrototypeSource, SPAWNER_ROWS, as_text, field, object_field, rows, spawned_records_from,
     spawner_fields_from,
 };
-use crate::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
+use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
 
 /// Maximum distance (metres) between a spawner and the nearest point of its
 /// matched `area.dat` path.
@@ -413,7 +413,7 @@ fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{SPAWNER_ROWS, SPAWNED_FQN};
+    use swtor_world::catalog::{SPAWNER_ROWS, SPAWNED_FQN};
     use fmt_swtor::area::PathPoint;
     use fmt_swtor::gom::fields::Field;
     use fmt_swtor::gom::known::PTH_TRAVERSAL_STYLE;
@@ -603,8 +603,8 @@ mod tests {
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
         let install = tor_vfs::Install::open(root).expect("open SWTOR install");
-        let catalog = crate::catalog::PrototypeCatalog::new(&install);
-        let source = crate::catalog::InstallSource {
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let source = swtor_world::catalog::InstallSource {
             catalog: &catalog,
             install: &install,
         };
@@ -612,8 +612,8 @@ mod tests {
             ("republic_fleet", "4611686198204660000"),
             ("tython", "4611686019869492753"),
         ] {
-            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
-            let (_, spawners, _) = crate::spawners::area_spawners_from(&parsed);
+            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let (_, spawners, _) = swtor_world::spawners::area_spawners_from(&parsed);
             let creatures = spawners
                 .iter()
                 .filter(|s| s.kind == SpawnerKind::Creature)

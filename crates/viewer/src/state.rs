@@ -197,7 +197,7 @@ pub struct Game {
     /// The overlays a conversation that just began can fade to, for the
     /// HUD's overlay window to load before the first one is asked for
     /// (`initializeOverlayWindow`); taken once by the HUD.
-    pub overlay_preload: Vec<swtor_world::overlays::OverlayScreen>,
+    pub overlay_preload: Vec<swtor_story::overlays::OverlayScreen>,
     /// The record each practice foe fights and dresses as, by unit.
     pub foe_records: std::collections::HashMap<EntityId, String>,
     /// Whether each foe placed from an area spawner comes back after it is
@@ -435,7 +435,7 @@ pub struct CutsceneState {
     pub active: bool,
     pub conversation: String,
     pub primary_npc: Option<Entity>,
-    pub player_pose: Option<swtor_world::cutscene::ActorPose>,
+    pub player_pose: Option<swtor_story::cutscene::ActorPose>,
     pub saved_player: Option<([i32; 3], f32)>,
     pub saved_npcs: std::collections::HashMap<Entity, (Transform, Visibility)>,
     /// Actors the scene itself hid (`Hide Actor`). Any other actor the scene
@@ -445,7 +445,7 @@ pub struct CutsceneState {
     /// Director events for cast members not dressed yet (a conversation's
     /// own cast is dressed as it opens), with the scene time each came at:
     /// applied once they are, a clip started as far in as it would be by then.
-    pub waiting: Vec<(swtor_world::cutscene::CutsceneEvent, f32)>,
+    pub waiting: Vec<(swtor_story::cutscene::CutsceneEvent, f32)>,
     /// Seconds of cutscene time: the timeline's own clock, which a long
     /// frame does not run ahead of.
     pub clock: f32,
@@ -545,7 +545,7 @@ pub struct Talk {
     /// Whether the player body uses female voice and FaceFX lines.
     pub female: bool,
     /// The timed cutscene director driving stages, cameras, gestures, and fades.
-    pub director: Option<swtor_world::cutscene::Director>,
+    pub director: Option<swtor_story::cutscene::Director>,
     /// Fallback camera from the older single-stage path when no director shot exists.
     pub film: Option<crate::talk::Camera>,
     /// The fallback shot playing and the second it started.
@@ -636,19 +636,19 @@ pub struct AreaMaterials {
 
 /// Placed cutscene `.stg` instances read from the active area's rooms.
 #[derive(Resource, Default)]
-pub struct AreaStages(pub Vec<swtor_world::cutscene::PlacedStage>);
+pub struct AreaStages(pub Vec<swtor_story::cutscene::PlacedStage>);
 
 /// The area's placeable spawners, by spawner name (in `fqn`), where they
 /// stand and how they turn: the anchors a cutscene's own placeables play
 /// their clips from (the Knight's arrival dropship from Tython's
 /// `rep_dropship` spawner below the landing pad).
 #[derive(Resource, Default)]
-pub struct AreaPropSpawners(pub Vec<swtor_world::cutscene::PlacedStage>);
+pub struct AreaPropSpawners(pub Vec<swtor_story::cutscene::PlacedStage>);
 
 /// A cutscene's request to fade a full-screen interface overlay in or out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayRequest {
-    pub overlay: swtor_world::overlays::OverlayScreen,
+    pub overlay: swtor_story::overlays::OverlayScreen,
     pub on: bool,
     pub seconds: f32,
 }

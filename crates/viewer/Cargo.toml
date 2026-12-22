@@ -19,6 +19,7 @@ swtor_prep.workspace = true
 tor_vfs.workspace = true
 fmt_swtor.workspace = true
 swtor_world.workspace = true
+swtor_story.workspace = true
 tuning.workspace = true
 
 [target.'cfg(unix)'.dependencies]

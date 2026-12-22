@@ -94,7 +94,7 @@ impl OverlayTable {
     }
 
     /// Reads both prototypes from the install.
-    pub fn load(catalog: &crate::catalog::PrototypeCatalog, install: &tor_vfs::Install) -> Self {
+    pub fn load(catalog: &swtor_world::catalog::PrototypeCatalog, install: &tor_vfs::Install) -> Self {
         let screens = catalog
             .fields_by_name(install, "guiOverlayScreens_Prototype")
             .map(|f| f.fields)

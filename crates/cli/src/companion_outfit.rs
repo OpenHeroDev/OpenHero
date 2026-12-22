@@ -1,12 +1,12 @@
 //! `tor companion --outfit <spec>`: prints a companion's `_Equipment_Container`
 //! name, slot count, each slot, equipped item, and whether appearance resolved.
 
-use swtor_world::appearance::appearance_for_companion;
+use swtor_story::companion_gear::appearance_for_companion;
 use swtor_world::catalog::PrototypeCatalog;
-use swtor_world::companion_gear::{
+use swtor_story::companion_gear::{
     EquipmentContainer, EquippedSlotReport, read_companion_gear_info, read_equipment_container,
 };
-use swtor_combat_data::companions::{Companion, Roster, read as read_roster};
+use swtor_story::companions::{Companion, Roster, read as read_roster};
 use tor_vfs::Install;
 
 use crate::json;

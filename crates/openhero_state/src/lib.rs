@@ -14,17 +14,17 @@ pub use viewer::{
 /// nothing for the data, and the read happens once.
 #[derive(Resource, Default)]
 pub struct QuestIndex {
-    pub missions: Option<swtor_world::quests::Missions>,
+    pub missions: Option<swtor_story::quests::Missions>,
     /// The install's missions being read on a worker thread, waited for the
     /// first time one is needed. The read is 2.2 s of the launch, and nothing
     /// needs it until a mission ticks or a conversation asks for its step.
-    pub pending: Option<std::sync::Mutex<std::sync::mpsc::Receiver<swtor_world::quests::Missions>>>,
+    pub pending: Option<std::sync::Mutex<std::sync::mpsc::Receiver<swtor_story::quests::Missions>>>,
 }
 
 impl QuestIndex {
     /// The install's missions, waiting for the background read when it has not
     /// finished. `None` when none was ever started.
-    pub fn missions(&mut self) -> Option<&swtor_world::quests::Missions> {
+    pub fn missions(&mut self) -> Option<&swtor_story::quests::Missions> {
         if self.missions.is_none()
             && let Some(pending) = self.pending.take()
             && let Ok(waiting) = pending.into_inner()
@@ -36,7 +36,7 @@ impl QuestIndex {
 
     /// The install's missions once the background read has finished, without
     /// waiting for it.
-    pub fn loaded(&mut self) -> Option<&swtor_world::quests::Missions> {
+    pub fn loaded(&mut self) -> Option<&swtor_story::quests::Missions> {
         if self.missions.is_none() {
             let read = self
                 .pending
@@ -61,7 +61,7 @@ impl QuestIndex {
         }
         let (send, waiting) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(swtor_world::quests::Missions::load(
+            let _ = send.send(swtor_story::quests::Missions::load(
                 &install, &catalog, "en-us",
             ));
         });
@@ -450,7 +450,7 @@ impl Default for Marks {
 /// The story this run was started for, until its intro has played.
 #[derive(Resource)]
 pub struct StoryRun {
-    pub start: swtor_world::story::ClassStart,
+    pub start: swtor_story::story::ClassStart,
     pub since: std::time::Instant,
 }
 
@@ -460,16 +460,16 @@ pub struct StoryRun {
 pub struct OpenHeroHooks {
     pub save_quests: fn(&mut Game),
     pub current_toon: fn() -> Option<u32>,
-    pub task_line: fn(&swtor_world::quests::Missions, u64, i64) -> String,
+    pub task_line: fn(&swtor_story::quests::Missions, u64, i64) -> String,
     pub report_mission_changes:
-        fn(&mut Game, &swtor_world::quests::Missions, Vec<swtor_world::quests::Change>),
+        fn(&mut Game, &swtor_story::quests::Missions, Vec<swtor_story::quests::Change>),
     pub train_pending_abilities: fn(&mut Game, &mut i64) -> Vec<(play::AbilityId, String, u32)>,
     pub settings_camera_components:
         fn(&bevy::ecs::world::World) -> Vec<bevy::ecs::component::ComponentId>,
     pub armory_wait_state: fn(&bevy::ecs::world::World) -> (bool, bool, bool, bool),
     pub inventory_items: fn(&bevy::ecs::world::World) -> (Vec<String>, Vec<String>),
     pub begin_story: fn(&mut Commands, String),
-    pub push_galaxy_map_flash_answers: fn(&[swtor_world::travel::GalaxyDestination], &str),
+    pub push_galaxy_map_flash_answers: fn(&[swtor_story::travel::GalaxyDestination], &str),
     pub run_on_interact: fn(
         &str,
         &str,
@@ -481,15 +481,15 @@ pub struct OpenHeroHooks {
         &mut Game,
         &str,
         &str,
-        &swtor_world::quests::Missions,
+        &swtor_story::quests::Missions,
         &tor_vfs::Install,
         &swtor_world::catalog::PrototypeCatalog,
     ) -> bool,
     pub use_taxi_pad: fn([f32; 3]),
     pub complete_mission_reward: fn(
         &mut Game,
-        &swtor_world::quests::Mission,
-        &swtor_world::quests::Missions,
+        &swtor_story::quests::Mission,
+        &swtor_story::quests::Missions,
         (i64, i64),
     ),
     pub grant_for_kill: fn(&mut Game, &mut QuestIndex, play::EntityId),
@@ -512,7 +512,7 @@ pub struct OpenHeroHooks {
     ) -> bool,
     pub scripted_press: fn(KeyCode) -> bool,
     pub grant_bag_items: fn(&mut Commands, Vec<String>),
-    pub open_mailbox_hud: fn(&mut Commands, swtor_world::mail::MailInbox),
+    pub open_mailbox_hud: fn(&mut Commands, swtor_story::mail::MailInbox),
     pub request_hud_layout: fn(&mut Commands, usize),
     pub request_hud_scale: fn(&mut Commands, f32),
     pub flash_hud_compiled: bool,

@@ -12,7 +12,7 @@ fn main() {
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
-    let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
+    let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
     // Record -> (mission, branch, step, shown) for every naming.
     let mut uses: BTreeMap<u64, Vec<(String, i64, i64, bool)>> = BTreeMap::new();
     for m in missions.iter() {

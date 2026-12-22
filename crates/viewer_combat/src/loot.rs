@@ -1,11 +1,11 @@
 //! Loot on defeated foes, as SWTOR hands out mission items.
 //!
-//! A mission task that tracks an item (`swtor_world::quests::MissionTask::item`)
+//! A mission task that tracks an item (`swtor_story::quests::MissionTask::item`)
 //! is done by holding it, and the records its kill or use names hold the
 //! item on their bodies: High-Tech Savages' "Recover a Key from a Flesh
 //! Raider Warmaster" leaves the key on the warmaster's corpse. When a foe
 //! dies, the player's held missions decide once what its body holds
-//! ([`swtor_world::quests::Missions::loot_for`]): only a task the player is
+//! ([`swtor_story::quests::Missions::loot_for`]): only a task the player is
 //! on drops its item, as in SWTOR. A body holding loot:
 //!
 //! - wears the game's loot effect (`fxUsedInScriptProto`'s `items/loot_*`;
@@ -16,7 +16,7 @@
 //!   without the Flash HUD the click takes everything.
 //!
 //! Taken, a mission item counts towards its mission's item variable and
-//! ticks the task ([`swtor_world::quests::Missions::record_loot`]). An
+//! ticks the task ([`swtor_story::quests::Missions::record_loot`]). An
 //! emptied body loses its effect and dissolves away over
 //! [`crate::CORPSE_LOOTED_FADE_MS`] with the characters' own dissolve
 //! (`CharacterDissolve`), on copies of its materials so bodies that share
@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use play::EntityId;
-use swtor_world::quests::{Drop, Missions};
+use swtor_story::quests::{Drop, Missions};
 use viewer_bodies::{Body, SkinnedBody};
 
 use crate::loot_tables::{
@@ -218,7 +218,7 @@ pub fn item_info(
     catalog: &swtor_world::catalog::PrototypeCatalog,
     item: u64,
 ) -> ItemInfo {
-    let look = swtor_world::quest_rewards::item_looks(install, catalog, &[item], "en-us")
+    let look = swtor_story::quest_rewards::item_looks(install, catalog, &[item], "en-us")
         .remove(&item)
         .unwrap_or_default();
     let mission = catalog
@@ -467,7 +467,7 @@ fn find_drops(
         .get_or_insert_with(|| {
             let config = LootConfig::load();
             let boss_loot = BossLootTable::load();
-            let t = match swtor_world::item_catalog::ItemCatalog::load_or_build_default(
+            let t = match swtor_story::item_catalog::ItemCatalog::load_or_build_default(
                 &install.0,
                 "default",
             ) {

@@ -9,7 +9,6 @@ pub mod auras;
 pub mod classes;
 pub mod combat;
 pub mod combat_audio;
-pub mod companions;
 pub mod conditions;
 pub mod effect_program;
 pub mod encounter;

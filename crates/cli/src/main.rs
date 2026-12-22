@@ -2276,7 +2276,7 @@ fn companions(
         }
     });
     let catalog = swtor_world::catalog::PrototypeCatalog::new(install);
-    let roster = swtor_combat_data::companions::read(install, &catalog, language);
+    let roster = swtor_story::companions::read(install, &catalog, language);
     for warning in &roster.warnings {
         eprintln!("warning: {warning}");
     }
@@ -2290,9 +2290,9 @@ fn companions(
             .iter()
             .map(|c| {
                 let source = match c.class_source {
-                    swtor_combat_data::companions::ClassSource::Table => "table",
-                    swtor_combat_data::companions::ClassSource::FromName => "name",
-                    swtor_combat_data::companions::ClassSource::None => "none",
+                    swtor_story::companions::ClassSource::Table => "table",
+                    swtor_story::companions::ClassSource::FromName => "name",
+                    swtor_story::companions::ClassSource::None => "none",
                 };
                 let classes: Vec<String> = c.classes.iter().map(|x| json::str(x)).collect();
                 let saved_field = match saved.as_ref() {
@@ -2395,9 +2395,9 @@ fn companions(
 
 /// What `tor companions --check` reports: how much of the roster resolved, and
 /// one line for each row that did not.
-fn companions_check(roster: &swtor_combat_data::companions::Roster) {
+fn companions_check(roster: &swtor_story::companions::Roster) {
     let total = roster.companions.len();
-    let count = |f: &dyn Fn(&swtor_combat_data::companions::Companion) -> bool| {
+    let count = |f: &dyn Fn(&swtor_story::companions::Companion) -> bool| {
         roster.companions.iter().filter(|c| f(c)).count()
     };
     println!("{total} rows in chrCompanionInfo_Prototype");
@@ -4209,8 +4209,8 @@ fn missions(
     kills: Vec<&str>,
     at: Option<i64>,
 ) {
-    use swtor_world::quests::Missions;
-    use swtor_world::talk::PrototypeCatalog;
+    use swtor_story::quests::Missions;
+    use swtor_story::talk::PrototypeCatalog;
     let catalog = PrototypeCatalog::new(i);
     let all = Missions::load(i, &catalog, lang);
     let name_of = |id: u64| {
@@ -4268,7 +4268,7 @@ fn missions(
         for record in &kills {
             for change in all.record_kill(&mut log, record) {
                 match change {
-                    swtor_world::quests::Change::Tick {
+                    swtor_story::quests::Change::Tick {
                         mission,
                         step,
                         key,
@@ -4281,10 +4281,10 @@ fn missions(
                             if count >= needed { " done" } else { "" }
                         );
                     }
-                    swtor_world::quests::Change::Advanced { mission, from, to } => {
+                    swtor_story::quests::Change::Advanced { mission, from, to } => {
                         println!("{} step {from} done, now at step {to}", label(mission));
                     }
-                    swtor_world::quests::Change::Completed { mission } => {
+                    swtor_story::quests::Change::Completed { mission } => {
                         println!("{} complete", label(mission));
                     }
                 }

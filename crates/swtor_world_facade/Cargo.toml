@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 swtor_world.workspace = true
 swtor_combat_data.workspace = true
+swtor_story.workspace = true

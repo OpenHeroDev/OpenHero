@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use bevy::prelude::*;
-use swtor_world::hydra::{self, Script};
+use swtor_story::hydra::{self, Script};
 
 /// The interact ability of a spaceport's door to the player's ship.
 pub const BOARD_SHIP: &str = "abl.placeables.ship.shipenter";
@@ -444,7 +444,7 @@ fn class_of_record(record: &str) -> Option<&'static str> {
 /// run one class's boarding script whatever class they belong to, so the
 /// ability, not the script, says what the door does.
 fn classify(
-    info: &swtor_world::placeables::PlaceableInfo,
+    info: &swtor_story::placeables::PlaceableInfo,
     script: Option<Script>,
     class: Option<&str>,
     here: &str,
@@ -477,7 +477,7 @@ pub fn read(
     catalog: &swtor_world::catalog::PrototypeCatalog,
     here: &str,
     class: Option<&str>,
-    infos: &[swtor_world::placeables::PlaceableInfo],
+    infos: &[swtor_story::placeables::PlaceableInfo],
 ) -> Vec<(usize, Exit)> {
     let name_to_id = |name: &str| area_ids(install, catalog).get(name).cloned();
     // Whether each script travels out of the area, by script name.
@@ -621,7 +621,7 @@ fn class_arrival_point(
 
 fn current_char_id() -> String {
     (openhero_state::hooks().current_toon)().map_or_else(
-        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+        || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
         |id| id.to_string(),
     )
 }
@@ -634,7 +634,7 @@ fn off_ship_destination(
     class: Option<&str>,
 ) -> Result<(String, Option<swtor_world::areas::TaxiPoint>), &'static str> {
     if let Some(dir) = settings_dir
-        && let Some((area, docked_path)) = swtor_world::travel::docked_destination(dir, char_id)
+        && let Some((area, docked_path)) = swtor_story::travel::docked_destination(dir, char_id)
         && area != here
     {
         let spawn = docked_path
@@ -959,7 +959,7 @@ fn poll_shuttle_picker(world: &mut World, here: &str) {
 #[derive(Resource)]
 struct GalaxyMapPicker {
     area: String,
-    destinations: Vec<swtor_world::travel::GalaxyDestination>,
+    destinations: Vec<swtor_story::travel::GalaxyDestination>,
     root_entity: Entity,
 }
 
@@ -979,7 +979,7 @@ fn close_galaxy_map_picker(world: &mut World) {
 
 fn galaxy_destinations_for_world(
     world: &World,
-) -> Vec<swtor_world::travel::GalaxyDestination> {
+) -> Vec<swtor_story::travel::GalaxyDestination> {
     let republic = crate::elevators::player_is_republic();
     let mut areas = swtor_world::arealist::listed(&swtor_world::arealist::path()).unwrap_or_default();
     if let (Some(install), Some(catalog)) = (
@@ -991,7 +991,7 @@ fn galaxy_destinations_for_world(
         }
         areas.retain(|a| area_exists(&install.0, &a.id));
     }
-    swtor_world::travel::galaxy_destinations_from_areas(&areas, republic)
+    swtor_story::travel::galaxy_destinations_from_areas(&areas, republic)
 }
 
 fn open_galaxy_map_picker(world: &mut World, here: &str) {
@@ -1098,11 +1098,11 @@ fn open_galaxy_map_picker(world: &mut World, here: &str) {
 
 fn select_galaxy_destination(
     world: &mut World,
-    dest: &swtor_world::travel::GalaxyDestination,
+    dest: &swtor_story::travel::GalaxyDestination,
 ) {
     if let Some(dir) = ::input::settings_dir() {
         let cid = current_char_id();
-        let _ = swtor_world::travel::set_docked_destination(&dir, &cid, &dest.area_id, None);
+        let _ = swtor_story::travel::set_docked_destination(&dir, &cid, &dest.area_id, None);
     }
     if let Ok(mut boarded) = BOARDED_FROM.lock() {
         *boarded = Some((dest.area_id.clone(), [0.0; 3]));
@@ -1260,7 +1260,7 @@ pub fn travel_when_asked(world: &mut World) {
                 }
                 if let Some(dir) = ::input::settings_dir() {
                     let cid = current_char_id();
-                    let _ = swtor_world::travel::set_docked_destination(&dir, &cid, &here, None);
+                    let _ = swtor_story::travel::set_docked_destination(&dir, &cid, &here, None);
                 }
             }
             info!(
@@ -1286,7 +1286,7 @@ pub fn travel_when_asked(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::hydra::{Action, Condition, Event, Group, Term};
+    use swtor_story::hydra::{Action, Condition, Event, Group, Term};
 
     fn travel(name: &str, arg: &str) -> Action {
         Action {
@@ -1410,8 +1410,8 @@ mod tests {
         assert_eq!(class_of_record("plc.daily_area.ziost.shuttle.ship_door"), None);
     }
 
-    fn info(record: &str, ability: Option<&str>) -> swtor_world::placeables::PlaceableInfo {
-        swtor_world::placeables::PlaceableInfo {
+    fn info(record: &str, ability: Option<&str>) -> swtor_story::placeables::PlaceableInfo {
+        swtor_story::placeables::PlaceableInfo {
             record: record.into(),
             position: [0.0; 3],
             is_dynamic: false,
@@ -1618,7 +1618,7 @@ mod tests {
         ] {
             let parsed = swtor_world::areas::ParsedArea::read(&install, area).expect("area");
             let spawners = swtor_world::spawners::area_spawners_from(&parsed).1;
-            let infos = swtor_world::placeables::placeable_infos(&source, &spawners);
+            let infos = swtor_story::placeables::placeable_infos(&source, &spawners);
             let exits = read(&install, &catalog, area, Some(class), &infos);
             for (index, exit) in &exits {
                 let at = infos[*index].position;
@@ -1847,10 +1847,10 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        swtor_world::travel::set_docked_destination(&dir, "char_gm", "4611686019047870293", None)
+        swtor_story::travel::set_docked_destination(&dir, "char_gm", "4611686019047870293", None)
             .unwrap();
         assert_eq!(
-            swtor_world::travel::docked_destination(&dir, "char_gm"),
+            swtor_story::travel::docked_destination(&dir, "char_gm"),
             Some(("4611686019047870293".to_string(), None))
         );
         let _ = std::fs::remove_dir_all(&dir);

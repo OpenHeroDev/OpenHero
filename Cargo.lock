@@ -2000,6 +2000,7 @@ dependencies = [
  "swtor_combat_data",
  "swtor_physics",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
 ]
@@ -5166,6 +5167,7 @@ dependencies = [
  "sim",
  "swtor_combat_data",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",
@@ -6470,6 +6472,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "swtor_story"
+version = "0.2.0"
+dependencies = [
+ "fmt_swtor",
+ "miniz_oxide 0.9.1",
+ "play",
+ "sim",
+ "store",
+ "swtor_combat_data",
+ "swtor_prep",
+ "swtor_world",
+ "tor_vfs",
+]
+
+[[package]]
 name = "swtor_world"
 version = "0.2.0"
 dependencies = [
@@ -6477,7 +6494,6 @@ dependencies = [
  "memmap2",
  "miniz_oxide 0.9.1",
  "play",
- "sim",
  "store",
  "swtor_prep",
  "tor_vfs",
@@ -6488,6 +6504,7 @@ name = "swtor_world_facade"
 version = "0.2.0"
 dependencies = [
  "swtor_combat_data",
+ "swtor_story",
  "swtor_world",
 ]
 
@@ -7087,6 +7104,7 @@ dependencies = [
  "sim",
  "store",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",
@@ -7105,6 +7123,7 @@ dependencies = [
  "sim",
  "swtor_combat_data",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",
@@ -7128,6 +7147,7 @@ dependencies = [
  "swtor_combat_data",
  "swtor_physics",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",
@@ -7146,6 +7166,7 @@ dependencies = [
  "sim",
  "swtor_combat_data",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",
@@ -7220,6 +7241,7 @@ dependencies = [
  "sim",
  "swtor_combat_data",
  "swtor_prep",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",

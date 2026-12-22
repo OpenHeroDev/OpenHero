@@ -20,7 +20,7 @@ use fmt_swtor::math::V3;
 use play::camera::{ASPECT, EYE_HEIGHT, FOV_Y, PITCH_LIMIT};
 use swtor_world::areas::{Placed, PlacedPart, placed_parts};
 use swtor_world::occlusion::{Box3, COLUMNS, Occluder, Occlusion, Sight, View, occluders_in_frame};
-use swtor_world::placeables::area_models_with_placeables;
+use swtor_story::placeables::area_models_with_placeables;
 use swtor_world::spawners::{GR2_TO_METRES, placement_turn};
 use tor_vfs::Install;
 

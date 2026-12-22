@@ -10,7 +10,7 @@
 
 use fmt_swtor::math::V3;
 use swtor_world::collision::from_model;
-use swtor_world::placeables::{area_models_with_placeables, blocks_walking};
+use swtor_story::placeables::{area_models_with_placeables, blocks_walking};
 use swtor_world::spawners::{GR2_TO_METRES, placement_turn};
 
 const SIZE: usize = 1024;

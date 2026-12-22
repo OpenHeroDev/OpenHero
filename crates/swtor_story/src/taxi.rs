@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known::TaxiRecord;
 
-use crate::catalog::{PrototypeCatalog, as_id, field};
+use swtor_world::catalog::{PrototypeCatalog, as_id, field};
 
 /// A map note template's terminal (`mpn.….taxi.jeditemple` names
 /// `tax.tython.poi_jedi_temple`).
@@ -84,7 +84,7 @@ pub fn terminals(
     catalog: &PrototypeCatalog,
     area_id: &str,
 ) -> Vec<Terminal> {
-    let path = format!("{}/mapnotes.not", crate::areas::area_folder(area_id));
+    let path = format!("{}/mapnotes.not", swtor_world::areas::area_folder(area_id));
     let Some(Ok(bytes)) = install.read(&path) else {
         return Vec::new();
     };

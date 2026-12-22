@@ -9,9 +9,9 @@ fn main() {
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
-    let missions = swtor_world::quests::Missions::load(&install, &catalog, "en-us");
+    let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
     let name_of = |v: u64| -> String {
-        let quest = swtor_world::talk::quest_of_variable(v);
+        let quest = swtor_story::talk::quest_of_variable(v);
         missions
             .get(quest)
             .and_then(|m| {

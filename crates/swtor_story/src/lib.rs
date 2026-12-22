@@ -1,0 +1,23 @@
+//! SWTOR quests, conversations, cutscenes, companions, crafting, items, saves,
+//! travel, and world scripts built on top of [`swtor_world`] and
+//! [`swtor_combat_data`].
+
+pub mod camera_table;
+pub mod companion_gear;
+pub mod companions;
+pub mod crafting;
+pub mod cutscene;
+pub mod hydra;
+pub mod item_catalog;
+pub mod mail;
+pub mod overlays;
+pub mod patrols;
+pub mod placeables;
+pub mod pop;
+pub mod quest_rewards;
+pub mod quests;
+pub mod save;
+pub mod story;
+pub mod talk;
+pub mod taxi;
+pub mod travel;

@@ -12,7 +12,7 @@ fn main() {
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let (_, placed, _) =
-        swtor_world::placeables::area_models_with_placeables(&install, id).expect("area");
+        swtor_story::placeables::area_models_with_placeables(&install, id).expect("area");
     let mut hits: Vec<(f32, &swtor_world::areas::Placed)> = placed
         .iter()
         .filter(|p| p.room.starts_with("placeables"))

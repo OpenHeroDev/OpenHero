@@ -97,7 +97,7 @@ pub fn spawners_in_room_with_events(
     spawners_in_room_with_assets_and_events(&assets, instances, active_events)
 }
 
-pub(crate) fn spawners_in_room_with_assets(
+pub fn spawners_in_room_with_assets(
     assets: &std::collections::HashMap<u64, &str>,
     instances: &[fmt_swtor::area::Instance],
 ) -> Vec<Spawner> {
@@ -389,7 +389,7 @@ pub fn turn_degrees(q: Quat) -> [f32; 3] {
 }
 
 /// `a` then `b`: the turn `b` makes of `a`'s result (Hamilton product).
-pub(crate) fn turn_product(a: Quat, b: Quat) -> Quat {
+pub fn turn_product(a: Quat, b: Quat) -> Quat {
     Quat {
         x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
         y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,

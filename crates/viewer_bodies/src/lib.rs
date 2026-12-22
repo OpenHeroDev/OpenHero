@@ -3675,7 +3675,7 @@ pub fn companion_appearance(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
     name: &str,
-    container: Option<&swtor_world::companion_gear::EquipmentContainer>,
+    container: Option<&swtor_story::companion_gear::EquipmentContainer>,
     equipped: &[(usize, u64)],
     class_id: Option<u64>,
     hide_helmet: bool,
@@ -3684,7 +3684,7 @@ pub fn companion_appearance(
     if let Some(container) = container
         && (!equipped.is_empty() || hide_helmet)
     {
-        swtor_world::companion_gear::apply_companion_gear(
+        swtor_story::companion_gear::apply_companion_gear(
             install,
             catalog,
             &mut appearance,
@@ -4627,7 +4627,7 @@ impl ActiveGesture {
     }
 
     /// Takes the playback an animation or posture action asks for.
-    pub fn with_playback(mut self, play: &swtor_world::cutscene::Playback) -> Self {
+    pub fn with_playback(mut self, play: &swtor_story::cutscene::Playback) -> Self {
         let len = self.clip.length.max(0.01);
         self.time = play.start.min(len);
         self.speed = play.speed.max(0.01);
@@ -4783,7 +4783,7 @@ impl CutsceneAnim {
         clip: std::sync::Arc<fmt_swtor::jba::Jba>,
         bone_map: Vec<Option<usize>>,
         snap: bool,
-        play: &swtor_world::cutscene::Playback,
+        play: &swtor_story::cutscene::Playback,
     ) {
         if !snap && self.posture.is_some() {
             self.capture = true;
@@ -5223,7 +5223,7 @@ pub fn lip_sync(
                 .collect()
         };
         let cast_body = match &speaker {
-            Some(swtor_world::cutscene::ActorTarget::CastNpc(fqn)) => {
+            Some(swtor_story::cutscene::ActorTarget::CastNpc(fqn)) => {
                 let short = norm(fqn.rsplit('.').next().unwrap_or(fqn));
                 // The body of exactly that name first, as the scene places
                 // it (`corso_riggs`, not `corso_riggs_nc` elsewhere).
@@ -5257,7 +5257,7 @@ pub fn lip_sync(
         // NPC (Corso Riggs's lines on Skavak): with no body for that
         // speaker, no face moves.
         if cast_body.is_none()
-            && let Some(swtor_world::cutscene::ActorTarget::CastNpc(fqn)) = &speaker
+            && let Some(swtor_story::cutscene::ActorTarget::CastNpc(fqn)) = &speaker
         {
             println!("face: no body for {fqn} (node {node_id})");
             return;
@@ -8194,7 +8194,7 @@ pub fn decode_gesture_clip_off_thread(
     let names_list = cached_clip_names(install);
     let names_lower = cached_clip_names_lower(install);
 
-    let candidates = swtor_world::cutscene::gesture_clip_candidates(action);
+    let candidates = swtor_story::cutscene::gesture_clip_candidates(action);
     let library = swtor_world::clips::body_folder(install, folder);
     let library_names = library
         .as_deref()

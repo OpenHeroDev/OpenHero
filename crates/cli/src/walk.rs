@@ -9,7 +9,7 @@
 
 use fmt_swtor::math::{Quat, V3};
 use swtor_world::collision::{Body, Collision, Motion};
-use swtor_world::placeables::area_models_with_placeables;
+use swtor_story::placeables::area_models_with_placeables;
 use swtor_world::spawners::GR2_TO_METRES;
 use tor_vfs::Install;
 
@@ -136,7 +136,7 @@ fn run(install: &Install, ask: &Ask) -> Result<Report, String> {
     let (area, placed, problems) = area_models_with_placeables(install, &ask.id)?;
     let walked: Vec<_> = placed
         .into_iter()
-        .filter(swtor_world::placeables::blocks_walking)
+        .filter(swtor_story::placeables::blocks_walking)
         .collect();
     let placed = walked;
     let collision = Collision::from_placed(&placed);

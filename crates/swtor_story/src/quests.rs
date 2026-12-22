@@ -11,7 +11,7 @@ use fmt_swtor::stb;
 use sim::quests::{Log, Progress};
 use std::collections::HashMap;
 
-use crate::catalog::PrototypeCatalog;
+use swtor_world::catalog::PrototypeCatalog;
 
 /// One task of a step, with its line already resolved.
 #[derive(Debug, Clone, PartialEq, Default)]

@@ -3675,7 +3675,7 @@ pub fn arm_area_enemies(
                 }
                 if let Some(route) = area_patrols
                     .as_deref()
-                    .and_then(|ap| swtor_world::patrols::match_spawner_patrol(&ap.0, &spawner))
+                    .and_then(|ap| swtor_story::patrols::match_spawner_patrol(&ap.0, &spawner))
                 {
                     let style = match route.style {
                         fmt_swtor::gom::known::PathTraversalStyle::Forward => {

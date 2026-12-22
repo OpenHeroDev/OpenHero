@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use swtor_world::elevators;
-use swtor_world::hydra::Script;
+use swtor_story::hydra::Script;
 
 fn main() {
     let root = tor_vfs::Install::find().expect("no install");
@@ -44,7 +44,7 @@ fn main() {
             continue;
         };
         let spawners = swtor_world::spawners::area_spawners_from(&parsed).1;
-        let infos = swtor_world::placeables::placeable_infos(&source, &spawners);
+        let infos = swtor_story::placeables::placeable_infos(&source, &spawners);
         let named = elevators::markers(&parsed);
         let notes = swtor_world::map_notes::load(&install, &catalog, id);
         let area = names.get(id).cloned().unwrap_or_default();

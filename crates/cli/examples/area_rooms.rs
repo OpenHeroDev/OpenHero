@@ -17,7 +17,7 @@ fn main() {
             .expect("read"),
     )
     .expect("area.dat");
-    let stages = swtor_world::cutscene::area_stages(&install, &id).unwrap_or_default();
+    let stages = swtor_story::cutscene::area_stages(&install, &id).unwrap_or_default();
     for room in &area.rooms {
         let here: Vec<String> = stages
             .iter()

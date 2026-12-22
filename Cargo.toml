@@ -16,6 +16,7 @@ fmt_swtor = { path = "crates/fmt_swtor" }
 swtor_prep = { path = "crates/swtor_prep" }
 swtor_world = { path = "crates/swtor_world" }
 swtor_combat_data = { path = "crates/swtor_combat_data" }
+swtor_story = { path = "crates/swtor_story" }
 swtor_physics = { path = "crates/swtor_physics" }
 input = { path = "crates/input" }
 play = { path = "crates/play" }

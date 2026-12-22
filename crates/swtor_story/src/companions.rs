@@ -15,8 +15,8 @@
 //! reports every row that did not resolve.
 
 use swtor_world::catalog::{InstallSource, PrototypeCatalog, PrototypeSource};
-use crate::combat::{Attacker, Caster, Keys, Tables, definition_from_record};
-use crate::loadout;
+use swtor_combat_data::combat::{Attacker, Caster, Keys, Tables, definition_from_record};
+use swtor_combat_data::loadout;
 use fmt_swtor::cnv;
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::stb;

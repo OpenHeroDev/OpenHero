@@ -1,5 +1,5 @@
 //! "Go to a place" tasks: the area's trigger volumes and the scripts they
-//! run (`swtor_world::hydra`). Walking into a volume whose script's "On
+//! run (`swtor_story::hydra`). Walking into a volume whose script's "On
 //! Enter" sets the quest variable a held mission's current task waits on
 //! does that task, and plays the conversation the script plays with it
 //! (Vemrin stopping the Sith Warrior in the hallway).
@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use fmt_swtor::gom::fields::Value;
-use swtor_world::hydra::{self, Script, Trigger};
-use swtor_world::quests::MapTarget;
+use swtor_story::hydra::{self, Script, Trigger};
+use swtor_story::quests::MapTarget;
 
 use crate::{Game, QuestIndex};
 
@@ -154,7 +154,7 @@ fn evaluate_volume_event(
     script: &Script,
     event_name: &str,
     log: &sim::quests::Log,
-    missions: &swtor_world::quests::Missions,
+    missions: &swtor_story::quests::Missions,
     republic: Option<bool>,
     talk_open: bool,
 ) -> VolumeOutcome {
@@ -828,7 +828,7 @@ fn play_scene(
 /// scripts) once per loaded area.
 fn discover_area_phase_scripts(
     game: &Game,
-    missions: &swtor_world::quests::Missions,
+    missions: &swtor_story::quests::Missions,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     area_id: &str,
@@ -984,7 +984,7 @@ fn collect_phase_actions(
 /// `Broadcast String`, `Area Cast`, etc. once per condition transition.
 fn spin_up_phases(
     game: &mut Game,
-    missions: &swtor_world::quests::Missions,
+    missions: &swtor_story::quests::Missions,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     state: &mut Triggers,
@@ -1204,7 +1204,7 @@ pub fn speaker_of<'a>(game: &'a Game, conversation: &str) -> Option<&'a viewer::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::hydra::{Action, Condition, Event, Group};
+    use swtor_story::hydra::{Action, Condition, Event, Group};
 
     fn act(name: &str, arg: &str) -> Action {
         Action {
@@ -1278,7 +1278,7 @@ mod tests {
             ..Default::default()
         };
         let log = sim::quests::Log::default();
-        let missions = swtor_world::quests::Missions::default();
+        let missions = swtor_story::quests::Missions::default();
 
         // With no held quest waiting on the hook and unconditioned group:
         // Set Quest State and conversation are filtered out of enqueue_actions,

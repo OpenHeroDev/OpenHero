@@ -10,7 +10,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--travel") {
         // Every action whose name mentions travel, with its script and event.
         for (_, name, fields) in catalog.records_starting_with(&install, "hyd.") {
-            let script = swtor_world::hydra::read(&name, &fields.fields);
+            let script = swtor_story::hydra::read(&name, &fields.fields);
             for e in &script.events {
                 for g in &e.groups {
                     for a in &g.actions {
@@ -27,7 +27,7 @@ fn main() {
     for prefix in std::env::args().skip(1) {
         let records = catalog.records_starting_with(&install, &prefix);
         for (_, name, fields) in records.into_iter().take(40) {
-            let script = swtor_world::hydra::read(&name, &fields.fields);
+            let script = swtor_story::hydra::read(&name, &fields.fields);
             println!("== {name}");
             for e in &script.events {
                 println!("  event {:?}", e.name);

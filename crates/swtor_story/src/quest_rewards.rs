@@ -16,7 +16,7 @@
 use fmt_swtor::gom::fields::{Fields, Value};
 use std::collections::HashMap;
 
-use crate::catalog::PrototypeCatalog;
+use swtor_world::catalog::PrototypeCatalog;
 
 const EXPERIENCE: &str = "qstExperiencePrototype";
 /// A normal mission's difficulty (`qstDifficulty` 4, factor 1).
@@ -286,7 +286,7 @@ pub fn item_looks(
 }
 
 fn field(fields: &Fields, id: u64) -> Option<&Value> {
-    crate::catalog::field(fields, id)
+    swtor_world::catalog::field(fields, id)
 }
 
 fn int(v: &Value) -> Option<i64> {
@@ -363,7 +363,7 @@ fn shared_items(missions: &Value, lists: Option<&Value>) -> HashMap<u64, Vec<Rew
     missions
         .iter()
         .filter_map(|(mission, branches)| {
-            let mission = crate::catalog::as_id(mission)?;
+            let mission = swtor_world::catalog::as_id(mission)?;
             let Value::Map(branches) = branches else {
                 return None;
             };
@@ -389,7 +389,7 @@ fn items(value: Option<&Value>) -> HashMap<u64, Vec<RewardItem>> {
     entries
         .iter()
         .filter_map(|(mission, list)| {
-            let mission = crate::catalog::as_id(mission)?;
+            let mission = swtor_world::catalog::as_id(mission)?;
             let Value::List(list) = list else {
                 return None;
             };

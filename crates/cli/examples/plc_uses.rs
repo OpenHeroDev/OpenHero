@@ -33,7 +33,7 @@ fn main() {
         };
         let spawners = swtor_world::spawners::area_spawners_from(&parsed).1;
         let area = names.get(id).cloned().unwrap_or_default();
-        for info in swtor_world::placeables::placeable_infos(&source, &spawners) {
+        for info in swtor_story::placeables::placeable_infos(&source, &spawners) {
             let ability = info.use_ability.clone().unwrap_or_default();
             let script = info.script.as_ref().map(|s| s.name.clone()).unwrap_or_default();
             if all {

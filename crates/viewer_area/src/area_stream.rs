@@ -17,10 +17,10 @@ pub struct AreaProp {
     pub occluder: Option<Occluder>,
 }
 
-/// A placeable that travels a looping path ([`swtor_world::placeables::placeable_loops`]).
+/// A placeable that travels a looping path ([`swtor_story::placeables::placeable_loops`]).
 #[derive(Component)]
 pub struct PathMover {
-    pub path: std::sync::Arc<swtor_world::placeables::PathLoop>,
+    pub path: std::sync::Arc<swtor_story::placeables::PathLoop>,
     pub scale: Vec3,
 }
 
@@ -79,14 +79,14 @@ pub fn move_on_paths(time: Res<Time>, mut movers: Query<(&PathMover, &mut Transf
 
 /// Resolved creature patrol and ambient wander routes for the current area.
 #[derive(Resource, Default)]
-pub struct AreaNpcPatrols(pub Vec<swtor_world::patrols::NpcPatrolRoute>);
+pub struct AreaNpcPatrols(pub Vec<swtor_story::patrols::NpcPatrolRoute>);
 
 /// Per-entity patrol state for friendly/neutral `AreaNpc` entities without a `sim::Unit`.
 #[derive(Component)]
 pub struct NpcPatrol {
     pub spawner_fqn: String,
     pub path_fqn: String,
-    pub waypoints: Vec<swtor_world::patrols::PatrolWaypoint>,
+    pub waypoints: Vec<swtor_story::patrols::PatrolWaypoint>,
     pub style: fmt_swtor::gom::known::PathTraversalStyle,
     pub speed_mps: f32,
     pub walking: bool,
@@ -110,7 +110,7 @@ pub struct NpcPatrol {
 
 impl NpcPatrol {
     pub fn from_route(
-        route: &swtor_world::patrols::NpcPatrolRoute,
+        route: &swtor_story::patrols::NpcPatrolRoute,
         start_pos: [f32; 3],
     ) -> Self {
         use fmt_swtor::gom::known::{PathSpeed, PathTraversalStyle};
@@ -166,7 +166,7 @@ impl NpcPatrol {
         Self {
             spawner_fqn,
             path_fqn: String::new(),
-            waypoints: vec![swtor_world::patrols::PatrolWaypoint {
+            waypoints: vec![swtor_story::patrols::PatrolWaypoint {
                 position: dest,
                 rotation: [0.0, 0.0, 0.0],
                 pause_secs: 0.0,
@@ -249,9 +249,9 @@ pub fn attach_npc_patrol(
     commands: &mut Commands,
     entity: Entity,
     spawner: &viewer::model::Spawner,
-    patrols: &[swtor_world::patrols::NpcPatrolRoute],
+    patrols: &[swtor_story::patrols::NpcPatrolRoute],
 ) {
-    if let Some(route) = swtor_world::patrols::match_spawner_patrol(patrols, spawner) {
+    if let Some(route) = swtor_story::patrols::match_spawner_patrol(patrols, spawner) {
         commands.entity(entity).insert((
             NpcPatrol::from_route(route, spawner.position),
             viewer_bodies::NpcLocomotion::default(),
@@ -2271,7 +2271,7 @@ pub fn load_area_play(
             catalog: &catalog.0,
             install: &install,
         };
-        let (placed, _) = swtor_world::placeables::placeable_lamps_from(&parsed, &source);
+        let (placed, _) = swtor_story::placeables::placeable_lamps_from(&parsed, &source);
         if !placed.is_empty() {
             game.log
                 .push(format!("lamps: {} more from placeables", placed.len()));
@@ -3116,7 +3116,7 @@ pub fn door_has_unlock_script(
 }
 
 fn collect_unlock_targets_from_script(
-    script: &swtor_world::hydra::Script,
+    script: &swtor_story::hydra::Script,
     out: &mut std::collections::HashSet<String>,
 ) {
     for ev in &script.events {
@@ -3165,7 +3165,7 @@ pub fn classify_placeable_kind(
     let lower = record.to_ascii_lowercase();
     if is_door {
         play::interact::InteractableKind::Door
-    } else if swtor_world::placeables::gathering_skill_of(record, None).is_some() {
+    } else if swtor_story::placeables::gathering_skill_of(record, None).is_some() {
         play::interact::InteractableKind::MissionObject
     } else if lower.contains("mail") {
         play::interact::InteractableKind::Mailbox
@@ -3220,10 +3220,10 @@ pub fn walk_collision(
         if is_sky(&p.room.to_ascii_lowercase()) {
             continue;
         }
-        if !swtor_world::placeables::blocks_walking(p) {
+        if !swtor_story::placeables::blocks_walking(p) {
             continue;
         }
-        let is_toggleable = p.room == swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM;
+        let is_toggleable = p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM;
         if !is_toggleable {
             // Exclude level-designer blocking volumes (such as story
             // phase doorway blockers under `art/static/designblockout`)
@@ -3261,7 +3261,7 @@ pub fn walk_collision(
     let mut seen: std::collections::HashSet<*const fmt_swtor::gr2::Model> = Default::default();
     let mut known: std::collections::HashMap<&str, bool> = Default::default();
     for p in &walkable {
-        if p.room == swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM {
+        if p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM {
             continue;
         }
         if !seen.insert(std::sync::Arc::as_ptr(&p.model)) {
@@ -3372,14 +3372,14 @@ pub fn show_area(
             // `placed`; drawn on their own and moved by `move_on_paths`.
             let mut movers: std::collections::HashMap<
                 usize,
-                std::sync::Arc<swtor_world::placeables::PathLoop>,
+                std::sync::Arc<swtor_story::placeables::PathLoop>,
             > = std::collections::HashMap::new();
             // Placeables using destroys (a mission's remote control
             // stations), by their place: drawn on their own, so the use can
             // take them out of the scene.
             let mut destroyable_spots: Vec<Vec3> = vec![];
             let mut first_placeable = usize::MAX;
-            let mut placeable_placements: Vec<swtor_world::placeables::PlaceablePlacement> =
+            let mut placeable_placements: Vec<swtor_story::placeables::PlaceablePlacement> =
                 Vec::new();
             let mut unlock_targets: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
@@ -3393,7 +3393,7 @@ pub fn show_area(
                     spawners
                         .iter()
                         .filter(|s| s.kind == viewer::model::SpawnerKind::Placeable)
-                        .map(|s| swtor_world::cutscene::PlacedStage {
+                        .map(|s| swtor_story::cutscene::PlacedStage {
                             // The spawner's whole record path: two classes'
                             // intros on Hutta each place an `intro_transport`.
                             fqn: s.fqn.clone(),
@@ -3412,14 +3412,14 @@ pub fn show_area(
                     prepared.as_mut().and_then(|g| g.placeable_placements.take()),
                 ) {
                     (Some((m, miss)), Some(p)) => (m, p, miss),
-                    _ => swtor_world::placeables::placeable_models_with_placements(
+                    _ => swtor_story::placeables::placeable_models_with_placements(
                         &install, &source, spawners,
                     ),
                 };
                 placeable_placements = placements_made;
                 let infos = match prepared.as_mut().and_then(|g| g.infos.take()) {
                     Some(infos) => infos,
-                    None => swtor_world::placeables::placeable_infos(&source, spawners),
+                    None => swtor_story::placeables::placeable_infos(&source, spawners),
                 };
                 for info in &infos {
                     if let Some(script) = info.script.as_deref() {
@@ -3445,7 +3445,7 @@ pub fn show_area(
                             for inst in insts {
                                 if let Some(fmt_swtor::area::Prop::Str(script_name)) =
                                     inst.props.iter().find_map(|(k, v)| {
-                                        (*k == swtor_world::hydra::TRIGGER_SCRIPT).then_some(v)
+                                        (*k == swtor_story::hydra::TRIGGER_SCRIPT).then_some(v)
                                     })
                                     && let Some(script) = crate::hydra_runner::script_named(
                                         &install,
@@ -3498,7 +3498,7 @@ pub fn show_area(
                                 || s.event_named("On Party Gathered").is_some()
                         });
                         let has_loot =
-                            swtor_world::placeables::has_loot_data(&source, &info.record);
+                            swtor_story::placeables::has_loot_data(&source, &info.record);
                         let is_gathering = info.gathering_skill().is_some();
                         let kind = classify_placeable_kind(
                             &info.record,
@@ -3547,7 +3547,7 @@ pub fn show_area(
                                 if kind == play::interact::InteractableKind::Terminal {
                                     1_500
                                 } else if is_gathering {
-                                    swtor_world::placeables::DEFAULT_GATHER_CHANNEL_MS
+                                    swtor_story::placeables::DEFAULT_GATHER_CHANNEL_MS
                                 } else {
                                     0
                                 },
@@ -3590,11 +3590,11 @@ pub fn show_area(
                 };
                 let loops = match prepared.as_mut().and_then(|g| g.loops.take()) {
                     Some(loops) => loops,
-                    None => swtor_world::placeables::placeable_loops(&source, spawners, &area_paths),
+                    None => swtor_story::placeables::placeable_loops(&source, spawners, &area_paths),
                 };
                 let area_patrols = match prepared.as_mut().and_then(|g| g.patrols.take()) {
                     Some(patrols) => patrols,
-                    None => swtor_world::patrols::area_npc_patrols(&source, spawners, &area_paths),
+                    None => swtor_story::patrols::area_npc_patrols(&source, spawners, &area_paths),
                 };
                 if !area_patrols.is_empty() {
                     println!(
@@ -3610,7 +3610,7 @@ pub fn show_area(
                         .iter()
                         .find(|(spawner, _)| Vec3::from(*spawner).distance_squared(at) < 1e-4)
                     {
-                        model.room = swtor_world::placeables::MOVING_PLACEABLE_ROOM.to_string();
+                        model.room = swtor_story::placeables::MOVING_PLACEABLE_ROOM.to_string();
                         movers.insert(placed.len() + i, std::sync::Arc::new(path_loop.clone()));
                     }
                 }
@@ -3693,7 +3693,7 @@ pub fn show_area(
                         continue;
                     }
                     match p.role {
-                        swtor_world::placeables::VisualRole::ClosedOnly => {
+                        swtor_story::placeables::VisualRole::ClosedOnly => {
                             if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
                                 item.collider_index.get_or_insert(col_idx);
                                 door_colliders_map
@@ -3705,7 +3705,7 @@ pub fn show_area(
                             }
                             placement_visuals.insert(placed_idx, (item.id, true, item.closed));
                         }
-                        swtor_world::placeables::VisualRole::OpenOnly => {
+                        swtor_story::placeables::VisualRole::OpenOnly => {
                             placement_visuals.insert(placed_idx, (item.id, false, !item.closed));
                         }
                         _ => {}
@@ -4495,7 +4495,7 @@ pub struct PeopleWork {
     draw_distance: f32,
     prop_budget: usize,
     decode_budget: usize,
-    stages: Option<Result<Vec<swtor_world::cutscene::PlacedStage>, String>>,
+    stages: Option<Result<Vec<swtor_story::cutscene::PlacedStage>, String>>,
     /// How long the first frame took.
     frame1_ms: f64,
     perf: (f64, f64, f64, f64, usize),
@@ -4946,8 +4946,8 @@ pub fn show_area_people(
             let mut mesh_cache = viewer_bodies::OutfitMeshCache::default();
             let mut empty_spawners = 0;
             let mut pending_area_enemies: Vec<(Entity, viewer::model::Spawner)> = Vec::new();
-            let empty_patrols: [swtor_world::patrols::NpcPatrolRoute; 0] = [];
-            let area_patrols_now: &[swtor_world::patrols::NpcPatrolRoute] =
+            let empty_patrols: [swtor_story::patrols::NpcPatrolRoute; 0] = [];
+            let area_patrols_now: &[swtor_story::patrols::NpcPatrolRoute] =
                 area_patrols.as_deref().map_or(&empty_patrols, |ap| &ap.0);
             // Past the arrival's dressing budget, the NPCs whose looks are
             // read go to the streamer, which dresses one a frame before any
@@ -5248,7 +5248,7 @@ pub fn show_area_people(
         walk.collision.len()
     ));
     marks.mark("props and music");
-    let stages = stages.unwrap_or_else(|| swtor_world::cutscene::area_stages(&install, &id));
+    let stages = stages.unwrap_or_else(|| swtor_story::cutscene::area_stages(&install, &id));
     match stages {
         Ok(stages) => {
             let msg = format!(
@@ -9102,7 +9102,7 @@ mod med_center_tests {
             },
             // 2: non-toggleable dyn prop (excluded by blocks_walking)
             viewer::model::Placed {
-                room: swtor_world::placeables::PLACEABLE_ROOM.into(),
+                room: swtor_story::placeables::PLACEABLE_ROOM.into(),
                 path: "/art/chair.gr2".into(),
                 position: [0.0, 0.0, 0.0],
                 scale: [1.0; 3],
@@ -9113,7 +9113,7 @@ mod med_center_tests {
             },
             // 3: toggleable door leaf (even with path containing "phase"/"door") -> walkable collider 0
             viewer::model::Placed {
-                room: swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
+                room: swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
                 path: "/art/doors/phase_door_leaf.gr2".into(),
                 position: [0.0, 0.0, 0.0],
                 scale: [1.0; 3],
@@ -9124,7 +9124,7 @@ mod med_center_tests {
             },
             // 4: translucent toggleable barrier (has PlacedPart with occluder: None, path contains "barrier") -> walkable collider 1
             viewer::model::Placed {
-                room: swtor_world::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
+                room: swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
                 path: "/art/fx/energy_barrier.gr2".into(),
                 position: [10.0, 0.0, 0.0],
                 scale: [1.0; 3],

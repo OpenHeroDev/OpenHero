@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
-use swtor_world::hydra::{self, Condition, Group, Script};
+use swtor_story::hydra::{self, Condition, Group, Script};
 
 use super::actors::{
     self, PhaseDifficulty, is_player_actor, resolve_actor_with_key, target_matches,

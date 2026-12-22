@@ -1,4 +1,4 @@
-//! Shared timed Hydra script runner (`swtor_world::hydra`).
+//! Shared timed Hydra script runner (`swtor_story::hydra`).
 //!
 //! Elevators, scripted placeables, trigger volumes, combat hooks, and
 //! conversation endings all enqueue Hydra action groups here. Each group runs
@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
 use swtor_world::elevators::{self, Marker};
-use swtor_world::hydra::{self, Action, Condition, Script};
+use swtor_story::hydra::{self, Action, Condition, Script};
 
 use crate::Game;
 

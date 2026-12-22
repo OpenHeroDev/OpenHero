@@ -148,7 +148,7 @@ pub fn find_pool<'a>(pools: &'a [PoolDef], tag: &str) -> Option<&'a PoolDef> {
 
 /// Reads `data/pop/pools.txt` from the working directory or beside the binary.
 pub fn load_pools() -> Result<Vec<PoolDef>, String> {
-    let path = crate::preset::beside_program(PathBuf::from("data/pop/pools.txt"));
+    let path = swtor_world::preset::beside_program(PathBuf::from("data/pop/pools.txt"));
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     parse_pools(&text)
@@ -156,7 +156,7 @@ pub fn load_pools() -> Result<Vec<PoolDef>, String> {
 
 /// Reads `data/pop/areas.txt` from the working directory or beside the binary.
 pub fn load_areas() -> Result<Vec<AreaPopDef>, String> {
-    let path = crate::preset::beside_program(PathBuf::from("data/pop/areas.txt"));
+    let path = swtor_world::preset::beside_program(PathBuf::from("data/pop/areas.txt"));
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     parse_areas(&text)
@@ -564,8 +564,8 @@ mod tests {
     }
 
     fn probe_walk_edge(
-        collision: &crate::collision::Collision,
-        body: &crate::collision::Body,
+        collision: &swtor_world::collision::Collision,
+        body: &swtor_world::collision::Body,
         from: [f32; 3],
         to: [f32; 3],
     ) -> bool {
@@ -577,7 +577,7 @@ mod tests {
         }
         let dir = fmt_swtor::math::V3::new(dx / dist, 0.0, dz / dist);
         let dt = 1.0 / 60.0;
-        let mut motion = crate::collision::Motion {
+        let mut motion = swtor_world::collision::Motion {
             feet: fmt_swtor::math::V3::new(from[0], from[1] + 0.3, from[2]),
             grounded: false,
             ..Default::default()
@@ -617,17 +617,17 @@ mod tests {
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
         let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
-        let body = crate::collision::Body::default();
+        let body = swtor_world::collision::Body::default();
 
         for (label, area_id, cx, cz) in [
             ("republic_fleet", "4611686198204660000", -4700.0f32, -4700.0f32),
             ("imperial_fleet", "4611686142106770000", 4700.0f32, 4700.0f32),
         ] {
             println!("=== DISCOVER {label} ({area_id}) ===");
-            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
             let (_, placed_all, _) =
-                crate::areas::area_models_from(&install, &parsed).expect("area models");
-            let collision = crate::collision::Collision::from_placed(&placed_all);
+                swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = swtor_world::collision::Collision::from_placed(&placed_all);
 
             // 1. Cantina ring around (cx, 701.8, cz)
             println!("Cantina rings:");
@@ -638,7 +638,7 @@ mod tests {
                     let a = (i as f32) * std::f32::consts::TAU / (n as f32);
                     let x = cx + a.cos() * r;
                     let z = cz + a.sin() * r;
-                    let mut motion = crate::collision::Motion {
+                    let mut motion = swtor_world::collision::Motion {
                         feet: fmt_swtor::math::V3::new(x, 702.5, z),
                         grounded: false,
                         ..Default::default()
@@ -673,7 +673,7 @@ mod tests {
                         let a = (base_deg + offset_deg).to_radians();
                         let x = cx + a.cos() * r;
                         let z = cz + a.sin() * r;
-                        let mut motion = crate::collision::Motion {
+                        let mut motion = swtor_world::collision::Motion {
                             feet: fmt_swtor::math::V3::new(x, 699.0, z),
                             grounded: false,
                             ..Default::default()
@@ -714,12 +714,12 @@ mod tests {
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
         let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
-        let body = crate::collision::Body::default();
+        let body = swtor_world::collision::Body::default();
 
         for bt in ["bfn", "bmn", "bfs", "bms", "bfa", "bma"] {
-            let folder = crate::clips::body_folder(&install, bt)
+            let folder = swtor_world::clips::body_folder(&install, bt)
                 .unwrap_or_else(|| panic!("missing body folder for {bt}"));
-            let names = crate::clips::library_clip_names(&install, &folder);
+            let names = swtor_world::clips::library_clip_names(&install, &folder);
             for clip in AMBIENT_EMOTE_CLIPS
                 .iter()
                 .chain(AMBIENT_TALK_CLIPS.iter())
@@ -733,10 +733,10 @@ mod tests {
         }
 
         for area in &areas {
-            let parsed = crate::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
+            let parsed = swtor_world::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
             let (_, placed_all, _) =
-                crate::areas::area_models_from(&install, &parsed).expect("area models");
-            let collision = crate::collision::Collision::from_placed(&placed_all);
+                swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = swtor_world::collision::Collision::from_placed(&placed_all);
             for zone in &area.zones {
                 for seat in &zone.seats {
                     let ok = zone
@@ -761,18 +761,18 @@ mod tests {
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
         let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
-        let body = crate::collision::Body::default();
+        let body = swtor_world::collision::Body::default();
 
         for (label, area_id, cx, cz) in [
             ("republic_fleet", "4611686198204660000", -4700.0f32, -4700.0f32),
             ("imperial_fleet", "4611686142106770000", 4700.0f32, 4700.0f32),
         ] {
             println!("=== SEATS {label} ({area_id}) ===");
-            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
-            let (_, spawners, _) = crate::spawners::area_spawners_from(&parsed);
+            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let (_, spawners, _) = swtor_world::spawners::area_spawners_from(&parsed);
             for s in &spawners {
                 let low = s.fqn.to_ascii_lowercase();
-                if s.kind == crate::spawners::SpawnerKind::Placeable
+                if s.kind == swtor_world::spawners::SpawnerKind::Placeable
                     && (low.contains("chair")
                         || low.contains("stool")
                         || low.contains("seat")
@@ -791,8 +791,8 @@ mod tests {
                 }
             }
             let (_, placed_all, _) =
-                crate::areas::area_models_from(&install, &parsed).expect("area models");
-            let collision = crate::collision::Collision::from_placed(&placed_all);
+                swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = swtor_world::collision::Collision::from_placed(&placed_all);
             let mut static_seats = Vec::new();
             for p in &placed_all {
                 let low = p.path.to_ascii_lowercase();
@@ -826,13 +826,13 @@ mod tests {
         println!("=== AMBIENT CLIPS ===");
         let mut folders = std::collections::BTreeSet::new();
         for bt in ["bfn", "bmn", "bfs", "bms", "bfa", "bma"] {
-            if let Some(f) = crate::clips::body_folder(&install, bt) {
+            if let Some(f) = swtor_world::clips::body_folder(&install, bt) {
                 folders.insert(f);
             }
         }
         println!("body folders: {folders:?}");
         if let Some(first_folder) = folders.iter().next() {
-            let names = crate::clips::library_clip_names(&install, first_folder);
+            let names = swtor_world::clips::library_clip_names(&install, first_folder);
             for pat in ["em_chair_sit", "po_normal_to_sit", "po_sit", "dl_talk", "em_"] {
                 let matches: Vec<&str> = names
                     .iter()
@@ -863,13 +863,13 @@ mod tests {
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
         let install = tor_vfs::Install::open(install_root).expect("open SWTOR install");
-        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
 
         for pool in &pools {
             for rec in &pool.outfits {
-                let app = crate::appearance::appearance_for_record(&install, &catalog, rec)
+                let app = swtor_world::appearance::appearance_for_record(&install, &catalog, rec)
                     .unwrap_or_else(|e| panic!("pool {} outfit {rec}: {e}", pool.tag));
-                let outfit = crate::appearance::outfit_for_appearance(&install, &app);
+                let outfit = swtor_world::appearance::outfit_for_appearance(&install, &app);
                 assert!(
                     outfit.parts.iter().any(|p| p.slot == "chest")
                         && outfit.parts.iter().any(|p| p.slot == "leg"),
@@ -880,17 +880,17 @@ mod tests {
         }
 
         for area in &areas {
-            let parsed = crate::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
+            let parsed = swtor_world::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
             let (_, placed_all, _) =
-                crate::areas::area_models_from(&install, &parsed).expect("area models");
-            let collision = crate::collision::Collision::from_placed(&placed_all);
+                swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
+            let collision = swtor_world::collision::Collision::from_placed(&placed_all);
             assert!(!collision.is_empty(), "empty collision for {}", area.area_id);
-            let body = crate::collision::Body::default();
+            let body = swtor_world::collision::Body::default();
             let mut failures = Vec::new();
             for zone in &area.zones {
                 for &anchor in &zone.anchors {
                     let area_pt = fmt_swtor::math::V3::new(anchor[0], anchor[1] + 0.5, anchor[2]);
-                    let mut motion = crate::collision::Motion {
+                    let mut motion = swtor_world::collision::Motion {
                         feet: area_pt,
                         grounded: false,
                         ..Default::default()
@@ -952,20 +952,20 @@ mod tests {
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
         let install = tor_vfs::Install::open(root).expect("open SWTOR install");
-        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
 
         for (label, area_id) in [
             ("republic_fleet", "4611686198204660000"),
             ("imperial_fleet", "4611686142106770000"),
         ] {
             println!("=== {label} ({area_id}) ===");
-            let parsed = crate::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
             println!("rooms ({}):", parsed.rooms.len());
             for (name, insts) in &parsed.rooms {
                 let count = insts.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len);
                 println!("  room: {name} ({count} instances)");
             }
-            let notes = crate::map_notes::load(&install, &catalog, area_id);
+            let notes = swtor_world::map_notes::load(&install, &catalog, area_id);
             println!("map_notes ({}):", notes.len());
             for n in &notes {
                 if n.text.is_some()
@@ -986,10 +986,10 @@ mod tests {
                     );
                 }
             }
-            let (_, spawners, _) = crate::spawners::area_spawners_from(&parsed);
+            let (_, spawners, _) = swtor_world::spawners::area_spawners_from(&parsed);
             let creatures: Vec<_> = spawners
                 .iter()
-                .filter(|s| s.kind == crate::spawners::SpawnerKind::Creature)
+                .filter(|s| s.kind == swtor_world::spawners::SpawnerKind::Creature)
                 .collect();
             println!("creature spawners ({}):", creatures.len());
             for s in creatures.iter().take(40) {
@@ -1021,8 +1021,8 @@ mod tests {
         println!("candidate records ({}):", candidates.len());
         let mut valid_count = 0;
         for rec in candidates.iter().take(80) {
-            if let Ok(app) = crate::appearance::appearance_for_record(&install, &catalog, rec) {
-                let outfit = crate::appearance::outfit_for_appearance(&install, &app);
+            if let Ok(app) = swtor_world::appearance::appearance_for_record(&install, &catalog, rec) {
+                let outfit = swtor_world::appearance::outfit_for_appearance(&install, &app);
                 let has_chest = outfit.parts.iter().any(|p| p.slot == "chest");
                 let has_leg = outfit.parts.iter().any(|p| p.slot == "leg");
                 if has_chest && has_leg {

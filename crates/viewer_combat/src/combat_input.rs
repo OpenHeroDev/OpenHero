@@ -827,8 +827,8 @@ pub struct GatheringRespawn {
 pub struct GatheringRuntime {
     pub area: String,
     pub rules_loaded: bool,
-    pub rules: swtor_world::crafting::CraftingRules,
-    pub item_catalog: Option<swtor_world::item_catalog::ItemCatalog>,
+    pub rules: swtor_story::crafting::CraftingRules,
+    pub item_catalog: Option<swtor_story::item_catalog::ItemCatalog>,
     pub respawns: Vec<GatheringRespawn>,
     pub seed: u64,
 }
@@ -855,14 +855,14 @@ pub fn harvest_gathering_node(
     gathering: &mut GatheringRuntime,
     id: u64,
     spot: [f32; 3],
-    skill: swtor_world::crafting::CrewSkill,
+    skill: swtor_story::crafting::CrewSkill,
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
-    items: &swtor_world::item_catalog::ItemCatalog,
+    items: &swtor_story::item_catalog::ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
     if !gathering.rules_loaded {
-        gathering.rules = swtor_world::crafting::CraftingRules::load(std::path::Path::new(
+        gathering.rules = swtor_story::crafting::CraftingRules::load(std::path::Path::new(
             "data/crafting/rules.txt",
         ));
         gathering.rules_loaded = true;
@@ -875,8 +875,8 @@ pub fn harvest_gathering_node(
         .wrapping_add(g.world.now ^ id ^ 0x9e37_79b9_7f4a_7c15);
     let span = (max_y - min_y + 1) as u64;
     let count = min_y + (gathering.seed % span) as u32;
-    let grade = swtor_world::crafting::grade_for_skill_level((g.player_level as u16) * 8);
-    let rolled = swtor_world::placeables::harvest_materials_for_grade(
+    let grade = swtor_story::crafting::grade_for_skill_level((g.player_level as u16) * 8);
+    let rolled = swtor_story::placeables::harvest_materials_for_grade(
         items,
         skill,
         grade,
@@ -894,7 +894,7 @@ pub fn harvest_gathering_node(
     }
 
     if let Some(dir) = settings_dir {
-        let mut state = swtor_world::crafting::CraftingState::load(dir, char_id).unwrap_or_default();
+        let mut state = swtor_story::crafting::CraftingState::load(dir, char_id).unwrap_or_default();
         let next_lvl = state.increment_skill(skill);
         let _ = state.save(dir, char_id);
         g.log.push(format!(
@@ -935,10 +935,10 @@ pub fn interact_mailbox(
     commands: Option<&mut Commands>,
 ) {
     let mut inbox = settings_dir
-        .and_then(|dir| swtor_world::mail::MailInbox::load(dir, char_id).ok())
+        .and_then(|dir| swtor_story::mail::MailInbox::load(dir, char_id).ok())
         .unwrap_or_default();
 
-    let triggers = swtor_world::mail::MailTriggerTable::load(std::path::Path::new(
+    let triggers = swtor_story::mail::MailTriggerTable::load(std::path::Path::new(
         "data/quests/mail_triggers.txt",
     ));
     let mut stb_cache = std::collections::HashMap::new();
@@ -960,7 +960,7 @@ pub fn interact_mailbox(
             inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |t, id| {
                 let spec = format!("{t}:{id}");
                 let resolved =
-                    swtor_world::mail::resolve_stb_from_install(&spec, inst, &mut stb_cache);
+                    swtor_story::mail::resolve_stb_from_install(&spec, inst, &mut stb_cache);
                 (resolved != spec).then_some(resolved)
             })
         } else {
@@ -1063,7 +1063,7 @@ pub fn apply_state_string_to_interactable(
     can_unlock: bool,
 ) {
     let lower = state.trim().to_ascii_lowercase();
-    if let Some(closed) = swtor_world::placeables::state_is_closed_for(&item.record, &lower) {
+    if let Some(closed) = swtor_story::placeables::state_is_closed_for(&item.record, &lower) {
         item.closed = closed;
         if !closed || lower == "closed" || lower == "active" || lower == "on" {
             item.restricted = false;
@@ -1113,7 +1113,7 @@ pub fn sync_hydra_placeable_states(
 /// area exit, or unlocked door): a channel when its use takes time, else at once.
 fn use_near_object(
     g: &mut Game,
-    missions: Option<&swtor_world::quests::Missions>,
+    missions: Option<&swtor_story::quests::Missions>,
     walk: &mut Walk,
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
     shared_install: Option<&viewer::SharedInstall>,
@@ -1949,15 +1949,15 @@ pub fn encounter_has_remaining_members(
 }
 
 fn collect_change_hydra_hooks(
-    missions: &swtor_world::quests::Missions,
-    changes: &[swtor_world::quests::Change],
+    missions: &swtor_story::quests::Missions,
+    changes: &[swtor_story::quests::Change],
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut last_step_by_mission: std::collections::HashMap<usize, i64> =
         std::collections::HashMap::new();
     for change in changes {
         match *change {
-            swtor_world::quests::Change::Tick {
+            swtor_story::quests::Change::Tick {
                 mission,
                 step,
                 key,
@@ -1979,7 +1979,7 @@ fn collect_change_hydra_hooks(
                     }
                 }
             }
-            swtor_world::quests::Change::Advanced { mission, from, to } => {
+            swtor_story::quests::Change::Advanced { mission, from, to } => {
                 last_step_by_mission.insert(mission, to);
                 if let Some(m) = missions.by_index(mission) {
                     if let Some(h) = m.step(from).and_then(|s| s.hydra_on_success.as_ref()) {
@@ -1997,7 +1997,7 @@ fn collect_change_hydra_hooks(
                     }
                 }
             }
-            swtor_world::quests::Change::Completed { mission } => {
+            swtor_story::quests::Change::Completed { mission } => {
                 if let Some(step) = last_step_by_mission.get(&mission).copied()
                     && let Some(h) = missions
                         .by_index(mission)
@@ -2016,8 +2016,8 @@ fn collect_change_hydra_hooks(
 /// player's missions.
 pub fn report_mission_changes(
     g: &mut Game,
-    missions: &swtor_world::quests::Missions,
-    changes: Vec<swtor_world::quests::Change>,
+    missions: &swtor_story::quests::Missions,
+    changes: Vec<swtor_story::quests::Change>,
 ) {
     let area_id = current_area_id();
     report_mission_changes_in_area(g, missions, changes, &area_id);
@@ -2026,8 +2026,8 @@ pub fn report_mission_changes(
 /// Same as [`report_mission_changes`], with an explicit area id for Hydra hooks.
 pub fn report_mission_changes_in_area(
     g: &mut Game,
-    missions: &swtor_world::quests::Missions,
-    changes: Vec<swtor_world::quests::Change>,
+    missions: &swtor_story::quests::Missions,
+    changes: Vec<swtor_story::quests::Change>,
     area_id: &str,
 ) {
     for (script, hook) in collect_change_hydra_hooks(missions, &changes) {
@@ -2041,7 +2041,7 @@ pub fn report_mission_changes_in_area(
     for change in changes {
         let label = |mission| missions.by_index(mission).map_or("?", |m| m.label());
         let line = match change {
-            swtor_world::quests::Change::Tick {
+            swtor_story::quests::Change::Tick {
                 mission,
                 step,
                 key,
@@ -2056,13 +2056,13 @@ pub fn report_mission_changes_in_area(
                     .unwrap_or("(no line)");
                 format!("mission {}: {task}", label(mission))
             }
-            swtor_world::quests::Change::Advanced { mission, from, to } => {
+            swtor_story::quests::Change::Advanced { mission, from, to } => {
                 format!(
                     "mission {}: step {from} done, now at step {to}",
                     label(mission)
                 )
             }
-            swtor_world::quests::Change::Completed { mission } => {
+            swtor_story::quests::Change::Completed { mission } => {
                 let line = format!("mission {}: complete", label(mission));
                 info!("{line}");
                 g.log.push(line);
@@ -4276,7 +4276,7 @@ pub fn step(
         if mailbox {
             let settings_dir = ::input::settings_dir();
             let char_id = (openhero_state::hooks().current_toon)()
-                .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+                .map_or_else(|| swtor_story::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
             interact_mailbox(
                 g,
                 settings_dir.as_deref(),
@@ -4299,7 +4299,7 @@ pub fn step(
             );
             *post_step_events += g.world.events.len().saturating_sub(before_events);
         }
-        if let Some(skill) = swtor_world::placeables::gathering_skill_of(
+        if let Some(skill) = swtor_story::placeables::gathering_skill_of(
             &record,
             use_ability.as_ref().map(|(_, a)| a.as_str()),
         ) {
@@ -4307,7 +4307,7 @@ pub fn step(
                 && let Some(install) = shared_install.as_deref()
             {
                 gathering.item_catalog =
-                    swtor_world::item_catalog::ItemCatalog::load_or_build_default(
+                    swtor_story::item_catalog::ItemCatalog::load_or_build_default(
                         &install.0,
                         "default",
                     )
@@ -4316,7 +4316,7 @@ pub fn step(
             let item_catalog = gathering.item_catalog.take().unwrap_or_default();
             let settings_dir = ::input::settings_dir();
             let char_id = (openhero_state::hooks().current_toon)()
-                .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+                .map_or_else(|| swtor_story::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
             harvest_gathering_node(
                 g,
                 &mut gathering,
@@ -5849,7 +5849,7 @@ pub fn consume_hydra_commands(
     if fade.overlay != *active_overlay {
         if let Some(prev) = active_overlay.take() {
             game.overlay_requests.push(viewer::OverlayRequest {
-                overlay: swtor_world::overlays::OverlayScreen {
+                overlay: swtor_story::overlays::OverlayScreen {
                     kind: 1,
                     priority: 1,
                     cinematic: false,
@@ -5860,7 +5860,7 @@ pub fn consume_hydra_commands(
             });
         }
         if let Some(next) = fade.overlay.clone() {
-            let ov = swtor_world::overlays::OverlayScreen {
+            let ov = swtor_story::overlays::OverlayScreen {
                 kind: 1,
                 priority: 1,
                 cinematic: false,
@@ -6604,7 +6604,7 @@ mod respawn_tests {
 
     #[test]
     fn report_mission_changes_collects_quest_lifecycle_hydra_hooks() {
-        use swtor_world::quests::{Change, Mission, MissionStep, MissionTask, Missions};
+        use swtor_story::quests::{Change, Mission, MissionStep, MissionTask, Missions};
         let hook = |s: &str, h: &str| Some((s.to_string(), h.to_string()));
         let key1 = fmt_swtor::qst::task_key(1, 2, 1);
         let m = Mission {
@@ -7195,8 +7195,8 @@ mod respawn_tests {
 
     #[test]
     fn gathering_harvest_grants_materials_increments_skill_and_respawns() {
-        use swtor_world::crafting::{CraftingRules, CraftingState, CrewSkill};
-        use swtor_world::item_catalog::{ItemCatalog, ItemCatalogEntry, ItemCategory, level_band};
+        use swtor_story::crafting::{CraftingRules, CraftingState, CrewSkill};
+        use swtor_story::item_catalog::{ItemCatalog, ItemCatalogEntry, ItemCategory, level_band};
 
         let mut g = crate::new_game(false);
         g.world.now = 10_000;
@@ -7292,10 +7292,10 @@ mod respawn_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let triggers = swtor_world::mail::MailTriggerTable::from_text(&format!(
+        let triggers = swtor_story::mail::MailTriggerTable::from_text(&format!(
             "{quest_id} | * | Master Orgus Din | Test Subject | Test Body | 250 | none\n"
         ));
-        let mut inbox = swtor_world::mail::MailInbox::default();
+        let mut inbox = swtor_story::mail::MailInbox::default();
         inbox.deliver_for_step(&triggers, &quest_id.to_string(), 1, 5, &mut |_, _| None);
         inbox.save(&dir, "hero_1").unwrap();
 
@@ -7308,7 +7308,7 @@ mod respawn_tests {
             None,
         );
 
-        let loaded = swtor_world::mail::MailInbox::load(&dir, "hero_1").unwrap();
+        let loaded = swtor_story::mail::MailInbox::load(&dir, "hero_1").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.messages[0].sender, "Master Orgus Din");

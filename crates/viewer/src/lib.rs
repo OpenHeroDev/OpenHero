@@ -285,7 +285,7 @@ pub fn camera_view_smoothed(
 /// with +Y up). Game (x, y, z) is Bevy (x, z, −y), a quarter turn about X,
 /// and the camera's own frame takes the same quarter turn.
 pub fn talk_camera(pose: &CameraPose) -> (Vec3, Quat, f32) {
-    let view = swtor_world::talk::view(pose);
+    let view = swtor_story::talk::view(pose);
     let turn = view.turn;
     (
         Vec3::from_array(view.eye),

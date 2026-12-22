@@ -5,7 +5,7 @@
 //!
 //! cargo run --release -p cli --example door_probe -- <area id> <x> <y> <z> [radius] [path filter]
 
-use swtor_world::placeables::{area_models_with_placeables, blocks_walking};
+use swtor_story::placeables::{area_models_with_placeables, blocks_walking};
 
 /// A material's `PolyType`, `Visibility`, `GeometryType` and `AlphaMode`.
 fn meta(install: &tor_vfs::Install, name: &str) -> String {

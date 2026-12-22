@@ -127,7 +127,7 @@ pub fn resolve_actor_with_key(
     if let Some(resolved) = resolve_actor(raw, ctx, thread_target) {
         return Some(resolved);
     }
-    let builtin = subject_key.and_then(swtor_world::hydra::builtin_actor_name)?;
+    let builtin = subject_key.and_then(swtor_story::hydra::builtin_actor_name)?;
     resolve_actor(Some(builtin), ctx, thread_target)
 }
 

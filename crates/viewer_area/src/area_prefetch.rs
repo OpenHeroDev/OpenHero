@@ -425,13 +425,13 @@ pub struct AreaGeometry {
     pub area_id: String,
     pub models: Option<Result<AreaModels, String>>,
     pub placeables: Option<(Vec<viewer::model::Placed>, Vec<String>)>,
-    pub placeable_placements: Option<Vec<swtor_world::placeables::PlaceablePlacement>>,
+    pub placeable_placements: Option<Vec<swtor_story::placeables::PlaceablePlacement>>,
     /// Each unique model's meshes, by the model's address.
     pub submeshes: std::collections::HashMap<usize, Vec<viewer::model::ModelMesh>>,
     /// The area's spawners and its placeables' records, read here so the
     /// arrival's frame does not read them again.
     pub spawners: Option<Vec<viewer::model::Spawner>>,
-    pub infos: Option<Vec<swtor_world::placeables::PlaceableInfo>>,
+    pub infos: Option<Vec<swtor_story::placeables::PlaceableInfo>>,
     /// The area's `.hms` terrain tiles, decoded.
     pub terrain: Option<TerrainTiles>,
     /// The terrain's material textures and layer arrays, decoded, when the
@@ -441,13 +441,13 @@ pub struct AreaGeometry {
         Option<crate::area_stream::TerrainLayerPixels>,
     )>,
     /// The area's placed cutscene stages, read.
-    pub stages: Option<Result<Vec<swtor_world::cutscene::PlacedStage>, String>>,
+    pub stages: Option<Result<Vec<swtor_story::cutscene::PlacedStage>, String>>,
     /// The terrain tiles' meshes and splat weights, made.
     pub terrain_built: Option<Vec<crate::area_stream::BuiltTile>>,
     /// The placeables that travel a looping path, by where they stand.
-    pub loops: Option<Vec<([f32; 3], swtor_world::placeables::PathLoop)>>,
+    pub loops: Option<Vec<([f32; 3], swtor_story::placeables::PathLoop)>>,
     /// The creature patrol and ambient wander routes resolved for this area.
-    pub patrols: Option<Vec<swtor_world::patrols::NpcPatrolRoute>>,
+    pub patrols: Option<Vec<swtor_story::patrols::NpcPatrolRoute>>,
     /// The placements' parts and what the player walks on, made from the
     /// area's models followed by its placeables', as `show_area` places them.
     pub walk: Option<WalkMade>,
@@ -493,13 +493,13 @@ fn build_area_geometry(
     let spawners = swtor_world::spawners::area_spawners_from(parsed).1;
     let source = swtor_world::catalog::InstallSource { catalog, install };
     let (placeable_models, placeable_placements, placeable_problems) =
-        swtor_world::placeables::placeable_models_with_placements(install, &source, &spawners);
+        swtor_story::placeables::placeable_models_with_placements(install, &source, &spawners);
     let mut placeables = (placeable_models, placeable_problems);
-    let infos = swtor_world::placeables::placeable_infos(&source, &spawners);
+    let infos = swtor_story::placeables::placeable_infos(&source, &spawners);
     // Each placeable's record is read to find a looping path (0.1-0.2 s of
     // the arrival's frame on Tython).
-    let loops = swtor_world::placeables::placeable_loops(&source, &spawners, &parsed.area.paths);
-    let patrols = swtor_world::patrols::area_npc_patrols(&source, &spawners, &parsed.area.paths);
+    let loops = swtor_story::placeables::placeable_loops(&source, &spawners, &parsed.area.paths);
+    let patrols = swtor_story::patrols::area_npc_patrols(&source, &spawners, &parsed.area.paths);
     let terrain = swtor_world::terrain::area_tiles_from(parsed);
     let terrain_pixels = terrain
         .as_ref()
@@ -510,7 +510,7 @@ fn build_area_geometry(
                 crate::area_stream::terrain_layer_pixels(install, &parsed.area_id),
             )
         });
-    let stages = swtor_world::cutscene::area_stages_from(parsed);
+    let stages = swtor_story::cutscene::area_stages_from(parsed);
     // Half the cores, as the rest of this worker (the loading screen's own
     // frames slowed with all of them).
     let terrain_built = terrain.as_ref().ok().map(|(_, tiles, _)| {

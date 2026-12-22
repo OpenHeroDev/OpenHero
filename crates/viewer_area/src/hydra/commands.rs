@@ -1,7 +1,7 @@
 //! Execution helpers for Hydra state and presentation commands.
 
 use bevy::prelude::*;
-use swtor_world::hydra::Action;
+use swtor_story::hydra::Action;
 
 use super::actors::{self, resolve_actor, resolve_actor_with_key, target_matches};
 use super::conditions;
@@ -198,7 +198,7 @@ pub fn apply_assignment(world: &mut World, action: &Action) {
             && subject.name.starts_with("qst.")
             && let Some(mut game) = world.get_resource_mut::<Game>()
         {
-            let quest = swtor_world::talk::quest_of_variable(id);
+            let quest = swtor_story::talk::quest_of_variable(id);
             let cur = game.world.quests.variable(quest, id).unwrap_or(0);
             let next = match op {
                 "=" => n,
@@ -1133,7 +1133,7 @@ fn apply_companion_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::hydra::Term;
+    use swtor_story::hydra::Term;
 
     const KIRA: u64 = 0xe000_1111_2222_3333;
     const T7: u64 = 0xe000_4444_5555_6666;

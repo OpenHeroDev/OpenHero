@@ -6,7 +6,7 @@
 
 use fmt_swtor::math::{Quat, V3};
 use swtor_world::collision::{Body, Collision, Motion};
-use swtor_world::placeables::{area_models_with_placeables, blocks_walking};
+use swtor_story::placeables::{area_models_with_placeables, blocks_walking};
 use swtor_world::areas::Placed;
 
 fn collision(placed: &[&Placed], passable: &std::collections::HashSet<String>) -> Collision {

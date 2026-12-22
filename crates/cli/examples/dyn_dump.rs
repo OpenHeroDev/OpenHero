@@ -62,7 +62,7 @@ fn main() {
         let Some((rec_name, rec)) = records.first() else {
             continue;
         };
-        let Ok(visuals) = swtor_world::placeables::placeable_visuals(&source, rec) else {
+        let Ok(visuals) = swtor_story::placeables::placeable_visuals(&source, rec) else {
             continue;
         };
         if !visuals
