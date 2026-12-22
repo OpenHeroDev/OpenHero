@@ -215,6 +215,8 @@ pub fn unload_area(world: &mut World) -> usize {
     world.insert_resource(viewer::Walk::default());
     world.insert_resource(crate::uploads::StagedUploads::default());
     world.insert_resource(crate::pop::SimPopArea::default());
+    world.insert_resource(crate::area_stream::PendingPropMaterials::default());
+    world.insert_resource(viewer_fx::fx::FxBillboardBatchPool::default());
     // Resources every run keeps that the area filled: emptied, not taken.
     world.insert_resource(viewer::AreaStages(Vec::new()));
     // What the area added to the main camera (its fog, sky, depth of

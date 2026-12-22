@@ -5926,8 +5926,8 @@ pub fn drain_pending_prop_materials(
             if let Some(material) = library.named(install, name, &mut materials, &mut images) {
                 commands
                     .entity(*entity)
-                    .remove::<viewer::uber::PendingReveal>()
-                    .remove::<MeshMaterial3d<viewer::uber::UberMaterial>>();
+                    .try_remove::<viewer::uber::PendingReveal>()
+                    .try_remove::<MeshMaterial3d<viewer::uber::UberMaterial>>();
                 if library.is_vegetation(&material) {
                     commands
                         .entity(*entity)
@@ -5951,7 +5951,7 @@ pub fn drain_pending_prop_materials(
                     .entity(*entity)
                     .try_insert(MeshMaterial3d(material));
             }
-            commands.entity(*entity).remove::<Reveal>();
+            commands.entity(*entity).try_remove::<Reveal>();
             decoding += look.elapsed();
             decoded_maps += library.textures_read() - before;
             decoded = true;

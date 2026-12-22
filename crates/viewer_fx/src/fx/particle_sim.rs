@@ -1370,7 +1370,15 @@ impl FxBillboardBatchPool {
         material: &Handle<super::SoftParticleMaterial>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
+        entities: &bevy::ecs::entity::Entities,
     ) -> &mut BillboardBatchEntry {
+        if self
+            .batches
+            .get(&key)
+            .is_some_and(|entry| !entities.contains(entry.entity))
+        {
+            self.batches.remove(&key);
+        }
         self.batches.entry(key).or_insert_with(|| {
             let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
             let entity = commands
@@ -2167,6 +2175,7 @@ pub struct FxParticleTrail;
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn step_particle_systems(
     mut commands: Commands,
+    entities: &bevy::ecs::entity::Entities,
     time: Res<Time>,
     walk: Option<Res<viewer::state::Walk>>,
     cameras: Query<
@@ -2202,9 +2211,14 @@ pub fn step_particle_systems(
     let dt = time.delta_secs();
     let clock = time.elapsed_secs_f64();
     if let Some(pool) = batch_pool.as_deref_mut() {
-        for entry in pool.batches.values_mut() {
-            entry.ribbon.clear();
-        }
+        pool.batches.retain(|_, entry| {
+            if entities.contains(entry.entity) {
+                entry.ribbon.clear();
+                true
+            } else {
+                false
+            }
+        });
     }
     let cam_entry = cameras
         .iter()
@@ -2638,7 +2652,7 @@ pub fn step_particle_systems(
             }
             sys.vert_count = scratch.positions.len();
             if !scratch.indices.is_empty() {
-                let entry = pool.entry_or_spawn(key, mat, &mut commands, &mut meshes);
+                let entry = pool.entry_or_spawn(key, mat, &mut commands, &mut meshes, entities);
                 append_ribbon(&mut entry.ribbon, &scratch);
             }
         } else {
@@ -3717,6 +3731,112 @@ mod tests {
         for &e in &sys_ents {
             assert_eq!(world.get::<Visibility>(e), Some(&Visibility::Hidden));
         }
+    }
+
+    #[test]
+    fn despawned_billboard_batch_entity_is_respawned_and_visible() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(FxBillboardBatchPool::default());
+
+        let mut images = Assets::<Image>::default();
+        let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
+        let img = images.add(Image::default());
+        let mut cache = super::super::FxTextureCache::default();
+        let t = tree(
+            &[("NumberToEmit", "2"), ("EmitFrequency", "0.05")],
+            &[("LifeSpan", "1.0"), ("Size", "1.0")],
+        );
+        let p = &t.child.as_ref().unwrap().spec;
+        let (mat, key) = billboard_material_for(
+            p,
+            None,
+            false,
+            None,
+            [[1.0; 4]; 4],
+            0,
+            img,
+            None,
+            &mut cache,
+            &mut images,
+            &mut soft,
+        );
+        world.insert_resource(images);
+        world.insert_resource(soft);
+
+        let node_ent = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let sys_mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(super::super::lightning::empty_ribbon_mesh());
+        world.spawn((
+            Mesh3d(sys_mesh.clone()),
+            MeshMaterial3d(mat.clone()),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            FxParticleSystem {
+                sim: EmitterSim::new(t, f64::NAN, 1, 1.0, [1.0; 4]),
+                node: node_ent,
+                mesh: sys_mesh,
+                vert_count: 0,
+                model: None,
+                effect: None,
+                billboard_material: Some(mat),
+                batch_key: key,
+                chase_target: None,
+                one_shot: false,
+                despawn_node_on_finish: false,
+                parent_system: None,
+                emit_at_death: None,
+                child_emitter: None,
+                child_emitters_live: std::collections::HashMap::new(),
+                live: std::collections::HashMap::new(),
+                trail: None,
+                stopped: false,
+                was_visible: false,
+            },
+        ));
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+        for _ in 0..2 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+
+        let old_entity = world
+            .resource::<FxBillboardBatchPool>()
+            .batches
+            .values()
+            .next()
+            .expect("batch entity spawned")
+            .entity;
+        assert_eq!(
+            world.get::<Visibility>(old_entity),
+            Some(&Visibility::Visible)
+        );
+
+        // Simulate area switch or external despawn of the pooled batch entity.
+        assert!(world.despawn(old_entity));
+
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        let pool = world.resource::<FxBillboardBatchPool>();
+        assert_eq!(pool.batch_count(), 1);
+        let new_entity = pool.batches.values().next().unwrap().entity;
+        assert_ne!(new_entity, old_entity);
+        assert!(world.get_entity(new_entity).is_ok());
+        assert_eq!(
+            world.get::<Visibility>(new_entity),
+            Some(&Visibility::Visible)
+        );
     }
 
     #[test]
