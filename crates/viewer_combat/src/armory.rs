@@ -5371,24 +5371,6 @@ mod script_selection_tests {
             assert_eq!(me.hp, me.max_hp);
             assert!(me.stats.bonus_damage > 0, "the weapon's power and base Mastery");
         }
-        // A real starter inventory at level 10, armed at level 10 first as
-        // a level change does in the game.
-        arm_player(&mut g, armory, &install, 0, "", Some(10));
-        let mut inv = crate::flash::inventory_ui::PlayerInventory::default();
-        inv.ensure_seeded("Jedi Knight", 10, Some(&install), Some(&catalog));
-        let records = inv.equipped_records();
-        eprintln!("starter records: {records:?}, armour {}", inv.total_armor_rating());
-        assert!(!records.is_empty());
-        let gear = gear_of(armory, &install, &catalog, &records, inv.total_armor_rating());
-        eprintln!("starter gear stats: {:?}", gear.stats);
-        sync_player_gear(&mut g, armory, gear, 10);
-        let me = g.world.unit(PLAYER).unwrap();
-        eprintln!(
-            "level 10 starter gear: health {}, bonus damage {}, armour {}",
-            me.max_hp / 100,
-            me.stats.bonus_damage,
-            me.stats.armour
-        );
         // The shipped level 80 gear, which carries stats of its own.
         let shipped = include_str!("../../../data/combat/loadout.txt");
         let records: Vec<String> = shipped

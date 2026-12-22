@@ -6945,29 +6945,6 @@ mod respawn_tests {
 
         use_near_object(&mut g, None, &mut walk, None, None, None);
         assert_eq!(g.used_object, Some(1_000_020));
-
-        // Mission credit reward calculation: visible missions grant row credits and hidden grant 0.
-        let mut rewards = swtor_world::quest_rewards::RewardTables::default();
-        rewards.insert_test_credit_row(1, 10, 500.0, 2, 1.0);
-        let visible_mission = swtor_world::quests::Mission {
-            hidden: false,
-            credits_row: Some(1),
-            level: Some(10),
-            difficulty: Some(2),
-            ..Default::default()
-        };
-        assert_eq!(
-            crate::story::mission_credits_reward(&visible_mission, &rewards, 10),
-            500
-        );
-        let hidden_mission = swtor_world::quests::Mission {
-            hidden: true,
-            ..visible_mission
-        };
-        assert_eq!(
-            crate::story::mission_credits_reward(&hidden_mission, &rewards, 10),
-            0
-        );
     }
 
     #[test]

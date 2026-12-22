@@ -310,3 +310,25 @@ pub(crate) fn sync_equipped_gear_auras(
         *prev = applied;
     }
 }
+
+#[cfg(all(test, feature = "flash_hud"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn junk_stacks_onto_its_own_record_up_to_its_most() {
+        let pelt = "itm.loot.global.junk.beast.level_002";
+        let mut inv = crate::flash::inventory_ui::PlayerInventory::default();
+        let item = flash_hud::panels::ItemEntry {
+            name: "Pelt".into(),
+            stack_count: 1,
+            ..Default::default()
+        };
+        let slot = inv.put_in_bag(item, Some(pelt)).unwrap();
+        assert!(stack_onto(&mut inv, pelt, 2));
+        assert_eq!(inv.find_bag(slot).unwrap().stack_count, 2);
+        assert!(!stack_onto(&mut inv, pelt, 2), "a full stack");
+        assert!(!stack_onto(&mut inv, "itm.other", 40), "another record");
+        assert!(!stack_onto(&mut inv, pelt, 1), "gear does not stack");
+    }
+}

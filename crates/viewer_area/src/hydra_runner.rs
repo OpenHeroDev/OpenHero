@@ -1315,7 +1315,6 @@ pub fn hold_still(run: Option<Res<HydraRun>>, mut game: ResMut<Game>) {
     }
 }
 
-#[cfg(test)]
 pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())

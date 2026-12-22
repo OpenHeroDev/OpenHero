@@ -2300,4 +2300,23 @@ mod tests {
         assert_eq!(changes.len(), 2);
         assert_eq!(world.companions().get(kira).unwrap().influence, 3000);
     }
+
+    #[test]
+    fn mission_credits_reward_grants_for_visible_and_zero_for_hidden() {
+        let mut rewards = swtor_world::quest_rewards::RewardTables::default();
+        rewards.insert_test_credit_row(1, 10, 500.0, 2, 1.0);
+        let visible_mission = swtor_world::quests::Mission {
+            hidden: false,
+            credits_row: Some(1),
+            level: Some(10),
+            difficulty: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(mission_credits_reward(&visible_mission, &rewards, 10), 500);
+        let hidden_mission = swtor_world::quests::Mission {
+            hidden: true,
+            ..visible_mission
+        };
+        assert_eq!(mission_credits_reward(&hidden_mission, &rewards, 10), 0);
+    }
 }
