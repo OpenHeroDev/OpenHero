@@ -1146,6 +1146,11 @@ pub(super) fn drain_hud_commands(
                     "openhero_bevy_char_sheet" => {
                         o.bevy_char_sheet_enabled = val == "true" || val == "1";
                     }
+                    "openhero_perf_overlay" => {
+                        game.menu.gameplay.graphics.show_perf_overlay =
+                            val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     id if id.starts_with("openhero_")
                         && super::graphics_opts::is_graphics_option(id) =>
                     {

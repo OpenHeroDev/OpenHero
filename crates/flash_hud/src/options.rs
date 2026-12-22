@@ -22,6 +22,7 @@ pub struct OpenHeroOptions {
     pub cloth_physics: bool,
     pub sim_pop: bool,
     pub bevy_char_sheet: bool,
+    pub show_perf_overlay: bool,
     /// The prop detail level's name, such as "High".
     pub prop_detail: String,
     /// The shadow quality preset's name, such as "Medium".
@@ -61,6 +62,7 @@ impl Default for OpenHeroOptions {
             cloth_physics: true,
             sim_pop: false,
             bevy_char_sheet: false,
+            show_perf_overlay: false,
             prop_detail: "High".to_string(),
             shadow_quality: "Medium".to_string(),
             shadow_distance: 140.0,
@@ -688,6 +690,16 @@ pub(crate) fn option_description_data_with_root(
         "Dock an experimental native Bevy Character Sheet inside the SWTOR window frame.",
         false,
         opts.bevy_char_sheet,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
+        "openhero_perf_overlay",
+        "Performance Overlay",
+        "Show on-screen FPS, frame time, CPU, memory, and GPU usage (Ctrl+Shift+F).",
+        false,
+        opts.show_perf_overlay,
     );
     push_bool(
         &mut out,

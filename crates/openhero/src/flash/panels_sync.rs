@@ -354,6 +354,7 @@ pub(super) fn build_options(
         cloth_physics: g.menu.gameplay.cloth_physics,
         sim_pop: g.menu.gameplay.sim_pop > 0,
         bevy_char_sheet,
+        show_perf_overlay: g.menu.gameplay.graphics.show_perf_overlay,
         prop_detail: g.menu.gameplay.prop_detail_name().to_string(),
         shadow_quality: if g.menu.gameplay.graphics.shadows {
             g.menu.gameplay.shadow_quality_name().to_string()
