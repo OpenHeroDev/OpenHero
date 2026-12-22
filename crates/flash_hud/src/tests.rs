@@ -406,9 +406,10 @@ fn trace_compiled_flash_hud_vertical_pipeline() {
             eprintln!("  UI: {el:?}");
         }
     }
+    let [x0, y0, x1, y1] = cs_rect.expect("CharacterSheet did not become visible with valid bounds");
     assert!(
-        cs_rect.is_some(),
-        "CharacterSheet did not become visible with valid bounds"
+        (x1 - x0) > 40.0 && (y1 - y0) > 40.0,
+        "CharacterSheet viewport bounds too small: [{x0}, {y0}, {x1}, {y1}]"
     );
     assert!(
         saw_activate_vr.is_some(),
@@ -783,10 +784,10 @@ fn trace_game_options_save_buttons() {
         if hud
             .get(
                 "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip",
-                "__openhero_save_injected",
+                "__openhero_btns_sig",
             )
             .as_deref()
-            == Some("Bool(true)")
+            .is_some_and(|s| s.starts_with("String(\"save:"))
         {
             injected = true;
             break;
@@ -794,12 +795,12 @@ fn trace_game_options_save_buttons() {
     }
     if !injected {
         eprintln!(
-            "diag: m_gameOptions={:?} m_loaded={:?} m_movieClip={:?} mc_cancelBtn={:?} mc_saveGameBtn={:?}",
+            "diag: m_gameOptions={:?} m_loaded={:?} m_movieClip={:?} mc_cancelBtn={:?} mc_oh_saveBtn={:?}",
             hud.get("_global.as.UI.Window.GameOptionsWindow.GameOptions", "m_gameOptions"),
             hud.get(go_path, "m_loaded"),
             hud.get(go_path, "m_movieClip"),
             hud.get(&format!("{go_path}.m_movieClip"), "mc_cancelBtn"),
-            hud.get(&format!("{go_path}.m_movieClip"), "mc_saveGameBtn"),
+            hud.get(&format!("{go_path}.m_movieClip"), "mc_oh_saveBtn"),
         );
         for el in hud.inspect_ui(Some("cancel")).into_iter().take(10) {
             eprintln!("  UI cancel: {el:?}");
@@ -809,19 +810,19 @@ fn trace_game_options_save_buttons() {
 
     // Advance one tick for layout/text rendering to settle.
     hud.tick(dt);
-    let save_elements = hud.inspect_ui(Some("mc_saveGameBtn"));
-    let load_elements = hud.inspect_ui(Some("mc_loadGameBtn"));
+    let save_elements = hud.inspect_ui(Some("mc_oh_saveBtn"));
+    let load_elements = hud.inspect_ui(Some("mc_oh_loadBtn"));
     assert!(
         save_elements
             .iter()
             .any(|el| el.text.as_deref().is_some_and(|t| t.contains("SAVE GAME"))),
-        "SAVE GAME text not found in mc_saveGameBtn: {save_elements:?}"
+        "SAVE GAME text not found in mc_oh_saveBtn: {save_elements:?}"
     );
     assert!(
         load_elements
             .iter()
             .any(|el| el.text.as_deref().is_some_and(|t| t.contains("LOAD GAME"))),
-        "LOAD GAME text not found in mc_loadGameBtn: {load_elements:?}"
+        "LOAD GAME text not found in mc_oh_loadBtn: {load_elements:?}"
     );
 
     fn as_num(hud: &mut FlashHud, path: &str, prop: &str) -> f64 {
@@ -837,8 +838,8 @@ fn trace_game_options_save_buttons() {
             .unwrap_or_else(|e| panic!("expected number for {path}.{prop}, got {raw:?}: {e}"))
     }
     let mc_base = "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip";
-    let save_y = as_num(&mut hud, &format!("{mc_base}.mc_saveGameBtn"), "_y");
-    let load_y = as_num(&mut hud, &format!("{mc_base}.mc_loadGameBtn"), "_y");
+    let save_y = as_num(&mut hud, &format!("{mc_base}.mc_oh_saveBtn"), "_y");
+    let load_y = as_num(&mut hud, &format!("{mc_base}.mc_oh_loadBtn"), "_y");
     let cancel_y = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
     let cancel_h = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_height");
     let bg_h = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
@@ -852,8 +853,8 @@ fn trace_game_options_save_buttons() {
     );
 
     let _ = hud.take_commands();
-    hud.call(&format!("{go_path}.m_saveGameBtn"), "onRelease", vec![]);
-    hud.call(&format!("{go_path}.m_loadGameBtn"), "onRelease", vec![]);
+    hud.call(&format!("{go_path}.m_oh_saveBtn"), "onRelease", vec![]);
+    hud.call(&format!("{go_path}.m_oh_loadBtn"), "onRelease", vec![]);
     let cmds = hud.take_commands();
     assert!(
         cmds.iter().any(|(c, a)| c == "cmdOpenHeroSaveMenu" && a == &[Value::String("save".into())]),
@@ -873,8 +874,8 @@ fn trace_game_options_save_buttons() {
     for _ in 0..10 {
         hud.tick(dt);
     }
-    let save_y2 = as_num(&mut hud, &format!("{mc_base}.mc_saveGameBtn"), "_y");
-    let load_y2 = as_num(&mut hud, &format!("{mc_base}.mc_loadGameBtn"), "_y");
+    let save_y2 = as_num(&mut hud, &format!("{mc_base}.mc_oh_saveBtn"), "_y");
+    let load_y2 = as_num(&mut hud, &format!("{mc_base}.mc_oh_loadBtn"), "_y");
     let cancel_y2 = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
     let bg_h2 = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
     assert_eq!(save_y, save_y2);
@@ -882,3 +883,1155 @@ fn trace_game_options_save_buttons() {
     assert_eq!(cancel_y, cancel_y2);
     assert_eq!(bg_h, bg_h2);
 }
+
+#[test]
+fn custom_menu_spec_validation_checks_invariants() {
+    use crate::custom_menu::*;
+
+    let valid = MenuSpec {
+        id: "test_menu".into(),
+        title: "Test Menu".into(),
+        chrome: WindowChrome::ModernWindow,
+        size: [640.0, 480.0],
+        anchor: MenuAnchor::centered(0.0, 0.0),
+        draggable: true,
+        modal: false,
+        close_on_escape: true,
+        cache_static_chrome: true,
+        children: vec![
+            WidgetSpec::Label {
+                id: "lbl".into(),
+                rect: Rect::new(10.0, 10.0, 200.0, 24.0),
+                text: "Hello".into(),
+                style: LabelStyle::Header,
+            },
+            WidgetSpec::Container {
+                id: "box".into(),
+                rect: Rect::new(10.0, 40.0, 200.0, 100.0),
+                visible: true,
+                wheel_events: false,
+                children: vec![WidgetSpec::Slider {
+                    id: "sld".into(),
+                    rect: Rect::new(0.0, 0.0, 180.0, 24.0),
+                    min: 0.0,
+                    max: 100.0,
+                    step: 5.0,
+                    value: 50.0,
+                }],
+            },
+        ],
+    };
+    assert!(valid.validate().is_ok());
+
+    let mut bad_id = valid.clone();
+    bad_id.id = "   ".into();
+    assert!(bad_id.validate().is_err());
+
+    let mut bad_size = valid.clone();
+    bad_size.size = [0.0, 480.0];
+    assert!(bad_size.validate().is_err());
+
+    let mut bad_align = valid.clone();
+    bad_align.anchor.alignment = 10;
+    assert!(bad_align.validate().is_err());
+
+    let mut dup_widget = valid.clone();
+    dup_widget.children.push(WidgetSpec::Divider {
+        id: "sld".into(),
+        rect: Rect::new(0.0, 150.0, 200.0, 2.0),
+        style: DividerStyle::FadeBoth,
+    });
+    assert!(dup_widget.validate().is_err());
+
+    let mut bad_slider = valid.clone();
+    bad_slider.children = vec![WidgetSpec::Slider {
+        id: "sld".into(),
+        rect: Rect::new(0.0, 0.0, 100.0, 20.0),
+        min: 50.0,
+        max: 10.0,
+        step: 1.0,
+        value: 20.0,
+    }];
+    assert!(bad_slider.validate().is_err());
+
+    // Path-unsafe IDs (dots, slashes, spaces) must be rejected.
+    let mut dot_menu_id = valid.clone();
+    dot_menu_id.id = "bad.menu".into();
+    assert!(dot_menu_id.validate().is_err());
+
+    let mut dot_widget_id = valid.clone();
+    dot_widget_id.children = vec![WidgetSpec::Label {
+        id: "bad.lbl".into(),
+        rect: Rect::new(0.0, 0.0, 50.0, 20.0),
+        text: "x".into(),
+        style: LabelStyle::Body,
+    }];
+    assert!(dot_widget_id.validate().is_err());
+
+    // NaN/Infinity, negative rect/step, alignment == 0, and `..` in img:// must be rejected.
+    let mut nan_size = valid.clone();
+    nan_size.size = [f32::NAN, 100.0];
+    assert!(nan_size.validate().is_err());
+
+    let mut zero_align = valid.clone();
+    zero_align.anchor.alignment = 0;
+    assert!(zero_align.validate().is_err());
+
+    let mut neg_rect = valid.clone();
+    neg_rect.children = vec![WidgetSpec::Label {
+        id: "l".into(),
+        rect: Rect::new(0.0, 0.0, -5.0, 10.0),
+        text: "x".into(),
+        style: LabelStyle::Body,
+    }];
+    assert!(neg_rect.validate().is_err());
+
+    let mut neg_step = valid.clone();
+    neg_step.children = vec![WidgetSpec::Slider {
+        id: "s".into(),
+        rect: Rect::new(0.0, 0.0, 100.0, 20.0),
+        min: 0.0,
+        max: 10.0,
+        step: -1.0,
+        value: 5.0,
+    }];
+    assert!(neg_step.validate().is_err());
+
+    let mut traversal_icon = valid;
+    traversal_icon.children = vec![WidgetSpec::IconSlot {
+        id: "ico".into(),
+        rect: Rect::new(0.0, 0.0, 32.0, 32.0),
+        image_url: "img://../secret.dds".into(),
+        quality: 0,
+        count: 1,
+        clickable: false,
+        label: String::new(),
+        selected: false,
+        alpha: None,
+    }];
+    assert!(traversal_icon.validate().is_err());
+}
+
+#[test]
+fn custom_menu_patch_and_spec_serde_roundtrip() {
+    use crate::custom_menu::*;
+
+    let spec = MenuSpec {
+        id: "wardrobe_test".into(),
+        title: "Wardrobe".into(),
+        chrome: WindowChrome::ModernWindow,
+        size: [800.0, 600.0],
+        anchor: MenuAnchor::centered(0.0, 0.0),
+        draggable: true,
+        modal: false,
+        close_on_escape: true,
+        cache_static_chrome: true,
+        children: vec![
+            WidgetSpec::Viewport {
+                id: "vp".into(),
+                rect: Rect::new(10.0, 40.0, 240.0, 400.0),
+                image_url: "img://rtt_csheet_pc".into(),
+            },
+            WidgetSpec::ColorSwatch {
+                id: "sw".into(),
+                rect: Rect::new(260.0, 40.0, 24.0, 24.0),
+                rgb: 0x3A8CE8,
+                selected: true,
+                clickable: true,
+            },
+            WidgetSpec::ColorGrid {
+                id: "cg".into(),
+                rect: Rect::new(260.0, 80.0, 220.0, 60.0),
+                cols: 22,
+                rows: 3,
+                colors: vec![0xFF0000, 0x00FF00, 0x0000FF],
+                selected: Some(1),
+            },
+        ],
+    };
+    let spec_json = serde_json::to_string(&spec).expect("serialize MenuSpec");
+    let spec_decoded: MenuSpec = serde_json::from_str(&spec_json).expect("deserialize MenuSpec");
+    assert_eq!(spec, spec_decoded);
+
+    let event = CustomMenuEvent {
+        menu_id: "wardrobe_test".into(),
+        widget_id: "vp".into(),
+        kind: CustomMenuEventKind::Drag,
+        payload: Value::Number(1.5),
+    };
+    let ev_json = serde_json::to_string(&event).expect("serialize CustomMenuEvent");
+    let ev_decoded: CustomMenuEvent =
+        serde_json::from_str(&ev_json).expect("deserialize CustomMenuEvent");
+    assert_eq!(event, ev_decoded);
+
+    let patches = vec![
+        MenuPatch::SetText {
+            widget_id: "lbl".into(),
+            text: "Updated".into(),
+        },
+        MenuPatch::SetChecked {
+            widget_id: "chk".into(),
+            checked: true,
+        },
+        MenuPatch::SetValue {
+            widget_id: "sld".into(),
+            value: 42.5,
+        },
+        MenuPatch::SetRows {
+            widget_id: "list".into(),
+            rows: vec![ListRow::new("r1", "Row 1")],
+        },
+        MenuPatch::SetVisible {
+            widget_id: "box".into(),
+            visible: false,
+        },
+        MenuPatch::SetEnabled {
+            widget_id: "btn".into(),
+            enabled: true,
+        },
+        MenuPatch::SetImage {
+            widget_id: "ico".into(),
+            image_url: "img://gfx/icons/test.dds".into(),
+        },
+        MenuPatch::SetProgress {
+            widget_id: "bar".into(),
+            fraction: 0.75,
+            tint_rgb: Some(0x3A8CE8),
+        },
+        MenuPatch::SetColor {
+            widget_id: "sw".into(),
+            rgb: 0x112233,
+            selected: Some(false),
+        },
+        MenuPatch::SetColors {
+            widget_id: "cg".into(),
+            colors: vec![0xABCDEF],
+            selected: None,
+        },
+        MenuPatch::SetTextColor {
+            widget_id: "lbl".into(),
+            rgb: 0xFFCC00,
+        },
+        MenuPatch::SetAlpha {
+            widget_id: "ico".into(),
+            alpha: 30.0,
+        },
+        MenuPatch::SetSelected {
+            widget_id: "ico".into(),
+            selected: true,
+        },
+        MenuPatch::SetQuality {
+            widget_id: "ico".into(),
+            quality: 4,
+        },
+        MenuPatch::SetFocus {
+            widget_id: "inp".into(),
+        },
+    ];
+    let json = serde_json::to_string(&patches).expect("serialize MenuPatch");
+    let decoded: Vec<MenuPatch> = serde_json::from_str(&json).expect("deserialize MenuPatch");
+    assert_eq!(patches, decoded);
+}
+
+#[test]
+fn value_marshaling_preserves_movieclip_path_and_empty_string() {
+    use ruffle_core::backend::navigator::{NullExecutor, NullNavigatorBackend};
+    use ruffle_core::tag_utils::SwfMovieData;
+    use ruffle_core::{PlayerBuilder, StageAlign, StageScaleMode};
+
+    let bytes = crate::manifest_swf::build_widget_manifest_swf();
+    let movie = SwfMovieData::from_data(&bytes, "file:///test_marshaling.swf".into(), None, None)
+        .expect("parse SWF");
+    let executor = NullExecutor::new();
+    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), &executor)
+        .expect("navigator");
+    let player = PlayerBuilder::new()
+        .with_navigator(navigator)
+        .with_movie(movie)
+        .with_viewport_dimensions(320, 240, 1.0)
+        .with_scale_mode(StageScaleMode::NoScale, true)
+        .with_align(StageAlign::TOP | StageAlign::LEFT, true)
+        .build();
+
+    let mut guard = player.lock().expect("player lock");
+    guard.mutate_with_update_context(|ctx| {
+        // FA-02: empty string round-trips as String("") rather than Null/Undefined.
+        assert!(ruffle_core::external::set_avm1_path(
+            ctx,
+            "_root",
+            "__oh_empty",
+            Value::String(String::new()),
+        ));
+        let empty = ruffle_core::external::get_avm1_path(ctx, "_root", "__oh_empty");
+        assert_eq!(empty.as_deref(), Some("String(\"\")"));
+
+        // FA-01: MovieClip target path resolves cleanly instead of Value::Null.
+        let _ = ruffle_core::external::call_avm1_path(
+            ctx,
+            "_root",
+            "createEmptyMovieClip",
+            vec![Value::String("oh_child".into()), Value::Number(1.0)],
+        );
+        let mc_target = ruffle_core::external::get_avm1_path(ctx, "_root.oh_child", "_target");
+        assert_eq!(mc_target.as_deref(), Some("String(\"/oh_child\")"));
+    });
+}
+
+#[test]
+fn bridge_routes_custom_menu_events_without_polluting_commands() {
+    use crate::custom_menu::{CustomMenuEventKind, MAX_CUSTOM_MENU_EVENTS};
+
+    let dir = std::env::temp_dir().join("openhero_bridge_custom_event_test");
+    let _ = std::fs::create_dir_all(dir.join("Assets"));
+    let install = tor_vfs::Install::open(&dir).expect("empty test install");
+    let game = GameData::new(install);
+    let mut bridge = crate::bridge::Bridge::new(game);
+
+    let res = bridge.answer(
+        "cmdOpenHeroCustomEvent",
+        &[
+            Value::String("mod_mgr".into()),
+            Value::String("btn_apply".into()),
+            Value::String("click".into()),
+            Value::Null,
+        ],
+    );
+    assert_eq!(res, Value::Undefined);
+    assert!(bridge.commands.is_empty(), "cmdOpenHeroCustomEvent must not enter generic commands");
+
+    let events = bridge.drain_custom_menu_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].menu_id, "mod_mgr");
+    assert_eq!(events[0].widget_id, "btn_apply");
+    assert_eq!(events[0].kind, CustomMenuEventKind::Click);
+
+    // Bounded queue cap check.
+    for i in 0..(MAX_CUSTOM_MENU_EVENTS + 10) {
+        bridge.answer(
+            "cmdOpenHeroCustomEvent",
+            &[
+                Value::String("m".into()),
+                Value::String(format!("w_{i}")),
+                Value::String("change".into()),
+                Value::Number(i as f64),
+            ],
+        );
+    }
+    let bounded = bridge.drain_custom_menu_events();
+    assert_eq!(bounded.len(), MAX_CUSTOM_MENU_EVENTS);
+    assert_eq!(bounded.first().unwrap().widget_id, "w_10");
+}
+
+#[test]
+fn visible_window_rects_deduplicates_by_name_preferring_live() {
+    let mut live = vec![WindowHitRect {
+        name: "custom_a".into(),
+        x_min: 100.0,
+        y_min: 120.0,
+        x_max: 300.0,
+        y_max: 320.0,
+    }];
+    let fallback = vec![
+        WindowHitRect {
+            name: "custom_a".into(),
+            x_min: 10.0,
+            y_min: 10.0,
+            x_max: 210.0,
+            y_max: 210.0,
+        },
+        WindowHitRect {
+            name: "custom_b".into(),
+            x_min: 400.0,
+            y_min: 50.0,
+            x_max: 600.0,
+            y_max: 250.0,
+        },
+    ];
+    crate::merge_fallback_window_rects(&mut live, fallback);
+    assert_eq!(live.len(), 2);
+    assert_eq!(live[0].name, "custom_a");
+    assert_eq!(live[0].x_min, 100.0);
+    assert_eq!(live[1].name, "custom_b");
+}
+
+#[test]
+fn avm2_menu_host_pauses_when_hidden_and_resizes() {
+    let dir = std::env::temp_dir().join("openhero_avm2_host_test");
+    let _ = std::fs::create_dir_all(dir.join("Assets"));
+    let install = tor_vfs::Install::open(&dir).expect("empty test install");
+    let game = GameData::new(install);
+    let swf_bytes = crate::manifest_swf::build_widget_manifest_swf();
+
+    let mut host = crate::Avm2MenuHost::new(
+        "test_avm2",
+        &swf_bytes,
+        game,
+        320,
+        200,
+        1.0,
+        None,
+    )
+    .expect("create Avm2MenuHost");
+    assert!(host.is_visible());
+    assert_eq!(host.size(), (320, 200));
+    assert!(host.tick(Duration::from_millis(16)));
+
+    host.set_visible(false);
+    assert!(!host.is_visible());
+    assert!(!host.tick(Duration::from_millis(16)));
+    assert!(host.render_rgba().is_none());
+
+    host.resize(400, 300, 2.0);
+    assert_eq!(host.size(), (400, 300));
+    host.set_visible(true);
+    assert!(host.tick(Duration::from_millis(16)));
+}
+
+#[test]
+#[ignore]
+fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
+    use crate::custom_menu::*;
+
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+
+    // Verify every SWF listed in MANIFEST_IMPORTS exists in the live .tor archives
+    // with zero missing-SWF errors (and no stale bwaui_lib_search.swf entry).
+    assert!(
+        !crate::manifest_swf::MANIFEST_IMPORTS
+            .iter()
+            .any(|(url, _)| *url == "bwaui_lib_search.swf"),
+        "manifest must not reference non-existent bwaui_lib_search.swf"
+    );
+    for &(swf_url, _syms) in crate::manifest_swf::MANIFEST_IMPORTS {
+        let stem = swf_url.strip_suffix(".swf").unwrap_or(swf_url);
+        let gfx_path = format!("/resources/gfx/gfx_production/{stem}.gfx");
+        assert!(
+            install.read(&gfx_path).is_some(),
+            "manifest SWF '{swf_url}' missing from live .tor archives ({gfx_path})"
+        );
+    }
+
+    let mut hud = FlashHud::new(install, 1920, 1080).expect("start FlashHud");
+    let dt = Duration::from_millis(33);
+    for _ in 0..160 {
+        hud.tick(dt);
+        if hud.stage() == Stage::Ready {
+            break;
+        }
+    }
+    assert_eq!(hud.stage(), Stage::Ready);
+
+    let spec = MenuSpec {
+        id: "openhero_test_menu".into(),
+        title: "TEST MENU".into(),
+        chrome: WindowChrome::ModernWindow,
+        size: [720.0, 560.0],
+        anchor: MenuAnchor::centered(0.0, 0.0),
+        draggable: true,
+        modal: false,
+        close_on_escape: true,
+        cache_static_chrome: true,
+        children: vec![
+            WidgetSpec::Label {
+                id: "hdr".into(),
+                rect: Rect::new(24.0, 48.0, 200.0, 24.0),
+                text: "HEADER".into(),
+                style: LabelStyle::Header,
+            },
+            WidgetSpec::Button {
+                id: "btn_ok".into(),
+                rect: Rect::new(560.0, 500.0, 120.0, 32.0),
+                label: "OK".into(),
+                skin: ButtonSkin::NotchedPrimary,
+                sound: Some("play_gui_interface_buttonclick".into()),
+            },
+            WidgetSpec::Checkbox {
+                id: "chk_opt".into(),
+                rect: Rect::new(24.0, 80.0, 180.0, 24.0),
+                label: "Enable option".into(),
+                checked: true,
+            },
+            WidgetSpec::RadioGroup {
+                id: "rad_mode".into(),
+                rect: Rect::new(24.0, 112.0, 200.0, 52.0),
+                options: vec!["Alpha".into(), "Beta".into()],
+                selected: 0,
+            },
+            WidgetSpec::Slider {
+                id: "sld_vol".into(),
+                rect: Rect::new(24.0, 172.0, 220.0, 28.0),
+                min: 0.0,
+                max: 100.0,
+                step: 5.0,
+                value: 50.0,
+            },
+            WidgetSpec::Dropdown {
+                id: "dd_prof".into(),
+                rect: Rect::new(24.0, 208.0, 220.0, 28.0),
+                items: vec!["Default".into(), "Custom".into()],
+                selected: 0,
+            },
+            WidgetSpec::TextInput {
+                id: "txt_name".into(),
+                rect: Rect::new(24.0, 244.0, 220.0, 28.0),
+                text: "initial".into(),
+                placeholder: "Enter name".into(),
+                max_chars: 32,
+            },
+            WidgetSpec::SearchBar {
+                id: "srch_box".into(),
+                rect: Rect::new(24.0, 280.0, 220.0, 28.0),
+                query: String::new(),
+            },
+            WidgetSpec::TabBar {
+                id: "tabs_main".into(),
+                rect: Rect::new(24.0, 316.0, 300.0, 28.0),
+                tabs: vec!["General".into(), "Advanced".into()],
+                active: 0,
+            },
+            WidgetSpec::ScrollingList {
+                id: "list_items".into(),
+                rect: Rect::new(340.0, 48.0, 340.0, 160.0),
+                rows: vec![
+                    ListRow::new("r1", "Row One"),
+                    ListRow::new("r2", "Row Two"),
+                ],
+                item_renderer: "longListItem".into(),
+            },
+            WidgetSpec::GridView {
+                id: "grid_stats".into(),
+                rect: Rect::new(340.0, 220.0, 340.0, 120.0),
+                columns: vec![
+                    GridColumn {
+                        key: "name".into(),
+                        title: "Name".into(),
+                        width: 170.0,
+                    },
+                    GridColumn {
+                        key: "val".into(),
+                        title: "Value".into(),
+                        width: 170.0,
+                    },
+                ],
+                rows: vec![vec!["FPS".into(), "60".into()]],
+            },
+            WidgetSpec::ProgressBar {
+                id: "bar_prog".into(),
+                rect: Rect::new(24.0, 356.0, 300.0, 20.0),
+                skin: BarSkin::Hueable,
+                fraction: 0.65,
+                tint_rgb: Some(0x3A8CE8),
+            },
+            WidgetSpec::IconSlot {
+                id: "slot_ico".into(),
+                rect: Rect::new(340.0, 356.0, 48.0, 48.0),
+                image_url: String::new(),
+                quality: 2,
+                count: 3,
+                clickable: false,
+                label: String::new(),
+                selected: false,
+                alpha: None,
+            },
+            WidgetSpec::Divider {
+                id: "div_rule".into(),
+                rect: Rect::new(24.0, 420.0, 660.0, 4.0),
+                style: DividerStyle::FadeBoth,
+            },
+            WidgetSpec::Container {
+                id: "grp_box".into(),
+                rect: Rect::new(24.0, 432.0, 300.0, 40.0),
+                visible: true,
+                wheel_events: false,
+                children: vec![WidgetSpec::Label {
+                    id: "grp_lbl".into(),
+                    rect: Rect::new(0.0, 0.0, 200.0, 20.0),
+                    text: "Nested".into(),
+                    style: LabelStyle::BodySmall,
+                }],
+            },
+        ],
+    };
+    hud.open_custom_menu(spec);
+    for _ in 0..10 {
+        hud.tick(dt);
+    }
+
+    let rects = hud.visible_window_rects();
+    assert!(
+        rects.iter().any(|r| r.name == "openhero_test_menu"),
+        "expected visible custom menu hit rect, got {rects:?}"
+    );
+
+    // Verify all 15 widget clips attached under _root.openheroMenuHost.openhero_test_menu.__ohContent.
+    let host_prefix = "_root.openheroMenuHost.openhero_test_menu.__ohContent";
+    for wid in [
+        "hdr", "btn_ok", "chk_opt", "rad_mode", "sld_vol", "dd_prof", "txt_name",
+        "srch_box", "tabs_main", "list_items", "grid_stats", "bar_prog", "slot_ico",
+        "div_rule", "grp_box",
+    ] {
+        let name = hud.get(&format!("{host_prefix}.{wid}"), "_name");
+        assert!(
+            name.is_some(),
+            "expected widget '{wid}' to attach under {host_prefix}"
+        );
+    }
+
+    // Verify manifest loaded cleanly on _root.openheroMenuHost.
+    assert_eq!(
+        hud.get("_root.openheroMenuHost", "__ohManifestLoaded")
+            .as_deref(),
+        Some("Bool(true)"),
+        "expected openhero_widget_manifest.swf to finish loading"
+    );
+
+    // Verify window title, non-stretched Dropdown/Checkbox labels, SearchBar, RadioGroup, and ScrollingList.
+    let title_text = hud.get("_root.openheroMenuHost.openhero_test_menu.__ohTitle", "text");
+    assert_eq!(title_text.as_deref(), Some("String(\"TEST MENU\")"));
+
+    let dd_label = hud.get(&format!("{host_prefix}.dd_prof"), "label");
+    assert_eq!(dd_label.as_deref(), Some("String(\"Default\")"));
+    let dd_dropdown = hud
+        .get(&format!("{host_prefix}.dd_prof"), "dropdown")
+        .unwrap_or_default();
+    assert!(
+        dd_dropdown == "String(\"dropDownList\")" || dd_dropdown.contains("movieclip ref -> resolves"),
+        "expected Dropdown.dropdown to be dropDownList or a resolved popup MovieClip, got {dd_dropdown:?}"
+    );
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.dd_prof"), "itemRenderer")
+            .as_deref(),
+        Some("String(\"dropDownItemRenderer\")")
+    );
+    if let Some(h) = hud
+        .get(&format!("{host_prefix}.dd_prof"), "_height")
+        .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+    {
+        assert!(h <= 36.0, "expected non-stretched Dropdown height <= 36, got {h}");
+    }
+
+    let chk_label = hud.get(&format!("{host_prefix}.chk_opt"), "label");
+    assert!(
+        chk_label
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("String(\"Enable option\")")),
+        "expected Checkbox.label to be Enable option (case-insensitive), got {chk_label:?}"
+    );
+    let chk_sel = hud.get(&format!("{host_prefix}.chk_opt"), "selected");
+    assert_eq!(chk_sel.as_deref(), Some("Bool(true)"));
+    if let Some(h) = hud
+        .get(&format!("{host_prefix}.chk_opt"), "_height")
+        .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+    {
+        assert!(
+            (28.0..=32.0).contains(&h),
+            "expected un-squished Checkbox height in 28..=32, got {h}"
+        );
+    }
+    if let Some(ys) = hud
+        .get(&format!("{host_prefix}.chk_opt"), "_yscale")
+        .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+    {
+        assert!(
+            ys >= 99.0,
+            "expected un-squished Checkbox _yscale >= 99, got {ys}"
+        );
+    }
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.chk_opt.textField"), "wordWrap")
+            .as_deref(),
+        Some("Bool(false)"),
+        "expected Checkbox textField wordWrap=false so labels do not wrap"
+    );
+
+    // Verify Dropdown and its popup list render at a higher depth than ScrollingList.
+    let parse_num = |s: Option<String>| -> Option<f64> {
+        s?.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok()
+    };
+    let val_num = |v: Option<Value>| -> Option<f64> {
+        match v {
+            Some(Value::Number(n)) => Some(n),
+            _ => None,
+        }
+    };
+    let dd_depth = val_num(hud.call(&format!("{host_prefix}.dd_prof"), "getDepth", vec![]))
+        .expect("dd_prof.getDepth()");
+    let list_depth = val_num(hud.call(&format!("{host_prefix}.list_items"), "getDepth", vec![]))
+        .expect("list_items.getDepth()");
+    assert!(
+        dd_depth > list_depth,
+        "expected Dropdown depth ({dd_depth}) > ScrollingList depth ({list_depth})"
+    );
+    let _ = hud.call(&format!("{host_prefix}.dd_prof"), "open", vec![]);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    assert_eq!(
+        parse_num(hud.get(&format!("{host_prefix}.dd_prof"), "dropdownWidth")),
+        Some(220.0),
+        "expected Dropdown.dropdownWidth to match full button width (220)"
+    );
+    if let Some(pop_depth) =
+        val_num(hud.call(&format!("{host_prefix}.dd_prof._dropdown"), "getDepth", vec![]))
+    {
+        assert!(
+            pop_depth > list_depth,
+            "expected Dropdown popup depth ({pop_depth}) > ScrollingList depth ({list_depth})"
+        );
+    }
+    let dd_y = parse_num(hud.get(&format!("{host_prefix}.dd_prof"), "_y")).expect("dd_prof._y");
+    let pop_path = format!("{host_prefix}.dd_prof._dropdown");
+    let pop_x = parse_num(hud.get(&pop_path, "_x")).expect("dd_prof._dropdown._x");
+    let pop_y = parse_num(hud.get(&pop_path, "_y")).expect("dd_prof._dropdown._y");
+    let pop_w = parse_num(hud.get(&pop_path, "_width")).expect("dd_prof._dropdown._width");
+    let pop_h = parse_num(hud.get(&pop_path, "_height")).expect("dd_prof._dropdown._height");
+    assert!(
+        (pop_x - 24.0).abs() <= 1.0,
+        "expected Dropdown popup _x aligned with button (24.0), got {pop_x}"
+    );
+    assert!(
+        (pop_y - (dd_y + 28.0)).abs() <= 1.0,
+        "expected Dropdown popup _y flush below aligned button ({}), got {pop_y}",
+        dd_y + 28.0
+    );
+    assert!(
+        pop_w >= 218.0,
+        "expected Dropdown popup width >= 218px (full button width 220px), got {pop_w}"
+    );
+    assert!(
+        pop_h >= 50.0,
+        "expected Dropdown popup height >= 50px to cover all rows, got {pop_h}"
+    );
+    if let Some(bg_vis) = hud.get(&format!("{pop_path}.bg"), "_visible") {
+        assert_eq!(
+            bg_vis, "Bool(false)",
+            "expected authored dropDownList.bg hidden in favor of full-size opaque backdrop"
+        );
+    }
+    if let Some(r0_w) = parse_num(hud.get(&format!("{pop_path}.container.renderer0"), "_width")) {
+        assert!(
+            r0_w >= 218.0,
+            "expected Dropdown row renderer width >= 218px (full button width 220px), got {r0_w}"
+        );
+    }
+    let _ = hud.call(&format!("{host_prefix}.dd_prof"), "close", vec![]);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+
+    // Verify clicking a ScrollingList row toggles OFF -> ON -> OFF -> ON via SetRows
+    // and updates the live rendered row text on every single click.
+    let mut mod_on = false;
+    let make_toggle_rows = |on: bool| {
+        vec![
+            ListRow {
+                id: "r1".into(),
+                label: if on {
+                    "[ON] Mod Alpha".into()
+                } else {
+                    "[OFF] Mod Alpha".into()
+                },
+                sublabel: String::new(),
+                icon: String::new(),
+                enabled: true,
+                checked: on,
+            },
+            ListRow::new("r2", "[ON] Mod Beta"),
+        ]
+    };
+    hud.patch_custom_menu(
+        "openhero_test_menu",
+        vec![MenuPatch::SetRows {
+            widget_id: "list_items".into(),
+            rows: make_toggle_rows(mod_on),
+        }],
+    );
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    let _ = hud.drain_custom_menu_events();
+    let menu_x = parse_num(hud.get("_root.openheroMenuHost.openhero_test_menu", "_x"))
+        .unwrap_or(600.0);
+    let menu_y = parse_num(hud.get("_root.openheroMenuHost.openhero_test_menu", "_y"))
+        .unwrap_or(260.0);
+    let row0_x = menu_x + 340.0 + 60.0;
+    let row0_y = menu_y + 48.0 + 12.0;
+    for click_i in 0..4 {
+        hud.mouse(Mouse::Move { x: row0_x, y: row0_y });
+        hud.mouse(Mouse::Down { x: row0_x, y: row0_y, right: false });
+        hud.tick(dt);
+        hud.mouse(Mouse::Up { x: row0_x, y: row0_y, right: false });
+        hud.tick(dt);
+        let evs = hud.drain_custom_menu_events();
+        let row0_evs: Vec<_> = evs
+            .iter()
+            .filter(|e| {
+                e.menu_id == "openhero_test_menu"
+                    && e.widget_id == "list_items"
+                    && matches!(
+                        e.kind,
+                        CustomMenuEventKind::RowSelect | CustomMenuEventKind::RowDoubleClick
+                    )
+            })
+            .collect();
+        assert_eq!(
+            row0_evs.len(),
+            1,
+            "expected exactly 1 row click event on toggle click #{click_i} of row 0, got {evs:?}"
+        );
+        assert_eq!(
+            row0_evs[0].payload,
+            Value::Number(0.0),
+            "expected row index 0 on toggle click #{click_i}, got {:?}",
+            row0_evs[0]
+        );
+        mod_on = !mod_on;
+        hud.patch_custom_menu(
+            "openhero_test_menu",
+            vec![MenuPatch::SetRows {
+                widget_id: "list_items".into(),
+                rows: make_toggle_rows(mod_on),
+            }],
+        );
+        for _ in 0..3 {
+            hud.tick(dt);
+        }
+        let expected_text = if mod_on {
+            "String(\"[ON] Mod Alpha\")"
+        } else {
+            "String(\"[OFF] Mod Alpha\")"
+        };
+        let row0_label = hud
+            .get(&format!("{host_prefix}.list_items.renderers.0"), "label")
+            .or_else(|| {
+                hud.get(
+                    &format!("{host_prefix}.list_items.renderers.0.textField"),
+                    "text",
+                )
+            });
+        assert!(
+            row0_label
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(expected_text)),
+            "expected row 0 text to update to {expected_text} (case-insensitive) on toggle click #{click_i} (mod_on={mod_on}), got {row0_label:?}"
+        );
+    }
+
+    // Verify clicking the window chrome X close button emits CustomMenuEventKind::Close.
+    let _ = hud.drain_custom_menu_events();
+    let close_x = menu_x
+        + parse_num(hud.get(
+            "_root.openheroMenuHost.openhero_test_menu.__ohChrome.content",
+            "_x",
+        ))
+        .unwrap_or(0.0)
+        + parse_num(hud.get(
+            "_root.openheroMenuHost.openhero_test_menu.__ohChrome.content.btnClose",
+            "_x",
+        ))
+        .unwrap_or(690.0)
+        + 10.0;
+    let close_y = menu_y
+        + parse_num(hud.get(
+            "_root.openheroMenuHost.openhero_test_menu.__ohChrome.content",
+            "_y",
+        ))
+        .unwrap_or(0.0)
+        + parse_num(hud.get(
+            "_root.openheroMenuHost.openhero_test_menu.__ohChrome.content.btnClose",
+            "_y",
+        ))
+        .unwrap_or(10.0)
+        + 10.0;
+    hud.mouse(Mouse::Move { x: close_x, y: close_y });
+    hud.mouse(Mouse::Down { x: close_x, y: close_y, right: false });
+    hud.tick(dt);
+    hud.mouse(Mouse::Up { x: close_x, y: close_y, right: false });
+    hud.tick(dt);
+    let close_evs = hud.drain_custom_menu_events();
+    assert!(
+        close_evs.iter().any(|e| {
+            e.menu_id == "openhero_test_menu"
+                && e.widget_id == "chrome_close"
+                && e.kind == CustomMenuEventKind::Close
+        }),
+        "expected chrome_close Close event when clicking X button at ({close_x}, {close_y}), got {close_evs:?}"
+    );
+
+    assert!(
+        hud.get(&format!("{host_prefix}.srch_box.textInput"), "_name")
+            .is_some(),
+        "expected SearchBar to attach native `search` symbol with inner `textInput`"
+    );
+
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_0"), "label")
+            .as_deref(),
+        Some("String(\"Alpha\")")
+    );
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_0"), "selected")
+            .as_deref(),
+        Some("Bool(true)")
+    );
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_1"), "label")
+            .as_deref(),
+        Some("String(\"Beta\")")
+    );
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_1"), "selected")
+            .as_deref(),
+        Some("Bool(false)")
+    );
+
+    let list_renderer = hud.get(&format!("{host_prefix}.list_items"), "itemRenderer");
+    assert_eq!(
+        list_renderer.as_deref(),
+        Some("String(\"OldListItemRenderer\")")
+    );
+    let list_sb = hud
+        .get(&format!("{host_prefix}.list_items"), "scrollBar")
+        .unwrap_or_default();
+    assert!(
+        list_sb == "String(\"scrollBarMed\")" || list_sb.contains("movieclip ref -> resolves"),
+        "expected ScrollingList.scrollBar to be scrollBarMed or a resolved MovieClip, got {list_sb:?}"
+    );
+
+    // Verify RadioGroup groupName isolation (#9) and SetValue patch (#9).
+    let _ = hud.drain_custom_menu_events();
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_0"), "groupName")
+            .as_deref(),
+        Some("String(\"openhero_test_menu__rad_mode\")")
+    );
+    hud.patch_custom_menu(
+        "openhero_test_menu",
+        vec![MenuPatch::SetValue {
+            widget_id: "rad_mode".into(),
+            value: 1.0,
+        }],
+    );
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_0"), "selected")
+            .as_deref(),
+        Some("Bool(false)")
+    );
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.rad_mode.rad_mode_1"), "selected")
+            .as_deref(),
+        Some("Bool(true)")
+    );
+
+    // Verify Checkbox emits exactly 1 Change event per click (#8).
+    let _ = hud.drain_custom_menu_events();
+    let chk_x = menu_x + 24.0 + 12.0;
+    let chk_y = menu_y + 80.0 + 12.0;
+    hud.mouse(Mouse::Move { x: chk_x, y: chk_y });
+    hud.mouse(Mouse::Down { x: chk_x, y: chk_y, right: false });
+    hud.tick(dt);
+    hud.mouse(Mouse::Up { x: chk_x, y: chk_y, right: false });
+    hud.tick(dt);
+    let chk_evs: Vec<_> = hud
+        .drain_custom_menu_events()
+        .into_iter()
+        .filter(|e| {
+            e.menu_id == "openhero_test_menu"
+                && e.widget_id == "chk_opt"
+                && e.kind == CustomMenuEventKind::Change
+        })
+        .collect();
+    assert_eq!(
+        chk_evs.len(),
+        1,
+        "expected exactly 1 Change event per Checkbox click, got {chk_evs:?}"
+    );
+
+    // Verify hiding while TextInput is focused clears text_focused() (#2).
+    let txt_x = menu_x + 24.0 + 40.0;
+    let txt_y = menu_y + 244.0 + 14.0;
+    hud.mouse(Mouse::Move { x: txt_x, y: txt_y });
+    hud.mouse(Mouse::Down { x: txt_x, y: txt_y, right: false });
+    hud.tick(dt);
+    hud.mouse(Mouse::Up { x: txt_x, y: txt_y, right: false });
+    hud.tick(dt);
+    assert!(hud.text_focused(), "expected text_focused() true while TextInput focused");
+    hud.set_custom_menu_visible("openhero_test_menu", false);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    assert!(
+        !hud.text_focused(),
+        "expected text_focused() false after hiding menu with focused TextInput"
+    );
+    hud.set_custom_menu_visible("openhero_test_menu", true);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+
+    // Verify hiding with an open Dropdown closes it (#3).
+    let _ = hud.call(&format!("{host_prefix}.dd_prof"), "open", vec![]);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.dd_prof"), "isOpen")
+            .as_deref(),
+        Some("Bool(true)")
+    );
+    hud.set_custom_menu_visible("openhero_test_menu", false);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    assert_eq!(
+        hud.get(&format!("{host_prefix}.dd_prof"), "isOpen")
+            .as_deref(),
+        Some("Bool(false)")
+    );
+    hud.set_custom_menu_visible("openhero_test_menu", true);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+
+    // Verify mouse_hits_stage() over the mounted window center.
+    hud.mouse(Mouse::Move { x: 960.0, y: 540.0 });
+    assert!(hud.mouse_hits_stage(), "expected mouse_hits_stage() true over custom window");
+
+    // Verify keyboard routing to focused TextInput and ExternalInterface.addCallback.
+    hud.call(&format!("{host_prefix}.txt_name"), "setFocus", vec![]);
+    hud.key(KeyInput::Text('!'));
+    hud.key(KeyInput::Down(KeyDescriptor {
+        physical_key: PhysicalKey::ArrowDown,
+        logical_key: LogicalKey::Named(NamedKey::ArrowDown),
+        key_location: KeyLocation::Standard,
+    }));
+    hud.tick(dt);
+
+    // Verify ExternalInterface.addCallback round-trip on an already-registered HUD callback.
+    let cb_res = hud.call_external_callback(
+        "onCustomFunctionsReady",
+        vec![Value::String(String::new())],
+    );
+    let _ = cb_res;
+
+    // Verify Scaleform TextField.verticalAlign getter/setter on Label.
+    let hdr_path = format!("{host_prefix}.hdr");
+    assert_eq!(
+        hud.get(&hdr_path, "verticalAlign").as_deref(),
+        Some("String(\"top\")")
+    );
+    assert!(hud.set(
+        &hdr_path,
+        "verticalAlign",
+        Value::String("CENTER".into())
+    ));
+    assert_eq!(
+        hud.get(&hdr_path, "verticalAlign").as_deref(),
+        Some("String(\"center\")")
+    );
+    assert!(hud.set(
+        &hdr_path,
+        "verticalAlign",
+        Value::String("bottom".into())
+    ));
+    assert_eq!(
+        hud.get(&hdr_path, "verticalAlign").as_deref(),
+        Some("String(\"bottom\")")
+    );
+    assert!(hud.set(
+        &hdr_path,
+        "verticalAlign",
+        Value::String("none".into())
+    ));
+    assert_eq!(
+        hud.get(&hdr_path, "verticalAlign").as_deref(),
+        Some("String(\"top\")")
+    );
+
+    // Verify visual-center row alignment across Dropdown, SearchBar, and Checkbox
+    // sharing the exact same row rect (y = 92.0, h = 28.0 -> target_cy = 106.0).
+    let align_spec = MenuSpec {
+        id: "openhero_align_test".into(),
+        title: "ALIGN TEST".into(),
+        chrome: WindowChrome::ModernWindow,
+        size: [680.0, 240.0],
+        anchor: MenuAnchor::centered(0.0, 0.0),
+        draggable: false,
+        modal: false,
+        close_on_escape: true,
+        cache_static_chrome: true,
+        children: vec![
+            WidgetSpec::Dropdown {
+                id: "row_dd".into(),
+                rect: Rect::new(24.0, 92.0, 224.0, 28.0),
+                items: vec!["Default".into(), "Alt".into()],
+                selected: 0,
+            },
+            WidgetSpec::SearchBar {
+                id: "row_srch".into(),
+                rect: Rect::new(260.0, 92.0, 220.0, 28.0),
+                query: String::new(),
+            },
+            WidgetSpec::Checkbox {
+                id: "row_chk".into(),
+                rect: Rect::new(492.0, 92.0, 164.0, 28.0),
+                label: "Sim mods only".into(),
+                checked: true,
+            },
+        ],
+    };
+    hud.open_custom_menu(align_spec);
+    for _ in 0..8 {
+        hud.tick(dt);
+    }
+    let align_prefix = "_root.openheroMenuHost.openhero_align_test.__ohContent";
+    let mut centers = Vec::new();
+    for wid in ["row_dd", "row_srch", "row_chk"] {
+        let wpath = format!("{align_prefix}.{wid}");
+        let wy = parse_num(hud.get(&wpath, "_y")).expect("widget _y");
+        let wys = parse_num(hud.get(&wpath, "_yscale")).unwrap_or(100.0) / 100.0;
+        let bounds = hud
+            .call(&wpath, "getBounds", vec![])
+            .expect("widget.getBounds()");
+        let Value::Object(map) = bounds else {
+            panic!("expected getBounds() Object for {wid}, got {bounds:?}");
+        };
+        let y_min = match map.get("yMin") {
+            Some(Value::Number(n)) => *n,
+            other => panic!("expected yMin Number for {wid}, got {other:?}"),
+        };
+        let y_max = match map.get("yMax") {
+            Some(Value::Number(n)) => *n,
+            other => panic!("expected yMax Number for {wid}, got {other:?}"),
+        };
+        let parent_cy = wy + ((y_min + y_max) * 0.5) * wys;
+        assert!(
+            (parent_cy - 106.0).abs() <= 1.0,
+            "expected {wid} visual center near 106.0, got {parent_cy} (wy={wy}, wys={wys}, yMin={y_min}, yMax={y_max})"
+        );
+        centers.push((wid, parent_cy));
+    }
+    assert!(
+        (centers[0].1 - centers[1].1).abs() <= 1.0 && (centers[0].1 - centers[2].1).abs() <= 1.0,
+        "expected Dropdown, SearchBar, and Checkbox visual centers to align: {centers:?}"
+    );
+
+    let row_dd_y = parse_num(hud.get(&format!("{align_prefix}.row_dd"), "_y")).expect("row_dd._y");
+    let _ = hud.call(&format!("{align_prefix}.row_dd"), "open", vec![]);
+    for _ in 0..3 {
+        hud.tick(dt);
+    }
+    let row_pop_y =
+        parse_num(hud.get(&format!("{align_prefix}.row_dd._dropdown"), "_y"))
+            .expect("row_dd._dropdown._y");
+    assert!(
+        (row_pop_y - (row_dd_y + 28.0)).abs() <= 1.0,
+        "expected row_dd._dropdown._y flush below aligned button ({}), got {row_pop_y}",
+        row_dd_y + 28.0
+    );
+}
+

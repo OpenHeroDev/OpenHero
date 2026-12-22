@@ -49,6 +49,8 @@ pub struct Manifest {
     pub requires: Vec<String>,
     /// Ids this package loads after. Ordering only: not a requirement.
     pub after: Vec<String>,
+    /// Relative paths to `.menu.txt` UI definitions declared by this mod.
+    pub ui_menus: Vec<String>,
 }
 
 impl Manifest {
@@ -104,6 +106,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         affects: Affects::Cosmetic,
         requires: vec![],
         after: vec![],
+        ui_menus: vec![],
     };
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for (n, raw) in text.lines().enumerate() {
@@ -113,9 +116,17 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         }
         let n = n + 1;
         let err = |message: String| ManifestError { line: n, message };
-        let (key, value) = line
-            .split_once(char::is_whitespace)
-            .map_or((line, ""), |(k, v)| (k, v.trim()));
+        let (key, value) = if let Some((k, v)) = line.split_once('=')
+            && !k.trim().contains(char::is_whitespace)
+        {
+            (k.trim(), v.trim())
+        } else {
+            let (k, v) = line
+                .split_once(char::is_whitespace)
+                .map_or((line, ""), |(k, v)| (k, v.trim()));
+            let v = v.strip_prefix('=').map_or(v, str::trim);
+            (k, v)
+        };
         if !seen.insert(key.to_string()) {
             return Err(err(format!("`{key}` given twice")));
         }
@@ -141,6 +152,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
             }
             "requires" => m.requires = ids(value),
             "after" => m.after = ids(value),
+            "ui_menus" => m.ui_menus = parse_string_list(value).map_err(err)?,
             other => return Err(err(format!("unknown key `{other}`"))),
         }
     }
@@ -171,6 +183,63 @@ fn ids(value: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Parses a `ui_menus` value in either bracketed array form
+/// (`["ui/dps_meter.menu.txt", "ui/other.menu.txt"]`) or bare comma/space list
+/// form (`ui/dps_meter.menu.txt, ui/other.menu.txt`), normalizing slashes,
+/// rejecting empty, absolute, or `..` traversal paths, and deduplicating entries.
+fn parse_string_list(value: &str) -> Result<Vec<String>, String> {
+    let normalize = |raw: &str| -> Result<String, String> {
+        let norm = raw.trim().replace('\\', "/");
+        if norm.is_empty() {
+            return Err("`ui_menus` contains an empty path".to_string());
+        }
+        if norm.starts_with('/')
+            || norm.as_bytes().get(1) == Some(&b':')
+            || norm.split('/').any(|seg| seg == "..")
+        {
+            return Err(format!(
+                "`ui_menus` path `{raw}` must be relative and must not contain `..`"
+            ));
+        }
+        let collapsed: Vec<&str> = norm.split('/').filter(|seg| !seg.is_empty()).collect();
+        if collapsed.is_empty() {
+            return Err("`ui_menus` contains an empty path".to_string());
+        }
+        Ok(collapsed.join("/"))
+    };
+    let trimmed = value.trim();
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        let Some(inner) = after_open.strip_suffix(']') else {
+            return Err("`ui_menus` list is missing closing `]`".to_string());
+        };
+        let mut out = Vec::new();
+        for raw_item in inner.split(',') {
+            let item = raw_item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let unquoted = item
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| item.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(item);
+            let norm = normalize(unquoted)?;
+            if !out.iter().any(|seen| seen == &norm) {
+                out.push(norm);
+            }
+        }
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    for raw in ids(trimmed) {
+        let norm = normalize(&raw)?;
+        if !out.iter().any(|seen| seen == &norm) {
+            out.push(norm);
+        }
+    }
+    Ok(out)
 }
 
 /// What is wrong with an id it cannot have, if anything: lower case, and
@@ -544,5 +613,50 @@ after core-hud
                 .iter()
                 .any(|n| matches!(n, Notice::PackageCosmeticButSim { .. }))
         );
+    }
+
+    #[test]
+    fn parses_ui_menus_bracket_and_bare_lists() {
+        let bracketed = "\
+id dps-meter
+name DPS Meter
+ui_menus = [\"ui/dps_meter.menu.txt\", \"ui/dps_settings.menu.txt\"]
+";
+        let m = parse(bracketed).expect("bracketed ui_menus");
+        assert_eq!(
+            m.ui_menus,
+            ["ui/dps_meter.menu.txt", "ui/dps_settings.menu.txt"]
+        );
+
+        let tight = "id tight\nui_menus=[\"ui/a.menu.txt\", \"ui/a.menu.txt\"]\n";
+        let m = parse(tight).expect("tight ui_menus");
+        assert_eq!(m.ui_menus, ["ui/a.menu.txt"]);
+
+        let empty = "id empty\nui_menus = []\n";
+        let m = parse(empty).expect("empty ui_menus");
+        assert!(m.ui_menus.is_empty());
+
+        let bare = "id bare\nui_menus ui/one.menu.txt, ui/two.menu.txt\n";
+        let m = parse(bare).expect("bare ui_menus");
+        assert_eq!(m.ui_menus, ["ui/one.menu.txt", "ui/two.menu.txt"]);
+
+        let legacy = "id legacy\nname Legacy Mod\n";
+        let m = parse(legacy).expect("legacy manifest without ui_menus");
+        assert!(m.ui_menus.is_empty());
+
+        let unclosed = parse("id broken\nui_menus = [\"ui/dps_meter.menu.txt\"\n")
+            .expect_err("unclosed bracket must fail");
+        assert!(unclosed.to_string().contains("closing `]`"));
+
+        let traversal = parse("id bad\nui_menus = [\"../secret.menu.txt\"]\n")
+            .expect_err("traversal must fail");
+        assert!(traversal.to_string().contains(".."));
+
+        let abs = parse("id bad\nui_menus = [\"/etc/passwd\"]\n")
+            .expect_err("absolute path must fail");
+        assert!(abs.to_string().contains("relative"));
+
+        let slashes = parse("id win\nui_menus = [\"ui\\\\win.menu.txt\"]\n").expect("slashes");
+        assert_eq!(slashes.ui_menus, ["ui/win.menu.txt"]);
     }
 }

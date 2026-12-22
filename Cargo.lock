@@ -2890,6 +2890,8 @@ dependencies = [
  "ruffle_core",
  "ruffle_render",
  "ruffle_render_wgpu",
+ "serde",
+ "serde_json",
  "tor_vfs",
 ]
 

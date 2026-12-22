@@ -196,7 +196,6 @@ pub(super) fn build_dialog(g: &crate::Game) -> flash_hud::dialog::DialogState {
 
 pub(super) fn options_fingerprint(
     g: &crate::Game,
-    bevy_char_sheet: bool,
     display: &viewer::display::Display,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -228,7 +227,6 @@ pub(super) fn options_fingerprint(
     g.menu.gameplay.unlock_all_appearances.hash(&mut h);
     g.menu.gameplay.cloth_physics.hash(&mut h);
     g.menu.gameplay.sim_pop.hash(&mut h);
-    bevy_char_sheet.hash(&mut h);
     g.menu.gameplay.prop_detail_name().hash(&mut h);
     g.menu.gameplay.shadow_quality_name().hash(&mut h);
     g.menu.gameplay.shadow_distance.hash(&mut h);
@@ -320,7 +318,6 @@ pub(super) fn build_graphics(
 
 pub(super) fn build_options(
     g: &crate::Game,
-    bevy_char_sheet: bool,
     display: &viewer::display::Display,
     window_size: Option<UVec2>,
 ) -> flash_hud::OpenHeroOptions {
@@ -353,7 +350,6 @@ pub(super) fn build_options(
         unlock_all_appearances: g.menu.gameplay.unlock_all_appearances,
         cloth_physics: g.menu.gameplay.cloth_physics,
         sim_pop: g.menu.gameplay.sim_pop > 0,
-        bevy_char_sheet,
         show_perf_overlay: g.menu.gameplay.graphics.show_perf_overlay,
         prop_detail: g.menu.gameplay.prop_detail_name().to_string(),
         shadow_quality: if g.menu.gameplay.graphics.shadows {

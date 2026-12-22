@@ -4,6 +4,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::menubar::{MenubarCategory, MenubarConfig, find_item};
 
+use super::ui_theme::{self, ButtonKind};
+
 #[derive(Resource)]
 pub struct MenubarState {
     pub config: MenubarConfig,
@@ -92,11 +94,14 @@ pub fn setup_dock(commands: &mut Commands) {
             padding: UiRect::all(Val::Px(10.0)),
             row_gap: Val::Px(8.0),
             border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
             overflow: Overflow::clip(),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.04, 0.07, 0.11, 0.96)),
-        BorderColor::all(Color::srgba(0.75, 0.62, 0.25, 0.6)),
+        BackgroundColor(ui_theme::PANEL_BG),
+        ui_theme::panel_gradient(),
+        BorderColor::all(ui_theme::BORDER_PANEL),
+        ui_theme::card_shadow(),
         GlobalZIndex(20),
         Visibility::Hidden,
     ));
@@ -109,14 +114,18 @@ pub fn setup_dock(commands: &mut Commands) {
             top: Val::Px(0.0),
             padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
             border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.14, 0.22, 0.34, 0.95)),
-        BorderColor::all(Color::srgba(0.95, 0.80, 0.35, 0.9)),
+        BackgroundColor(ui_theme::PILL_ACTIVE_BG),
+        ui_theme::pill_active_gradient(),
+        BorderColor::all(ui_theme::BORDER_GOLD),
+        ui_theme::active_pill_shadow(),
         GlobalZIndex(30),
         Visibility::Hidden,
     ));
 
+    let (btn_bg, btn_border, btn_text) = ui_theme::button_colors(ButtonKind::Gold, true);
     commands
         .spawn((
             IssueReportBtn,
@@ -130,11 +139,13 @@ pub fn setup_dock(commands: &mut Commands) {
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.06, 0.11, 0.17, 0.96)),
-            BorderColor::all(Color::srgba(0.75, 0.62, 0.25, 0.75)),
+            BackgroundColor(btn_bg),
+            ui_theme::button_gradient(ButtonKind::Gold),
+            BorderColor::all(btn_border),
             GlobalZIndex(20),
             Visibility::Hidden,
         ))
@@ -143,7 +154,7 @@ pub fn setup_dock(commands: &mut Commands) {
                 IssueReportLabel,
                 Text::new("Report Issue on GitHub"),
                 TextFont::from_font_size(13.0),
-                TextColor(Color::srgb(0.95, 0.80, 0.35)),
+                TextColor(btn_text),
             ));
         });
 }
@@ -165,9 +176,9 @@ pub fn rebuild_dock_ui(
         },
         None => TextFont::from_font_size(size * s),
     };
-    let gold = Color::srgb(0.95, 0.80, 0.35);
-    let light = Color::srgb(0.90, 0.94, 0.98);
-    let dim = Color::srgb(0.55, 0.62, 0.70);
+    let gold = ui_theme::TEXT_HEADER_GOLD;
+    let light = ui_theme::TEXT_PRIMARY;
+    let dim = ui_theme::TEXT_MUTED;
 
     commands.entity(root).despawn_children();
     commands.entity(root).with_children(|parent| {
@@ -181,32 +192,44 @@ pub fn rebuild_dock_ui(
                 ..default()
             })
             .with_children(|hdr| {
-                hdr.spawn((
-                    Text::new(
-                        "MENUBAR CUSTOMIZER  (drag items between icons, click icon to toggle)",
-                    ),
-                    text_font(14.0),
-                    TextColor(gold),
-                ));
+                hdr.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Baseline,
+                    column_gap: px(8.0),
+                    ..default()
+                })
+                .with_children(|title| {
+                    title.spawn((
+                        Text::new("MENUBAR CUSTOMIZER"),
+                        text_font(14.0),
+                        TextColor(ui_theme::TEXT_HEADER_CYAN),
+                    ));
+                    title.spawn((
+                        Text::new("(drag items between icons, click icon to toggle)"),
+                        text_font(12.0),
+                        TextColor(dim),
+                    ));
+                });
+                let (r_bg, r_border, r_text) = ui_theme::button_colors(ButtonKind::Secondary, true);
                 hdr.spawn((
                     ResetBtn,
                     Button,
                     Node {
                         padding: UiRect::axes(px(10.0), px(4.0)),
                         border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.12, 0.16, 0.22, 0.95)),
-                    BorderColor::all(Color::srgba(0.75, 0.62, 0.25, 0.6)),
+                    BackgroundColor(r_bg),
+                    ui_theme::button_gradient(ButtonKind::Secondary),
+                    BorderColor::all(r_border),
                 ))
                 .with_children(|btn| {
-                    btn.spawn((
-                        Text::new("Reset Defaults"),
-                        text_font(12.0),
-                        TextColor(light),
-                    ));
+                    btn.spawn((Text::new("Reset Defaults"), text_font(12.0), TextColor(r_text)));
                 });
             });
+
+        parent.spawn(ui_theme::accent_divider_node(ui_theme::TEXT_HEADER_CYAN));
 
         // 6 category columns
         parent
@@ -224,12 +247,7 @@ pub fn rebuild_dock_ui(
             .with_children(|cols| {
                 for cat in MenubarCategory::ALL {
                     let enabled = cfg.is_enabled(cat.key());
-                    let col_bg = if enabled {
-                        Color::srgba(0.07, 0.11, 0.17, 0.92)
-                    } else {
-                        Color::srgba(0.05, 0.06, 0.09, 0.75)
-                    };
-                    cols.spawn((
+                    let mut col_entity = cols.spawn((
                         CategoryColumn(cat),
                         Interaction::None,
                         Node {
@@ -242,35 +260,57 @@ pub fn rebuild_dock_ui(
                             padding: UiRect::all(px(5.0)),
                             row_gap: px(3.0),
                             border: UiRect::all(Val::Px(1.0)),
+                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                             overflow: Overflow::clip(),
                             ..default()
                         },
-                        BackgroundColor(col_bg),
-                        BorderColor::all(if enabled {
-                            Color::srgba(0.45, 0.58, 0.75, 0.45)
+                        BackgroundColor(if enabled {
+                            ui_theme::CARD_BG
                         } else {
-                            Color::srgba(0.30, 0.32, 0.36, 0.35)
+                            Color::srgba(0.025, 0.045, 0.078, 0.78)
                         }),
-                    ))
-                    .with_children(|col| {
+                        BorderColor::all(if enabled {
+                            ui_theme::BORDER_PANEL
+                        } else {
+                            ui_theme::BORDER_SUBTLE
+                        }),
+                    ));
+                    if enabled {
+                        col_entity.insert((ui_theme::card_gradient(), ui_theme::card_shadow()));
+                    }
+                    col_entity.with_children(|col| {
                         // Category toggle header
-                        col.spawn((
+                        let (t_bg, t_border, _) = ui_theme::pill_colors(enabled);
+                        let mut toggle = col.spawn((
                             CategoryToggle(cat),
                             Button,
                             Node {
                                 padding: UiRect::axes(px(6.0), px(4.0)),
                                 justify_content: JustifyContent::SpaceBetween,
                                 border: UiRect::all(Val::Px(1.0)),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                 ..default()
                             },
                             BackgroundColor(if enabled {
-                                Color::srgba(0.14, 0.24, 0.36, 0.95)
+                                t_bg
                             } else {
-                                Color::srgba(0.18, 0.10, 0.10, 0.85)
+                                Color::srgba(0.14, 0.06, 0.07, 0.85)
                             }),
-                            BorderColor::all(Color::srgba(0.75, 0.62, 0.25, 0.5)),
-                        ))
-                        .with_children(|hdr| {
+                            BorderColor::all(if enabled {
+                                t_border
+                            } else {
+                                ui_theme::BORDER_DANGER
+                            }),
+                        ));
+                        if enabled {
+                            toggle.insert((
+                                ui_theme::pill_active_gradient(),
+                                ui_theme::active_pill_shadow(),
+                            ));
+                        } else {
+                            toggle.insert(ui_theme::card_header_gradient(ui_theme::BORDER_DANGER));
+                        }
+                        toggle.with_children(|hdr| {
                             hdr.spawn((
                                 Text::new(cat.display_name()),
                                 text_font(13.0),
@@ -280,9 +320,9 @@ pub fn rebuild_dock_ui(
                                 Text::new(if enabled { "ON" } else { "OFF" }),
                                 text_font(12.0),
                                 TextColor(if enabled {
-                                    Color::srgb(0.45, 0.90, 0.55)
+                                    ui_theme::TEXT_SUCCESS
                                 } else {
-                                    Color::srgb(0.90, 0.45, 0.45)
+                                    ui_theme::TEXT_DANGER
                                 }),
                             ));
                         });
@@ -292,6 +332,8 @@ pub fn rebuild_dock_ui(
                             let Some(def) = find_item(id) else {
                                 continue;
                             };
+                            let (x_bg, x_border, x_text) =
+                                ui_theme::button_colors(ButtonKind::Danger, true);
                             col.spawn((
                                 ItemRow {
                                     id: def.id.to_string(),
@@ -306,22 +348,23 @@ pub fn rebuild_dock_ui(
                                     min_width: Val::Px(0.0),
                                     padding: UiRect::axes(px(5.0), px(2.0)),
                                     border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                     overflow: Overflow::clip(),
                                     ..default()
                                 },
                                 BackgroundColor(if def.is_custom {
-                                    Color::srgba(0.14, 0.20, 0.14, 0.92)
+                                    Color::srgba(0.06, 0.16, 0.12, 0.92)
                                 } else {
-                                    Color::srgba(0.10, 0.15, 0.22, 0.92)
+                                    ui_theme::ROW_BG
                                 }),
-                                BorderColor::all(Color::srgba(0.35, 0.48, 0.65, 0.4)),
+                                BorderColor::all(ui_theme::BORDER_SUBTLE),
                             ))
                             .with_children(|row| {
                                 row.spawn((
                                     Text::new(def.label),
                                     text_font(12.0),
                                     TextColor(if def.is_custom {
-                                        Color::srgb(0.65, 0.95, 0.65)
+                                        ui_theme::TEXT_SUCCESS
                                     } else {
                                         light
                                     }),
@@ -331,12 +374,15 @@ pub fn rebuild_dock_ui(
                                     Button,
                                     Node {
                                         padding: UiRect::axes(px(4.0), px(1.0)),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                         ..default()
                                     },
-                                    BackgroundColor(Color::srgba(0.25, 0.10, 0.10, 0.8)),
+                                    BackgroundColor(x_bg),
+                                    BorderColor::all(x_border),
                                 ))
                                 .with_children(|xb| {
-                                    xb.spawn((Text::new("x"), text_font(11.0), TextColor(dim)));
+                                    xb.spawn((Text::new("x"), text_font(11.0), TextColor(x_text)));
                                 });
                             });
                         }
@@ -347,20 +393,22 @@ pub fn rebuild_dock_ui(
         // Hidden / unplaced items tray
         let hidden = cfg.unplaced_items();
         parent
-            .spawn(Node {
-                flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
-                align_items: AlignItems::Center,
-                column_gap: px(6.0),
-                row_gap: px(4.0),
-                padding: UiRect::all(px(6.0)),
-                width: Val::Percent(100.0),
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            })
-            .insert((
-                BackgroundColor(Color::srgba(0.05, 0.08, 0.12, 0.9)),
-                BorderColor::all(Color::srgba(0.35, 0.45, 0.60, 0.35)),
+            .spawn((
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    align_items: AlignItems::Center,
+                    column_gap: px(6.0),
+                    row_gap: px(4.0),
+                    padding: UiRect::all(px(6.0)),
+                    width: Val::Percent(100.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                    ..default()
+                },
+                BackgroundColor(ui_theme::CARD_BG),
+                ui_theme::card_gradient(),
+                BorderColor::all(ui_theme::BORDER_SUBTLE),
             ))
             .with_children(|tray| {
                 tray.spawn((
@@ -383,10 +431,11 @@ pub fn rebuild_dock_ui(
                         Node {
                             padding: UiRect::axes(px(6.0), px(3.0)),
                             border: UiRect::all(Val::Px(1.0)),
+                            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.12, 0.15, 0.20, 0.9)),
-                        BorderColor::all(Color::srgba(0.45, 0.55, 0.68, 0.4)),
+                        BackgroundColor(ui_theme::PILL_BG),
+                        BorderColor::all(ui_theme::BORDER_PANEL),
                     ))
                     .with_children(|chip| {
                         chip.spawn((Text::new(def.label), text_font(12.0), TextColor(light)));
@@ -472,7 +521,7 @@ pub fn update_dock(
         if dock_node.row_gap != next_gap {
             dock_node.row_gap = next_gap;
         }
-        if *dock_vis == Visibility::Hidden || (cur_scale - state.last_scale).abs() > 0.02 {
+        if *dock_vis == Visibility::Hidden || (cur_scale - state.last_scale).abs() > 0.05 {
             *dock_vis = Visibility::Visible;
             state.last_scale = cur_scale;
             rebuild_dock_ui(
@@ -575,7 +624,7 @@ pub fn update_dock(
                     p.spawn((
                         Text::new(label),
                         tf,
-                        TextColor(Color::srgb(0.95, 0.80, 0.35)),
+                        TextColor(ui_theme::TEXT_HEADER_GOLD),
                     ));
                 });
             }
@@ -684,18 +733,19 @@ pub fn update_issue_dock(
         }
     }
 
+    let (base_bg, base_border, _) = ui_theme::button_colors(ButtonKind::Gold, true);
     match *interaction {
         Interaction::Pressed => {
-            *bg = BackgroundColor(Color::srgba(0.18, 0.28, 0.40, 0.98));
-            *border = BorderColor::all(Color::srgba(0.98, 0.85, 0.40, 1.0));
+            *bg = BackgroundColor(ui_theme::PILL_ACTIVE_BG);
+            *border = BorderColor::all(ui_theme::BORDER_GOLD);
         }
         Interaction::Hovered => {
-            *bg = BackgroundColor(Color::srgba(0.12, 0.20, 0.30, 0.98));
-            *border = BorderColor::all(Color::srgba(0.95, 0.80, 0.35, 0.95));
+            *bg = BackgroundColor(ui_theme::ROW_HOVER_BG);
+            *border = BorderColor::all(ui_theme::BORDER_HOVER);
         }
         Interaction::None => {
-            *bg = BackgroundColor(Color::srgba(0.06, 0.11, 0.17, 0.96));
-            *border = BorderColor::all(Color::srgba(0.75, 0.62, 0.25, 0.75));
+            *bg = BackgroundColor(base_bg);
+            *border = BorderColor::all(base_border);
         }
     }
 

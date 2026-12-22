@@ -1,7 +1,7 @@
 //! Scaleform `ExternalInterface` bridge between ActionScript and `GameData`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use ruffle_core::context::UpdateContext;
 use ruffle_core::external::ExternalInterfaceProvider;
 
 use crate::Value;
+use crate::custom_menu::{CustomMenuEvent, MAX_CUSTOM_MENU_EVENTS};
 use crate::ext;
 use crate::game::{self, GameData};
 use crate::options::{
@@ -60,6 +61,10 @@ pub(crate) struct Bridge {
     pub(crate) commands: Vec<(String, Vec<Value>)>,
     /// Number of commands dropped due to [`MAX_BRIDGE_COMMANDS`] cap.
     pub(crate) commands_dropped: u64,
+    /// Bounded queue of custom menu events from `cmdOpenHeroCustomEvent` (`BR-01`).
+    pub(crate) custom_menu_events: VecDeque<CustomMenuEvent>,
+    /// Number of custom menu events dropped due to [`MAX_CUSTOM_MENU_EVENTS`] cap.
+    pub(crate) custom_menu_events_dropped: u64,
     /// Bridge-scoped front-end answer overrides (`FA-08`).
     pub(crate) answers: HashMap<String, Value>,
     pub(crate) answerer: Option<crate::front_end::Answerer>,
@@ -164,6 +169,8 @@ impl Bridge {
             calls: HashMap::new(),
             commands: Vec::new(),
             commands_dropped: 0,
+            custom_menu_events: VecDeque::new(),
+            custom_menu_events_dropped: 0,
             answers: HashMap::new(),
             answerer: None,
             drag_begun: false,
@@ -223,6 +230,29 @@ impl Bridge {
         self.answers.clear();
         self.answerer = None;
         crate::front_end::clear_front_end_overrides();
+    }
+
+    pub(crate) fn drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent> {
+        self.custom_menu_events.drain(..).collect()
+    }
+
+    fn push_custom_menu_event(&mut self, args: &[Value]) {
+        let Some(event) = CustomMenuEvent::from_external_args(args) else {
+            return;
+        };
+        if self.custom_menu_events.len() >= MAX_CUSTOM_MENU_EVENTS {
+            self.custom_menu_events.pop_front();
+            self.custom_menu_events_dropped += 1;
+            if self.custom_menu_events_dropped == 1
+                || self.custom_menu_events_dropped.is_multiple_of(1024)
+            {
+                eprintln!(
+                    "flash hud: custom menu event queue full ({MAX_CUSTOM_MENU_EVENTS}), dropped {} oldest event(s)",
+                    self.custom_menu_events_dropped
+                );
+            }
+        }
+        self.custom_menu_events.push_back(event);
     }
 
     fn push_command(&mut self, name: &str, args: &[Value]) {
@@ -295,6 +325,10 @@ impl Bridge {
     }
 
     fn answer_call(&mut self, name: &str, args: &[Value]) -> Value {
+        if name == "cmdOpenHeroCustomEvent" {
+            self.push_custom_menu_event(args);
+            return Value::Undefined;
+        }
         if matches!(name, "cmdSetOptionValue" | "cmdOptionPreChangeCallback")
             && crate::options::route_option_command(name, args)
         {

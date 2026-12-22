@@ -1,10 +1,269 @@
-//! Docked Bevy overlays (menubar editor, issue reporter) and fallback HUD visibility.
+//! Docked Bevy overlays (menubar editor, issue reporter, ModernWindow docks)
+//! and fallback HUD visibility.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use flash_hud::custom_menu::{MenuAnchor, MenuSpec, WindowChrome};
 
 use super::render::{GameUiFont, NameplateOverlayNode, OverlayNode, SharedHudGpuBridge};
+use super::ui_theme::{self, ButtonKind};
 use super::{Overlay, menubar_ui};
+
+#[derive(Component)]
+pub(super) struct CharSelectPlayDockRoot;
+
+#[derive(Component)]
+pub(super) struct CharSelectResumeBtn;
+
+#[derive(Component)]
+pub(super) struct CharSelectLoadBtn;
+
+#[derive(Component)]
+pub(super) struct CharSelectPlayBtnLabel;
+
+/// Expands `btnPlay`'s single-button bounds into the full inner area of the
+/// cyan left tab on Character Select (`[left, top, right, bottom]` in HUD px).
+pub(super) fn char_select_play_dock_rect(raw: [f32; 4], hud_size: (u32, u32)) -> [f32; 4] {
+    let hud_w = hud_size.0.max(1) as f32;
+    let hud_h = hud_size.1.max(1) as f32;
+    let [x0, y0, x1, y1] = raw;
+    let w = (x1 - x0).max(1.0);
+    let h = (y1 - y0).max(1.0);
+    let left = (x0 - w * 0.16).clamp(0.0, hud_w);
+    let right = (x1 - w * 0.04).clamp(left + 1.0, hud_w);
+    let top = (y0 - h * 0.28).clamp(0.0, hud_h);
+    let bottom = (y1 + h * 0.28).clamp(top + 1.0, hud_h);
+    [left, top, right, bottom]
+}
+
+/// Spawns the docked Character Select `RESUME` + `LOAD` button stack over
+/// SWTOR's Character Select PLAY button bounds.
+pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Handle<Font>>) {
+    let (gold_bg, gold_border, gold_text) = ui_theme::button_colors(ButtonKind::Gold, true);
+    let (sec_bg, sec_border, sec_text) = ui_theme::button_colors(ButtonKind::Secondary, true);
+
+    commands
+        .spawn((
+            CharSelectPlayDockRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(0.0),
+                top: Val::Percent(0.0),
+                width: Val::Percent(0.0),
+                height: Val::Percent(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(3.0),
+                padding: UiRect::ZERO,
+                ..default()
+            },
+            GlobalZIndex(20),
+            Visibility::Hidden,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                CharSelectResumeBtn,
+                Button,
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                    ..default()
+                },
+                BackgroundColor(gold_bg),
+                ui_theme::button_gradient(ButtonKind::Gold),
+                BorderColor::all(gold_border),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    CharSelectPlayBtnLabel,
+                    Text::new("RESUME"),
+                    ui_theme::text_font(font, 12.0),
+                    TextColor(gold_text),
+                ));
+            });
+
+            root.spawn((
+                CharSelectLoadBtn,
+                Button,
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                    ..default()
+                },
+                BackgroundColor(sec_bg),
+                ui_theme::button_gradient(ButtonKind::Secondary),
+                BorderColor::all(sec_border),
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    CharSelectPlayBtnLabel,
+                    Text::new("LOAD"),
+                    ui_theme::text_font(font, 12.0),
+                    TextColor(sec_text),
+                ));
+            });
+        });
+}
+
+/// Positions and handles the docked Character Select `RESUME` + `LOAD` buttons.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn char_select_play_dock(
+    mut commands: Commands,
+    mut overlay: ResMut<Overlay>,
+    mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
+    gpu_bridge: Res<SharedHudGpuBridge>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
+    mut dock_q: Query<(&mut Node, &mut Visibility), With<CharSelectPlayDockRoot>>,
+    mut label_q: Query<&mut TextFont, With<CharSelectPlayBtnLabel>>,
+    resume_q: Query<&Interaction, (With<CharSelectResumeBtn>, Changed<Interaction>)>,
+    load_q: Query<&Interaction, (With<CharSelectLoadBtn>, Changed<Interaction>)>,
+) {
+    let Ok((mut node, mut vis)) = dock_q.single_mut() else {
+        return;
+    };
+    let using_shared_gpu = gpu_bridge.active.load(std::sync::atomic::Ordering::Relaxed);
+    let live_dock = overlay.thread.prefs_dock();
+    let dock = if using_shared_gpu && overlay.frame_dock.char_select_play_rect.is_some() {
+        overlay.frame_dock
+    } else {
+        live_dock
+    };
+    let hud_size = if using_shared_gpu {
+        overlay.frame_size
+    } else {
+        overlay.size
+    };
+    let rect = (crate::charselect::active() && overlay.shown && !overlay.modal_open())
+        .then_some(dock.char_select_play_rect)
+        .flatten();
+    let Some(raw) = rect else {
+        if *vis != Visibility::Hidden {
+            *vis = Visibility::Hidden;
+        }
+        return;
+    };
+
+    let [x0, y0, x1, y1] = char_select_play_dock_rect(raw, hud_size);
+    let hud_w = hud_size.0.max(1) as f32;
+    let hud_h = hud_size.1.max(1) as f32;
+    node.left = Val::Percent((x0 / hud_w * 100.0).clamp(0.0, 100.0));
+    node.top = Val::Percent((y0 / hud_h * 100.0).clamp(0.0, 100.0));
+    node.width = Val::Percent(((x1 - x0).max(1.0) / hud_w * 100.0).clamp(0.0, 100.0));
+    node.height = Val::Percent(((y1 - y0).max(1.0) / hud_h * 100.0).clamp(0.0, 100.0));
+    if *vis != Visibility::Visible {
+        *vis = Visibility::Visible;
+    }
+
+    let win_sf = windows.single().map(|w| w.scale_factor()).unwrap_or(1.0);
+    let btn_h_logical = ((y1 - y0) * 0.5) / win_sf.max(0.1) / ui_scale.0.max(0.1);
+    let font_px = (btn_h_logical * 0.44).clamp(9.0, 14.0);
+    for mut tf in &mut label_q {
+        tf.font_size = FontSize::Px(font_px);
+    }
+
+    if resume_q.iter().any(|i| *i == Interaction::Pressed) {
+        crate::ui_sound::request("play_gui_interface_buttonclick");
+        if let Some(toon) = crate::charselect::selected_toon() {
+            crate::charselect::queue_play_toon(&mut commands, toon);
+        }
+    }
+    if load_q.iter().any(|i| *i == Interaction::Pressed) {
+        crate::ui_sound::request("play_gui_interface_buttonclick");
+        if let Some(toon) = crate::charselect::selected_toon() {
+            if let Some(save_menu) = save_menu.as_deref_mut() {
+                save_menu.open_load_for_char(toon.id.to_string(), true);
+            }
+            super::custom_menus::open_builtin_menu(
+                &mut overlay,
+                super::custom_menus::LOAD_GAME_ID,
+            );
+        }
+    }
+}
+
+/// Logical-pixel insets inside `bwaui_lib_containers::window` (`ModernWindow`),
+/// leaving the Flash titlebar (`y < 88`), drag hit area, `X` close button,
+/// bottom wallet/bezel lip (`58px` above `visible_world_bounds().y_max`), and
+/// outer frame exposed to Flash while docked Bevy content sits cleanly inside
+/// the glowing blue inner border on all four sides.
+pub(crate) const MODERN_WINDOW_INSET_LEFT: f32 = 18.0;
+pub(crate) const MODERN_WINDOW_INSET_TOP: f32 = 88.0;
+pub(crate) const MODERN_WINDOW_INSET_RIGHT: f32 = 18.0;
+pub(crate) const MODERN_WINDOW_INSET_BOTTOM: f32 = 58.0;
+
+/// Builds a draggable, centered, empty-interior SWTOR `ModernWindow` shell
+/// specification for hosting a docked Bevy UI panel.
+pub(crate) fn modern_window_shell_spec(id: &str, title: &str, size: [f32; 2]) -> MenuSpec {
+    modern_window_shell_spec_at(id, title, size, None)
+}
+
+/// Builds a `ModernWindow` shell specification at a persisted top-left position
+/// (or centered when `saved_position` is `None`).
+pub(crate) fn modern_window_shell_spec_at(
+    id: &str,
+    title: &str,
+    size: [f32; 2],
+    saved_position: Option<[f32; 2]>,
+) -> MenuSpec {
+    let anchor = match saved_position {
+        Some([x, y]) => MenuAnchor::top_left(x, y),
+        None => MenuAnchor::centered(0.0, 0.0),
+    };
+    MenuSpec {
+        id: id.to_string(),
+        title: title.to_string(),
+        chrome: WindowChrome::ModernWindow,
+        size,
+        anchor,
+        draggable: true,
+        modal: false,
+        close_on_escape: true,
+        cache_static_chrome: true,
+        children: Vec::new(),
+    }
+}
+
+/// Computes the docked Bevy interior rectangle in screen fractions
+/// `[left, top, right, bottom]` (`0.0..=1.0`) from the live Flash custom
+/// `ModernWindow` bounds published in `window_hit_rects()`.
+pub(crate) fn modern_window_dock_frac(overlay: &Overlay, menu_id: &str) -> Option<[f32; 4]> {
+    let rects = overlay.thread.window_hit_rects();
+    let r = rects.iter().find(|r| r.name == menu_id)?;
+    let sf = overlay.scale_factor.max(0.1);
+    let stage_w = (f64::from(overlay.frame_size.0.max(1)) / sf) as f32;
+    let stage_h = (f64::from(overlay.frame_size.1.max(1)) / sf) as f32;
+    let x0 = (r.x_min as f32) + MODERN_WINDOW_INSET_LEFT;
+    let y0 = (r.y_min as f32) + MODERN_WINDOW_INSET_TOP;
+    let x1 = ((r.x_max as f32) - MODERN_WINDOW_INSET_RIGHT).max(x0 + 1.0);
+    let y1 = ((r.y_max as f32) - MODERN_WINDOW_INSET_BOTTOM).max(y0 + 1.0);
+    Some([
+        (x0 / stage_w).clamp(0.0, 1.0),
+        (y0 / stage_h).clamp(0.0, 1.0),
+        (x1 / stage_w).clamp(0.0, 1.0),
+        (y1 / stage_h).clamp(0.0, 1.0),
+    ])
+}
+
+/// Returns whether normalized screen coordinates `(nx, ny)` fall inside the
+/// docked Bevy interior of custom Flash `ModernWindow` `menu_id`. Returns
+/// `false` over the Flash titlebar, `X` close button, and outer border so Flash
+/// handles window dragging and closing.
+pub(crate) fn modern_window_covers(overlay: &Overlay, menu_id: &str, nx: f32, ny: f32) -> bool {
+    let Some([left, top, right, bottom]) = modern_window_dock_frac(overlay, menu_id) else {
+        return false;
+    };
+    (left..=right).contains(&nx) && (top..=bottom).contains(&ny)
+}
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn menubar_dock(
@@ -126,10 +385,13 @@ pub(super) fn step_aside(
         }
         return;
     }
-    // SWTOR's own creator is this HUD.
+    // SWTOR's own creator is this HUD; when the map picker is docked inside its
+    // custom Flash ModernWindow shell, keep the HUD visible so the shell draws.
+    let picker_fullscreen =
+        picker.is_some() && !overlay.windows.is_open(super::custom_menus::TRAVEL_ID);
     let want = if !game.flash_prefs_open
         && ((creating.is_some() && !crate::creator::swtor_screen())
-            || picker.is_some()
+            || picker_fullscreen
             || picking.is_some()
             || !loading.is_empty())
     {

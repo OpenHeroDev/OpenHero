@@ -17,8 +17,7 @@ fn scripted(key: KeyCode) -> bool {
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
 use super::{
-    Overlay, SavedProfiles, bevy_char_sheet, commands as hud_commands, flytext_ui, inventory_ui,
-    menubar_ui,
+    Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui, menubar_ui,
 };
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
@@ -44,20 +43,14 @@ pub(super) fn pointer(
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
 ) {
-    let opts_hash =
-        options_fingerprint(&game, overlay.bevy_char_sheet_enabled, &cmd_ctx.display);
+    let opts_hash = options_fingerprint(&game, &cmd_ctx.display);
     if overlay.last_options_hash != Some(opts_hash) {
         overlay.last_options_hash = Some(opts_hash);
         let window_size = windows
             .iter()
             .next()
             .map(|(w, _)| UVec2::new(w.physical_width(), w.physical_height()));
-        let opts = build_options(
-            &game,
-            overlay.bevy_char_sheet_enabled,
-            &cmd_ctx.display,
-            window_size,
-        );
+        let opts = build_options(&game, &cmd_ctx.display, window_size);
         if overlay.last_options.as_ref() != Some(&opts) {
             overlay.thread.set_options(opts.clone());
             overlay.last_options = Some(opts);
@@ -150,7 +143,8 @@ pub(super) fn pointer(
         && !game.menu.open
         && picker.is_none()
         && enemy_list.is_none()
-        && !overlay.typing();
+        && !overlay.typing()
+        && !overlay.windows.any_custom_open_or_focused();
     // Keys a test script pressed while a field has the focus went to the
     // field, as typed ones do: none waits to run later.
     if overlay.typing()
@@ -317,25 +311,26 @@ pub(super) fn pointer(
             let [x0, y0, x1, y1] = menubar_ui::issue_button_rect(rect, o.size);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_bevy_char_sheet = !modal_open
-        && o.bevy_char_sheet_enabled
-        && dock.char_sheet_open
-        && dock.char_sheet_rect.is_some_and(|rect| {
-            let [x0, y0, x1, y1] = bevy_char_sheet::inset_char_sheet_rect(rect);
+    let in_char_select_play_dock = !modal_open
+        && crate::charselect::active()
+        && dock.char_select_play_rect.is_some_and(|raw| {
+            let [x0, y0, x1, y1] = super::docks::char_select_play_dock_rect(raw, o.size);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let in_wardrobe = o.wardrobe_open
-        && super::wardrobe_ui::covers(
-            (x / f64::from(o.size.0.max(1))) as f32,
-            (y / f64::from(o.size.1.max(1))) as f32,
-        );
-    let in_save_menu = cmd_ctx.save_menu.as_deref().is_some_and(|s| {
-        let nx = x as f32 / o.size.0.max(1) as f32;
-        let ny = y as f32 / o.size.1.max(1) as f32;
-        s.pointer_over(nx, ny)
-    });
+    let nx = (x / f64::from(o.size.0.max(1))) as f32;
+    let ny = (y / f64::from(o.size.1.max(1))) as f32;
+    let in_modern_dock = !modal_open
+        && [
+            super::wardrobe_ui::WARDROBE_ID,
+            super::custom_menus::SAVE_GAME_ID,
+            super::custom_menus::LOAD_GAME_ID,
+            super::custom_menus::TRAVEL_ID,
+            super::custom_menus::SPAWNER_ID,
+        ]
+        .into_iter()
+        .any(|id| o.windows.is_open(id) && super::docks::modern_window_covers(o, id, nx, ny));
     let in_dock =
-        in_menubar_dock || in_issue_dock || in_bevy_char_sheet || in_wardrobe || in_save_menu;
+        in_menubar_dock || in_issue_dock || in_char_select_play_dock || in_modern_dock;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -454,16 +449,63 @@ pub(super) fn pointer(
     }
 }
 
+/// Reconciles shipped game window booleans with `WindowRegistry`'s ordered Escape stack.
+pub(super) fn reconcile_shipped_windows(
+    o: &mut Overlay,
+    g: &crate::Game,
+    taxi_open: bool,
+    elevator_open: bool,
+    vendor_open: bool,
+    rewards_open: bool,
+) {
+    o.windows
+        .reconcile_shipped_escape("__shipped:game_options", o.game_options_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:prefs", g.flash_prefs_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:char_sheet", o.char_sheet_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:inventory", o.inventory_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:abilities", o.abilities_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:mission_log", o.mission_log_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:map", o.map_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:ship", o.ship_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:crew_skills", o.crew_skills_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:layout", o.layout_editor_open);
+    o.windows.reconcile_shipped_escape("__shipped:taxi", taxi_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:elevator", elevator_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:vendor", vendor_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:pending_rewards", rewards_open);
+}
+
 /// Notes whether any HUD window is open, so an open window frees the mouse
 /// in the action camera. The preferences window has its own flag.
 pub(super) fn window_open(
-    overlay: Res<Overlay>,
+    mut overlay: ResMut<Overlay>,
     mut game: ResMut<crate::Game>,
     taxi: Option<Res<crate::taxi::TaxiWindow>>,
     elevator: Option<Res<crate::elevators::ElevatorWindow>>,
     vendor: Option<Res<super::vendor::VendorSession>>,
     rewards: Option<Res<super::mission_reward::PendingRewards>>,
 ) {
+    let taxi_open = taxi.is_some();
+    let elevator_open = elevator.is_some();
+    let vendor_open = vendor.is_some_and(|v| v.open);
+    let rewards_open = rewards.is_some_and(|r| r.window_open);
+    {
+        let o = &mut *overlay;
+        let g = &*game;
+        reconcile_shipped_windows(o, g, taxi_open, elevator_open, vendor_open, rewards_open);
+    }
     let o = &*overlay;
     let open = o.windows.any_frees_cursor()
         || o.game_options_open
@@ -477,20 +519,20 @@ pub(super) fn window_open(
         || o.ship_open
         || o.crew_skills_open
         || o.loot_open
-        || o.wardrobe_open
-        || taxi.is_some()
-        || elevator.is_some()
-        || vendor.is_some_and(|v| v.open)
-        || rewards.is_some_and(|r| r.window_open);
+        || taxi_open
+        || elevator_open
+        || vendor_open
+        || rewards_open;
     if game.flash_window_open != open {
         game.flash_window_open = open;
     }
 }
 
-/// SWTOR's Escape, in its order: it closes the open windows first, then
-/// clears the target, and only with nothing open or targeted opens the game
-/// options (Quit Game, Logout, Preferences, ...). The world map's overlay
-/// stays up, as in SWTOR.
+/// SWTOR's Escape, in its order: it closes only the topmost open window on
+/// the Escape stack (covering both shipped game windows and custom menus with
+/// `close_on_escape: true`), then clears the target, and only with nothing
+/// open or targeted opens the game options (Quit Game, Logout, Preferences, ...).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn escape(
     mut overlay: ResMut<Overlay>,
     mut game: ResMut<crate::Game>,
@@ -499,61 +541,122 @@ pub(super) fn escape(
     mut vendor: Option<ResMut<super::vendor::VendorSession>>,
     mut pending_rewards: Option<ResMut<super::mission_reward::PendingRewards>>,
     mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
+    picker: Option<Res<viewer::chooser::Picker>>,
+    enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
 ) {
     if !std::mem::take(&mut game.escape) {
         return;
     }
-    if save_menu
-        .as_deref_mut()
-        .is_some_and(|s| s.close_modal())
-    {
+    let _ = &mut save_menu;
+    // Map picker and enemy spawner handle Escape themselves (clearing search
+    // filter first, then closing the picker, which hides the Flash shell).
+    if picker.is_some() || enemy_list.is_some() {
         return;
     }
     let o = &mut *overlay;
-    let g = &mut *game;
-    let mut closed = o.windows.close_all_on_escape(&o.thread);
-    let mut shut = |open: &mut bool, invoke: &str| {
-        if std::mem::take(open) {
-            o.thread.invoke(invoke, vec![Value::Bool(false)]);
-            closed = true;
-        }
-    };
-    shut(&mut o.game_options_open, "onChangedGameOptionsEnabled");
-    shut(&mut g.flash_prefs_open, "onChangedPreferencesWindowEnabled");
-    shut(&mut o.char_sheet_open, "onChangedCharacterSheetEnabled");
-    shut(&mut o.inventory_open, "onChangedGuiInventoryEnabled");
-    shut(&mut o.abilities_open, "onChangedAbilityPageEnabled");
-    shut(&mut o.mission_log_open, "onChangedMissionLogEnabled");
-    shut(&mut o.map_open, "showWorldMap");
-    shut(&mut o.ship_open, "onChangedShipSheetEnabled");
-    shut(&mut o.crew_skills_open, "onChangedGuiCrewSkillsEnabled");
-    shut(&mut o.layout_editor_open, "asInvokeOnToggleEditMode");
-    // The wardrobe puts itself away once it sees this.
-    closed |= std::mem::take(&mut o.wardrobe_open);
-    o.prefs_open = g.flash_prefs_open;
-    if taxi.is_some() {
-        crate::taxi::close();
-        closed = true;
-    }
-    if elevator.is_some() {
-        crate::elevators::shut_window(o);
-        closed = true;
-    }
-    if let Some(ref mut v) = vendor
-        && v.open
-    {
-        v.close(&o.thread);
-        closed = true;
-    }
-    if let Some(ref mut pr) = pending_rewards
-        && pr.window_open
-    {
-        pr.dismiss(&o.thread);
-        closed = true;
-    }
-    if closed {
+    // When a Flash TextInput/SearchBar or Bevy Wardrobe text box holds focus,
+    // Escape blurs the field instead of closing the window.
+    if o.wardrobe_typing || o.thread.text_focused() {
         return;
     }
+    let g = &mut *game;
+    let taxi_open = taxi.is_some();
+    let elevator_open = elevator.is_some();
+    let vendor_open = vendor.as_deref().is_some_and(|v| v.open);
+    let rewards_open = pending_rewards.as_deref().is_some_and(|r| r.window_open);
+    reconcile_shipped_windows(o, g, taxi_open, elevator_open, vendor_open, rewards_open);
+
+    // A modal custom menu with `close_on_escape: false` blocks Escape fallthrough.
+    if o.windows.has_blocking_modal() {
+        return;
+    }
+
+    if let Some(top_id) = o.windows.pop_topmost_escape() {
+        match top_id.as_str() {
+            "__shipped:game_options" => {
+                o.game_options_open = false;
+                o.thread
+                    .invoke("onChangedGameOptionsEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:prefs" => {
+                g.flash_prefs_open = false;
+                o.prefs_open = false;
+                o.thread
+                    .invoke("onChangedPreferencesWindowEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:char_sheet" => {
+                o.char_sheet_open = false;
+                o.thread
+                    .invoke("onChangedCharacterSheetEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:inventory" => {
+                o.inventory_open = false;
+                o.thread
+                    .invoke("onChangedGuiInventoryEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:abilities" => {
+                o.abilities_open = false;
+                o.thread
+                    .invoke("onChangedAbilityPageEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:mission_log" => {
+                o.mission_log_open = false;
+                o.thread
+                    .invoke("onChangedMissionLogEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:map" => {
+                o.map_open = false;
+                o.thread.invoke("showWorldMap", vec![Value::Bool(false)]);
+            }
+            "__shipped:ship" => {
+                o.ship_open = false;
+                o.thread
+                    .invoke("onChangedShipSheetEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:crew_skills" => {
+                o.crew_skills_open = false;
+                o.thread
+                    .invoke("onChangedGuiCrewSkillsEnabled", vec![Value::Bool(false)]);
+            }
+            "__shipped:layout" => {
+                o.layout_editor_open = false;
+                o.thread
+                    .invoke("asInvokeOnToggleEditMode", vec![Value::Bool(false)]);
+            }
+            "__shipped:taxi" => {
+                crate::taxi::close();
+            }
+            "__shipped:elevator" => {
+                crate::elevators::shut_window(o);
+            }
+            "__shipped:vendor" => {
+                if let Some(ref mut v) = vendor {
+                    v.close(&o.thread);
+                }
+            }
+            "__shipped:pending_rewards" => {
+                if let Some(ref mut pr) = pending_rewards {
+                    pr.dismiss(&o.thread);
+                }
+            }
+            custom_or_registered => {
+                let entry_info = o
+                    .windows
+                    .iter_entries()
+                    .find(|w| w.id == custom_or_registered)
+                    .map(|w| (w.is_custom, w.toggle_event.clone()));
+                if let Some((is_custom, toggle_event)) = entry_info {
+                    if is_custom {
+                        o.thread.set_custom_menu_visible(custom_or_registered, false);
+                    } else if let Some(ev) = toggle_event {
+                        o.thread.invoke(&ev, vec![Value::Bool(false)]);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     let targeted = g.soft.current.is_some()
         || g.picked_npc.is_some()
         || g.world
@@ -567,6 +670,7 @@ pub(super) fn escape(
         return;
     }
     o.game_options_open = true;
+    o.windows.push_escape("__shipped:game_options");
     o.thread
         .invoke("onChangedGameOptionsEnabled", vec![Value::Bool(true)]);
 }
@@ -667,7 +771,9 @@ pub(super) fn forward_keyboard(
                 }
             }
         }
-        let focus_active = overlay.typing() || game.flash_prefs_open;
+        let focus_active = overlay.typing()
+            || game.flash_prefs_open
+            || overlay.windows.any_custom_open_or_focused();
         let desc = bevy_key_to_ruffle(ev.key_code).filter(|_| {
             focus_active
                 || matches!(

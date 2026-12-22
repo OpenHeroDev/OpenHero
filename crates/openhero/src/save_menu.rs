@@ -31,6 +31,8 @@ pub(crate) struct SaveMenuState {
     pub modal_rect: Option<[f32; 4]>,
     pub dirty: bool,
     pub was_open: bool,
+    pub target_char_id: Option<String>,
+    pub from_char_select: bool,
 }
 
 impl SaveMenuState {
@@ -39,14 +41,29 @@ impl SaveMenuState {
         if let Some(dir) = ::input::settings_dir() {
             self.slots = list_save_slots(&dir, &cid);
         }
+        self.target_char_id = None;
+        self.from_char_select = false;
         self.status = None;
         self.modal = Some(mode);
+        self.dirty = true;
+    }
+
+    pub(crate) fn open_load_for_char(&mut self, char_id: String, from_char_select: bool) {
+        if let Some(dir) = ::input::settings_dir() {
+            self.slots = list_save_slots(&dir, &char_id);
+        }
+        self.target_char_id = Some(char_id);
+        self.from_char_select = from_char_select;
+        self.status = None;
+        self.modal = Some(SaveModalMode::Load);
         self.dirty = true;
     }
 
     pub(crate) fn close_modal(&mut self) -> bool {
         if self.modal.take().is_some() {
             self.modal_rect = None;
+            self.target_char_id = None;
+            self.from_char_select = false;
             self.dirty = true;
             true
         } else {
@@ -71,7 +88,6 @@ pub(crate) enum SaveModalBtn {
     Overwrite(String),
     Load(String),
     Delete(String),
-    Close,
 }
 
 fn active_char_id() -> String {
@@ -137,23 +153,47 @@ fn area_display_name(area: &viewer::AreaPlay) -> String {
 }
 
 pub(crate) fn setup_ui(mut commands: Commands) {
-    commands.spawn((
+    #[cfg(feature = "flash_hud")]
+    let mut cmd = commands.spawn((
         SaveModalRoot,
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
+            left: Val::Percent(0.0),
+            top: Val::Percent(0.0),
+            width: Val::Percent(0.0),
+            height: Val::Percent(0.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(8.0),
-            padding: UiRect::all(Val::Px(14.0)),
-            border: UiRect::all(Val::Px(1.0)),
+            padding: UiRect::all(Val::Px(12.0)),
+            border_radius: crate::flash::ui_theme::radius(crate::flash::ui_theme::RADIUS_SM),
+            overflow: Overflow::clip(),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.04, 0.07, 0.11, 0.97)),
-        BorderColor::all(Color::srgba(0.85, 0.70, 0.30, 0.85)),
-        GlobalZIndex(25),
+        BackgroundColor(crate::flash::ui_theme::PANEL_BG),
+        crate::flash::ui_theme::panel_gradient(),
+        GlobalZIndex(20),
         Visibility::Hidden,
     ));
+    #[cfg(not(feature = "flash_hud"))]
+    let mut cmd = commands.spawn((
+        SaveModalRoot,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(0.0),
+            top: Val::Percent(0.0),
+            width: Val::Percent(0.0),
+            height: Val::Percent(0.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            padding: UiRect::all(Val::Px(12.0)),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.028, 0.062, 0.108, 0.96)),
+        GlobalZIndex(20),
+        Visibility::Hidden,
+    ));
+    let _ = &mut cmd;
 }
 
 #[cfg(feature = "flash_hud")]
@@ -173,28 +213,99 @@ pub(crate) fn update_ui(
     modal_btns: Query<(&Interaction, &SaveModalBtn), Changed<Interaction>>,
     font: Option<Res<crate::flash::GameUiFont>>,
 ) {
-    let char_loaded = area.is_some() && loading.is_empty();
-    let active = char_loaded && overlay.shown && crate::flash::game_options_open(&overlay);
+    use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID};
+    use crate::flash::docks::modern_window_dock_frac;
+    use flash_hud::custom_menu::CustomMenuState;
 
-    if active && !state.was_open {
-        let cid = active_char_id();
+    let char_loaded = area.is_some() && loading.is_empty();
+    let char_select_load_ok = state.from_char_select && crate::charselect::active();
+    let mut save_open = overlay.windows.is_open(SAVE_GAME_ID);
+    let mut load_open = overlay.windows.is_open(LOAD_GAME_ID);
+
+    if save_open && (!char_loaded || !overlay.shown) {
+        overlay.thread.set_custom_menu_visible(SAVE_GAME_ID, false);
+        overlay
+            .windows
+            .set_custom_state(SAVE_GAME_ID, CustomMenuState::Hidden);
+        save_open = false;
+    }
+    if load_open && (!(char_loaded || char_select_load_ok) || !overlay.shown) {
+        overlay.thread.set_custom_menu_visible(LOAD_GAME_ID, false);
+        overlay
+            .windows
+            .set_custom_state(LOAD_GAME_ID, CustomMenuState::Hidden);
+        load_open = false;
+    }
+
+    let active_entry = if save_open {
+        Some((SaveModalMode::Save, SAVE_GAME_ID))
+    } else if load_open {
+        Some((SaveModalMode::Load, LOAD_GAME_ID))
+    } else {
+        None
+    };
+
+    let Some((mode, menu_id)) = active_entry else {
+        if state.was_open || state.modal.is_some() {
+            state.modal = None;
+            state.modal_rect = None;
+            state.target_char_id = None;
+            state.from_char_select = false;
+            state.was_open = false;
+            state.dirty = false;
+        }
+        for (_, _, mut vis) in &mut modal_q {
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+        }
+        return;
+    };
+
+    if state.from_char_select
+        && mode == SaveModalMode::Load
+        && let Some(selected) = crate::charselect::selected_toon()
+    {
+        let selected_id = selected.id.to_string();
+        if state.target_char_id.as_deref() != Some(selected_id.as_str()) {
+            if let Some(dir) = ::input::settings_dir() {
+                state.slots = list_save_slots(&dir, &selected_id);
+            }
+            state.target_char_id = Some(selected_id);
+            state.status = None;
+            state.dirty = true;
+        }
+    }
+
+    let cid = state
+        .target_char_id
+        .clone()
+        .unwrap_or_else(active_char_id);
+
+    if !state.was_open || state.modal != Some(mode) {
         if let Some(dir) = ::input::settings_dir() {
             state.slots = list_save_slots(&dir, &cid);
         }
         state.status = None;
+        state.modal = Some(mode);
+        state.was_open = true;
         state.dirty = true;
-    } else if !active && state.was_open {
-        state.modal = None;
-        state.modal_rect = None;
     }
-    state.was_open = active;
 
-    if !active {
+    // Hide docked Bevy content while a Flash modal (Escape menu, dialog,
+    // defeat window) is open on top, or before the Flash shell publishes bounds.
+    let dock = (!overlay.modal_open())
+        .then(|| modern_window_dock_frac(&overlay, menu_id))
+        .flatten();
+    let Some(place) = dock else {
+        state.modal_rect = None;
         for (_, _, mut vis) in &mut modal_q {
-            *vis = Visibility::Hidden;
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
         }
         return;
-    }
+    };
 
     // Handle modal button clicks
     let mut close_all = false;
@@ -203,9 +314,6 @@ pub(crate) fn update_ui(
             continue;
         }
         match btn {
-            SaveModalBtn::Close => {
-                state.close_modal();
-            }
             SaveModalBtn::NewSave => {
                 let now = now_unix_secs();
                 let slot_id = format!("slot_{now}");
@@ -266,7 +374,6 @@ pub(crate) fn update_ui(
                 state.dirty = true;
             }
             SaveModalBtn::Delete(slot_id) => {
-                let cid = active_char_id();
                 if let Some(dir) = ::input::settings_dir() {
                     match delete_save_slot(&dir, &cid, slot_id) {
                         Ok(()) => {
@@ -281,23 +388,63 @@ pub(crate) fn update_ui(
                 state.dirty = true;
             }
             SaveModalBtn::Load(slot_id) => {
-                match load_slot_into_session(
-                    slot_id,
-                    &mut commands,
-                    &mut game,
-                    taxis.as_deref_mut(),
-                    qt.as_deref_mut(),
-                    walk.as_deref_mut(),
-                    area.as_deref(),
-                ) {
-                    Ok(meta) => {
-                        game.log.push(format!("load: restored '{}'", meta.label));
-                        overlay.clear_missions_cache();
-                        close_all = true;
+                if state.from_char_select {
+                    let result = ::input::settings_dir()
+                        .ok_or_else(|| {
+                            std::io::Error::new(std::io::ErrorKind::NotFound, "no settings dir")
+                        })
+                        .and_then(|dir| restore_save_slot(&dir, &cid, slot_id));
+                    match result {
+                        Ok(meta) => {
+                            if let Some(toon) = cid
+                                .parse::<u32>()
+                                .ok()
+                                .and_then(crate::charselect::load_toon_by_id)
+                            {
+                                game.log.push(format!(
+                                    "load: launching '{}' from '{}'",
+                                    toon.name, meta.label
+                                ));
+                                state.modal = None;
+                                state.modal_rect = None;
+                                state.target_char_id = None;
+                                state.from_char_select = false;
+                                state.was_open = false;
+                                overlay.thread.set_custom_menu_visible(LOAD_GAME_ID, false);
+                                overlay
+                                    .windows
+                                    .set_custom_state(LOAD_GAME_ID, CustomMenuState::Hidden);
+                                crate::charselect::queue_play_toon(&mut commands, toon);
+                                return;
+                            }
+                            state.status = Some("Load failed: character not found.".to_string());
+                            state.dirty = true;
+                        }
+                        Err(e) => {
+                            state.status = Some(format!("Load failed: {e}"));
+                            state.dirty = true;
+                        }
                     }
-                    Err(e) => {
-                        state.status = Some(format!("Load failed: {e}"));
-                        state.dirty = true;
+                } else {
+                    match load_slot_into_session(
+                        &cid,
+                        slot_id,
+                        &mut commands,
+                        &mut game,
+                        taxis.as_deref_mut(),
+                        qt.as_deref_mut(),
+                        walk.as_deref_mut(),
+                        area.as_deref(),
+                    ) {
+                        Ok(meta) => {
+                            game.log.push(format!("load: restored '{}'", meta.label));
+                            overlay.clear_missions_cache();
+                            close_all = true;
+                        }
+                        Err(e) => {
+                            state.status = Some(format!("Load failed: {e}"));
+                            state.dirty = true;
+                        }
                     }
                 }
             }
@@ -307,6 +454,11 @@ pub(crate) fn update_ui(
     if close_all {
         state.modal = None;
         state.modal_rect = None;
+        state.was_open = false;
+        overlay.thread.set_custom_menu_visible(menu_id, false);
+        overlay
+            .windows
+            .set_custom_state(menu_id, CustomMenuState::Hidden);
         crate::flash::close_game_options(&mut overlay);
         return;
     }
@@ -315,37 +467,28 @@ pub(crate) fn update_ui(
     let _ = windows;
 
     if let Ok((modal_entity, mut node, mut vis)) = modal_q.single_mut() {
-        if let Some(mode) = state.modal {
-            node.left = Val::Percent(30.0);
-            node.top = Val::Percent(20.0);
-            node.width = Val::Percent(40.0);
-            node.height = Val::Percent(58.0);
-            state.modal_rect = Some([0.30, 0.20, 0.70, 0.78]);
-            let was_hidden = *vis == Visibility::Hidden;
-            *vis = Visibility::Visible;
-            if was_hidden || state.dirty {
-                rebuild_modal_ui(&mut commands, modal_entity, mode, &state.slots, state.status.as_deref(), ui_font);
-                state.dirty = false;
-            }
-        } else {
-            state.modal_rect = None;
-            *vis = Visibility::Hidden;
+        node.left = Val::Percent(place[0] * 100.0);
+        node.top = Val::Percent(place[1] * 100.0);
+        node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
+        node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
+        state.modal_rect = Some(place);
+        let was_hidden = *vis == Visibility::Hidden;
+        *vis = Visibility::Visible;
+        if was_hidden || state.dirty {
+            rebuild_modal_ui(
+                &mut commands,
+                modal_entity,
+                mode,
+                &state.slots,
+                state.status.as_deref(),
+                ui_font,
+            );
             state.dirty = false;
         }
     }
 }
 
-fn text_font(font: Option<&Handle<Font>>, size: f32) -> TextFont {
-    match font {
-        Some(f) => TextFont {
-            font: f.clone().into(),
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        None => TextFont::from_font_size(size),
-    }
-}
-
+#[cfg(feature = "flash_hud")]
 fn rebuild_modal_ui(
     commands: &mut Commands,
     root: Entity,
@@ -354,48 +497,15 @@ fn rebuild_modal_ui(
     status: Option<&str>,
     font: Option<Handle<Font>>,
 ) {
-    let gold = Color::srgb(0.95, 0.80, 0.35);
-    let light = Color::srgb(0.90, 0.94, 0.98);
-    let dim = Color::srgb(0.62, 0.70, 0.78);
-    let btn_bg = Color::srgba(0.10, 0.17, 0.27, 0.95);
-    let danger_bg = Color::srgba(0.32, 0.10, 0.10, 0.95);
-    let row_bg = Color::srgba(0.07, 0.11, 0.18, 0.9);
-    let border = Color::srgba(0.75, 0.62, 0.25, 0.55);
+    use crate::flash::ui_theme::{self, ButtonKind};
 
-    let title = match mode {
-        SaveModalMode::Save => "Save Game",
-        SaveModalMode::Load => "Load Game",
-    };
+    let (primary_bg, primary_border, primary_text) =
+        ui_theme::button_colors(ButtonKind::Primary, true);
+    let (danger_bg, danger_border, danger_text) =
+        ui_theme::button_colors(ButtonKind::Danger, true);
 
     commands.entity(root).despawn_children();
     commands.entity(root).with_children(|parent| {
-        // Header
-        parent
-            .spawn(Node {
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                width: Val::Percent(100.0),
-                ..default()
-            })
-            .with_children(|hdr| {
-                hdr.spawn((Text::new(title), text_font(font.as_ref(), 16.0), TextColor(gold)));
-                hdr.spawn((
-                    Button,
-                    SaveModalBtn::Close,
-                    Node {
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(btn_bg),
-                    BorderColor::all(border),
-                ))
-                .with_children(|b| {
-                    b.spawn((Text::new("Close"), text_font(font.as_ref(), 12.0), TextColor(light)));
-                });
-            });
-
         if mode == SaveModalMode::Save {
             parent
                 .spawn((
@@ -405,25 +515,63 @@ fn rebuild_modal_ui(
                         width: Val::Percent(100.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
+                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
                         border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        flex_shrink: 0.0,
                         ..default()
                     },
-                    BackgroundColor(btn_bg),
-                    BorderColor::all(gold),
+                    BackgroundColor(primary_bg),
+                    ui_theme::button_gradient(ButtonKind::Primary),
+                    BorderColor::all(primary_border),
+                    ui_theme::active_pill_shadow(),
                 ))
                 .with_children(|b| {
                     b.spawn((
                         Text::new("New Save"),
-                        text_font(font.as_ref(), 13.0),
-                        TextColor(gold),
+                        ui_theme::text_font(font.as_ref(), 13.0),
+                        TextColor(primary_text),
                     ));
                 });
         }
 
         if let Some(msg) = status {
-            parent.spawn((Text::new(msg), text_font(font.as_ref(), 12.0), TextColor(gold)));
+            let status_color = if msg.contains("failed") {
+                ui_theme::TEXT_DANGER
+            } else if msg.starts_with("Saved") || msg.starts_with("Overwrote") {
+                ui_theme::TEXT_SUCCESS
+            } else {
+                ui_theme::TEXT_HEADER_GOLD
+            };
+            parent.spawn((
+                Text::new(msg),
+                ui_theme::text_font(font.as_ref(), 12.0),
+                TextColor(status_color),
+            ));
         }
+
+        parent
+            .spawn(Node {
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                width: Val::Percent(100.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|hdr| {
+                hdr.spawn((
+                    Text::new("SAVE SLOTS"),
+                    ui_theme::text_font(font.as_ref(), 12.0),
+                    TextColor(ui_theme::TEXT_HEADER_CYAN),
+                ));
+                hdr.spawn((
+                    Text::new(format!("{} saved", slots.len())),
+                    ui_theme::text_font(font.as_ref(), 11.5),
+                    TextColor(ui_theme::TEXT_COUNT),
+                ));
+            });
+        parent.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
 
         // Slot list
         parent
@@ -432,6 +580,7 @@ fn rebuild_modal_ui(
                 row_gap: Val::Px(6.0),
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
+                min_height: Val::Px(0.0),
                 overflow: Overflow::scroll_y(),
                 ..default()
             })
@@ -439,8 +588,8 @@ fn rebuild_modal_ui(
                 if slots.is_empty() {
                     list.spawn((
                         Text::new("No manual saves yet for this character."),
-                        text_font(font.as_ref(), 13.0),
-                        TextColor(dim),
+                        ui_theme::text_font(font.as_ref(), 13.0),
+                        TextColor(ui_theme::TEXT_MUTED),
                     ));
                     return;
                 }
@@ -451,13 +600,17 @@ fn rebuild_modal_ui(
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
                             width: Val::Percent(100.0),
-                            padding: UiRect::all(Val::Px(8.0)),
+                            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                             border: UiRect::all(Val::Px(1.0)),
+                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                             column_gap: Val::Px(8.0),
+                            flex_shrink: 0.0,
                             ..default()
                         },
-                        BackgroundColor(row_bg),
-                        BorderColor::all(border),
+                        BackgroundColor(ui_theme::CARD_BG),
+                        ui_theme::card_gradient(),
+                        BorderColor::all(ui_theme::BORDER_PANEL),
+                        ui_theme::card_shadow(),
                     ))
                     .with_children(|row| {
                         row.spawn(Node {
@@ -469,8 +622,8 @@ fn rebuild_modal_ui(
                         .with_children(|info| {
                             info.spawn((
                                 Text::new(&slot.label),
-                                text_font(font.as_ref(), 13.0),
-                                TextColor(light),
+                                ui_theme::text_font(font.as_ref(), 13.0),
+                                TextColor(ui_theme::TEXT_PRIMARY),
                             ));
                             info.spawn((
                                 Text::new(format!(
@@ -479,8 +632,8 @@ fn rebuild_modal_ui(
                                     slot.credits,
                                     format_saved_at(slot.saved_at)
                                 )),
-                                text_font(font.as_ref(), 11.0),
-                                TextColor(dim),
+                                ui_theme::text_font(font.as_ref(), 11.0),
+                                TextColor(ui_theme::TEXT_COUNT),
                             ));
                         });
 
@@ -497,18 +650,20 @@ fn rebuild_modal_ui(
                             Button,
                             primary_action,
                             Node {
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
                                 border: UiRect::all(Val::Px(1.0)),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                 ..default()
                             },
-                            BackgroundColor(btn_bg),
-                            BorderColor::all(gold),
+                            BackgroundColor(primary_bg),
+                            ui_theme::button_gradient(ButtonKind::Primary),
+                            BorderColor::all(primary_border),
                         ))
                         .with_children(|b| {
                             b.spawn((
                                 Text::new(primary_label),
-                                text_font(font.as_ref(), 12.0),
-                                TextColor(gold),
+                                ui_theme::text_font(font.as_ref(), 12.0),
+                                TextColor(primary_text),
                             ));
                         });
 
@@ -516,18 +671,20 @@ fn rebuild_modal_ui(
                             Button,
                             SaveModalBtn::Delete(slot.slot_id.clone()),
                             Node {
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
                                 border: UiRect::all(Val::Px(1.0)),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                 ..default()
                             },
                             BackgroundColor(danger_bg),
-                            BorderColor::all(border),
+                            ui_theme::button_gradient(ButtonKind::Danger),
+                            BorderColor::all(danger_border),
                         ))
                         .with_children(|b| {
                             b.spawn((
                                 Text::new("Delete"),
-                                text_font(font.as_ref(), 12.0),
-                                TextColor(light),
+                                ui_theme::text_font(font.as_ref(), 12.0),
+                                TextColor(danger_text),
                             ));
                         });
                     });
@@ -602,9 +759,11 @@ fn save_current_to_slot(
     create_save_slot(&dir, &cid, &meta)
 }
 
-/// Restores `slot_id` into `saves/<char_id>/` and reloads live in-session state.
+/// Restores `slot_id` into `saves/<cid>/` and reloads live in-session state.
 #[cfg(feature = "flash_hud")]
+#[allow(clippy::too_many_arguments)]
 fn load_slot_into_session(
+    cid: &str,
     slot_id: &str,
     commands: &mut Commands,
     game: &mut Game,
@@ -615,21 +774,20 @@ fn load_slot_into_session(
 ) -> std::io::Result<SaveSlotMeta> {
     let dir = ::input::settings_dir()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no settings dir"))?;
-    let cid = active_char_id();
-    let meta = restore_save_slot(&dir, &cid, slot_id)?;
+    let meta = restore_save_slot(&dir, cid, slot_id)?;
 
-    if let Some(profile) = SaveProfile::load(&dir, &cid) {
+    if let Some(profile) = SaveProfile::load(&dir, cid) {
         game.player_level = profile.level.clamp(1, u32::from(u8::MAX)) as u8;
         game.player_xp = profile.xp;
         if let Some(t) = taxis {
             t.set_credits(profile.credits);
-            if let Some(saved_taxis) = swtor_world::save::load_discovered_taxis(&dir, &cid) {
+            if let Some(saved_taxis) = swtor_world::save::load_discovered_taxis(&dir, cid) {
                 t.reload_discovered(saved_taxis);
             }
         }
     }
 
-    game.world.quests = match load_quests_text(&dir, &cid) {
+    game.world.quests = match load_quests_text(&dir, cid) {
         Some(quests_txt) => sim::quests::Log::from_text(&quests_txt).0,
         None => sim::quests::Log::default(),
     };
@@ -641,7 +799,7 @@ fn load_slot_into_session(
     game.defeat = None;
 
     if let Some(q) = qt {
-        q.state = load_travel_state(&dir, &cid);
+        q.state = load_travel_state(&dir, cid);
         q.channel = None;
         q.last_sync_hash = 0;
     }

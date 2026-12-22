@@ -64,6 +64,16 @@ pub enum AutoSizeMode {
     Right,
 }
 
+/// Scaleform `TextField.verticalAlign` and `TextField.verticalAutoSize` anchor mode.
+#[derive(Copy, Clone, Collect, Debug, Default, PartialEq, Eq)]
+#[collect(no_drop)]
+pub(crate) enum TextVerticalAlign {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+
 /// A dynamic text field.
 /// The text in this text field can be changed dynamically.
 /// It may be selectable or editable by the user, depending on the text field properties.
@@ -183,10 +193,15 @@ pub struct EditTextData<'gc> {
     /// apply.
     autosize: Cell<AutoSizeMode>,
 
-    /// Scaleform's `verticalAutoSize`: which edge an autosized field keeps
-    /// when its height changes, 0 the top (Flash's own way), 1 the centre,
-    /// 2 the bottom (a nameplate's name grows up from its health bar).
-    vertical_anchor: Cell<u8>,
+    /// Scaleform's `verticalAutoSize`: `None` when disabled ("none"), or
+    /// `Some(Top | Center | Bottom)` naming the edge an autosized field keeps
+    /// when its height changes.
+    vertical_autosize: Cell<Option<TextVerticalAlign>>,
+
+    /// Tracks whether `verticalAutoSize` auto-enabled `autosize` and `word_wrap`
+    /// so setting `verticalAutoSize = "none"` can restore them.
+    vertical_autosize_set_autosize: Cell<bool>,
+    vertical_autosize_set_word_wrap: Cell<bool>,
 
     /// OpenHero patch: Scaleform's text shadow (`shadowColor`, `shadowBlurX`
     /// and the rest), drawn as one glow or drop-shadow filter after the
@@ -199,9 +214,8 @@ pub struct EditTextData<'gc> {
     text_alpha: Cell<u8>,
 
     /// OpenHero patch: Scaleform's `verticalAlign`, where the text sits in a
-    /// box taller than it: 0 the top (Flash's own way), 1 the centre, 2 the
-    /// bottom.
-    vertical_align: Cell<u8>,
+    /// box taller than it (`Top`, `Center`, or `Bottom`).
+    vertical_align: Cell<TextVerticalAlign>,
 
     /// OpenHero patch: Scaleform's `textAutoSize = "shrink"`: text too big
     /// for the box is laid out at a smaller size until it fits.
@@ -246,7 +260,10 @@ impl EditTextData<'_> {
     /// down inside a box taller than it.
     fn vertical_align_offset(&self) -> Twips {
         let align = self.vertical_align.get();
-        if align == 0 || self.scroll.get() > 1 {
+        if align == TextVerticalAlign::Top
+            || self.scroll.get() > 1
+            || self.autosize.get() != AutoSizeMode::None
+        {
             return Twips::ZERO;
         }
         let room = self.bounds.get().height()
@@ -255,7 +272,11 @@ impl EditTextData<'_> {
         if room <= Twips::ZERO {
             return Twips::ZERO;
         }
-        if align == 1 { room / 2 } else { room }
+        match align {
+            TextVerticalAlign::Top => Twips::ZERO,
+            TextVerticalAlign::Center => room / 2,
+            TextVerticalAlign::Bottom => room,
+        }
     }
 
     fn font_type(&self) -> FontType {
@@ -382,13 +403,15 @@ impl<'gc> EditText<'gc> {
                 bounds: Cell::new(*swf_tag.bounds()),
                 autosize_lazy_bounds: Cell::new(None),
                 autosize: Cell::new(autosize),
-                vertical_anchor: Cell::new(0),
+                vertical_autosize: Cell::new(None),
+                vertical_autosize_set_autosize: Cell::new(false),
+                vertical_autosize_set_word_wrap: Cell::new(false),
                 scaleform_shadow: Cell::new(ScaleformShadow::default()),
                 text_alpha: Cell::new(match swf_tag.color() {
                     Some(color) if color.a != 0 => color.a,
                     _ => 255,
                 }),
-                vertical_align: Cell::new(0),
+                vertical_align: Cell::new(TextVerticalAlign::Top),
                 shrink_to_fit: Cell::new(false),
                 variable: Lock::new(variable),
                 bound_display_object: Lock::new(None),
@@ -704,23 +727,77 @@ impl<'gc> EditText<'gc> {
         self.relayout(context);
     }
 
-    /// Scaleform's `verticalAutoSize`: the edge kept as the height changes
-    /// (0 top, 1 centre, 2 bottom).
-    pub fn set_vertical_anchor(self, anchor: u8, context: &mut UpdateContext<'gc>) {
-        self.0.vertical_anchor.set(anchor.min(2));
+    /// Scaleform's `verticalAutoSize`: "none", "top", "center", or "bottom".
+    pub fn vertical_auto_size_str(self) -> &'static str {
+        match self.0.vertical_autosize.get() {
+            None => "none",
+            Some(TextVerticalAlign::Top) => "top",
+            Some(TextVerticalAlign::Center) => "center",
+            Some(TextVerticalAlign::Bottom) => "bottom",
+        }
+    }
+
+    /// Scaleform's `verticalAutoSize`: sets the vertical autosize anchor edge
+    /// ("top", "center", "bottom", or "none").
+    pub fn set_vertical_auto_size_str(self, mode: &WStr, context: &mut UpdateContext<'gc>) {
+        let anchor = if mode.eq_ignore_case(WStr::from_units(b"top")) {
+            Some(TextVerticalAlign::Top)
+        } else if mode.eq_ignore_case(WStr::from_units(b"center")) {
+            Some(TextVerticalAlign::Center)
+        } else if mode.eq_ignore_case(WStr::from_units(b"bottom")) {
+            Some(TextVerticalAlign::Bottom)
+        } else if mode.eq_ignore_case(WStr::from_units(b"none")) {
+            None
+        } else {
+            return;
+        };
+        if anchor.is_some() && self.autosize() == AutoSizeMode::None {
+            // Scaleform's verticalAutoSize expands height while preserving the
+            // authored width. Only enable autosize when horizontal autoSize is
+            // None so we do not override Left/Right alignment on wheel labels.
+            if !self.is_word_wrap() {
+                self.0.vertical_autosize_set_word_wrap.set(true);
+                self.set_word_wrap(true, context);
+            }
+            self.0.vertical_autosize_set_autosize.set(true);
+            self.set_autosize(AutoSizeMode::Left, context);
+        } else if anchor.is_none() {
+            if self.0.vertical_autosize_set_autosize.take()
+                && self.autosize() == AutoSizeMode::Left
+            {
+                self.set_autosize(AutoSizeMode::None, context);
+            }
+            if self.0.vertical_autosize_set_word_wrap.take() && self.is_word_wrap() {
+                self.set_word_wrap(false, context);
+            }
+        }
+        self.0.vertical_autosize.set(anchor);
         self.set_flag(EditTextFlag::TEXT_FIT_CHECKED, false);
         self.relayout(context);
     }
 
-    /// OpenHero patch: Scaleform's `verticalAlign` (0 top, 1 centre,
-    /// 2 bottom).
-    pub fn set_vertical_align(self, align: u8) {
-        self.0.vertical_align.set(align.min(2));
+    /// OpenHero patch: Scaleform's `verticalAlign` ("top", "center", "bottom",
+    /// or "none" which maps to "top").
+    pub fn set_vertical_align_str(self, mode: &WStr) {
+        let align = if mode.eq_ignore_case(WStr::from_units(b"center")) {
+            TextVerticalAlign::Center
+        } else if mode.eq_ignore_case(WStr::from_units(b"bottom")) {
+            TextVerticalAlign::Bottom
+        } else {
+            TextVerticalAlign::Top
+        };
+        self.0.vertical_align.set(align);
         self.invalidate_cached_bitmap();
     }
 
-    pub fn vertical_align(self) -> u8 {
-        self.0.vertical_align.get()
+    /// OpenHero patch: returns Scaleform's `verticalAlign` as "top", "center",
+    /// or "bottom".
+    pub fn vertical_align_str(self) -> &'static str {
+        match self.0.vertical_align.get() {
+            TextVerticalAlign::Top => "top",
+            TextVerticalAlign::Center => "center",
+            TextVerticalAlign::Bottom => "bottom",
+        }
     }
 
     /// OpenHero patch: Scaleform's `textAutoSize = "shrink"`.
@@ -1126,18 +1203,18 @@ impl<'gc> EditText<'gc> {
                 autosize_bounds.set_width(width);
             }
             let height = text_size.height() + padding;
-            match self.0.vertical_anchor.get() {
-                2 => {
+            match self.0.vertical_autosize.get() {
+                Some(TextVerticalAlign::Bottom) => {
                     let bottom = autosize_bounds.y_max;
                     autosize_bounds.y_min = bottom - height;
                     autosize_bounds.y_max = bottom;
                 }
-                1 => {
+                Some(TextVerticalAlign::Center) => {
                     let centre = (autosize_bounds.y_min + autosize_bounds.y_max) / 2;
                     autosize_bounds.y_min = centre - height / 2;
                     autosize_bounds.y_max = autosize_bounds.y_min + height;
                 }
-                _ => autosize_bounds.set_height(height),
+                None | Some(TextVerticalAlign::Top) => autosize_bounds.set_height(height),
             }
         }
         self.0.autosize_lazy_bounds.set(Some(autosize_bounds));

@@ -222,6 +222,8 @@ mod hud_bridge;
 mod map_givers;
 mod object_scripts;
 mod perf;
+#[cfg(feature = "flash_hud")]
+mod picker_dock;
 mod save_menu;
 mod scene_setup;
 mod sit;
@@ -1084,6 +1086,7 @@ fn main() {
         .init_resource::<taxi::Taxis>()
         .init_resource::<travel::QuickTravel>()
         .init_resource::<save_menu::SaveMenuState>()
+        .init_resource::<picker_dock::PickerDockState>()
         .add_systems(Startup, save_menu::setup_ui)
         .add_systems(
             Update,
@@ -1092,6 +1095,7 @@ fn main() {
                 .after(flash::FlashSet),
         )
         .add_systems(Update, save_menu::update_ui.after(flash::FlashSet))
+        .add_systems(Update, picker_dock::update_docks.after(flash::FlashSet))
         .add_systems(
             Update,
             (taxi::track, taxi::open, taxi::choose)
