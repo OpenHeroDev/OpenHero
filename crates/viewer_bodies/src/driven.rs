@@ -235,6 +235,27 @@ impl ClipBank {
         arc
     }
 
+    /// Read-only lookup of a previously resolved folder clip set.
+    pub fn folder_clips_cached(&self, folder: &str) -> Option<&Arc<BTreeSet<String>>> {
+        self.folders.get(folder)
+    }
+
+    /// Read-only lookup of a previously loaded clip in `ClipBank` for parallel
+    /// pose evaluation after pre-resolution.
+    pub fn clip_cached(
+        &self,
+        folder: &str,
+        skeleton: &fmt_swtor::gr2::Model,
+        name: &str,
+    ) -> Option<&Arc<Loaded>> {
+        let skel_key = skeleton_key(skeleton);
+        self.clips
+            .get(folder)?
+            .get(&skel_key)?
+            .get(name)?
+            .as_ref()
+    }
+
     pub fn clip(
         &mut self,
         install: &tor_vfs::Install,
@@ -2569,6 +2590,107 @@ impl Driven {
     }
 
     /// Lays the driver's layers over `local`, the body's movement pose.
+    /// Pre-resolves any clips that [`Self::apply_cached`] will sample for this
+    /// frame so [`ClipBank`] can be borrowed read-only during parallel pose
+    /// evaluation.
+    pub fn prewarm_clips(
+        &self,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        if let Some(pose) = self.pose.as_ref() {
+            let folder = set.folder.as_str();
+            let skeleton = &set.skeleton;
+            for play in [&pose.turn, &pose.full_prev, &pose.full, &pose.upper]
+                .into_iter()
+                .flatten()
+            {
+                let _ = bank.clip(install, folder, skeleton, &play.clip);
+            }
+        }
+        if let Some((clip, _, _)) = &self.overlay {
+            let _ = bank.clip(install, &set.folder, &set.skeleton, clip);
+        }
+        self.action
+            .prewarm_clips(&self.sets, self.driver.weapon, bank, install, set);
+    }
+
+    /// Applies active animation layers using only read-only [`ClipBank`]
+    /// lookups. Call [`Self::prewarm_clips`] first on the main thread.
+    pub fn apply_cached(
+        &mut self,
+        local: &mut Vec<viewer::model::LocalBone>,
+        bank: &ClipBank,
+        set: &AnimationSet,
+    ) {
+        self.applied_last_frame = true;
+        if let Some((before, t)) = &self.fade {
+            let w = 1.0 - viewer::blend::smoothstep(t / STANCE_FADE);
+            viewer::blend::blend_local_masked(local, before, w, None);
+        }
+        if let Some(pose) = self.pose.as_ref() {
+            let folder = set.folder.as_str();
+            let skeleton = &set.skeleton;
+            let compiled = &set.compiled;
+            let scratch = &mut self.sample_scratch;
+            let upper_mask = self.upper_mask.as_deref();
+            let mut layer = |local: &mut Vec<viewer::model::LocalBone>,
+                             play: &swtor_world::driver::Play,
+                             mask: Option<&[bool]>| {
+                let Some(loaded) = bank.clip_cached(folder, skeleton, &play.clip) else {
+                    return;
+                };
+                let t = play.time.min(loaded.clip.length.max(0.0));
+                viewer::model::sample_local_into(compiled, &loaded.clip, &loaded.bones, t, scratch);
+                viewer::blend::blend_local_masked(local, scratch, play.weight, mask);
+            };
+            if let Some(turn) = &pose.turn {
+                layer(local, turn, None);
+            }
+            if let Some(full_prev) = &pose.full_prev {
+                layer(local, full_prev, None);
+            }
+            if let Some(full) = &pose.full {
+                layer(local, full, None);
+            }
+            if let Some(upper) = &pose.upper {
+                layer(local, upper, upper_mask);
+            }
+        }
+        if self.id == viewer::PLAYER.0 && (self.driver.swinging() || self.activating) {
+            self.overlay = None;
+        }
+        if let Some((clip, time, length)) = &self.overlay
+            && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, clip)
+        {
+            let t = time.min(loaded.clip.length.max(0.0));
+            let w = (time / 0.1).min((length - time) / 0.1).clamp(0.0, 1.0);
+            let scratch = &mut self.sample_scratch;
+            viewer::model::sample_local_into(&set.compiled, &loaded.clip, &loaded.bones, t, scratch);
+            if viewer::blend::is_additive(&loaded.clip) {
+                viewer::blend::add_local(local, scratch, &loaded.bones, w);
+            } else {
+                viewer::blend::blend_local_masked(local, scratch, w, self.upper_mask.as_deref());
+            }
+        }
+        self.action.apply_cached(
+            local,
+            self.upper_mask.as_deref(),
+            &self.sets,
+            self.driver.weapon,
+            bank,
+            set,
+            &mut self.sample_scratch,
+        );
+        if self.has_active_layers() || self.last.is_none() {
+            match &mut self.last {
+                Some(buf) => buf.clone_from(local),
+                None => self.last = Some(local.clone()),
+            }
+        }
+    }
+
     pub fn apply(
         &mut self,
         local: &mut Vec<viewer::model::LocalBone>,

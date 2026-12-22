@@ -4954,7 +4954,7 @@ pub struct SkinnedBody {
     pub active_joints: Vec<(usize, Entity)>,
     /// Single static child entity stored in unspawned helper slots so every
     /// entry in `joints` carries a valid `GlobalTransform`.
-    helper_joint: Option<Entity>,
+    pub helper_joint: Option<Entity>,
     /// The skinned pieces, which [`bind_skins`] gives their joints.
     pub pieces: Vec<Entity>,
     /// Whether `OPENHERO_FACE_LINE`'s face plays on it: only the stand-in's.
@@ -5996,6 +5996,39 @@ fn step_head_look_at(
     body.look_at_yaw.abs() > 1e-4 || body.look_at_pitch.abs() > 1e-4
 }
 
+#[doc(hidden)]
+pub struct OwnPoseJob {
+    set: std::sync::Arc<AnimationSet>,
+    driving_active: bool,
+    has_look_at: bool,
+    speaks: bool,
+    needs_world: bool,
+}
+
+#[doc(hidden)]
+pub struct SharedPoseJob {
+    key: (usize, bool, [u32; 5], u32, u32),
+    set: std::sync::Arc<AnimationSet>,
+    weights: [f32; 5],
+    phase: f32,
+    aim: f32,
+    speaks: bool,
+    needs_world: bool,
+}
+
+enum PoseSource {
+    Own(std::sync::Arc<AnimationSet>),
+    Shared(usize),
+}
+
+#[doc(hidden)]
+pub struct WritePoseJob {
+    entity: Entity,
+    first_pose: bool,
+    needs_world: bool,
+    source: PoseSource,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
     mut commands: Commands,
@@ -6042,6 +6075,9 @@ pub fn animate_skinned_bodies(
         mut pending,
         mut live_bodies,
         mut last_area_id,
+        mut own_jobs,
+        mut shared_jobs,
+        mut write_jobs,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
@@ -6054,6 +6090,9 @@ pub fn animate_skinned_bodies(
         Local<driven::Pending>,
         Local<std::collections::HashSet<EntityId>>,
         Local<Option<String>>,
+        Local<std::collections::HashMap<Entity, OwnPoseJob>>,
+        Local<Vec<SharedPoseJob>>,
+        Local<Vec<WritePoseJob>>,
     ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -6135,6 +6174,10 @@ pub fn animate_skinned_bodies(
     for p in posed.drain(..) {
         posed_pool.push((p.5, p.6));
     }
+    own_jobs.clear();
+    shared_jobs.clear();
+    write_jobs.clear();
+    let clock_phase = clock.phase;
     for (entity, mut body, sim, visibility, transform, _global, mut driven, npc_loco) in &mut bodies
     {
         // A hidden test body waits its turn; posing it would only cost time.
@@ -6701,7 +6744,6 @@ pub fn animate_skinned_bodies(
             && !in_cutscene
             && body.cutscene_anim.posture.is_none();
         stats.driver_us += t_body.elapsed().as_secs_f64() * 1e6;
-        let t_pose = std::time::Instant::now();
         let length: f32 = GAITS
             .iter()
             .zip(&body.weights)
@@ -6752,321 +6794,34 @@ pub fn animate_skinned_bodies(
                 Some(speaker) => speaker == entity,
                 None => body.speaks,
             };
-        let face_keys = keys
-            .as_ref()
-            .filter(|_| speaks)
-            .map(|(k, w)| (k.as_slice(), *w));
         let body = &mut *body;
         let has_look_at = step_head_look_at(body, dt, look_target_angles, combat_ik_angles);
         let needs_world = !body.cloth.is_empty();
         let driving_active = driving && driven.as_deref().is_some_and(|d| d.has_active_layers());
         let use_body_scratch = body.cutscene_anim.is_active() || has_look_at || driving_active;
         if use_body_scratch {
-            pose_blended_local_into(&set, &weights, body.phase, &mut body.scratch);
-            // Every cutscene weight changes at a steady rate. It is eased
-            // here, so a gesture or posture starts and ends its blend
-            // gently instead of pulling the body back into its idle.
-            let eased = viewer::tune::Animation::current().gesture_ease > 0.5;
-            let ease = |w: f32| {
-                let w = w.clamp(0.0, 1.0);
-                if eased {
-                    viewer::blend::smoothstep(w)
-                } else {
-                    w
-                }
-            };
-            // A whole-pose clip blends over the base; an additive one
-            // (`cineaction.ad_…`) turns its bones on top of it.
-            let layer = |scratch: &mut viewer::model::PoseScratch, g: &ActiveGesture, w: f32| {
-                let t = g.time.min(g.clip.length.max(0.0));
-                viewer::model::sample_local_into(
-                    &set.compiled,
-                    &g.clip,
-                    &g.bone_map,
-                    t,
-                    &mut scratch.layer_local,
-                );
-                if viewer::blend::is_additive(&g.clip) {
-                    viewer::blend::add_local(
-                        &mut scratch.local,
-                        &scratch.layer_local,
-                        &g.bone_map,
-                        w,
-                    );
-                } else {
-                    viewer::blend::blend_local_masked(
-                        &mut scratch.local,
-                        &scratch.layer_local,
-                        w,
-                        None,
-                    );
-                }
-            };
-            // Layer any cutscene standing/sitting posture over the base in local bone space.
-            if let Some(posture) = &body.cutscene_anim.posture {
-                layer(&mut body.scratch, posture, ease(posture.weight));
+            if driving_active && let (Some(d), Some(install)) = (driven.as_deref(), install) {
+                d.prewarm_clips(&mut bank, install, &set);
             }
-            let additive = |g: &Option<ActiveGesture>| {
-                g.as_ref()
-                    .is_some_and(|g| viewer::blend::is_additive(&g.clip))
-            };
-            // Crossfade directly from outgoing gesture into incoming gesture
-            // in local bone space so consecutive gestures never snap through idle
-            // or shrink limbs mid-swing.
-            match (&body.cutscene_anim.outgoing, &body.cutscene_anim.gesture) {
-                (out, inc) if additive(out) || additive(inc) => {
-                    for g in [out, inc].into_iter().flatten() {
-                        layer(&mut body.scratch, g, ease(g.weight));
-                    }
-                }
-                (Some(out), Some(inc)) => {
-                    let w_out = out.weight.clamp(0.0, 1.0);
-                    let w_in = inc.weight.clamp(0.0, 1.0);
-                    let total = w_out + w_in;
-                    if total > 1e-4 {
-                        viewer::model::sample_local_into(
-                            &set.compiled,
-                            &out.clip,
-                            &out.bone_map,
-                            out.time.min(out.clip.length.max(0.0)),
-                            &mut body.scratch.layer_local,
-                        );
-                        viewer::model::sample_local_into(
-                            &set.compiled,
-                            &inc.clip,
-                            &inc.bone_map,
-                            inc.time.min(inc.clip.length.max(0.0)),
-                            &mut body.scratch.crossfade_local,
-                        );
-                        viewer::blend::blend_local_masked(
-                            &mut body.scratch.layer_local,
-                            &body.scratch.crossfade_local,
-                            ease(w_in / total),
-                            None,
-                        );
-                        viewer::blend::blend_local_masked(
-                            &mut body.scratch.local,
-                            &body.scratch.layer_local,
-                            ease(total.min(1.0)),
-                            None,
-                        );
-                    }
-                }
-                (Some(out), None) => {
-                    viewer::model::sample_local_into(
-                        &set.compiled,
-                        &out.clip,
-                        &out.bone_map,
-                        out.time.min(out.clip.length.max(0.0)),
-                        &mut body.scratch.layer_local,
-                    );
-                    viewer::blend::blend_local_masked(
-                        &mut body.scratch.local,
-                        &body.scratch.layer_local,
-                        ease(out.weight),
-                        None,
-                    );
-                }
-                (None, Some(inc)) => {
-                    viewer::model::sample_local_into(
-                        &set.compiled,
-                        &inc.clip,
-                        &inc.bone_map,
-                        inc.time.min(inc.clip.length.max(0.0)),
-                        &mut body.scratch.layer_local,
-                    );
-                    viewer::blend::blend_local_masked(
-                        &mut body.scratch.local,
-                        &body.scratch.layer_local,
-                        ease(inc.weight),
-                        None,
-                    );
-                }
-                (None, None) => {}
-            }
-            // Control layers last: the ramp lowers over whatever the ship
-            // is flying.
-            for c in &body.cutscene_anim.controls {
-                viewer::model::sample_local_into(
-                    &set.compiled,
-                    &c.clip,
-                    &c.bone_map,
-                    c.clip.length.max(0.0),
-                    &mut body.scratch.layer_local,
-                );
-                if viewer::blend::is_additive(&c.clip) {
-                    viewer::blend::add_local(
-                        &mut body.scratch.local,
-                        &body.scratch.layer_local,
-                        &c.bone_map,
-                        c.weight,
-                    );
-                } else {
-                    viewer::blend::blend_local_masked(
-                        &mut body.scratch.local,
-                        &body.scratch.layer_local,
-                        c.weight,
-                        None,
-                    );
-                }
-            }
-            if driving_active && let (Some(d), Some(install)) = (driven.as_deref_mut(), install) {
-                d.apply(&mut body.scratch.local, &mut bank, install, &set);
-            }
-            // `OPENHERO_POSE_LOG=1` logs, for each conversation body,
-            // the largest turn any bone makes in one frame, in degrees.
-            // A snap back to the idle shows as a spike.
-            static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let pose_log = *POSE_LOG
-                .get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
-            let before = if pose_log {
-                body.cutscene_anim.last_pose.clone()
-            } else {
-                None
-            };
-            body.cutscene_anim.finish_pose(&mut body.scratch.local);
-            if let (Some(last), Some(now)) = (&before, &body.cutscene_anim.last_pose)
-                && last.len() == now.len()
-            {
-                let most = last
-                    .iter()
-                    .zip(now.iter())
-                    .map(|(a, b)| a.rotation.angle_between(b.rotation).to_degrees())
-                    .fold(0.0f32, f32::max);
-                // The gesture's playhead and length follow, so speed,
-                // freeze and playing backwards can be checked.
-                let (at, len) = body
-                    .cutscene_anim
-                    .gesture
-                    .as_ref()
-                    .map_or((-1.0, 0.0), |g| (g.time, g.clip.length));
-                eprintln!(
-                    "pose: {} {:.2} {:.3} {:.3} {:.2} {:.2}",
-                    body.spawner.as_deref().unwrap_or("-"),
-                    most,
-                    clock.phase,
-                    at,
-                    len,
-                    body.cutscene_anim.turn.to_degrees()
-                );
-            }
-            let look = has_look_at.then_some((body.look_at_yaw, body.look_at_pitch));
-            finish_local_pose_into(
-                &set.compiled,
-                &set.skeleton,
-                &mut body.scratch,
-                body.aim,
-                look,
-                face_keys,
-                needs_world,
+            own_jobs.insert(
+                entity,
+                OwnPoseJob {
+                    set: set.clone(),
+                    driving_active,
+                    has_look_at,
+                    speaks,
+                    needs_world,
+                },
             );
-            // Combat IK (ranged aim-pitch, slope foot grounding) and procedural
-            // combat facial expressions (when dialogue FaceFX is inactive).
-            if let Some(d) = driven.as_deref()
-                && let Some(pose) = d.pose.as_ref()
-                && pose.ragdoll.is_none()
-            {
-                let mut ik_changed = false;
-                if pose.ik.aim_pitch.abs() > 1e-4 {
-                    aim_pitch_transforms_compiled(
-                        &set.compiled,
-                        &mut body.scratch.places,
-                        pose.ik.aim_pitch,
-                    );
-                    ik_changed = true;
-                }
-                if pose.ik.left_foot_y.abs() > 1e-4
-                    || pose.ik.right_foot_y.abs() > 1e-4
-                    || pose.ik.foot_slope_pitch.abs() > 1e-4
-                    || pose.ik.foot_slope_roll.abs() > 1e-4
-                {
-                    foot_ik_transforms_compiled(
-                        &set.compiled,
-                        &mut body.scratch.places,
-                        pose.ik.left_foot_y,
-                        pose.ik.right_foot_y,
-                        pose.ik.foot_slope_pitch,
-                        pose.ik.foot_slope_roll,
-                    );
-                    ik_changed = true;
-                }
-                if face_keys.is_none() && pose.facial.intensity > 1e-3 {
-                    combat_facial_transforms_compiled(
-                        &set.compiled,
-                        &mut body.scratch.places,
-                        pose.facial,
-                    );
-                    ik_changed = true;
-                }
-                if ik_changed && needs_world {
-                    viewer::blend::world_from_transforms_into(
-                        &body.scratch.places,
-                        &mut body.scratch.world,
-                    );
-                }
-            }
-            // Active defeat ragdoll physics: spawn on death and drive joint
-            // transforms from physics::ragdoll::World while dead.
-            if let (Some(id), Some(d)) = (sim.map(|b| b.0), driven.as_deref()) {
-                if let Some(rag_pose) = d.pose.as_ref().and_then(|p| p.ragdoll) {
-                    if !ragdolls.is_active(id) {
-                        let humanoid = !d.sets().creature;
-                        ragdolls.spawn_for_defeat(
-                            id,
-                            &set.folder,
-                            &set.compiled,
-                            &set.skeleton,
-                            humanoid,
-                            *transform,
-                            &body.scratch.places,
-                            Vec3::ZERO,
-                            Vec3::from_array(rag_pose.impulse),
-                        );
-                    }
-                    if ragdolls.drive_and_apply(
-                        id,
-                        time.elapsed_secs_f64(),
-                        rag_pose.muscles,
-                        *transform,
-                        &mut body.scratch.places,
-                    ) && needs_world
-                    {
-                        viewer::blend::world_from_transforms_into(
-                            &body.scratch.places,
-                            &mut body.scratch.world,
-                        );
-                    }
-                } else if ragdolls.is_active(id) {
-                    ragdolls.remove(id);
-                }
-            }
-            // An action can turn the actor a few degrees from its mark,
-            // or nudge it a centimetre or two. Every joint is placed in
-            // the body's own space with Y up, so the whole body turns
-            // about Y.
-            let turn = body.cutscene_anim.turn;
-            let offset = body.cutscene_anim.offset;
-            if turn.abs() > 1e-4 || offset.length_squared() > 1e-8 {
-                let spin = Quat::from_rotation_y(turn);
-                let shift = Vec3::new(offset.x, 0.0, offset.y);
-                for place in body.scratch.places.iter_mut() {
-                    place.translation = spin * place.translation + shift;
-                    place.rotation = spin * place.rotation;
-                }
-                if needs_world {
-                    viewer::blend::world_from_transforms_into(
-                        &body.scratch.places,
-                        &mut body.scratch.world,
-                    );
-                }
-            }
+            write_jobs.push(WritePoseJob {
+                entity,
+                first_pose,
+                needs_world,
+                source: PoseSource::Own(set),
+            });
             stats.own += 1;
         } else {
             body.cutscene_anim.last_pose = None;
-        }
-        let (places_ref, world_ref): (&[Transform], &[fmt_swtor::gr2::Mat4]) = if use_body_scratch {
-            (&body.scratch.places, &body.scratch.world)
-        } else {
             let phase_quant = (body.phase * 60.0).round() as u32;
             let key = (
                 std::sync::Arc::as_ptr(&set) as usize,
@@ -7075,44 +6830,435 @@ pub fn animate_skinned_bodies(
                 phase_quant,
                 body.aim.to_bits(),
             );
-            let at = match posed
-                .iter()
-                .position(|(s, f, w, t, a, _, _)| (*s, *f, *w, *t, *a) == key)
-            {
+            let at = match shared_jobs.iter().position(|j| j.key == key) {
                 Some(at) => {
                     stats.reused += 1;
-                    if needs_world && posed[at].6.is_empty() {
-                        let entry = &mut posed[at];
-                        viewer::blend::world_from_transforms_into(&entry.5, &mut entry.6);
+                    if needs_world {
+                        shared_jobs[at].needs_world = true;
                     }
                     at
                 }
                 None => {
                     stats.shared += 1;
-                    pose_blended_local_into(&set, &weights, body.phase, &mut shared_scratch);
-                    finish_local_pose_into(
-                        &set.compiled,
-                        &set.skeleton,
-                        &mut shared_scratch,
-                        body.aim,
-                        None,
-                        face_keys,
+                    shared_jobs.push(SharedPoseJob {
+                        key,
+                        set,
+                        weights,
+                        phase: body.phase,
+                        aim: body.aim,
+                        speaks,
                         needs_world,
-                    );
-                    let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
-                    places.clear();
-                    places.extend_from_slice(&shared_scratch.places);
-                    world.clear();
-                    if needs_world {
-                        world.extend_from_slice(&shared_scratch.world);
-                    }
-                    posed.push((key.0, key.1, key.2, key.3, key.4, places, world));
-                    posed.len() - 1
+                    });
+                    shared_jobs.len() - 1
                 }
             };
-            (&posed[at].5, &posed[at].6)
+            write_jobs.push(WritePoseJob {
+                entity,
+                first_pose,
+                needs_world,
+                source: PoseSource::Shared(at),
+            });
+        }
+    }
+
+    // Pass 2: parallel clip evaluation and local-to-world pose finishing with
+    // read-only ClipBank and per-body / thread-local PoseScratch buffers.
+    let t_pose = std::time::Instant::now();
+    if !own_jobs.is_empty() {
+        let bank_ref = &*bank;
+        let own_jobs_ref = &*own_jobs;
+        let keys_ref = keys.as_ref();
+        let eased = viewer::tune::Animation::current().gesture_ease > 0.5;
+        static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let pose_log = *POSE_LOG
+            .get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
+        bodies.par_iter_mut().for_each(
+            |(entity, mut body, _sim, _vis, _transform, _global, mut driven, _npc_loco)| {
+                let Some(job) = own_jobs_ref.get(&entity) else {
+                    return;
+                };
+                let body = &mut *body;
+                let set = &job.set;
+                let weights = body.weights;
+                let face_keys = keys_ref
+                    .filter(|_| job.speaks)
+                    .map(|(k, w)| (k.as_slice(), *w));
+                pose_blended_local_into(set, &weights, body.phase, &mut body.scratch);
+                let ease = |w: f32| {
+                    let w = w.clamp(0.0, 1.0);
+                    if eased {
+                        viewer::blend::smoothstep(w)
+                    } else {
+                        w
+                    }
+                };
+                let layer = |scratch: &mut viewer::model::PoseScratch, g: &ActiveGesture, w: f32| {
+                    let t = g.time.min(g.clip.length.max(0.0));
+                    viewer::model::sample_local_into(
+                        &set.compiled,
+                        &g.clip,
+                        &g.bone_map,
+                        t,
+                        &mut scratch.layer_local,
+                    );
+                    if viewer::blend::is_additive(&g.clip) {
+                        viewer::blend::add_local(
+                            &mut scratch.local,
+                            &scratch.layer_local,
+                            &g.bone_map,
+                            w,
+                        );
+                    } else {
+                        viewer::blend::blend_local_masked(
+                            &mut scratch.local,
+                            &scratch.layer_local,
+                            w,
+                            None,
+                        );
+                    }
+                };
+                if let Some(posture) = &body.cutscene_anim.posture {
+                    layer(&mut body.scratch, posture, ease(posture.weight));
+                }
+                let additive = |g: &Option<ActiveGesture>| {
+                    g.as_ref()
+                        .is_some_and(|g| viewer::blend::is_additive(&g.clip))
+                };
+                match (&body.cutscene_anim.outgoing, &body.cutscene_anim.gesture) {
+                    (out, inc) if additive(out) || additive(inc) => {
+                        for g in [out, inc].into_iter().flatten() {
+                            layer(&mut body.scratch, g, ease(g.weight));
+                        }
+                    }
+                    (Some(out), Some(inc)) => {
+                        let w_out = out.weight.clamp(0.0, 1.0);
+                        let w_in = inc.weight.clamp(0.0, 1.0);
+                        let total = w_out + w_in;
+                        if total > 1e-4 {
+                            viewer::model::sample_local_into(
+                                &set.compiled,
+                                &out.clip,
+                                &out.bone_map,
+                                out.time.min(out.clip.length.max(0.0)),
+                                &mut body.scratch.layer_local,
+                            );
+                            viewer::model::sample_local_into(
+                                &set.compiled,
+                                &inc.clip,
+                                &inc.bone_map,
+                                inc.time.min(inc.clip.length.max(0.0)),
+                                &mut body.scratch.crossfade_local,
+                            );
+                            viewer::blend::blend_local_masked(
+                                &mut body.scratch.layer_local,
+                                &body.scratch.crossfade_local,
+                                ease(w_in / total),
+                                None,
+                            );
+                            viewer::blend::blend_local_masked(
+                                &mut body.scratch.local,
+                                &body.scratch.layer_local,
+                                ease(total.min(1.0)),
+                                None,
+                            );
+                        }
+                    }
+                    (Some(out), None) => {
+                        viewer::model::sample_local_into(
+                            &set.compiled,
+                            &out.clip,
+                            &out.bone_map,
+                            out.time.min(out.clip.length.max(0.0)),
+                            &mut body.scratch.layer_local,
+                        );
+                        viewer::blend::blend_local_masked(
+                            &mut body.scratch.local,
+                            &body.scratch.layer_local,
+                            ease(out.weight),
+                            None,
+                        );
+                    }
+                    (None, Some(inc)) => {
+                        viewer::model::sample_local_into(
+                            &set.compiled,
+                            &inc.clip,
+                            &inc.bone_map,
+                            inc.time.min(inc.clip.length.max(0.0)),
+                            &mut body.scratch.layer_local,
+                        );
+                        viewer::blend::blend_local_masked(
+                            &mut body.scratch.local,
+                            &body.scratch.layer_local,
+                            ease(inc.weight),
+                            None,
+                        );
+                    }
+                    (None, None) => {}
+                }
+                for c in &body.cutscene_anim.controls {
+                    viewer::model::sample_local_into(
+                        &set.compiled,
+                        &c.clip,
+                        &c.bone_map,
+                        c.clip.length.max(0.0),
+                        &mut body.scratch.layer_local,
+                    );
+                    if viewer::blend::is_additive(&c.clip) {
+                        viewer::blend::add_local(
+                            &mut body.scratch.local,
+                            &body.scratch.layer_local,
+                            &c.bone_map,
+                            c.weight,
+                        );
+                    } else {
+                        viewer::blend::blend_local_masked(
+                            &mut body.scratch.local,
+                            &body.scratch.layer_local,
+                            c.weight,
+                            None,
+                        );
+                    }
+                }
+                if job.driving_active
+                    && let Some(d) = driven.as_deref_mut()
+                {
+                    d.apply_cached(&mut body.scratch.local, bank_ref, set);
+                }
+                let before = if pose_log {
+                    body.cutscene_anim.last_pose.clone()
+                } else {
+                    None
+                };
+                body.cutscene_anim.finish_pose(&mut body.scratch.local);
+                if let (Some(last), Some(now)) = (&before, &body.cutscene_anim.last_pose)
+                    && last.len() == now.len()
+                {
+                    let most = last
+                        .iter()
+                        .zip(now.iter())
+                        .map(|(a, b)| a.rotation.angle_between(b.rotation).to_degrees())
+                        .fold(0.0f32, f32::max);
+                    let (at, len) = body
+                        .cutscene_anim
+                        .gesture
+                        .as_ref()
+                        .map_or((-1.0, 0.0), |g| (g.time, g.clip.length));
+                    eprintln!(
+                        "pose: {} {:.2} {:.3} {:.3} {:.2} {:.2}",
+                        body.spawner.as_deref().unwrap_or("-"),
+                        most,
+                        clock_phase,
+                        at,
+                        len,
+                        body.cutscene_anim.turn.to_degrees()
+                    );
+                }
+                let look = job.has_look_at.then_some((body.look_at_yaw, body.look_at_pitch));
+                finish_local_pose_into(
+                    &set.compiled,
+                    &set.skeleton,
+                    &mut body.scratch,
+                    body.aim,
+                    look,
+                    face_keys,
+                    job.needs_world,
+                );
+                if let Some(d) = driven.as_deref()
+                    && let Some(pose) = d.pose.as_ref()
+                    && pose.ragdoll.is_none()
+                {
+                    let mut ik_changed = false;
+                    if pose.ik.aim_pitch.abs() > 1e-4 {
+                        aim_pitch_transforms_compiled(
+                            &set.compiled,
+                            &mut body.scratch.places,
+                            pose.ik.aim_pitch,
+                        );
+                        ik_changed = true;
+                    }
+                    if pose.ik.left_foot_y.abs() > 1e-4
+                        || pose.ik.right_foot_y.abs() > 1e-4
+                        || pose.ik.foot_slope_pitch.abs() > 1e-4
+                        || pose.ik.foot_slope_roll.abs() > 1e-4
+                    {
+                        foot_ik_transforms_compiled(
+                            &set.compiled,
+                            &mut body.scratch.places,
+                            pose.ik.left_foot_y,
+                            pose.ik.right_foot_y,
+                            pose.ik.foot_slope_pitch,
+                            pose.ik.foot_slope_roll,
+                        );
+                        ik_changed = true;
+                    }
+                    if face_keys.is_none() && pose.facial.intensity > 1e-3 {
+                        combat_facial_transforms_compiled(
+                            &set.compiled,
+                            &mut body.scratch.places,
+                            pose.facial,
+                        );
+                        ik_changed = true;
+                    }
+                    if ik_changed && job.needs_world {
+                        viewer::blend::world_from_transforms_into(
+                            &body.scratch.places,
+                            &mut body.scratch.world,
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    if shared_jobs.len() == 1 {
+        let job = &shared_jobs[0];
+        let face_keys = keys
+            .as_ref()
+            .filter(|_| job.speaks)
+            .map(|(k, w)| (k.as_slice(), *w));
+        pose_blended_local_into(&job.set, &job.weights, job.phase, &mut shared_scratch);
+        finish_local_pose_into(
+            &job.set.compiled,
+            &job.set.skeleton,
+            &mut shared_scratch,
+            job.aim,
+            None,
+            face_keys,
+            job.needs_world,
+        );
+        let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
+        places.clear();
+        places.extend_from_slice(&shared_scratch.places);
+        world.clear();
+        if job.needs_world {
+            world.extend_from_slice(&shared_scratch.world);
+        }
+        posed.push((
+            job.key.0,
+            job.key.1,
+            job.key.2,
+            job.key.3,
+            job.key.4,
+            places,
+            world,
+        ));
+    } else if shared_jobs.len() > 1 {
+        for job in shared_jobs.iter() {
+            let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
+            places.clear();
+            world.clear();
+            posed.push((
+                job.key.0,
+                job.key.1,
+                job.key.2,
+                job.key.3,
+                job.key.4,
+                places,
+                world,
+            ));
+        }
+        let jobs_ref = shared_jobs.as_slice();
+        let keys_ref = keys.as_ref();
+        bevy::tasks::ComputeTaskPool::get().scope(|s| {
+            for (job, out) in jobs_ref.iter().zip(posed.iter_mut()) {
+                s.spawn(async move {
+                    thread_local! {
+                        static TLS_SCRATCH: std::cell::RefCell<viewer::model::PoseScratch> =
+                            std::cell::RefCell::new(viewer::model::PoseScratch::default());
+                    }
+                    TLS_SCRATCH.with(|cell| {
+                        let mut scratch = cell.borrow_mut();
+                        let face_keys = keys_ref
+                            .filter(|_| job.speaks)
+                            .map(|(k, w)| (k.as_slice(), *w));
+                        pose_blended_local_into(&job.set, &job.weights, job.phase, &mut scratch);
+                        finish_local_pose_into(
+                            &job.set.compiled,
+                            &job.set.skeleton,
+                            &mut scratch,
+                            job.aim,
+                            None,
+                            face_keys,
+                            job.needs_world,
+                        );
+                        out.5.extend_from_slice(&scratch.places);
+                        if job.needs_world {
+                            out.6.extend_from_slice(&scratch.world);
+                        }
+                    });
+                });
+            }
+        });
+    }
+    stats.pose_us += t_pose.elapsed().as_secs_f64() * 1e6;
+
+    // Pass 3: ragdoll physics, cutscene root turn/offset, joint writes, AABB, and cloth.
+    for wjob in write_jobs.drain(..) {
+        let Ok((_entity, mut body, sim, _visibility, transform, _global, driven, _npc_loco)) =
+            bodies.get_mut(wjob.entity)
+        else {
+            continue;
         };
-        stats.pose_us += t_pose.elapsed().as_secs_f64() * 1e6;
+        let body = &mut *body;
+        let first_pose = wjob.first_pose;
+        let needs_world = wjob.needs_world;
+        let (places_ref, world_ref): (&[Transform], &[fmt_swtor::gr2::Mat4]) = match wjob.source {
+            PoseSource::Own(ref set) => {
+                // Active defeat ragdoll physics: spawn on death and drive joint
+                // transforms from physics::ragdoll::World while dead.
+                if let (Some(id), Some(d)) = (sim.map(|b| b.0), driven.as_deref()) {
+                    if let Some(rag_pose) = d.pose.as_ref().and_then(|p| p.ragdoll) {
+                        if !ragdolls.is_active(id) {
+                            let humanoid = !d.sets().creature;
+                            ragdolls.spawn_for_defeat(
+                                id,
+                                &set.folder,
+                                &set.compiled,
+                                &set.skeleton,
+                                humanoid,
+                                *transform,
+                                &body.scratch.places,
+                                Vec3::ZERO,
+                                Vec3::from_array(rag_pose.impulse),
+                            );
+                        }
+                        if ragdolls.drive_and_apply(
+                            id,
+                            time.elapsed_secs_f64(),
+                            rag_pose.muscles,
+                            *transform,
+                            &mut body.scratch.places,
+                        ) && needs_world
+                        {
+                            viewer::blend::world_from_transforms_into(
+                                &body.scratch.places,
+                                &mut body.scratch.world,
+                            );
+                        }
+                    } else if ragdolls.is_active(id) {
+                        ragdolls.remove(id);
+                    }
+                }
+                let turn = body.cutscene_anim.turn;
+                let offset = body.cutscene_anim.offset;
+                if turn.abs() > 1e-4 || offset.length_squared() > 1e-8 {
+                    let spin = Quat::from_rotation_y(turn);
+                    let shift = Vec3::new(offset.x, 0.0, offset.y);
+                    for place in body.scratch.places.iter_mut() {
+                        place.translation = spin * place.translation + shift;
+                        place.rotation = spin * place.rotation;
+                    }
+                    if needs_world {
+                        viewer::blend::world_from_transforms_into(
+                            &body.scratch.places,
+                            &mut body.scratch.world,
+                        );
+                    }
+                }
+                (&body.scratch.places, &body.scratch.world)
+            }
+            PoseSource::Shared(at) => (&posed[at].5, &posed[at].6),
+        };
         let t_write = std::time::Instant::now();
         let mut min_p = Vec3::splat(f32::INFINITY);
         let mut max_p = Vec3::splat(f32::NEG_INFINITY);

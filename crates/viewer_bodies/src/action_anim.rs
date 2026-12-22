@@ -271,6 +271,131 @@ impl ActionAnimState {
     /// Applies Action Mode animation layers (guard pose, heavy wind-up, and
     /// roll/bash/heavy-release overrides) onto `local`.
     #[allow(clippy::too_many_arguments)]
+    /// Pre-resolves any clips [`Self::apply_cached`] will sample for this frame.
+    pub fn prewarm_clips(
+        &self,
+        sets: &Sets,
+        weapon: Weapon,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        if !self.action_mode {
+            return;
+        }
+        let present = bank.folder_clips(install, &set.folder);
+        if self.guard_weight > 1e-3
+            && let Some(clip_name) = find_guard_clip(&present, sets, weapon)
+        {
+            let _ = bank.clip(install, &set.folder, &set.skeleton, &clip_name);
+        }
+        if self.charge_weight > 1e-3
+            && let Some(clip_name) = find_heavy_charge_clip(&present, sets, weapon)
+        {
+            let _ = bank.clip(install, &set.folder, &set.skeleton, &clip_name);
+        }
+        if let Some(ov) = &self.override_clip {
+            if let Some(clip_name) = ov.clip.as_deref() {
+                let _ = bank.clip(install, &set.folder, &set.skeleton, clip_name);
+            } else if ov.kind == ActionOverrideKind::RollDodge
+                && let Some(run_name) = sets
+                    .clip(Stance::Combat(weapon), Role::RunForward)
+                    .or_else(|| sets.clip(Stance::Normal, Role::RunForward))
+            {
+                let _ = bank.clip(install, &set.folder, &set.skeleton, run_name);
+            }
+        }
+    }
+
+    /// Applies active Action Mode layers using read-only [`ClipBank`] lookups.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_cached(
+        &self,
+        local: &mut [viewer::model::LocalBone],
+        upper_mask: Option<&[bool]>,
+        sets: &Sets,
+        weapon: Weapon,
+        bank: &ClipBank,
+        set: &AnimationSet,
+        scratch: &mut Vec<viewer::model::LocalBone>,
+    ) {
+        if !self.action_mode {
+            return;
+        }
+        let Some(present) = bank.folder_clips_cached(&set.folder) else {
+            return;
+        };
+
+        if self.guard_weight > 1e-3
+            && let Some(clip_name) = find_guard_clip(present, sets, weapon)
+            && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, &clip_name)
+        {
+            let t = (loaded.clip.length * 0.35).min(loaded.clip.length.max(0.0));
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                scratch,
+            );
+            viewer::blend::blend_local_masked(local, scratch, self.guard_weight, upper_mask);
+        }
+
+        if self.charge_weight > 1e-3
+            && let Some(clip_name) = find_heavy_charge_clip(present, sets, weapon)
+            && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, &clip_name)
+        {
+            let hold_frac = (0.14 + (self.charge_elapsed * 0.08).min(0.08)).min(0.24);
+            let t = (loaded.clip.length * hold_frac).min(loaded.clip.length.max(0.0));
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                scratch,
+            );
+            viewer::blend::blend_local_masked(local, scratch, self.charge_weight, upper_mask);
+        }
+
+        if let Some(ov) = &self.override_clip {
+            let p = ov.progress();
+            let w = ov.blend_weight();
+            let mask = if ov.full_body { None } else { upper_mask };
+            if let Some(clip_name) = ov.clip.as_deref()
+                && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, clip_name)
+            {
+                let span = (1.0 - ov.clip_start_frac).max(0.1);
+                let frac = (ov.clip_start_frac + p * span).clamp(0.0, 1.0);
+                let t = (frac * loaded.clip.length).min(loaded.clip.length.max(0.0));
+                viewer::model::sample_local_into(
+                    &set.compiled,
+                    &loaded.clip,
+                    &loaded.bones,
+                    t,
+                    scratch,
+                );
+                viewer::blend::blend_local_masked(local, scratch, w, mask);
+            } else if ov.kind == ActionOverrideKind::RollDodge {
+                if let Some(run_name) = sets
+                    .clip(Stance::Combat(weapon), Role::RunForward)
+                    .or_else(|| sets.clip(Stance::Normal, Role::RunForward))
+                    && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, run_name)
+                {
+                    let t = ((p * 2.0) % 1.0) * loaded.clip.length.max(0.0);
+                    viewer::model::sample_local_into(
+                        &set.compiled,
+                        &loaded.clip,
+                        &loaded.bones,
+                        t,
+                        scratch,
+                    );
+                    viewer::blend::blend_local_masked(local, scratch, w, None);
+                }
+                apply_crouch_dash_pose(&set.compiled, local, w);
+            }
+        }
+    }
+
     pub fn apply(
         &self,
         local: &mut [viewer::model::LocalBone],
