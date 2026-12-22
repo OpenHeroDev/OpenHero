@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::convert::{self, Picture};
 
@@ -126,23 +126,33 @@ fn spawn_image_prefetch(
 /// How many decoded `img://` pictures `GameData::images` retains before
 /// evicting the least recently used entry.
 const IMAGE_CACHE_LIMIT: usize = 512;
+const MOVIE_CACHE_LIMIT: usize = 64;
+const PICTURE_CACHE_LIMIT: usize = 64;
 
-#[derive(Default)]
-struct ImageCache {
-    entries: HashMap<String, (Option<Arc<Image>>, u64)>,
+struct LruCache<V> {
+    limit: usize,
+    entries: HashMap<String, (V, u64)>,
     tick: u64,
 }
 
-impl ImageCache {
-    fn get(&mut self, key: &str) -> Option<Option<Arc<Image>>> {
+impl<V: Clone> LruCache<V> {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            entries: HashMap::new(),
+            tick: 0,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<V> {
         let entry = self.entries.get_mut(key)?;
         self.tick = self.tick.wrapping_add(1);
         entry.1 = self.tick;
         Some(entry.0.clone())
     }
 
-    fn insert(&mut self, key: String, value: Option<Arc<Image>>) {
-        if self.entries.len() >= IMAGE_CACHE_LIMIT
+    fn insert(&mut self, key: String, value: V) {
+        if self.entries.len() >= self.limit
             && !self.entries.contains_key(&key)
             && let Some(oldest) = self
                 .entries
@@ -155,6 +165,29 @@ impl ImageCache {
         self.tick = self.tick.wrapping_add(1);
         self.entries.insert(key, (value, self.tick));
     }
+
+    fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+
+    fn retain_keys(&mut self, mut pred: impl FnMut(&str) -> bool) {
+        self.entries.retain(|k, _| pred(k));
+    }
+
+    fn trim_to(&mut self, max_entries: usize) {
+        while self.entries.len() > max_entries {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.entries.shrink_to_fit();
+    }
 }
 
 pub struct GameData {
@@ -164,16 +197,25 @@ pub struct GameData {
     /// The prefetch worker's queue, made on the first request.
     prefetch_tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     language: Mutex<String>,
-    pictures: Mutex<HashMap<String, Option<Arc<Picture>>>>,
-    movies: Mutex<HashMap<String, Option<Arc<Vec<u8>>>>>,
+    /// Custom SWF/GFX movies registered by the host or mod packages, keyed by lowercase stem.
+    custom_movies: Mutex<HashMap<String, Arc<Vec<u8>>>>,
+    /// Custom raw assets (e.g. `.dds`, `.tga`, `.pvr`) keyed by lowercase normalized path.
+    custom_assets: Mutex<HashMap<String, Arc<Vec<u8>>>>,
+    pictures: Mutex<LruCache<Arc<Picture>>>,
+    movies: Mutex<LruCache<Arc<Vec<u8>>>>,
+    font_library_cache: OnceLock<Option<Arc<Vec<u8>>>>,
+    swf_font_cache: OnceLock<Option<Arc<ruffle_core::SwfFontCache>>>,
+    colour_table_cache: OnceLock<Vec<String>>,
     strings: Mutex<HashMap<String, Option<HashMap<u32, String>>>>,
-    /// Pictures served to `BitmapData.loadBitmap`, by their `img://` address.
-    images: Mutex<ImageCache>,
+    /// Base-size decoded `img://` pictures keyed by normalized asset path.
+    base_images: Mutex<LruCache<Arc<Image>>>,
+    /// Resized `img://` variants served to `BitmapData.loadBitmap`, keyed by normalized `path:w,h`.
+    images: Mutex<LruCache<Arc<Image>>>,
     /// Live host-supplied render targets (`img://rtt_*`), keyed by lowercase
     /// base address (before `:w,h`).
     dynamic_images: Mutex<HashMap<String, Arc<Image>>>,
     /// The abilities the host has put on the HUD, by the id it gave each.
-    abilities: Mutex<HashMap<u32, Ability>>,
+    abilities: Mutex<HashMap<u32, Arc<Ability>>>,
     /// Active buffs and debuffs shown in effect trays, by effect id.
     effects: Mutex<HashMap<u32, Effect>>,
     /// Active player and target cast bars, by HUD unit id, used to keep idle
@@ -184,13 +226,13 @@ pub struct GameData {
     /// The player's global cooldown while it runs.
     gcd: Mutex<Option<Timer>>,
     /// Active missions shown in `MissionTracker` and `LogWindow`.
-    missions: Mutex<Vec<crate::panels::MissionEntry>>,
+    missions: Mutex<Vec<Arc<crate::panels::MissionEntry>>>,
     /// Active area metadata for `HudWorldMap`.
     map_info: Mutex<crate::panels::MapInfo>,
     /// Player summary tooltips for `CharacterSheet` and portrait level.
     char_sheet: Mutex<crate::panels::CharacterSheetInfo>,
     /// Items indexed by slot/item id for `as.GetsItem`.
-    items: Mutex<HashMap<u32, crate::panels::ItemEntry>>,
+    items: Mutex<HashMap<u32, Arc<crate::panels::ItemEntry>>>,
     /// Per-item sell prices in credits for `getsItemCost`, keyed by item id.
     item_sell_values: Mutex<HashMap<u32, u32>>,
     /// Per-item armor type labels for `getsItemArmorType`, keyed by item id.
@@ -212,6 +254,10 @@ pub struct GameData {
     currencies: Mutex<Vec<crate::panels::CurrencyEntry>>,
     /// Ability window tabs for `getsAbilityTabNames` and `getsAbilityListByTab`.
     ability_tabs: Mutex<Vec<crate::panels::AbilityTabEntry>>,
+    /// Companion HUD state (scoped per `GameData` instead of process-wide static).
+    companion_state: RwLock<crate::ext::companion::CompanionHudState>,
+    /// Alliance / Contact HUD state (scoped per `GameData` instead of process-wide static).
+    alliance_state: RwLock<crate::ext::alliance::AllianceHudState>,
     /// The Collections window's categories and items, once the host has read
     /// them from the install.
     collections: Mutex<Option<Arc<crate::collections::Collections>>>,
@@ -220,9 +266,19 @@ pub struct GameData {
     collection_query: Mutex<crate::collections::Query>,
 }
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 /// Disk cache path for a converted `.swf`, keyed by converter version (`v1`),
-/// movie stem, raw `.gfx` byte length, and 64-bit FNV-1a hash of the raw `.gfx`.
-fn swf_cache_path(stem: &str, raw_gfx: &[u8]) -> Option<std::path::PathBuf> {
+/// movie stem, raw `.gfx` byte length, 64-bit FNV-1a hash of the raw `.gfx`,
+/// and a fingerprint of any referenced `.dds` atlases.
+fn swf_cache_path(stem: &str, raw_gfx: &[u8], atlas_fingerprint: u64) -> Option<std::path::PathBuf> {
     if std::env::var("OPENHERO_NO_SWF_CACHE")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
@@ -232,16 +288,80 @@ fn swf_cache_path(stem: &str, raw_gfx: &[u8]) -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in raw_gfx {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
+    let hash = fnv1a_64(raw_gfx);
     Some(
         base.join("openhero")
             .join("swf-v1")
-            .join(format!("{stem}_{}_{hash:016x}.swf", raw_gfx.len())),
+            .join(format!("{stem}_{}_{hash:016x}_{atlas_fingerprint:016x}.swf", raw_gfx.len())),
     )
+}
+
+/// Scan tag `1009` entries in a Scaleform `.gfx` movie to collect referenced
+/// external picture file names for cache invalidation.
+fn collect_gfx_atlas_names(raw_gfx: &[u8]) -> Vec<String> {
+    let Some(magic) = raw_gfx.get(..3) else {
+        return Vec::new();
+    };
+    let Some(rest) = raw_gfx.get(8..) else {
+        return Vec::new();
+    };
+    let owned;
+    let body: &[u8] = match magic {
+        b"CFX" | b"CWS" => {
+            let Ok(v) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(rest, 64 << 20) else {
+                return Vec::new();
+            };
+            owned = v;
+            &owned
+        }
+        b"GFX" | b"FWS" => rest,
+        _ => return Vec::new(),
+    };
+    let Some(&first) = body.first() else {
+        return Vec::new();
+    };
+    let nbits = usize::from(first >> 3);
+    let mut at = (5 + 4 * nbits).div_ceil(8) + 4;
+    if body.len() < at {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    while at + 2 <= body.len() {
+        let header = u16::from_le_bytes([body[at], body[at + 1]]);
+        let code = header >> 6;
+        let mut len = usize::from(header & 0x3f);
+        let mut start = at + 2;
+        if len == 0x3f {
+            let Some(b) = body.get(start..start + 4).and_then(|s| s.try_into().ok()) else {
+                break;
+            };
+            len = u32::from_le_bytes(b) as usize;
+            start += 4;
+        }
+        let Some(end) = start.checked_add(len).filter(|&e| e <= body.len()) else {
+            break;
+        };
+        if code == 1009 {
+            let tag = &body[start..end];
+            if let Some(&orig_len) = tag.get(10) {
+                let name_at = 11 + usize::from(orig_len);
+                if let Some(&name_len) = tag.get(name_at)
+                    && let Some(name_bytes) = tag.get(name_at + 1..name_at + 1 + usize::from(name_len))
+                {
+                    let name = String::from_utf8_lossy(name_bytes).to_ascii_lowercase();
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        at = end;
+        if code == 0 {
+            break;
+        }
+    }
+    names.sort();
+    names
 }
 
 /// A running timer: when it ends, and its whole length in seconds.
@@ -341,15 +461,27 @@ pub struct Image {
 
 impl GameData {
     pub fn new(install: tor_vfs::Install) -> Arc<Self> {
+        Self::from_install(Arc::new(install))
+    }
+
+    /// Construct [`GameData`] sharing an existing `Arc<tor_vfs::Install>`
+    /// without opening a duplicate archive index.
+    pub fn from_install(install: Arc<tor_vfs::Install>) -> Arc<Self> {
         Arc::new(Self {
-            install: Arc::new(install),
+            install,
             prefetch: Arc::default(),
             prefetch_tx: Mutex::default(),
             language: Mutex::new("en-us".into()),
-            pictures: Mutex::default(),
-            movies: Mutex::default(),
+            custom_movies: Mutex::default(),
+            custom_assets: Mutex::default(),
+            pictures: Mutex::new(LruCache::new(PICTURE_CACHE_LIMIT)),
+            movies: Mutex::new(LruCache::new(MOVIE_CACHE_LIMIT)),
+            font_library_cache: OnceLock::new(),
+            swf_font_cache: OnceLock::new(),
+            colour_table_cache: OnceLock::new(),
             strings: Mutex::default(),
-            images: Mutex::default(),
+            base_images: Mutex::new(LruCache::new(IMAGE_CACHE_LIMIT)),
+            images: Mutex::new(LruCache::new(IMAGE_CACHE_LIMIT)),
             dynamic_images: Mutex::default(),
             abilities: Mutex::default(),
             effects: Mutex::default(),
@@ -369,12 +501,103 @@ impl GameData {
             disciplines: Mutex::default(),
             currencies: Mutex::default(),
             ability_tabs: Mutex::default(),
+            companion_state: RwLock::default(),
+            alliance_state: RwLock::default(),
             collections: Mutex::default(),
             collection_query: Mutex::default(),
         })
     }
 
+    fn normalize_asset_key(path: &str) -> String {
+        let mut s = path.trim().replace('\\', "/").to_ascii_lowercase();
+        if !s.starts_with('/') {
+            s.insert(0, '/');
+        }
+        s
+    }
+
+    /// Register a custom `.swf` or `.gfx` movie overlay checked before `.tor` archives.
+    pub fn register_custom_movie(&self, name: &str, bytes: Arc<Vec<u8>>) {
+        let norm = name.replace('\\', "/");
+        let file_name = norm.rsplit('/').next().unwrap_or(&norm);
+        let stem = file_name
+            .trim_end_matches(".gfx")
+            .trim_end_matches(".swf")
+            .to_ascii_lowercase();
+        if let Ok(mut map) = self.custom_movies.lock() {
+            map.insert(stem.clone(), bytes);
+        }
+        if let Ok(mut movies) = self.movies.lock() {
+            movies.remove(&stem);
+        }
+    }
+
+    /// Remove a previously registered custom movie overlay.
+    pub fn unregister_custom_movie(&self, name: &str) {
+        let norm = name.replace('\\', "/");
+        let file_name = norm.rsplit('/').next().unwrap_or(&norm);
+        let stem = file_name
+            .trim_end_matches(".gfx")
+            .trim_end_matches(".swf")
+            .to_ascii_lowercase();
+        if let Ok(mut map) = self.custom_movies.lock() {
+            map.remove(&stem);
+        }
+        if let Ok(mut movies) = self.movies.lock() {
+            movies.remove(&stem);
+        }
+    }
+
+    /// Register a custom raw asset (e.g. `/resources/gfx/icons/foo.dds` or
+    /// `gfx/icons/foo.dds`) checked before `.tor` archives, and invalidate
+    /// any cached images/pictures for it.
+    pub fn register_custom_asset(&self, path: &str, bytes: Arc<Vec<u8>>) {
+        let key = Self::normalize_asset_key(path);
+        let with_resources = if key.starts_with("/resources/") {
+            key.clone()
+        } else {
+            format!("/resources{key}")
+        };
+        if let Ok(mut map) = self.custom_assets.lock() {
+            map.insert(with_resources.clone(), bytes);
+        }
+        let rel = with_resources
+            .strip_prefix("/resources/")
+            .unwrap_or(&with_resources)
+            .to_string();
+        if let Ok(mut base) = self.base_images.lock() {
+            base.remove(&rel);
+        }
+        if let Ok(mut resized) = self.images.lock() {
+            let prefix = format!("{rel}:");
+            resized.retain_keys(|k| k != rel && !k.starts_with(&prefix));
+        }
+        if let Ok(mut pics) = self.pictures.lock() {
+            let file_name = rel.rsplit('/').next().unwrap_or(&rel);
+            pics.remove(file_name);
+        }
+    }
+
+    /// Remove a previously registered custom asset overlay.
+    pub fn unregister_custom_asset(&self, path: &str) {
+        let key = Self::normalize_asset_key(path);
+        let with_resources = if key.starts_with("/resources/") {
+            key
+        } else {
+            format!("/resources{key}")
+        };
+        if let Ok(mut map) = self.custom_assets.lock() {
+            map.remove(&with_resources);
+        }
+    }
+
     fn read(&self, path: &str) -> Option<Vec<u8>> {
+        let norm = Self::normalize_asset_key(path);
+        if let Ok(custom) = self.custom_assets.lock()
+            && let Some(bytes) = custom.get(&norm)
+        {
+            return Some((**bytes).clone());
+        }
         self.install
             .read(path)?
             .ok()
@@ -417,7 +640,8 @@ impl GameData {
     /// A movie as SWF bytes, by the name or archive path a movie or the HUD's
     /// code asks for (`bwaui_menubar`, `bwaui_textBox.swf`, `ui_hud.gfx`,
     /// `gfxfontlib.swf`, `/gfx/gfx_production/bwaui_space_overlay.gfx`).
-    /// Converted once and cached on disk keyed by raw `.gfx` length and hash.
+    /// Checks custom movie overlays first, then `.tor` archives (converted once
+    /// and cached on disk keyed by raw `.gfx` + referenced `.dds` atlas hashes).
     pub fn movie(&self, name: &str) -> Option<Arc<Vec<u8>>> {
         let norm = name.replace('\\', "/");
         let file_name = norm.rsplit('/').next().unwrap_or(&norm);
@@ -425,22 +649,29 @@ impl GameData {
             || file_name.eq_ignore_ascii_case("swtor_fonts.gfx")
             || file_name.eq_ignore_ascii_case("swtor_fonts.swf")
         {
-            if let Some(found) = self.movies.lock().ok()?.get("swtor_fonts") {
-                return found.clone();
-            }
-            let font_swf = self.font_library().map(Arc::new);
-            self.movies
-                .lock()
-                .ok()?
-                .insert("swtor_fonts".to_string(), font_swf.clone());
-            return font_swf;
+            return self.font_library_arc();
         }
         let stem = file_name
             .trim_end_matches(".gfx")
             .trim_end_matches(".swf")
             .to_ascii_lowercase();
+        if let Ok(custom) = self.custom_movies.lock()
+            && let Some(bytes) = custom.get(&stem)
+        {
+            let is_swf = matches!(bytes.get(..3), Some(b"FWS" | b"CWS"));
+            if is_swf {
+                return Some(bytes.clone());
+            }
+            if let Ok((swf, _)) = convert::convert(bytes, |p| self.picture(p)) {
+                let arc = Arc::new(swf);
+                if let Ok(mut movies) = self.movies.lock() {
+                    movies.insert(stem, arc.clone());
+                }
+                return Some(arc);
+            }
+        }
         if let Some(found) = self.movies.lock().ok()?.get(&stem) {
-            return found.clone();
+            return Some(found);
         }
         let full_candidate = if norm.starts_with("/resources/") {
             Some(norm.to_ascii_lowercase())
@@ -461,7 +692,8 @@ impl GameData {
             })
             .or_else(|| self.read(&format!("{GFX}/{stem}.gfx")));
         let converted = raw_bytes.and_then(|bytes| {
-            let cache_path = swf_cache_path(&stem, &bytes);
+            let atlas_fp = self.atlas_fingerprint(&bytes);
+            let cache_path = swf_cache_path(&stem, &bytes, atlas_fp);
             if let Some(path) = cache_path.as_ref()
                 && let Ok(cached) = std::fs::read(path)
                 && cached.len() >= 8
@@ -491,28 +723,96 @@ impl GameData {
                 }
             }
         });
-        self.movies.lock().ok()?.insert(stem, converted.clone());
+        if let Some(ref swf) = converted {
+            self.movies.lock().ok()?.insert(stem, swf.clone());
+        }
         converted
+    }
+
+    fn atlas_fingerprint(&self, raw_gfx: &[u8]) -> u64 {
+        let names = collect_gfx_atlas_names(raw_gfx);
+        let mut fp: u64 = 0xcbf2_9ce4_8422_2325;
+        for name in names {
+            for &b in name.as_bytes() {
+                fp ^= u64::from(b);
+                fp = fp.wrapping_mul(0x0100_0000_01b3);
+            }
+            if let Some(bytes) = self.read(&format!("{GFX}/{name}")) {
+                let len_bytes = (bytes.len() as u64).to_le_bytes();
+                let h = fnv1a_64(&bytes).to_le_bytes();
+                for b in len_bytes.into_iter().chain(h) {
+                    fp ^= u64::from(b);
+                    fp = fp.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        fp
+    }
+
+    /// SWTOR's shared font library (`/resources/gfx/fonts/swtor_fonts.gfx`),
+    /// converted to a plain SWF, cached in memory (`OnceLock`) and on disk.
+    pub fn font_library_arc(&self) -> Option<Arc<Vec<u8>>> {
+        self.font_library_cache
+            .get_or_init(|| {
+                let bytes = self.read(FONT_LIBRARY)?;
+                let cache_path = swf_cache_path("swtor_fonts", &bytes, 0);
+                if let Some(path) = cache_path.as_ref()
+                    && let Ok(cached) = std::fs::read(path)
+                    && cached.len() >= 8
+                    && (&cached[..3] == b"FWS" || &cached[..3] == b"CWS")
+                {
+                    return Some(Arc::new(cached));
+                }
+                match convert::convert(&bytes, |_| None) {
+                    Ok((swf, _)) => {
+                        if let Some(path) = cache_path.as_ref() {
+                            if let Some(parent) = path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            let tmp = path.with_extension("swf.tmp");
+                            if std::fs::write(&tmp, &swf).is_ok() {
+                                let _ = std::fs::rename(&tmp, path);
+                            }
+                        }
+                        Some(Arc::new(swf))
+                    }
+                    Err(error) => {
+                        eprintln!("flash hud: swtor_fonts did not convert: {error}");
+                        None
+                    }
+                }
+            })
+            .clone()
     }
 
     /// SWTOR's shared font library (`/resources/gfx/fonts/swtor_fonts.gfx`),
     /// converted to a plain SWF so Ruffle can register its `DefineFont3` tags.
     pub fn font_library(&self) -> Option<Vec<u8>> {
-        let bytes = self.read(FONT_LIBRARY)?;
-        match convert::convert(&bytes, |_| None) {
-            Ok((swf, _)) => Some(swf),
-            Err(error) => {
-                eprintln!("flash hud: swtor_fonts did not convert: {error}");
-                None
-            }
-        }
+        self.font_library_arc().map(|a| (*a).clone())
+    }
+
+    /// Parsed `DefineFont2`/`DefineFont3` font cache from `swtor_fonts.gfx`,
+    /// shared across all `Player` instances.
+    pub fn swf_font_cache(&self) -> Option<Arc<ruffle_core::SwfFontCache>> {
+        self.swf_font_cache
+            .get_or_init(|| {
+                let swf = self.font_library_arc()?;
+                match ruffle_core::SwfFontCache::from_swf_bytes(&swf) {
+                    Ok(cache) => Some(Arc::new(cache)),
+                    Err(error) => {
+                        eprintln!("flash hud: swtor_fonts SwfFontCache failed: {error}");
+                        None
+                    }
+                }
+            })
+            .clone()
     }
 
     /// A texture sheet's pixels, by the file name a movie asks for.
     fn picture(&self, name: &str) -> Option<Arc<Picture>> {
         let name = name.to_ascii_lowercase();
         if let Some(found) = self.pictures.lock().ok()?.get(&name) {
-            return found.clone();
+            return Some(found);
         }
         let decoded = self
             .read(&format!("{GFX}/{name}"))
@@ -524,20 +824,20 @@ impl GameData {
                     rgba: d.rgba,
                 })
             });
-        self.pictures.lock().ok()?.insert(name, decoded.clone());
+        if let Some(ref pic) = decoded {
+            self.pictures.lock().ok()?.insert(name, pic.clone());
+        }
         decoded
     }
 
-    /// Release decoded texture atlases and converted movie buffers once the
-    /// initial HUD movies are loaded. Ability icons stay cached in `images`.
+    /// Trim startup caches to a smaller warm LRU working set rather than
+    /// wiping shared atlases and movies needed by lazy panels.
     pub fn clear_startup_caches(&self) {
         if let Ok(mut pictures) = self.pictures.lock() {
-            pictures.clear();
-            pictures.shrink_to_fit();
+            pictures.trim_to(16);
         }
         if let Ok(mut movies) = self.movies.lock() {
-            movies.clear();
-            movies.shrink_to_fit();
+            movies.trim_to(32);
         }
     }
 
@@ -577,15 +877,14 @@ impl GameData {
             }
             return None;
         }
-        if let Some(found) = self.images.lock().ok()?.get(address) {
-            return found;
+        let (w, h) = parsed.target_size;
+        let variant_key = format!("{}:{w},{h}", parsed.path);
+        if let Some(found) = self.images.lock().ok()?.get(&variant_key) {
+            return Some(found);
         }
-        let made = self.load_image_parsed(&parsed);
-        self.images
-            .lock()
-            .ok()?
-            .insert(address.to_string(), made.clone());
-        made
+        let made = self.load_image_parsed(&parsed)?;
+        self.images.lock().ok()?.insert(variant_key, made.clone());
+        Some(made)
     }
 
     /// Every `img://` address the HUD has asked for so far, with the size
@@ -597,7 +896,7 @@ impl GameData {
         let mut out: Vec<_> = images
             .entries
             .iter()
-            .map(|(k, (v, _))| (k.clone(), v.as_ref().map(|i| (i.width, i.height))))
+            .map(|(k, (v, _))| (k.clone(), Some((v.width, v.height))))
             .collect();
         out.sort();
         out
@@ -607,37 +906,39 @@ impl GameData {
         if parsed.is_render_target {
             return None;
         }
-        // A picture the worker has already decoded only needs its size.
-        if let Some(base) = self
+        let base = if let Some(cached) = self.base_images.lock().ok()?.get(&parsed.path) {
+            cached
+        } else if let Some(prefetched) = self
             .prefetch
             .lock()
             .ok()
             .and_then(|state| state.done.get(&parsed.path).cloned())
         {
-            let (w, h) = parsed.target_size;
-            return Some(if w > 0 && h > 0 && (w, h) != (base.width, base.height) {
-                Arc::new(resize(&base, w, h))
-            } else {
-                base
-            });
-        }
-        // A collection item's plate picture: the store's pictures are not in
-        // the install, so the item's own icon stands in.
-        let path = self
-            .collections()
-            .and_then(|c| c.plate_icon_for(&parsed.path))
-            .map(|icon| format!("gfx/icons/{}.dds", icon.to_ascii_lowercase()))
-            .unwrap_or_else(|| parsed.path.clone());
-        let bytes = self.read(&format!("/resources/{path}"))?;
-        let image = decode_texture_rgba(&bytes, &path)?;
+            if let Ok(mut cache) = self.base_images.lock() {
+                cache.insert(parsed.path.clone(), prefetched.clone());
+            }
+            prefetched
+        } else {
+            // A collection item's plate picture: the store's pictures are not in
+            // the install, so the item's own icon stands in.
+            let path = self
+                .collections()
+                .and_then(|c| c.plate_icon_for(&parsed.path))
+                .map(|icon| format!("gfx/icons/{}.dds", icon.to_ascii_lowercase()))
+                .unwrap_or_else(|| parsed.path.clone());
+            let bytes = self.read(&format!("/resources/{path}"))?;
+            let decoded = Arc::new(decode_texture_rgba(&bytes, &path)?);
+            if let Ok(mut cache) = self.base_images.lock() {
+                cache.insert(parsed.path.clone(), decoded.clone());
+            }
+            decoded
+        };
         let (w, h) = parsed.target_size;
-        Some(Arc::new(
-            if w > 0 && h > 0 && (w, h) != (image.width, image.height) {
-                resize(&image, w, h)
-            } else {
-                image
-            },
-        ))
+        Some(if w > 0 && h > 0 && (w, h) != (base.width, base.height) {
+            Arc::new(resize(&base, w, h))
+        } else {
+            base
+        })
     }
 
     /// Put an ability on the HUD under `id`, the number the host sends in
@@ -645,7 +946,7 @@ impl GameData {
     pub fn set_ability(&self, id: u32, ability: Ability) {
         self.prefetch_images([ability.icon.clone()]);
         if let Ok(mut abilities) = self.abilities.lock() {
-            abilities.insert(id, ability);
+            abilities.insert(id, Arc::new(ability));
         }
     }
 
@@ -685,21 +986,28 @@ impl GameData {
 
     pub fn set_missions(&self, missions: Vec<crate::panels::MissionEntry>) {
         if let Ok(mut guard) = self.missions.lock() {
-            *guard = missions;
+            *guard = missions.into_iter().map(Arc::new).collect();
         }
     }
 
     pub fn missions(&self) -> Vec<crate::panels::MissionEntry> {
-        self.missions.lock().map(|g| g.clone()).unwrap_or_default()
+        self.missions
+            .lock()
+            .map(|g| g.iter().map(|m| (**m).clone()).collect())
+            .unwrap_or_default()
     }
 
-    pub fn mission(&self, id: u32) -> Option<crate::panels::MissionEntry> {
+    pub fn mission_arc(&self, id: u32) -> Option<Arc<crate::panels::MissionEntry>> {
         self.missions
             .lock()
             .ok()?
             .iter()
             .find(|m| m.id == id)
             .cloned()
+    }
+
+    pub fn mission(&self, id: u32) -> Option<crate::panels::MissionEntry> {
+        self.mission_arc(id).map(|m| (*m).clone())
     }
 
     pub fn set_map_info(&self, info: crate::panels::MapInfo) {
@@ -728,15 +1036,19 @@ impl GameData {
     pub fn set_item(&self, item: crate::panels::ItemEntry) {
         self.prefetch_images([item.icon.clone()]);
         if let Ok(mut guard) = self.items.lock() {
-            guard.insert(item.id, item);
+            guard.insert(item.id, Arc::new(item));
         }
     }
 
-    pub fn item(&self, id: u32) -> Option<crate::panels::ItemEntry> {
+    pub fn item_arc(&self, id: u32) -> Option<Arc<crate::panels::ItemEntry>> {
         if id >= crate::collections::PIECE_ID_BASE {
-            return self.collection_piece(id);
+            return self.collection_piece(id).map(Arc::new);
         }
         self.items.lock().ok()?.get(&id).cloned()
+    }
+
+    pub fn item(&self, id: u32) -> Option<crate::panels::ItemEntry> {
+        self.item_arc(id).map(|it| (*it).clone())
     }
 
     pub fn set_item_sell_value(&self, id: u32, sell_value: u32) {
@@ -835,7 +1147,7 @@ impl GameData {
         self.prefetch_images(slots.iter().map(|(_, it)| it.icon.clone()));
         if let Ok(mut items) = self.items.lock() {
             for (_, it) in &slots {
-                items.insert(it.id, it.clone());
+                items.insert(it.id, Arc::new(it.clone()));
             }
         }
         if let Ok(mut guard) = self.equipped_slots.lock() {
@@ -910,8 +1222,61 @@ impl GameData {
     }
 
     /// The ability the host put on the HUD under `id`.
-    pub fn ability(&self, id: u32) -> Option<Ability> {
+    pub fn ability_arc(&self, id: u32) -> Option<Arc<Ability>> {
         self.abilities.lock().ok()?.get(&id).cloned()
+    }
+
+    /// The ability the host put on the HUD under `id`.
+    pub fn ability(&self, id: u32) -> Option<Ability> {
+        self.ability_arc(id).map(|a| (*a).clone())
+    }
+
+    pub fn companion_state(&self) -> crate::ext::companion::CompanionHudState {
+        self.companion_state
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_companion_state(&self, next: crate::ext::companion::CompanionHudState) {
+        if let Ok(mut guard) = self.companion_state.write() {
+            *guard = next;
+        }
+    }
+
+    pub fn toggle_companion_quickbar(&self, set_opt: Option<bool>) -> bool {
+        let Ok(mut guard) = self.companion_state.write() else {
+            return false;
+        };
+        guard.quickbar_expanded = set_opt.unwrap_or(!guard.quickbar_expanded);
+        guard.quickbar_expanded
+    }
+
+    pub fn with_companion_state<R>(
+        &self,
+        f: impl FnOnce(&crate::ext::companion::CompanionHudState) -> R,
+    ) -> Option<R> {
+        self.companion_state.read().ok().map(|s| f(&s))
+    }
+
+    pub fn alliance_state(&self) -> crate::ext::alliance::AllianceHudState {
+        self.alliance_state
+            .read()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_alliance_state(&self, next: crate::ext::alliance::AllianceHudState) {
+        if let Ok(mut guard) = self.alliance_state.write() {
+            *guard = next;
+        }
+    }
+
+    pub fn with_alliance_state<R>(
+        &self,
+        f: impl FnOnce(&crate::ext::alliance::AllianceHudState) -> R,
+    ) -> Option<R> {
+        self.alliance_state.read().ok().map(|s| f(&s))
     }
 
     /// Record or remove (`None`) an active effect for `as.GetsEffect`.
@@ -1051,7 +1416,17 @@ impl GameData {
     }
 
     /// The colour table as the HUD wants it: name, hex, name, hex.
+    /// Cached once in `OnceLock` on `GameData` so PBUK bucket scanning never repeats.
+    pub fn colour_table_slice(&self) -> &[String] {
+        self.colour_table_cache.get_or_init(|| self.compute_colour_table())
+    }
+
+    /// The colour table as the HUD wants it: name, hex, name, hex.
     pub fn colour_table(&self) -> Vec<String> {
+        self.colour_table_slice().to_vec()
+    }
+
+    fn compute_colour_table(&self) -> Vec<String> {
         let Some(fields) = self.colour_object() else {
             return Vec::new();
         };

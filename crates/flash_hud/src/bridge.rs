@@ -16,11 +16,14 @@ use crate::options::{
     user_profiles_dir,
 };
 
+/// Maximum number of queued host commands retained on [`Bridge`].
+pub(crate) const MAX_BRIDGE_COMMANDS: usize = 4096;
+
 /// The game's side of the HUD's calls, shared with the external interface.
 pub(crate) struct Bridge {
     pub(crate) game: Arc<GameData>,
     pub(crate) options: OpenHeroOptions,
-    pub(crate) colours: Option<Vec<String>>,
+    pub(crate) colours_value: Option<Value>,
     pub(crate) in_conversation: bool,
     /// Pending GUI profile options edited via SWTOR's Interface Editor:
     /// `(bucket, option) -> serialized value`.
@@ -37,6 +40,9 @@ pub(crate) struct Bridge {
     pub(crate) language: String,
     /// Global screen-space scale factor set via `_root.setNameplatesScreenScale`.
     pub(crate) nameplates_screen_scale: f64,
+    /// Active HUD viewport dimensions for `getsScreenWidth` / `getsScreenHeight`.
+    pub(crate) viewport_width: f64,
+    pub(crate) viewport_height: f64,
     /// Movie variables cached by `fscommand("setVarAndCache", ...)`.
     pub(crate) cached_vars: HashMap<String, Value>,
     /// Pending `(var_path, value)` writes queued by `fscommand("setVarAndCache", ...)`.
@@ -49,9 +55,16 @@ pub(crate) struct Bridge {
     pub(crate) calls: HashMap<String, u32>,
     /// Commands for the host to act on, oldest first (see [`FORWARDED`]).
     pub(crate) commands: Vec<(String, Vec<Value>)>,
+    /// Number of commands dropped due to [`MAX_BRIDGE_COMMANDS`] cap.
+    pub(crate) commands_dropped: u64,
+    /// Bridge-scoped front-end answer overrides (`FA-08`).
+    pub(crate) answers: HashMap<String, Value>,
+    pub(crate) answerer: Option<crate::front_end::Answerer>,
     /// The dragger asked the host for the icon it is to carry
     /// (`cmdDragIconBegin`); the HUD holds the mouse until it comes.
     pub(crate) drag_begun: bool,
+    /// True while a Flash icon drag is active (`IN-03`).
+    pub(crate) is_dragging: bool,
     /// The HUD listens for clicks in the game world
     /// (`MouseManager.registerForGameClicks` -> `cmdRegisterGameMouseInterest`).
     pub(crate) game_mouse_interest: bool,
@@ -124,22 +137,131 @@ pub const FORWARDED: &[&str] = &[
 ];
 
 impl Bridge {
-    pub(crate) fn answer(&mut self, name: &str, args: &[Value]) -> Value {
-        let count = if let Some(c) = self.calls.get_mut(name) {
-            *c += 1;
-            *c
+    pub(crate) fn new(game: Arc<GameData>) -> Self {
+        Self {
+            game,
+            options: OpenHeroOptions::default(),
+            colours_value: None,
+            in_conversation: false,
+            profile_edits: std::collections::BTreeMap::new(),
+            pending_gui_options: Vec::new(),
+            pending_profile_saved: None,
+            pending_profile_load: None,
+            language: "en-us".to_string(),
+            nameplates_screen_scale: 1.0,
+            viewport_width: 1920.0,
+            viewport_height: 1080.0,
+            cached_vars: HashMap::new(),
+            pending_var_sets: Vec::new(),
+            fs_commands: Vec::new(),
+            to_load: None,
+            loaded: 0,
+            calls: HashMap::new(),
+            commands: Vec::new(),
+            commands_dropped: 0,
+            answers: HashMap::new(),
+            answerer: None,
+            drag_begun: false,
+            is_dragging: false,
+            game_mouse_interest: false,
+            drag_ended: false,
+        }
+    }
+
+    pub(crate) fn set_viewport_size(&mut self, width: u32, height: u32) {
+        self.viewport_width = f64::from(width.max(1));
+        self.viewport_height = f64::from(height.max(1));
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.is_dragging
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_answer(&mut self, key: &str, value: Value) {
+        if matches!(value, Value::Undefined) {
+            self.answers.remove(key);
         } else {
-            self.calls.insert(name.to_string(), 1);
-            1
+            self.answers.insert(key.to_string(), value);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_answers_batch(
+        &mut self,
+        entries: impl IntoIterator<Item = (String, Value)>,
+    ) {
+        for (key, value) in entries {
+            if matches!(value, Value::Undefined) {
+                self.answers.remove(&key);
+            } else {
+                self.answers.insert(key, value);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_answerer(
+        &mut self,
+        answerer: impl FnMut(&str, &[Value]) -> Option<Value> + Send + 'static,
+    ) {
+        self.answerer = Some(Box::new(answerer));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clear_answerer(&mut self) {
+        self.answerer = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clear_front_end_overrides(&mut self) {
+        self.answers.clear();
+        self.answerer = None;
+        crate::front_end::clear_front_end_overrides();
+    }
+
+    fn push_command(&mut self, name: &str, args: &[Value]) {
+        if self.commands.len() >= MAX_BRIDGE_COMMANDS {
+            self.commands_dropped += 1;
+            if self.commands_dropped == 1 || self.commands_dropped.is_multiple_of(1024) {
+                eprintln!(
+                    "flash hud: bridge command queue full ({MAX_BRIDGE_COMMANDS}), dropped {} command(s) (latest: {name})",
+                    self.commands_dropped
+                );
+            }
+            return;
+        }
+        self.commands.push((name.to_string(), args.to_vec()));
+    }
+
+    pub(crate) fn answer(&mut self, name: &str, args: &[Value]) -> Value {
+        static TRACK_CALLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let track_calls = *TRACK_CALLS
+            .get_or_init(|| cfg!(debug_assertions) || std::env::var_os("OPENHERO_FLASH_CALLS").is_some());
+        let count = if track_calls {
+            if let Some(c) = self.calls.get_mut(name) {
+                *c += 1;
+                *c
+            } else {
+                self.calls.insert(name.to_string(), 1);
+                1
+            }
+        } else {
+            0
         };
         if matches!(
             name,
             "cmdDragIconBegin" | "cmdDragIconBeginWithAdditionalID" | "cmdDragCrewSkillBegin"
         ) {
             self.drag_begun = true;
+            self.is_dragging = true;
         }
-        if matches!(name, "cmdDragIconEnd" | "cmdDragIconClear") {
+        if matches!(
+            name,
+            "cmdDragIconEnd" | "cmdDragIconClear" | "handleDroppedOntoSelf"
+        ) {
             self.drag_ended = true;
+            self.is_dragging = false;
         }
         if name == "cmdRegisterGameMouseInterest" {
             self.game_mouse_interest = matches!(args.first(), Some(Value::Bool(true)))
@@ -150,7 +272,8 @@ impl Bridge {
         // comes (an empty text logs every call).
         static FLASH_CALLS_FILTER: std::sync::OnceLock<Option<String>> =
             std::sync::OnceLock::new();
-        let traced = count <= 3
+        let traced = track_calls
+            && count <= 3
             && FLASH_CALLS_FILTER
                 .get_or_init(|| {
                     std::env::var("OPENHERO_FLASH_CALLS")
@@ -167,21 +290,49 @@ impl Bridge {
     }
 
     fn answer_call(&mut self, name: &str, args: &[Value]) -> Value {
+        if matches!(name, "cmdSetOptionValue" | "cmdOptionPreChangeCallback")
+            && crate::options::route_option_command(name, args)
+        {
+            return Value::Undefined;
+        }
         if ext::should_forward_command(name) || crate::front_end::forwarded(name) {
-            self.commands.push((name.to_string(), args.to_vec()));
+            self.push_command(name, args);
+        }
+        if let Some(mut answerer) = self.answerer.take() {
+            let res = answerer(name, args);
+            if self.answerer.is_none() {
+                self.answerer = Some(answerer);
+            }
+            if let Some(answer) = res {
+                return answer;
+            }
+        }
+        if let Some(answer) = crate::front_end::lookup_answer_map(&self.answers, name, args) {
+            return answer;
         }
         if let Some(answer) = crate::front_end::host_answer(name, args) {
             return answer;
         }
-        let number = |i: usize| match args.get(i) {
-            Some(Value::Number(n)) => Some(*n),
-            _ => None,
-        };
+        let number = |i: usize| ext::arg_f64(args, i);
+        let arg_u32 = |i: usize| ext::arg_u32(args, i);
         match name {
             "getsGUIColorTable" => {
-                let colours = self.colours.get_or_insert_with(|| self.game.colour_table());
-                Value::List(colours.iter().cloned().map(Value::String).collect())
+                if let Some(cached) = &self.colours_value {
+                    return cached.clone();
+                }
+                let built = Value::List(
+                    self.game
+                        .colour_table_slice()
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                );
+                self.colours_value = Some(built.clone());
+                built
             }
+            "getsScreenWidth" => Value::Number(self.viewport_width),
+            "getsScreenHeight" => Value::Number(self.viewport_height),
             "guiIsPreferencesWindowEnabled" => Value::Bool(true),
             "guiIsVendorEnabled" => Value::Bool(self.game.vendor_open()),
             "cmdActivateVirtualRoom" => {
@@ -202,12 +353,12 @@ impl Bridge {
                     Some(Value::Number(n)) => Some(*n != 0.0),
                     _ => None,
                 };
-                Value::Bool(ext::companion::toggle_quickbar(set_opt))
+                Value::Bool(self.game.toggle_companion_quickbar(set_opt))
             }
             "getsInConversation" => Value::Bool(self.in_conversation),
             "getsOptionDescriptionData" => option_description_data(&self.game, &self.options),
             "cmdGuiNumberOfComponentsToLoad" => {
-                self.to_load = number(0).map(|n| n as u32);
+                self.to_load = arg_u32(0);
                 Value::Undefined
             }
             "cmdGuiNumberOfComponentsLoaded" => {
@@ -217,29 +368,29 @@ impl Bridge {
             // Cooldowns, in seconds, by the timer id a slot was given. The
             // HUD draws the sweep from time left over the whole length.
             "getsCooldownTimeRemaining" => Value::Number(
-                number(0)
-                    .and_then(|id| self.game.timer(id as u32))
+                arg_u32(0)
+                    .and_then(|id| self.game.timer(id))
                     .map_or(0.0, |t| t.remaining()),
             ),
             "getsCooldownDuration" => Value::Number(
-                number(0)
-                    .and_then(|id| self.game.timer(id as u32))
+                arg_u32(0)
+                    .and_then(|id| self.game.timer(id))
                     .map_or(0.0, |t| t.duration),
             ),
             "getsGCDTimeRemaining" => Value::Number(self.game.gcd().map_or(0.0, |t| t.remaining())),
             // `GetsGeneral.getsLocalizedString(table, index)`: a string of a
             // GUI table, such as the word character select's Delete dialog
             // wants typed (`str.gui.characterselect`, 2: "DELETE").
-            "getsLocalizedString" => match (args.first(), number(1)) {
+            "getsLocalizedString" => match (args.first(), arg_u32(1)) {
                 (Some(Value::String(table)), Some(id)) => {
-                    Value::String(self.game.string(table, id as u32).unwrap_or_default())
+                    Value::String(self.game.string(table, id).unwrap_or_default())
                 }
                 _ => ext::dispatch_query(&self.game, name, args).unwrap_or(Value::Undefined),
             },
-            "cmdLocalizedString" => match (args.first(), number(1)) {
+            "cmdLocalizedString" => match (args.first(), arg_u32(1)) {
                 (Some(Value::String(table)), Some(id)) => self
                     .game
-                    .string(table, id as u32)
+                    .string(table, id)
                     .map_or(Value::Undefined, Value::String),
                 _ => ext::dispatch_query(&self.game, name, args).unwrap_or(Value::Undefined),
             },
@@ -273,7 +424,7 @@ impl Bridge {
                     Value::String(format!("{hours:02}:{mins:02}"))
                 }
             }
-            "getsKeyCodeLocalizedName" => match number(0).map(|n| n as u32) {
+            "getsKeyCodeLocalizedName" => match arg_u32(0) {
                 Some(0) | None => Value::String(String::new()),
                 Some(code) => Value::String(key_code_name(code)),
             },
@@ -282,11 +433,11 @@ impl Bridge {
                 Value::Number(self.game.missions().len() as f64),
                 Value::Number(25.0),
             ]),
-            "getsQuestTracked" => number(0)
-                .and_then(|id| self.game.mission(id as u32))
+            "getsQuestTracked" => arg_u32(0)
+                .and_then(|id| self.game.mission_arc(id))
                 .map_or(Value::Bool(false), |m| Value::Bool(m.is_tracked)),
-            "getsQuestJournalDetails" => number(0)
-                .and_then(|id| self.game.mission(id as u32))
+            "getsQuestJournalDetails" => arg_u32(0)
+                .and_then(|id| self.game.mission_arc(id))
                 .map_or(Value::Undefined, |m| m.journal_details_value()),
             "getsQuestCanAbandon" => Value::Bool(true),
             "getsQuestCanReset" => Value::Bool(false),
@@ -625,7 +776,11 @@ pub(crate) struct Game(pub(crate) Rc<RefCell<Bridge>>);
 
 impl ExternalInterfaceProvider for Game {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
-        self.0.borrow_mut().answer(name, args)
+        let Ok(mut bridge) = self.0.try_borrow_mut() else {
+            eprintln!("flash hud: re-entrant ExternalInterface.call({name}) skipped");
+            return Value::Undefined;
+        };
+        bridge.answer(name, args)
     }
 
     fn on_callback_available(&self, _name: &str) {}
@@ -645,28 +800,7 @@ mod tests {
         let _ = std::fs::create_dir_all(dir.join("Assets"));
         let install = tor_vfs::Install::open(&dir).expect("empty test install");
         let game = GameData::new(install);
-        let mut bridge = Bridge {
-            game: game.clone(),
-            options: OpenHeroOptions::default(),
-            colours: None,
-            in_conversation: false,
-            profile_edits: std::collections::BTreeMap::new(),
-            pending_gui_options: Vec::new(),
-            pending_profile_saved: None,
-            pending_profile_load: None,
-            language: "en-us".to_string(),
-            nameplates_screen_scale: 1.0,
-            cached_vars: HashMap::new(),
-            pending_var_sets: Vec::new(),
-            fs_commands: Vec::new(),
-            to_load: None,
-            loaded: 0,
-            calls: HashMap::new(),
-            commands: Vec::new(),
-            drag_begun: false,
-            game_mouse_interest: false,
-            drag_ended: false,
-        };
+        let mut bridge = Bridge::new(game.clone());
 
         assert_eq!(bridge.answer("guiIsVendorEnabled", &[]), Value::Bool(false));
         game.set_vendor_open(true);

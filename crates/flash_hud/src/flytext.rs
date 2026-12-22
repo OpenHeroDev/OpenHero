@@ -172,11 +172,17 @@ pub struct EvaluatedFlytext {
     pub color: [f32; 4],
 }
 
+use std::collections::VecDeque;
+
+/// Maximum number of active flytext entries retained at once.
+pub const MAX_FLYTEXT_ENTRIES: usize = 64;
+
 /// Container and animator for active `SF_GFx_TextRenderer` flytext items.
 #[derive(Debug, Default)]
 pub struct FlytextQueue {
     next_id: u64,
-    entries: Vec<FlytextEntry>,
+    entries: VecDeque<FlytextEntry>,
+    eval_buf: Vec<EvaluatedFlytext>,
 }
 
 impl FlytextQueue {
@@ -207,7 +213,10 @@ impl FlytextQueue {
             | FlytextChannel::Status
             | FlytextChannel::Experience => 0.0,
         };
-        self.entries.push(FlytextEntry {
+        if self.entries.len() >= MAX_FLYTEXT_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(FlytextEntry {
             id,
             text: text.into(),
             kind,
@@ -256,48 +265,67 @@ impl FlytextQueue {
     }
 
     /// Evaluate animated screen offsets, scale pop, outline strength, and fade alpha
-    /// for all active items.
-    pub fn evaluate(&self) -> Vec<EvaluatedFlytext> {
-        self.entries
-            .iter()
-            .map(|e| {
-                let t = (e.age / e.duration.max(0.01)).clamp(0.0, 1.0);
-                let channel = e.kind.channel();
-                let (drift_x, drift_y) = match channel {
-                    FlytextChannel::IncomingDamage => (-18.0 * t, 28.0 * t - 24.0 * (1.0 - t)),
-                    FlytextChannel::Status => (0.0, -48.0 * t - 18.0),
-                    FlytextChannel::Experience => (0.0, -82.0 * t),
-                    FlytextChannel::OutgoingDamage | FlytextChannel::Healing => (0.0, -68.0 * t),
-                };
-                let scale = if t < 0.14 {
-                    0.75 + (t / 0.14) * 0.45
-                } else if t < 0.28 {
-                    1.20 - ((t - 0.14) / 0.14) * 0.20
-                } else {
-                    1.0
-                };
-                let alpha = if t > 0.65 {
-                    1.0 - (t - 0.65) / 0.35
-                } else {
-                    1.0
-                };
-                let clamped_alpha = alpha.clamp(0.0, 1.0);
-                let mut color = e.kind.color();
-                color[3] *= clamped_alpha;
-                EvaluatedFlytext {
+    /// for all active items into a persistent internal buffer.
+    pub fn evaluate(&mut self) -> &[EvaluatedFlytext] {
+        let len = self.entries.len();
+        for (i, e) in self.entries.iter().enumerate() {
+            let t = (e.age / e.duration.max(0.01)).clamp(0.0, 1.0);
+            let channel = e.kind.channel();
+            let (drift_x, drift_y) = match channel {
+                FlytextChannel::IncomingDamage => (-18.0 * t, 28.0 * t - 24.0 * (1.0 - t)),
+                FlytextChannel::Status => (0.0, -48.0 * t - 18.0),
+                FlytextChannel::Experience => (0.0, -82.0 * t),
+                FlytextChannel::OutgoingDamage | FlytextChannel::Healing => (0.0, -68.0 * t),
+            };
+            let scale = if t < 0.14 {
+                0.75 + (t / 0.14) * 0.45
+            } else if t < 0.28 {
+                1.20 - ((t - 0.14) / 0.14) * 0.20
+            } else {
+                1.0
+            };
+            let alpha = if t > 0.65 {
+                1.0 - (t - 0.65) / 0.35
+            } else {
+                1.0
+            };
+            let clamped_alpha = alpha.clamp(0.0, 1.0);
+            let mut color = e.kind.color();
+            color[3] *= clamped_alpha;
+            let screen_offset_x = e.horizontal_offset + drift_x;
+            let screen_offset_y = drift_y;
+            let base_font_size = e.kind.base_size();
+            let font_size = base_font_size * scale;
+            let outline_alpha = clamped_alpha * 0.90;
+
+            if let Some(slot) = self.eval_buf.get_mut(i) {
+                slot.text.clone_from(&e.text);
+                slot.channel = channel;
+                slot.world_pos = e.world_pos;
+                slot.screen_offset_x = screen_offset_x;
+                slot.screen_offset_y = screen_offset_y;
+                slot.font_size = font_size;
+                slot.base_font_size = base_font_size;
+                slot.pop_scale = scale;
+                slot.outline_alpha = outline_alpha;
+                slot.color = color;
+            } else {
+                self.eval_buf.push(EvaluatedFlytext {
                     text: e.text.clone(),
                     channel,
                     world_pos: e.world_pos,
-                    screen_offset_x: e.horizontal_offset + drift_x,
-                    screen_offset_y: drift_y,
-                    font_size: e.kind.base_size() * scale,
-                    base_font_size: e.kind.base_size(),
+                    screen_offset_x,
+                    screen_offset_y,
+                    font_size,
+                    base_font_size,
                     pop_scale: scale,
-                    outline_alpha: clamped_alpha * 0.90,
+                    outline_alpha,
                     color,
-                }
-            })
-            .collect()
+                });
+            }
+        }
+        self.eval_buf.truncate(len);
+        &self.eval_buf
     }
 }
 

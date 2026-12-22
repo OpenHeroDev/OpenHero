@@ -45,6 +45,43 @@ pub fn extract_ttf(
     ))
 }
 
+/// Extract both Regular and Bold (non-italic) TTF fonts for `family` in a
+/// single SWF decompression and parse pass.
+pub fn extract_ttf_pair(swf_bytes: &[u8], family: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let buf = swf::decompress_swf(swf_bytes).map_err(|e| e.to_string())?;
+    let parsed = swf::parse_swf(&buf).map_err(|e| e.to_string())?;
+    let encoding = SwfStr::encoding_for_version(parsed.header.version());
+    let mut regular = None;
+    let mut bold = None;
+    for tag in parsed.tags {
+        let Tag::DefineFont2(font) = tag else {
+            continue;
+        };
+        if font.glyphs.is_empty() || font.flags.contains(FontFlag::IS_ITALIC) {
+            continue;
+        }
+        let name = font.name.to_string_lossy(encoding);
+        if !name.eq_ignore_ascii_case(family) {
+            continue;
+        }
+        if font.flags.contains(FontFlag::IS_BOLD) {
+            if bold.is_none() {
+                bold = Some(encode_ttf(&font, &name)?);
+            }
+        } else if regular.is_none() {
+            regular = Some(encode_ttf(&font, &name)?);
+        }
+        if regular.is_some() && bold.is_some() {
+            break;
+        }
+    }
+    match (regular, bold) {
+        (Some(r), Some(b)) => Ok((r, b)),
+        (None, _) => Err(format!("font \"{family}\" (Regular) not found in font library")),
+        (_, None) => Err(format!("font \"{family}\" (Bold) not found in font library")),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Pt {
     x: i16,
@@ -419,8 +456,17 @@ fn encode_ttf(font: &swf::Font<'_>, family: &str) -> Result<Vec<u8>, String> {
         put_u16(&mut maxp_table, 0);
     }
 
-    // Build `OS/2` (version 4, 96 bytes).
-    let os2_table = build_os2(ascent, descent, leading, bold, italic);
+    // Build `OS/2` (version 4, 96 bytes) with actual character bounds.
+    let (first_char, last_char) = glyphs
+        .iter()
+        .filter_map(|g| g.code.filter(|&c| c < 0xFFFF))
+        .fold((u16::MAX, 0u16), |(lo, hi), c| (lo.min(c), hi.max(c)));
+    let (first_char, last_char) = if first_char <= last_char {
+        (first_char, last_char)
+    } else {
+        (0x0020, 0x0020)
+    };
+    let os2_table = build_os2(ascent, descent, leading, bold, italic, first_char, last_char);
 
     // Build `name`.
     let subfamily = match (bold, italic) {
@@ -455,6 +501,12 @@ fn encode_ttf(font: &swf::Font<'_>, family: &str) -> Result<Vec<u8>, String> {
         (*b"name", name_table),
         (*b"post", post_table),
     ];
+    if let Some(layout) = &font.layout
+        && !layout.kerning.is_empty()
+        && let Some(kern_table) = build_kern(&glyphs, &layout.kerning, font.version)
+    {
+        tables.push((*b"kern", kern_table));
+    }
     tables.sort_by_key(|(tag, _)| *tag);
 
     let num_tables = tables.len() as u16;
@@ -559,7 +611,15 @@ fn build_cmap(glyphs: &[EncodedGlyph]) -> Vec<u8> {
     cmap
 }
 
-fn build_os2(ascent: i16, descent: i16, leading: i16, bold: bool, italic: bool) -> Vec<u8> {
+fn build_os2(
+    ascent: i16,
+    descent: i16,
+    leading: i16,
+    bold: bool,
+    italic: bool,
+    first_char: u16,
+    last_char: u16,
+) -> Vec<u8> {
     let mut os2 = Vec::with_capacity(96);
     put_u16(&mut os2, 4); // version 4
     put_i16(&mut os2, UNITS_PER_EM / 2); // xAvgCharWidth
@@ -584,8 +644,8 @@ fn build_os2(ascent: i16, descent: i16, leading: i16, bold: bool, italic: bool) 
         (false, false) => 0x0040, // REGULAR
     };
     put_u16(&mut os2, fs_selection);
-    put_u16(&mut os2, 0x0020); // usFirstCharIndex
-    put_u16(&mut os2, 0x00FF); // usLastCharIndex
+    put_u16(&mut os2, first_char); // usFirstCharIndex
+    put_u16(&mut os2, last_char); // usLastCharIndex
     put_i16(&mut os2, ascent); // sTypoAscender
     put_i16(&mut os2, descent); // sTypoDescender
     put_i16(&mut os2, leading); // sTypoLineGap
@@ -599,6 +659,68 @@ fn build_os2(ascent: i16, descent: i16, leading: i16, bold: bool, italic: bool) 
     put_u16(&mut os2, 0x0020); // usBreakChar
     put_u16(&mut os2, 0); // usMaxContext
     os2
+}
+
+fn build_kern(
+    glyphs: &[EncodedGlyph],
+    kerning: &[swf::KerningRecord],
+    font_version: u8,
+) -> Option<Vec<u8>> {
+    let mut code_to_gid: HashMap<u16, u16> = HashMap::with_capacity(glyphs.len());
+    for (gid, g) in glyphs.iter().enumerate() {
+        if let Some(code) = g.code.filter(|&c| c < 0xFFFF) {
+            code_to_gid.entry(code).or_insert(gid as u16);
+        }
+    }
+    let mut pairs: Vec<(u16, u16, i16)> = Vec::new();
+    for rec in kerning {
+        let Some(&left) = code_to_gid.get(&rec.left_code) else {
+            continue;
+        };
+        let Some(&right) = code_to_gid.get(&rec.right_code) else {
+            continue;
+        };
+        let value = scale_coord(rec.adjustment.get(), font_version);
+        if value != 0 {
+            pairs.push((left, right, value));
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    pairs.sort_by_key(|&(l, r, _)| (l, r));
+    pairs.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    // Format-0 kern subtable length is u16, so at most 10,920 pairs fit.
+    const MAX_PAIRS: usize = (u16::MAX as usize - 14) / 6;
+    if pairs.len() > MAX_PAIRS {
+        pairs.truncate(MAX_PAIRS);
+    }
+
+    let n_pairs = pairs.len() as u16;
+    let entry_selector = (n_pairs as u32).ilog2() as u16;
+    let search_range = (1u16 << entry_selector) * 6;
+    let range_shift = n_pairs * 6 - search_range;
+    let subtable_len = 14 + n_pairs * 6;
+
+    let mut out = Vec::with_capacity(4 + usize::from(subtable_len));
+    // kern header: version = 0, nTables = 1
+    put_u16(&mut out, 0);
+    put_u16(&mut out, 1);
+    // subtable header: version = 0, length, coverage = 1 (horizontal format 0)
+    put_u16(&mut out, 0);
+    put_u16(&mut out, subtable_len);
+    put_u16(&mut out, 1);
+    // format 0 header
+    put_u16(&mut out, n_pairs);
+    put_u16(&mut out, search_range);
+    put_u16(&mut out, entry_selector);
+    put_u16(&mut out, range_shift);
+    for (left, right, value) in pairs {
+        put_u16(&mut out, left);
+        put_u16(&mut out, right);
+        put_i16(&mut out, value);
+    }
+    Some(out)
 }
 
 fn build_name(family: &str, subfamily: &str) -> Vec<u8> {

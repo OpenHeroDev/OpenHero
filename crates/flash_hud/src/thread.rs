@@ -6,13 +6,14 @@
 //! events and window sizes, and takes the newest finished frame whenever it
 //! draws. A frame the host never took is simply replaced by the next one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::{FlashHud, GpuFrame, SharedGpu, Stage, Value};
+use crate::backends::ClipboardBridge;
+use crate::{FlashHud, GpuFrame, SharedGpu, Stage, SwfFontCache, Value, WindowHitRect};
 
 /// One drawn HUD frame: straight RGBA rows.
 pub struct Frame {
@@ -28,8 +29,8 @@ pub struct Frame {
 enum Command {
     Invoke(String, Vec<Value>),
     Function(String, Vec<Value>),
+    ExternalCallback(String, Vec<Value>),
     Ability(u32, crate::game::Ability),
-    DynamicImage(String, crate::game::Image),
     Missions(f64, Vec<crate::panels::MissionEntry>),
     ReplayMissions(f64),
     MapInfo(crate::panels::MapInfo),
@@ -75,14 +76,27 @@ enum Command {
     Call(String, String, Vec<Value>),
     /// Set a member of the object at a path (`as.VariablesPlayer`).
     Set(String, String, Value),
+    CompanionState(crate::ext::companion::CompanionHudState),
+    AllianceState(crate::ext::alliance::AllianceHudState),
     Stop,
 }
 
 type Outbox = Arc<Mutex<Vec<(String, Vec<Value>)>>>;
 
+/// Bounded command channel capacity for the HUD thread.
+const HUD_COMMAND_BOUND: usize = 4096;
+/// Bounded command channel capacity for the nameplate thread.
+const NP_COMMAND_BOUND: usize = 512;
+/// Maximum time `HudThread::drop` waits for worker threads to exit.
+const DROP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// 24 fps cadence (`bwaui_nameplates.gfx` authored rate) while nameplates are active.
+const NP_ACTIVE_INTERVAL: Duration = Duration::from_millis(41);
+
 /// What the host keeps: a way to send, and the slot the newest frame lands in.
 pub struct HudThread {
-    commands: Sender<Command>,
+    commands: SyncSender<Command>,
+    pending_images: Arc<Mutex<HashMap<String, crate::game::Image>>>,
+    clipboard: ClipboardBridge,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
     latest_nameplates: Arc<Mutex<Option<Frame>>>,
@@ -90,6 +104,7 @@ pub struct HudThread {
     recycle: Arc<Mutex<Option<Vec<u8>>>>,
     status: Arc<Mutex<Status>>,
     cursor_over: Arc<AtomicBool>,
+    hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
     text_focus: Arc<AtomicBool>,
     text_release: Mutex<Option<Instant>>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
@@ -99,12 +114,14 @@ pub struct HudThread {
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
     /// Cached `NameplateMaximumDistance` read from SWTOR's configuration.
     nameplate_max_distance: Arc<Mutex<f32>>,
+    companion_state: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
+    alliance_state: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
     /// How many sets of nameplate places the host has sent, and how many
     /// the nameplates' thread has dealt with (laid out, and drawn when they
     /// changed anything).
     nameplates_sent: AtomicU64,
     nameplates_handled: Arc<(Mutex<u64>, Condvar)>,
-    np_commands: Sender<NpCommand>,
+    np_commands: SyncSender<NpCommand>,
     np_handle: Option<std::thread::JoinHandle<()>>,
     /// When the last click, key or wheel turn went to the HUD, so the frame
     /// drawn in answer to it can be timed.
@@ -199,10 +216,48 @@ impl HudThread {
         Self::start_with_shared_gpu_and_scale(open, width, height, 1.0, font_swf, shared_gpu)
     }
 
+    /// Start the HUD reusing an already-opened `Arc<tor_vfs::Install>`
+    /// (avoids opening a second archive install on the HUD thread).
+    pub fn start_with_install(
+        install: Arc<tor_vfs::Install>,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<Vec<u8>>,
+        shared_gpu: Option<SharedGpu>,
+    ) -> Self {
+        Self::start_with_game_open(
+            move || Ok(crate::GameData::from_install(install)),
+            width,
+            height,
+            scale_factor,
+            font_swf,
+            shared_gpu,
+        )
+    }
+
     /// Start the HUD at physical dimensions `(width, height)` and DPI
     /// `scale_factor`, optionally sharing the host's `wgpu` device.
     pub fn start_with_shared_gpu_and_scale(
         open: impl FnOnce() -> Result<tor_vfs::Install, String> + Send + 'static,
+        width: u32,
+        height: u32,
+        scale_factor: f64,
+        font_swf: Option<Vec<u8>>,
+        shared_gpu: Option<SharedGpu>,
+    ) -> Self {
+        Self::start_with_game_open(
+            move || open().map(crate::GameData::new),
+            width,
+            height,
+            scale_factor,
+            font_swf,
+            shared_gpu,
+        )
+    }
+
+    fn start_with_game_open(
+        open_game: impl FnOnce() -> Result<Arc<crate::GameData>, String> + Send + 'static,
         width: u32,
         height: u32,
         scale_factor: f64,
@@ -214,7 +269,10 @@ impl HudThread {
         } else {
             1.0
         };
-        let (commands, receiver) = channel();
+        let (commands, receiver) = sync_channel(HUD_COMMAND_BOUND);
+        let pending_images: Arc<Mutex<HashMap<String, crate::game::Image>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let clipboard = ClipboardBridge::with_wayland_worker();
         let latest = Arc::new(Mutex::new(None));
         let latest_gpu = Arc::new(Mutex::new(None));
         let latest_nameplates = Arc::new(Mutex::new(None));
@@ -222,6 +280,7 @@ impl HudThread {
         let recycle = Arc::new(Mutex::new(None));
         let status = Arc::new(Mutex::new(Status::default()));
         let cursor_over = Arc::new(AtomicBool::new(false));
+        let hit_rects = Arc::new(Mutex::new(Arc::new(Vec::new())));
         let text_focus = Arc::new(AtomicBool::new(false));
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
@@ -229,9 +288,19 @@ impl HudThread {
         let nameplate_max_distance = Arc::new(Mutex::new(
             crate::nameplates::NameplateConfig::default().maximum_distance,
         ));
+        let companion_state = Arc::new(Mutex::new(
+            crate::ext::companion::CompanionHudState::default(),
+        ));
+        let alliance_state = Arc::new(Mutex::new(
+            crate::ext::alliance::AllianceHudState::default(),
+        ));
+        let font_cache: Option<Arc<SwfFontCache>> = font_swf
+            .as_deref()
+            .and_then(|bytes| SwfFontCache::from_swf_bytes(bytes).ok())
+            .map(Arc::new);
         // The nameplates' own thread: a camera's turn reaches the screen
         // in the same frame, whatever the rest of the HUD is busy with.
-        let (np_commands, np_receiver) = channel();
+        let (np_commands, np_receiver) = sync_channel(NP_COMMAND_BOUND);
         let nameplates_handled = Arc::new((Mutex::new(0u64), Condvar::new()));
         let nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
             Arc::new(Mutex::new(None));
@@ -242,7 +311,7 @@ impl HudThread {
                 nameplates_handled.clone(),
                 nameplates_draw_target.clone(),
             );
-            let (fonts, gpu) = (font_swf.clone(), shared_gpu.clone());
+            let (fonts, cache, gpu) = (font_swf.clone(), font_cache.clone(), shared_gpu.clone());
             std::thread::Builder::new()
                 .name("flash nameplates".into())
                 .spawn(move || {
@@ -251,6 +320,7 @@ impl HudThread {
                         width,
                         height,
                         scale_factor,
+                        cache,
                         fonts,
                         gpu,
                         np_slot,
@@ -273,6 +343,7 @@ impl HudThread {
             pool,
             report,
             over_flag,
+            rects_slot,
             focus_flag,
             dock_slot,
             mail,
@@ -280,12 +351,17 @@ impl HudThread {
             np_dist_slot,
             in_mail,
             target_slot,
+            images_slot,
+            hud_clipboard,
+            companion_slot,
+            alliance_slot,
         ) = (
             latest.clone(),
             latest_gpu.clone(),
             recycle.clone(),
             status.clone(),
             cursor_over.clone(),
+            hit_rects.clone(),
             text_focus.clone(),
             prefs_dock.clone(),
             outbox.clone(),
@@ -293,28 +369,28 @@ impl HudThread {
             nameplate_max_distance.clone(),
             input_sent.clone(),
             draw_target.clone(),
+            pending_images.clone(),
+            clipboard.clone(),
+            companion_state.clone(),
+            alliance_state.clone(),
         );
         let handle = std::thread::Builder::new()
             .name("flash hud".into())
             .spawn(move || {
                 let np_fonts = font_swf.clone();
+                let np_cache = font_cache.clone();
                 let np_gpu = shared_gpu.clone();
-                let hud = open().and_then(|install| match shared_gpu {
-                    Some(gpu) => FlashHud::new_with_shared_gpu_and_scale(
-                        install,
+                let hud = open_game().and_then(|game| {
+                    FlashHud::new_with_game(
+                        game,
                         width,
                         height,
                         scale_factor,
+                        font_cache,
                         font_swf,
-                        gpu,
-                    ),
-                    None => FlashHud::new_with_fonts_and_scale(
-                        install,
-                        width,
-                        height,
-                        scale_factor,
-                        font_swf,
-                    ),
+                        shared_gpu,
+                        hud_clipboard.clone(),
+                    )
                 });
                 match hud {
                     Ok(hud) => {
@@ -326,15 +402,19 @@ impl HudThread {
                             width,
                             height,
                             scale_factor,
+                            np_cache,
                             np_fonts,
                             np_gpu,
+                            hud_clipboard,
                             receiver,
+                            images_slot,
                             slot,
                             gpu_slot,
                             np_tx,
                             pool,
                             report,
                             over_flag,
+                            rects_slot,
                             focus_flag,
                             dock_slot,
                             mail,
@@ -342,6 +422,8 @@ impl HudThread {
                             in_mail,
                             target_slot,
                             live_slot,
+                            companion_slot,
+                            alliance_slot,
                         )
                     }
                     Err(error) => {
@@ -355,6 +437,8 @@ impl HudThread {
             .ok();
         Self {
             commands,
+            pending_images,
+            clipboard,
             latest,
             latest_gpu,
             latest_nameplates,
@@ -362,12 +446,15 @@ impl HudThread {
             recycle,
             status,
             cursor_over,
+            hit_rects,
             text_focus,
             text_release: Mutex::new(None),
             prefs_dock,
             outbox,
             fs_outbox,
             nameplate_max_distance,
+            companion_state,
+            alliance_state,
             nameplates_sent: AtomicU64::new(0),
             nameplates_handled,
             np_commands,
@@ -384,7 +471,44 @@ impl HudThread {
     /// The send wakes the HUD thread from its wait, so a request is answered
     /// at once instead of at the next cadence tick.
     pub fn request_frame(&self) {
-        let _ = self.commands.send(Command::Draw);
+        let _ = self.commands.try_send(Command::Draw);
+    }
+
+    /// Lock-free (5 ns `Arc::clone`) Z-ordered (front-to-back) visible window
+    /// bounding rectangles in logical stage coordinates, published after each
+    /// HUD frame.
+    pub fn window_hit_rects(&self) -> Arc<Vec<WindowHitRect>> {
+        self.hit_rects
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_default()
+    }
+
+    /// Hit-test a logical stage coordinate against the latest published window
+    /// bounding rectangles without blocking on the HUD thread.
+    pub fn hit_test_rects(&self, x: crate::LogicalPx, y: crate::LogicalPx) -> bool {
+        let x = f64::from(x.get());
+        let y = f64::from(y.get());
+        self.window_hit_rects().iter().any(|r| {
+            x >= r.x_min && x <= r.x_max && y >= r.y_min && y <= r.y_max
+        })
+    }
+
+    /// Feed clipboard text from the host into the non-blocking clipboard bridge.
+    pub fn set_clipboard(&self, text: String) {
+        self.clipboard.set_text(text);
+    }
+
+    /// Drain any clipboard text written by ActionScript (`System.setClipboard`).
+    pub fn take_clipboard_copy(&self) -> Option<String> {
+        self.clipboard.take_pending_write()
+    }
+
+    /// Invoke an `ExternalInterface.addCallback` handler registered by ActionScript.
+    pub fn call_external_callback(&self, name: &str, args: Vec<Value>) {
+        let _ = self
+            .commands
+            .try_send(Command::ExternalCallback(name.to_string(), args));
     }
 
     /// The slot the newest GPU-resident frame lands in. The render world takes
@@ -463,7 +587,7 @@ impl HudThread {
     /// Update projected 3D-to-2D actor nameplates hosted by `bwaui_nameplates.gfx`.
     pub fn set_nameplates(&self, entries: Vec<crate::nameplates::NameplateEntry>) {
         self.nameplates_sent.fetch_add(1, Ordering::Relaxed);
-        let _ = self.np_commands.send(NpCommand::Entries(entries));
+        let _ = self.np_commands.try_send(NpCommand::Entries(entries));
     }
 
     /// The newest GPU nameplate frame, waiting up to `limit` for the one
@@ -517,9 +641,10 @@ impl HudThread {
 
     /// Update a live `img://rtt_*` bitmap (portraits, minimap, world map).
     pub fn set_dynamic_image(&self, address: &str, image: crate::game::Image) {
-        let _ = self
-            .commands
-            .send(Command::DynamicImage(address.to_string(), image));
+        if let Ok(mut pending) = self.pending_images.lock() {
+            pending.insert(address.to_string(), image);
+        }
+        let _ = self.commands.try_send(Command::Draw);
     }
 
     /// Push the active mission list to `MissionTracker` and `LogWindow`.
@@ -648,10 +773,12 @@ impl HudThread {
 
     /// Pass mouse input to the HUD.
     pub fn mouse(&self, input: crate::Mouse) {
-        if !matches!(input, crate::Mouse::Move { .. }) {
-            self.note_input();
+        if matches!(input, crate::Mouse::Move { .. }) {
+            let _ = self.commands.try_send(Command::Mouse(input));
+            return;
         }
-        let _ = self.commands.send(Command::Mouse(input));
+        self.note_input();
+        let _ = self.commands.try_send(Command::Mouse(input));
     }
 
     /// Pass keyboard, character, clipboard, or focus input to the HUD.
@@ -678,6 +805,38 @@ impl HudThread {
             .lock()
             .map(|d| *d)
             .unwrap_or(crate::nameplates::NameplateConfig::default().maximum_distance)
+    }
+
+    /// Snapshot of the companion HUD state mirrored from `GameData`.
+    pub fn companion_state(&self) -> crate::ext::companion::CompanionHudState {
+        self.companion_state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    /// Update the companion HUD state on `GameData` and in the non-blocking mirror.
+    pub fn set_companion_state(&self, next: crate::ext::companion::CompanionHudState) {
+        if let Ok(mut s) = self.companion_state.lock() {
+            *s = next.clone();
+        }
+        let _ = self.commands.try_send(Command::CompanionState(next));
+    }
+
+    /// Snapshot of the alliance HUD state mirrored from `GameData`.
+    pub fn alliance_state(&self) -> crate::ext::alliance::AllianceHudState {
+        self.alliance_state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    /// Update the alliance HUD state on `GameData` and in the non-blocking mirror.
+    pub fn set_alliance_state(&self, next: crate::ext::alliance::AllianceHudState) {
+        if let Ok(mut s) = self.alliance_state.lock() {
+            *s = next.clone();
+        }
+        let _ = self.commands.try_send(Command::AllianceState(next));
     }
 
     /// Drain unhandled `fscommand` calls (`_SF_GFx_OnFsCommand`).
@@ -805,15 +964,27 @@ impl HudThread {
     }
 }
 
+fn join_with_timeout(handle: std::thread::JoinHandle<()>, timeout: Duration) {
+    let start = Instant::now();
+    while !handle.is_finished() {
+        if start.elapsed() >= timeout {
+            eprintln!("flash hud: worker thread did not exit within {timeout:?}; detaching");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = handle.join();
+}
+
 impl Drop for HudThread {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Stop);
+        let _ = self.commands.try_send(Command::Stop);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            join_with_timeout(handle, DROP_JOIN_TIMEOUT);
         }
-        let _ = self.np_commands.send(NpCommand::Stop);
+        let _ = self.np_commands.try_send(NpCommand::Stop);
         if let Some(handle) = self.np_handle.take() {
-            let _ = handle.join();
+            join_with_timeout(handle, DROP_JOIN_TIMEOUT);
         }
     }
 }
@@ -836,6 +1007,7 @@ fn run_nameplates(
     mut width: u32,
     mut height: u32,
     mut scale_factor: f64,
+    font_cache: Option<Arc<SwfFontCache>>,
     fonts: Option<Vec<u8>>,
     gpu: Option<SharedGpu>,
     latest: Arc<Mutex<Option<Frame>>>,
@@ -849,12 +1021,20 @@ fn run_nameplates(
     let mut received = 0u64;
     let mut last_tick = Instant::now();
     loop {
-        // Wait for the next set; between sets, step the plates' own
-        // animations at the HUD's cadence.
-        let first = match commands.recv_timeout(FRAME_INTERVAL) {
-            Ok(cmd) => Some(cmd),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
+        let is_active = movie
+            .as_ref()
+            .is_some_and(|np| np.has_active() || np.is_dirty());
+        let first = if is_active {
+            match commands.recv_timeout(NP_ACTIVE_INTERVAL) {
+                Ok(cmd) => Some(cmd),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match commands.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => return,
+            }
         };
         let mut entries = None;
         for cmd in first
@@ -891,11 +1071,12 @@ fn run_nameplates(
             && !failed
             && !entries.is_empty()
         {
-            match crate::nameplates::NameplateMovie::new_with_scale_factor(
+            match crate::nameplates::NameplateMovie::new_with_font_cache(
                 g.clone(),
                 width,
                 height,
                 scale_factor,
+                font_cache.clone(),
                 fonts.as_deref(),
                 gpu.clone(),
             ) {
@@ -926,13 +1107,20 @@ fn run_nameplates(
                         .filter(|t| t.width == width && t.height == height);
                     let drawn = match &target {
                         Some(target) => np.render_to_gpu_into_target(target).map(|(w, h)| {
-                            (w, h, target.texture.clone(), target.view.clone(), true)
+                            (
+                                w,
+                                h,
+                                target.texture.clone(),
+                                target.view.clone(),
+                                true,
+                                target.generation,
+                            )
                         }),
                         None => np
                             .render_to_gpu()
-                            .map(|(w, h, texture, view)| (w, h, texture, view, false)),
+                            .map(|(w, h, texture, view)| (w, h, texture, view, false, 0)),
                     };
-                    if let Some((w, h, texture, view, in_image)) = drawn
+                    if let Some((w, h, texture, view, in_image, target_generation)) = drawn
                         && let Ok(mut slot) = latest_gpu.lock()
                     {
                         *slot = Some(GpuFrame {
@@ -944,6 +1132,7 @@ fn run_nameplates(
                             drawn_at: Instant::now(),
                             number: received,
                             in_image,
+                            target_generation,
                         });
                     }
                 } else {
@@ -998,15 +1187,19 @@ fn run(
     mut width: u32,
     mut height: u32,
     mut scale_factor: f64,
+    np_font_cache: Option<Arc<SwfFontCache>>,
     np_fonts: Option<Vec<u8>>,
     np_gpu: Option<SharedGpu>,
+    clipboard: ClipboardBridge,
     commands: Receiver<Command>,
+    pending_images: Arc<Mutex<HashMap<String, crate::game::Image>>>,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
-    np_commands: Sender<NpCommand>,
+    np_commands: SyncSender<NpCommand>,
     recycle: Arc<Mutex<Option<Vec<u8>>>>,
     status: Arc<Mutex<Status>>,
     cursor_over: Arc<AtomicBool>,
+    hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
     text_focus: Arc<AtomicBool>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     outbox: Outbox,
@@ -1014,6 +1207,8 @@ fn run(
     input_sent: Arc<Mutex<Option<Instant>>>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
     live_slot: LiveSlot,
+    companion_slot: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
+    alliance_slot: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
 ) {
     let mut last_tick = Instant::now();
     let mut last_frame = Instant::now() - FRAME_INTERVAL;
@@ -1039,11 +1234,8 @@ fn run(
         let mut any_command = false;
         let mut draw_requested = false;
         let mut pointer_moved = false;
+        let mut pending_move: Option<crate::Mouse> = None;
         let mut pending_resize: Option<(u32, u32, Option<f64>)> = None;
-        // Pictures sent since the last pass, the newest per address: a
-        // preview streaming a picture every frame is taken in once per pass
-        // and only redraws the HUD, without running the movie a step.
-        let mut images: Vec<(String, crate::game::Image)> = Vec::new();
         let mut first = queued_cmd.take();
         loop {
             let cmd = match first.take() {
@@ -1069,13 +1261,11 @@ fn run(
                     hud.invoke_function(&name, args);
                     discrete_event = true;
                 }
-                Ok(Command::Ability(id, ability)) => hud.set_ability(id, ability),
-                Ok(Command::DynamicImage(addr, img)) => {
-                    match images.iter_mut().find(|(a, _)| *a == addr) {
-                        Some(slot) => slot.1 = img,
-                        None => images.push((addr, img)),
-                    }
+                Ok(Command::ExternalCallback(name, args)) => {
+                    hud.call_external_callback(&name, args);
+                    discrete_event = true;
                 }
+                Ok(Command::Ability(id, ability)) => hud.set_ability(id, ability),
                 Ok(Command::Missions(owner, missions)) => {
                     hud.set_missions(owner, missions);
                     discrete_event = true;
@@ -1144,24 +1334,29 @@ fn run(
                     discrete_event = true;
                 }
                 Ok(Command::Mouse(input)) => {
-                    let is_leave = matches!(input, crate::Mouse::Leave);
                     if matches!(input, crate::Mouse::Move { .. }) {
+                        // Coalesce consecutive Mouse::Move events in this batch (IN-01).
+                        pending_move = Some(input);
                         pointer_moved = true;
                     } else {
+                        if let Some(mv) = pending_move.take() {
+                            hud.mouse(mv);
+                        }
+                        let is_leave = matches!(input, crate::Mouse::Leave);
                         discrete_event = true;
+                        hud.mouse(input);
+                        let over = if is_leave {
+                            false
+                        } else {
+                            hud.mouse_hits_stage()
+                        };
+                        cursor_over.store(over, Ordering::Relaxed);
                     }
-                    hud.mouse(input);
-                    let over = if is_leave {
-                        false
-                    } else {
-                        hud.mouse_hits_stage()
-                    };
-                    cursor_over.store(over, Ordering::Relaxed);
                 }
                 Ok(Command::Key(input)) => {
                     let ends = matches!(
                         &input,
-                        crate::KeyInput::Down(d) if matches!(
+                        crate::KeyInput::Up(d) if matches!(
                             d.logical_key,
                             crate::LogicalKey::Named(
                                 crate::NamedKey::Enter | crate::NamedKey::Escape
@@ -1230,15 +1425,29 @@ fn run(
                 Ok(Command::Set(path, name, value)) => {
                     hud.set(&path, &name, value);
                 }
+                Ok(Command::CompanionState(next)) => {
+                    hud.game().set_companion_state(next);
+                    discrete_event = true;
+                }
+                Ok(Command::AllianceState(next)) => {
+                    hud.game().set_alliance_state(next);
+                    discrete_event = true;
+                }
                 Ok(Command::ChangeRoot(root)) => {
                     crate::use_root(root);
-                    match FlashHud::reopen_root_with_scale(
+                    if root == crate::HUD_ROOT {
+                        crate::front_end::clear_front_end_overrides();
+                    }
+                    match FlashHud::reopen_root_with_game(
+                        hud.game().clone(),
                         width,
                         height,
                         scale_factor,
+                        np_font_cache.clone(),
                         np_fonts.clone(),
                         np_gpu.clone(),
                         root,
+                        clipboard.clone(),
                     ) {
                         Ok(next) => {
                             hud = next;
@@ -1251,9 +1460,29 @@ fn run(
                             if let Ok(mut d) = prefs_dock.lock() {
                                 *d = crate::PrefsDockState::default();
                             }
+                            if let Ok(mut g) = latest_gpu.lock() {
+                                *g = None;
+                            }
+                            if let Ok(mut f) = latest.lock() {
+                                *f = None;
+                            }
+                            if let Ok(mut o) = outbox.lock() {
+                                o.clear();
+                            }
+                            if let Ok(mut fo) = fs_outbox.lock() {
+                                fo.clear();
+                            }
+                            if let Ok(mut r) = hit_rects.lock() {
+                                *r = Arc::new(Vec::new());
+                            }
                             cursor_over.store(false, Ordering::Relaxed);
                         }
-                        Err(error) => eprintln!("flash hud: {root} did not start: {error}"),
+                        Err(error) => {
+                            eprintln!("flash hud: {root} did not start: {error}");
+                            if let Ok(mut s) = status.lock() {
+                                s.failed = Some(format!("{root} did not start: {error}"));
+                            }
+                        }
                     }
                     discrete_event = true;
                 }
@@ -1261,6 +1490,10 @@ fn run(
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return,
                 Err(TryRecvError::Empty) => break,
             }
+        }
+        if let Some(mv) = pending_move.take() {
+            hud.mouse(mv);
+            cursor_over.store(hud.mouse_hits_stage(), Ordering::Relaxed);
         }
         if let Some((w, h, sf)) = pending_resize {
             let next_sf = sf
@@ -1274,6 +1507,10 @@ fn run(
                 discrete_event = true;
             }
         }
+        let images: HashMap<String, crate::game::Image> = pending_images
+            .lock()
+            .map(|mut map| std::mem::take(&mut *map))
+            .unwrap_or_default();
         for (addr, img) in images {
             hud.set_dynamic_image(&addr, img);
             draw_requested = true;
@@ -1329,7 +1566,7 @@ fn run(
                 // can change the dock, so the stage is walked for those and
                 // for a 150 ms safety net, not after every drawn frame.
                 if discrete_event
-                    || pointer_moved
+                    || (pointer_moved && (dock_state.open || dock_state.char_sheet_open))
                     || last_dock_poll.elapsed() >= Duration::from_millis(150)
                 {
                     dock_state = hud.prefs_dock_state();
@@ -1339,6 +1576,15 @@ fn run(
                     }
                 }
             }
+            if let Some(err) = hud.take_poison_error()
+                && let Ok(mut s) = status.lock()
+            {
+                s.failed = Some(err);
+            }
+            if let Ok(mut c) = companion_slot.lock() {
+                c.quickbar_expanded = hud.game().companion_state().quickbar_expanded;
+            }
+            let _ = &alliance_slot;
             let sent = hud.take_commands();
             if !sent.is_empty()
                 && let Ok(mut o) = outbox.lock()
@@ -1369,7 +1615,7 @@ fn run(
         // request keeps the picture at most one game frame old, and a click
         // draws at once instead of waiting for the cadence below.
         let render_due = if active_render {
-            draw_requested || discrete_event || last_frame.elapsed() >= FRAME_INTERVAL
+            discrete_event || last_frame.elapsed() >= FRAME_INTERVAL
         } else {
             draw_requested && last_frame.elapsed() >= Duration::from_millis(250)
         };
@@ -1397,13 +1643,14 @@ fn run(
                             target.texture.clone(),
                             target.view.clone(),
                             true,
+                            target.generation,
                         )
                     }),
                     None => hud.render_to_gpu().map(|(width, height, texture, view)| {
-                        (width, height, texture, view, false)
+                        (width, height, texture, view, false, 0)
                     }),
                 };
-                if let Some((width, height, texture, view, in_image)) = drawn {
+                if let Some((width, height, texture, view, in_image, target_generation)) = drawn {
                     let drawn_at = Instant::now();
                     number += 1;
                     if let Ok(mut slot) = latest_gpu.lock() {
@@ -1416,7 +1663,12 @@ fn run(
                             drawn_at,
                             number,
                             in_image,
+                            target_generation,
                         });
+                    }
+                    let rects = Arc::new(hud.visible_window_rects());
+                    if let Ok(mut r) = hit_rects.lock() {
+                        *r = rects;
                     }
                     input_to_draw = note_drawn(&input_sent, drawn_at, input_to_draw);
                     crate::HUD_FRAMES_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1443,6 +1695,10 @@ fn run(
                         && let Ok(mut pool) = recycle.lock()
                     {
                         *pool = Some(prev.rgba);
+                    }
+                    let rects = Arc::new(hud.visible_window_rects());
+                    if let Ok(mut r) = hit_rects.lock() {
+                        *r = rects;
                     }
                     input_to_draw = note_drawn(&input_sent, drawn_at, input_to_draw);
                     crate::HUD_FRAMES_DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

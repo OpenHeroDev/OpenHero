@@ -257,6 +257,10 @@ pub fn decode_pvr(bytes: &[u8]) -> Option<Image> {
                 rgba,
             });
         }
+        eprintln!(
+            "flash hud: unsupported PVR v3 pixel format 0x{pixel_format:016x} ({:?}, bits={bits:?})",
+            String::from_utf8_lossy(channels),
+        );
         return None;
     }
     // PVR v2 header: 52 bytes, magic "PVR!" at offset 44.
@@ -336,7 +340,10 @@ pub fn decode_pvr(bytes: &[u8]) -> Option<Image> {
                     rgba,
                 });
             }
-            _ => return None,
+            other => {
+                eprintln!("flash hud: unsupported PVR v2 pixel format 0x{other:02x}");
+                return None;
+            }
         }
     }
     None

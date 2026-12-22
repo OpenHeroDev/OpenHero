@@ -1,7 +1,117 @@
 //! OpenHero options mirrored into SWTOR's Preferences window and GUI profile XML helpers.
 
+use std::sync::{Arc, OnceLock, RwLock};
+
 use crate::Value;
 use crate::game::{self, GameData};
+
+/// Control kind and value bounds for a custom [`PreferencesWindow`] option.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionControlKind {
+    Bool {
+        default_val: bool,
+        current_val: bool,
+    },
+    Float {
+        default_val: f64,
+        current_val: f64,
+        min_val: f64,
+        max_val: f64,
+        step: f64,
+    },
+    Enum {
+        default_val: String,
+        current_val: String,
+        items: Vec<String>,
+    },
+}
+
+/// One option entry on a custom [`PreferencesWindow`] page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomOptionDef {
+    pub id: String,
+    pub name: String,
+    pub tip: String,
+    pub kind: OptionControlKind,
+}
+
+/// One custom page appended to `option_description_data`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomOptionPage {
+    pub tab: String,
+    pub page: String,
+    pub options: Vec<CustomOptionDef>,
+}
+
+/// Provider of custom [`PreferencesWindow`] pages and option change callbacks.
+pub trait OptionPageProvider: Send + Sync {
+    /// Option ID prefix owned by this provider (e.g. `"mymod_"`).
+    fn id_prefix(&self) -> &str;
+
+    /// Custom pages to append to `getsOptionDescriptionData`.
+    fn pages(&self) -> Vec<CustomOptionPage>;
+
+    /// Handle `cmdSetOptionValue` (`pre_change == false`) or
+    /// `cmdOptionPreChangeCallback` (`pre_change == true`) for an option ID
+    /// matching [`Self::id_prefix`]. Return `true` if handled.
+    fn on_option_change(&self, pre_change: bool, id: &str, value: &Value) -> bool;
+}
+
+/// Registry of [`OptionPageProvider`]s for custom preference pages.
+#[derive(Default)]
+pub struct OptionPageRegistry {
+    providers: Vec<Arc<dyn OptionPageProvider>>,
+}
+
+impl OptionPageRegistry {
+    pub fn global() -> &'static RwLock<Self> {
+        static REGISTRY: OnceLock<RwLock<OptionPageRegistry>> = OnceLock::new();
+        REGISTRY.get_or_init(|| RwLock::new(OptionPageRegistry::default()))
+    }
+
+    pub fn register(&mut self, provider: Arc<dyn OptionPageProvider>) {
+        self.providers.push(provider);
+    }
+
+    pub fn providers(&self) -> &[Arc<dyn OptionPageProvider>] {
+        &self.providers
+    }
+
+    pub fn route_command(&self, command: &str, args: &[Value]) -> bool {
+        let pre_change = match command {
+            "cmdSetOptionValue" => false,
+            "cmdOptionPreChangeCallback" => true,
+            _ => return false,
+        };
+        let Some(Value::String(id)) = args.first() else {
+            return false;
+        };
+        let value = args.get(1).unwrap_or(&Value::Null);
+        for provider in &self.providers {
+            if id.starts_with(provider.id_prefix())
+                && provider.on_option_change(pre_change, id, value)
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Register a custom [`OptionPageProvider`] in the global registry.
+pub fn register_option_page_provider(provider: Arc<dyn OptionPageProvider>) {
+    if let Ok(mut reg) = OptionPageRegistry::global().write() {
+        reg.register(provider);
+    }
+}
+
+/// Route `cmdSetOptionValue` / `cmdOptionPreChangeCallback` to a matching
+/// [`OptionPageProvider`] by option ID prefix. Returns `true` if handled.
+pub fn route_option_command(command: &str, args: &[Value]) -> bool {
+    OptionPageRegistry::global()
+        .read()
+        .is_ok_and(|reg| reg.route_command(command, args))
+}
 
 /// Live OpenHero option values mirrored into SWTOR's `PreferencesWindow`
 /// `OpenHero` tab.
@@ -919,6 +1029,70 @@ pub(crate) fn option_description_data_with_root(
         false,
         false,
     );
+
+    if let Ok(reg) = OptionPageRegistry::global().read() {
+        for provider in reg.providers() {
+            for page in provider.pages() {
+                for opt in &page.options {
+                    let kind = match &opt.kind {
+                        OptionControlKind::Bool { .. } => 1.0,
+                        OptionControlKind::Float { .. } => 2.0,
+                        OptionControlKind::Enum { .. } => 4.0,
+                    };
+                    count += 1;
+                    out.push(Value::Number(kind));
+                    out.push(Value::String(opt.id.clone()));
+                    out.push(Value::String(opt.name.clone()));
+                    out.push(Value::String(page.page.clone()));
+                    out.push(Value::String(page.tab.clone()));
+                    out.push(Value::String(opt.tip.clone()));
+                    out.push(Value::String(opt.name.clone()));
+                    out.push(Value::Null);
+                    out.push(Value::Null);
+                    out.push(Value::Bool(true));
+                    out.push(Value::Bool(true));
+                    out.push(Value::Number(0.0));
+                    match &opt.kind {
+                        OptionControlKind::Bool {
+                            default_val,
+                            current_val,
+                        } => {
+                            out.push(Value::Bool(*default_val));
+                            out.push(Value::Bool(*current_val));
+                            out.push(Value::Bool(*current_val));
+                        }
+                        OptionControlKind::Float {
+                            default_val,
+                            current_val,
+                            min_val,
+                            max_val,
+                            step,
+                        } => {
+                            out.push(Value::Number(*default_val));
+                            out.push(Value::Number(*current_val));
+                            out.push(Value::Number(*current_val));
+                            out.push(Value::Number(*min_val));
+                            out.push(Value::Number(*max_val));
+                            out.push(Value::Number(*step));
+                        }
+                        OptionControlKind::Enum {
+                            default_val,
+                            current_val,
+                            items,
+                        } => {
+                            out.push(Value::String(default_val.clone()));
+                            out.push(Value::String(current_val.clone()));
+                            out.push(Value::String(current_val.clone()));
+                            out.push(Value::Number(items.len() as f64));
+                            for item in items {
+                                out.push(Value::String(item.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     out[0] = Value::Number(count as f64);
     Value::List(out)

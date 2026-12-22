@@ -10,7 +10,12 @@
 //! (alpha 1, as the copy-back path did) and writes premultiplied bytes into
 //! the movie's `Rgba8Unorm` bitmap with bilinear filtering.
 
+use std::collections::VecDeque;
+
 use ruffle_render_wgpu::wgpu;
+
+const MAX_CACHED_SRCS: usize = 16;
+const MAX_CACHED_TARGETS: usize = 64;
 
 /// One host texture shown at an `img://rtt_*` address.
 #[derive(Clone)]
@@ -61,8 +66,8 @@ pub struct LiveBlitter {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pipeline: wgpu::RenderPipeline,
-    cached_src: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
-    cached_targets: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    cached_srcs: VecDeque<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    cached_targets: VecDeque<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl LiveBlitter {
@@ -137,86 +142,121 @@ impl LiveBlitter {
             layout,
             sampler,
             pipeline,
-            cached_src: None,
-            cached_targets: Vec::new(),
+            cached_srcs: VecDeque::new(),
+            cached_targets: VecDeque::new(),
         }
     }
 
-    /// Draws `src` into every texture of `targets` (the movie's bitmaps for
-    /// one address), in one submission, reusing cached views and bind groups.
-    pub fn draw(&mut self, src: &wgpu::Texture, targets: &[wgpu::Texture]) {
-        if targets.is_empty() {
+    fn ensure_src_bind_group(&mut self, src: &wgpu::Texture) -> usize {
+        if let Some(pos) = self.cached_srcs.iter().position(|(tex, _, _)| tex == src) {
+            return pos;
+        }
+        if self.cached_srcs.len() >= MAX_CACHED_SRCS {
+            self.cached_srcs.pop_front();
+        }
+        let src_view = src.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            ..Default::default()
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("flash_hud_live_image_bg"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&src_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.cached_srcs
+            .push_back((src.clone(), src_view, bind_group));
+        self.cached_srcs.len() - 1
+    }
+
+    fn ensure_target_view(&mut self, target: &wgpu::Texture) -> usize {
+        if let Some(pos) = self.cached_targets.iter().position(|(tex, _)| tex == target) {
+            return pos;
+        }
+        if self.cached_targets.len() >= MAX_CACHED_TARGETS {
+            self.cached_targets.pop_front();
+        }
+        let view = target.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            ..Default::default()
+        });
+        self.cached_targets.push_back((target.clone(), view));
+        self.cached_targets.len() - 1
+    }
+
+    /// Prunes cached target views that are no longer in `active` (for example,
+    /// after an `rtt_*` `BitmapData` is disposed).
+    pub fn retain_targets(&mut self, active: &[wgpu::Texture]) {
+        self.cached_targets
+            .retain(|(tex, _)| active.iter().any(|t| t == tex));
+    }
+
+    /// Draws all `(src, targets)` pairs in one `CommandEncoder` and one
+    /// `queue.submit()`, reusing cached views and bind groups across frames.
+    pub fn draw_batch(&mut self, batches: &[(&wgpu::Texture, &[wgpu::Texture])]) {
+        let mut resolved: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (src, targets) in batches {
+            if targets.is_empty() {
+                continue;
+            }
+            let src_idx = self.ensure_src_bind_group(src);
+            let mut target_indices = Vec::with_capacity(targets.len());
+            for target in *targets {
+                target_indices.push(self.ensure_target_view(target));
+            }
+            resolved.push((src_idx, target_indices));
+        }
+        if resolved.is_empty() {
             return;
         }
-        let needs_src_rebuild = self
-            .cached_src
-            .as_ref()
-            .is_none_or(|(tex, _, _)| tex != src);
-        if needs_src_rebuild {
-            let src_view = src.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(wgpu::TextureFormat::Rgba8Unorm),
-                ..Default::default()
-            });
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("flash_hud_live_image_bg"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&src_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            self.cached_src = Some((src.clone(), src_view, bind_group));
-        }
 
-        // Prune target views for textures that are no longer active.
-        self.cached_targets
-            .retain(|(tex, _)| targets.iter().any(|t| t == tex));
-        for target in targets {
-            if !self.cached_targets.iter().any(|(tex, _)| tex == target) {
-                let view = target.create_view(&wgpu::TextureViewDescriptor {
-                    format: Some(wgpu::TextureFormat::Rgba8Unorm),
-                    ..Default::default()
-                });
-                self.cached_targets.push((target.clone(), view));
-            }
-        }
-
-        let (_, _, bind_group) = self.cached_src.as_ref().expect("cached_src populated");
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("flash_hud_live_image_encoder"),
             });
-        for target in targets {
-            let Some((_, view)) = self.cached_targets.iter().find(|(tex, _)| tex == target) else {
-                continue;
-            };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("flash_hud_live_image_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.draw(0..3, 0..1);
+        for (src_idx, target_indices) in resolved {
+            let bind_group = &self.cached_srcs[src_idx].2;
+            for target_idx in target_indices {
+                let view = &self.cached_targets[target_idx].1;
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("flash_hud_live_image_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            // Fullscreen triangle overwrites every pixel of the target.
+                            load: wgpu::LoadOp::DontCare(unsafe {
+                                wgpu::LoadOpDontCare::enabled()
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         self.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Draws `src` into every texture of `targets` (the movie's bitmaps for
+    /// one address), in one submission, reusing cached views and bind groups.
+    pub fn draw(&mut self, src: &wgpu::Texture, targets: &[wgpu::Texture]) {
+        self.draw_batch(&[(src, targets)]);
     }
 }

@@ -5,86 +5,95 @@
 use crate::Value;
 use crate::game::GameData;
 
-fn arg_u32(args: &[Value], idx: usize) -> Option<u32> {
-    match args.get(idx) {
-        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => Some(*n as u32),
-        Some(Value::String(s)) => s.parse::<u32>().ok(),
-        _ => None,
-    }
-}
+use super::arg_u32;
 
 /// Handle all 25 `as.GetsAbility` and 4 `as.GetsEffect` queries.
 pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
+    if !name.starts_with("getsAbility")
+        && !name.starts_with("getsEffect")
+        && name != "getsMountCanFavorite"
+    {
+        return None;
+    }
+
     // A window that names an ability by its game name (`abl.…`) instead of
     // a slot's number finds it under that name.
-    let id = arg_u32(args, 0).or_else(|| match args.first() {
-        Some(Value::String(s)) if s.starts_with("abl.") => Some(crate::game::fqn_ability_id(s)),
-        _ => None,
-    });
+    let resolve_id = || {
+        arg_u32(args, 0).or_else(|| match args.first() {
+            Some(Value::String(s)) if s.starts_with("abl.") => Some(crate::game::fqn_ability_id(s)),
+            _ => None,
+        })
+    };
 
     // `as.GetsEffect` (4 / 4)
     match name {
         "getsEffectName" => {
             return Some(Value::String(
-                id.and_then(|i| game.effect(i))
+                resolve_id()
+                    .and_then(|i| game.effect(i))
                     .map_or_else(String::new, |e| e.name),
             ));
         }
         "getsEffectDescription" => {
             return Some(Value::String(
-                id.and_then(|i| game.effect(i))
+                resolve_id()
+                    .and_then(|i| game.effect(i))
                     .map_or_else(String::new, |e| e.description),
             ));
         }
         "getsEffectIcon" => {
             return Some(Value::String(
-                id.and_then(|i| game.effect(i))
+                resolve_id()
+                    .and_then(|i| game.effect(i))
                     .map_or_else(String::new, |e| e.icon),
             ));
         }
         "getsEffectTimeRemaining" => {
-            return Some(Value::Number(id.and_then(|i| game.effect(i)).map_or(
-                0.0,
-                |e| {
+            return Some(Value::Number(
+                resolve_id().and_then(|i| game.effect(i)).map_or(0.0, |e| {
                     let now = std::time::Instant::now();
                     e.timer.ends.saturating_duration_since(now).as_secs_f64()
-                },
-            )));
+                }),
+            ));
         }
         _ => {}
     }
 
     // `as.GetsAbility` (25 / 25)
-    let ab = id.and_then(|i| game.ability(i));
+    let ab = || resolve_id().and_then(|i| game.ability_arc(i));
     let val = match name {
-        "getsAbilityName" => Value::String(ab.map_or_else(String::new, |a| a.name)),
-        "getsAbilityIcon" => Value::String(ab.map_or_else(String::new, |a| a.icon)),
+        "getsAbilityName" => Value::String(ab().map_or_else(String::new, |a| a.name.clone())),
+        "getsAbilityIcon" => Value::String(ab().map_or_else(String::new, |a| a.icon.clone())),
         "getsAbilityDescription" | "getsAbilityDescriptionByRank" => {
-            Value::String(ab.map_or_else(String::new, |a| a.description))
+            Value::String(ab().map_or_else(String::new, |a| a.description.clone()))
         }
-        "getsAbilityCastTime" => Value::Number(ab.map_or(0.0, |a| a.cast_time)),
-        "getsAbilityChannelingTime" => Value::Number(ab.map_or(0.0, |a| a.channel_time)),
-        "getsAbilityCooldownDuration" => Value::Number(ab.map_or(0.0, |a| a.cooldown)),
-        "getsAbilityCooldownChargeDuration" => Value::Number(ab.map_or(0.0, |a| a.cooldown_charge)),
-        "getsAbilityGlobalCooldownDuration" => Value::Number(ab.map_or(0.0, |a| a.gcd)),
-        "getsAbilityRangeMin" => Value::Number(ab.map_or(0.0, |a| a.range_min)),
-        "getsAbilityRangeMax" => Value::Number(ab.map_or(0.0, |a| a.range_max)),
-        "getsAbilityActionPointCost" => Value::Number(ab.map_or(0.0, |a| a.action_point_cost)),
-        "getsAbilityEnergyCost" => Value::Number(ab.map_or(0.0, |a| a.energy_cost)),
-        "getsAbilityForceCost" => Value::Number(ab.map_or(0.0, |a| a.force_cost)),
-        "getsAbilityIsPassive" => Value::Bool(ab.is_some_and(|a| a.is_passive)),
-        "getsAbilityIsAutoCast" => Value::Bool(ab.is_some_and(|a| a.is_auto_cast)),
-        "getsAbilityIsModal" => Value::Bool(ab.is_some_and(|a| a.is_modal)),
+        "getsAbilityCastTime" => Value::Number(ab().map_or(0.0, |a| a.cast_time)),
+        "getsAbilityChannelingTime" => Value::Number(ab().map_or(0.0, |a| a.channel_time)),
+        "getsAbilityCooldownDuration" => Value::Number(ab().map_or(0.0, |a| a.cooldown)),
+        "getsAbilityCooldownChargeDuration" => Value::Number(ab().map_or(0.0, |a| a.cooldown_charge)),
+        "getsAbilityGlobalCooldownDuration" => Value::Number(ab().map_or(0.0, |a| a.gcd)),
+        "getsAbilityRangeMin" => Value::Number(ab().map_or(0.0, |a| a.range_min)),
+        "getsAbilityRangeMax" => Value::Number(ab().map_or(0.0, |a| a.range_max)),
+        "getsAbilityActionPointCost" => Value::Number(ab().map_or(0.0, |a| a.action_point_cost)),
+        "getsAbilityEnergyCost" => Value::Number(ab().map_or(0.0, |a| a.energy_cost)),
+        "getsAbilityForceCost" => Value::Number(ab().map_or(0.0, |a| a.force_cost)),
+        "getsAbilityIsPassive" => Value::Bool(ab().is_some_and(|a| a.is_passive)),
+        "getsAbilityIsAutoCast" => Value::Bool(ab().is_some_and(|a| a.is_auto_cast)),
+        "getsAbilityIsModal" => Value::Bool(ab().is_some_and(|a| a.is_modal)),
         "getsAbilityHasEffectProcVisuals" => {
-            Value::Bool(ab.is_some_and(|a| a.has_effect_proc_visuals))
+            Value::Bool(ab().is_some_and(|a| a.has_effect_proc_visuals))
         }
         "getsMountCanFavorite" => Value::Bool(false),
         "getsAbilityContainerCount" => Value::Number(1.0),
-        "getsAbilityLevel" => Value::Number(ab.map_or(0.0, |a| f64::from(a.level))),
-        "getsAbilityDamageType" => Value::String(ab.map_or_else(String::new, |a| a.damage_type)),
+        "getsAbilityLevel" => Value::Number(ab().map_or(0.0, |a| f64::from(a.level))),
+        "getsAbilityDamageType" => {
+            Value::String(ab().map_or_else(String::new, |a| a.damage_type.clone()))
+        }
         "getsAbilityPackageTab" => Value::Number(0.0),
         "getsAbilityPackageName" => Value::String(String::new()),
-        "getsAbilityOnEquip" => Value::String(ab.map_or_else(String::new, |a| a.on_equip)),
+        "getsAbilityOnEquip" => {
+            Value::String(ab().map_or_else(String::new, |a| a.on_equip.clone()))
+        }
         // `AbilitiesList` (`ui_hud.swf` sprite 20769) tab and ability list queries.
         "getsAbilityTabNames" => {
             let tabs = game.ability_tabs();
@@ -111,7 +120,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             };
             let mut out = Vec::with_capacity(tab.ability_ids.len() * 14);
             for (idx, &ab_id) in tab.ability_ids.iter().enumerate() {
-                let ab_info = game.ability(ab_id);
+                let ab_info = game.ability_arc(ab_id);
                 let timer_id = if game.timer(ab_id).is_some()
                     || ab_info
                         .as_ref()
@@ -154,7 +163,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         // container, rank, queued, auto-cast and owner. The button then asks
         // `GetsAbility` for the icon and name by that id. An unknown ability
         // answers an empty list, which leaves the button empty.
-        "getsAbilityIconData" => match (id, ab) {
+        "getsAbilityIconData" => match (resolve_id(), ab()) {
             (Some(id), Some(a)) => {
                 let timer_id = if game.timer(id).is_some() || a.cooldown > 0.0 || a.gcd > 0.0 {
                     f64::from(id)
