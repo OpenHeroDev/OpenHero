@@ -153,7 +153,7 @@ crate::tunables! {
         fade_seconds: f32 = 1.2,
         /// Ability and weapon sound volume, from 0 (silent) to 1, for a
         /// sound right beside the camera.
-        effects_volume: f32 = 0.7,
+        effects_volume: f32 = 0.25,
         /// How far away, in metres, an ability's sound fades to silence.
         effects_reach: f32 = 40.0,
         /// Multiplier on locomotion footsteps and armor foley loudness (0 to 2).

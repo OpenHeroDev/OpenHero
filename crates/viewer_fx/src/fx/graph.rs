@@ -2513,10 +2513,15 @@ pub fn step_fx_instances(
                                     "EXTRALARGE" | "MASSIVE" => 1.35,
                                     _ => 1.0,
                                 };
+                            let loop_mult = if snd.audio_stop_event.is_empty() {
+                                1.0
+                            } else {
+                                0.55
+                            };
                             sound_queue.0.push(AttenuatedSoundEvent {
                                 start_event: snd.audio_start_event.clone(),
                                 stop_event: snd.audio_stop_event.clone(),
-                                gain: (base_gain * size_mult).clamp(0.0, 2.0),
+                                gain: (base_gain * size_mult * loop_mult).clamp(0.0, 1.0),
                                 fade_in: snd.fade_in_length,
                                 fade_out: snd.fade_out_length,
                                 is_3d: snd.is_3d && !snd.listener.eq_ignore_ascii_case("CAMERA"),

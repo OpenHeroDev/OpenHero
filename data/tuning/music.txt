@@ -17,7 +17,7 @@ fade_seconds 1.2
 
 # Ability and weapon sound volume, from 0 (silent) to 1, for a
 # sound right beside the camera.
-effects_volume 0.7
+effects_volume 0.25
 
 # How far away, in metres, an ability's sound fades to silence.
 effects_reach 40.0

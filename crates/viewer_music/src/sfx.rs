@@ -59,7 +59,7 @@ impl Decodable for ScaledAudio {
     fn decoder(&self) -> Self::Decoder {
         ScaledDecoder {
             inner: self.source.decoder(),
-            gain: self.gain,
+            gain: self.gain.clamp(0.0, 1.0),
         }
     }
 }
