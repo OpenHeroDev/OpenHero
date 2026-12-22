@@ -3789,3 +3789,370 @@ pub fn fix_stretched_edit_texts<'gc>(context: &mut UpdateContext<'gc>) {
     let root: crate::display_object::DisplayObject<'gc> = context.stage.into();
     walk(root, context);
 }
+
+fn call_openhero_save_menu<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    mode: &str,
+) -> Avm1Value<'gc> {
+    if let Some(ext) = avm1_object_at_path(activation, "flash.external.ExternalInterface") {
+        let call_k = AvmString::new_utf8(activation.gc(), "call");
+        let cmd_k = AvmString::new_utf8(activation.gc(), "cmdOpenHeroSaveMenu");
+        let mode_k = AvmString::new_utf8(activation.gc(), mode);
+        let _ = ext.call_method(
+            call_k,
+            &[Avm1Value::String(cmd_k), Avm1Value::String(mode_k)],
+            activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+    }
+    Avm1Value::Undefined
+}
+
+fn game_options_save_on_release<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    _this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    Ok(call_openhero_save_menu(activation, "save"))
+}
+
+fn game_options_load_on_release<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    _this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    Ok(call_openhero_save_menu(activation, "load"))
+}
+
+/// Injects `SAVE GAME` and `LOAD GAME` buttons directly into SWTOR's Escape
+/// (`GameOptions`) menu above `CANCEL` and expands the window background and
+/// layout to fit.
+pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool {
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[InjectGameOptionsSave]"),
+        base_clip,
+    );
+    let Some(go_cls) =
+        avm1_object_at_path(&mut activation, "as.UI.Window.GameOptionsWindow.GameOptions")
+    else {
+        return false;
+    };
+    let Ok(go_val) = go_cls.get(
+        AvmString::new_utf8(activation.gc(), "m_gameOptions"),
+        &mut activation,
+    ) else {
+        return false;
+    };
+    let Some(go) = go_val.coerce_to_object(&mut activation).ok().flatten() else {
+        return false;
+    };
+    let loaded_k = AvmString::new_utf8(activation.gc(), "m_loaded");
+    if !go
+        .get(loaded_k, &mut activation)
+        .is_ok_and(|v| v.as_bool(activation.swf_version()))
+    {
+        return false;
+    }
+    let Ok(mc_val) = go.get(
+        AvmString::new_utf8(activation.gc(), "m_movieClip"),
+        &mut activation,
+    ) else {
+        return false;
+    };
+    let Some(mc) = mc_val.coerce_to_object(&mut activation).ok().flatten() else {
+        return false;
+    };
+    let injected_k = AvmString::new_utf8(activation.gc(), "__openhero_save_injected");
+    let already_injected = mc
+        .get(injected_k, &mut activation)
+        .is_ok_and(|v| v.as_bool(activation.swf_version()));
+
+    let Ok(cancel_mc_val) = mc.get(
+        AvmString::new_utf8(activation.gc(), "mc_cancelBtn"),
+        &mut activation,
+    ) else {
+        return false;
+    };
+    let Some(cancel_mc) = cancel_mc_val
+        .coerce_to_object(&mut activation)
+        .ok()
+        .flatten()
+    else {
+        return false;
+    };
+    let Some(cancel_y) = cancel_mc
+        .get(AvmString::new_utf8(activation.gc(), "_y"), &mut activation)
+        .ok()
+        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+        .filter(|n| n.is_finite())
+    else {
+        return false;
+    };
+
+    if already_injected {
+        let load_y = mc
+            .get(
+                AvmString::new_utf8(activation.gc(), "mc_loadGameBtn"),
+                &mut activation,
+            )
+            .ok()
+            .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
+            .and_then(|o| {
+                o.get(AvmString::new_utf8(activation.gc(), "_y"), &mut activation)
+                    .ok()
+            })
+            .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+            .filter(|n| n.is_finite());
+        if load_y.is_some_and(|ly| cancel_y > ly) {
+            return false;
+        }
+    }
+
+    let Ok(cancel_btn_val) = go.get(
+        AvmString::new_utf8(activation.gc(), "m_cancelBtn"),
+        &mut activation,
+    ) else {
+        return false;
+    };
+    let Some(cancel_btn) = cancel_btn_val
+        .coerce_to_object(&mut activation)
+        .ok()
+        .flatten()
+    else {
+        return false;
+    };
+    let Some(btn_cls) = avm1_object_at_path(&mut activation, "as.UI.Component.ButtonWithText")
+    else {
+        return false;
+    };
+
+    let style_blue = btn_cls
+        .get(
+            AvmString::new_utf8(activation.gc(), "STYLE_BLUE_BUTTON"),
+            &mut activation,
+        )
+        .unwrap_or(Avm1Value::Number(0.0));
+    let btn_width = go
+        .get(
+            AvmString::new_utf8(activation.gc(), "m_btnWidth"),
+            &mut activation,
+        )
+        .ok()
+        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+        .filter(|n| n.is_finite())
+        .unwrap_or(130.0);
+    let side_buffer = go_cls
+        .get(
+            AvmString::new_utf8(activation.gc(), "SIDE_BUFFER"),
+            &mut activation,
+        )
+        .ok()
+        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+        .filter(|n| n.is_finite())
+        .unwrap_or(20.0);
+    let bottom_buffer = go_cls
+        .get(
+            AvmString::new_utf8(activation.gc(), "BOTTOM_BUFFER"),
+            &mut activation,
+        )
+        .ok()
+        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+        .filter(|n| n.is_finite())
+        .unwrap_or(16.0);
+
+    let mut created_btns: Vec<Avm1Object<'_>> = Vec::with_capacity(2);
+    if already_injected {
+        for field_name in ["m_saveGameBtn", "m_loadGameBtn"] {
+            let Ok(btn_val) = go.get(
+                AvmString::new_utf8(activation.gc(), field_name),
+                &mut activation,
+            ) else {
+                return false;
+            };
+            let Some(btn) = btn_val.coerce_to_object(&mut activation).ok().flatten() else {
+                return false;
+            };
+            let _ = btn.call_method(
+                AvmString::new_utf8(activation.gc(), "awake"),
+                &[],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            created_btns.push(btn);
+        }
+    } else {
+        let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+        let fn_proto = activation.resolve_prototype([fn_key]);
+        let save_fn = crate::avm1::FunctionObject::native(game_options_save_on_release).build(
+            activation.strings(),
+            fn_proto,
+            None,
+        );
+        let load_fn = crate::avm1::FunctionObject::native(game_options_load_on_release).build(
+            activation.strings(),
+            fn_proto,
+            None,
+        );
+
+        for (mc_name, field_name, label, handler_fn) in [
+            ("mc_saveGameBtn", "m_saveGameBtn", "SAVE GAME", save_fn),
+            ("mc_loadGameBtn", "m_loadGameBtn", "LOAD GAME", load_fn),
+        ] {
+            let depth = mc
+                .call_method(
+                    AvmString::new_utf8(activation.gc(), "getNextHighestDepth"),
+                    &[],
+                    &mut activation,
+                    crate::avm1::ExecutionReason::Special,
+                )
+                .unwrap_or(Avm1Value::Number(100.0));
+            let dup_name = AvmString::new_utf8(activation.gc(), mc_name);
+            let dup_val = cancel_mc
+                .call_method(
+                    AvmString::new_utf8(activation.gc(), "duplicateMovieClip"),
+                    &[Avm1Value::String(dup_name), depth],
+                    &mut activation,
+                    crate::avm1::ExecutionReason::Special,
+                )
+                .ok()
+                .filter(|v| v.as_object(&mut activation).is_some())
+                .or_else(|| mc.get(dup_name, &mut activation).ok());
+            let Some(dup_val) = dup_val.filter(|v| v.as_object(&mut activation).is_some()) else {
+                return false;
+            };
+
+            let Ok(btn_val) = btn_cls.construct(&mut activation, &[]) else {
+                return false;
+            };
+            let Some(btn) = btn_val.coerce_to_object(&mut activation).ok().flatten() else {
+                return false;
+            };
+            let _ = btn.set(
+                AvmString::new_utf8(activation.gc(), "m_context"),
+                go_val,
+                &mut activation,
+            );
+            let _ = btn.set(
+                AvmString::new_utf8(activation.gc(), "onRelease"),
+                Avm1Value::Object(handler_fn),
+                &mut activation,
+            );
+            let _ = btn.call_method(
+                AvmString::new_utf8(activation.gc(), "setText"),
+                &[Avm1Value::String(AvmString::new_utf8(
+                    activation.gc(),
+                    label,
+                ))],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            let _ = btn.call_method(
+                AvmString::new_utf8(activation.gc(), "setStyle"),
+                &[style_blue],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            let _ = btn.call_method(
+                AvmString::new_utf8(activation.gc(), "setMinimumWidth"),
+                &[Avm1Value::Number(btn_width)],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            let _ = btn.call_method(
+                AvmString::new_utf8(activation.gc(), "initializeUsingMovieClip"),
+                &[dup_val, Avm1Value::Bool(true)],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            let _ = btn.call_method(
+                AvmString::new_utf8(activation.gc(), "awake"),
+                &[],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            );
+            let _ = go.set(
+                AvmString::new_utf8(activation.gc(), field_name),
+                btn_val,
+                &mut activation,
+            );
+            created_btns.push(btn);
+        }
+    }
+
+    let r2 = btn_width + side_buffer;
+    let r4 = (r2 - btn_width) * 0.5;
+    let mut y = cancel_y;
+    for btn in [created_btns[0], created_btns[1], cancel_btn] {
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "setXPosition"),
+            &[Avm1Value::Number(r4)],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "setYPosition"),
+            &[Avm1Value::Number(y)],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let h = btn
+            .call_method(
+                AvmString::new_utf8(activation.gc(), "getHeight"),
+                &[],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            )
+            .ok()
+            .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.0);
+        y += h;
+    }
+
+    let r5 = bottom_buffer + y;
+    if let Ok(bg_val) = go.get(
+        AvmString::new_utf8(activation.gc(), "m_backgroundMC"),
+        &mut activation,
+    ) && let Ok(Some(bg)) = bg_val.coerce_to_object(&mut activation)
+    {
+        let _ = bg.set(
+            AvmString::new_utf8(activation.gc(), "_height"),
+            Avm1Value::Number(r5),
+            &mut activation,
+        );
+    }
+    if let Ok(dyn_val) = go.get(
+        AvmString::new_utf8(activation.gc(), "m_dynamic_window_size"),
+        &mut activation,
+    ) && let Ok(Some(dyn_sz)) = dyn_val.coerce_to_object(&mut activation)
+    {
+        let _ = dyn_sz.set(
+            AvmString::new_utf8(activation.gc(), "y"),
+            Avm1Value::Number(r5),
+            &mut activation,
+        );
+    }
+    if let Some(wm_cls) = avm1_object_at_path(&mut activation, "as.UI.Window.WindowManager.WindowManager")
+        && let Ok(wm_val) = wm_cls.call_method(
+            AvmString::new_utf8(activation.gc(), "getWindowManager"),
+            &[],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        )
+        && let Ok(Some(wm)) = wm_val.coerce_to_object(&mut activation)
+    {
+        let _ = wm.call_method(
+            AvmString::new_utf8(activation.gc(), "layoutWindow"),
+            &[go_val],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+    }
+
+    let _ = mc.set(injected_k, Avm1Value::Bool(true), &mut activation);
+    true
+}

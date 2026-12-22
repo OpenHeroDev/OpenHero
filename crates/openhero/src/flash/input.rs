@@ -43,7 +43,6 @@ pub(super) fn pointer(
     mut flytext: ResMut<flytext_ui::FlytextState>,
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
-    save_menu: Option<Res<crate::save_menu::SaveMenuState>>,
 ) {
     let opts_hash =
         options_fingerprint(&game, overlay.bevy_char_sheet_enabled, &cmd_ctx.display);
@@ -317,7 +316,7 @@ pub(super) fn pointer(
             (x / f64::from(o.size.0.max(1))) as f32,
             (y / f64::from(o.size.1.max(1))) as f32,
         );
-    let in_save_menu = save_menu.as_deref().is_some_and(|s| {
+    let in_save_menu = cmd_ctx.save_menu.as_deref().is_some_and(|s| {
         let nx = x as f32 / o.size.0.max(1) as f32;
         let ny = y as f32 / o.size.1.max(1) as f32;
         s.pointer_over(nx, ny)

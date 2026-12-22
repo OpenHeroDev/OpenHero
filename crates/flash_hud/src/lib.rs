@@ -740,6 +740,11 @@ impl FlashHud {
                     eprintln!("SWTOR HUD holocom: {bound} call button(s) ready");
                 }
             }
+            if let Ok(mut player) = self.player.lock() {
+                player.mutate_with_update_context(
+                    ruffle_core::external::inject_game_options_save_buttons,
+                );
+            }
             // For a stretch of time rather than for a number of ticks: the
             // HUD now ticks at the movie's own 30 fps, where four ticks would
             // be 133 ms instead of the 64 ms they were.

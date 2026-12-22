@@ -1,9 +1,9 @@
 //! Escape menu Save Game and Load Game UI with multi-slot persistence.
 //!
-//! When the player is loaded into an active character and opens the Escape
-//! menu (`Overlay::game_options_open`), a compact **Save Game** / **Load Game**
-//! bar docks below the menu. Clicking either button opens a modal listing the
-//! character's manual save slots under `saves/<char_id>/slots/<slot_id>/`.
+//! `SAVE GAME` and `LOAD GAME` buttons are injected directly into SWTOR's
+//! `GameOptions` menu (`bwaui_options.swf`). Clicking either button triggers
+//! `cmdOpenHeroSaveMenu` and opens a modal listing the character's manual save
+//! slots under `saves/<char_id>/slots/<slot_id>/`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,13 +28,22 @@ pub(crate) struct SaveMenuState {
     pub modal: Option<SaveModalMode>,
     pub slots: Vec<SaveSlotMeta>,
     pub status: Option<String>,
-    pub bar_rect: Option<[f32; 4]>,
     pub modal_rect: Option<[f32; 4]>,
     pub dirty: bool,
     pub was_open: bool,
 }
 
 impl SaveMenuState {
+    pub(crate) fn open_modal(&mut self, mode: SaveModalMode) {
+        let cid = active_char_id();
+        if let Some(dir) = ::input::settings_dir() {
+            self.slots = list_save_slots(&dir, &cid);
+        }
+        self.status = None;
+        self.modal = Some(mode);
+        self.dirty = true;
+    }
+
     pub(crate) fn close_modal(&mut self) -> bool {
         if self.modal.take().is_some() {
             self.modal_rect = None;
@@ -46,24 +55,15 @@ impl SaveMenuState {
     }
 
     pub(crate) fn pointer_over(&self, x: f32, y: f32) -> bool {
-        let hit = |r: Option<[f32; 4]>| {
-            r.is_some_and(|[x0, y0, x1, y1]| x >= x0 && x <= x1 && y >= y0 && y <= y1)
-        };
-        hit(self.bar_rect) || (self.modal.is_some() && hit(self.modal_rect))
+        self.modal.is_some()
+            && self
+                .modal_rect
+                .is_some_and(|[x0, y0, x1, y1]| x >= x0 && x <= x1 && y >= y0 && y <= y1)
     }
 }
 
 #[derive(Component)]
-pub(crate) struct SaveBarRoot;
-
-#[derive(Component)]
 pub(crate) struct SaveModalRoot;
-
-#[derive(Component, Clone, Copy)]
-pub(crate) enum SaveBarBtn {
-    OpenSave,
-    OpenLoad,
-}
 
 #[derive(Component, Clone)]
 pub(crate) enum SaveModalBtn {
@@ -138,24 +138,6 @@ fn area_display_name(area: &viewer::AreaPlay) -> String {
 
 pub(crate) fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        SaveBarRoot,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(0.0),
-            top: Val::Px(0.0),
-            flex_direction: FlexDirection::Row,
-            column_gap: Val::Px(10.0),
-            padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.04, 0.07, 0.11, 0.94)),
-        BorderColor::all(Color::srgba(0.75, 0.62, 0.25, 0.7)),
-        GlobalZIndex(22),
-        Visibility::Hidden,
-    ));
-
-    commands.spawn((
         SaveModalRoot,
         Node {
             position_type: PositionType::Absolute,
@@ -187,15 +169,7 @@ pub(crate) fn update_ui(
     area: Option<Res<viewer::AreaPlay>>,
     loading: Query<(), With<crate::LoadingScreen>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut bar_q: Query<
-        (Entity, &mut Node, &mut Visibility),
-        (With<SaveBarRoot>, Without<SaveModalRoot>),
-    >,
-    mut modal_q: Query<
-        (Entity, &mut Node, &mut Visibility),
-        (With<SaveModalRoot>, Without<SaveBarRoot>),
-    >,
-    bar_btns: Query<(&Interaction, &SaveBarBtn), Changed<Interaction>>,
+    mut modal_q: Query<(Entity, &mut Node, &mut Visibility), With<SaveModalRoot>>,
     modal_btns: Query<(&Interaction, &SaveModalBtn), Changed<Interaction>>,
     font: Option<Res<crate::flash::GameUiFont>>,
 ) {
@@ -209,39 +183,17 @@ pub(crate) fn update_ui(
         }
         state.status = None;
         state.dirty = true;
-        info!("save_menu: escape menu bar opened ({} slots)", state.slots.len());
     } else if !active && state.was_open {
         state.modal = None;
-        state.bar_rect = None;
         state.modal_rect = None;
     }
     state.was_open = active;
 
     if !active {
-        for (_, _, mut vis) in &mut bar_q {
-            *vis = Visibility::Hidden;
-        }
         for (_, _, mut vis) in &mut modal_q {
             *vis = Visibility::Hidden;
         }
         return;
-    }
-
-    // Handle bar button clicks
-    for (interaction, btn) in &bar_btns {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
-        let cid = active_char_id();
-        if let Some(dir) = ::input::settings_dir() {
-            state.slots = list_save_slots(&dir, &cid);
-        }
-        state.status = None;
-        state.modal = Some(match btn {
-            SaveBarBtn::OpenSave => SaveModalMode::Save,
-            SaveBarBtn::OpenLoad => SaveModalMode::Load,
-        });
-        state.dirty = true;
     }
 
     // Handle modal button clicks
@@ -354,30 +306,13 @@ pub(crate) fn update_ui(
 
     if close_all {
         state.modal = None;
-        state.bar_rect = None;
         state.modal_rect = None;
         crate::flash::close_game_options(&mut overlay);
         return;
     }
 
     let ui_font = font.as_ref().and_then(|f| f.0.clone());
-
-    // Position and rebuild the Save/Load bar using viewport percentages so UiScale
-    // never pushes it off-screen on HiDPI displays.
     let _ = windows;
-    state.bar_rect = Some([0.39, 0.70, 0.61, 0.755]);
-
-    if let Ok((bar_entity, mut node, mut vis)) = bar_q.single_mut() {
-        node.left = Val::Percent(39.0);
-        node.top = Val::Percent(70.0);
-        node.width = Val::Percent(22.0);
-        node.height = Val::Percent(5.5);
-        let was_hidden = *vis == Visibility::Hidden;
-        *vis = Visibility::Visible;
-        if was_hidden || state.dirty {
-            rebuild_bar_ui(&mut commands, bar_entity, ui_font.clone());
-        }
-    }
 
     if let Ok((modal_entity, mut node, mut vis)) = modal_q.single_mut() {
         if let Some(mode) = state.modal {
@@ -409,40 +344,6 @@ fn text_font(font: Option<&Handle<Font>>, size: f32) -> TextFont {
         },
         None => TextFont::from_font_size(size),
     }
-}
-
-fn rebuild_bar_ui(commands: &mut Commands, root: Entity, font: Option<Handle<Font>>) {
-    let gold = Color::srgb(0.95, 0.80, 0.35);
-    let btn_bg = Color::srgba(0.10, 0.17, 0.27, 0.95);
-    let btn_border = Color::srgba(0.75, 0.62, 0.25, 0.75);
-
-    commands.entity(root).despawn_children();
-    commands.entity(root).with_children(|parent| {
-        for (label, action) in [("Save Game", SaveBarBtn::OpenSave), ("Load Game", SaveBarBtn::OpenLoad)] {
-            parent
-                .spawn((
-                    Button,
-                    action,
-                    Node {
-                        flex_grow: 1.0,
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(btn_bg),
-                    BorderColor::all(btn_border),
-                ))
-                .with_children(|btn| {
-                    btn.spawn((
-                        Text::new(label),
-                        text_font(font.as_ref(), 13.0),
-                        TextColor(gold),
-                    ));
-                });
-        }
-    });
 }
 
 fn rebuild_modal_ui(
@@ -792,14 +693,13 @@ mod tests {
     #[test]
     fn save_menu_state_modal_and_hit_test() {
         let mut s = SaveMenuState::default();
-        s.bar_rect = Some([0.39, 0.70, 0.61, 0.755]);
-        assert!(s.pointer_over(0.50, 0.72));
-        assert!(!s.pointer_over(0.10, 0.10));
+        assert!(!s.pointer_over(0.50, 0.72));
         assert!(!s.close_modal());
 
         s.modal = Some(SaveModalMode::Save);
         s.modal_rect = Some([0.30, 0.20, 0.70, 0.78]);
         assert!(s.pointer_over(0.45, 0.45));
+        assert!(!s.pointer_over(0.10, 0.10));
         assert!(s.close_modal());
         assert!(s.modal.is_none());
         assert!(!s.pointer_over(0.45, 0.45));

@@ -95,6 +95,7 @@ pub const FORWARDED: &[&str] = &[
     "OnCancelChangeOptionValues",
     "cmdOpenHeroMenubarSelect",
     "cmdOpenHeroPanelClosed",
+    "cmdOpenHeroSaveMenu",
     "cmdConversationChoiceRequest",
     "cmdCommitConversationRequest",
     "cmdConversationSkip",

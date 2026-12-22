@@ -759,3 +759,126 @@ fn dump_player_cast_bar() {
         println!("SAVED {out} ({w}x{h})");
     }
 }
+
+#[test]
+#[ignore]
+fn trace_game_options_save_buttons() {
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let mut hud = FlashHud::new(install, 1920, 1080).expect("boot FlashHud");
+    let dt = std::time::Duration::from_secs_f64(1.0 / 30.0);
+    for _ in 0..200 {
+        hud.tick(dt);
+        if matches!(hud.stage(), Stage::Ready) {
+            break;
+        }
+    }
+    assert!(matches!(hud.stage(), Stage::Ready));
+
+    let go_path = "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions";
+    hud.invoke("onChangedGameOptionsEnabled", vec![Value::Bool(true)]);
+    let mut injected = false;
+    for _ in 0..60 {
+        hud.tick(dt);
+        if hud
+            .get(
+                "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip",
+                "__openhero_save_injected",
+            )
+            .as_deref()
+            == Some("Bool(true)")
+        {
+            injected = true;
+            break;
+        }
+    }
+    if !injected {
+        eprintln!(
+            "diag: m_gameOptions={:?} m_loaded={:?} m_movieClip={:?} mc_cancelBtn={:?} mc_saveGameBtn={:?}",
+            hud.get("_global.as.UI.Window.GameOptionsWindow.GameOptions", "m_gameOptions"),
+            hud.get(go_path, "m_loaded"),
+            hud.get(go_path, "m_movieClip"),
+            hud.get(&format!("{go_path}.m_movieClip"), "mc_cancelBtn"),
+            hud.get(&format!("{go_path}.m_movieClip"), "mc_saveGameBtn"),
+        );
+        for el in hud.inspect_ui(Some("cancel")).into_iter().take(10) {
+            eprintln!("  UI cancel: {el:?}");
+        }
+    }
+    assert!(injected, "GameOptions save/load buttons were not injected");
+
+    // Advance one tick for layout/text rendering to settle.
+    hud.tick(dt);
+    let save_elements = hud.inspect_ui(Some("mc_saveGameBtn"));
+    let load_elements = hud.inspect_ui(Some("mc_loadGameBtn"));
+    assert!(
+        save_elements
+            .iter()
+            .any(|el| el.text.as_deref().is_some_and(|t| t.contains("SAVE GAME"))),
+        "SAVE GAME text not found in mc_saveGameBtn: {save_elements:?}"
+    );
+    assert!(
+        load_elements
+            .iter()
+            .any(|el| el.text.as_deref().is_some_and(|t| t.contains("LOAD GAME"))),
+        "LOAD GAME text not found in mc_loadGameBtn: {load_elements:?}"
+    );
+
+    fn as_num(hud: &mut FlashHud, path: &str, prop: &str) -> f64 {
+        let raw = hud
+            .get(path, prop)
+            .unwrap_or_else(|| panic!("expected value for {path}.{prop}"));
+        let inner = raw
+            .strip_prefix("Number(")
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(&raw);
+        inner
+            .parse::<f64>()
+            .unwrap_or_else(|e| panic!("expected number for {path}.{prop}, got {raw:?}: {e}"))
+    }
+    let mc_base = "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip";
+    let save_y = as_num(&mut hud, &format!("{mc_base}.mc_saveGameBtn"), "_y");
+    let load_y = as_num(&mut hud, &format!("{mc_base}.mc_loadGameBtn"), "_y");
+    let cancel_y = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
+    let cancel_h = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_height");
+    let bg_h = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
+    assert!(
+        save_y < load_y && load_y < cancel_y,
+        "unexpected vertical order: save_y={save_y}, load_y={load_y}, cancel_y={cancel_y}"
+    );
+    assert!(
+        bg_h >= cancel_y + cancel_h,
+        "background height {bg_h} too small for cancel_y={cancel_y} + cancel_h={cancel_h}"
+    );
+
+    let _ = hud.take_commands();
+    hud.call(&format!("{go_path}.m_saveGameBtn"), "onRelease", vec![]);
+    hud.call(&format!("{go_path}.m_loadGameBtn"), "onRelease", vec![]);
+    let cmds = hud.take_commands();
+    assert!(
+        cmds.iter().any(|(c, a)| c == "cmdOpenHeroSaveMenu" && a == &[Value::String("save".into())]),
+        "missing cmdOpenHeroSaveMenu(save) in {cmds:?}"
+    );
+    assert!(
+        cmds.iter().any(|(c, a)| c == "cmdOpenHeroSaveMenu" && a == &[Value::String("load".into())]),
+        "missing cmdOpenHeroSaveMenu(load) in {cmds:?}"
+    );
+
+    // Close and reopen GameOptions to confirm buttons persist without duplication.
+    hud.invoke("onChangedGameOptionsEnabled", vec![Value::Bool(false)]);
+    for _ in 0..5 {
+        hud.tick(dt);
+    }
+    hud.invoke("onChangedGameOptionsEnabled", vec![Value::Bool(true)]);
+    for _ in 0..10 {
+        hud.tick(dt);
+    }
+    let save_y2 = as_num(&mut hud, &format!("{mc_base}.mc_saveGameBtn"), "_y");
+    let load_y2 = as_num(&mut hud, &format!("{mc_base}.mc_loadGameBtn"), "_y");
+    let cancel_y2 = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
+    let bg_h2 = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
+    assert_eq!(save_y, save_y2);
+    assert_eq!(load_y, load_y2);
+    assert_eq!(cancel_y, cancel_y2);
+    assert_eq!(bg_h, bg_h2);
+}

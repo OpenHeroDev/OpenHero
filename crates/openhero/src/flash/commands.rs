@@ -66,6 +66,7 @@ pub(super) struct CommandContext<'w> {
     pub catalog: Option<Res<'w, viewer::SharedCatalog>>,
     /// Window mode, resolution, vertical sync and the frame rate limit.
     pub display: ResMut<'w, viewer::display::Display>,
+    pub save_menu: Option<ResMut<'w, crate::save_menu::SaveMenuState>>,
 }
 
 fn arg_u32(v: &Value) -> Option<u32> {
@@ -1592,6 +1593,20 @@ pub(super) fn drain_hud_commands(
             // The Escape menu's Log Out.
             ("cmdLogout", _) => {
                 commands.insert_resource(crate::charselect::BackToSelect);
+            }
+            ("cmdOpenHeroSaveMenu", _) => {
+                let mode = match args.first() {
+                    Some(Value::String(s)) if s == "save" => {
+                        Some(crate::save_menu::SaveModalMode::Save)
+                    }
+                    Some(Value::String(s)) if s == "load" => {
+                        Some(crate::save_menu::SaveModalMode::Load)
+                    }
+                    _ => None,
+                };
+                if let (Some(mode), Some(save_menu)) = (mode, ctx.save_menu.as_deref_mut()) {
+                    save_menu.open_modal(mode);
+                }
             }
             ("cmdOpenHeroMenubarSelect", _) => {
                 let id = match args.first() {
