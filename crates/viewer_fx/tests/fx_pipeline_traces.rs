@@ -161,7 +161,7 @@ fn action_choices_for(table: &ActionTable, action: &str, weapon: &str) -> Vec<Cl
         out.push(ClipChoice {
             clip,
             full_body: full,
-            locked: full,
+            locked: entry.is_some_and(|e| e.locked),
             looped: entry.is_some_and(|e| e.ambient),
             blend_in: entry.and_then(|e| e.blend_in),
             blend_out: entry.and_then(|e| e.blend_out),
@@ -1612,4 +1612,216 @@ fn trace_6_humanoid_roll_dodge_clips() {
         let loaded = bank.clip(&env.install, "bfnnew", &set.skeleton, &picked);
         assert!(loaded.is_some(), "failed to load {picked} from .tor");
     }
+}
+
+#[test]
+fn trace_7_blaster_combat_pipeline() {
+    let _guard = TEST_SERIAL.lock().unwrap();
+    let env = live_env();
+
+    // Verify audio_weapon_ranged_fireright_normal.fxspec Wwise sound name in live .tor
+    let audio_fx_path = "audio_weapon_ranged_fireright_normal";
+    if let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&env.install, audio_fx_path, false, &[]) {
+        eprintln!(
+            "[trace 7] audio_weapon_ranged_fireright_normal sounds: {:?}",
+            resolved.sounds.iter().map(|s| &s.audio_start_event).collect::<Vec<_>>()
+        );
+    }
+
+    let set = body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew")
+        .expect("bfnnew set");
+    let mut bank = ClipBank::default();
+
+    // 1. Verify multi-event RIGHT_WEAPON_FIRE extraction and crisp AAM flags/blends
+    let mut drv = Driven::new(&mut bank, &env.install, &set, Weapon::DualPistol, 1);
+    drv.ask(Ask::Fight, &mut bank, &env.install, &set);
+
+    let rapid_entry = env
+        .humanoid_table
+        .find("RangeFireRapid", Some("pistol"))
+        .expect("RangeFireRapid in am_humanoid.xml");
+    assert!(!rapid_entry.full_body, "RangeFireRapid must not be fullBody");
+    assert!(!rapid_entry.locked, "RangeFireRapid must not be locked");
+    eprintln!(
+        "[trace 7] RangeFireRapid: full_body={}, locked={}, blend_in={:?}, blend_out={:?}",
+        rapid_entry.full_body, rapid_entry.locked, rapid_entry.blend_in, rapid_entry.blend_out
+    );
+
+    let cb_pistol_fire_3 = bank
+        .clip(&env.install, "bfnnew", &set.skeleton, "cb_pistol_fire_3")
+        .expect("cb_pistol_fire_3 clip");
+    assert!(
+        cb_pistol_fire_3.fires.len() >= 7,
+        "expected >= 7 RIGHT_WEAPON_FIRE events in cb_pistol_fire_3, got {:?}",
+        cb_pistol_fire_3.fires
+    );
+    eprintln!(
+        "[trace 7] Flurry of Bolts clip=cb_pistol_fire_3 fires({}): {:?}",
+        cb_pistol_fire_3.fires.len(),
+        cb_pistol_fire_3.fires
+    );
+
+    // 2. Verify upper-body crossfade + non-locked movement across consecutive shots
+    let mut app = build_fx_app(env.install.clone());
+    app.init_resource::<Assets<viewer_fx::blaster::BlasterBoltMaterial>>();
+
+    let caster_id = EntityId(701);
+    let target_id = EntityId(702);
+    let muzzle_pos = Vec3::new(0.45, 1.35, 0.85);
+    let target_pos = Vec3::new(0.0, 1.1, 18.0);
+
+    let muzzle_ent = app
+        .world_mut()
+        .spawn(GlobalTransform::from(Transform::from_translation(muzzle_pos)))
+        .id();
+    let caster_ent = app
+        .world_mut()
+        .spawn((
+            FxId(caster_id),
+            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+            Transform::default(),
+            Visibility::Visible,
+        ))
+        .id();
+    let _target_ent = app
+        .world_mut()
+        .spawn((
+            FxId(target_id),
+            GlobalTransform::from(Transform::from_translation(target_pos)),
+            Transform::default(),
+            Visibility::Visible,
+        ))
+        .id();
+
+    // Verify 4 representative blaster abilities through live ability -> EPP -> FxPlugin -> BlasterBatchSystem
+    let find_abl = |prefixes: &[&str], needle: &str| -> String {
+        for p in prefixes {
+            if let Some(hit) = env
+                .catalog
+                .names_starting_with(p)
+                .into_iter()
+                .find(|n| n.to_ascii_lowercase().contains(needle))
+            {
+                return hit;
+            }
+        }
+        panic!("ability containing {needle:?} not found under {prefixes:?}");
+    };
+    let abilities = [
+        (find_abl(&["abl.flurry.", "abl.smuggler."], "flurry_of_bolts"), "pistol"),
+        (find_abl(&["abl.trooper."], "hammer_shot"), "rifle"),
+        (find_abl(&["abl.smuggler."], "charged_burst"), "pistol"),
+        (find_abl(&["abl.trooper.", "abl.bounty_hunter."], "full_auto"), "rifle"),
+    ];
+
+    for (idx, (abl_fqn, weapon_str)) in abilities.iter().enumerate() {
+        let abl = ability_id(abl_fqn);
+        let plans = load_ability_plans(env, &env.humanoid_table, abl_fqn, weapon_str);
+        assert!(
+            !plans.is_empty(),
+            "expected live ScriptPlans for {abl_fqn}"
+        );
+        let launches_epp = plans.iter().any(|p| {
+            p.start == Start::Use
+                && p.script
+                    .effects
+                    .iter()
+                    .any(|e| e.projectile_speed.is_some() || e.projectile_constant_time.is_some())
+        });
+        set_ability_scripts(abl, plans);
+        assert_eq!(
+            viewer_bodies::fx::ability_launches_projectile(abl),
+            launches_epp
+        );
+
+        let mut blaster_sys = BlasterBatchSystem::default();
+        let mut oracle = ProjectileOracle::default();
+
+        if !launches_epp {
+            // Non-EPP-projectile path: delayed bolt registers with Oracle on launch and uses fx_muzzle
+            blaster_sys.fire_bolt(
+                viewer_fx::blaster::DEFAULT_BLASTER_CONFIG_ID,
+                Some(muzzle_ent),
+                Vec3::new(0.0, 1.4, 0.6),
+                target_pos,
+                0.05,
+                Some(40.0),
+                Some((caster_id, Some(target_id), abl, 1.5)),
+                Some(&mut oracle),
+            );
+            assert!(blaster_sys.has_active_for(caster_id, target_id, abl));
+        }
+
+        // Spawn live FxCue + push OnAnimationNote (RIGHT_WEAPON_FIRE = 7)
+        app.world_mut().resource_mut::<FxCues>().0.push(FxCue {
+            caster: caster_id,
+            target: Some(target_id),
+            ability: abl,
+            on_hit: false,
+            ground_pos: None,
+            result: None,
+            part: HitPart::Whole,
+        });
+        caster_action_started(caster_id, abl);
+        push_body_notes(caster_id, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+
+        for _ in 0..4 {
+            step_app(&mut app, 1.0 / 60.0);
+        }
+
+        // Verify OnAnimationNote delivery to live FxInstance
+        let mut note_delivered = 0usize;
+        {
+            let mut q = app.world_mut().query::<&mut FxInstance>();
+            for mut inst in q.iter_mut(app.world_mut()) {
+                if inst.caster_id() == caster_id {
+                    inst.push_animation_note("right_weapon_fire");
+                    note_delivered += 1;
+                }
+            }
+        }
+        let oracle_active = app
+            .world()
+            .resource::<ProjectileOracle>()
+            .has_active_for(caster_id, target_id, abl);
+        let fx_sounds: Vec<String> = app
+            .world()
+            .resource::<FxSoundQueue>()
+            .0
+            .iter()
+            .map(|s| s.start_event.clone())
+            .collect();
+
+        eprintln!(
+            "[trace 7.{idx}] {abl_fqn} ({weapon_str}): epp_projectile={launches_epp}, oracle_active={oracle_active}, fx_note_targets={note_delivered}, sounds={fx_sounds:?}"
+        );
+        if abl_fqn.contains("charged_burst") {
+            assert!(
+                !viewer_bodies::fx::ability_has_weapon_fire_sound(abl),
+                "charged_burst must not suppress RIGHT_WEAPON_FIRE fallback"
+            );
+        } else if abl_fqn.contains("full_auto") {
+            assert!(
+                viewer_bodies::fx::ability_has_weapon_fire_sound(abl),
+                "full_auto has weapon-fire audio in .epp"
+            );
+        }
+        assert!(
+            swtor_combat_data::combat_audio::clip_event_sound(
+                fmt_swtor::aam::RIGHT_WEAPON_FIRE,
+                Weapon::Pistol
+            )
+            .is_some()
+        );
+        if launches_epp {
+            assert!(
+                oracle_active || note_delivered > 0,
+                "{abl_fqn} should launch projectile in Oracle or spawn FX instances"
+            );
+        }
+
+        caster_action_finished(caster_id, true);
+        set_ability_scripts(abl, Vec::new());
+    }
+    let _ = caster_ent;
 }

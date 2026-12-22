@@ -36,6 +36,7 @@ pub const BODY_LAND: &str = "Play_cine_bodyland_stone_normal_oneoff_01";
 pub const FOOTSTEP_RUN: &str = "Play_cine_footstep_runstone_normal_oneoff_01";
 pub const FOOTSTEP_WALK: &str = "Play_cine_footstep_walkstone_normal_oneoff_01";
 pub const ARMOR_FOLEY: &str = "play_movement_armorfoley";
+pub const BLASTER_FIRE_FALLBACK: &str = "play_weapon_ranged_righthand_fire_normal";
 
 /// All verified built-in combat and locomotion Wwise events, for startup
 /// preloading or live bank verification.
@@ -67,11 +68,16 @@ pub const ALL_COMBAT_EVENTS: &[&str] = &[
 /// a discrete clip event from `anim_library.mph` (`am_humanoid.xml` `<events>`).
 pub fn clip_event_sound(event_id: u32, weapon: Weapon) -> Option<(&'static str, f32)> {
     let is_blade = matches!(weapon, Weapon::Saber | Weapon::DualSaber | Weapon::Staff);
+    let is_gun = matches!(
+        weapon,
+        Weapon::Pistol | Weapon::DualPistol | Weapon::Rifle | Weapon::Cannon
+    );
     match event_id {
         aam::FS_LEFT_TOE_RUN | aam::FS_RIGHT_TOE_RUN => Some((FOOTSTEP_RUN, 0.25)),
         aam::FS_LEFT_TOE_WALK | aam::FS_RIGHT_TOE_WALK => Some((FOOTSTEP_WALK, 0.16)),
         aam::LAND => Some((BODY_LAND, 0.30)),
         aam::ARMOR_MOVEMENT_FOLEY | aam::SFX_ROLL => Some((ARMOR_FOLEY, 0.14)),
+        aam::RIGHT_WEAPON_FIRE if is_gun => Some((BLASTER_FIRE_FALLBACK, 0.55)),
         aam::RIGHT_WEAPON_ON | aam::LEFT_WEAPON_ON if is_blade => Some((SABER_IGNITE, 0.75)),
         aam::RIGHT_WEAPON_OFF | aam::LEFT_WEAPON_OFF if is_blade => Some((SABER_EXTINGUISH, 0.70)),
         aam::RIGHT_WEAPON_SWING_START | aam::RIGHT_WEAPON_SLOW_SWING_START if is_blade => {

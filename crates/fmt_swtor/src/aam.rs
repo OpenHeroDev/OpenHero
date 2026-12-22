@@ -176,6 +176,22 @@ pub struct Event {
 /// fires it once a shot.
 pub const RIGHT_WEAPON_FIRE: u32 = 7;
 
+/// Maps a standard `am_humanoid.xml` clip event id to its lowercase note name.
+pub fn event_name(id: u32) -> Option<&'static str> {
+    match id {
+        0 => Some("*BEGIN"),
+        1 => Some("*END"),
+        2 => Some("*BLENDOUT"),
+        RIGHT_WEAPON_FIRE => Some("right_weapon_fire"),
+        RIGHT_WEAPON_HIT => Some("right_weapon_hit"),
+        RIGHT_WEAPON_SWING_START => Some("right_weapon_swing_start"),
+        RIGHT_WEAPON_SWING_STOP => Some("right_weapon_swing_stop"),
+        LEFT_WEAPON_SWING_START => Some("left_weapon_swing_start"),
+        LEFT_WEAPON_HIT => Some("left_weapon_hit"),
+        _ => None,
+    }
+}
+
 /// Locomotion footstep and landing event ids from `am_humanoid.xml`.
 pub const FS_LEFT_TOE_RUN: u32 = 8;
 pub const FS_RIGHT_TOE_RUN: u32 = 9;
@@ -456,6 +472,17 @@ fn action(element: &Element) -> Action {
         None => false,
         Some(v) => !v.trim().eq_ignore_ascii_case("false"),
     };
+    let has_duration = flag("duration") || ambient;
+    let explicit_blend_in = number(
+        element
+            .attribute("blendInTime")
+            .or(element.attribute("blendIn")),
+    );
+    let blend_in = if has_duration {
+        explicit_blend_in
+    } else {
+        Some(0.0)
+    };
     let mut out = Action {
         name: element.attribute("name").unwrap_or_default().to_string(),
         clip: element
@@ -471,11 +498,7 @@ fn action(element: &Element) -> Action {
         locked: flag("locked"),
         ambient,
         ends_ambient: flag("ambientTerminator"),
-        blend_in: number(
-            element
-                .attribute("blendInTime")
-                .or(element.attribute("blendIn")),
-        ),
+        blend_in,
         blend_out: number(element.attribute("blendOutTime")),
         mask: element
             .attribute("mask")
@@ -635,6 +658,11 @@ mod tests {
         assert_eq!(swing.clip.as_deref(), Some("test_swing_1"));
         assert_eq!(swing.state.as_deref(), Some("AutoGen|animation1"));
         assert_eq!(swing.blend_in, Some(0.1));
+        let crit = t.find("Crit", None).unwrap();
+        assert_eq!(crit.blend_in, Some(0.0));
+        let lp = t.find("Loop", None).unwrap();
+        assert!(lp.ambient);
+        assert_eq!(lp.blend_in, None);
         assert!(!swing.full_body && !swing.locked && !swing.ambient);
 
         let chop = t.find("Chop", Some("saber")).unwrap();

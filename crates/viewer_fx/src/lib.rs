@@ -99,6 +99,7 @@ pub fn release_held_hits(
     time: Res<Time>,
     mut hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
+    blaster_sys: Res<blaster::BlasterBatchSystem>,
     appearances: Res<fx::FxAppearances>,
     mut cues: ResMut<fx::FxCues>,
     mut asks: ResMut<viewer_bodies::driven::Asks>,
@@ -121,7 +122,7 @@ pub fn release_held_hits(
         appearances.awaits_projectile(now, by, ability)
             || targets
                 .iter()
-                .any(|t| oracle.has_active_for(by, *t, ability))
+                .any(|t| oracle.has_active_for(by, *t, ability) || blaster_sys.has_active_for(by, *t, ability))
     });
     for h in out {
         cues.0.extend(h.cues);
@@ -168,10 +169,15 @@ pub fn fly_bolts(
                 1.5f32,
             )
         });
+        let spawn_from = req
+            .muzzle
+            .and_then(|m| places.get(m).ok())
+            .map(|xf| xf.translation())
+            .unwrap_or(req.fallback_from);
         blaster_sys.fire_bolt(
             config_id,
             req.muzzle,
-            req.fallback_from,
+            spawn_from,
             req.to,
             req.wait_secs,
             Some(req.speed_m.unwrap_or(viewer_bodies::driven::BOLT_SPEED)),
@@ -182,6 +188,7 @@ pub fn fly_bolts(
     blaster_sys.step(
         time.delta_secs(),
         &places,
+        Some(&mut oracle),
         &mut commands,
         &mut meshes,
         &mut materials,

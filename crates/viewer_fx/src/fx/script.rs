@@ -610,8 +610,17 @@ pub fn step_scripts(
     let now = time.elapsed_secs();
     let game = game.as_deref();
     let scripts = &mut *scripts;
-    // Notes, stamped with the ability animation each body was playing.
+    // Notes, stamped with the ability animation each body was playing, and
+    // forwarded to live `.fxspec` instances on that body without consuming them.
     for (who, note) in take_body_notes() {
+        let note_str = fmt_swtor::aam::event_name(note)
+            .map(str::to_string)
+            .unwrap_or_else(|| note.to_string());
+        for (_, mut inst) in &mut instances {
+            if inst.caster == who {
+                inst.push_animation_note(note_str.clone());
+            }
+        }
         scripts
             .recent
             .push((who, super::appearance::caster_action(who), note, now));

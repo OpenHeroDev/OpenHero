@@ -324,7 +324,11 @@ impl Graph {
                     if w < 0.5 { *a } else { *b }
                 }
                 Node::Additive { layer, base } => {
-                    if self.layer_has_clip(*layer) {
+                    let moving = inputs("MoveSpeed").unwrap_or(0.0) > 0.0
+                        || inputs("IsMoving").unwrap_or(0.0) > 0.0;
+                    if moving && self.layer_has_clip(*base) {
+                        *base
+                    } else if self.layer_has_clip(*layer) {
                         *layer
                     } else {
                         *base
@@ -395,4 +399,28 @@ fn read_names(data: &[u8], table: usize) -> Option<Vec<(u32, String)>> {
             Some((id, text(data, at)?))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn additive_walk_prefers_base_when_moving() {
+        let g = Graph {
+            nodes: vec![
+                Node::Additive { layer: 1, base: 2 },
+                Node::Clip { record: 10 },
+                Node::Clip { record: 20 },
+            ],
+            names: std::collections::HashMap::new(),
+        };
+        let mut pick = |_: &[f32]| 0;
+        let standing = g.walk(0, &|_| None, &mut pick).unwrap();
+        assert_eq!(standing, 10);
+        let moving = g
+            .walk(0, &|k| (k == "MoveSpeed").then_some(1.0), &mut pick)
+            .unwrap();
+        assert_eq!(moving, 20);
+    }
 }

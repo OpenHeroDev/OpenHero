@@ -534,6 +534,26 @@ pub fn ability_launches_projectile(id: AbilityId) -> bool {
     })
 }
 
+/// Whether a use of `id` already plays a weapon-fire sound through its
+/// `.epp` appearance scripts (excluding handling foley, powerup, hum, and impact).
+pub fn ability_has_weapon_fire_sound(id: AbilityId) -> bool {
+    ability_scripts(id).iter().any(|p| {
+        p.start == swtor_combat_data::appearance_script::Start::Use
+            && p.script.effects.iter().any(|e| {
+                let fx = e.fx.to_ascii_lowercase();
+                fx.starts_with("audio_weapon_ranged_fire")
+                    || e.sound().is_some_and(|s| {
+                        let low = s.to_ascii_lowercase();
+                        low.contains("_fire")
+                            && !low.contains("handling_foley")
+                            && !low.contains("powerup")
+                            && !low.contains("hum_loop")
+                            && !low.contains("impact")
+                    })
+            })
+    })
+}
+
 /// Animation notes the bodies reached this frame, by body.
 static BODY_NOTES: Mutex<Vec<(EntityId, u32)>> = Mutex::new(Vec::new());
 

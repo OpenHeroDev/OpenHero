@@ -6441,9 +6441,12 @@ pub fn animate_skinned_bodies(
                         }
                     }
                     // A gun's shot draws a bolt from the shooter's muzzle to
-                    // the target, or 15 m forward when firing untargeted.
+                    // the target, or 15 m forward when firing untargeted,
+                    // unless the ability's `.epp` script already launches its
+                    // own `PlayProjectile` carrier.
                     if let driven::Ask::Ability(ability_id) = ask
                         && driven::shoots(d.driver.weapon)
+                        && !fx::ability_launches_projectile(*ability_id)
                         && let Some(me) = id.and_then(|id| game.world.unit(id))
                     {
                         let feet = |u: &sim::Unit| {
@@ -6463,7 +6466,6 @@ pub fn animate_skinned_bodies(
                             from + facing * 15.0
                         };
                         let start = from + (to - from).normalize_or_zero() * 0.6;
-                        let fire = d.fire.unwrap_or(0.0);
                         let proj_meta = fx::ability_projectile_meta(*ability_id);
                         let speed_m = proj_meta
                             .as_ref()
@@ -6474,43 +6476,51 @@ pub fn animate_skinned_bodies(
                             .and_then(|m| m.hue.clone())
                             .or_else(|| body.weapon_color.clone());
                         let projectile_name = proj_meta.and_then(|m| m.name);
-                        let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
-                            let key = if body.next_offhand_muzzle {
-                                "fx_muzzle_offhand"
-                            } else {
-                                "fx_muzzle"
-                            };
-                            body.next_offhand_muzzle = !body.next_offhand_muzzle;
-                            body.weapon_attachments
-                                .iter()
-                                .find(|(n, _)| n.eq_ignore_ascii_case(key))
-                                .map(|(_, e)| *e)
-                                .or(body.muzzle)
+                        let fire_times: Vec<f32> = if d.fires.is_empty() {
+                            vec![d.fire.unwrap_or(0.0)]
                         } else {
-                            body.muzzle
+                            d.fires.clone()
                         };
-                        bolts.0.push(driven::BoltRequest {
-                            muzzle,
-                            fallback_from: start,
-                            to,
-                            wait_secs: fire,
-                            config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
-                            speed_m,
-                            crystal_color,
-                            projectile_name,
-                            caster: Some(*who),
-                            target: me.target,
-                            ability: Some(*ability_id),
-                        });
-                        // A shot's blow lands when its bolt arrives, unless
-                        // its clip marks a blow of its own.
+                        for &fire_at in &fire_times {
+                            let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
+                                let key = if body.next_offhand_muzzle {
+                                    "fx_muzzle_offhand"
+                                } else {
+                                    "fx_muzzle"
+                                };
+                                body.next_offhand_muzzle = !body.next_offhand_muzzle;
+                                body.weapon_attachments
+                                    .iter()
+                                    .find(|(n, _)| n.eq_ignore_ascii_case(key))
+                                    .map(|(_, e)| *e)
+                                    .or(body.muzzle)
+                            } else {
+                                body.muzzle
+                            };
+                            bolts.0.push(driven::BoltRequest {
+                                muzzle,
+                                fallback_from: start,
+                                to,
+                                wait_secs: fire_at,
+                                config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
+                                speed_m,
+                                crystal_color: crystal_color.clone(),
+                                projectile_name: projectile_name.clone(),
+                                caster: Some(*who),
+                                target: me.target,
+                                ability: Some(*ability_id),
+                            });
+                        }
+                        // A shot's blow lands when its first bolt arrives,
+                        // unless its clip marks a blow of its own.
                         if d.strike.is_none() {
+                            let first_fire = fire_times[0];
                             let eff_speed = speed_m.unwrap_or(driven::BOLT_SPEED);
-                            let arrives = fire + start.distance(to) / eff_speed;
+                            let arrives = first_fire + start.distance(to) / eff_speed;
                             pending.strike(*who, Some(arrives));
                             if driven::driver_log_enabled() {
                                 eprintln!(
-                                    "strike: #{} fires {fire:.2} s in; the bolt arrives {arrives:.2} s in",
+                                    "strike: #{} fires {first_fire:.2} s in; the bolt arrives {arrives:.2} s in",
                                     who.0
                                 );
                             }
@@ -6527,6 +6537,73 @@ pub fn animate_skinned_bodies(
                 d.start_flurry(hit, &mut bank, install, &body.set);
             }
             d.advance_flurry(time.delta_secs(), &mut bank, install, &body.set);
+            if !d.flurry_bolts.is_empty()
+                && let Some(me) = id.and_then(|id| game.world.unit(id))
+            {
+                let flurry_abilities: Vec<_> = d.flurry_bolts.drain(..).collect();
+                let feet = |u: &sim::Unit| {
+                    if u.id == PLAYER && !walk.collision.is_empty() {
+                        area_to_bevy(walk.motion.feet)
+                    } else if let Some(fw) = walk.foes.get(&u.id) {
+                        area_to_bevy(fw.motion.feet)
+                    } else {
+                        to_bevy(u.position)
+                    }
+                };
+                let from = feet(me) + Vec3::Y * 1.4;
+                let to = if let Some(them) = me.target.and_then(|t| game.world.unit(t)) {
+                    feet(them) + Vec3::Y * 1.2
+                } else {
+                    let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
+                    from + facing * 15.0
+                };
+                let start = from + (to - from).normalize_or_zero() * 0.6;
+                for ability_id in flurry_abilities {
+                    if fx::ability_launches_projectile(ability_id) {
+                        continue;
+                    }
+                    let proj_meta = fx::ability_projectile_meta(ability_id);
+                    let speed_m = proj_meta
+                        .as_ref()
+                        .and_then(|m| m.speed_m)
+                        .filter(|s| s.is_finite() && *s > 0.0);
+                    let crystal_color = proj_meta
+                        .as_ref()
+                        .and_then(|m| m.hue.clone())
+                        .or_else(|| body.weapon_color.clone());
+                    let projectile_name = proj_meta.and_then(|m| m.name);
+                    let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
+                        let key = if body.next_offhand_muzzle {
+                            "fx_muzzle_offhand"
+                        } else {
+                            "fx_muzzle"
+                        };
+                        body.next_offhand_muzzle = !body.next_offhand_muzzle;
+                        body.weapon_attachments
+                            .iter()
+                            .find(|(n, _)| n.eq_ignore_ascii_case(key))
+                            .map(|(_, e)| *e)
+                            .or(body.muzzle)
+                    } else {
+                        body.muzzle
+                    };
+                    bolts.0.push(driven::BoltRequest {
+                        muzzle,
+                        fallback_from: start,
+                        to,
+                        wait_secs: 0.0,
+                        config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
+                        speed_m,
+                        crystal_color,
+                        projectile_name,
+                        caster: Some(me.id),
+                        target: me.target,
+                        ability: Some(ability_id),
+                    });
+                }
+            } else {
+                d.flurry_bolts.clear();
+            }
             let alive = id
                 .and_then(|id| game.world.unit(id))
                 .is_some_and(|u| u.alive());
@@ -6621,7 +6698,14 @@ pub fn animate_skinned_bodies(
             if let Some(id) = id {
                 fx::push_body_notes(id, &notes);
             }
+            let epp_has_fire_sound = d
+                .ability_action
+                .as_ref()
+                .is_some_and(|(id, _)| fx::ability_has_weapon_fire_sound(*id));
             for ev_id in notes {
+                if ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE && epp_has_fire_sound {
+                    continue;
+                }
                 if let Some((w_ev, gain)) =
                     swtor_combat_data::combat_audio::clip_event_sound(ev_id, d.driver.weapon)
                 {
@@ -9234,6 +9318,7 @@ mod m3_tests {
                 bones: attack_bones.clone(),
                 strike: None,
                 fire: None,
+                fires: vec![],
                 events: vec![],
             },
         );
@@ -9246,6 +9331,7 @@ mod m3_tests {
                 bones: upper_bones.clone(),
                 strike: None,
                 fire: None,
+                fires: vec![],
                 events: vec![],
             },
         );
@@ -9261,6 +9347,7 @@ mod m3_tests {
                 looped: false,
                 weight: 0.65,
             }),
+            upper_prev: None,
             upper: Some(swtor_physics::driver::Play {
                 clip: "wave".into(),
                 time: 0.25,
@@ -12595,6 +12682,7 @@ mod m1_tests {
                 bones: vec![Some(0)],
                 strike: None,
                 fire: None,
+                fires: vec![],
                 events: vec![],
             },
         );
@@ -12607,6 +12695,7 @@ mod m1_tests {
                 bones: vec![Some(0), Some(1)],
                 strike: None,
                 fire: None,
+                fires: vec![],
                 events: vec![],
             },
         );

@@ -319,6 +319,10 @@ pub struct Pose {
     pub full_prev: Option<Play>,
     /// Replaces the movement while its weight is above zero.
     pub full: Option<Play>,
+    /// The outgoing upper-body clip held beneath `upper` while `upper` blends
+    /// in, so back-to-back upper-body shots crossfade directly instead of
+    /// dipping back toward the locomotion pose.
+    pub upper_prev: Option<Play>,
     /// Plays over the legs.
     pub upper: Option<Play>,
     /// The body may not move this frame.
@@ -358,14 +362,17 @@ struct Layer {
 
 impl Layer {
     fn new(a: &ActionClip) -> Self {
+        let short_upper = !a.full_body && !a.looped && a.length <= 0.75;
+        let default_in = if short_upper { 0.08 } else { DEFAULT_BLEND_IN };
+        let default_out = if short_upper { 0.15 } else { DEFAULT_BLEND_OUT };
         Layer {
             clip: a.clip.clone(),
             length: a.length.max(0.001),
             time: a.start.clamp(0.0, a.length.max(0.001)),
             looped: a.looped,
             locked: a.locked,
-            blend_in: a.blend_in.unwrap_or(DEFAULT_BLEND_IN),
-            blend_out: a.blend_out.unwrap_or(DEFAULT_BLEND_OUT),
+            blend_in: a.blend_in.unwrap_or(default_in),
+            blend_out: a.blend_out.unwrap_or(default_out),
             leaving: None,
             holds: false,
             then: a.then.iter().cloned().collect(),
@@ -518,10 +525,10 @@ impl Sets {
     }
 }
 
-/// An outgoing full-body clip kept beneath its replacement while the new clip
+/// An outgoing layer clip kept beneath its replacement while the new clip
 /// blends in.
 #[derive(Debug, Clone, PartialEq)]
-struct OutgoingFull {
+struct OutgoingLayer {
     layer: Layer,
     /// Weight of the outgoing clip at the moment it was replaced.
     weight: f32,
@@ -542,8 +549,9 @@ pub struct Driver {
     stance: Stance,
     air: Air,
     full: Option<Layer>,
-    full_prev: Option<OutgoingFull>,
+    full_prev: Option<OutgoingLayer>,
     upper: Option<Layer>,
+    upper_prev: Option<OutgoingLayer>,
     turn: Option<Layer>,
     dead: bool,
     /// Active ragdoll simulation state while defeated.
@@ -587,6 +595,7 @@ impl Driver {
             full: None,
             full_prev: None,
             upper: None,
+            upper_prev: None,
             turn: None,
             dead: false,
             ragdoll: None,
@@ -697,7 +706,7 @@ impl Driver {
                 if a.full_body {
                     self.replace_full(Layer::new(&a));
                 } else {
-                    self.upper = Some(Layer::new(&a));
+                    self.replace_upper(Layer::new(&a));
                 }
             }
             Request::Use(mut a) => {
@@ -726,6 +735,10 @@ impl Driver {
                 self.stun = None;
                 self.in_cover = false;
                 let clip = clip.or_else(|| self.pick_death(sets, on_back));
+                self.full = None;
+                self.full_prev = None;
+                self.upper = None;
+                self.upper_prev = None;
                 self.dead = true;
                 let impulse = self.pending_fatal_impulse.take().unwrap_or(if on_back {
                     [0.0, 25.0, -90.0]
@@ -789,6 +802,7 @@ impl Driver {
                 self.full = None;
                 self.full_prev = None;
                 self.upper = None;
+                self.upper_prev = None;
                 self.stance = Stance::Normal;
             }
             Request::Stun {
@@ -818,6 +832,7 @@ impl Driver {
                 layer.holds = true;
                 self.replace_full(layer);
                 self.upper = None;
+                self.upper_prev = None;
                 self.stun = Some((duration.max(0.25), end));
             }
             Request::EndStun => {
@@ -834,6 +849,7 @@ impl Driver {
                     let mut layer = Layer::new(&a);
                     layer.yields = true;
                     self.upper = Some(layer);
+                    self.upper_prev = None;
                 }
             }
             Request::SetCover(on) => {
@@ -894,6 +910,7 @@ impl Driver {
             && let Some(length) = lengths.length(clip)
         {
             self.upper = Some(Layer::new(&ActionClip::once(clip, length)));
+            self.upper_prev = None;
         }
         self.stance = Stance::Normal;
     }
@@ -918,6 +935,7 @@ impl Driver {
             let mut layer = Layer::new(&clip);
             layer.yields = true;
             self.upper = Some(layer);
+            self.upper_prev = None;
         }
         self.defences.push((clip.clip.clone(), free));
     }
@@ -935,7 +953,7 @@ impl Driver {
             let w = old.weight();
             if next.blend_in > 0.0 && w > 0.0 {
                 if w >= 0.5 || self.full_prev.is_none() {
-                    self.full_prev = Some(OutgoingFull {
+                    self.full_prev = Some(OutgoingLayer {
                         layer: old,
                         weight: w,
                     });
@@ -947,6 +965,28 @@ impl Driver {
             self.full_prev = None;
         }
         self.full = Some(next);
+    }
+
+    /// Replaces the upper-body layer while keeping the outgoing clip underneath
+    /// for the duration of `next`'s blend-in so consecutive upper-body shots
+    /// crossfade cleanly instead of dipping back toward locomotion.
+    fn replace_upper(&mut self, next: Layer) {
+        if let Some(old) = self.upper.take() {
+            let w = old.weight();
+            if next.blend_in > 0.0 && w > 0.0 {
+                if w >= 0.5 || self.upper_prev.is_none() {
+                    self.upper_prev = Some(OutgoingLayer {
+                        layer: old,
+                        weight: w,
+                    });
+                }
+            } else {
+                self.upper_prev = None;
+            }
+        } else {
+            self.upper_prev = None;
+        }
+        self.upper = Some(next);
     }
 
     fn transition_full_to_end(&mut self, end_clip: &str, lengths: &dyn Lengths) {
@@ -1016,6 +1056,18 @@ impl Driver {
                 None
             }
         };
+        let upper_prev = match (self.upper.as_ref(), self.upper_prev.as_mut()) {
+            (Some(upper), Some(prev)) if upper.blend_in > 0.0 && upper.time < upper.blend_in => {
+                prev.layer.time += dt;
+                let mut play = prev.layer.play();
+                play.weight = prev.weight * smoothstep(upper.fade_out());
+                Some(play)
+            }
+            _ => {
+                self.upper_prev = None;
+                None
+            }
+        };
         let locked = self.dead
             || self
                 .full
@@ -1048,6 +1100,7 @@ impl Driver {
             turn: self.turn.as_ref().map(Layer::play),
             full_prev,
             full: self.full.as_ref().map(Layer::play),
+            upper_prev,
             upper: self.upper.as_ref().map(Layer::play),
             locked,
             ragdoll,
@@ -2153,5 +2206,29 @@ mod tests {
         assert!((pose.ik.foot_slope_pitch - 0.12).abs() < 1e-4);
         assert_eq!(pose.facial.expression, CombatExpression::Pain);
         assert!(pose.facial.intensity > 0.5);
+    }
+
+    #[test]
+    fn upper_body_shots_crossfade_without_dropping_weight() {
+        let s = sets();
+        let mut d = settled(Weapon::Pistol, &s);
+        let mut shot1 = ActionClip::once("cb_pistol_fire_1", 0.5);
+        shot1.full_body = false;
+        d.request(Request::Action(shot1), &s, &lengths);
+        let p1 = d.step(0.12, Motion::default(), &s, &lengths);
+        assert_eq!(p1.upper.as_ref().unwrap().clip, "cb_pistol_fire_1");
+        assert!(p1.upper.as_ref().unwrap().weight > 0.9);
+        assert!(p1.upper_prev.is_none());
+
+        let mut shot2 = ActionClip::once("cb_pistol_fire_2", 0.5);
+        shot2.full_body = false;
+        d.request(Request::Action(shot2), &s, &lengths);
+        let p2 = d.step(0.02, Motion::default(), &s, &lengths);
+        assert_eq!(p2.upper.as_ref().unwrap().clip, "cb_pistol_fire_2");
+        assert_eq!(
+            p2.upper_prev.as_ref().map(|p| p.clip.as_str()),
+            Some("cb_pistol_fire_1")
+        );
+        assert!(p2.upper_prev.as_ref().unwrap().weight > 0.0);
     }
 }

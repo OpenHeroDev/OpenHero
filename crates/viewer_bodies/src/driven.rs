@@ -43,6 +43,9 @@ pub struct Loaded {
     /// When the clip's first shot leaves the gun, in seconds from its
     /// start. This is the clip's first `right_weapon_fire` event.
     pub fire: Option<f32>,
+    /// Every `right_weapon_fire` timestamp in the clip, in seconds from its
+    /// start, sorted ascending.
+    pub fires: Vec<f32>,
     /// All discrete clip events from the folder's `.mph` library, as
     /// `(event_id, seconds_from_start)`, sorted by time.
     pub events: Vec<(u32, f32)>,
@@ -288,7 +291,7 @@ impl ClipBank {
             }
             let bones = viewer::model::match_bones(skeleton, &clip);
             swtor_world::retarget::fit_to(&mut clip, skeleton, &bones);
-            let (strike, fire, events) = path
+            let (strike, fires, events) = path
                 .rsplit_once('/')
                 .and_then(|(folder, file)| {
                     let lib = swtor_world::clips::library(install, folder)?;
@@ -303,19 +306,26 @@ impl ClipBank {
                         .map(|e| (e.id, e.start.clamp(0.0, 1.0) * clip.length))
                         .collect();
                     all_events.sort_by(|a, b| a.1.total_cmp(&b.1));
+                    let fires: Vec<f32> = all_events
+                        .iter()
+                        .filter(|(id, _)| *id == fmt_swtor::aam::RIGHT_WEAPON_FIRE)
+                        .map(|(_, t)| *t)
+                        .collect();
                     Some((
                         to_sec(fmt_swtor::aam::RIGHT_WEAPON_HIT),
-                        to_sec(fmt_swtor::aam::RIGHT_WEAPON_FIRE),
+                        fires,
                         all_events,
                     ))
                 })
-                .unwrap_or((None, None, Vec::new()));
+                .unwrap_or((None, Vec::new(), Vec::new()));
+            let fire = fires.first().copied();
             bones.iter().any(Option::is_some).then(|| {
                 Arc::new(Loaded {
                     clip,
                     bones,
                     strike,
                     fire,
+                    fires,
                     events,
                 })
             })
@@ -1506,6 +1516,13 @@ pub struct Driven {
     /// When the first shot of the last ability's clip leaves the gun, in
     /// seconds from the clip's start, or `None` when it fires no shot.
     pub fire: Option<f32>,
+    /// Every `right_weapon_fire` timestamp of the last ability's clip, in
+    /// seconds from the clip's start.
+    pub fires: Vec<f32>,
+    /// Additional ranged shots queued by [`Self::advance_flurry`] this frame.
+    pub flurry_bolts: Vec<play::AbilityId>,
+    /// Whether the body was moving on the ground on the most recent step.
+    pub moving: bool,
     /// The clip the last ability ask played, for the log and for the
     /// defender's choice of defence.
     pub ability_clip: Option<String>,
@@ -1644,6 +1661,9 @@ impl Driven {
             logged: None,
             strike: None,
             fire: None,
+            fires: Vec::new(),
+            flurry_bolts: Vec::new(),
+            moving: false,
             ability_clip: None,
             overlay: None,
             ability_action: None,
@@ -1687,6 +1707,9 @@ impl Driven {
             logged: None,
             strike: None,
             fire: None,
+            fires: Vec::new(),
+            flurry_bolts: Vec::new(),
+            moving: false,
             ability_clip: None,
             overlay: None,
             ability_action: None,
@@ -1755,6 +1778,7 @@ impl Driven {
                 p.turn.is_some()
                     || p.full_prev.is_some()
                     || p.full.is_some()
+                    || p.upper_prev.is_some()
                     || p.upper.is_some()
                     || p.ragdoll.is_some()
                     || p.ik.aim_pitch.abs() > 1e-4
@@ -1784,6 +1808,7 @@ impl Driven {
         if matches!(ask, Ask::Ability(_) | Ask::Use(_)) {
             self.strike = None;
             self.fire = None;
+            self.fires.clear();
             self.ability_clip = None;
         }
         let mut extra_clips: Vec<String> = Vec::new();
@@ -2001,6 +2026,10 @@ impl Driven {
             let loaded = bank.clip(install, folder, skeleton, &name);
             self.strike = loaded.as_ref().and_then(|loaded| loaded.strike);
             self.fire = loaded.as_ref().and_then(|loaded| loaded.fire);
+            self.fires = loaded
+                .as_ref()
+                .map(|loaded| loaded.fires.clone())
+                .unwrap_or_default();
         }
     }
 
@@ -2117,7 +2146,29 @@ impl Driven {
         };
         let inputs = reaction_inputs(self.driver.weapon, false, 0.0);
         if !swtor_combat_data::actions::changes_with_blows(install, anim_path, table, &action, &inputs) {
-            if driver_log_enabled() {
+            if shoots(self.driver.weapon) && hit.blows > 1 {
+                let covered = self.fires.len().max(1);
+                if (hit.blows as usize) > covered {
+                    let spacing = swtor_combat_data::effect_program::flurry_spacing_ms(hit.blows)
+                        as f32
+                        / 1000.0;
+                    let left: Vec<u32> = ((covered + 1) as u32..=hit.blows).collect();
+                    if driver_log_enabled() {
+                        eprintln!(
+                            "driver #{}: ranged {action} schedules {} extra flurry shots, {spacing:.2} s apart",
+                            self.id,
+                            left.len()
+                        );
+                    }
+                    self.flurry = Some(Flurry {
+                        ability,
+                        action,
+                        left,
+                        next_in: spacing,
+                        spacing,
+                    });
+                }
+            } else if driver_log_enabled() {
                 eprintln!(
                     "driver #{}: {action} lands {} blows in its one clip",
                     self.id, hit.blows
@@ -2144,7 +2195,7 @@ impl Driven {
             spacing,
         });
         if first != 1 {
-            self.play_blow(first, bank, install, set);
+            self.play_blow(first, false, bank, install, set);
         }
     }
 
@@ -2172,7 +2223,7 @@ impl Driven {
         let chain = f.left.remove(0);
         f.next_in += f.spacing;
         let done = f.left.is_empty();
-        self.play_blow(chain, bank, install, set);
+        self.play_blow(chain, true, bank, install, set);
         if done {
             self.flurry = None;
         }
@@ -2183,11 +2234,12 @@ impl Driven {
     fn play_blow(
         &mut self,
         chain: u32,
+        queue_bolt: bool,
         bank: &mut ClipBank,
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) {
-        let Some((_, action)) = self.ability_action.clone() else {
+        let Some((ability, action)) = self.ability_action.clone() else {
             return;
         };
         let folder = set.folder.as_str();
@@ -2198,6 +2250,9 @@ impl Driven {
         else {
             return;
         };
+        if queue_bolt && shoots(self.driver.weapon) {
+            self.flurry_bolts.push(ability);
+        }
         let name = choice.clip.clone();
         let clip = script_clip(&choice, name.clone(), length, self.sets.creature, self.activating);
         let bank = std::cell::RefCell::new(bank);
@@ -2213,6 +2268,10 @@ impl Driven {
         let loaded = bank.borrow_mut().clip(install, folder, skeleton, &name);
         self.strike = loaded.as_ref().and_then(|l| l.strike);
         self.fire = loaded.as_ref().and_then(|l| l.fire);
+        self.fires = loaded
+            .as_ref()
+            .map(|l| l.fires.clone())
+            .unwrap_or_default();
     }
 
     /// The clip the body's own action table and networks give one of its
@@ -2236,6 +2295,7 @@ impl Driven {
             self.target_bearing.unwrap_or(0.0),
             self.swings,
         );
+        inputs.set("MoveSpeed", if self.moving { "1.0" } else { "0.0" });
         if let Some(n) = chain {
             inputs.set("ChainCounter", &n.to_string());
         }
@@ -2259,15 +2319,17 @@ impl Driven {
             );
         }
         let e = &resolved.action;
-        let full = e.full_body || e.locked;
+        let short_upper = !e.full_body && !e.ambient && length <= 0.75;
+        let blend_in = e.blend_in.or(if short_upper { Some(0.05) } else { None });
+        let blend_out = e.blend_out.or(if short_upper { Some(0.12) } else { None });
         Some((
             swtor_combat_data::appearance_script::ClipChoice {
                 clip: resolved.clip,
-                full_body: full,
-                locked: full,
+                full_body: e.full_body || e.locked,
+                locked: e.locked,
                 looped: e.ambient,
-                blend_in: e.blend_in,
-                blend_out: e.blend_out,
+                blend_in,
+                blend_out,
             },
             length,
         ))
@@ -2508,6 +2570,7 @@ impl Driven {
             }
             map
         });
+        self.moving = motion.moving;
         let lengths = |name: &str| known.get(name).copied().flatten();
         let applied_prev = std::mem::take(&mut self.applied_last_frame);
         let pose = self.driver.step(dt, motion, &self.sets, &lengths);
@@ -2602,7 +2665,13 @@ impl Driven {
         if let Some(pose) = self.pose.as_ref() {
             let folder = set.folder.as_str();
             let skeleton = &set.skeleton;
-            for play in [&pose.turn, &pose.full_prev, &pose.full, &pose.upper]
+            for play in [
+                &pose.turn,
+                &pose.full_prev,
+                &pose.full,
+                &pose.upper_prev,
+                &pose.upper,
+            ]
                 .into_iter()
                 .flatten()
             {
@@ -2653,6 +2722,9 @@ impl Driven {
             }
             if let Some(full) = &pose.full {
                 layer(local, full, None);
+            }
+            if let Some(upper_prev) = &pose.upper_prev {
+                layer(local, upper_prev, upper_mask);
             }
             if let Some(upper) = &pose.upper {
                 layer(local, upper, upper_mask);
@@ -2727,6 +2799,9 @@ impl Driven {
             }
             if let Some(full) = &pose.full {
                 layer(local, full, None);
+            }
+            if let Some(upper_prev) = &pose.upper_prev {
+                layer(local, upper_prev, upper_mask);
             }
             if let Some(upper) = &pose.upper {
                 layer(local, upper, upper_mask);

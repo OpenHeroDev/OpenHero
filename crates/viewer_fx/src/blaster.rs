@@ -325,6 +325,7 @@ pub struct ActiveBlasterBolt {
     pub travelled: f32,
     pub speed_m: f32,
     pub tx_id: Option<ProjectileTransactionId>,
+    pub oracle_meta: Option<(EntityId, Option<EntityId>, AbilityId, f32)>,
 }
 
 struct BlasterBatch {
@@ -460,27 +461,7 @@ impl BlasterBatchSystem {
             .filter(|s| s.is_finite() && *s > 0.0)
             .unwrap_or_else(|| self.configs.get(&config_id).map_or(40.0, |c| c.speed_m));
         let tx_id = if wait_secs <= 0.0 {
-            if let (Some((caster, target, ability, near_m)), Some(orc)) = (oracle_meta, oracle) {
-                // Clamp non-constant-time projectile lifetime to client max 5.0 s.
-                let timeout_secs = if speed_m > 0.01 {
-                    (fallback_from.distance(to) / speed_m + 0.5).min(5.0)
-                } else {
-                    5.0
-                };
-                Some(orc.register(
-                    caster,
-                    target,
-                    ability,
-                    "blaster_bolt",
-                    fallback_from,
-                    to,
-                    speed_m,
-                    near_m,
-                    timeout_secs,
-                ))
-            } else {
-                None
-            }
+            register_bolt_oracle(oracle, oracle_meta, fallback_from, to, speed_m)
         } else {
             None
         };
@@ -494,7 +475,16 @@ impl BlasterBatchSystem {
             travelled: 0.0,
             speed_m,
             tx_id,
+            oracle_meta,
         });
+    }
+
+    /// Returns whether any queued or in-flight bolt belongs to `(caster, target, ability)`.
+    pub fn has_active_for(&self, caster: EntityId, target: EntityId, ability: AbilityId) -> bool {
+        self.bolts.iter().any(|b| {
+            b.oracle_meta
+                .is_some_and(|(c, t, a, _)| c == caster && a == ability && (t.is_none() || t == Some(target)))
+        })
     }
 
     /// Returns the number of active and queued bolts.
@@ -523,6 +513,7 @@ impl BlasterBatchSystem {
         &mut self,
         dt: f32,
         places: &Query<&GlobalTransform>,
+        mut oracle: Option<&mut ProjectileOracle>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<BlasterBoltMaterial>,
@@ -544,6 +535,15 @@ impl BlasterBatchSystem {
                     && let Ok(xf) = places.get(m)
                 {
                     bolt.from = xf.translation();
+                }
+                if bolt.tx_id.is_none() {
+                    bolt.tx_id = register_bolt_oracle(
+                        oracle.as_deref_mut(),
+                        bolt.oracle_meta,
+                        bolt.from,
+                        bolt.to,
+                        bolt.speed_m,
+                    );
                 }
             }
             bolt.travelled += bolt.speed_m * dt;
@@ -765,4 +765,71 @@ mod tests {
         assert!(sys.configs.get(&id_green).unwrap().hue1.y > 0.8);
         assert!(sys.configs.get(&id_purple).unwrap().hue0.z > 0.7);
     }
+
+    #[test]
+    fn delayed_bolt_registers_with_oracle_on_launch() {
+        let mut world = World::new();
+        let muzzle = world
+            .spawn(GlobalTransform::from(Transform::from_xyz(1.0, 2.0, 3.0)))
+            .id();
+        let mut sys = BlasterBatchSystem::default();
+        let mut oracle = ProjectileOracle::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<BlasterBoltMaterial>::default();
+
+        sys.fire_bolt(
+            DEFAULT_BLASTER_CONFIG_ID,
+            Some(muzzle),
+            Vec3::ZERO,
+            Vec3::new(1.0, 2.0, 23.0),
+            0.1,
+            Some(40.0),
+            Some((EntityId(1), Some(EntityId(2)), AbilityId(7), 1.5)),
+            Some(&mut oracle),
+        );
+        assert!(!oracle.has_active_for(EntityId(1), EntityId(2), AbilityId(7)));
+        assert!(sys.has_active_for(EntityId(1), EntityId(2), AbilityId(7)));
+
+        let mut places = world.query::<&GlobalTransform>();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        sys.step(
+            0.12,
+            &places.query(&world),
+            Some(&mut oracle),
+            &mut commands,
+            &mut meshes,
+            &mut mats,
+        );
+        assert!(oracle.has_active_for(EntityId(1), EntityId(2), AbilityId(7)));
+        assert_eq!(sys.bolts[0].from, Vec3::new(1.0, 2.0, 3.0));
+    }
+}
+
+fn register_bolt_oracle(
+    oracle: Option<&mut ProjectileOracle>,
+    oracle_meta: Option<(EntityId, Option<EntityId>, AbilityId, f32)>,
+    from: Vec3,
+    to: Vec3,
+    speed_m: f32,
+) -> Option<ProjectileTransactionId> {
+    let (Some((caster, target, ability, near_m)), Some(orc)) = (oracle_meta, oracle) else {
+        return None;
+    };
+    let timeout_secs = if speed_m > 0.01 {
+        (from.distance(to) / speed_m + 0.5).min(5.0)
+    } else {
+        5.0
+    };
+    Some(orc.register(
+        caster,
+        target,
+        ability,
+        "blaster_bolt",
+        from,
+        to,
+        speed_m,
+        near_m,
+        timeout_secs,
+    ))
 }
