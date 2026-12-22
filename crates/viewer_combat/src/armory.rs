@@ -1876,6 +1876,13 @@ pub struct FxLayerDriver {
     pub looping_entity: bool,
 }
 
+/// Background WEM→OGG decode tasks for `load_kit_sounds`.
+#[derive(Component)]
+pub struct PendingKitSound {
+    pub tasks: Vec<bevy::tasks::Task<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>>,
+    pub events: Vec<(String, Vec<swtor_world::sfx::EventLayer>)>,
+}
+
 /// Background WEM→OGG decode task for a first-time FX sound event.
 #[derive(Component)]
 pub struct PendingFxSound {
@@ -2251,11 +2258,15 @@ pub fn play_fx_sounds(
         Option<&mut FxSoundFade>,
         Option<&FxSoundScale>,
     )>,
-    mut delayed: Query<(Entity, &mut DelayedFxSound)>,
-    mut pending: Query<(Entity, &mut PendingFxSound)>,
+    pending_q: (
+        Query<(Entity, &mut DelayedFxSound)>,
+        Query<(Entity, &mut PendingFxSound)>,
+        Query<(Entity, &mut PendingKitSound)>,
+    ),
     mut acb_barks: Local<AcbBarkCache>,
 ) {
     let _slow = SlowSystem::new("play_fx_sounds");
+    let (mut delayed, mut pending, mut pending_kits) = pending_q;
     let (game, walk) = world_ctx;
     let dt = time.delta_secs();
     let app_now = time.elapsed_secs_f64();
@@ -2323,6 +2334,54 @@ pub fn play_fx_sounds(
 
     // Poll any in-flight async FX sound decode tasks first.
     if let Some(mut sounds) = sounds {
+        for (ent, mut pk) in &mut pending_kits {
+            let mut still_running = Vec::new();
+            for mut task in pk.tasks.drain(..) {
+                if let Some((sref, ogg_opt)) =
+                    bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut task))
+                {
+                    if !sounds.files.contains_key(&sref) {
+                        let handle = match ogg_opt {
+                            Some(ogg) => Some(audio.add(AudioSource { bytes: ogg.into() })),
+                            None => {
+                                sounds.failed += 1;
+                                None
+                            }
+                        };
+                        sounds.files.insert(sref, handle);
+                    }
+                } else {
+                    still_running.push(task);
+                }
+            }
+            pk.tasks = still_running;
+            if pk.tasks.is_empty() {
+                for (key, plan) in pk.events.drain(..) {
+                    if sounds.fx_layers.contains_key(&key) {
+                        continue;
+                    }
+                    let fx_layers: Vec<viewer_music::sfx::CachedFxLayer> = plan
+                        .into_iter()
+                        .filter_map(|meta| {
+                            let choices: Vec<Handle<AudioSource>> = meta
+                                .choices
+                                .into_iter()
+                                .filter_map(|s| sounds.files.get(&s).cloned().flatten())
+                                .collect();
+                            (!choices.is_empty()).then(|| viewer_music::sfx::CachedFxLayer {
+                                path: meta.path,
+                                choices,
+                                repeat: meta.repeat,
+                                delay: meta.delay_ms as f32 / 1000.0,
+                                fade_in: meta.fade_in_ms as f32 / 1000.0,
+                            })
+                        })
+                        .collect();
+                    sounds.fx_layers.insert(key, fx_layers);
+                }
+                commands.entity(ent).try_despawn();
+            }
+        }
         for (ent, mut p) in &mut pending {
             if let Some(decoded_layers) =
                 bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut p.task))
@@ -3047,52 +3106,72 @@ pub fn play_combat_sounds(
     }
 }
 
-/// Reads the script sound events of every ability in `kit` that are not
-/// read yet, turning each sound file into an audio asset once.
+/// Queues the script sound events of every ability in `kit` that are not
+/// decoded yet onto `AsyncComputeTaskPool`, inserting `AudioSource` handles
+/// into `AbilitySounds` once ready without blocking `Update`.
 pub fn load_kit_sounds(
-    install: &tor_vfs::Install,
+    commands: &mut Commands,
+    install: &std::sync::Arc<tor_vfs::Install>,
     source: &swtor_world::catalog::InstallSource,
-    banks: &swtor_world::sfx::SoundBanks,
-    audio: &mut Assets<AudioSource>,
+    banks: &std::sync::Arc<swtor_world::sfx::SoundBanks>,
     sounds: &mut viewer_music::sfx::AbilitySounds,
     kit: &swtor_world::arsenal::Kit,
 ) {
+    let mut seen_events = std::collections::HashSet::new();
+    let mut queued_refs = std::collections::HashSet::new();
+    let mut pending_events = Vec::new();
+    let mut tasks = Vec::new();
     for (_, name) in &kit.abilities {
         for event in ability_sound_events(install, source.catalog, source, name) {
             let key = event.to_ascii_lowercase();
-            if sounds.fx_layers.contains_key(&key) {
+            if sounds.fx_layers.contains_key(&key) || !seen_events.insert(key.clone()) {
                 continue;
             }
-            let mut fx_layers = Vec::new();
-            for meta in decode_fx_plan(banks.event_layers(&event)) {
-                let mut choices = Vec::new();
-                for s in meta.choices {
+            let plan = decode_fx_plan(banks.event_layers(&event));
+            let mut missing = false;
+            for meta in &plan {
+                for &s in &meta.choices {
                     if !sounds.files.contains_key(&s) {
-                        let handle = match banks.ogg(install, s) {
-                            Ok(ogg) => Some(audio.add(AudioSource { bytes: ogg.into() })),
-                            Err(_) => {
-                                sounds.failed += 1;
-                                None
-                            }
-                        };
-                        sounds.files.insert(s, handle);
+                        missing = true;
+                        if queued_refs.insert(s) {
+                            let install_arc = install.clone();
+                            let banks_arc = banks.clone();
+                            tasks.push(bevy::tasks::AsyncComputeTaskPool::get().spawn(
+                                async move { (s, banks_arc.ogg(&install_arc, s).ok()) },
+                            ));
+                        }
                     }
-                    if let Some(h) = sounds.files[&s].clone() {
-                        choices.push(h);
-                    }
-                }
-                if !choices.is_empty() {
-                    fx_layers.push(viewer_music::sfx::CachedFxLayer {
-                        path: meta.path,
-                        choices,
-                        repeat: meta.repeat,
-                        delay: meta.delay_ms as f32 / 1000.0,
-                        fade_in: meta.fade_in_ms as f32 / 1000.0,
-                    });
                 }
             }
-            sounds.fx_layers.insert(key, fx_layers);
+            if !missing {
+                let fx_layers: Vec<viewer_music::sfx::CachedFxLayer> = plan
+                    .into_iter()
+                    .filter_map(|meta| {
+                        let choices: Vec<Handle<AudioSource>> = meta
+                            .choices
+                            .into_iter()
+                            .filter_map(|s| sounds.files.get(&s).cloned().flatten())
+                            .collect();
+                        (!choices.is_empty()).then(|| viewer_music::sfx::CachedFxLayer {
+                            path: meta.path,
+                            choices,
+                            repeat: meta.repeat,
+                            delay: meta.delay_ms as f32 / 1000.0,
+                            fade_in: meta.fade_in_ms as f32 / 1000.0,
+                        })
+                    })
+                    .collect();
+                sounds.fx_layers.insert(key, fx_layers);
+            } else {
+                pending_events.push((key, plan));
+            }
         }
+    }
+    if !tasks.is_empty() || !pending_events.is_empty() {
+        commands.spawn(PendingKitSound {
+            tasks,
+            events: pending_events,
+        });
     }
 }
 
@@ -3110,7 +3189,6 @@ pub fn spawn_enemy(
     mut walk: Option<ResMut<Walk>>,
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     mut sounds: ResMut<viewer_music::sfx::AbilitySounds>,
-    mut audio: ResMut<Assets<AudioSource>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -3224,7 +3302,7 @@ pub fn spawn_enemy(
     }
     if let Some(banks) = &banks {
         step("clips");
-        load_kit_sounds(install, &source, &banks.0, &mut audio, &mut sounds, &kit);
+        load_kit_sounds(&mut commands, install, &source, &banks.0, &mut sounds, &kit);
     }
     add_kit(&mut g.world, &kit);
     step("sounds");
@@ -3420,7 +3498,6 @@ pub fn arm_area_enemies(
     mut walk: Option<ResMut<Walk>>,
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     mut sounds: ResMut<viewer_music::sfx::AbilitySounds>,
-    mut audio: ResMut<Assets<AudioSource>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut index: ResMut<crate::QuestIndex>,
     area_patrols: Option<Res<viewer_area::area_stream::AreaNpcPatrols>>,
@@ -3478,8 +3555,8 @@ pub fn arm_area_enemies(
                         false,
                         solo_flashpoint,
                         banks.as_deref(),
-                        &mut audio,
                         &mut sounds,
+                        &mut commands,
                     );
                     if let Ok(mut map) = armory.area_enemies.lock() {
                         map.insert(cache_key, built.clone());
@@ -3521,8 +3598,8 @@ pub fn arm_area_enemies(
                     true,
                     solo_flashpoint,
                     banks.as_deref(),
-                    &mut audio,
                     &mut sounds,
+                    &mut commands,
                 );
                 if spec.is_some() {
                     info!("foes: {} fights as a mission's target", spawner.fqn);
@@ -3756,7 +3833,7 @@ fn mission_foe(index: &mut crate::QuestIndex, spawner: &viewer::model::Spawner) 
 
 #[allow(clippy::too_many_arguments)]
 fn build_area_enemy_spec(
-    install: &tor_vfs::Install,
+    install: &std::sync::Arc<tor_vfs::Install>,
     source: &swtor_world::catalog::InstallSource,
     armory: &Armory,
     record: &str,
@@ -3764,8 +3841,8 @@ fn build_area_enemy_spec(
     mission_target: bool,
     solo_flashpoint: bool,
     banks: Option<&viewer_music::sfx::SfxBanks>,
-    audio: &mut Assets<AudioSource>,
     sounds: &mut viewer_music::sfx::AbilitySounds,
+    commands: &mut Commands,
 ) -> Option<std::sync::Arc<AreaEnemySpec>> {
     let fields = armory.catalog.fields_by_name(install, record).ok()?;
     let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
@@ -3811,7 +3888,7 @@ fn build_area_enemy_spec(
         register_kit_clips(install, &armory.catalog, source, table, &fight.kit, weapon);
     }
     if let Some(banks) = banks {
-        load_kit_sounds(install, source, &banks.0, audio, sounds, &fight.kit);
+        load_kit_sounds(commands, install, source, &banks.0, sounds, &fight.kit);
     }
     let (aggro_cm, friend_aggro_cm) = area_enemy_aggro_and_friend_cm(&npc);
     let reach_cm = swtor_world::arsenal::reach(&fight.kit);
@@ -4439,7 +4516,6 @@ pub fn swap_loadout(
     shared_install: Option<Res<viewer::SharedInstall>>,
     banks: Option<Res<viewer_music::sfx::SfxBanks>>,
     mut sounds: Option<ResMut<viewer_music::sfx::AbilitySounds>>,
-    mut audio: ResMut<Assets<AudioSource>>,
     mut players: Option<ResMut<TestPlayers>>,
     mut builder: Option<ResMut<TestBodyBuilder>>,
     area: Option<Res<AreaMaterials>>,
@@ -4487,7 +4563,7 @@ pub fn swap_loadout(
                 catalog: &armory.catalog,
                 install,
             };
-            load_kit_sounds(install, &source, banks, &mut audio, sounds, &kit);
+            load_kit_sounds(&mut commands, &shared.0, &source, banks, sounds, &kit);
         }
     }
     if game.player_weapons == before {
