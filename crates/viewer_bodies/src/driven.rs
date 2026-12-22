@@ -420,6 +420,20 @@ pub enum Ask {
     SetCover(bool),
     /// Enters or exits stealth posture.
     SetStealth(bool),
+    /// Action Mode: upper-body block/parry reaction on `Event::Blocked`.
+    BlockReaction {
+        by: EntityId,
+        ability: play::AbilityId,
+        perfect: bool,
+    },
+    /// Action Mode: timed 500 ms Roll Dodge.
+    RollDodge { dir: [i32; 2], duration_secs: f32 },
+    /// Action Mode: quick hilt-shove / pommel bash.
+    Bash,
+    /// Action Mode: Heavy Attack release strike.
+    HeavyRelease { full: bool },
+    /// Action Mode: 35 ms animation hitstop pause.
+    Hitstop(f32),
 }
 
 pub use swtor_world::driver::{HIT_DELAY, Wait};
@@ -1508,6 +1522,10 @@ pub struct Driven {
     sample_scratch: Vec<viewer::model::LocalBone>,
     /// Per-ability offensive classification pushed from `sim::AbilityDef` when available.
     offensive_abilities: HashMap<play::AbilityId, bool>,
+    /// Action Mode animation state (guard posture, roll dodge, heavy charge, bash, hitstop).
+    pub action: crate::action_anim::ActionAnimState,
+    /// Optional body-relative roll direction computed by `animate_skinned_bodies`.
+    pub roll_dir: Option<crate::action_anim::RollDir>,
 }
 
 /// Whether a [`sim::AbilityDef`] represents an offensive attack ability rather
@@ -1619,6 +1637,8 @@ impl Driven {
             prev_loco_time: None,
             sample_scratch: Vec::with_capacity(set.compiled.bone_count),
             offensive_abilities: HashMap::new(),
+            action: crate::action_anim::ActionAnimState::default(),
+            roll_dir: None,
         }
     }
 
@@ -1660,6 +1680,8 @@ impl Driven {
             prev_loco_time: None,
             sample_scratch: Vec::with_capacity(set.compiled.bone_count),
             offensive_abilities: HashMap::new(),
+            action: crate::action_anim::ActionAnimState::default(),
+            roll_dir: None,
         }
     }
 
@@ -1705,7 +1727,8 @@ impl Driven {
     /// currently active on this body. When false, idle bodies can share the
     /// global posed cache instead of posing into per-body scratch.
     pub fn has_active_layers(&self) -> bool {
-        self.fade.is_some()
+        self.action.is_active()
+            || self.fade.is_some()
             || self.overlay.is_some()
             || self.pose.as_ref().is_some_and(|p| {
                 p.turn.is_some()
@@ -1768,6 +1791,59 @@ impl Driven {
                 Ask::Stagger => Request::Stagger,
                 Ask::SetCover(on) => Request::SetCover(on),
                 Ask::SetStealth(on) => Request::SetStealth(on),
+                Ask::BlockReaction {
+                    by,
+                    ability,
+                    perfect,
+                } => {
+                    if self.action.action_mode {
+                        let action_name = if perfect { "Parry" } else { "OverlayBlock" };
+                        let ta = TargetAction {
+                            who: EntityId(self.id),
+                            by,
+                            ability,
+                            action: action_name.to_string(),
+                            overlay: true,
+                        };
+                        let bearing = self.target_bearing.unwrap_or(0.0);
+                        if self.react(&ta, bearing, bank, install, set).is_none()
+                            && let Some(clip) =
+                                crate::action_anim::find_guard_clip(&present, &self.sets, self.driver.weapon)
+                        {
+                            self.overlay = Some((clip, 0.0, 0.25));
+                        }
+                    }
+                    return;
+                }
+                Ask::RollDodge { dir, duration_secs } => {
+                    let roll_dir = self
+                        .roll_dir
+                        .take()
+                        .unwrap_or_else(|| crate::action_anim::RollDir::from_sim_dir(dir, Vec3::Z));
+                    self.action.start_roll_dodge(
+                        &present,
+                        self.driver.weapon,
+                        roll_dir,
+                        duration_secs,
+                    );
+                    return;
+                }
+                Ask::Bash => {
+                    self.action
+                        .start_bash(&present, &self.sets, self.driver.weapon);
+                    return;
+                }
+                Ask::HeavyRelease { full } => {
+                    self.action
+                        .start_heavy_release(&present, &self.sets, self.driver.weapon, full);
+                    return;
+                }
+                Ask::Hitstop(secs) => {
+                    if self.action.action_mode {
+                        self.action.trigger_hitstop(secs);
+                    }
+                    return;
+                }
                 Ask::Ability(id) | Ask::Use(id) => {
                     // The ability's own clip comes from its appearance scripts:
                     // the runner has already sent this use's caster animations.
@@ -2362,6 +2438,12 @@ impl Driven {
         install: &tor_vfs::Install,
         base: &Arc<AnimationSet>,
     ) -> Arc<AnimationSet> {
+        let dt = self.action.step_hitstop(dt);
+        if self.driver.dead() || self.driver.stunned() {
+            self.action.blocking = false;
+            self.action.heavy_charging = false;
+        }
+        self.action.step(dt);
         if let (Some(now), Some(before)) = (facing, self.last_facing)
             && dt > 0.0
         {
@@ -2547,6 +2629,16 @@ impl Driven {
                 viewer::blend::blend_local_masked(local, scratch, w, self.upper_mask.as_deref());
             }
         }
+        self.action.apply(
+            local,
+            self.upper_mask.as_deref(),
+            &self.sets,
+            self.driver.weapon,
+            bank,
+            install,
+            set,
+            &mut self.sample_scratch,
+        );
         if self.has_active_layers() || self.last.is_none() {
             match &mut self.last {
                 Some(buf) => buf.clone_from(local),
@@ -2660,6 +2752,12 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
     const NOW: Wait<EntityId> = Wait::Seconds(0.0);
     // The attacker of each body's latest hit in these events.
     let mut hit_by: HashMap<EntityId, EntityId> = HashMap::new();
+    let mut perfect_staggered: Vec<EntityId> = Vec::new();
+    for e in events {
+        if let Event::Staggered { who, .. } | Event::OffBalance { who, .. } = *e {
+            perfect_staggered.push(who);
+        }
+    }
     for e in events {
         match *e {
             Event::Used { by, ability, .. } => {
@@ -2678,9 +2776,73 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                 }
                 hit_by.insert(on, by);
             }
-            Event::Blocked { by, on, .. } | Event::Defended { by, on, .. } => {
+            Event::Blocked {
+                by,
+                on,
+                ability,
+                perfect,
+                ..
+            } => {
                 asks.0.push((by, Ask::Fight, NOW));
                 asks.0.push((on, Ask::Fight, NOW));
+                asks.0.push((
+                    on,
+                    Ask::BlockReaction {
+                        by,
+                        ability,
+                        perfect,
+                    },
+                    NOW,
+                ));
+                if perfect && perfect_staggered.contains(&by) {
+                    let hitstop = crate::action_anim::HITSTOP_DURATION_SECS;
+                    asks.0.push((on, Ask::Hitstop(hitstop), NOW));
+                    asks.0.push((by, Ask::Hitstop(hitstop), NOW));
+                }
+            }
+            Event::Defended { by, on, .. } => {
+                asks.0.push((by, Ask::Fight, NOW));
+                asks.0.push((on, Ask::Fight, NOW));
+            }
+            Event::Dodged {
+                who,
+                dir,
+                duration_ms,
+            } => {
+                asks.0.push((
+                    who,
+                    Ask::RollDodge {
+                        dir,
+                        duration_secs: duration_ms as f32 / 1000.0,
+                    },
+                    NOW,
+                ));
+            }
+            Event::Bashed {
+                by,
+                on,
+                interrupted,
+            } => {
+                asks.0.push((by, Ask::Bash, NOW));
+                if interrupted {
+                    let hitstop = crate::action_anim::HITSTOP_DURATION_SECS;
+                    asks.0.push((by, Ask::Hitstop(hitstop), NOW));
+                    asks.0.push((on, Ask::Hitstop(hitstop), NOW));
+                }
+            }
+            Event::HeavyImpact {
+                by,
+                on,
+                full,
+                off_balance_exploit,
+                ..
+            } => {
+                asks.0.push((by, Ask::HeavyRelease { full }, NOW));
+                if full && off_balance_exploit {
+                    let hitstop = crate::action_anim::HITSTOP_DURATION_SECS;
+                    asks.0.push((by, Ask::Hitstop(hitstop), NOW));
+                    asks.0.push((on, Ask::Hitstop(hitstop), NOW));
+                }
             }
             Event::Stunned {
                 who,

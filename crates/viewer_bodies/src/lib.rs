@@ -12,6 +12,7 @@
 //! systems in the animation stage, and lip sync in the audio stage.
 
 pub mod accum_trails;
+pub mod action_anim;
 pub mod blaster;
 pub mod distortion;
 pub mod driven;
@@ -76,6 +77,7 @@ impl Plugin for BodiesPlugin {
             .init_resource::<fx::FxAreaWind>()
             .init_resource::<fx::FxSoundQueue>()
             .init_resource::<fx::FxTextureCache>()
+            .init_resource::<fx::ActionFxQueue>()
             .init_resource::<ClipClock>()
             .init_resource::<GestureCache>()
             .add_systems(
@@ -111,6 +113,7 @@ impl Plugin for BodiesPlugin {
                     fx::mirror_body_ids,
                     fx::step_fx_instances,
                     fx::sync_stealth_and_interact_vfx,
+                    fx::step_action_fx,
                     fx::step_fx,
                     fx::step_particle_systems,
                     fx::step_decal_shells,
@@ -6420,8 +6423,12 @@ pub fn animate_skinned_bodies(
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
                 d.react(ta, bearing, &mut bank, install, &body.set);
             }
+            d.action.action_mode = game.world.rules.action;
             for (who, ask) in &asked {
                 if Some(*who) == id {
+                    if let driven::Ask::RollDodge { dir, .. } = ask {
+                        d.roll_dir = Some(action_anim::RollDir::from_sim_dir(*dir, my_fwd));
+                    }
                     if let driven::Ask::Ability(ability_id) = ask
                         && let Some(def) = game.world.ability(*ability_id)
                     {
@@ -6603,6 +6610,17 @@ pub fn animate_skinned_bodies(
                 left_foot_offset_y: 0.0,
                 right_foot_offset_y: 0.0,
             });
+            if game.world.rules.action
+                && let Some(u) = id.and_then(|i| game.world.unit(i))
+            {
+                d.action.blocking = u.blocking;
+                d.action.heavy_charging = u.heavy_charge_started_at.is_some();
+                if u.blocking
+                    && !matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
+                {
+                    d.ask(driven::Ask::Fight, &mut bank, install, &body.set);
+                }
+            }
             set = d.step(dt, motion, facing, &mut bank, install, &body.set);
             // When not in a cutscene and no explicit look-at target is active,
             // fall back to Driver's CombatIkPose for combat head tracking.
@@ -6747,22 +6765,27 @@ pub fn animate_skinned_bodies(
             .map(|(gait, weight)| weight * set.clip(*gait).0.length)
             .sum::<f32>()
             .max(0.001);
-        if player {
-            // At Sprint speed the run clip plays faster, by the share
-            // `data/tuning/movement.txt` gives, so the feet keep up.
-            let pace = game.world.unit(PLAYER).map_or(1.0, |u| {
-                let ratio = u.speed as f32 / sim::BASE_RUN_SPEED as f32;
-                1.0 + (ratio - 1.0).max(0.0) * viewer::tune::Movement::current().sprint_clip_speedup
-            });
-            body.phase = (body.phase + dt * pace / length) % 1.0;
-        } else if sim.is_some() || driven.is_some() || npc_loco.is_some() {
-            // Combat units and driven NPCs blend between idle (~3 s) and run
-            // (~0.7 s) clips; integrating phase incrementally avoids dividing
-            // total elapsed `clock.phase` by a changing `length`.
-            body.phase = (body.phase + dt / length) % 1.0;
-        } else {
-            let bucket_offset = (entity.index_u32() % 8) as f32 * 0.125;
-            body.phase = ((clock.phase / length) + bucket_offset) % 1.0;
+        let hitstopped = driven
+            .as_deref()
+            .is_some_and(|d| d.action.action_mode && d.action.hitstop_remaining > 0.0);
+        if !hitstopped {
+            if player {
+                // At Sprint speed the run clip plays faster, by the share
+                // `data/tuning/movement.txt` gives, so the feet keep up.
+                let pace = game.world.unit(PLAYER).map_or(1.0, |u| {
+                    let ratio = u.speed as f32 / sim::BASE_RUN_SPEED as f32;
+                    1.0 + (ratio - 1.0).max(0.0) * viewer::tune::Movement::current().sprint_clip_speedup
+                });
+                body.phase = (body.phase + dt * pace / length) % 1.0;
+            } else if sim.is_some() || driven.is_some() || npc_loco.is_some() {
+                // Combat units and driven NPCs blend between idle (~3 s) and run
+                // (~0.7 s) clips; integrating phase incrementally avoids dividing
+                // total elapsed `clock.phase` by a changing `length`.
+                body.phase = (body.phase + dt / length) % 1.0;
+            } else {
+                let bucket_offset = (entity.index_u32() % 8) as f32 * 0.125;
+                body.phase = ((clock.phase / length) + bucket_offset) % 1.0;
+            }
         }
         if let Some(d) = driven.as_deref_mut() {
             d.record_movement(body.weights, body.phase);
@@ -9571,6 +9594,20 @@ mod m1_tests {
             flash_prefs_open: false,
             flash_window_open: false,
             creating: false,
+            attack_charge: Default::default(),
+            action_bars: Default::default(),
+            action_bar_pool: vec![],
+            action_fov_kick: Default::default(),
+            action_camera_shake: 0.0,
+            action_camera_shake_phase: 0.0,
+            action_hitstop_secs: 0.0,
+            action_reticle_pulse: 0.0,
+            action_soft_aim_yaw: None,
+            action_weapon_drawn: false,
+            action_double_tap: Default::default(),
+            action_ground_held: None,
+            action_telegraphs: vec![],
+            action_suspicious_until: 0,
         }
     }
 
