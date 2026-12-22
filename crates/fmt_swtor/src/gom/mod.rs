@@ -150,6 +150,16 @@ impl Node<'_> {
         fields::decode(&self.stream_cow()?, data_at, ids)
     }
 
+    /// Decodes only the requested top-level field IDs without allocating the
+    /// full recursive [`fields::Fields`] AST for skipped fields.
+    pub fn find_fields(&self, wanted: &[u64]) -> Result<Vec<fields::Field>, Error> {
+        let (data_at, ids) = self.layout.ok_or(Error::Value {
+            at: 0,
+            what: "field layout not known for this kind of file".into(),
+        })?;
+        fields::find_fields(&self.stream_cow()?, data_at, ids, wanted)
+    }
+
     /// The field values' bytes, borrowing directly when uncompressed to avoid
     /// copying raw payloads.
     pub fn stream_cow(&self) -> Result<std::borrow::Cow<'_, [u8]>, Error> {

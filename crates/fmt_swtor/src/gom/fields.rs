@@ -516,6 +516,35 @@ impl<'a> FieldCursor<'a> {
     }
 }
 
+/// Scans an encoded GOM field stream with [`FieldCursor`] and decodes only the
+/// top-level fields whose IDs appear in `wanted`, without allocating [`Value`]
+/// AST nodes for skipped fields.
+///
+/// Returned fields preserve stream order and match the corresponding entries
+/// from [`decode`] identically.
+pub fn find_fields(
+    stream: &[u8],
+    data_at: usize,
+    header_ids: usize,
+    wanted: &[u64],
+) -> Result<Vec<Field>, Error> {
+    let mut cursor = FieldCursor::new(stream, data_at, header_ids)?;
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(wanted.len().min(cursor.remaining()));
+    while let Some(rf) = cursor.next_field()? {
+        if wanted.contains(&rf.id) {
+            out.push(Field {
+                id: rf.id,
+                kind: rf.kind,
+                value: rf.decode()?,
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod sketch_tests {
     use super::*;
@@ -619,5 +648,87 @@ mod sketch_tests {
             .map(|f| (f.id, f.kind, f.value))
             .collect();
         assert_eq!(seen, expected);
+    }
+
+    #[test]
+    fn find_fields_matches_full_decode_for_selected_ids() {
+        // Stream with data_at = 3 (requires 5 bytes of 8-byte alignment padding),
+        // 2 header ids, and a mix of scalar, list, map, nested object, vec3, and ref fields.
+        let mut stream = vec![0u8; 5]; // (8 - 3 % 8) % 8 == 5
+        stream.extend_from_slice(&0x0102_0304_0506_0708u64.to_le_bytes());
+        stream.extend_from_slice(&0x1112_1314_1516_1718u64.to_le_bytes());
+        stream.push(9); // class
+        stream.push(6); // field count
+
+        // 0x10: Ref (kind 1)
+        stream.push(0x10);
+        stream.push(1);
+        stream.push(0xc9); // 2-byte unsigned
+        stream.extend_from_slice(&0x1234u16.to_be_bytes());
+
+        // 0x14 (delta 4): Map<Str, Int> (kind 8)
+        stream.push(4);
+        stream.push(8);
+        stream.push(6); // key = str
+        stream.push(2); // val = int
+        stream.push(1); // count
+        stream.push(1); // count again
+        stream.push(0); // str key prefix
+        stream.push(3); // len
+        stream.extend_from_slice(b"key");
+        stream.push(77); // int value
+
+        // 0x18 (delta 4): Vec3 (kind 0x12)
+        stream.push(4);
+        stream.push(0x12);
+        for v in [1.25f32, -2.5, 3.75] {
+            stream.extend_from_slice(&v.to_le_bytes());
+        }
+
+        // 0x20 (delta 8): Nested object (kind 9)
+        stream.push(8);
+        stream.push(9);
+        stream.push(0); // marker
+        stream.push(1); // inner count
+        stream.push(0x05); // inner id
+        stream.push(6); // str
+        stream.push(5); // len
+        stream.extend_from_slice(b"inner");
+
+        // 0x25 (delta 5): Str (kind 6)
+        stream.push(5);
+        stream.push(6);
+        stream.push(6);
+        stream.extend_from_slice(b"target");
+
+        // 0x30 (delta 0x0b): Float (kind 4)
+        stream.push(0x0b);
+        stream.push(4);
+        stream.extend_from_slice(&4.5f32.to_le_bytes());
+
+        let full = decode(&stream, 3, 2).unwrap();
+
+        // Requesting a subset in arbitrary order returns matching fields in stream order.
+        let wanted = [0x30, 0x14, 0x25, 0x9999];
+        let found = find_fields(&stream, 3, 2, &wanted).unwrap();
+        let expected: Vec<Field> = full
+            .fields
+            .iter()
+            .filter(|f| wanted.contains(&f.id))
+            .cloned()
+            .collect();
+        assert_eq!(found, expected);
+        assert_eq!(found.len(), 3);
+
+        // Requesting every field matches decode() completely.
+        let all_ids: Vec<u64> = full.fields.iter().map(|f| f.id).collect();
+        let all_found = find_fields(&stream, 3, 2, &all_ids).unwrap();
+        assert_eq!(all_found, full.fields);
+
+        // Requesting no fields returns empty without error.
+        assert!(find_fields(&stream, 3, 2, &[]).unwrap().is_empty());
+
+        // Requesting absent fields returns empty without error.
+        assert!(find_fields(&stream, 3, 2, &[0xdead_beef]).unwrap().is_empty());
     }
 }

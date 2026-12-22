@@ -6,7 +6,7 @@
 //! without a window (and without the renderer's dependencies).
 
 use fmt_swtor::cnv::Conversation;
-use fmt_swtor::gom::fields::{Fields, Value};
+use fmt_swtor::gom::fields::{Field, Fields, Value};
 use fmt_swtor::gom::{bucket, pack, prototype};
 use fmt_swtor::qst::Quest;
 use fmt_swtor::stg;
@@ -165,12 +165,39 @@ impl BucketRecord {
         node.decode().map_err(|e| e.to_string())
     }
 
+    /// Only the requested top-level fields of the record, decoded via
+    /// [`fmt_swtor::gom::fields::find_fields`] without building the full AST.
+    fn find_fields_in(self, bytes: &[u8], wanted: &[u64]) -> Result<Vec<Field>, String> {
+        let start = self.raw_at as usize;
+        let end = start + self.raw_len as usize;
+        let raw = bytes
+            .get(start..end)
+            .ok_or_else(|| "bucket record is outside its bucket".to_string())?;
+        let node = fmt_swtor::gom::Node {
+            id: 0,
+            name: "",
+            raw,
+            compressed: self.compressed,
+            layout: Some((self.data_at as usize, self.header_ids as usize)),
+        };
+        node.find_fields(wanted).map_err(|e| e.to_string())
+    }
+
     fn fields(
         self,
         install: &tor_vfs::Install,
         cache: &std::sync::Mutex<BucketCache>,
     ) -> Result<Fields, String> {
         self.fields_in(&self.bucket_bytes(install, cache)?)
+    }
+
+    fn find_fields(
+        self,
+        install: &tor_vfs::Install,
+        cache: &std::sync::Mutex<BucketCache>,
+        wanted: &[u64],
+    ) -> Result<Vec<Field>, String> {
+        self.find_fields_in(&self.bucket_bytes(install, cache)?, wanted)
     }
 
     /// The record's name and decoded fields, from one read of its bucket.
@@ -190,6 +217,26 @@ pub trait PrototypeSource {
 
     fn fields_by_id(&self, id: u64) -> Result<Fields, String> {
         self.fields_and_name_by_id(id).map(|(_, fields)| fields)
+    }
+
+    /// Decodes only the requested top-level field IDs of a record by name.
+    fn find_fields_by_name(&self, name: &str, wanted: &[u64]) -> Result<Vec<Field>, String> {
+        let fields = self.fields_by_name(name)?;
+        Ok(fields
+            .fields
+            .into_iter()
+            .filter(|f| wanted.contains(&f.id))
+            .collect())
+    }
+
+    /// Decodes only the requested top-level field IDs of a record by id.
+    fn find_fields_by_id(&self, id: u64, wanted: &[u64]) -> Result<Vec<Field>, String> {
+        let fields = self.fields_by_id(id)?;
+        Ok(fields
+            .fields
+            .into_iter()
+            .filter(|f| wanted.contains(&f.id))
+            .collect())
     }
 
     /// A record's id by its name, where the source can tell.
@@ -213,6 +260,14 @@ impl PrototypeSource for InstallSource<'_> {
 
     fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
         self.catalog.fields_and_name_by_id(self.install, id)
+    }
+
+    fn find_fields_by_name(&self, name: &str, wanted: &[u64]) -> Result<Vec<Field>, String> {
+        self.catalog.find_fields_by_name(self.install, name, wanted)
+    }
+
+    fn find_fields_by_id(&self, id: u64, wanted: &[u64]) -> Result<Vec<Field>, String> {
+        self.catalog.find_fields_by_id(self.install, id, wanted)
     }
 
     fn id_by_name(&self, name: &str) -> Option<u64> {
@@ -534,6 +589,52 @@ impl PrototypeCatalog {
             .get(name)
             .ok_or_else(|| format!("no object named {name}"))?
             .fields(install, &self.bucket_cache)
+    }
+
+    /// Only the requested top-level fields of a record by name, decoded without
+    /// allocating the full recursive AST.
+    pub fn find_fields_by_name(
+        &self,
+        install: &tor_vfs::Install,
+        name: &str,
+        wanted: &[u64],
+    ) -> Result<Vec<Field>, String> {
+        if let Some(hash) = self.by_name.get(name) {
+            let bytes = install
+                .read_hash(*hash)
+                .ok_or_else(|| format!("object {name} is not in the install"))?
+                .map_err(|e| e.to_string())?;
+            return prototype::read(&bytes)
+                .map_err(|e| e.to_string())?
+                .find_fields(wanted)
+                .map_err(|e| e.to_string());
+        }
+        self.bucket_names
+            .get(name)
+            .ok_or_else(|| format!("no object named {name}"))?
+            .find_fields(install, &self.bucket_cache, wanted)
+    }
+
+    /// Only the requested top-level fields of a record by id, decoded without
+    /// allocating the full recursive AST.
+    pub fn find_fields_by_id(
+        &self,
+        install: &tor_vfs::Install,
+        id: u64,
+        wanted: &[u64],
+    ) -> Result<Vec<Field>, String> {
+        if let Some(record) = self.objects_by_id.get(&id) {
+            return record.find_fields(install, &self.bucket_cache, wanted);
+        }
+        let path = format!("/resources/systemgenerated/prototypes/{id}.node");
+        let bytes = install
+            .read(&path)
+            .ok_or_else(|| format!("object {id:#018x} is not in the install"))?
+            .map_err(|e| e.to_string())?;
+        prototype::read(&bytes)
+            .map_err(|e| e.to_string())?
+            .find_fields(wanted)
+            .map_err(|e| e.to_string())
     }
 
     /// Sorts ids so those in one bucket come together (ids outside the
@@ -863,16 +964,26 @@ impl PrototypeCatalog {
             let Some(bytes) = bytes.as_ref() else {
                 continue;
             };
-            let (Ok(name), Ok(fields)) = (record.name_in(bytes), record.fields_in(bytes)) else {
+            let Ok(name) = record.name_in(bytes) else {
                 continue;
             };
-            if name.starts_with("qst.")
-                && let Some(quest) = fmt_swtor::qst::read(&fields)
-            {
-                out.quests.insert(*id, quest);
-            }
-            if let Some(display) = fmt_swtor::cnv::string_ref(&fields.fields) {
-                out.display.insert(*id, display);
+            if name.starts_with("qst.") {
+                let Ok(fields) = record.fields_in(bytes) else {
+                    continue;
+                };
+                if let Some(quest) = fmt_swtor::qst::read(&fields) {
+                    out.quests.insert(*id, quest);
+                }
+                if let Some(display) = fmt_swtor::cnv::string_ref(&fields.fields) {
+                    out.display.insert(*id, display);
+                }
+            } else {
+                let Ok(fields) = record.find_fields_in(bytes, &[fmt_swtor::cnv::LINE]) else {
+                    continue;
+                };
+                if let Some(display) = fmt_swtor::cnv::string_ref(&fields) {
+                    out.display.insert(*id, display);
+                }
             }
             out.names.insert(*id, name);
         }
@@ -909,20 +1020,20 @@ impl PrototypeCatalog {
             catalog: self,
             install,
         };
-        let spawner_fields = spawner_fields_from(&source, spawner).ok()?;
-        let rows = field(&spawner_fields, SPAWNER_ROWS).map(rows)?;
+        let spawner_fields = spawner_rows_fields_from(&source, spawner).ok()?;
+        let rows = field_in(&spawner_fields, SPAWNER_ROWS).map(rows)?;
         rows.into_iter().find_map(|row| {
             let record_name = object_field(row, SPAWNED_FQN)
                 .and_then(as_text)
                 .filter(|name| name.starts_with("npc."))?;
             let record = match object_field(row, SPAWNED_ID).and_then(as_id) {
                 Some(id) if id != 0 => source
-                    .fields_by_id(id)
-                    .or_else(|_| source.fields_by_name(record_name)),
-                _ => source.fields_by_name(record_name),
+                    .find_fields_by_id(id, &[fmt_swtor::cnv::LINE])
+                    .or_else(|_| source.find_fields_by_name(record_name, &[fmt_swtor::cnv::LINE])),
+                _ => source.find_fields_by_name(record_name, &[fmt_swtor::cnv::LINE]),
             }
             .ok()?;
-            fmt_swtor::cnv::string_ref(&record.fields)
+            fmt_swtor::cnv::string_ref(&record)
         })
     }
 
@@ -968,6 +1079,57 @@ pub fn fields_by_spawner_name(source: &dyn PrototypeSource, name: &str) -> Resul
             source.fields_by_name(leaf)
         }
     })
+}
+
+fn find_fields_by_spawner_name(
+    source: &dyn PrototypeSource,
+    name: &str,
+    wanted: &[u64],
+) -> Result<Vec<Field>, String> {
+    source.find_fields_by_name(name, wanted).or_else(|error| {
+        let leaf = name.rsplit(['.', ':']).next().unwrap_or(name);
+        if leaf == name {
+            Err(error)
+        } else {
+            source.find_fields_by_name(leaf, wanted)
+        }
+    })
+}
+
+fn spawner_rows_fields_from(
+    source: &dyn PrototypeSource,
+    spawner: &Spawner,
+) -> Result<Vec<Field>, String> {
+    let Some(encounter) = &spawner.encounter else {
+        return find_fields_by_spawner_name(source, &spawner.fqn, &[SPAWNER_ROWS]);
+    };
+    let encounter_fields = find_fields_by_spawner_name(
+        source,
+        &encounter.fqn,
+        &[ENCOUNTER_SPAWNERS, SPAWNER_ROWS],
+    )?;
+    let Some(map) = field_in(&encounter_fields, ENCOUNTER_SPAWNERS) else {
+        if field_in(&encounter_fields, SPAWNER_ROWS).is_some() {
+            return Ok(encounter_fields);
+        }
+        return Err(format!("encounter {} has no spawner map", encounter.fqn));
+    };
+    let Some(fqn) = map_value(map, &encounter.slot).and_then(as_text) else {
+        if field_in(&encounter_fields, SPAWNER_ROWS).is_some() {
+            return Ok(encounter_fields);
+        }
+        return Err(format!(
+            "encounter {} has no spawner for slot {}",
+            encounter.fqn, encounter.slot
+        ));
+    };
+    if fqn.is_empty() {
+        return Err(format!(
+            "encounter {} has an empty spawner for slot {}",
+            encounter.fqn, encounter.slot
+        ));
+    }
+    find_fields_by_spawner_name(source, fqn, &[SPAWNER_ROWS])
 }
 
 pub fn spawner_fields_from(
@@ -1023,8 +1185,8 @@ pub fn spawned_records_from(
             source.fields_by_name(&spawner.fqn)?,
         )]);
     }
-    let spawner_fields = spawner_fields_from(source, spawner)?;
-    let rows = field(&spawner_fields, SPAWNER_ROWS)
+    let spawner_fields = spawner_rows_fields_from(source, spawner)?;
+    let rows = field_in(&spawner_fields, SPAWNER_ROWS)
         .map(rows)
         .ok_or_else(|| "spawner has no spawn rows".to_string())?;
     let prefix = match spawner.kind {
@@ -1068,14 +1230,14 @@ pub fn spawned_records_from(
 /// nothing should be drawn there. A spawner whose record cannot be read is
 /// not counted as empty, because its rows are unknown.
 pub fn spawns_nothing_from(source: &dyn PrototypeSource, spawner: &Spawner) -> bool {
-    let Ok(spawner_fields) = spawner_fields_from(source, spawner) else {
+    let Ok(spawner_fields) = spawner_rows_fields_from(source, spawner) else {
         return false;
     };
     let prefix = match spawner.kind {
         SpawnerKind::Creature => "npc.",
         SpawnerKind::Placeable => "plc.",
     };
-    let Some(list) = field(&spawner_fields, SPAWNER_ROWS) else {
+    let Some(list) = field_in(&spawner_fields, SPAWNER_ROWS) else {
         return true;
     };
     !rows(list).into_iter().any(|row| {
@@ -1089,13 +1251,17 @@ pub fn conversation_spec_for_spawner_from(
     source: &dyn PrototypeSource,
     spawner: &Spawner,
 ) -> Result<String, String> {
-    let spawner_fields = spawner_fields_from(source, spawner)?;
-    let rows = field(&spawner_fields, SPAWNER_ROWS)
+    let spawner_fields = spawner_rows_fields_from(source, spawner)?;
+    let rows = field_in(&spawner_fields, SPAWNER_ROWS)
         .map(rows)
         .ok_or_else(|| "spawner has no spawn rows".to_string())?;
     let prefix = match spawner.kind {
         SpawnerKind::Creature => "npc.",
         SpawnerKind::Placeable => "plc.",
+    };
+    let wanted: &[u64] = match spawner.kind {
+        SpawnerKind::Creature => &[NPC_CONVERSATION, CONVERSATION_NAME],
+        SpawnerKind::Placeable => &[PLACEABLE_CONVERSATION, PLACEABLE_PROGRAM],
     };
     let mut problems = vec![];
     let mut dynamic = None;
@@ -1109,22 +1275,26 @@ pub fn conversation_spec_for_spawner_from(
         let record_id = object_field(row, SPAWNED_ID).and_then(as_id);
         let record = match record_id {
             Some(id) if id != 0 => source
-                .fields_by_id(id)
-                .or_else(|_| source.fields_by_name(record_name)),
-            _ => source.fields_by_name(record_name),
+                .find_fields_by_id(id, wanted)
+                .or_else(|_| source.find_fields_by_name(record_name, wanted)),
+            _ => source.find_fields_by_name(record_name, wanted),
         };
         match record {
             Ok(record) => {
                 let spec = match spawner.kind {
-                    SpawnerKind::Creature => conversation_specs(&record).into_iter().next(),
-                    SpawnerKind::Placeable => match placeable_conversation_from(source, &record) {
-                        PlaceableConversation::Single(spec) => Some(spec),
-                        PlaceableConversation::Dynamic { candidates } => {
-                            dynamic.get_or_insert(candidates);
-                            None
+                    SpawnerKind::Creature => {
+                        conversation_specs_in(&record).into_iter().next()
+                    }
+                    SpawnerKind::Placeable => {
+                        match placeable_conversation_from_fields(source, &record) {
+                            PlaceableConversation::Single(spec) => Some(spec),
+                            PlaceableConversation::Dynamic { candidates } => {
+                                dynamic.get_or_insert(candidates);
+                                None
+                            }
+                            PlaceableConversation::None => None,
                         }
-                        PlaceableConversation::None => None,
-                    },
+                    }
                 };
                 if let Some(spec) = spec {
                     return Ok(spec);
@@ -1160,26 +1330,26 @@ enum PlaceableConversation {
     None,
 }
 
-fn placeable_conversation_from(
+fn placeable_conversation_from_fields(
     source: &dyn PrototypeSource,
-    record: &Fields,
+    record: &[Field],
 ) -> PlaceableConversation {
-    if let Some(spec) = field(record, PLACEABLE_CONVERSATION)
+    if let Some(spec) = field_in(record, PLACEABLE_CONVERSATION)
         .and_then(spec_from_value)
         .filter(|spec| !spec.is_empty())
     {
         return PlaceableConversation::Single(spec);
     }
-    let Some(program) = field(record, PLACEABLE_PROGRAM)
+    let Some(program) = field_in(record, PLACEABLE_PROGRAM)
         .and_then(as_id)
         .filter(|id| *id != 0)
     else {
         return PlaceableConversation::None;
     };
-    let Ok(program) = source.fields_by_id(program) else {
+    let Ok(program) = source.find_fields_by_id(program, &[HYD_EVENTS]) else {
         return PlaceableConversation::None;
     };
-    let Some(events) = field(&program, HYD_EVENTS) else {
+    let Some(events) = field_in(&program, HYD_EVENTS) else {
         return PlaceableConversation::None;
     };
     let Some(on_use) = map_value(events, "On Use") else {
@@ -1234,7 +1404,11 @@ pub fn find_conversation(
 }
 
 pub fn field(fields: &Fields, id: u64) -> Option<&Value> {
-    fields.fields.iter().find(|f| f.id == id).map(|f| &f.value)
+    field_in(&fields.fields, id)
+}
+
+fn field_in(fields: &[Field], id: u64) -> Option<&Value> {
+    fields.iter().find(|f| f.id == id).map(|f| &f.value)
 }
 
 pub fn object_field(value: &Value, id: u64) -> Option<&Value> {
@@ -1296,11 +1470,15 @@ pub fn rows(value: &Value) -> Vec<&Value> {
 }
 
 pub fn conversation_specs(fields: &Fields) -> Vec<String> {
+    conversation_specs_in(&fields.fields)
+}
+
+fn conversation_specs_in(fields: &[Field]) -> Vec<String> {
     let mut specs = vec![];
-    if let Some(spec) = field(fields, NPC_CONVERSATION).and_then(spec_from_value) {
+    if let Some(spec) = field_in(fields, NPC_CONVERSATION).and_then(spec_from_value) {
         specs.push(spec);
     }
-    if let Some(name) = field(fields, CONVERSATION_NAME)
+    if let Some(name) = field_in(fields, CONVERSATION_NAME)
         .and_then(as_text)
         .filter(|name| !name.is_empty())
     {

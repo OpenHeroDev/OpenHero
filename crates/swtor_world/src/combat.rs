@@ -80,11 +80,11 @@ pub struct Loadout {
 /// The stat values an item carries when worn (`itmEquipModStats`), one pair
 /// per stat id.
 pub fn item_stats(fields: &Fields) -> Vec<(i64, f32)> {
-    let Some(field) = fields
-        .fields
-        .iter()
-        .find(|field| field.id == known::ITEM_STATS)
-    else {
+    item_stats_in(&fields.fields)
+}
+
+fn item_stats_in(fields: &[fmt_swtor::gom::fields::Field]) -> Vec<(i64, f32)> {
+    let Some(field) = fields.iter().find(|field| field.id == known::ITEM_STATS) else {
         return Vec::new();
     };
     let Value::Map(entries) = &field.value else {
@@ -158,7 +158,7 @@ pub fn read_loadout_from_install(
     use std::collections::{HashMap, HashSet};
     let (wanted, mut problems) = loadout_lines(text);
     let names: HashSet<String> = wanted.iter().map(|(_, item)| item.clone()).collect();
-    let mut found: HashMap<String, Fields> = HashMap::new();
+    let mut found: HashMap<String, Vec<fmt_swtor::gom::fields::Field>> = HashMap::new();
     for hash in install.sweep_order() {
         let Some(Ok(head)) = install.read_hash_prefix(hash, 4) else {
             continue;
@@ -178,7 +178,7 @@ pub fn read_loadout_from_install(
             if !names.contains(node.name) || found.contains_key(node.name) {
                 continue;
             }
-            if let Ok(fields) = node.decode() {
+            if let Ok(fields) = node.find_fields(&[known::ITEM_STATS]) {
                 found.insert(node.name.to_string(), fields);
             }
         }
@@ -193,7 +193,7 @@ pub fn read_loadout_from_install(
     for (slot, item) in wanted {
         match found.get(&item) {
             Some(fields) => {
-                for (stat, value) in item_stats(fields) {
+                for (stat, value) in item_stats_in(fields) {
                     loadout.ratings.add_stat(stat, value);
                 }
                 loadout.items.push((slot, item));
