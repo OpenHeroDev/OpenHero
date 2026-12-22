@@ -1,6 +1,7 @@
 //! GPU readback bridge feeding `crate::portrait::Portraits` (isolated
-//! transparent motionless busts) into SWTOR's `img://rtt_1` (player) and
-//! `img://rtt_uitarget` (target) Flash HUD portraits.
+//! transparent motionless busts) into SWTOR's `img://rtt_1` (player),
+//! `img://rtt_uitarget` (target), and `img://rtt_c_1` (companion) Flash HUD
+//! portraits.
 
 use std::sync::atomic::Ordering;
 
@@ -16,6 +17,7 @@ const PORTRAIT_SIZE: u32 = 192;
 pub struct PortraitState {
     player_gen: u64,
     target_gen: u64,
+    companion_gen: u64,
     /// The preview's reader: one readback kept on its texture while the
     /// preview shows, which hands back a picture every frame (a one-shot
     /// copy took about three frames to arrive), with the texture's size it
@@ -170,6 +172,41 @@ pub(super) fn update_portraits(
                     mask_circle(&mut rgba, PORTRAIT_SIZE);
                     overlay.thread.set_dynamic_image(
                         "img://rtt_uitarget",
+                        flash_hud::game::Image {
+                            width: PORTRAIT_SIZE,
+                            height: PORTRAIT_SIZE,
+                            rgba,
+                        },
+                    );
+                },
+            );
+        }
+
+        if portraits.companion_capture_gen != state.companion_gen
+            && let Some(companion_tex) = portraits.companion.clone()
+        {
+            state.companion_gen = portraits.companion_capture_gen;
+            let companion_addr = format!("img://rtt_c_{}", PLAYER_ID as u64);
+            commands.spawn(Readback::texture(companion_tex)).observe(
+                move |trigger: On<ReadbackComplete>,
+                      mut commands: Commands,
+                      overlay: Option<Res<Overlay>>| {
+                    commands.entity(trigger.entity).try_despawn();
+                    let Some(overlay) = overlay else { return };
+                    let Some(mut rgba) =
+                        unpack_readback_rgba(&trigger.event().data, PORTRAIT_SIZE, PORTRAIT_SIZE)
+                    else {
+                        return;
+                    };
+                    cover_drawn(&mut rgba);
+                    if !rgba.as_chunks::<4>().0.iter().any(|p| p[3] > 0) {
+                        crate::portrait::companion_came_back_empty();
+                        return;
+                    }
+                    backdrop(&mut rgba, PORTRAIT_SIZE);
+                    mask_circle(&mut rgba, PORTRAIT_SIZE);
+                    overlay.thread.set_dynamic_image(
+                        &companion_addr,
                         flash_hud::game::Image {
                             width: PORTRAIT_SIZE,
                             height: PORTRAIT_SIZE,

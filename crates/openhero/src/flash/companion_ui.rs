@@ -308,14 +308,85 @@ pub(super) fn sync_companion(
         );
     }
     if changed_comp || prev.is_some_and(|p| p.quickslots != snap.quickslots) {
-        for (idx, &ab_id) in snap.quickslots.iter().enumerate() {
-            o.thread.invoke(
-                "onChangedCompanionQuickSlot",
-                vec![
-                    Value::Number((idx + 1) as f64),
-                    Value::Number(f64::from(ab_id)),
-                ],
-            );
+        for idx in 0..4usize {
+            let slot_num = (idx + 1) as f64;
+            if let Some(&ab_id) = snap.quickslots.get(idx) {
+                let play_id = play::AbilityId(u64::from(ab_id));
+                let def = game.world.ability(play_id);
+                let ab_name = crate::armory::name_of(play_id);
+                let ab_icon = crate::armory::icon_of(play_id).unwrap_or_default();
+                let (cooldown, gcd, range_min, range_max, cast_time, channel_time) =
+                    match def {
+                        Some(d) => (
+                            d.cooldown as f64 / 1000.0,
+                            if d.on_gcd { 1.5 } else { 0.0 },
+                            d.min_range as f64 / 1000.0,
+                            d.range as f64 / 1000.0,
+                            match d.activation {
+                                Some(swtor_prep::combat::Activation::Cast { ms, .. }) => {
+                                    ms as f64 / 1000.0
+                                }
+                                _ => 0.0,
+                            },
+                            match d.activation {
+                                Some(swtor_prep::combat::Activation::Channel { ms, .. }) => {
+                                    ms as f64 / 1000.0
+                                }
+                                _ => 0.0,
+                            },
+                        ),
+                        None => (0.0, 1.5, 0.0, 30.0, 0.0, 0.0),
+                    };
+                o.thread.set_ability(
+                    ab_id,
+                    flash_hud::game::Ability {
+                        icon: ab_icon,
+                        name: ab_name,
+                        description: String::new(),
+                        level,
+                        damage_type: String::new(),
+                        gcd,
+                        cooldown,
+                        cooldown_charge: 0.0,
+                        range_min,
+                        range_max,
+                        energy_cost: 0.0,
+                        force_cost: 0.0,
+                        action_point_cost: 0.0,
+                        is_passive: false,
+                        cast_time,
+                        channel_time,
+                        is_modal: false,
+                        is_auto_cast: true,
+                        on_equip: String::new(),
+                        has_effect_proc_visuals: false,
+                    },
+                );
+                o.thread.invoke(
+                    "onChangedCompanionQuickSlot",
+                    vec![
+                        Value::Number(slot_num),
+                        Value::Number(super::SLOT_ABILITY),
+                        Value::Number(f64::from(ab_id)),
+                        Value::Number(0.0),
+                        Value::Bool(false),
+                        Value::Number(f64::from(ab_id)),
+                        Value::Number(0.0),
+                        Value::Number(0.0),
+                        Value::Number(0.0),
+                        Value::Number(0.0),
+                        Value::Number(1.0),
+                        Value::Bool(false),
+                        Value::Bool(true),
+                        Value::Number(COMPANION_HUD_ID),
+                    ],
+                );
+            } else {
+                o.thread.invoke(
+                    "onChangedCompanionQuickSlot",
+                    vec![Value::Number(slot_num), Value::Null],
+                );
+            }
         }
     }
 

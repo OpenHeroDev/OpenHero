@@ -613,6 +613,8 @@ pub(crate) struct Overlay {
     pub(super) last_discipline_loadout: Option<usize>,
     /// Quantized hash of last pushed map markers so stationary units do not spam Ruffle.
     pub(super) last_map_notes_hash: u64,
+    /// True on frames where `sync_nameplates` pushed new entries to the nameplate thread.
+    pub(super) nameplates_sent_this_frame: bool,
     /// While set and in the future, `pointer()` skips forwarding the OS cursor
     /// so control-socket `ui_click`/`ui_hover`/`ui_drag` events are not overwritten.
     pub(crate) synthetic_mouse_until: Option<std::time::Instant>,
@@ -693,7 +695,12 @@ impl Plugin for FlashHudPlugin {
                     flytext_ui::setup_flytext.after(render::load_game_ui_font),
                 ),
             )
-            .add_systems(Update, flytext_ui::update_flytext.in_set(FlashSet))
+            .add_systems(
+                PostUpdate,
+                flytext_ui::update_flytext
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .in_set(FlashSet),
+            )
             .add_systems(PostUpdate, apply_game_ui_font);
         if render::flash_hud_disabled() {
             return;

@@ -508,9 +508,16 @@ impl MovieHost {
     }
 
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
+        self.render_to_gpu_with_force(false)
+    }
+
+    pub(crate) fn render_to_gpu_with_force(
+        &mut self,
+        force: bool,
+    ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
+        if !force && !player.needs_render() {
             return None;
         }
         player.render();
@@ -524,9 +531,17 @@ impl MovieHost {
     }
 
     pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+        self.render_to_gpu_into_target_with_force(target, false)
+    }
+
+    pub(crate) fn render_to_gpu_into_target_with_force(
+        &mut self,
+        target: &gpu_blit::DrawTarget,
+        force: bool,
+    ) -> Option<(u32, u32)> {
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
+        if !force && !player.needs_render() {
             return None;
         }
         player.render();
@@ -547,8 +562,16 @@ impl MovieHost {
     }
 
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
+        self.render_into_with_force(out, false)
+    }
+
+    pub(crate) fn render_into_with_force(
+        &mut self,
+        out: &mut Vec<u8>,
+        force: bool,
+    ) -> Option<(u32, u32)> {
         let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
+        if !force && !player.needs_render() {
             return None;
         }
         player.render();
@@ -1447,6 +1470,11 @@ impl FlashHud {
                     ],
                 );
             }
+            let pending_hud_opts: Vec<_> =
+                std::mem::take(&mut self.bridge.borrow_mut().pending_hud_options);
+            if !pending_hud_opts.is_empty() {
+                self.dispatch("onChangedGUIOptions", vec![Value::List(pending_hud_opts)]);
+            }
             let pending_saved = self.bridge.borrow_mut().pending_profile_saved.take();
             if let Some(name) = pending_saved {
                 self.invoke("onChangedGUIProfileName", vec![Value::String(name)]);
@@ -1912,6 +1940,8 @@ impl FlashHud {
             .chain([
                 Value::String("GUI_MiniMapGutterIconLimit".to_string()),
                 Value::Number(DEFAULT_MINIMAP_GUTTER_ICONS),
+                Value::String("GUI_MiniMapZoom".to_string()),
+                Value::Number(1.0),
             ])
             .collect();
         // Its instance listens for the event; the HUD makes it on first use.

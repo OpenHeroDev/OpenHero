@@ -1113,6 +1113,17 @@ pub(super) fn drain_hud_commands(
                             crate::save_hud_scale(game.menu.hud_scale);
                         }
                     }
+                    "GUI_MiniMapZoom" => {
+                        if let Ok(z) = val.trim().parse::<f32>()
+                            && z.is_finite()
+                        {
+                            let clamped = z.clamp(0.25, 4.0);
+                            if (o.minimap_zoom - clamped).abs() > f32::EPSILON {
+                                o.minimap_zoom = clamped;
+                                o.last_minimap = None;
+                            }
+                        }
+                    }
                     "openhero_god_mode" => {
                         let on = val == "true" || val == "1";
                         game.menu.gameplay.god_mode = on;
@@ -1778,6 +1789,12 @@ pub(super) fn drain_hud_commands(
                             o.schedule_panel_sync();
                         }
                     }
+                    "galaxy_map" => {
+                        if std::mem::take(&mut o.map_open) {
+                            o.open_panel("showWorldMap", vec![Value::Bool(false)]);
+                        }
+                        commands.insert_resource(crate::area_stream::OpenPickerRequest);
+                    }
                     "interface_editor" => {
                         o.layout_editor_open = !o.layout_editor_open;
                         o.thread.invoke(
@@ -1832,6 +1849,12 @@ pub(super) fn drain_hud_commands(
                         o.last_minimap = None;
                     }
                 }
+            }
+            ("cmdToggleGalaxyMapWindow", _) => {
+                if std::mem::take(&mut o.map_open) {
+                    o.open_panel("showWorldMap", vec![Value::Bool(false)]);
+                }
+                commands.insert_resource(crate::area_stream::OpenPickerRequest);
             }
             ("cmdSetCompanionRole" | "cmdSelectCompanionRole", _) => {
                 // `cmdSetCompanionRole(companionID, role)` / `cmdSelectCompanionRole(contactID, role)`

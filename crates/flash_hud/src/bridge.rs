@@ -32,6 +32,9 @@ pub(crate) struct Bridge {
     /// `GUIProfileManager.handleGUIOptionChange` (SWTOR's `setGUIOption` relies
     /// on the C++ host echoing every change back into Flash).
     pub(crate) pending_gui_options: Vec<(String, String, Value)>,
+    /// `GUIOptions` key/value pairs queued by `cmdSetOptionValue` (such as
+    /// `GUI_MiniMapZoom`) to echo back via `onChangedGUIOptions`.
+    pub(crate) pending_hud_options: Vec<Value>,
     /// Profile name saved via `_root.saveGUIProfile` to notify Flash.
     pub(crate) pending_profile_saved: Option<String>,
     /// Profile name requested by `_root.loadGUIProfile(name)` to replay.
@@ -145,6 +148,7 @@ impl Bridge {
             in_conversation: false,
             profile_edits: std::collections::BTreeMap::new(),
             pending_gui_options: Vec::new(),
+            pending_hud_options: Vec::new(),
             pending_profile_saved: None,
             pending_profile_load: None,
             language: "en-us".to_string(),
@@ -294,6 +298,13 @@ impl Bridge {
             && crate::options::route_option_command(name, args)
         {
             return Value::Undefined;
+        }
+        if name == "cmdSetOptionValue"
+            && let (Some(Value::String(id)), Some(val)) = (args.first(), args.get(1))
+            && id == "GUI_MiniMapZoom"
+        {
+            self.pending_hud_options.push(Value::String(id.clone()));
+            self.pending_hud_options.push(val.clone());
         }
         if ext::should_forward_command(name) || crate::front_end::forwarded(name) {
             self.push_command(name, args);

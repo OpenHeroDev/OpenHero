@@ -29,8 +29,11 @@ use bevy::render::render_resource::{
     AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages,
 };
 use bevy::shader::ShaderRef;
-use viewer::Stage;
-use viewer_bodies::{Body, SkinnedBody, animate_skinned_bodies, head_joint};
+use viewer::{AreaMaterials, Stage};
+use viewer_bodies::{
+    Body, DrawnForShow, SkinnedBody, TestBodyBuilder, TestPlayers, animate_skinned_bodies,
+    dress_player, head_joint,
+};
 use viewer_hud as hud;
 
 use crate::Game;
@@ -67,6 +70,15 @@ fn player_layers(first_person: bool) -> RenderLayers {
 /// target never shows in its disc, and no one else shows in the player's
 /// disc or behind them on the sheet.
 pub const TARGET_LAYER: usize = 4;
+
+/// The layer the standalone Character Sheet and Wardrobe preview rig draws
+/// on, isolated from the world and from the live player body so movement and
+/// combat animations never affect the preview.
+pub const PREVIEW_LAYER: usize = 5;
+
+/// The layer the summoned companion's portrait camera draws, isolated from
+/// nearby NPCs and foes so only the companion appears in the companion disc.
+pub const COMPANION_LAYER: usize = 6;
 
 /// Texels a side. The disc is 72 pixels, and a large window scales the UI up.
 const SIZE: u32 = 192;
@@ -193,10 +205,13 @@ const SIGHT: f32 = 1.15;
 pub struct Portraits {
     pub player: Option<Handle<Image>>,
     pub target: Option<Handle<Image>>,
+    pub companion: Option<Handle<Image>>,
     /// Incremented each time the player portrait camera finishes a 12-frame capture.
     pub player_capture_gen: u64,
     /// Incremented each time the target portrait camera finishes a 12-frame capture.
     pub target_capture_gen: u64,
+    /// Incremented each time the companion portrait camera finishes a 12-frame capture.
+    pub companion_capture_gen: u64,
 }
 
 /// Shows the preview's picture on Bevy UI. A plain image node cannot: the
@@ -310,6 +325,21 @@ impl VirtualRoomState {
 #[derive(Component)]
 struct VirtualRoomCamera;
 
+/// Marker on the standalone Character Sheet / Wardrobe preview rig. It has
+/// no [`Body`] component so movement, combat animation, and redressing never
+/// affect it, while `animate_skinned_bodies` poses it in a clean idle stance.
+#[derive(Component)]
+struct PreviewRig;
+
+/// Tracks the standalone preview rig and which live player body it mirrors.
+#[derive(Resource, Default)]
+struct PreviewRigState {
+    entity: Option<Entity>,
+    source_player: Option<Entity>,
+    source_record: Option<String>,
+    weapon_drawn: bool,
+}
+
 /// One of the portraits' lights, by the direction it shines from as the
 /// drawing camera sees it: right, up, and back towards the camera.
 #[derive(Component)]
@@ -320,6 +350,7 @@ struct PortraitLight(Vec3);
 /// drawing it again, a few times at most.
 static PLAYER_EMPTY: AtomicBool = AtomicBool::new(false);
 static TARGET_EMPTY: AtomicBool = AtomicBool::new(false);
+static COMPANION_EMPTY: AtomicBool = AtomicBool::new(false);
 /// How many times a portrait is drawn again after coming back empty.
 const RETRIES: u8 = 4;
 
@@ -333,11 +364,17 @@ pub fn target_came_back_empty() {
     TARGET_EMPTY.store(true, Ordering::Relaxed);
 }
 
+/// The HUD found the companion's portrait empty: draw it again.
+pub fn companion_came_back_empty() {
+    COMPANION_EMPTY.store(true, Ordering::Relaxed);
+}
+
 /// Which character a portrait camera draws.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Portrait {
     Player,
     Target,
+    Companion,
 }
 
 pub struct PortraitPlugin;
@@ -350,12 +387,16 @@ struct SnapshotState {
     player_frames_left: u8,
     target_entity: Option<Entity>,
     target_frames_left: u8,
+    companion_entity: Option<Entity>,
+    companion_frames_left: u8,
     player_retries: u8,
     target_retries: u8,
+    companion_retries: u8,
     /// Seconds until each portrait is drawn again: a face whose skin came
     /// in after the first snapshot (or a new helmet) shows up then.
     player_refresh: f32,
     target_refresh: f32,
+    companion_refresh: f32,
     /// Each portrayed body's face, as a direction in its head joint's own
     /// space ([`face_axis`]).
     faces: std::collections::HashMap<Entity, Vec3>,
@@ -380,8 +421,15 @@ impl Plugin for PortraitPlugin {
         app.add_plugins(UiMaterialPlugin::<PreviewPicture>::default())
             .init_resource::<Portraits>()
             .init_resource::<VirtualRoomState>()
+            .init_resource::<PreviewRigState>()
             .init_resource::<SnapshotState>()
             .add_systems(Startup, start)
+            .add_systems(
+                Update,
+                sync_preview_rig
+                    .in_set(Stage::Animation)
+                    .before(animate_skinned_bodies),
+            )
             .add_systems(
                 Update,
                 (mark_pieces, follow_first_person)
@@ -457,6 +505,7 @@ fn camera(commands: &mut Commands, image: Handle<Image>, order: isize, kind: Por
         RenderLayers::layer(match kind {
             Portrait::Player => PORTRAIT_LAYER,
             Portrait::Target => TARGET_LAYER,
+            Portrait::Companion => COMPANION_LAYER,
         }),
         Msaa::Sample4,
         Tonemapping::KhronosPbrNeutral,
@@ -474,10 +523,13 @@ fn start(
 ) {
     let player = blank(&mut images);
     let target = blank(&mut images);
+    let companion = blank(&mut images);
     let vr_image = blank_sized(&mut images, VIRTUAL_ROOM_WIDTH, VIRTUAL_ROOM_HEIGHT);
     portraits.player = Some(player.clone());
     portraits.target = Some(target.clone());
+    portraits.companion = Some(companion.clone());
     vr.image = Some(vr_image.clone());
+    camera(&mut commands, companion, -4, Portrait::Companion);
     camera(&mut commands, player, -2, Portrait::Player);
     camera(&mut commands, target, -1, Portrait::Target);
     commands.spawn((
@@ -499,7 +551,7 @@ fn start(
             ..default()
         }),
         Transform::default(),
-        RenderLayers::layer(PORTRAIT_LAYER),
+        RenderLayers::layer(PREVIEW_LAYER),
         Msaa::Sample4,
         Tonemapping::KhronosPbrNeutral,
         bevy::render::view::ColorGrading::default(),
@@ -529,30 +581,177 @@ fn start(
                 ..default()
             },
             Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y),
-            RenderLayers::from_layers(&[PORTRAIT_LAYER, TARGET_LAYER]),
+            RenderLayers::from_layers(&[
+                PORTRAIT_LAYER,
+                TARGET_LAYER,
+                COMPANION_LAYER,
+                PREVIEW_LAYER,
+            ]),
             PortraitLight(from),
         ));
     }
 }
 
+/// Spawns, updates, hides, or rebuilds the standalone preview rig that
+/// `VirtualRoomCamera` frames for the Character Sheet and Wardrobe.
+///
+/// The rig is built through [`dress_player`] so it inherits the player's
+/// active appearance, gear, outfit, dyes, helmet toggle, and weapons, then
+/// stripped of [`Body`] so gameplay movement and combat animations never
+/// drive it. It stays hidden while the preview is closed and rebuilds
+/// whenever the live player body is replaced (gear/outfit/character change).
+#[allow(clippy::too_many_arguments)]
+fn sync_preview_rig(
+    mut commands: Commands,
+    vr: Res<VirtualRoomState>,
+    mut rig_state: ResMut<PreviewRigState>,
+    players: Option<Res<TestPlayers>>,
+    mut builder: Option<ResMut<TestBodyBuilder>>,
+    area: Option<Res<AreaMaterials>>,
+    mut game: ResMut<Game>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    live_bodies: Query<(Entity, &Body, &Transform), Without<PreviewRig>>,
+    mut rig_query: Query<(&mut Visibility, &mut Transform, &mut SkinnedBody), With<PreviewRig>>,
+) {
+    if crate::ccs::active() || crate::charselect::active() {
+        if let Some(rig) = rig_state.entity.take() {
+            commands.entity(rig).despawn();
+        }
+        rig_state.source_player = None;
+        rig_state.source_record = None;
+        rig_state.weapon_drawn = false;
+        return;
+    }
+
+    if !vr.active {
+        if let Some(rig) = rig_state.entity {
+            if let Ok((mut vis, _, _)) = rig_query.get_mut(rig) {
+                *vis = Visibility::Hidden;
+            }
+            if rig_state.weapon_drawn {
+                commands.entity(rig).remove::<DrawnForShow>();
+                rig_state.weapon_drawn = false;
+            }
+        }
+        return;
+    }
+
+    let Some((live_entity, _, live_transform)) = live_bodies
+        .iter()
+        .find(|(_, body, _)| body.0 == viewer::PLAYER)
+    else {
+        return;
+    };
+    let (Some(players), Some(builder), Some(area)) =
+        (players.as_deref(), builder.as_deref_mut(), area.as_deref())
+    else {
+        return;
+    };
+    let Some(index) = players.active else {
+        return;
+    };
+    let Some(slot) = players.slots.get(index) else {
+        return;
+    };
+    let record = slot.record.clone();
+
+    let rig_alive = rig_state.entity.is_some_and(|e| rig_query.get(e).is_ok());
+    let source_changed = rig_state.source_player != Some(live_entity)
+        || rig_state.source_record.as_deref() != Some(record.as_str());
+
+    if source_changed || (rig_state.entity.is_some() && !rig_alive) {
+        if let Some(old) = rig_state.entity.take() {
+            commands.entity(old).despawn();
+        }
+        let anchor = live_transform.translation + Vec3::new(0.0, -8.0, 0.0);
+        let TestBodyBuilder {
+            catalog,
+            sets,
+            clip_names,
+            library,
+        } = builder;
+        let spawned = dress_player(
+            &mut commands,
+            &mut game,
+            &area.install,
+            catalog,
+            sets,
+            clip_names,
+            library,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+            &record,
+        );
+        rig_state.source_player = Some(live_entity);
+        rig_state.source_record = Some(record);
+        rig_state.weapon_drawn = false;
+        if let Some(entity) = spawned {
+            let mut ec = commands.entity(entity);
+            ec.remove::<Body>().insert((
+                PreviewRig,
+                Transform::from_translation(anchor),
+                Visibility::Visible,
+            ));
+            if vr.weapon_drawn {
+                ec.insert(DrawnForShow);
+                rig_state.weapon_drawn = true;
+            }
+            rig_state.entity = Some(entity);
+        }
+        return;
+    }
+
+    let Some(rig) = rig_state.entity else {
+        return;
+    };
+    let Ok((mut vis, mut rig_transform, mut body)) = rig_query.get_mut(rig) else {
+        return;
+    };
+    *vis = Visibility::Visible;
+    if body.look_at_target != Some(None) {
+        body.look_at_target = Some(None);
+    }
+    // Keep the rig within 20 m of the player so `animate_skinned_bodies`
+    // never distance-culls or throttles it, while keeping it stationary
+    // during normal movement so cloth does not blow in the wind.
+    let desired_anchor = live_transform.translation + Vec3::new(0.0, -8.0, 0.0);
+    if rig_transform.translation.distance_squared(desired_anchor) > 20.0 * 20.0 {
+        rig_transform.translation = desired_anchor;
+        body.snap_cloth_only = true;
+    } else if body.snap_cloth_only {
+        body.snap_cloth_only = false;
+    }
+    if rig_state.weapon_drawn != vr.weapon_drawn {
+        if vr.weapon_drawn {
+            commands.entity(rig).insert(DrawnForShow);
+        } else {
+            commands.entity(rig).remove::<DrawnForShow>();
+        }
+        rig_state.weapon_drawn = vr.weapon_drawn;
+    }
+}
+
 /// Puts every mesh under a character (head, hair, eyes, horns, armor,
 /// weapons) on the portrait layer as well as layer 0, and re-arms the
-/// portrait snapshot whenever new meshes finish attaching to the player or
-/// target body. Characters without a unit (a vendor, a taxi droid) count
-/// too: one of them can be the target.
+/// portrait snapshot whenever new meshes finish attaching to the player,
+/// companion, or target body. Characters without a unit (a vendor, a taxi
+/// droid) count too: one of them can be the target.
 fn mark_pieces(
     mut commands: Commands,
+    game: Res<Game>,
     mut snap: ResMut<SnapshotState>,
     mut vr: ResMut<VirtualRoomState>,
-    bodies: Query<(Entity, Option<&Body>), Or<(With<Body>, With<SkinnedBody>)>>,
+    bodies: Query<
+        (Entity, Option<&Body>, Has<PreviewRig>),
+        Or<(With<Body>, With<SkinnedBody>, With<PreviewRig>)>,
+    >,
     children: Query<&Children>,
     meshes: Query<
-        Entity,
-        (
-            With<Mesh3d>,
-            Without<RenderLayers>,
-            Without<viewer_bodies::fx::FxNode>,
-        ),
+        (Entity, Has<viewer_bodies::fx::FxNode>),
+        (With<Mesh3d>, Without<RenderLayers>),
     >,
 ) {
     if meshes.is_empty() {
@@ -560,11 +759,21 @@ fn mark_pieces(
     }
     let player_layers =
         player_layers(PLAYER_FIRST_PERSON.load(std::sync::atomic::Ordering::Relaxed));
+    let preview_layers = RenderLayers::layer(PREVIEW_LAYER);
+    let companion_id = game.world.unit(viewer::PLAYER).and_then(|me| me.companion);
+    let companion_layers = RenderLayers::from_layers(&[0, 2, TARGET_LAYER, COMPANION_LAYER]);
     let other_layers = RenderLayers::from_layers(&[0, 2, TARGET_LAYER]);
     let mut stack = Vec::new();
-    for (root, body) in &bodies {
-        let layers = if body.is_some_and(|b| b.0 == viewer::PLAYER) {
+    for (root, body, is_preview) in &bodies {
+        let is_player = !is_preview && body.is_some_and(|b| b.0 == viewer::PLAYER);
+        let is_companion =
+            !is_preview && companion_id.is_some_and(|cid| body.is_some_and(|b| b.0 == cid));
+        let layers = if is_preview {
+            &preview_layers
+        } else if is_player {
             &player_layers
+        } else if is_companion {
+            &companion_layers
         } else {
             &other_layers
         };
@@ -572,7 +781,9 @@ fn mark_pieces(
         stack.clear();
         stack.push(root);
         while let Some(e) = stack.pop() {
-            if meshes.get(e).is_ok() {
+            if let Ok((_, is_fx)) = meshes.get(e)
+                && (is_preview || !is_fx)
+            {
                 commands.entity(e).insert(layers.clone());
                 added = true;
             }
@@ -583,9 +794,16 @@ fn mark_pieces(
             }
         }
         if added {
-            if body.is_some_and(|b| b.0 == viewer::PLAYER) {
+            if is_preview {
+                vr.request_refresh();
+            } else if is_player {
                 snap.player_frames_left = snap.player_frames_left.max(12);
                 vr.request_refresh();
+            } else if is_companion {
+                snap.companion_frames_left = snap.companion_frames_left.max(12);
+                if snap.target_entity == Some(root) {
+                    snap.target_frames_left = snap.target_frames_left.max(12);
+                }
             } else if snap.target_entity == Some(root) {
                 snap.target_frames_left = snap.target_frames_left.max(12);
             }
@@ -632,10 +850,14 @@ fn aim(
     mut snap: ResMut<SnapshotState>,
     mut portraits: ResMut<Portraits>,
     mut views: Query<(&Portrait, &mut Transform, &mut GlobalTransform, &mut Camera)>,
-    bodies: Query<(Entity, Option<&Body>, &SkinnedBody, &GlobalTransform), Without<Portrait>>,
+    bodies: Query<
+        (Entity, Option<&Body>, &SkinnedBody, &GlobalTransform),
+        (Without<Portrait>, Without<PreviewRig>),
+    >,
     joints: Query<&GlobalTransform, Without<Portrait>>,
 ) {
     let target = game.world.unit(viewer::PLAYER).and_then(|me| me.target);
+    let companion = game.world.unit(viewer::PLAYER).and_then(|me| me.companion);
     let picked_npc_pos = target
         .is_none()
         .then(|| {
@@ -649,6 +871,11 @@ fn aim(
             Portrait::Player => bodies
                 .iter()
                 .find(|(_, body, _, _)| body.is_some_and(|b| b.0 == viewer::PLAYER)),
+            Portrait::Companion => companion.and_then(|who| {
+                bodies
+                    .iter()
+                    .find(|(_, body, _, _)| body.is_some_and(|b| b.0 == who))
+            }),
             Portrait::Target => match target {
                 Some(who) => bodies
                     .iter()
@@ -677,6 +904,10 @@ fn aim(
                     snap.target_entity = None;
                     snap.target_frames_left = 0;
                 }
+                Portrait::Companion => {
+                    snap.companion_entity = None;
+                    snap.companion_frames_left = 0;
+                }
             }
             continue;
         };
@@ -685,6 +916,7 @@ fn aim(
         let unit = match kind {
             Portrait::Player => Some(viewer::PLAYER),
             Portrait::Target => target,
+            Portrait::Companion => companion,
         };
         if unit.is_some_and(|id| !game.world.unit(id).is_some_and(|u| u.alive())) {
             camera.is_active = false;
@@ -694,6 +926,7 @@ fn aim(
         let (tracked, frames_left) = match kind {
             Portrait::Player => (&mut snap.player_entity, &mut snap.player_frames_left),
             Portrait::Target => (&mut snap.target_entity, &mut snap.target_frames_left),
+            Portrait::Companion => (&mut snap.companion_entity, &mut snap.companion_frames_left),
         };
         let (empty, retries, refresh) = match kind {
             Portrait::Player => (
@@ -706,10 +939,16 @@ fn aim(
                 &mut snap.target_retries,
                 &mut snap.target_refresh,
             ),
+            Portrait::Companion => (
+                &COMPANION_EMPTY,
+                &mut snap.companion_retries,
+                &mut snap.companion_refresh,
+            ),
         };
-        // Keep the player portrait as a frozen snapshot once captured (only
-        // re-shooting on entity change, gear/mesh attachment, or empty retry).
-        if *kind != Portrait::Player {
+        // Keep the player and companion portraits as frozen snapshots once
+        // captured (only re-shooting on entity change, gear/mesh attachment,
+        // or empty retry).
+        if *kind == Portrait::Target {
             *refresh -= time.delta_secs();
             if *frames_left == 0 && *refresh <= 0.0 {
                 *frames_left = 2;
@@ -782,13 +1021,17 @@ fn aim(
                 Portrait::Target => {
                     portraits.target_capture_gen = portraits.target_capture_gen.wrapping_add(1);
                 }
+                Portrait::Companion => {
+                    portraits.companion_capture_gen =
+                        portraits.companion_capture_gen.wrapping_add(1);
+                }
             }
         }
     }
 }
 
-/// Aims the full-body Virtual Room camera at the player while the Character
-/// Sheet or Dressing Room preview is open.
+/// Aims the full-body Virtual Room camera at the standalone preview rig
+/// while the Character Sheet or Dressing Room preview is open.
 fn aim_virtual_room(
     mut vr: ResMut<VirtualRoomState>,
     mut images: ResMut<Assets<Image>>,
@@ -802,7 +1045,10 @@ fn aim_virtual_room(
         ),
         With<VirtualRoomCamera>,
     >,
-    bodies: Query<(&Body, &SkinnedBody, &GlobalTransform), Without<VirtualRoomCamera>>,
+    preview_bodies: Query<
+        (&SkinnedBody, &GlobalTransform),
+        (With<PreviewRig>, Without<VirtualRoomCamera>),
+    >,
     joints: Query<&GlobalTransform, Without<VirtualRoomCamera>>,
 ) {
     let Ok((mut transform, mut global, mut camera, mut projection)) = cameras.single_mut() else {
@@ -842,7 +1088,7 @@ fn aim_virtual_room(
         vr.picture = Some(pictures.add(PreviewPicture { picture }));
         vr.picture_size = (dw, dh);
     }
-    let Some((_, body, root)) = bodies.iter().find(|(b, _, _)| b.0 == viewer::PLAYER) else {
+    let Some((body, root)) = preview_bodies.iter().next() else {
         camera.is_active = false;
         return;
     };
@@ -881,7 +1127,8 @@ fn aim_virtual_room(
 /// Turns the portraits' lights to stand where they do from the camera that
 /// is drawing this frame. The cameras seldom draw together (each portrait
 /// draws a few frames when its character changes); when they do, the
-/// player's face comes first, then the target's, then the dressing room.
+/// player's face comes first, then the target's, then the companion's, then
+/// the dressing room.
 fn light_portraits(
     views: Query<
         (&Transform, &Camera, Option<&Portrait>),
@@ -892,7 +1139,8 @@ fn light_portraits(
     let rank = |portrait: Option<&Portrait>| match portrait {
         Some(Portrait::Player) => 0,
         Some(Portrait::Target) => 1,
-        None => 2,
+        Some(Portrait::Companion) => 2,
+        None => 3,
     };
     let Some((view, _, _)) = views
         .iter()

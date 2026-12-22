@@ -820,20 +820,31 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
     if old.is_none_or(|o| o.toughness != unit.toughness) {
         thread.invoke("setCharacterToughness", vec![n(id), n(unit.toughness)]);
     }
-    for (event, get) in [
-        (
-            "setCharacterLevel",
-            (&|u: &Unit| f64::from(u.level)) as &dyn Fn(&Unit) -> f64,
-        ),
-        ("setCharacterMaxHealth", &|u: &Unit| u.max_hp),
-        ("setCharacterHealth", &|u: &Unit| u.hp),
-        ("setCharacterMaxResource", &|u: &Unit| u.max_resource),
-        ("setCharacterResource", &|u: &Unit| u.resource),
-    ] {
-        if differs(get) {
-            thread.invoke(event, vec![n(id), n(get(unit))]);
+        let is_player = (id - PLAYER_ID).abs() < 0.5;
+        if differs(&|u: &Unit| u.max_hp) {
+            thread.invoke("setCharacterMaxHealth", vec![n(id), n(unit.max_hp)]);
+            if is_player {
+                thread.invoke_function("onChangedPlayerMaxHealth", vec![n(unit.max_hp)]);
+            }
         }
-    }
+        if differs(&|u: &Unit| u.hp) {
+            thread.invoke("setCharacterHealth", vec![n(id), n(unit.hp)]);
+            if is_player {
+                thread.invoke("onChangedPlayerCurrentHealth", vec![n(unit.hp)]);
+            }
+        }
+        for (event, get) in [
+            (
+                "setCharacterLevel",
+                (&|u: &Unit| f64::from(u.level)) as &dyn Fn(&Unit) -> f64,
+            ),
+            ("setCharacterMaxResource", &|u: &Unit| u.max_resource),
+            ("setCharacterResource", &|u: &Unit| u.resource),
+        ] {
+            if differs(get) {
+                thread.invoke(event, vec![n(id), n(get(unit))]);
+            }
+        }
 }
 
 /// Populate the positive (buff) and negative (debuff) effect trays for `id`.
@@ -1033,7 +1044,7 @@ pub(super) fn sync_nameplates(
     scratch.plated.clear();
     let mut changed = false;
     let mut count = 0usize;
-    const FLASH_NAMEPLATE_HEIGHT: f32 = 1.90;
+    const FLASH_NAMEPLATE_HEIGHT: f32 = 2.45;
     for u in &game.world.units {
         if u.id == crate::PLAYER || !u.alive() || !scratch.embodied.contains(&u.id) {
             continue;
@@ -1128,6 +1139,7 @@ pub(super) fn sync_nameplates(
         overlay.nameplates.truncate(count);
         changed = true;
     }
+    overlay.nameplates_sent_this_frame = changed;
     if changed {
         let entries = overlay.nameplates.clone();
         overlay.thread.set_nameplates(entries);

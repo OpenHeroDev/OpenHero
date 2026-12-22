@@ -327,6 +327,7 @@ pub(crate) fn update_flytext(
     mut held: Option<ResMut<viewer_bodies::held_hits::HeldHits>>,
     game: Res<crate::Game>,
     overlay: Option<Res<Overlay>>,
+    walk: Option<Res<viewer::Walk>>,
     creating: Option<Res<crate::creator::CreatorScreen>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     ui_scale: Res<UiScale>,
@@ -370,10 +371,16 @@ pub(crate) fn update_flytext(
     }
 
     let unit_pos = |id: play::EntityId| -> Option<[f32; 3]> {
-        game.world.unit(id).map(|u| {
-            let p = crate::to_bevy(u.position) + Vec3::Y * FLYTEXT_HEIGHT_OFFSET;
-            [p.x, p.y, p.z]
-        })
+        let feet = if id != crate::PLAYER {
+            walk.as_deref()
+                .and_then(|w| w.foes.get(&id))
+                .map(|fw| viewer::area_to_bevy(fw.motion.feet))
+                .or_else(|| game.world.unit(id).map(|u| crate::to_bevy(u.position)))
+        } else {
+            game.world.unit(id).map(|u| crate::to_bevy(u.position))
+        }?;
+        let p = feet + Vec3::Y * FLYTEXT_HEIGHT_OFFSET;
+        Some([p.x, p.y, p.z])
     };
 
     // Only ingest `game.world.events` when the simulation clock actually moved

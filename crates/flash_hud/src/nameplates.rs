@@ -550,7 +550,7 @@ impl NameplateMovie {
     }
 
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
-        let res = self.host.render_to_gpu();
+        let res = self.host.render_to_gpu_with_force(self.dirty);
         if res.is_some() {
             self.dirty = false;
         }
@@ -558,7 +558,7 @@ impl NameplateMovie {
     }
 
     pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
-        let res = self.host.render_to_gpu_into_target(target);
+        let res = self.host.render_to_gpu_into_target_with_force(target, self.dirty);
         if res.is_some() {
             self.dirty = false;
         }
@@ -585,7 +585,7 @@ impl NameplateMovie {
     }
 
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
-        let res = self.host.render_into(out);
+        let res = self.host.render_into_with_force(out, self.dirty);
         if res.is_some() {
             self.dirty = false;
         }

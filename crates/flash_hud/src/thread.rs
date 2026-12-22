@@ -88,7 +88,7 @@ const HUD_COMMAND_BOUND: usize = 4096;
 /// Bounded command channel capacity for the nameplate thread.
 const NP_COMMAND_BOUND: usize = 512;
 /// Maximum time `HudThread::drop` waits for worker threads to exit.
-const DROP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
 /// 60 Hz cadence while nameplates are active.
 const NP_ACTIVE_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -1054,9 +1054,10 @@ fn run_nameplates(
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         } else {
-            match commands.recv() {
+            match commands.recv_timeout(Duration::from_millis(50)) {
                 Ok(cmd) => Some(cmd),
-                Err(_) => return,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         };
         if shutdown.load(Ordering::Relaxed) {
@@ -1120,11 +1121,19 @@ fn run_nameplates(
             }
         }
         if let Some(np) = movie.as_mut() {
+            let had_sync = entries.is_some();
             if let Some(entries) = entries.as_ref() {
                 np.sync(entries);
             }
-            if np.has_active() || np.is_dirty() {
-                np.tick(last_tick.elapsed().min(Duration::from_millis(250)));
+            if had_sync || np.has_active() || np.is_dirty() {
+                let dt = if had_sync {
+                    last_tick
+                        .elapsed()
+                        .clamp(Duration::from_millis(1), Duration::from_millis(250))
+                } else {
+                    last_tick.elapsed().min(Duration::from_millis(250))
+                };
+                np.tick(dt);
             }
             last_tick = Instant::now();
             if np.is_dirty() {
@@ -1592,9 +1601,13 @@ fn run(
         // 30 times a second, in every stage including loading, and at once
         // for a discrete event (or at 60 Hz while dragging with a button held)
         // so high-frequency Mouse::Move events do not saturate ActionScript.
-        let tick_gap = next_tick_gap(hud.time_til_next_frame());
+        let tick_gap = if mouse_down {
+            FRAME_INTERVAL
+        } else {
+            next_tick_gap(hud.time_til_next_frame())
+        };
         if discrete_event
-            || (pointer_moved && mouse_down && elapsed >= FRAME_INTERVAL)
+            || (mouse_down && elapsed >= FRAME_INTERVAL)
             || elapsed >= tick_gap
         {
             // A long stall, such as a debugger pause, is not replayed in full.

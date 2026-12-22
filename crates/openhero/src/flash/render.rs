@@ -705,17 +705,33 @@ pub(super) fn resize(
 }
 
 /// The nameplates drawn from the places `sync::sync_nameplates` sent this
-/// frame, taken non-blockingly so Bevy's main thread never stalls waiting on
-/// the nameplate thread.
+/// frame. When `sync_nameplates` pushed updated entries this frame, waits up
+/// to 3 ms for the nameplate thread to finish rendering so nameplates track
+/// moving NPCs and the camera without 1-2 frames of lag.
 pub(super) fn show_nameplates(
     mut overlay: ResMut<Overlay>,
     mut images: ResMut<Assets<Image>>,
     mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
+    let sent_this_frame = std::mem::take(&mut overlay.nameplates_sent_this_frame);
+    let wait_deadline =
+        sent_this_frame.then(|| std::time::Instant::now() + std::time::Duration::from_millis(3));
     let using_shared_gpu = gpu_bridge.active.load(std::sync::atomic::Ordering::Relaxed);
     if using_shared_gpu {
-        if let Some(np_frame) = overlay.thread.take_nameplates_gpu_frame() {
+        let mut frame = overlay.thread.take_nameplates_gpu_frame();
+        if frame.is_none()
+            && let Some(deadline) = wait_deadline
+        {
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                frame = overlay.thread.take_nameplates_gpu_frame();
+                if frame.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some(np_frame) = frame {
             let (w, h) = (np_frame.width, np_frame.height);
             // Drop stale pre-resize nameplate frames so they never shrink
             // `nameplates_image` back to the previous window size.
@@ -740,12 +756,26 @@ pub(super) fn show_nameplates(
             }
             overlay.nameplates_shown = true;
         }
-    } else if let Some(np_frame) = overlay.thread.take_nameplates_frame() {
-        let handle = overlay.nameplates_image.clone();
-        let mut image = blank(np_frame.width, np_frame.height, true);
-        image.data = Some(np_frame.rgba);
-        let _ = images.insert(&handle, image);
-        overlay.nameplates_shown = true;
+    } else {
+        let mut frame = overlay.thread.take_nameplates_frame();
+        if frame.is_none()
+            && let Some(deadline) = wait_deadline
+        {
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                frame = overlay.thread.take_nameplates_frame();
+                if frame.is_some() {
+                    break;
+                }
+            }
+        }
+        if let Some(np_frame) = frame {
+            let handle = overlay.nameplates_image.clone();
+            let mut image = blank(np_frame.width, np_frame.height, true);
+            image.data = Some(np_frame.rgba);
+            let _ = images.insert(&handle, image);
+            overlay.nameplates_shown = true;
+        }
     }
 }
 
@@ -948,6 +978,7 @@ impl Overlay {
             last_codex_area: None,
             last_discipline_loadout: None,
             last_map_notes_hash: 0,
+            nameplates_sent_this_frame: false,
             synthetic_mouse_until: None,
             pending_panel_events: Vec::new(),
             windows: super::WindowRegistry::default(),
