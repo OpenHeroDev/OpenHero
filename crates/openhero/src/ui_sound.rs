@@ -64,59 +64,7 @@ pub(crate) fn request(event: &str) {
     viewer::ui_sound::request(event);
 }
 
-/// Action Mode tactile audio cues mapped to verified SWTOR Wwise sound events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActionSoundCue {
-    /// Standard directional block impact.
-    BlockClash,
-    /// Timed Perfect Block (within 250 ms): clash plus resonant deflect chime.
-    PerfectBlockChime,
-    /// Bash hit that interrupted an enemy cast or channel.
-    BashInterruptChime,
-    /// Bash hit without an interrupt.
-    BashHit,
-    /// Roll Dodge cloth/air whoosh.
-    RollDodgeWhoosh,
-    /// Low thud when attempting a dodge, bash, or break-free without enough stamina.
-    StaminaLowThud,
-    /// Distinct shatter cue when breaking free of crowd control.
-    BreakFreeShatter,
-    /// Crisp weapon-shift cue on Dual 5+1 Bar Swap.
-    BarSwapShift,
-}
-
-/// Returns the `(ui_event, spatial_event, spatial_gain)` tuple for an
-/// [`ActionSoundCue`], using verified SWTOR Wwise bank event names.
-pub(crate) fn action_cue_events(
-    cue: ActionSoundCue,
-) -> (Option<&'static str>, Option<(&'static str, f32)>) {
-    use swtor_world::combat_audio as ca;
-    match cue {
-        ActionSoundCue::BlockClash => (None, Some((ca::SABER_CLASH, 0.70))),
-        ActionSoundCue::PerfectBlockChime => (
-            Some("play_gui_interface_buttonclick"),
-            Some((ca::DEFLECTION_CAST, 0.85)),
-        ),
-        ActionSoundCue::BashInterruptChime => (
-            Some("play_gui_interface_windowtab"),
-            Some((ca::SHIELD_ABSORB, 0.80)),
-        ),
-        ActionSoundCue::BashHit => (None, Some((ca::CHOKE_CRUNCH, 0.55))),
-        ActionSoundCue::RollDodgeWhoosh => (None, Some((ca::ARMOR_FOLEY, 0.50))),
-        ActionSoundCue::StaminaLowThud => (
-            Some("play_gui_interface_error"),
-            Some((ca::BODY_LAND, 0.45)),
-        ),
-        ActionSoundCue::BreakFreeShatter => (
-            Some("play_gui_interface_generalwindowopen"),
-            Some((ca::DEFLECTION_CAST, 0.90)),
-        ),
-        ActionSoundCue::BarSwapShift => (
-            Some("play_gui_interface_windowtab"),
-            Some((ca::ARMOR_FOLEY, 0.35)),
-        ),
-    }
-}
+pub(crate) use openhero_state::{ActionSoundCue, action_cue_events};
 
 /// Dispatches an [`ActionSoundCue`] to the UI sound queue and optional 3D
 /// combat sound queue at `pos`.

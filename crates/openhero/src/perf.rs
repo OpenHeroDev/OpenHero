@@ -321,27 +321,7 @@ pub(crate) fn log_batch_sets(
     );
 }
 
-/// With `OPENHERO_HITCHES=1`, a system that took more than 12 ms in one
-/// frame says so when it returns (`let _slow = SlowSystem::new("name");`
-/// at its top), so a hitch while walking names its cause.
-pub(crate) struct SlowSystem(&'static str, std::time::Instant);
-
-impl SlowSystem {
-    pub(crate) fn new(name: &'static str) -> Self {
-        SlowSystem(name, std::time::Instant::now())
-    }
-}
-
-impl Drop for SlowSystem {
-    fn drop(&mut self) {
-        if viewer_bodies::hitch_log() {
-            let ms = self.1.elapsed().as_secs_f64() * 1000.0;
-            if ms > 12.0 {
-                eprintln!("slow: {} took {ms:.0} ms", self.0);
-            }
-        }
-    }
-}
+pub(crate) use openhero_state::SlowSystem;
 
 #[derive(Resource, Default)]
 pub(crate) struct StageTimings {

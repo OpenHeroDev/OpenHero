@@ -161,6 +161,7 @@ mod uploads;
 #[global_allocator]
 static ALLOCATOR: alloc_probe::Allocator = alloc_probe::Allocator;
 
+pub(crate) use openhero_state::*;
 pub(crate) use area_stream::*;
 pub(crate) use armory::*;
 pub(crate) use combat_input::*;

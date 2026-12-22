@@ -819,8 +819,7 @@ fn near_taxi_droid(g: &Game) -> Option<&Npc> {
 /// The nearest conversational spawner anchor within interaction reach.
 /// A destroyable object's model, by its spawner's place (metres): hidden
 /// once the player has destroyed it ([`hide_destroyed`]).
-#[derive(Component)]
-pub(crate) struct DestroyablePart(pub Vec3);
+pub(crate) use openhero_state::DestroyablePart;
 
 /// Takes the models of the objects the player destroyed or harvested out of
 /// the scene, and restores them if removed from `destroyed_spots` on respawn.
@@ -1683,66 +1682,7 @@ pub(crate) enum Pick {
     Interactable(usize),
 }
 
-/// Every mission the install holds, read the first time a fight or an
-/// interaction needs one. A session that never touches a quest pays
-/// nothing for the data, and the read happens once.
-#[derive(Resource, Default)]
-pub(crate) struct QuestIndex {
-    pub(crate) missions: Option<swtor_world::quests::Missions>,
-    /// The install's missions being read on a worker thread, waited for the
-    /// first time one is needed. The read is 2.2 s of the launch, and nothing
-    /// needs it until a mission ticks or a conversation asks for its step.
-    pub(crate) pending:
-        Option<std::sync::Mutex<std::sync::mpsc::Receiver<swtor_world::quests::Missions>>>,
-}
-
-impl QuestIndex {
-    /// The install's missions, waiting for the background read when it has not
-    /// finished. `None` when none was ever started.
-    pub(crate) fn missions(&mut self) -> Option<&swtor_world::quests::Missions> {
-        if self.missions.is_none()
-            && let Some(pending) = self.pending.take()
-            && let Ok(waiting) = pending.into_inner()
-        {
-            self.missions = waiting.recv().ok();
-        }
-        self.missions.as_ref()
-    }
-
-    /// The install's missions once the background read has finished, without
-    /// waiting for it.
-    pub(crate) fn loaded(&mut self) -> Option<&swtor_world::quests::Missions> {
-        if self.missions.is_none() {
-            let read = self
-                .pending
-                .as_ref()
-                .and_then(|p| p.lock().ok().and_then(|r| r.try_recv().ok()));
-            if read.is_some() {
-                self.missions = read;
-                self.pending = None;
-            }
-        }
-        self.missions.as_ref()
-    }
-
-    /// Starts reading the install's missions on a worker thread, once.
-    pub(crate) fn start(
-        &mut self,
-        install: std::sync::Arc<tor_vfs::Install>,
-        catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
-    ) {
-        if self.missions.is_some() || self.pending.is_some() {
-            return;
-        }
-        let (send, waiting) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(swtor_world::quests::Missions::load(
-                &install, &catalog, "en-us",
-            ));
-        });
-        self.pending = Some(std::sync::Mutex::new(waiting));
-    }
-}
+pub(crate) use openhero_state::QuestIndex;
 
 /// Read the install's missions while the area's loading screen is up, so a
 /// fight's first kill does not pay for it. The world's own log is read here
@@ -3605,14 +3545,9 @@ pub(crate) const PRACTICE_RESPAWN_MS: u64 = 5_000;
 /// post. The game keeps this on its servers: a tuned estimate, not data.
 pub(crate) const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
 
-/// How long a corpse with nothing to loot stays before it goes (estimate).
-pub(crate) const CORPSE_UNLOOTED_MS: u64 = 30_000;
-
-/// How long an abandoned corpse still holding loot stays before it despawns (estimate).
-pub(crate) const CORPSE_ABANDONED_MS: u64 = 180_000;
-
-/// How long a looted corpse takes to fade away (estimate).
-pub(crate) const CORPSE_LOOTED_FADE_MS: u64 = 2_000;
+pub(crate) use openhero_state::{
+    CORPSE_ABANDONED_MS, CORPSE_LOOTED_FADE_MS, CORPSE_UNLOOTED_MS, corpse_gone,
+};
 
 /// When a foe that died comes back, if ever: soon in the practice arena;
 /// in an area only a world mob encounter's foe, after its respawn time. A
@@ -3622,18 +3557,6 @@ pub(crate) fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
         (false, _) => Some(PRACTICE_RESPAWN_MS),
         (true, true) => Some(WORLD_MOB_RESPAWN_MS),
         (true, false) => None,
-    }
-}
-
-/// Whether a dead foe's body has gone: its corpse lingers a while first.
-/// `loot` is its entry in `Game::corpse_loot`: an unlooted corpse holding
-/// loot stays until `CORPSE_ABANDONED_MS` elapses, and one emptied goes
-/// once it has faded.
-pub(crate) fn corpse_gone(died_at: Option<u64>, loot: Option<Option<u64>>, now: u64) -> bool {
-    match loot {
-        Some(None) => died_at.is_some_and(|at| now >= at + CORPSE_ABANDONED_MS),
-        Some(Some(emptied)) => now >= emptied + CORPSE_LOOTED_FADE_MS,
-        None => died_at.is_some_and(|at| now >= at + CORPSE_UNLOOTED_MS),
     }
 }
 

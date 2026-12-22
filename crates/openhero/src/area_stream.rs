@@ -2693,15 +2693,7 @@ pub(crate) fn load_area_play(
     }
 }
 
-/// Present while the program shows the area picker. Nothing is built behind
-/// the picker, so the window shows a plain dark background, and the sim does
-/// not run.
-#[derive(Resource)]
-pub(crate) struct Picking;
-
-/// Requests opening the area/map picker (`viewer::chooser::Picker`).
-#[derive(Resource)]
-pub(crate) struct OpenPickerRequest;
+pub(crate) use openhero_state::{AreaChoice, LoadingScreen, OpenPickerRequest, Picking, start_choice};
 
 /// The area list, when the run named no area: the program opens on a picker
 /// over a plain background, so any map the install holds can be tried without
@@ -2740,9 +2732,7 @@ pub(crate) fn open_picker(
     commands.insert_resource(viewer::chooser::Picker::new(&areas));
 }
 
-/// Marker for the fullscreen loading overlay shown while an area builds.
-#[derive(Component)]
-pub(crate) struct LoadingScreen;
+
 
 /// Defers `show_area` and `show_conversation` until the loading screen shows
 /// the area's name, before decoding meshes, textures and characters.
@@ -2778,25 +2768,7 @@ pub(crate) fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
     }
 }
 
-/// What a run loads: an area by its id (with an optional taxi spawn point).
-/// A plain run chooses in the area picker; `OPENHERO_AREA` chooses at start-up.
-#[derive(Resource, Clone, Debug, PartialEq)]
-pub(crate) struct AreaChoice {
-    pub(crate) id: String,
-    pub(crate) spawn: Option<swtor_world::areas::TaxiPoint>,
-}
 
-/// What the run asked for at start-up, if anything: `OPENHERO_AREA`.
-/// `None` opens the area picker.
-pub(crate) fn start_choice() -> Option<AreaChoice> {
-    match viewer::run_env::var("OPENHERO_AREA") {
-        Ok(id) if !id.trim().is_empty() => Some(AreaChoice {
-            id: id.trim().to_string(),
-            spawn: None,
-        }),
-        _ => None,
-    }
-}
 
 /// Opens the area picker, or starts loading what the run asked for.
 /// How far out a skyscene part is drawn, in metres: behind every area's

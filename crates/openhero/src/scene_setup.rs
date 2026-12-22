@@ -637,10 +637,7 @@ pub(crate) fn setup(
 /// changed while the viewer runs.
 use viewer::tune::{Lighting, Tuned};
 
-/// Pairs of 1x and 2x texture handles for the player and NPCs so conversations
-/// can swap in 2x upscaled textures and restore 1x when the conversation ends.
-#[derive(Resource, Default)]
-pub(crate) struct CharacterUpscalePairs(pub(crate) Vec<viewer::materials::UpscalePair>);
+pub(crate) use openhero_state::CharacterUpscalePairs;
 
 /// Texture swaps for the current upscale mode, keyed by the texture to
 /// replace.

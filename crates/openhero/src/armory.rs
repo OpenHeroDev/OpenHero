@@ -169,18 +169,9 @@ pub(crate) fn register_aura_texts(
     ABILITY_META_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
-/// Asks for the player's weapon and ability bar to be rebuilt for the
-/// loadout the options screen chose.
-#[derive(Resource)]
-pub(crate) struct LoadoutRequest;
-
-/// Asks for the player's body model to be swapped to `g.menu.player`.
-#[derive(Resource)]
-pub(crate) struct PlayerModelRequest;
-
-/// Asks for the viewer to restart in the Bounty Hunter ship test area.
-#[derive(Resource)]
-pub(crate) struct TestAreaRequest;
+pub(crate) use openhero_state::{
+    LoadoutRequest, PlayerModelRequest, StartupClock, TestAreaRequest, open_or_shared_install,
+};
 
 /// Active install language for localized ability names and descriptions
 /// (`OPENHERO_LANG`, defaulting to `"en-us"`).
@@ -505,23 +496,7 @@ impl Marks {
     }
 }
 
-pub(crate) fn open_or_shared_install(
-    commands: &mut Commands,
-    shared: Option<&viewer::SharedInstall>,
-) -> Option<std::sync::Arc<tor_vfs::Install>> {
-    if let Some(shared) = shared {
-        return Some(shared.0.clone());
-    }
-    let started = std::time::Instant::now();
-    let root = tor_vfs::Install::find()?;
-    let install = std::sync::Arc::new(tor_vfs::Install::open(&root).ok()?);
-    info!(
-        "perf: Install::open took {:.1} ms",
-        started.elapsed().as_secs_f64() * 1000.0
-    );
-    commands.insert_resource(viewer::SharedInstall(install.clone()));
-    Some(install)
-}
+
 
 /// Logs how long each step of an area's start-up took (marks 0..5 between
 /// `load_animations`, `load_area_play` + `arm`, `prepare_missions`, `setup`
@@ -551,9 +526,7 @@ pub(crate) fn perf_mark<const N: usize>(
     since.0 = Some(now);
 }
 
-/// When the last start-up step ended (`perf_mark`).
-#[derive(Resource, Default)]
-pub(crate) struct StartupClock(pub(crate) Option<std::time::Instant>);
+
 
 /// The record catalog being built on a worker (`start_catalog_build`). While
 /// it is present, an area's start-up waits for it with the loading screen

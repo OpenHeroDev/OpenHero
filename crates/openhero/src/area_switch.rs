@@ -127,10 +127,7 @@ fn short(name: &str) -> String {
     head.rsplit("::").next().unwrap_or(head).to_string()
 }
 
-/// Counts the areas loaded this run: systems that keep something about the
-/// area they last saw (a spot, a cache) start again when it changes.
-#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AreaGeneration(pub(crate) u32);
+pub(crate) use openhero_state::AreaGeneration;
 
 /// Takes away everything the current area made, leaving the world as it
 /// was before the first area loaded (the camera, the HUD, the read game
