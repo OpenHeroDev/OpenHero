@@ -126,9 +126,7 @@ pub(crate) struct UiFade {
     despawn: bool,
 }
 
-/// The worker reading the banks at start-up.
-#[derive(Resource)]
-pub(crate) struct UiBanksLoad(Task<Result<SoundBanks, String>>);
+pub(crate) use openhero_state::UiBanksLoad;
 
 /// One decoded layer: its variants as Ogg bytes.
 type Decoded = Vec<Vec<u8>>;

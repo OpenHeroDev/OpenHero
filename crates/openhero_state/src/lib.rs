@@ -470,6 +470,52 @@ pub struct OpenHeroHooks {
     pub inventory_items: fn(&bevy::ecs::world::World) -> (Vec<String>, Vec<String>),
     pub begin_story: fn(&mut Commands, String),
     pub push_galaxy_map_flash_answers: fn(&[swtor_world::travel::GalaxyDestination], &str),
+    pub run_on_interact: fn(
+        &str,
+        &str,
+        &tor_vfs::Install,
+        &swtor_world::catalog::PrototypeCatalog,
+        Option<[f32; 3]>,
+    ),
+    pub run_on_use: fn(
+        &mut Game,
+        &str,
+        &str,
+        &swtor_world::quests::Missions,
+        &tor_vfs::Install,
+        &swtor_world::catalog::PrototypeCatalog,
+    ) -> bool,
+    pub use_taxi_pad: fn([f32; 3]),
+    pub complete_mission_reward: fn(
+        &mut Game,
+        &swtor_world::quests::Mission,
+        &swtor_world::quests::Missions,
+        (i64, i64),
+    ),
+    pub grant_for_kill: fn(&mut Game, &mut QuestIndex, play::EntityId),
+    pub set_player_first_person: fn(bool),
+    pub charselect_lens: fn() -> f32,
+    pub aura_slot_id: fn(play::AbilityId, play::EntityId, play::EntityId) -> u32,
+    pub refusal_message: fn(sim::Refusal, swtor_world::arsenal::Resource) -> &'static str,
+    pub set_proc_abilities_from_kit: fn(&swtor_world::arsenal::Kit),
+    pub set_player_interrupt: fn(Option<play::AbilityId>),
+    pub set_style: fn(&mut Game, bool, bool),
+    pub save_gameplay: fn(&mut Game),
+    pub save_profiles: fn(&mut Game),
+    pub has_pending_intro: fn(&str) -> bool,
+    pub quests_path: fn() -> Option<std::path::PathBuf>,
+    pub reopen_intro: fn(
+        &mut Game,
+        &str,
+        Option<&tor_vfs::Install>,
+        Option<&swtor_world::catalog::PrototypeCatalog>,
+    ) -> bool,
+    pub scripted_press: fn(KeyCode) -> bool,
+    pub grant_bag_items: fn(&mut Commands, Vec<String>),
+    pub open_mailbox_hud: fn(&mut Commands, swtor_world::mail::MailInbox),
+    pub request_hud_layout: fn(&mut Commands, usize),
+    pub request_hud_scale: fn(&mut Commands, f32),
+    pub flash_hud_compiled: bool,
 }
 
 impl Default for OpenHeroHooks {
@@ -485,6 +531,29 @@ impl Default for OpenHeroHooks {
             inventory_items: |_| (Vec::new(), Vec::new()),
             begin_story: |_, _| {},
             push_galaxy_map_flash_answers: |_, _| {},
+            run_on_interact: |_, _, _, _, _| {},
+            run_on_use: |_, _, _, _, _, _| false,
+            use_taxi_pad: |_| {},
+            complete_mission_reward: |_, _, _, _| {},
+            grant_for_kill: |_, _, _| {},
+            set_player_first_person: |_| {},
+            charselect_lens: || 0.75,
+            aura_slot_id: |_, _, _| 0,
+            refusal_message: |_, _| "",
+            set_proc_abilities_from_kit: |_| {},
+            set_player_interrupt: |_| {},
+            set_style: |_, _, _| {},
+            save_gameplay: |_| {},
+            save_profiles: |_| {},
+            has_pending_intro: |_| false,
+            quests_path: || None,
+            reopen_intro: |_, _, _, _| false,
+            scripted_press: |_| false,
+            grant_bag_items: |_, _| {},
+            open_mailbox_hud: |_, _| {},
+            request_hud_layout: |_, _| {},
+            request_hud_scale: |_, _| {},
+            flash_hud_compiled: false,
         }
     }
 }
@@ -548,6 +617,101 @@ pub fn build_or_shared_catalog(
     );
     commands.insert_resource(viewer::SharedCatalog(catalog.clone()));
     catalog
+}
+
+/// The UI sound banks being read on a background worker at start-up.
+#[derive(Resource)]
+pub struct UiBanksLoad(
+    pub bevy::tasks::Task<Result<swtor_world::sfx::SoundBanks, String>>,
+);
+
+/// Every enemy record, read once when the abilities are read.
+#[derive(Resource, Default)]
+pub struct EnemyList {
+    pub records: Vec<String>,
+}
+
+/// An enemy to place, as the spawner asks.
+#[derive(Resource)]
+pub struct SpawnRequest(pub String);
+
+/// Opens the enemy spawner list, as the options screen asks.
+#[derive(Resource)]
+pub struct OpenRequest;
+
+/// Removes every enemy, as the options screen asks.
+#[derive(Resource)]
+pub struct RemoveRequest;
+
+/// The records the spawner list offers: every `npc.` record with an `enemy` part.
+pub fn enemy_records(catalog: &swtor_world::catalog::PrototypeCatalog) -> Vec<String> {
+    catalog
+        .names_starting_with("npc.")
+        .into_iter()
+        .filter(|n| n.split('.').any(|part| part == "enemy"))
+        .collect()
+}
+
+/// Allocates a unique `EntityId` not used by any unit in `world` or previously allocated.
+pub fn free_id(world: &sim::World) -> play::EntityId {
+    static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(99);
+    let most = world.units.iter().map(|u| u.id.0).max().unwrap_or(0);
+    let next = most.max(HIGHEST.load(std::sync::atomic::Ordering::Relaxed)) + 1;
+    HIGHEST.fetch_max(next, std::sync::atomic::Ordering::Relaxed);
+    play::EntityId(next)
+}
+
+/// Requests opening the character creator screen.
+#[derive(Resource)]
+pub struct CreatorRequest;
+
+/// Origin of the off-stage character creator studio room.
+pub const STUDIO_ORIGIN: Vec3 = Vec3::new(0.0, -500.0, 0.0);
+
+/// Snapshot of Flash HUD typing and character-select input-capture state,
+/// mirrored from `openhero` before `combat_input::read_input` runs.
+#[derive(Resource, Default, Clone, Copy)]
+pub struct FlashInputState {
+    pub typing: bool,
+    pub charselect_active: bool,
+}
+
+/// Snapshot of the active character creator camera and player stand state,
+/// read by `combat_input::sync` without depending on `creator::CreatorScreen`.
+#[derive(Resource, Clone, Copy)]
+pub struct CreatorCameraSnapshot {
+    pub stand: Vec3,
+    pub hidden: bool,
+    pub shot: Option<(Transform, f32)>,
+    pub fallback_camera: Transform,
+}
+
+/// A record that carries a blaster pistol, for the Bounty Hunter.
+pub const PISTOL_LOOK: &str =
+    "npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1";
+
+/// The record or weapon preset key the player carries for each loadout.
+pub fn weapon_record(class: swtor_world::arsenal::ClassKit) -> &'static str {
+    use swtor_world::arsenal::Weapon;
+    match class.weapon {
+        Weapon::Lightsaber if class.imperial() => FOE_LOOKS_MELEE[0],
+        Weapon::Lightsaber => FOE_LOOKS_MELEE[1],
+        Weapon::DualLightsabers if class.imperial() => {
+            "dual:npc.location.flashpoint.republic.revan.enemy.prison_sith_warrior"
+        }
+        Weapon::DualLightsabers => {
+            "dual:npc.location.flashpoint.imperial.revan.enemy.foundry_jedi_knight"
+        }
+        Weapon::DoubleBladedLightsaber if class.imperial() => "staff:red",
+        Weapon::DoubleBladedLightsaber => "staff:blue",
+        Weapon::BlasterRifle => FOE_LOOKS_RANGED[0],
+        Weapon::AssaultCannon => "cannon",
+        Weapon::SniperRifle => "sniper",
+        Weapon::BlasterPistol => PISTOL_LOOK,
+        Weapon::DualBlasterPistols => {
+            "dual:npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1"
+        }
+    }
 }
 
 /// The looks the area's practice foes wear: melee foes first, then ranged

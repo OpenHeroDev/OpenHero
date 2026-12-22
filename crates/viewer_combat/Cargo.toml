@@ -1,0 +1,27 @@
+[package]
+name = "viewer_combat"
+description = "Combat input, armory, loot tables, target rings, and conversation cast staging for OpenHero."
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bevy.workspace = true
+fmt_swtor.workspace = true
+input.workspace = true
+openhero_state.workspace = true
+play.workspace = true
+sim.workspace = true
+swtor_prep.workspace = true
+swtor_world.workspace = true
+tor_vfs.workspace = true
+tuning.workspace = true
+viewer.workspace = true
+viewer_area.workspace = true
+viewer_bodies.workspace = true
+viewer_fx.workspace = true
+viewer_hud.workspace = true
+viewer_lighting.workspace = true
+viewer_music.workspace = true
+viewer_talk.workspace = true

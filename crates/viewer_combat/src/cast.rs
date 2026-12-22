@@ -18,7 +18,7 @@ const WAIT_BELOW: f32 = 30.0;
 const CAST_SPACING: f32 = 2.0;
 
 /// `master_orgus_din` and `Master Orgus-Din` alike, for matching names.
-pub(crate) fn norm(s: &str) -> String {
+pub fn norm(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
@@ -29,7 +29,7 @@ pub(crate) fn norm(s: &str) -> String {
 /// for, as (spawner name, record). Stages, and the utility stand-ins that
 /// only carry effects (`npc.cinematic_extras.utility.invisible_npc_01`), are
 /// left out.
-pub(crate) fn missing_cast(
+pub fn missing_cast(
     game: &Game,
     conversation: &fmt_swtor::cnv::Conversation,
     dressed: &[String],
@@ -54,13 +54,13 @@ pub(crate) fn missing_cast(
 }
 
 /// The spawner names of every dressed body.
-pub(crate) fn dressed(bodies: &Query<&viewer_bodies::SkinnedBody>) -> Vec<String> {
+pub fn dressed(bodies: &Query<&viewer_bodies::SkinnedBody>) -> Vec<String> {
     bodies.iter().filter_map(|b| b.spawner.clone()).collect()
 }
 
 /// Queues `cast` for dressing, out of sight below the player. Answers the
 /// names queued now (none twice).
-pub(crate) fn queue(
+pub fn queue(
     pending: &mut PendingAreaNpcs,
     walk: Option<&Walk>,
     cast: &[(String, String)],
@@ -96,7 +96,7 @@ pub(crate) fn queue(
 
 /// When a conversation opens, its missing placeables are queued, once per
 /// conversation per run.
-pub(crate) fn spawn_conversation_cast(
+pub fn spawn_conversation_cast(
     mut game: ResMut<Game>,
     walk: Option<Res<Walk>>,
     pending: Option<ResMut<PendingAreaNpcs>>,
@@ -128,7 +128,7 @@ pub(crate) fn spawn_conversation_cast(
 
 /// `OPENHERO_CAST_DEBUG=<spawner name>`: once a second, where that body
 /// stands, whether it shows, and where its first joints and pieces are.
-pub(crate) fn debug_cast(
+pub fn debug_cast(
     bodies: Query<(
         &viewer_bodies::SkinnedBody,
         &Transform,
@@ -237,7 +237,7 @@ pub(crate) fn debug_cast(
 /// `OPENHERO_HEIGHT_LOG=1`: four times a second while a conversation plays,
 /// each dressed actor's head height above its feet and the clips driving it
 /// (length, time, weight), to catch a body squashed by a clip.
-pub(crate) fn debug_heights(
+pub fn debug_heights(
     game: Res<Game>,
     bodies: Query<(&viewer_bodies::SkinnedBody, &Transform, &Visibility)>,
     joints: Query<&GlobalTransform>,

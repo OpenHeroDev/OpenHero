@@ -30,28 +30,28 @@ use swtor_world::arsenal::rank_of_toughness;
 use swtor_world::item_catalog::{ItemCatalog, ItemCategory};
 
 /// The item quality values `as.HSLEnums.Enums` names (`ITM_QUALITY_*`).
-pub(crate) const QUALITY_CHEAP: u32 = 1;
+pub const QUALITY_CHEAP: u32 = 1;
 
 const LOOT_TABLES_PATH: &str = "data/combat/loot_tables.txt";
 const BOSS_LOOT_PATH: &str = "data/combat/boss_loot.txt";
 
 /// Data-driven loot probabilities and weights loaded from `data/combat/loot_tables.txt`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct LootConfig {
-    pub(crate) credit_share: f64,
-    pub(crate) credits_per_level: f64,
-    pub(crate) credit_spread: f64,
-    pub(crate) credit_rank: [f64; 6],
-    pub(crate) credit_chance: f64,
-    pub(crate) beast_credit_chance: f64,
-    pub(crate) beast_credit_factor: f64,
-    pub(crate) junk_chance: [f64; 3],
-    pub(crate) gear_chance: [f64; 6],
-    pub(crate) gear_rolls: [u32; 6],
-    pub(crate) rarity_weights: [[u32; 3]; 6],
-    pub(crate) class_gear_share: f64,
-    pub(crate) smart_loot_bias: f64,
-    pub(crate) area_loot_radius_m: f32,
+pub struct LootConfig {
+    pub credit_share: f64,
+    pub credits_per_level: f64,
+    pub credit_spread: f64,
+    pub credit_rank: [f64; 6],
+    pub credit_chance: f64,
+    pub beast_credit_chance: f64,
+    pub beast_credit_factor: f64,
+    pub junk_chance: [f64; 3],
+    pub gear_chance: [f64; 6],
+    pub gear_rolls: [u32; 6],
+    pub rarity_weights: [[u32; 3]; 6],
+    pub class_gear_share: f64,
+    pub smart_loot_bias: f64,
+    pub area_loot_radius_m: f32,
 }
 
 impl Default for LootConfig {
@@ -83,14 +83,14 @@ impl Default for LootConfig {
 }
 
 impl LootConfig {
-    pub(crate) fn load() -> Self {
+    pub fn load() -> Self {
         let Ok(text) = std::fs::read_to_string(Path::new(LOOT_TABLES_PATH)) else {
             return Self::default();
         };
         Self::from_str(&text)
     }
 
-    pub(crate) fn from_str(text: &str) -> Self {
+    pub fn from_str(text: &str) -> Self {
         let mut cfg = Self::default();
         for raw in text.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
@@ -223,35 +223,35 @@ fn parse_u32_arr<const N: usize>(vals: &[&str]) -> Option<[u32; N]> {
 
 /// Curated Champion/Boss drop override from `data/combat/boss_loot.txt`.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct BossOverride {
-    pub(crate) npc_pattern: String,
-    pub(crate) chance: f64,
-    pub(crate) item_fqn: String,
+pub struct BossOverride {
+    pub npc_pattern: String,
+    pub chance: f64,
+    pub item_fqn: String,
 }
 
 /// Zone or flashpoint boss pool rule mapping an NPC prefix to an `itm.*` prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ZonePoolRule {
-    pub(crate) npc_prefix: String,
-    pub(crate) item_prefix: String,
+pub struct ZonePoolRule {
+    pub npc_prefix: String,
+    pub item_prefix: String,
 }
 
 /// Curated Champion/Boss overrides and zone/flashpoint pools loaded from `data/combat/boss_loot.txt`.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct BossLootTable {
-    pub(crate) zone_pools: Vec<ZonePoolRule>,
-    pub(crate) overrides: Vec<BossOverride>,
+pub struct BossLootTable {
+    pub zone_pools: Vec<ZonePoolRule>,
+    pub overrides: Vec<BossOverride>,
 }
 
 impl BossLootTable {
-    pub(crate) fn load() -> Self {
+    pub fn load() -> Self {
         let Ok(text) = std::fs::read_to_string(Path::new(BOSS_LOOT_PATH)) else {
             return Self::default();
         };
         Self::from_str(&text)
     }
 
-    pub(crate) fn from_str(text: &str) -> Self {
+    pub fn from_str(text: &str) -> Self {
         let mut out = Self::default();
         for raw in text.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
@@ -284,10 +284,10 @@ impl BossLootTable {
 
 /// A small seeded generator (SplitMix64): drops are rolled once per death.
 #[derive(Debug, Clone)]
-pub(crate) struct Rng(u64);
+pub struct Rng(u64);
 
 impl Rng {
-    pub(crate) fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self(seed)
     }
 
@@ -300,7 +300,7 @@ impl Rng {
     }
 
     /// Uniform in `[0, 1)`.
-    pub(crate) fn unit(&mut self) -> f64 {
+    pub fn unit(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 
@@ -316,7 +316,7 @@ impl Rng {
 /// What a foe's body is, as its record's blueprint names it
 /// (`npc.blueprints.<humanoid|droid|creature>.…`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FoeKind {
+pub enum FoeKind {
     Humanoid,
     Droid,
     Beast,
@@ -325,7 +325,7 @@ pub(crate) enum FoeKind {
 impl FoeKind {
     /// From the record's blueprint (`0x4000_000f_3bba_9abc`) and, without
     /// one, its class package (`class.npc.<kind>.…`). Neither: humanoid.
-    pub(crate) fn of(blueprint: &str, class_package: &str) -> Self {
+    pub fn of(blueprint: &str, class_package: &str) -> Self {
         let kind = |name: &str| {
             if name.contains(".creature.") {
                 Some(FoeKind::Beast)
@@ -351,7 +351,7 @@ impl FoeKind {
 /// drops, from its blueprint's family (`npc.blueprints.<kind>.<family>`).
 /// The install ties no family to a category; this is a reading of the
 /// names (estimate).
-pub(crate) fn junk_category(kind: FoeKind, blueprint: &str) -> &'static str {
+pub fn junk_category(kind: FoeKind, blueprint: &str) -> &'static str {
     let family = blueprint
         .strip_prefix("npc.blueprints.")
         .and_then(|rest| rest.split('.').nth(1))
@@ -395,7 +395,7 @@ pub(crate) fn junk_category(kind: FoeKind, blueprint: &str) -> &'static str {
 
 /// A gear table's rarity: SWTOR's white, green and blue random-loot tables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Rarity {
+pub enum Rarity {
     Standard,
     Premium,
     Prototype,
@@ -413,14 +413,14 @@ impl Rarity {
 
     /// The item quality the HUD colours it by (`ITM_QUALITY_*`).
     #[cfg(test)]
-    pub(crate) fn quality(self) -> u32 {
+    pub fn quality(self) -> u32 {
         self as u32 + 2
     }
 }
 
 /// Armour weight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Weight {
+pub enum Weight {
     Light,
     Medium,
     Heavy,
@@ -428,7 +428,7 @@ pub(crate) enum Weight {
 
 /// What a piece of gear is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum GearKind {
+pub enum GearKind {
     /// An armour piece: its slot name (`chest`, `feet`, ...) and weight.
     Armour(String, Weight),
     /// A weapon or off-hand by its name (`blaster`, `rifle`, `lightsaber`,
@@ -438,25 +438,25 @@ pub(crate) enum GearKind {
 
 /// One item of a random gear table.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GearEntry {
-    pub(crate) record: String,
-    pub(crate) level: u32,
-    pub(crate) rarity: Rarity,
-    pub(crate) kind: GearKind,
+pub struct GearEntry {
+    pub record: String,
+    pub level: u32,
+    pub rarity: Rarity,
+    pub kind: GearKind,
     /// The Force-user version of its slot (`_force`).
-    pub(crate) force: bool,
+    pub force: bool,
     /// Light- or dark-side saber (`_light` / `_dark`); `None` for either.
-    pub(crate) side: Option<bool>,
+    pub side: Option<bool>,
     /// A plain item that has a `_force` sibling: for tech users only.
-    pub(crate) tech: bool,
+    pub tech: bool,
 }
 
 /// One piece of grey junk.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct JunkEntry {
-    pub(crate) record: String,
-    pub(crate) category: String,
-    pub(crate) level: u32,
+pub struct JunkEntry {
+    pub record: String,
+    pub category: String,
+    pub level: u32,
 }
 
 const ARMOUR_SLOTS: &[&str] = &["chest", "feet", "hands", "head", "legs", "waist", "wrists"];
@@ -550,27 +550,27 @@ fn junk_entry(name: &str) -> Option<JunkEntry> {
 /// What the player's class and active discipline wear and wield, for
 /// class/smart-loot gear weighting.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PlayerGear {
-    pub(crate) weight: Weight,
-    pub(crate) weapons: &'static [&'static str],
-    pub(crate) force: bool,
+pub struct PlayerGear {
+    pub weight: Weight,
+    pub weapons: &'static [&'static str],
+    pub force: bool,
     /// Republic (light-side sabers) or Empire (dark).
-    pub(crate) light: bool,
+    pub light: bool,
     /// Active discipline name when Personal / Discipline Smart-Loot is enabled.
-    pub(crate) discipline: Option<String>,
+    pub discipline: Option<String>,
     /// Whether Personal / Discipline Smart-Loot bias is active.
-    pub(crate) smart_loot: bool,
+    pub smart_loot: bool,
 }
 
 impl PlayerGear {
     /// By the origin class (`OPENHERO_CLASS`): each class's starting armour
     /// weight and weapons (SWTOR's class pages).
-    pub(crate) fn of_class(class: &str) -> Self {
+    pub fn of_class(class: &str) -> Self {
         Self::of_class_and_discipline(class, None, false)
     }
 
     /// By origin class and optional active discipline with Personal Smart-Loot toggle.
-    pub(crate) fn of_class_and_discipline(
+    pub fn of_class_and_discipline(
         class: &str,
         discipline: Option<&str>,
         smart_loot: bool,
@@ -654,12 +654,12 @@ fn discipline_weapons(discipline: &str) -> Option<&'static [&'static str]> {
 
 /// The foe a body belongs to.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Foe {
-    pub(crate) level: u32,
+pub struct Foe {
+    pub level: u32,
     /// The record's toughness (rank), as `rank_of_toughness` reads it.
-    pub(crate) toughness: i64,
-    pub(crate) kind: FoeKind,
-    pub(crate) junk: &'static str,
+    pub toughness: i64,
+    pub kind: FoeKind,
+    pub junk: &'static str,
 }
 
 impl Foe {
@@ -670,20 +670,20 @@ impl Foe {
 
 /// What a body holds once rolled.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Rolled {
-    pub(crate) credits: u32,
+pub struct Rolled {
+    pub credits: u32,
     /// Item records (`itm.*`), gear first.
-    pub(crate) items: Vec<String>,
+    pub items: Vec<String>,
 }
 
 /// The random tables, read once from the catalog's item names.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct LootTables {
-    pub(crate) gear: Vec<GearEntry>,
-    pub(crate) junk: Vec<JunkEntry>,
-    pub(crate) config: LootConfig,
-    pub(crate) boss_loot: BossLootTable,
-    pub(crate) zone_pools: HashMap<String, Vec<String>>,
+pub struct LootTables {
+    pub gear: Vec<GearEntry>,
+    pub junk: Vec<JunkEntry>,
+    pub config: LootConfig,
+    pub boss_loot: BossLootTable,
+    pub zone_pools: HashMap<String, Vec<String>>,
 }
 
 /// The entries at the level nearest `level` from below (or the lowest there
@@ -698,7 +698,7 @@ fn at_level<'a, T>(entries: Vec<&'a T>, level: u32, of: impl Fn(&T) -> u32) -> V
 }
 
 impl LootTables {
-    pub(crate) fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+    pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
         let mut out = Self::default();
         for name in names {
             if let Some(g) = gear_entry(name) {
@@ -720,7 +720,7 @@ impl LootTables {
     }
 
     /// Builds `LootTables` from a shared [`ItemCatalog`], `LootConfig`, and `BossLootTable`.
-    pub(crate) fn from_item_catalog(
+    pub fn from_item_catalog(
         catalog: &ItemCatalog,
         config: LootConfig,
         boss_loot: BossLootTable,
@@ -821,7 +821,7 @@ impl LootTables {
     /// What a foe's body holds. `mission_credits` is a normal mission's
     /// credits at the foe's level (0 without the table); `always` makes
     /// every chance come up (tests).
-    pub(crate) fn roll(
+    pub fn roll(
         &self,
         foe: &Foe,
         player: &PlayerGear,
@@ -834,7 +834,7 @@ impl LootTables {
 
     /// Rolls drops for a foe, checking curated `boss_loot.txt` overrides and
     /// zone/flashpoint boss pools on Champions and Bosses (`rank >= 4`).
-    pub(crate) fn roll_for_npc(
+    pub fn roll_for_npc(
         &self,
         npc_fqn: Option<&str>,
         foe: &Foe,
@@ -896,7 +896,7 @@ impl LootTables {
     }
 
     /// The rarity of a gear record, `None` for junk or anything else.
-    pub(crate) fn rarity_of(&self, record: &str) -> Option<Rarity> {
+    pub fn rarity_of(&self, record: &str) -> Option<Rarity> {
         self.gear
             .iter()
             .find(|g| g.record == record)

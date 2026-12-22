@@ -15,36 +15,13 @@ use viewer::Game;
 use viewer::chooser::Picker;
 use viewer_bodies::Body;
 
-/// Every enemy record, read once when the abilities are read.
-#[derive(Resource, Default)]
-pub struct EnemyList {
-    pub records: Vec<String>,
-}
+pub use openhero_state::{
+    EnemyList, OpenRequest, RemoveRequest, SpawnRequest, enemy_records, free_id,
+};
 
 /// The spawner's list while it is open.
 #[derive(Resource)]
 pub struct EnemyPicker(pub Picker);
-
-/// An enemy to place, as the spawner asks.
-#[derive(Resource)]
-pub struct SpawnRequest(pub String);
-
-/// Opens the list, as the options screen asks.
-#[derive(Resource)]
-pub struct OpenRequest;
-
-/// Removes every enemy, as the options screen asks.
-#[derive(Resource)]
-pub struct RemoveRequest;
-
-/// The records the list offers: every `npc.` record with an `enemy` part.
-pub fn enemy_records(catalog: &swtor_world::catalog::PrototypeCatalog) -> Vec<String> {
-    catalog
-        .names_starting_with("npc.")
-        .into_iter()
-        .filter(|n| n.split('.').any(|part| part == "enemy"))
-        .collect()
-}
 
 /// A list row: the record's last part in words, then the rest of its path
 /// in words, so a search can name either.
@@ -200,15 +177,7 @@ Up/Down move, PageUp/PageDown jump 16, Enter spawns it in front of you, Esc clea
 
 /// The first id no unit uses, from 100 up, so spawned enemies never take
 /// the player's or a stand-in's id.
-pub fn free_id(world: &sim::World) -> EntityId {
-    // Never an id given before, even when its unit has left the world: a
-    // foe a mission step parks (`Game::phased_units`) keeps its id.
-    static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(99);
-    let most = world.units.iter().map(|u| u.id.0).max().unwrap_or(0);
-    let next = most.max(HIGHEST.load(std::sync::atomic::Ordering::Relaxed)) + 1;
-    HIGHEST.fetch_max(next, std::sync::atomic::Ordering::Relaxed);
-    EntityId(next)
-}
+
 
 /// Takes every enemy out: their units, their capsules and their bodies.
 pub fn remove_enemies(

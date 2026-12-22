@@ -31,6 +31,7 @@ quick=(
     --config profile.release.package.openhero.incremental=true
     --config profile.release.package.openhero_state.incremental=true
     --config profile.release.package.viewer_area.incremental=true
+    --config profile.release.package.viewer_combat.incremental=true
     --config profile.release.package.viewer.incremental=true
     --config profile.release.package.viewer_lighting.incremental=true
     --config profile.release.package.viewer_music.incremental=true

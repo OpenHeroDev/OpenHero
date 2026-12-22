@@ -35,7 +35,7 @@ const BREATHE: f32 = 2.0;
 
 /// Visual state variant for a ground targeting ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TargetRingKind {
+pub enum TargetRingKind {
     Friendly,
     Neutral,
     Hostile,
@@ -45,7 +45,7 @@ pub(crate) enum TargetRingKind {
 }
 
 /// Returns the projection colour for a given target ring state variant.
-pub(crate) fn target_ring_color(kind: TargetRingKind) -> LinearRgba {
+pub fn target_ring_color(kind: TargetRingKind) -> LinearRgba {
     match kind {
         TargetRingKind::Friendly => FRIEND,
         TargetRingKind::Neutral => NEUTRAL,
@@ -58,7 +58,7 @@ pub(crate) fn target_ring_color(kind: TargetRingKind) -> LinearRgba {
 
 /// Checks whether a ground-targeted AoE point (in Bevy metres) lies within
 /// `[min_range_cm, max_range_cm]` of the player's sim position (in cm).
-pub(crate) fn reticle_in_range(
+pub fn reticle_in_range(
     player_cm: [i32; 3],
     ground_bevy: [f32; 3],
     min_range_cm: i32,
@@ -179,7 +179,7 @@ fn build_cone_mesh(half_angle_rad: f32, segments: usize) -> Mesh {
 }
 
 /// Computes `(outer_color, fill_color)` for an [`viewer::ActionTelegraphKind`].
-pub(crate) fn telegraph_colors(kind: viewer::ActionTelegraphKind) -> (Color, Color) {
+pub fn telegraph_colors(kind: viewer::ActionTelegraphKind) -> (Color, Color) {
     match kind {
         viewer::ActionTelegraphKind::GroundArea | viewer::ActionTelegraphKind::ConeArea => (
             Color::srgba(1.0, 0.12, 0.10, 0.28),
@@ -198,7 +198,7 @@ pub(crate) fn telegraph_colors(kind: viewer::ActionTelegraphKind) -> (Color, Col
 
 /// Computes normalized rising fill progress in `[0.05, 1.0]` reaching `1.0`
 /// at `until_ms`.
-pub(crate) fn telegraph_fill_progress(now_ms: u64, started_ms: u64, until_ms: u64) -> f32 {
+pub fn telegraph_fill_progress(now_ms: u64, started_ms: u64, until_ms: u64) -> f32 {
     let total = until_ms.saturating_sub(started_ms).max(1);
     let elapsed = now_ms.saturating_sub(started_ms).min(total);
     (elapsed as f32 / total as f32).clamp(0.05, 1.0)

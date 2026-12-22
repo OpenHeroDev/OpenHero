@@ -58,6 +58,85 @@ pub(crate) struct StoryTestRequest(pub &'static str);
 
 pub(crate) use openhero_state::StoryRun;
 
+/// The Preferences story button: the class's story starts in this run with
+/// the chosen body.
+pub(crate) fn restart_into_story(
+    mut commands: Commands,
+    mut game: ResMut<crate::Game>,
+    request: Res<StoryTestRequest>,
+    players: Option<Res<crate::TestPlayers>>,
+) {
+    let class = request.0;
+    commands.remove_resource::<StoryTestRequest>();
+    let loadout = loadout_of_class(class);
+    if let Some(i) = input::options::LOADOUTS
+        .iter()
+        .position(|(key, _)| *key == loadout)
+    {
+        game.menu.gameplay.loadout = i;
+        game.menu.gameplay.discipline = 0;
+        crate::save_gameplay(&mut game);
+    }
+    let player = players.as_deref().and_then(crate::TestPlayers::record);
+    start_in_process(&mut commands, &mut game, class, player);
+}
+
+/// Read the install's missions while the area's loading screen is up, so a
+/// fight's first kill does not pay for it. The world's own log is read here
+/// too, because a mission's step is what a conversation's start asks for.
+pub(crate) fn prepare_missions(
+    mut index: ResMut<crate::QuestIndex>,
+    mut stories: ResMut<StoryIndex>,
+    mut game: ResMut<crate::Game>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    mut settled: Local<bool>,
+) {
+    let (Some(install), Some(catalog)) = (install, catalog) else {
+        return;
+    };
+    index.start(install.0.clone(), catalog.0.clone());
+    if index.loaded().is_some() {
+        stories.start(install.0.clone(), catalog.0.clone());
+    }
+    if game.world.quests.is_empty() {
+        *settled = false;
+        if let Some(text) = quests_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            let (log, bad) = sim::quests::Log::from_text(&text);
+            game.world.quests = log;
+            for line in bad {
+                game.log.push(format!("quests.txt: can't read {line:?}"));
+            }
+        }
+    }
+    if *settled || game.world.quests.is_empty() {
+        return;
+    }
+    if viewer_talk::quest_step_override().is_some() {
+        *settled = true;
+        return;
+    }
+    let Some(missions) = index.loaded() else {
+        return;
+    };
+    *settled = true;
+    let changed = missions.settle(&mut game.world.quests);
+    if changed.is_empty() {
+        return;
+    }
+    for (quest, step) in &changed {
+        let title = missions.get(*quest).map_or("?", |m| m.label());
+        let line = match step {
+            Some(step) => {
+                format!("quest log: {title} was at its empty first step; now step {step}")
+            }
+            None => format!("quest log: {title} was never given (empty first step); taken out"),
+        };
+        info!("{line}");
+    }
+    save_quests(&mut game);
+}
+
 /// Starts loading a class story behind a loading screen (`story_start_progress`),
 /// which then loads the area.
 pub(crate) fn begin_story(commands: &mut Commands, class: String) {

@@ -5144,6 +5144,7 @@ dependencies = [
  "viewer",
  "viewer_area",
  "viewer_bodies",
+ "viewer_combat",
  "viewer_fx",
  "viewer_hud",
  "viewer_lighting",
@@ -7095,6 +7096,30 @@ dependencies = [
  "tor_vfs",
  "tuning",
  "viewer",
+]
+
+[[package]]
+name = "viewer_combat"
+version = "0.2.0"
+dependencies = [
+ "bevy",
+ "fmt_swtor",
+ "input",
+ "openhero_state",
+ "play",
+ "sim",
+ "swtor_prep",
+ "swtor_world",
+ "tor_vfs",
+ "tuning",
+ "viewer",
+ "viewer_area",
+ "viewer_bodies",
+ "viewer_fx",
+ "viewer_hud",
+ "viewer_lighting",
+ "viewer_music",
+ "viewer_talk",
 ]
 
 [[package]]

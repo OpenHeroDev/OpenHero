@@ -44,12 +44,12 @@ use crate::loot_tables::{
 use crate::{Game, PLAYER, QuestIndex};
 
 /// The effect on a body holding a mission item (`fxUsedInScriptProto`).
-pub(crate) const MISSION_LOOT_FX: &str = "items/loot_quest_new";
+pub const MISSION_LOOT_FX: &str = "items/loot_quest_new";
 /// The effects on a body by the best it holds otherwise: blue gear, green
 /// gear, anything else (`items/loot_rare`, `loot_premium`, `loot_common`).
-pub(crate) const RARE_LOOT_FX: &str = "items/loot_rare";
-pub(crate) const PREMIUM_LOOT_FX: &str = "items/loot_premium";
-pub(crate) const COMMON_LOOT_FX: &str = "items/loot_common";
+pub const RARE_LOOT_FX: &str = "items/loot_rare";
+pub const PREMIUM_LOOT_FX: &str = "items/loot_premium";
+pub const COMMON_LOOT_FX: &str = "items/loot_common";
 
 /// The blueprint field of an npc record (`npc.blueprints.<kind>.…`).
 const NPC_BLUEPRINT: u64 = 0x4000_000f_3bba_9abc;
@@ -61,57 +61,13 @@ fn loot_test() -> bool {
 }
 
 /// Grey junk's records (`itm.loot.global.junk.<category>.level_NNN`).
-pub(crate) const JUNK_PREFIX: &str = "itm.loot.global.junk.";
+pub const JUNK_PREFIX: &str = "itm.loot.global.junk.";
 
-/// Puts a looted item in the bag: onto a stack of the same record when one
-/// has room (junk stacks, `itmStackSize`), else in the first free slot.
-/// False when the bag is full or the record can't be read.
-#[cfg(feature = "flash_hud")]
-pub(crate) fn put_in_bag(
-    inventory: &mut crate::flash::inventory_ui::PlayerInventory,
-    install: &tor_vfs::Install,
-    catalog: &swtor_world::catalog::PrototypeCatalog,
-    record: &str,
-) -> bool {
-    let most = crate::flash::inventory_ui::item_fields(install, catalog, record)
-        .and_then(|f| fmt_swtor::gom::known::ItemRecord::from_fields(&f).stack_size)
-        .unwrap_or(1)
-        .max(1) as u32;
-    if stack_onto(inventory, record, most) {
-        return true;
-    }
-    inventory
-        .add_item_to_bag(install, catalog, record)
-        .is_some()
-}
 
-/// Adds one to a bag stack of `record` holding fewer than `most`.
-#[cfg(feature = "flash_hud")]
-pub(crate) fn stack_onto(
-    inventory: &mut crate::flash::inventory_ui::PlayerInventory,
-    record: &str,
-    most: u32,
-) -> bool {
-    if most <= 1 {
-        return false;
-    }
-    let records = &inventory.item_records;
-    let Some(item) = inventory
-        .bag
-        .iter_mut()
-        .flatten()
-        .find(|it| it.stack_count < most && records.get(&it.id).is_some_and(|r| r == record))
-    else {
-        return false;
-    };
-    item.stack_count += 1;
-    inventory.dirty = true;
-    true
-}
 
 /// One thing a body holds.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Held {
+pub enum Held {
     /// A mission item, counted towards its mission when taken.
     Mission(Drop),
     /// Gear or junk from the estimated tables, by its `itm.*` record.
@@ -122,25 +78,25 @@ pub(crate) enum Held {
 /// slot list (`itmSlotTypes`) names it goes to the inventory's MISSION ITEMS
 /// tab. The Tython mission items list `[31, 51]` (loot, quest); an adrenal
 /// `[1, 2, 31, 37, 67]` (inventory, bank, loot, buyback, any).
-pub(crate) const CON_SLOT_QUEST: i64 = 51;
+pub const CON_SLOT_QUEST: i64 = 51;
 
 /// Bit-prefix distinguishing placeable loot chest synthetic `EntityId`s from sim unit ids.
-pub(crate) const CHEST_ENTITY_BASE: u32 = 0x1000_0000;
+pub const CHEST_ENTITY_BASE: u32 = 0x1000_0000;
 
 /// Maps a `LootChest` interactable's `id: u64` into a synthetic `EntityId`.
-pub(crate) fn chest_entity_id(interactable_id: u64) -> EntityId {
+pub fn chest_entity_id(interactable_id: u64) -> EntityId {
     EntityId(CHEST_ENTITY_BASE | (interactable_id as u32 & 0x0fff_ffff))
 }
 
 /// Radius in metres for Area Loot aggregation across nearby corpses (estimate).
-pub(crate) const AREA_LOOT_RADIUS_M: f32 = 20.0;
+pub const AREA_LOOT_RADIUS_M: f32 = 20.0;
 
 /// Timeout in milliseconds before an active group loot roll auto-passes (estimate).
-pub(crate) const LOOT_ROLL_TIMEOUT_MS: u64 = 60_000;
+pub const LOOT_ROLL_TIMEOUT_MS: u64 = 60_000;
 
 /// Group loot distribution rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum LootMode {
+pub enum LootMode {
     #[default]
     FreeForAll,
     RoundRobin,
@@ -149,7 +105,7 @@ pub(crate) enum LootMode {
 
 /// Player/member choice on a group loot roll (`Need` > `Greed` > `Pass`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RollChoice {
+pub enum RollChoice {
     Pass = 0,
     Greed = 1,
     Need = 2,
@@ -157,7 +113,7 @@ pub(crate) enum RollChoice {
 
 /// Minimum item quality that triggers Need/Greed/Pass group rolls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub(crate) enum RollThreshold {
+pub enum RollThreshold {
     #[default]
     Premium,
     Prototype,
@@ -165,7 +121,7 @@ pub(crate) enum RollThreshold {
 }
 
 impl RollThreshold {
-    pub(crate) fn threshold_met(self, rarity: Rarity) -> bool {
+    pub fn threshold_met(self, rarity: Rarity) -> bool {
         match self {
             Self::Premium => matches!(rarity, Rarity::Premium | Rarity::Prototype),
             Self::Prototype => matches!(rarity, Rarity::Prototype),
@@ -176,61 +132,61 @@ impl RollThreshold {
 
 /// One group member's state in an active Need/Greed/Pass roll.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RollParticipant {
-    pub(crate) id: EntityId,
-    pub(crate) name: String,
-    pub(crate) choice: Option<RollChoice>,
-    pub(crate) roll: u8,
+pub struct RollParticipant {
+    pub id: EntityId,
+    pub name: String,
+    pub choice: Option<RollChoice>,
+    pub roll: u8,
 }
 
 /// Active group loot roll for an item on a corpse.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ActiveLootRoll {
-    pub(crate) roll_id: u32,
-    pub(crate) corpse: EntityId,
-    pub(crate) held: Held,
-    pub(crate) item_name: String,
-    pub(crate) started_at: u64,
-    pub(crate) expires_at: u64,
-    pub(crate) participants: Vec<RollParticipant>,
+pub struct ActiveLootRoll {
+    pub roll_id: u32,
+    pub corpse: EntityId,
+    pub held: Held,
+    pub item_name: String,
+    pub started_at: u64,
+    pub expires_at: u64,
+    pub participants: Vec<RollParticipant>,
 }
 
 /// Completed group loot roll outcome.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct LootRollOutcome {
-    pub(crate) roll_id: u32,
-    pub(crate) corpse: EntityId,
-    pub(crate) held: Held,
-    pub(crate) winner: Option<(EntityId, String, RollChoice, u8)>,
+pub struct LootRollOutcome {
+    pub roll_id: u32,
+    pub corpse: EntityId,
+    pub held: Held,
+    pub winner: Option<(EntityId, String, RollChoice, u8)>,
 }
 
 /// What a corpse or loot chest holds.
 #[derive(Resource, Default)]
-pub(crate) struct CorpseLoot {
+pub struct CorpseLoot {
     /// Each corpse or chest holding items, with what it still holds.
-    pub(crate) corpses: HashMap<EntityId, Vec<Held>>,
+    pub corpses: HashMap<EntityId, Vec<Held>>,
     /// Each corpse's or chest's credits, until its loot window opens.
-    pub(crate) credits: HashMap<EntityId, u32>,
+    pub credits: HashMap<EntityId, u32>,
     /// Synthetic `EntityId -> interactable.id` mapping for placeable loot chests.
-    pub(crate) chests: HashMap<EntityId, u64>,
+    pub chests: HashMap<EntityId, u64>,
     /// World-space (Bevy metres) positions for chest sparkle FX placement.
-    pub(crate) chest_positions: HashMap<EntityId, Vec3>,
+    pub chest_positions: HashMap<EntityId, Vec3>,
     /// Chest interactable IDs that have already been emptied so they stay consumed.
-    pub(crate) consumed_chests: HashSet<u64>,
+    pub consumed_chests: HashSet<u64>,
     /// Disables multi-corpse Area Loot aggregation when set.
-    pub(crate) area_loot_disabled: bool,
+    pub area_loot_disabled: bool,
     /// Active group loot distribution mode (`FreeForAll`, `RoundRobin`, `MasterLooter`).
-    pub(crate) loot_mode: LootMode,
+    pub loot_mode: LootMode,
     /// Minimum item quality for Need/Greed/Pass group rolls.
-    pub(crate) roll_threshold: RollThreshold,
+    pub roll_threshold: RollThreshold,
     /// Designated Master Looter unit when `loot_mode == LootMode::MasterLooter`.
-    pub(crate) master_looter: Option<EntityId>,
+    pub master_looter: Option<EntityId>,
     /// Active Need/Greed/Pass group loot rolls.
-    pub(crate) active_rolls: Vec<ActiveLootRoll>,
+    pub active_rolls: Vec<ActiveLootRoll>,
     /// Monotonic ID generator for group loot rolls.
-    pub(crate) next_roll_id: u32,
+    pub next_roll_id: u32,
     /// Completed roll outcomes ready for delivery/logging.
-    pub(crate) pending_roll_outcomes: Vec<LootRollOutcome>,
+    pub pending_roll_outcomes: Vec<LootRollOutcome>,
     /// Last seen area switch generation so switching areas resets chest loot state.
     area_gen: u32,
     /// The estimated tables, read once.
@@ -249,15 +205,15 @@ pub(crate) struct CorpseLoot {
 
 /// An item's name, picture and quality, and whether it is a mission item.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct ItemInfo {
-    pub(crate) name: String,
-    pub(crate) icon: String,
-    pub(crate) quality: u32,
-    pub(crate) mission: bool,
+pub struct ItemInfo {
+    pub name: String,
+    pub icon: String,
+    pub quality: u32,
+    pub mission: bool,
 }
 
 /// Reads an item record's look (its name from `str.itm`).
-pub(crate) fn item_info(
+pub fn item_info(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     item: u64,
@@ -283,22 +239,22 @@ pub(crate) fn item_info(
 
 /// Interface strings the loot and destroy prompts use: entry ids of
 /// `str/gui/<table>.stb` (the low half of each id).
-pub(crate) mod strings {
-    pub(crate) const CONTAINER: &str = "container";
+pub mod strings {
+    pub const CONTAINER: &str = "container";
     /// "Do you want to destroy <<1>>?"
-    pub(crate) const DESTROY_PROMPT: u32 = 38;
-    pub(crate) const YES: u32 = 40;
-    pub(crate) const NO: u32 = 41;
+    pub const DESTROY_PROMPT: u32 = 38;
+    pub const YES: u32 = 40;
+    pub const NO: u32 = 41;
     /// "Your inventory is full!"
-    pub(crate) const INVENTORY_FULL: u32 = 46;
-    pub(crate) const LOOT: &str = "loot";
+    pub const INVENTORY_FULL: u32 = 46;
+    pub const LOOT: &str = "loot";
     /// "Received: [<<1>>] <<2[//x%d]>>"
-    pub(crate) const RECEIVED_ITEM: u32 = 100;
+    pub const RECEIVED_ITEM: u32 = 100;
 }
 
 /// An interface string from the install (`str/gui/<table>.stb`, English),
 /// each table read once.
-pub(crate) fn gui_string(install: &tor_vfs::Install, table: &str, id: u32) -> Option<String> {
+pub fn gui_string(install: &tor_vfs::Install, table: &str, id: u32) -> Option<String> {
     static TABLES: std::sync::Mutex<Option<HashMap<String, HashMap<u32, String>>>> =
         std::sync::Mutex::new(None);
     let mut tables = TABLES.lock().ok()?;
@@ -324,7 +280,7 @@ pub(crate) fn gui_string(install: &tor_vfs::Install, table: &str, id: u32) -> Op
 
 /// Fills a string's `<<1>>` with `first` and drops its other tokens
 /// (`<<2[//x%d]>>` is a count shown only above 1).
-pub(crate) fn fill_tokens(template: &str, first: &str) -> String {
+pub fn fill_tokens(template: &str, first: &str) -> String {
     let mut out = template.replace("<<1>>", first);
     while let Some(start) = out.find("<<") {
         let Some(len) = out[start..].find(">>") else {
@@ -335,14 +291,12 @@ pub(crate) fn fill_tokens(template: &str, first: &str) -> String {
     out.trim().to_string()
 }
 
-pub(crate) struct LootPlugin;
+pub struct LootPlugin;
 
 impl Plugin for LootPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CorpseLoot>().add_systems(
-            Update,
-            (find_drops, take_without_hud, sparkle, fade).chain(),
-        );
+        app.init_resource::<CorpseLoot>()
+            .add_systems(Update, (find_drops, sparkle, fade).chain());
     }
 }
 
@@ -358,7 +312,7 @@ fn foe_record(g: &Game, missions: &Missions, id: EntityId) -> Option<String> {
 }
 
 /// Rolls drops once for any unrolled `LootChest` interactables in `g.interactables`.
-pub(crate) fn roll_chest_drops(
+pub fn roll_chest_drops(
     g: &Game,
     missions: &Missions,
     loot: &mut CorpseLoot,
@@ -440,7 +394,7 @@ fn find_drops(
     mut loot: ResMut<CorpseLoot>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
-    area_gen: Option<Res<crate::area_switch::AreaGeneration>>,
+    area_gen: Option<Res<viewer_area::area_switch::AreaGeneration>>,
 ) {
     let gen_now = area_gen.as_deref().map_or(0, |a| a.0);
     if gen_now != loot.area_gen {
@@ -641,13 +595,13 @@ fn foe_kind(
 
 /// Whether a corpse still holds anything (items, or credits not yet
 /// received).
-pub(crate) fn holds_anything(loot: &CorpseLoot, corpse: EntityId) -> bool {
+pub fn holds_anything(loot: &CorpseLoot, corpse: EntityId) -> bool {
     loot.corpses.get(&corpse).is_some_and(|h| !h.is_empty()) || loot.credits.contains_key(&corpse)
 }
 
 /// Marks a corpse or chest emptied once it holds nothing: corpses start to
 /// fade, and chests are marked consumed/restricted so they cannot be re-looted.
-pub(crate) fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
+pub fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
     if !holds_anything(loot, corpse) {
         if g.corpse_loot.get(&corpse) == Some(&None) {
             loot.corpses.remove(&corpse);
@@ -667,7 +621,7 @@ pub(crate) fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
 /// and may tick its task (an estimated item is put in the bag by the
 /// caller first). An emptied corpse starts to fade. False when the corpse
 /// doesn't hold it.
-pub(crate) fn take(
+pub fn take(
     g: &mut Game,
     missions: &Missions,
     loot: &mut CorpseLoot,
@@ -688,14 +642,14 @@ pub(crate) fn take(
     if let Held::Mission(drop) = held {
         let changes = missions.record_loot(&mut g.world.quests, drop.mission, drop.item);
         crate::report_mission_changes(g, missions, changes);
-        crate::story::save_quests(g);
+        (openhero_state::hooks().save_quests)(g);
     }
     settle(g, loot, corpse);
     true
 }
 
 /// Takes a corpse's credits (once): the amount, 0 when it has none left.
-pub(crate) fn take_credits(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) -> u32 {
+pub fn take_credits(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) -> u32 {
     let credits = loot.credits.remove(&corpse).unwrap_or(0);
     if credits > 0 {
         let line = format!("looted {credits} credits");
@@ -707,7 +661,7 @@ pub(crate) fn take_credits(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId
 
 /// Expires abandoned unlooted corpses once `corpse_gone` becomes true,
 /// clearing their remaining items, credits, and loot markers.
-pub(crate) fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
+pub fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
     let expired: Vec<EntityId> = g
         .corpse_loot
         .iter()
@@ -727,7 +681,7 @@ pub(crate) fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
 
 /// Returns `primary` plus any other unlooted corpses within `radius_m`
 /// (in Bevy metres) when Area Loot is enabled.
-pub(crate) fn area_loot_targets(
+pub fn area_loot_targets(
     g: &Game,
     loot: &CorpseLoot,
     primary: EntityId,
@@ -763,7 +717,7 @@ pub(crate) fn area_loot_targets(
 }
 
 /// Returns `true` when `held` should trigger a Need/Greed/Pass group roll.
-pub(crate) fn requires_group_roll(loot: &CorpseLoot, group_size: usize, held: &Held) -> bool {
+pub fn requires_group_roll(loot: &CorpseLoot, group_size: usize, held: &Held) -> bool {
     if group_size <= 1 || loot.loot_mode == LootMode::MasterLooter {
         return false;
     }
@@ -777,7 +731,7 @@ pub(crate) fn requires_group_roll(loot: &CorpseLoot, group_size: usize, held: &H
 }
 
 /// Starts a Need/Greed/Pass group roll for `held` on `corpse`, returning its `roll_id`.
-pub(crate) fn start_loot_roll(
+pub fn start_loot_roll(
     loot: &mut CorpseLoot,
     corpse: EntityId,
     held: Held,
@@ -810,7 +764,7 @@ pub(crate) fn start_loot_roll(
 
 /// Resolves a completed or timed-out `ActiveLootRoll`: `Need` beats `Greed`,
 /// `Greed` beats `Pass`, and the highest `1..=100` roll wins within a tier.
-pub(crate) fn resolve_loot_roll(roll: &ActiveLootRoll) -> LootRollOutcome {
+pub fn resolve_loot_roll(roll: &ActiveLootRoll) -> LootRollOutcome {
     let best = roll
         .participants
         .iter()
@@ -834,7 +788,7 @@ pub(crate) fn resolve_loot_roll(roll: &ActiveLootRoll) -> LootRollOutcome {
 
 /// Records `choice` for `participant` on `roll_id`. When all participants
 /// have responded, resolves the roll and returns `Some(outcome)`.
-pub(crate) fn submit_loot_roll(
+pub fn submit_loot_roll(
     loot: &mut CorpseLoot,
     roll_id: u32,
     participant: EntityId,
@@ -864,7 +818,7 @@ pub(crate) fn submit_loot_roll(
 }
 
 /// Auto-passes any timed-out group loot rolls and returns their outcomes.
-pub(crate) fn expire_loot_rolls(loot: &mut CorpseLoot, now: u64) -> Vec<LootRollOutcome> {
+pub fn expire_loot_rolls(loot: &mut CorpseLoot, now: u64) -> Vec<LootRollOutcome> {
     let mut outcomes = Vec::new();
     let mut i = 0;
     while i < loot.active_rolls.len() {
@@ -883,7 +837,7 @@ pub(crate) fn expire_loot_rolls(loot: &mut CorpseLoot, now: u64) -> Vec<LootRoll
 /// Assigns an item directly to `recipient` in Master Looter mode, removing it
 /// from `corpse` and settling the corpse when emptied.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn award_master_loot(
+pub fn award_master_loot(
     g: &mut Game,
     missions: &Missions,
     loot: &mut CorpseLoot,
@@ -907,7 +861,7 @@ pub(crate) fn award_master_loot(
 
 /// Aggregates all held items (tagged with their source corpse) and total
 /// credits across `area_loot_targets`.
-pub(crate) fn collect_area_loot(
+pub fn collect_area_loot(
     g: &Game,
     loot: &CorpseLoot,
     primary: EntityId,
@@ -925,63 +879,7 @@ pub(crate) fn collect_area_loot(
     (targets, items, total_credits)
 }
 
-/// Without SWTOR's HUD there is no loot window: a right-click on a corpse
-/// takes everything it holds (including nearby corpses via Area Loot).
-fn take_without_hud(
-    mut game: ResMut<Game>,
-    mut index: ResMut<QuestIndex>,
-    mut loot: ResMut<CorpseLoot>,
-    install: Option<Res<viewer::SharedInstall>>,
-    catalog: Option<Res<viewer::SharedCatalog>>,
-    #[cfg(feature = "flash_hud")]
-    mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
-    #[cfg(feature = "flash_hud")]
-    mut taxis: Option<ResMut<crate::taxi::Taxis>>,
-) {
-    if game.flash_hud {
-        return;
-    }
-    let Some(corpse) = game.loot_request.take() else {
-        return;
-    };
-    let Some(missions) = index.loaded() else {
-        return;
-    };
-    let targets = area_loot_targets(&game, &loot, corpse, AREA_LOOT_RADIUS_M);
-    let mut credits = 0u32;
-    for &target in &targets {
-        credits = credits.saturating_add(take_credits(&mut game, &mut loot, target));
-    }
-    #[cfg(feature = "flash_hud")]
-    if let Some(t) = taxis.as_deref_mut() {
-        t.set_credits(t.credits() + i64::from(credits));
-    }
-    #[cfg(not(feature = "flash_hud"))]
-    let _ = credits;
-    for target in targets {
-        let held = loot.corpses.get(&target).cloned().unwrap_or_default();
-        for h in held {
-            let name = match (&h, install.as_deref(), catalog.as_deref()) {
-                (Held::Mission(d), Some(i), Some(c)) => item_info(&i.0, &c.0, d.item).name,
-                #[cfg(feature = "flash_hud")]
-                (Held::Item(r), Some(i), Some(c)) => {
-                    let Some(bag) = inventory.as_deref_mut() else {
-                        continue;
-                    };
-                    if !put_in_bag(bag, &i.0, &c.0, r) {
-                        continue;
-                    }
-                    r.clone()
-                }
-                #[cfg(not(feature = "flash_hud"))]
-                (Held::Item(r), _, _) => r.clone(),
-                (h, _, _) => format!("{h:?}"),
-            };
-            take(&mut game, missions, &mut loot, target, &h, &name);
-        }
-        settle(&mut game, &mut loot, target);
-    }
-}
+
 
 /// Puts the loot effect on each body holding loot, and takes it off once
 /// the body is emptied (or comes back).
@@ -1049,7 +947,7 @@ fn sparkle(
 
 /// The loot effect a body wears for what it holds: a mission item's beam
 /// over the rest, then by the best gear's quality.
-pub(crate) fn effect_for(tables: Option<&LootTables>, held: &[Held]) -> &'static str {
+pub fn effect_for(tables: Option<&LootTables>, held: &[Held]) -> &'static str {
     if held.iter().any(|h| matches!(h, Held::Mission(_))) {
         return MISSION_LOOT_FX;
     }
@@ -1095,7 +993,7 @@ fn own_copy<M: Material + Clone>(
 }
 
 /// How far an emptied corpse has dissolved (0 whole, 1 gone).
-pub(crate) fn fade_at(emptied: u64, now: u64) -> f32 {
+pub fn fade_at(emptied: u64, now: u64) -> f32 {
     (now.saturating_sub(emptied) as f32 / crate::CORPSE_LOOTED_FADE_MS as f32).clamp(0.0, 1.0)
 }
 

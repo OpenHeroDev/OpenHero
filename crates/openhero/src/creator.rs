@@ -33,8 +33,27 @@ const CREATOR_MAX_IMAGES: usize = 40;
 
 /// Asks for the creator: it opens as soon as an area has loaded, because
 /// the preview body is built from the area's install.
-#[derive(Resource)]
-pub(crate) struct CreatorRequest;
+pub(crate) use openhero_state::{CreatorRequest, STUDIO_ORIGIN};
+
+/// Mirrors `CreatorScreen` into `openhero_state::CreatorCameraSnapshot` so
+/// `viewer_combat::combat_input::sync` can position the player and camera
+/// without depending on `creator`.
+pub(crate) fn sync_camera_snapshot(
+    mut commands: Commands,
+    screen: Option<Res<CreatorScreen>>,
+    existing: Option<Res<openhero_state::CreatorCameraSnapshot>>,
+) {
+    if let Some(screen) = screen {
+        commands.insert_resource(openhero_state::CreatorCameraSnapshot {
+            stand: screen.stand.unwrap_or(STUDIO_ORIGIN),
+            hidden: screen.hidden,
+            shot: screen.shot,
+            fallback_camera: screen.camera(STUDIO_ORIGIN),
+        });
+    } else if existing.is_some() {
+        commands.remove_resource::<openhero_state::CreatorCameraSnapshot>();
+    }
+}
 
 /// `--create` or `OPENHERO_CREATE=1` asks for the creator at start-up.
 pub(crate) fn ask_at_start(mut commands: Commands) {
@@ -48,7 +67,7 @@ pub(crate) fn ask_at_start(mut commands: Commands) {
 /// The open creator: its model, the preview body and how it is filmed.
 /// Hidden studio room origin, far below any area geometry so the creator
 /// camera and backdrop are never occluded or tinted by the world.
-pub(crate) const STUDIO_ORIGIN: Vec3 = Vec3::new(0.0, -500.0, 0.0);
+
 
 #[derive(Component)]
 pub(crate) struct CreatorStudio;

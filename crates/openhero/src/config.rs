@@ -87,40 +87,11 @@ pub(crate) fn preset_path() -> std::path::PathBuf {
 }
 
 pub(crate) use openhero_state::{
-    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, foe_label, group_spots,
-    place_foes, probe_walk, walkable_spots,
+    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, PISTOL_LOOK, foe_label,
+    group_spots, place_foes, probe_walk, walkable_spots, weapon_record,
 };
 
-/// The record or weapon preset key the player carries for each loadout.
-/// Prefixed keys (`dual:...`, `staff:red`, `staff:blue`, `cannon`, `sniper`)
-/// are resolved in `viewer_bodies` so every class and subclass equips its
-/// matching single, dual, double-bladed, cannon, or sniper weapon setup.
-pub(crate) fn weapon_record(class: swtor_world::arsenal::ClassKit) -> &'static str {
-    use swtor_world::arsenal::Weapon;
-    match class.weapon {
-        Weapon::Lightsaber if class.imperial() => FOE_LOOKS_MELEE[0],
-        Weapon::Lightsaber => FOE_LOOKS_MELEE[1],
-        Weapon::DualLightsabers if class.imperial() => {
-            "dual:npc.location.flashpoint.republic.revan.enemy.prison_sith_warrior"
-        }
-        Weapon::DualLightsabers => {
-            "dual:npc.location.flashpoint.imperial.revan.enemy.foundry_jedi_knight"
-        }
-        Weapon::DoubleBladedLightsaber if class.imperial() => "staff:red",
-        Weapon::DoubleBladedLightsaber => "staff:blue",
-        Weapon::BlasterRifle => FOE_LOOKS_RANGED[0],
-        Weapon::AssaultCannon => "cannon",
-        Weapon::SniperRifle => "sniper",
-        Weapon::BlasterPistol => PISTOL_LOOK,
-        Weapon::DualBlasterPistols => {
-            "dual:npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1"
-        }
-    }
-}
 
-/// A record that carries a blaster pistol, for the Bounty Hunter.
-pub(crate) const PISTOL_LOOK: &str =
-    "npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1";
 
 
 

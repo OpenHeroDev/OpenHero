@@ -4,7 +4,7 @@ use super::*;
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn read_input(
+pub fn read_input(
     mut game: ResMut<Game>,
     picker: Option<Res<viewer::chooser::Picker>>,
     mut commands: Commands,
@@ -23,7 +23,7 @@ pub(crate) fn read_input(
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
     ),
     (pads, time): (Query<&Gamepad>, Res<Time>),
-    #[cfg(feature = "flash_hud")] overlay: Option<Res<flash::Overlay>>,
+    flash_input: Option<Res<openhero_state::FlashInputState>>,
 ) {
     let g = &mut *game;
     // Keep the ability queue window synced to the options menu (`gameplay.txt`).
@@ -74,13 +74,9 @@ pub(crate) fn read_input(
     // walk or steer it, as with the HUD's preferences window open.
     // A HUD text field with the focus (a search box, a rename box, chat)
     // takes every key: none of them is a keybind until Enter/Escape end it.
-    #[cfg(feature = "flash_hud")]
-    let (typing, charselect_active) = (
-        overlay.as_ref().is_some_and(|o| o.typing()),
-        charselect::active(),
-    );
-    #[cfg(not(feature = "flash_hud"))]
-    let (typing, charselect_active) = (false, false);
+    let (typing, charselect_active) = flash_input
+        .as_deref()
+        .map_or((false, false), |f| (f.typing, f.charselect_active));
     if g.flash_prefs_open || charselect_active || typing {
         g.mapper.release_all();
         let released = g.mapper.finish(0.0);
@@ -272,7 +268,7 @@ pub(crate) fn read_input(
         let found = g
             .world
             .auras_on(PLAYER)
-            .find(|a| crate::hud_bridge::aura_slot_id(a.def.id, a.source, PLAYER) == slot)
+            .find(|a| (openhero_state::hooks().aura_slot_id)(a.def.id, a.source, PLAYER) == slot)
             .map(|a| a.def.id);
         if let Some(id) = found {
             g.world.cancel_aura(PLAYER, id);
@@ -299,7 +295,7 @@ pub(crate) fn read_input(
 /// Keys and buttons while the options screen is open: they move through
 /// it, or (rebinding) become the new binding. None reach the game.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn menu_input(
+pub fn menu_input(
     g: &mut Game,
     keys: &ButtonInput<KeyCode>,
     mouse: &ButtonInput<MouseButton>,
@@ -390,7 +386,7 @@ pub(crate) fn menu_input(
             }
             Outcome::StyleChanged => {
                 let action = g.menu.action_style;
-                set_style(g, action, true);
+                (openhero_state::hooks().set_style)(g, action, true);
             }
             Outcome::PlayerChanged => {
                 switch_test_player(
@@ -417,16 +413,16 @@ pub(crate) fn menu_input(
             Outcome::AreaChanged => {}
             Outcome::OpenCreator => {
                 close_menu(g);
-                commands.insert_resource(creator::CreatorRequest);
+                commands.insert_resource(openhero_state::CreatorRequest);
                 return;
             }
             Outcome::OpenSpawner => {
                 close_menu(g);
-                commands.insert_resource(spawner::OpenRequest);
+                commands.insert_resource(openhero_state::OpenRequest);
                 return;
             }
             Outcome::RemoveEnemies => {
-                commands.insert_resource(spawner::RemoveRequest);
+                commands.insert_resource(openhero_state::RemoveRequest);
             }
             // The cloth step reads the setting from the menu every frame.
             Outcome::ClothChanged | Outcome::SimPopChanged => {}
@@ -454,12 +450,10 @@ pub(crate) fn menu_input(
                 commands.insert_resource(LoadoutRequest);
             }
             Outcome::HudLayoutChanged => {
-                #[cfg(feature = "flash_hud")]
-                commands.insert_resource(flash::LayoutRequest(g.menu.hud_profile));
+                (openhero_state::hooks().request_hud_layout)(commands, g.menu.hud_profile);
             }
             Outcome::HudScaleChanged => {
-                #[cfg(feature = "flash_hud")]
-                commands.insert_resource(flash::ScaleRequest(g.menu.hud_scale_value()));
+                (openhero_state::hooks().request_hud_scale)(commands, g.menu.hud_scale_value());
             }
             Outcome::Stay => {}
         }
@@ -467,7 +461,7 @@ pub(crate) fn menu_input(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn swap_player_model(
+pub fn swap_player_model(
     mut commands: Commands,
     mut players: Option<ResMut<TestPlayers>>,
     mut builder: Option<ResMut<TestBodyBuilder>>,
@@ -492,31 +486,9 @@ pub(crate) fn swap_player_model(
     );
 }
 
-/// The Preferences story button: the class's story starts in this run with
-/// the chosen body.
-pub(crate) fn restart_into_story(
-    mut commands: Commands,
-    mut game: ResMut<Game>,
-    request: Res<story::StoryTestRequest>,
-    players: Option<Res<TestPlayers>>,
-) {
-    let class = request.0;
-    commands.remove_resource::<story::StoryTestRequest>();
-    // The class's own fighting kit, kept for later runs too.
-    let loadout = story::loadout_of_class(class);
-    if let Some(i) = input::options::LOADOUTS
-        .iter()
-        .position(|(key, _)| *key == loadout)
-    {
-        game.menu.gameplay.loadout = i;
-        game.menu.gameplay.discipline = 0;
-        save_gameplay(&mut game);
-    }
-    let player = players.as_deref().and_then(TestPlayers::record);
-    story::start_in_process(&mut commands, &mut game, class, player);
-}
 
-pub(crate) fn handle_open_picker(
+
+pub fn handle_open_picker(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
     mut game: ResMut<Game>,
@@ -526,7 +498,7 @@ pub(crate) fn handle_open_picker(
 }
 
 /// The test area (the bounty hunter's ship), loaded in this run.
-pub(crate) fn restart_test_area(
+pub fn restart_test_area(
     mut commands: Commands,
     mut game: ResMut<Game>,
     players: Option<Res<TestPlayers>>,
@@ -540,7 +512,7 @@ pub(crate) fn restart_test_area(
 // One body swap's job: the record, the two body resources, and the asset
 // collections it fills.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn switch_test_player(
+pub fn switch_test_player(
     commands: &mut Commands,
     players: Option<&mut TestPlayers>,
     builder: Option<&mut TestBodyBuilder>,
@@ -625,7 +597,7 @@ pub(crate) fn switch_test_player(
 /// quits once there is nothing to clear.
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn picker(
+pub fn picker(
     mut commands: Commands,
     picker: Option<ResMut<viewer::chooser::Picker>>,
     area_play: Option<Res<AreaPlay>>,
@@ -706,7 +678,7 @@ pub(crate) fn picker(
                 if area_play.is_some() {
                     let name = area.name;
                     commands.queue(move |world: &mut bevy::ecs::world::World| {
-                        crate::area_switch::switch_area(world, choice, Some(name));
+                        viewer_area::area_switch::switch_area(world, choice, Some(name));
                     });
                 } else {
                     begin_load(&mut commands, &drawn, choice, Some(&area.name));
@@ -735,7 +707,7 @@ pub(crate) fn picker(
             if area_play.is_some() {
                 let name = area.name;
                 commands.queue(move |world: &mut bevy::ecs::world::World| {
-                    crate::area_switch::switch_area(world, choice, Some(name));
+                    viewer_area::area_switch::switch_area(world, choice, Some(name));
                 });
             } else {
                 begin_load(&mut commands, &drawn, choice, Some(&area.name));
@@ -749,7 +721,7 @@ pub(crate) fn picker(
 /// Changes to the bounty hunter's ship as a test scene, without starting
 /// the program again: the player keeps their look, as a bounty hunter, and
 /// the ship opens clean (no conversation or screenshot run carried over).
-pub(crate) fn switch_to_bounty_hunter(
+pub fn switch_to_bounty_hunter(
     commands: &mut Commands,
     g: &mut Game,
     players: Option<&TestPlayers>,
@@ -768,33 +740,32 @@ pub(crate) fn switch_to_bounty_hunter(
         viewer::run_env::remove(key);
     }
     g.menu.note = "Loading the bounty hunter ship...".into();
-    let choice = crate::area_stream::AreaChoice {
+    let choice = viewer_area::area_stream::AreaChoice {
         id: BOUNTY_HUNTER_SHIP.to_string(),
         spawn: None,
     };
     commands.queue(move |world: &mut bevy::ecs::world::World| {
-        crate::area_switch::switch_area(world, choice, Some("the bounty hunter's ship".into()));
+        viewer_area::area_switch::switch_area(world, choice, Some("the bounty hunter's ship".into()));
     });
     true
 }
 
-pub(crate) fn close_menu(g: &mut Game) {
+pub fn close_menu(g: &mut Game) {
     g.menu.open = false;
     if std::mem::take(&mut g.menu.dirty) {
-        save_profiles(g);
+        (openhero_state::hooks().save_profiles)(g);
     }
 }
 
 /// Whether an NPC is a taxi pad's droid: a creature spawner named for its
 /// pad (`taxi_<area>_<place>_pad`).
-pub(crate) fn is_taxi_droid(n: &Npc) -> bool {
+pub fn is_taxi_droid(n: &Npc) -> bool {
     n.name.to_ascii_lowercase().starts_with("taxi")
         || n.record.to_ascii_lowercase().contains(".taxi")
 }
 
 /// A taxi droid within interaction reach: the one the player clicked, or
 /// else the nearest.
-#[cfg(feature = "flash_hud")]
 fn near_taxi_droid(g: &Game) -> Option<&Npc> {
     let me = g.world.unit(PLAYER)?;
     let reach = (viewer::tune::Talk::current().interact_reach * 100.0) as i64;
@@ -819,11 +790,11 @@ fn near_taxi_droid(g: &Game) -> Option<&Npc> {
 /// The nearest conversational spawner anchor within interaction reach.
 /// A destroyable object's model, by its spawner's place (metres): hidden
 /// once the player has destroyed it ([`hide_destroyed`]).
-pub(crate) use openhero_state::DestroyablePart;
+pub use openhero_state::DestroyablePart;
 
 /// Takes the models of the objects the player destroyed or harvested out of
 /// the scene, and restores them if removed from `destroyed_spots` on respawn.
-pub(crate) fn hide_destroyed(
+pub fn hide_destroyed(
     game: Res<Game>,
     mut parts: Query<(&DestroyablePart, &mut Visibility)>,
     mut seen: Local<usize>,
@@ -846,14 +817,14 @@ pub(crate) fn hide_destroyed(
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct GatheringRespawn {
+pub struct GatheringRespawn {
     pub id: u64,
     pub spot: [f32; 3],
     pub respawn_at_ms: u64,
 }
 
 #[derive(Default)]
-pub(crate) struct GatheringRuntime {
+pub struct GatheringRuntime {
     pub area: String,
     pub rules_loaded: bool,
     pub rules: swtor_world::crafting::CraftingRules,
@@ -862,7 +833,7 @@ pub(crate) struct GatheringRuntime {
     pub seed: u64,
 }
 
-pub(crate) fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRuntime) {
+pub fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRuntime) {
     let now = g.world.now;
     let mut i = 0;
     while i < gathering.respawns.len() {
@@ -879,7 +850,7 @@ pub(crate) fn tick_gathering_respawns(g: &mut Game, gathering: &mut GatheringRun
     }
 }
 
-pub(crate) fn harvest_gathering_node(
+pub fn harvest_gathering_node(
     g: &mut Game,
     gathering: &mut GatheringRuntime,
     id: u64,
@@ -888,11 +859,7 @@ pub(crate) fn harvest_gathering_node(
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
     items: &swtor_world::item_catalog::ItemCatalog,
-    install: Option<&tor_vfs::Install>,
-    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
-    #[cfg(feature = "flash_hud")] mut inventory: Option<
-        &mut crate::flash::inventory_ui::PlayerInventory,
-    >,
+    commands: Option<&mut Commands>,
 ) -> Vec<String> {
     if !gathering.rules_loaded {
         gathering.rules = swtor_world::crafting::CraftingRules::load(std::path::Path::new(
@@ -919,14 +886,11 @@ pub(crate) fn harvest_gathering_node(
     let mut granted_fqns = Vec::with_capacity(rolled.len());
     for entry in rolled {
         granted_fqns.push(entry.fqn.clone());
-        #[cfg(feature = "flash_hud")]
-        if let (Some(bag), Some(inst), Some(cat)) =
-            (inventory.as_deref_mut(), install, catalog)
-        {
-            let _ = crate::loot::put_in_bag(bag, inst, cat, &entry.fqn);
-        }
-        #[cfg(not(feature = "flash_hud"))]
-        let _ = (install, catalog);
+    }
+    if !granted_fqns.is_empty()
+        && let Some(commands) = commands
+    {
+        (openhero_state::hooks().grant_bag_items)(commands, granted_fqns.clone());
     }
 
     if let Some(dir) = settings_dir {
@@ -962,53 +926,13 @@ pub(crate) fn harvest_gathering_node(
     granted_fqns
 }
 
-#[cfg(feature = "flash_hud")]
-pub(crate) fn push_mail_hud_sync(
-    thread: &flash_hud::HudThread,
-    inbox: &swtor_world::mail::MailInbox,
-    open_window: Option<bool>,
-) {
-    use flash_hud::Value;
-
-    let unread = inbox.unread_count() as f64;
-    let has_unread = inbox.has_unread();
-    thread.invoke(
-        "toggleMailIndicator",
-        vec![
-            Value::Bool(has_unread),
-            Value::Number(unread),
-            Value::Bool(open_window.unwrap_or(false)),
-        ],
-    );
-
-    if let Some(open) = open_window {
-        thread.invoke("setShowMailWindow", vec![Value::Bool(open)]);
-        if open {
-            let mut args = Vec::with_capacity(inbox.messages.len() * 9);
-            for msg in &inbox.messages {
-                let flags = if msg.read { 1.0 } else { 0.0 };
-                args.push(Value::Number(msg.id as f64));
-                args.push(Value::Number(flags));
-                args.push(Value::Number(0.0)); // age
-                args.push(Value::Number(30.0)); // expireTime (days)
-                args.push(Value::Number(msg.unclaimed_attachment_count() as f64));
-                args.push(Value::Number(msg.unclaimed_credits() as f64));
-                args.push(Value::String(msg.sender.clone()));
-                args.push(Value::String(msg.subject.clone()));
-                args.push(Value::Bool(false)); // disabledFlag
-            }
-            thread.invoke("setMailHeaders", args);
-        }
-    }
-}
-
-pub(crate) fn interact_mailbox(
+pub fn interact_mailbox(
     g: &mut Game,
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
     install: Option<&tor_vfs::Install>,
     catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
-    #[cfg(feature = "flash_hud")] overlay: Option<&crate::flash::Overlay>,
+    commands: Option<&mut Commands>,
 ) {
     let mut inbox = settings_dir
         .and_then(|dir| swtor_world::mail::MailInbox::load(dir, char_id).ok())
@@ -1056,9 +980,8 @@ pub(crate) fn interact_mailbox(
         inbox.unread_count()
     ));
 
-    #[cfg(feature = "flash_hud")]
-    if let Some(ov) = overlay {
-        push_mail_hud_sync(&ov.thread, &inbox, Some(true));
+    if let Some(commands) = commands {
+        (openhero_state::hooks().open_mailbox_hud)(commands, inbox);
     }
 }
 
@@ -1066,7 +989,7 @@ pub(crate) fn interact_mailbox(
 /// the player use or destroy them, as SWTOR offers them only then; one
 /// destroyed stays out of use. Looked at again when the log or the area's
 /// objects change.
-pub(crate) fn mission_objects_usable(
+pub fn mission_objects_usable(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     mut last: Local<Option<(sim::quests::Log, usize)>>,
@@ -1103,7 +1026,7 @@ pub(crate) fn mission_objects_usable(
 fn set_door_colliders_active(
     walk: &mut Walk,
     item: &play::interact::Interactable,
-    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+    door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
 ) {
     if let Some(col_idx) = item.collider_index {
         std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
@@ -1116,11 +1039,11 @@ fn set_door_colliders_active(
     }
 }
 
-pub(crate) fn toggle_door_at(
+pub fn toggle_door_at(
     g: &mut Game,
     walk: &mut Walk,
     idx: usize,
-    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+    door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
 ) {
     let Some(item) = g.interactables.get_mut(idx) else {
         return;
@@ -1134,7 +1057,7 @@ pub(crate) fn toggle_door_at(
     g.log.push(format!("{state} {}", item.name));
 }
 
-pub(crate) fn apply_state_string_to_interactable(
+pub fn apply_state_string_to_interactable(
     item: &mut play::interact::Interactable,
     state: &str,
     can_unlock: bool,
@@ -1162,24 +1085,24 @@ pub(crate) fn apply_state_string_to_interactable(
     }
 }
 
-pub(crate) fn sync_hydra_placeable_states(
+pub fn sync_hydra_placeable_states(
     g: &mut Game,
     walk: &mut Walk,
-    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
-    unlock_scripts: Option<&crate::area_stream::AreaDoorUnlockScripts>,
+    door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
+    unlock_scripts: Option<&viewer_area::area_stream::AreaDoorUnlockScripts>,
 ) {
     for item in &mut g.interactables {
-        let state = crate::hydra_runner::placeable_state(&item.record).or_else(|| {
+        let state = viewer_area::hydra_runner::placeable_state(&item.record).or_else(|| {
             item.record
                 .rsplit('.')
                 .next()
-                .and_then(crate::hydra_runner::placeable_state)
+                .and_then(viewer_area::hydra_runner::placeable_state)
         });
         let Some(state) = state else {
             continue;
         };
         let can_unlock = unlock_scripts.is_some_and(|u| {
-            crate::area_stream::door_has_unlock_script(&u.0, &item.record, &item.name)
+            viewer_area::area_stream::door_has_unlock_script(&u.0, &item.record, &item.name)
         });
         apply_state_string_to_interactable(item, &state, can_unlock);
         set_door_colliders_active(walk, item, door_colliders);
@@ -1192,7 +1115,7 @@ fn use_near_object(
     g: &mut Game,
     missions: Option<&swtor_world::quests::Missions>,
     walk: &mut Walk,
-    door_colliders: Option<&crate::area_stream::DynamicDoorColliders>,
+    door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
     shared_install: Option<&viewer::SharedInstall>,
     shared_catalog: Option<&viewer::SharedCatalog>,
 ) {
@@ -1236,7 +1159,7 @@ fn use_near_object(
     };
     if let (Some(install), Some(catalog)) = (shared_install, shared_catalog) {
         let area_id = current_area_id();
-        crate::object_scripts::run_on_interact(&record, &area_id, &install.0, &catalog.0, Some(pos));
+        (openhero_state::hooks().run_on_interact)(&record, &area_id, &install.0, &catalog.0, Some(pos));
     }
     if channel_ms > 0 {
         g.interact_channel = Some(play::interact::InteractChannel::start(
@@ -1258,14 +1181,14 @@ fn use_near_object(
 static PENDING_VENDOR_OPENS: std::sync::Mutex<Option<Npc>> = std::sync::Mutex::new(None);
 
 /// Enqueues a vendor NPC whose shop window should open on the next HUD sync.
-pub(crate) fn request_vendor_open(npc: Npc) {
+pub fn request_vendor_open(npc: Npc) {
     if let Ok(mut slot) = PENDING_VENDOR_OPENS.lock() {
         *slot = Some(npc);
     }
 }
 
 /// Takes any pending vendor NPC request for the HUD vendor module to open.
-pub(crate) fn take_vendor_open() -> Option<Npc> {
+pub fn take_vendor_open() -> Option<Npc> {
     PENDING_VENDOR_OPENS
         .lock()
         .ok()
@@ -1274,13 +1197,13 @@ pub(crate) fn take_vendor_open() -> Option<Npc> {
 
 /// Returns true when interacting with `npc` should open a vendor shop rather
 /// than dialogue.
-pub(crate) fn npc_opens_vendor(_g: &Game, npc: &Npc) -> bool {
+pub fn npc_opens_vendor(_g: &Game, npc: &Npc) -> bool {
     !npc.vendor_packages.is_empty()
         && !is_taxi_droid(npc)
-        && !story::has_pending_intro(&npc.name)
+        && !(openhero_state::hooks().has_pending_intro)(&npc.name)
 }
 
-pub(crate) fn near_npc(g: &Game) -> Option<&Npc> {
+pub fn near_npc(g: &Game) -> Option<&Npc> {
     let me = g.world.unit(PLAYER)?;
     // The sim counts in centimetres.
     let reach = (viewer::tune::Talk::current().interact_reach * 100.0) as i64;
@@ -1323,14 +1246,14 @@ pub(crate) fn near_npc(g: &Game) -> Option<&Npc> {
 /// press and release with the mouse kept still: a drag turns the camera and
 /// picks nothing, as in SWTOR.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn click_target(
+pub fn click_target(
     mut game: ResMut<Game>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     mut press_left: Local<Option<f32>>,
     mut press_right: Local<Option<f32>>,
     mut walk: ResMut<Walk>,
-    door_colliders: Option<Res<crate::area_stream::DynamicDoorColliders>>,
+    door_colliders: Option<Res<viewer_area::area_stream::DynamicDoorColliders>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
 ) {
@@ -1629,8 +1552,7 @@ pub(crate) fn click_target(
                             g.used_object = Some(id);
                         } else if item.kind == play::interact::InteractableKind::Taxi {
                             // SWTOR's taxi window (`taxi`).
-                            #[cfg(feature = "flash_hud")]
-                            crate::taxi::use_pad(item.position);
+                            (openhero_state::hooks().use_taxi_pad)(item.position);
                             g.log.push(format!("used {}", item.name));
                         } else {
                             g.used_object = Some(item.id);
@@ -1657,7 +1579,7 @@ pub(crate) fn click_target(
 /// Where a test script puts the pointer for hovering, as a fraction of the
 /// window (`OPENHERO_CHARSELECT_SCRIPT`'s `mouse:x,y`), without moving the
 /// real one.
-pub(crate) static SCRIPT_POINTER: std::sync::Mutex<Option<Vec2>> = std::sync::Mutex::new(None);
+pub static SCRIPT_POINTER: std::sync::Mutex<Option<Vec2>> = std::sync::Mutex::new(None);
 
 /// What the mouse is over, for the hover glow (`hover_glow`).
 static HOVERED: std::sync::Mutex<Option<Pick>> = std::sync::Mutex::new(None);
@@ -1669,86 +1591,26 @@ fn set_hovered(pick: Option<Pick>) {
 }
 
 /// What the mouse is over now.
-pub(crate) fn hovered() -> Option<Pick> {
+pub fn hovered() -> Option<Pick> {
     HOVERED.lock().ok().and_then(|h| *h)
 }
 
 /// What a click picked.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Pick {
+pub enum Pick {
     Unit(EntityId),
     Corpse(EntityId),
     Npc(usize),
     Interactable(usize),
 }
 
-pub(crate) use openhero_state::QuestIndex;
+pub use openhero_state::QuestIndex;
 
-/// Read the install's missions while the area's loading screen is up, so a
-/// fight's first kill does not pay for it. The world's own log is read here
-/// too, because a mission's step is what a conversation's start asks for.
-pub(crate) fn prepare_missions(
-    mut index: ResMut<QuestIndex>,
-    mut stories: ResMut<story::StoryIndex>,
-    mut game: ResMut<Game>,
-    install: Option<Res<viewer::SharedInstall>>,
-    catalog: Option<Res<viewer::SharedCatalog>>,
-    mut settled: Local<bool>,
-) {
-    let (Some(install), Some(catalog)) = (install, catalog) else {
-        return;
-    };
-    // The install's missions are read on a worker thread, so the area behind
-    // the loading screen is not waiting on them; the story's links too,
-    // which a mission turned in reads for what comes next.
-    index.start(install.0.clone(), catalog.0.clone());
-    if index.loaded().is_some() {
-        stories.start(install.0.clone(), catalog.0.clone());
-    }
-    if game.world.quests.is_empty() {
-        *settled = false;
-        if let Some(text) = story::quests_path().and_then(|p| std::fs::read_to_string(p).ok()) {
-            let (log, bad) = sim::quests::Log::from_text(&text);
-            game.world.quests = log;
-            for line in bad {
-                game.log.push(format!("quests.txt: can't read {line:?}"));
-            }
-        }
-    }
-    // Once per log, as soon as the missions are read: a character's log
-    // saved with missions at their empty first step is mended. Not in a
-    // demo run, whose quest-step setting puts them there on purpose.
-    if *settled || game.world.quests.is_empty() {
-        return;
-    }
-    if viewer_talk::quest_step_override().is_some() {
-        *settled = true;
-        return;
-    }
-    let Some(missions) = index.loaded() else {
-        return;
-    };
-    *settled = true;
-    let changed = missions.settle(&mut game.world.quests);
-    if changed.is_empty() {
-        return;
-    }
-    for (quest, step) in &changed {
-        let title = missions.get(*quest).map_or("?", |m| m.label());
-        let line = match step {
-            Some(step) => {
-                format!("quest log: {title} was at its empty first step; now step {step}")
-            }
-            None => format!("quest log: {title} was never given (empty first step); taken out"),
-        };
-        info!("{line}");
-    }
-    story::save_quests(&mut game);
-}
+
 
 /// One death or interaction applied to the player's quest log, with a line
 /// for each task finished, step reached or mission completed.
-pub(crate) fn tick_missions(
+pub fn tick_missions(
     g: &mut Game,
     record: &str,
     interaction: bool,
@@ -1763,7 +1625,8 @@ pub(crate) fn tick_missions(
         // The saved log lives beside the settings, as it does for a
         // conversation, and is read here when no conversation opened first.
         if g.world.quests.is_empty()
-            && let Some(text) = story::quests_path().and_then(|p| std::fs::read_to_string(p).ok())
+            && let Some(text) =
+            (openhero_state::hooks().quests_path)().and_then(|p| std::fs::read_to_string(p).ok())
         {
             let (log, bad) = sim::quests::Log::from_text(&text);
             g.world.quests = log;
@@ -1804,13 +1667,13 @@ pub(crate) fn tick_missions(
     let changed = !changes.is_empty();
     report_mission_changes(g, missions, changes);
     if changed {
-        story::save_quests(g);
+        (openhero_state::hooks().save_quests)(g);
     }
 }
 
 static CURRENT_AREA_ID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-pub(crate) fn set_current_area_id(area_id: &str) {
+pub fn set_current_area_id(area_id: &str) {
     if let Ok(mut current) = CURRENT_AREA_ID.lock()
         && *current != area_id
     {
@@ -1830,13 +1693,13 @@ const NPC_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a24;
 const ENC_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a26;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum EncounterKey {
+pub enum EncounterKey {
     Group(u32),
     Fqn(String),
 }
 
 #[derive(Default)]
-pub(crate) struct CombatHydraState {
+pub struct CombatHydraState {
     area: String,
     spawned_units: std::collections::HashSet<EntityId>,
     engaged_units: std::collections::HashSet<EntityId>,
@@ -1844,14 +1707,14 @@ pub(crate) struct CombatHydraState {
     cleared_encounters: std::collections::HashSet<EncounterKey>,
 }
 
-fn actor_context_for_unit(g: &Game, who: EntityId, instigator: Option<&str>) -> crate::hydra_runner::ActorContext {
+fn actor_context_for_unit(g: &Game, who: EntityId, instigator: Option<&str>) -> viewer_area::hydra_runner::ActorContext {
     let self_actor = g
         .foe_spawners
         .get(&who)
         .map(|(spn, _)| spn.clone())
         .or_else(|| g.foe_records.get(&who).cloned());
     let self_pos = g.world.unit(who).map(|u| to_bevy(u.position).to_array());
-    crate::hydra_runner::ActorContext {
+    viewer_area::hydra_runner::ActorContext {
         self_actor: self_actor.clone(),
         object_self: self_actor,
         instigator: instigator.map(str::to_string),
@@ -2043,7 +1906,7 @@ fn spawner_matches_encounter(
     })
 }
 
-pub(crate) fn encounter_has_remaining_members(
+pub fn encounter_has_remaining_members(
     g: &Game,
     pending_npcs: &[viewer::model::Spawner],
     pending_enemies: Option<&crate::armory::PendingAreaEnemies>,
@@ -2151,7 +2014,7 @@ fn collect_change_hydra_hooks(
 
 /// The log lines for what a kill, an interaction or an arrival did to the
 /// player's missions.
-pub(crate) fn report_mission_changes(
+pub fn report_mission_changes(
     g: &mut Game,
     missions: &swtor_world::quests::Missions,
     changes: Vec<swtor_world::quests::Change>,
@@ -2161,19 +2024,19 @@ pub(crate) fn report_mission_changes(
 }
 
 /// Same as [`report_mission_changes`], with an explicit area id for Hydra hooks.
-pub(crate) fn report_mission_changes_in_area(
+pub fn report_mission_changes_in_area(
     g: &mut Game,
     missions: &swtor_world::quests::Missions,
     changes: Vec<swtor_world::quests::Change>,
     area_id: &str,
 ) {
     for (script, hook) in collect_change_hydra_hooks(missions, &changes) {
-        let ctx = crate::hydra_runner::ActorContext {
+        let ctx = viewer_area::hydra_runner::ActorContext {
             instigator: Some("player".to_string()),
             phase_owner: Some("player".to_string()),
             ..Default::default()
         };
-        crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
+        viewer_area::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
     }
     for change in changes {
         let label = |mission| missions.by_index(mission).map_or("?", |m| m.label());
@@ -2204,7 +2067,7 @@ pub(crate) fn report_mission_changes_in_area(
                 info!("{line}");
                 g.log.push(line);
                 if let Some(m) = missions.by_index(mission) {
-                    crate::story::complete_mission_reward(g, m, missions, (0, 0));
+                    (openhero_state::hooks().complete_mission_reward)(g, m, missions, (0, 0));
                 }
                 continue;
             }
@@ -2217,11 +2080,11 @@ pub(crate) fn report_mission_changes_in_area(
 /// The Interact action opens the nearest spawner's conversation when the
 /// player is close enough. No name is assumed: the area load follows the
 /// spawner -> NPC -> conversation fields and keeps the resulting spec.
-pub(crate) fn interact(
+pub fn interact(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     mut walk: ResMut<Walk>,
-    door_colliders: Option<Res<crate::area_stream::DynamicDoorColliders>>,
+    door_colliders: Option<Res<viewer_area::area_stream::DynamicDoorColliders>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
@@ -2267,7 +2130,7 @@ pub(crate) fn interact(
                                 (shared_install.as_deref(), shared_catalog.as_deref())
                             {
                                 let area_id = current_area_id();
-                                crate::object_scripts::run_on_interact(
+                                (openhero_state::hooks().run_on_interact)(
                                     &record,
                                     &area_id,
                                     &install.0,
@@ -2290,8 +2153,7 @@ pub(crate) fn interact(
                                 toggle_door_at(&mut game, &mut walk, i, door_colliders.as_deref());
                                 game.used_object = Some(id);
                             } else if kind == play::interact::InteractableKind::Taxi {
-                                #[cfg(feature = "flash_hud")]
-                                crate::taxi::use_pad(pos);
+                                (openhero_state::hooks().use_taxi_pad)(pos);
                                 game.log.push(format!("used {name}"));
                             } else {
                                 game.used_object = Some(id);
@@ -2306,8 +2168,7 @@ pub(crate) fn interact(
     }
     // A taxi's droid opens the taxi window, as using its pad does: the
     // clicked one first, else one in reach when nobody there talks.
-    #[cfg(feature = "flash_hud")]
-    {
+    if openhero_state::hooks().flash_hud_compiled {
         let picked = game.picked_npc.and_then(|i| game.npcs.get(i));
         let droid = near_taxi_droid(&game)
             .filter(|d| picked.is_some_and(|p| p.record == d.record) || near_npc(&game).is_none())
@@ -2317,7 +2178,7 @@ pub(crate) fn interact(
                 (shared_install.as_deref(), shared_catalog.as_deref())
             {
                 let area_id = current_area_id();
-                let ctx = crate::hydra_runner::ActorContext {
+                let ctx = viewer_area::hydra_runner::ActorContext {
                     self_actor: Some(record.clone()),
                     object_self: Some(record.clone()),
                     instigator: Some("player".to_string()),
@@ -2326,7 +2187,7 @@ pub(crate) fn interact(
                     ..Default::default()
                 };
                 for script in npc_hydra_scripts(&install.0, &catalog.0, &record) {
-                    crate::hydra_runner::enqueue_event(
+                    viewer_area::hydra_runner::enqueue_event(
                         &script,
                         "On Interact",
                         &area_id,
@@ -2335,7 +2196,7 @@ pub(crate) fn interact(
                     );
                 }
             }
-            crate::taxi::use_pad(at);
+            (openhero_state::hooks().use_taxi_pad)(at);
             game.log.push(format!("used {name}"));
             return;
         }
@@ -2357,7 +2218,7 @@ pub(crate) fn interact(
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
     {
         let area_id = current_area_id();
-        let ctx = crate::hydra_runner::ActorContext {
+        let ctx = viewer_area::hydra_runner::ActorContext {
             self_actor: Some(npc.record.clone()),
             object_self: Some(npc.record.clone()),
             instigator: Some("player".to_string()),
@@ -2366,7 +2227,7 @@ pub(crate) fn interact(
             ..Default::default()
         };
         for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
-            crate::hydra_runner::enqueue_event(
+            viewer_area::hydra_runner::enqueue_event(
                 &script,
                 "On Interact",
                 &area_id,
@@ -2377,7 +2238,7 @@ pub(crate) fn interact(
     }
     // A story intro the player left part way starts over from its
     // beginning, as SWTOR's do.
-    if story::reopen_intro(
+    if (openhero_state::hooks().reopen_intro)(
         &mut game,
         &npc.name,
         shared_install.as_deref().map(|s| &*s.0),
@@ -2400,14 +2261,14 @@ pub(crate) fn interact(
         if !changes.is_empty() {
             info!("missions: greeted {}: {changes:?}", npc.record);
             report_mission_changes(&mut game, missions, changes);
-            story::save_quests(&mut game);
+            (openhero_state::hooks().save_quests)(&mut game);
         }
     }
     // Fire `On Converse` immediately before dialogue begins (spec §4.2).
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
     {
         let area_id = current_area_id();
-        let ctx = crate::hydra_runner::ActorContext {
+        let ctx = viewer_area::hydra_runner::ActorContext {
             self_actor: Some(npc.record.clone()),
             object_self: Some(npc.record.clone()),
             instigator: Some("player".to_string()),
@@ -2416,7 +2277,7 @@ pub(crate) fn interact(
             ..Default::default()
         };
         for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
-            crate::hydra_runner::enqueue_event(
+            viewer_area::hydra_runner::enqueue_event(
                 &script,
                 "On Converse",
                 &area_id,
@@ -2444,7 +2305,7 @@ pub(crate) fn interact(
             shared_install.as_deref().map(|s| &s.0),
             shared_catalog.as_deref().map(|c| &c.0),
         );
-        story::save_quests(&mut game);
+        (openhero_state::hooks().save_quests)(&mut game);
     }
 }
 
@@ -2469,7 +2330,7 @@ fn player_is_cced(g: &Game) -> bool {
 
 /// Classifies the player's loaded abilities into `play::bar::UmbrellaRole`s and
 /// builds a starter Dual 5+1 layout whenever the bar pool is empty or stale.
-pub(crate) fn ensure_action_bars_populated(g: &mut Game) {
+pub fn ensure_action_bars_populated(g: &mut Game) {
     let want_ids: Vec<AbilityId> = g.bar.iter().copied().collect();
     if !g.action_bar_pool.is_empty()
         && g.action_bar_pool.len() == want_ids.len()
@@ -2562,7 +2423,7 @@ fn sync_attack_charge_tunables(g: &mut Game) {
 }
 
 /// A frame's actions, as intents and camera changes.
-pub(crate) fn act(g: &mut Game, f: &Frame) {
+pub fn act(g: &mut Game, f: &Frame) {
     g.bar_keys.clear();
     let action_mode = g.rig.mode == Mode::Action && g.world.rules.action;
     let eso_dual_bar = action_mode
@@ -2586,10 +2447,10 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
                     if g.attack_charge.cancel().is_some() {
                         g.queued.push(Intent::HeavyChargeCancel);
                     }
-                    if let (Some(ui_ev), _) = crate::ui_sound::action_cue_events(
-                        crate::ui_sound::ActionSoundCue::BarSwapShift,
+                    if let (Some(ui_ev), _) = openhero_state::action_cue_events(
+                        openhero_state::ActionSoundCue::BarSwapShift,
                     ) {
-                        crate::ui_sound::request(ui_ev);
+                        viewer::ui_sound::request(ui_ev);
                     }
                     let side = match g.action_bars.active {
                         play::bar::BarSide::Front => "Front Bar",
@@ -2959,7 +2820,7 @@ pub(crate) fn act(g: &mut Game, f: &Frame) {
 /// turns to where it goes. The keys in the classic camera steer the way
 /// SWTOR's do (`play::steer`). In the action camera the body faces the
 /// camera, so a move toward the camera is a backpedal at its slower pace.
-pub(crate) fn steer(g: &mut Game, f: &Frame, dt: f32) {
+pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
     use play::steer::{Rates, local_move, steer as steer_keys};
     // Autoplay moves and turns the player itself, in the sim step.
     if g.menu.gameplay.autoplay && g.talk.is_none() {
@@ -3040,7 +2901,7 @@ pub(crate) fn steer(g: &mut Game, f: &Frame, dt: f32) {
 /// Ramping `loco_bearing` as a signed scalar at `body_turn_rate` deg/s (with
 /// a `1°` snap threshold) ensures `Q` ↔ `E` reversals sweep smoothly through
 /// `0°` (the front) without ever flipping backward.
-pub(crate) fn update_body_yaw(g: &mut Game, dt: f32) {
+pub fn update_body_yaw(g: &mut Game, dt: f32) {
     use std::f32::consts::{PI, TAU};
     let wrap = |a: f32| (a + PI).rem_euclid(TAU) - PI;
     let tuned = viewer::tune::Movement::current();
@@ -3073,7 +2934,7 @@ pub(crate) fn update_body_yaw(g: &mut Game, dt: f32) {
 
 /// When the player is next free to use an ability on the GCD: the end of
 /// the global cooldown or of a cast, whichever is later.
-pub(crate) fn busy_until(w: &World) -> u64 {
+pub fn busy_until(w: &World) -> u64 {
     w.unit(PLAYER).map_or(0, |u| {
         u.gcd_until.max(u.caster.activating.map_or(0, |a| a.ends))
     })
@@ -3082,7 +2943,7 @@ pub(crate) fn busy_until(w: &World) -> u64 {
 /// When the player is next free to use `p`. An ability off the global
 /// cooldown waits only for a cast or channel to end; the rest wait for the
 /// global cooldown too.
-pub(crate) fn busy_until_for(w: &World, p: Press) -> u64 {
+pub fn busy_until_for(w: &World, p: Press) -> u64 {
     match p {
         Press::Ability(id) if w.ability(id).is_some_and(|d| !d.on_gcd) => w
             .unit(PLAYER)
@@ -3096,7 +2957,7 @@ pub(crate) fn busy_until_for(w: &World, p: Press) -> u64 {
 /// the global cooldown or a cast for an ability on it, a cast alone for an
 /// ability off it (an interrupt pressed as a cast finishes). A ground
 /// ability goes straight to its reticle.
-pub(crate) fn press(g: &mut Game, p: Press) {
+pub fn press(g: &mut Game, p: Press) {
     if let Press::Ability(id) = p
         && g.world.ability(id).is_some_and(is_ground_ability)
     {
@@ -3149,7 +3010,7 @@ fn auto_target_for_attack(g: &mut Game, ability: AbilityId) -> Option<EntityId> 
 }
 
 /// Whether an ability is aimed at the ground rather than a unit.
-pub(crate) fn is_ground_ability(def: &sim::AbilityDef) -> bool {
+pub fn is_ground_ability(def: &sim::AbilityDef) -> bool {
     matches!(
         def.target_rule,
         sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
@@ -3212,7 +3073,7 @@ fn clamp_ground_point_to_ability(g: &Game, ability: AbilityId, mut pt: [f32; 3])
     pt
 }
 
-pub(crate) fn fire(g: &mut Game, p: Press) {
+pub fn fire(g: &mut Game, p: Press) {
     let ability = match p {
         Press::Ability(a) => Some(a),
         Press::Rotation => g.rotation.next(&g.world.view(PLAYER)),
@@ -3305,7 +3166,7 @@ pub(crate) fn fire(g: &mut Game, p: Press) {
 /// `QuickCastGround::On` is active in Action Mode), confirming on left click
 /// and cancelling on right click or Escape.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn ground_aim(
+pub fn ground_aim(
     mut game: ResMut<Game>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -3421,7 +3282,7 @@ pub(crate) fn ground_aim(
 /// Where an ability goes. The classic camera: the current target. The
 /// action camera: Target Focus / locked target, or the reticle's soft target
 /// if it is in the ability's reach, else full 3D free-aim along `rig.forward()`.
-pub(crate) fn aim_for(g: &Game, ability: AbilityId) -> Aim {
+pub fn aim_for(g: &Game, ability: AbilityId) -> Aim {
     if g.rig.mode == Mode::Classic {
         return Aim::None;
     }
@@ -3443,7 +3304,7 @@ pub(crate) fn aim_for(g: &Game, ability: AbilityId) -> Aim {
     }
 }
 
-pub(crate) fn candidates(w: &World) -> Vec<Candidate> {
+pub fn candidates(w: &World) -> Vec<Candidate> {
     let eye = w.unit(PLAYER).map(|me| {
         [
             me.position[0],
@@ -3480,7 +3341,7 @@ pub(crate) fn candidates(w: &World) -> Vec<Candidate> {
 
 /// The action camera's reticle picks the target, every frame (2-stage capsule
 /// raycast + magnetism cone with sticky decay and Target Focus priority).
-pub(crate) fn aim(mut game: ResMut<Game>, walk: Res<Walk>) {
+pub fn aim(mut game: ResMut<Game>, walk: Res<Walk>) {
     let g = &mut *game;
     if g.rig.mode != Mode::Action {
         return;
@@ -3508,7 +3369,7 @@ pub(crate) fn aim(mut game: ResMut<Game>, walk: Res<Walk>) {
 /// The Autoplay option's turn: the autopilot (`sim::autopilot`) picks the
 /// player's target, walks the player into reach and uses the ability the
 /// player's rotation suggests, through the same intents the keys make.
-pub(crate) fn autoplay(g: &mut Game, locked: bool) {
+pub fn autoplay(g: &mut Game, locked: bool) {
     let suggested = g.rotation.next(&g.world.view(PLAYER));
     let plan = sim::autopilot::plan(&g.world, PLAYER, suggested, g.basic);
     let current = g.world.unit(PLAYER).and_then(|u| u.target);
@@ -3539,20 +3400,20 @@ pub(crate) fn autoplay(g: &mut Game, locked: bool) {
 }
 
 /// How long a defeated practice-arena foe stays down before it comes back.
-pub(crate) const PRACTICE_RESPAWN_MS: u64 = 5_000;
+pub const PRACTICE_RESPAWN_MS: u64 = 5_000;
 
 /// How long after its death a world mob encounter's foe comes back at its
 /// post. The game keeps this on its servers: a tuned estimate, not data.
-pub(crate) const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
+pub const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
 
-pub(crate) use openhero_state::{
+pub use openhero_state::{
     CORPSE_ABANDONED_MS, CORPSE_LOOTED_FADE_MS, CORPSE_UNLOOTED_MS, corpse_gone,
 };
 
 /// When a foe that died comes back, if ever: soon in the practice arena;
 /// in an area only a world mob encounter's foe, after its respawn time. A
 /// dynamic event's foe (or one without an encounter) stays gone.
-pub(crate) fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
+pub fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
     match (in_area, world_mob) {
         (false, _) => Some(PRACTICE_RESPAWN_MS),
         (true, true) => Some(WORLD_MOB_RESPAWN_MS),
@@ -3716,11 +3577,11 @@ fn use_animation(
 }
 
 #[derive(Default)]
-pub(crate) struct ResolvedAbilityCache {
+pub struct ResolvedAbilityCache {
     defs: std::collections::HashMap<(String, u8), Option<sim::AbilityDef>>,
 }
 
-pub(crate) fn is_kolto_interactable(item: &play::interact::Interactable) -> bool {
+pub fn is_kolto_interactable(item: &play::interact::Interactable) -> bool {
     let rec = item.record.to_ascii_lowercase();
     let name = item.name.to_ascii_lowercase();
     let abl = item
@@ -3731,7 +3592,7 @@ pub(crate) fn is_kolto_interactable(item: &play::interact::Interactable) -> bool
     rec.contains("kolto") || name.contains("kolto") || abl.contains("kolto")
 }
 
-pub(crate) fn channel_broken_by_damage(
+pub fn channel_broken_by_damage(
     interactables: &[play::interact::Interactable],
     target_id: u64,
     events: &[Event],
@@ -3801,7 +3662,7 @@ fn resolve_ability_def(
 /// and `def.auras` including `heal_on_apply` and aura HoT ticks) directly in
 /// `sim::World`, bypassing GCD/cost gates for Kolto stations and Hydra script
 /// ability dispatches. Returns `true` if any heal, periodic, or aura was applied.
-pub(crate) fn apply_ability_on_world(
+pub fn apply_ability_on_world(
     world: &mut sim::World,
     by: EntityId,
     target: EntityId,
@@ -4055,17 +3916,17 @@ impl sim::Sight for CollisionSight {
 
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step(
+pub fn step(
     mut game: ResMut<Game>,
     mut walk: ResMut<Walk>,
     (time, area_play): (Res<Time<Fixed>>, Option<Res<AreaPlay>>),
     keys: Res<ButtonInput<KeyCode>>,
     (pending, pending_npcs, pending_enemies, door_colliders, unlock_scripts): (
         Option<Res<PendingAreaBuild>>,
-        Option<Res<crate::area_stream::PendingAreaNpcs>>,
+        Option<Res<viewer_area::area_stream::PendingAreaNpcs>>,
         Option<Res<crate::armory::PendingAreaEnemies>>,
-        Option<Res<crate::area_stream::DynamicDoorColliders>>,
-        Option<Res<crate::area_stream::AreaDoorUnlockScripts>>,
+        Option<Res<viewer_area::area_stream::DynamicDoorColliders>>,
+        Option<Res<viewer_area::area_stream::AreaDoorUnlockScripts>>,
     ),
     mut asks: ResMut<driven::Asks>,
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
@@ -4076,11 +3937,7 @@ pub(crate) fn step(
         Option<ResMut<viewer_bodies::fx::ActionFxQueue>>,
     ),
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
-    (locked, mut index): (Res<driven::PlayerLocked>, ResMut<QuestIndex>),
-    #[cfg(feature = "flash_hud")]
-    mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
-    #[cfg(feature = "flash_hud")]
-    overlay: Option<Res<crate::flash::Overlay>>,
+    (locked, mut index, mut commands): (Res<driven::PlayerLocked>, ResMut<QuestIndex>, Commands),
     (shared_install, shared_catalog, armory): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
@@ -4124,7 +3981,7 @@ pub(crate) fn step(
     }
     let g = &mut *game;
     tick_gathering_respawns(g, &mut gathering);
-    let epoch = crate::hydra_runner::placeable_state_epoch();
+    let epoch = viewer_area::hydra_runner::placeable_state_epoch();
     if epoch != *placeable_epoch {
         *placeable_epoch = epoch;
         sync_hydra_placeable_states(
@@ -4273,7 +4130,7 @@ pub(crate) fn step(
         *post_step_events = 0;
     }
     if !defeated {
-        let requests = crate::hydra_runner::take_ability_requests();
+        let requests = viewer_area::hydra_runner::take_ability_requests();
         for (abl_record, target_record) in requests {
             execute_hydra_ability_request(
                 g,
@@ -4386,11 +4243,11 @@ pub(crate) fn step(
     {
         g.used_object = None;
         let from = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-        crate::area_exits::ask(id, from);
+        viewer_area::area_exits::ask(id, from);
     }
     // An elevator panel used: its window opens next frame.
     if let Some(id) = g.used_object
-        && crate::elevators::ask(id)
+        && viewer_area::elevators::ask(id)
     {
         g.used_object = None;
         let name = g
@@ -4418,7 +4275,7 @@ pub(crate) fn step(
         }
         if mailbox {
             let settings_dir = ::input::settings_dir();
-            let char_id = crate::story::current_toon()
+            let char_id = (openhero_state::hooks().current_toon)()
                 .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
             interact_mailbox(
                 g,
@@ -4426,8 +4283,7 @@ pub(crate) fn step(
                 &char_id,
                 shared_install.as_deref().map(|s| &*s.0),
                 shared_catalog.as_deref().map(|c| &*c.0),
-                #[cfg(feature = "flash_hud")]
-                overlay.as_deref(),
+                Some(&mut commands),
             );
         }
         if !chest && (use_ability.is_some() || kolto) {
@@ -4459,7 +4315,7 @@ pub(crate) fn step(
             }
             let item_catalog = gathering.item_catalog.take().unwrap_or_default();
             let settings_dir = ::input::settings_dir();
-            let char_id = crate::story::current_toon()
+            let char_id = (openhero_state::hooks().current_toon)()
                 .map_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
             harvest_gathering_node(
                 g,
@@ -4470,10 +4326,7 @@ pub(crate) fn step(
                 settings_dir.as_deref(),
                 &char_id,
                 &item_catalog,
-                shared_install.as_deref().map(|s| &*s.0),
-                shared_catalog.as_deref().map(|c| &*c.0),
-                #[cfg(feature = "flash_hud")]
-                inventory.as_deref_mut(),
+                Some(&mut commands),
             );
             gathering.item_catalog = Some(item_catalog);
             tick_missions(
@@ -4495,10 +4348,10 @@ pub(crate) fn step(
                     swtor_world::catalog::PLACEABLE_PROGRAM,
                 )
                 && let Some(script) =
-                    crate::hydra_runner::script_named(&install.0, &catalog.0, &script_fqn)
+                    viewer_area::hydra_runner::script_named(&install.0, &catalog.0, &script_fqn)
                 && script.event_named("On Loot").is_some()
             {
-                crate::hydra_runner::enqueue_custom(&script_fqn, "On Loot", area_id, false);
+                viewer_area::hydra_runner::enqueue_custom(&script_fqn, "On Loot", area_id, false);
             }
             g.loot_request = Some(crate::loot::chest_entity_id(id));
         }
@@ -4512,7 +4365,7 @@ pub(crate) fn step(
                 shared_catalog.as_deref(),
             ) {
                 (Some(missions), Some(install), Some(catalog)) => {
-                    crate::object_scripts::run_on_use(
+                    (openhero_state::hooks().run_on_use)(
                         g,
                         &record,
                         area_id,
@@ -4652,8 +4505,8 @@ pub(crate) fn step(
                     .unit(on)
                     .map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 if perfect {
-                    crate::ui_sound::play_action_cue(
-                        crate::ui_sound::ActionSoundCue::PerfectBlockChime,
+                    crate::play_action_cue(
+                        openhero_state::ActionSoundCue::PerfectBlockChime,
                         pos,
                         &mut combat_sounds,
                     );
@@ -4663,8 +4516,8 @@ pub(crate) fn step(
                         g.action_camera_shake_phase = 0.0;
                     }
                 } else {
-                    crate::ui_sound::play_action_cue(
-                        crate::ui_sound::ActionSoundCue::BlockClash,
+                    crate::play_action_cue(
+                        openhero_state::ActionSoundCue::BlockClash,
                         pos,
                         &mut combat_sounds,
                     );
@@ -4680,8 +4533,8 @@ pub(crate) fn step(
                     .unit(on)
                     .map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 if interrupted {
-                    crate::ui_sound::play_action_cue(
-                        crate::ui_sound::ActionSoundCue::BashInterruptChime,
+                    crate::play_action_cue(
+                        openhero_state::ActionSoundCue::BashInterruptChime,
                         pos,
                         &mut combat_sounds,
                     );
@@ -4691,8 +4544,8 @@ pub(crate) fn step(
                         g.action_camera_shake_phase = 0.0;
                     }
                 } else {
-                    crate::ui_sound::play_action_cue(
-                        crate::ui_sound::ActionSoundCue::BashHit,
+                    crate::play_action_cue(
+                        openhero_state::ActionSoundCue::BashHit,
                         pos,
                         &mut combat_sounds,
                     );
@@ -4712,8 +4565,8 @@ pub(crate) fn step(
                     .world
                     .unit(who)
                     .map_or(Vec3::ZERO, |u| to_bevy(u.position));
-                crate::ui_sound::play_action_cue(
-                    crate::ui_sound::ActionSoundCue::RollDodgeWhoosh,
+                crate::play_action_cue(
+                    openhero_state::ActionSoundCue::RollDodgeWhoosh,
                     pos,
                     &mut combat_sounds,
                 );
@@ -4723,8 +4576,8 @@ pub(crate) fn step(
                     .world
                     .unit(who)
                     .map_or(Vec3::ZERO, |u| to_bevy(u.position));
-                crate::ui_sound::play_action_cue(
-                    crate::ui_sound::ActionSoundCue::StaminaLowThud,
+                crate::play_action_cue(
+                    openhero_state::ActionSoundCue::StaminaLowThud,
                     pos,
                     &mut combat_sounds,
                 );
@@ -4734,8 +4587,8 @@ pub(crate) fn step(
                     .world
                     .unit(who)
                     .map_or(Vec3::ZERO, |u| to_bevy(u.position));
-                crate::ui_sound::play_action_cue(
-                    crate::ui_sound::ActionSoundCue::BreakFreeShatter,
+                crate::play_action_cue(
+                    openhero_state::ActionSoundCue::BreakFreeShatter,
                     pos,
                     &mut combat_sounds,
                 );
@@ -4963,13 +4816,13 @@ pub(crate) fn step(
             Event::Used { ability, .. } => format!("used {}", name_of(ability)),
             Event::Refused { by, ability, why } => {
                 if by == PLAYER {
-                    crate::ui_sound::request("play_gui_interface_error");
+                    viewer::ui_sound::request("play_gui_interface_error");
                 }
                 let loadouts = &input::options::LOADOUTS;
                 let loadout_key = loadouts[g.menu.gameplay.loadout.min(loadouts.len() - 1)].0;
                 let discipline = g.menu.gameplay.discipline_key();
                 let resource = kit_of(loadout_key, discipline).resource;
-                let reason = crate::hud_bridge::refusal_message(why, resource);
+                let reason = (openhero_state::hooks().refusal_message)(why, resource);
                 hud::format_refusal_banner(&name_of(ability), reason)
             }
             Event::Hit {
@@ -5220,7 +5073,7 @@ pub(crate) fn step(
                     g.soft.locked = false;
                 }
                 if who != PLAYER {
-                    crate::experience::grant_for_kill(g, &mut index, who);
+                    (openhero_state::hooks().grant_for_kill)(g, &mut index, who);
                 }
                 // A foe that a mission names advances the player's log.
                 if who != PLAYER
@@ -5316,14 +5169,14 @@ pub(crate) fn step(
                     .or_else(|| g.foe_records.get(&who).map(String::as_str));
                 let ctx = actor_context_for_unit(g, who, self_name);
                 for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                    crate::hydra_runner::enqueue_event(
+                    viewer_area::hydra_runner::enqueue_event(
                         &script,
                         "On Spawn",
                         area_id,
                         false,
                         ctx.clone(),
                     );
-                    crate::hydra_runner::enqueue_event(
+                    viewer_area::hydra_runner::enqueue_event(
                         &script,
                         "On Enter Idle",
                         area_id,
@@ -5369,14 +5222,14 @@ pub(crate) fn step(
                 let combat_ctx = actor_context_for_unit(g, who, Some("player"));
                 for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
                     // Spec §4.2: `On Exit Idle` fires immediately before `On Enter Combat`.
-                    crate::hydra_runner::enqueue_event(
+                    viewer_area::hydra_runner::enqueue_event(
                         &script,
                         "On Exit Idle",
                         area_id,
                         false,
                         idle_ctx.clone(),
                     );
-                    crate::hydra_runner::enqueue_event(
+                    viewer_area::hydra_runner::enqueue_event(
                         &script,
                         "On Enter Combat",
                         area_id,
@@ -5390,12 +5243,12 @@ pub(crate) fn step(
                     hydra_state.cleared_encounters.remove(&key);
                     if let Some(enc_fqn) = g.foe_spawners.get(&who).and_then(|(_, e)| e.as_deref())
                     {
-                        crate::hydra_runner::set_encounter_cleared(enc_fqn, false);
+                        viewer_area::hydra_runner::set_encounter_cleared(enc_fqn, false);
                     }
                     if let Some(enc_script) = encounter_hydra_script(&install.0, &catalog.0, g, who)
                     {
                         let enc_name = g.foe_spawners.get(&who).and_then(|(_, e)| e.clone());
-                        let enc_ctx = crate::hydra_runner::ActorContext {
+                        let enc_ctx = viewer_area::hydra_runner::ActorContext {
                             self_actor: enc_name.clone(),
                             object_self: enc_name,
                             instigator: Some("player".to_string()),
@@ -5403,7 +5256,7 @@ pub(crate) fn step(
                             self_pos: g.world.unit(who).map(|u| to_bevy(u.position).to_array()),
                             ..Default::default()
                         };
-                        crate::hydra_runner::enqueue_event(
+                        viewer_area::hydra_runner::enqueue_event(
                             &enc_script,
                             "On Encounter Aggro",
                             area_id,
@@ -5437,7 +5290,7 @@ pub(crate) fn step(
                     };
                     let ctx = actor_context_for_unit(g, who, instigator);
                     for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                        crate::hydra_runner::enqueue_event(
+                        viewer_area::hydra_runner::enqueue_event(
                             &script,
                             "On Perceive",
                             area_id,
@@ -5464,7 +5317,7 @@ pub(crate) fn step(
                         };
                         let ctx = actor_context_for_unit(g, on, instigator);
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, on) {
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Damaged",
                                 area_id,
@@ -5475,7 +5328,7 @@ pub(crate) fn step(
                         if let Some(enc_script) =
                             encounter_hydra_script(&install.0, &catalog.0, g, on)
                         {
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &enc_script,
                                 "On Damaged",
                                 area_id,
@@ -5506,27 +5359,27 @@ pub(crate) fn step(
                                 .map(|(s, _)| s.clone())
                                 .or_else(|| g.foe_records.get(&by).cloned())
                         };
-                        let ctx = crate::hydra_runner::ActorContext {
+                        let ctx = viewer_area::hydra_runner::ActorContext {
                             self_actor: caster_name.clone(),
                             instigator: caster_name,
                             effect_target: target_name,
                             phase_owner: Some("player".to_string()),
                             ..Default::default()
                         };
-                        crate::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
+                        viewer_area::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
                     }
                 }
                 Event::Died { who } if who != PLAYER => {
                     hydra_state.engaged_units.remove(&who);
                     if let Some((spn, _)) = g.foe_spawners.get(&who) {
-                        crate::hydra_runner::cancel_actor_timers(spn);
+                        viewer_area::hydra_runner::cancel_actor_timers(spn);
                     }
                     if let Some(rec) = g.foe_records.get(&who) {
-                        crate::hydra_runner::cancel_actor_timers(rec);
+                        viewer_area::hydra_runner::cancel_actor_timers(rec);
                     }
                     let ctx = actor_context_for_unit(g, who, Some("player"));
                     for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                        crate::hydra_runner::enqueue_event(
+                        viewer_area::hydra_runner::enqueue_event(
                             &script,
                             "On Death",
                             area_id,
@@ -5536,7 +5389,7 @@ pub(crate) fn step(
                     }
                     let enc_script = encounter_hydra_script(&install.0, &catalog.0, g, who);
                     if let Some(ref script) = enc_script {
-                        crate::hydra_runner::enqueue_event(
+                        viewer_area::hydra_runner::enqueue_event(
                             script,
                             "On Death",
                             area_id,
@@ -5560,10 +5413,10 @@ pub(crate) fn step(
                         hydra_state.engaged_encounters.remove(&key);
                         if hydra_state.cleared_encounters.insert(key) {
                             if let Some(fqn) = enc_fqn {
-                                crate::hydra_runner::set_encounter_cleared(fqn, true);
+                                viewer_area::hydra_runner::set_encounter_cleared(fqn, true);
                             }
                             if let Some(script) = enc_script {
-                                crate::hydra_runner::enqueue_event(
+                                viewer_area::hydra_runner::enqueue_event(
                                     &script,
                                     "On Encounter Cleared",
                                     area_id,
@@ -5580,28 +5433,28 @@ pub(crate) fn step(
                         let ctx = actor_context_for_unit(g, who, Some("player"));
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
                             // Spec §4.2: `On Exit Combat`, then `On Survive Combat`, then `On Enter Idle`.
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Exit Combat",
                                 area_id,
                                 false,
                                 ctx.clone(),
                             );
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Survive Combat",
                                 area_id,
                                 false,
                                 ctx.clone(),
                             );
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Enter Idle",
                                 area_id,
                                 false,
                                 ctx.clone(),
                             );
-                            crate::hydra_runner::enqueue_custom(
+                            viewer_area::hydra_runner::enqueue_custom(
                                 &script,
                                 "On Survive Combat",
                                 area_id,
@@ -5615,28 +5468,28 @@ pub(crate) fn step(
                     if !has_left_combat(who) && hydra_state.engaged_units.remove(&who) && alive {
                         let ctx = actor_context_for_unit(g, who, Some("player"));
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Exit Combat",
                                 area_id,
                                 false,
                                 ctx.clone(),
                             );
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Survive Combat",
                                 area_id,
                                 false,
                                 ctx.clone(),
                             );
-                            crate::hydra_runner::enqueue_event(
+                            viewer_area::hydra_runner::enqueue_event(
                                 &script,
                                 "On Enter Idle",
                                 area_id,
                                 false,
                                 ctx.clone(),
                             );
-                            crate::hydra_runner::enqueue_custom(
+                            viewer_area::hydra_runner::enqueue_custom(
                                 &script,
                                 "On Survive Combat",
                                 area_id,
@@ -5662,7 +5515,7 @@ pub(crate) fn step(
                                 encounter_hydra_script(&install.0, &catalog.0, g, who)
                             {
                                 let ctx = actor_context_for_unit(g, who, Some("player"));
-                                crate::hydra_runner::enqueue_event(
+                                viewer_area::hydra_runner::enqueue_event(
                                     &script,
                                     "On Encounter Leashed",
                                     area_id,
@@ -5686,7 +5539,7 @@ pub(crate) fn step(
             hydra_state.cleared_encounters.remove(&key);
         }
         if let Some(enc_fqn) = g.foe_spawners.get(&who).and_then(|(_, e)| e.as_deref()) {
-            crate::hydra_runner::set_encounter_cleared(enc_fqn, false);
+            viewer_area::hydra_runner::set_encounter_cleared(enc_fqn, false);
         }
     }
 }
@@ -5710,24 +5563,24 @@ fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityI
     }
     for (&id, (spn, enc)) in &g.foe_spawners {
         let rec = g.foe_records.get(&id).map(String::as_str).unwrap_or("");
-        if crate::hydra_runner::actors::target_matches(spn, t)
-            || crate::hydra_runner::actors::target_matches(rec, t)
+        if viewer_area::hydra_runner::actors::target_matches(spn, t)
+            || viewer_area::hydra_runner::actors::target_matches(rec, t)
             || enc
                 .as_deref()
-                .is_some_and(|e| crate::hydra_runner::actors::target_matches(e, t))
+                .is_some_and(|e| viewer_area::hydra_runner::actors::target_matches(e, t))
         {
             return (Some(id), g.world.unit(id).map(|u| to_bevy(u.position)));
         }
     }
     if let Some(npc) = g.npcs.iter().find(|n| {
-        crate::hydra_runner::actors::target_matches(&n.record, t)
-            || crate::hydra_runner::actors::target_matches(&n.name, t)
+        viewer_area::hydra_runner::actors::target_matches(&n.record, t)
+            || viewer_area::hydra_runner::actors::target_matches(&n.name, t)
     }) {
         return (None, Some(to_bevy(npc.position)));
     }
     if let Some(item) = g.interactables.iter().find(|i| {
-        crate::hydra_runner::actors::target_matches(&i.record, t)
-            || crate::hydra_runner::actors::target_matches(&i.name, t)
+        viewer_area::hydra_runner::actors::target_matches(&i.record, t)
+            || viewer_area::hydra_runner::actors::target_matches(&i.name, t)
     }) {
         return (None, Some(Vec3::from(item.position)));
     }
@@ -5738,7 +5591,7 @@ fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityI
 /// `AudioCommand`, `AnimCommand`, `CameraShakeCommand`, `FadeState` overlay,
 /// `WorldCommand`, and `SpaceCommand`) into the real viewer subsystems.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn consume_hydra_commands(
+pub fn consume_hydra_commands(
     mut commands: Commands,
     mut game: ResMut<Game>,
     mut fx_sounds: ResMut<viewer_bodies::fx::FxSoundQueue>,
@@ -5753,14 +5606,14 @@ pub(crate) fn consume_hydra_commands(
     mut active_overlay: Local<Option<String>>,
     mut shake_seed: Local<u32>,
 ) {
-    use crate::hydra_runner::{
+    use viewer_area::hydra_runner::{
         AnimCommand, AudioCommand, SpaceCommand, VfxCommand, WorldCommand,
     };
 
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
 
     // 1. VFX commands (`Play VFX`, `Play Targeted VFX`, `Stop Character VFX`).
-    for cmd in crate::hydra_runner::take_vfx_commands() {
+    for cmd in viewer_area::hydra_runner::take_vfx_commands() {
         match cmd {
             VfxCommand::PlayVfx { vfx, target, pos } => {
                 let (ent_id, resolved_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
@@ -5855,7 +5708,7 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // 2. Audio commands (looping Wwise start/stop, music, barks, ambient).
-    for cmd in crate::hydra_runner::take_audio_commands() {
+    for cmd in viewer_area::hydra_runner::take_audio_commands() {
         match cmd {
             AudioCommand::StartLoopingSound { event, target, pos } => {
                 let (ent_id, resolved_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
@@ -5944,7 +5797,7 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // 3. Animation, weapon draw, and morph commands.
-    for cmd in crate::hydra_runner::take_anim_commands() {
+    for cmd in viewer_area::hydra_runner::take_anim_commands() {
         match cmd {
             AnimCommand::PlayAnimation { anim, target }
             | AnimCommand::PlayClassAnimation { anim, target }
@@ -5980,7 +5833,7 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // 4. Camera shake commands.
-    for cmd in crate::hydra_runner::take_camera_shakes() {
+    for cmd in viewer_area::hydra_runner::take_camera_shakes() {
         *shake_seed = shake_seed.wrapping_add(1);
         camera_shake.active.push(viewer_bodies::fx::ActiveShake::new(
             cmd.magnitude,
@@ -5992,7 +5845,7 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // 5. Screen overlay fade state (`Fade to Overlay` / `Fade from Overlay`).
-    let fade = crate::hydra_runner::fade_state();
+    let fade = viewer_area::hydra_runner::fade_state();
     if fade.overlay != *active_overlay {
         if let Some(prev) = active_overlay.take() {
             game.overlay_requests.push(viewer::OverlayRequest {
@@ -6024,7 +5877,7 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // 6. World/encounter/inventory state commands.
-    for cmd in crate::hydra_runner::take_world_commands() {
+    for cmd in viewer_area::hydra_runner::take_world_commands() {
         match cmd {
             WorldCommand::ResetEncounter { encounter } => {
                 let mut restored = 0usize;
@@ -6034,7 +5887,7 @@ pub(crate) fn consume_hydra_commands(
                         .foe_spawners
                         .get(&u.id)
                         .and_then(|(_, e)| e.as_deref())
-                        .is_some_and(|e| crate::hydra_runner::actors::target_matches(e, &encounter))
+                        .is_some_and(|e| viewer_area::hydra_runner::actors::target_matches(e, &encounter))
                     {
                         to_restore.push(i);
                     }
@@ -6055,7 +5908,7 @@ pub(crate) fn consume_hydra_commands(
                             .get(&u.id)
                             .and_then(|(_, e)| e.as_deref())
                             .is_some_and(|e| {
-                                crate::hydra_runner::actors::target_matches(e, &encounter)
+                                viewer_area::hydra_runner::actors::target_matches(e, &encounter)
                             })
                         {
                             reset_ids.push(u.id);
@@ -6068,20 +5921,20 @@ pub(crate) fn consume_hydra_commands(
                         restored += 1;
                     }
                 }
-                crate::hydra_runner::set_encounter_cleared(&encounter, false);
+                viewer_area::hydra_runner::set_encounter_cleared(&encounter, false);
                 if let (Some(install), Some(catalog)) =
                     (shared_install.as_deref(), shared_catalog.as_deref())
                     && let Some(script) =
                         hydra_script_ref_on(&install.0, &catalog.0, &encounter, ENC_HYDRA_SCRIPT)
                 {
-                    let ctx = crate::hydra_runner::ActorContext {
+                    let ctx = viewer_area::hydra_runner::ActorContext {
                         self_actor: Some(encounter.clone()),
                         object_self: Some(encounter.clone()),
                         instigator: Some("player".to_string()),
                         phase_owner: Some("player".to_string()),
                         ..Default::default()
                     };
-                    crate::hydra_runner::enqueue_event(
+                    viewer_area::hydra_runner::enqueue_event(
                         &script,
                         "On Encounter Reset",
                         area_id,
@@ -6092,10 +5945,10 @@ pub(crate) fn consume_hydra_commands(
                 info!("hydra_world: Reset Encounter '{encounter}' ({restored} unit(s))");
             }
             WorldCommand::ResetPlaceable { placeable } => {
-                crate::hydra_runner::clear_placeable_state(&placeable);
+                viewer_area::hydra_runner::clear_placeable_state(&placeable);
                 for item in &mut game.interactables {
-                    if crate::hydra_runner::actors::target_matches(&item.record, &placeable)
-                        || crate::hydra_runner::actors::target_matches(&item.name, &placeable)
+                    if viewer_area::hydra_runner::actors::target_matches(&item.record, &placeable)
+                        || viewer_area::hydra_runner::actors::target_matches(&item.name, &placeable)
                     {
                         item.closed = false;
                         item.restricted = false;
@@ -6112,7 +5965,7 @@ pub(crate) fn consume_hydra_commands(
                             .get(&u.id)
                             .and_then(|(_, e)| e.as_deref())
                             .is_some_and(|e| {
-                                crate::hydra_runner::actors::target_matches(e, &encounter)
+                                viewer_area::hydra_runner::actors::target_matches(e, &encounter)
                             })
                     {
                         phased.push(i);
@@ -6138,7 +5991,7 @@ pub(crate) fn consume_hydra_commands(
                                 .get(&u.id)
                                 .and_then(|(_, e)| e.as_deref())
                                 .is_some_and(|e| {
-                                    crate::hydra_runner::actors::target_matches(e, &encounter)
+                                    viewer_area::hydra_runner::actors::target_matches(e, &encounter)
                                 });
                         if matches && let Some(b) = &mut u.brain {
                             b.active_wave = Some(wave_num);
@@ -6195,7 +6048,7 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // 7. Space-combat commands (explicitly documented out-of-scope until space rail-shooter mode exists).
-    for cmd in crate::hydra_runner::take_space_commands() {
+    for cmd in viewer_area::hydra_runner::take_space_commands() {
         match cmd {
             SpaceCommand::VoLine { line } => {
                 info!(
@@ -6211,15 +6064,16 @@ pub(crate) fn consume_hydra_commands(
     }
 
     // Fallback drain for GUI commands when compiled without `flash_hud`.
-    #[cfg(not(feature = "flash_hud"))]
-    for cmd in crate::hydra_runner::take_gui_commands() {
-        game.log.push(format!("Hydra UI: {cmd:?}"));
+    if !openhero_state::hooks().flash_hud_compiled {
+        for cmd in viewer_area::hydra_runner::take_gui_commands() {
+            game.log.push(format!("Hydra UI: {cmd:?}"));
+        }
     }
 }
 
 /// Brings back every defeated foe whose time has come, at full health at its
 /// post; the others stay down. Returns the entity ids revived.
-pub(crate) fn revive_due(
+pub fn revive_due(
     world: &mut sim::World,
     respawn: &mut Vec<(EntityId, u64)>,
     died_at: &mut std::collections::HashMap<EntityId, u64>,
@@ -6243,12 +6097,12 @@ pub(crate) fn revive_due(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sync(
+pub fn sync(
     mut game: ResMut<Game>,
     time: Res<Time>,
     walk: Res<Walk>,
     cutscene: Res<CutsceneState>,
-    creating: Option<Res<creator::CreatorScreen>>,
+    creating: Option<Res<openhero_state::CreatorCameraSnapshot>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bodies: Query<
         (
@@ -6278,7 +6132,7 @@ pub(crate) fn sync(
         (With<PlaceableMarker>, Without<Body>, Without<TargetMarker>),
     >,
     mut door_visuals: Query<
-        (&crate::area_stream::DynamicPlaceableVisual, &mut Visibility),
+        (&viewer_area::area_stream::DynamicPlaceableVisual, &mut Visibility),
         (Without<Body>, Without<TargetMarker>, Without<PlaceableMarker>),
     >,
 ) {
@@ -6352,7 +6206,7 @@ pub(crate) fn sync(
     let first_person = head && !filming;
     // In first person the world's camera no longer draws the player, but
     // the character sheet's preview and the portrait still do.
-    crate::portrait::set_player_first_person(first_person);
+    (openhero_state::hooks().set_player_first_person)(first_person);
     for (body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
         let Some(u) = g.world.unit(body.0) else {
             continue;
@@ -6368,7 +6222,7 @@ pub(crate) fn sync(
         };
         let at = if u.id == PLAYER {
             if let Some(screen) = creating.as_deref() {
-                screen.stand.unwrap_or(creator::STUDIO_ORIGIN)
+                screen.stand
             } else {
                 cutscene
                     .player_pose
@@ -6454,7 +6308,7 @@ pub(crate) fn sync(
         if let Ok(mut c) = camera.single_mut() {
             *c = match screen.shot {
                 Some((shot, _)) => shot,
-                None => screen.camera(creator::STUDIO_ORIGIN),
+                None => screen.fallback_camera,
             };
         }
         fov = screen.shot.map_or(0.0, |(_, f)| f);
@@ -6477,7 +6331,7 @@ pub(crate) fn sync(
             cam_tf.rotation *= Quat::from_euler(EulerRot::YXZ, 0.0, kick_rad, kick_rad * 0.45);
         }
         *c = cam_tf;
-        fov = crate::charselect::lens();
+        fov = (openhero_state::hooks().charselect_lens)();
         if fov <= 1.0 && g.rig.mode == Mode::Action && g.world.rules.action {
             let action_tuned = viewer::tune::ActionMode::current();
             g.action_fov_kick.ease_secs = action_tuned.fov_ease_seconds;
@@ -6545,7 +6399,7 @@ pub(crate) fn sync(
 
 /// A conversation shot's vertical field of view, in degrees (0 when the
 /// mark stored none, which keeps the viewer's own).
-pub(crate) fn set_fov(projection: &mut Projection, degrees: f32) {
+pub fn set_fov(projection: &mut Projection, degrees: f32) {
     let want = if degrees > 1.0 {
         degrees.to_radians()
     } else {
@@ -6562,23 +6416,13 @@ pub(crate) fn set_fov(projection: &mut Projection, degrees: f32) {
 /// window keys take theirs.
 /// The movement keys a test script holds (`steer:forward,turn,strafe`), in the
 /// classic camera; `None` once it lets go (`steer:0,0,0`).
-pub(crate) static SCRIPT_STEER: std::sync::Mutex<Option<play::steer::Keys>> =
+pub static SCRIPT_STEER: std::sync::Mutex<Option<play::steer::Keys>> =
     std::sync::Mutex::new(None);
 /// Where a test script puts the player (`tp:x,y,z`), in the sim's units.
-pub(crate) static SCRIPT_TP: std::sync::Mutex<Option<[i32; 3]>> = std::sync::Mutex::new(None);
+pub static SCRIPT_TP: std::sync::Mutex<Option<[i32; 3]>> = std::sync::Mutex::new(None);
 
 fn scripted_press(key: KeyCode) -> bool {
-    #[cfg(feature = "flash_hud")]
-    {
-        crate::flash::input::SCRIPTED_KEYS
-            .lock()
-            .is_ok_and(|mut k| k.remove(&key))
-    }
-    #[cfg(not(feature = "flash_hud"))]
-    {
-        let _ = key;
-        false
-    }
+    (openhero_state::hooks().scripted_press)(key)
 }
 
 #[cfg(test)]
@@ -6978,8 +6822,8 @@ mod respawn_tests {
 
     #[test]
     fn door_state_sync_toggles_collision_and_prevents_softlocks_without_unlock_script() {
-        let _guard = crate::hydra_runner::test_guard();
-        crate::hydra_runner::clear_area_state();
+        let _guard = viewer_area::hydra_runner::test_guard();
+        viewer_area::hydra_runner::clear_area_state();
 
         let mut g = crate::new_game(false);
         let mut walk = Walk::default();
@@ -7022,7 +6866,7 @@ mod respawn_tests {
 
         // Hydra transitions: FusionCut opens Airlock; Locked on a door WITHOUT an unlock script
         // keeps restricted = false so the player cannot be softlocked.
-        let unlock_scripts = crate::area_stream::AreaDoorUnlockScripts(
+        let unlock_scripts = viewer_area::area_stream::AreaDoorUnlockScripts(
             std::collections::HashSet::from(["plc.generic.door.repship_airlock".into()]),
         );
         g.interactables[0].closed = true;
@@ -7056,12 +6900,12 @@ mod respawn_tests {
         assert!(!lounge_door.restricted);
 
         // Locked WITH an unlock script restricts the door; WITHOUT an unlock script it stays openable.
-        let can_unlock_0 = crate::area_stream::door_has_unlock_script(
+        let can_unlock_0 = viewer_area::area_stream::door_has_unlock_script(
             &unlock_scripts.0,
             &g.interactables[0].record,
             &g.interactables[0].name,
         );
-        let can_unlock_1 = crate::area_stream::door_has_unlock_script(
+        let can_unlock_1 = viewer_area::area_stream::door_has_unlock_script(
             &unlock_scripts.0,
             &g.interactables[1].record,
             &g.interactables[1].name,
@@ -7077,7 +6921,7 @@ mod respawn_tests {
         use_near_object(&mut g, None, &mut walk, None, None, None);
         assert!(!g.interactables[1].closed, "player must still toggle door open");
 
-        crate::hydra_runner::clear_area_state();
+        viewer_area::hydra_runner::clear_area_state();
     }
 
     #[test]
@@ -7434,9 +7278,6 @@ mod respawn_tests {
             "hero_1",
             &items,
             None,
-            None,
-            #[cfg(feature = "flash_hud")]
-            None,
         );
 
         assert!((2..=6).contains(&granted.len()));
@@ -7487,7 +7328,6 @@ mod respawn_tests {
             "hero_1",
             None,
             None,
-            #[cfg(feature = "flash_hud")]
             None,
         );
 

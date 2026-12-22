@@ -34,6 +34,7 @@ viewer_talk.workspace = true
 viewer_hud.workspace = true
 openhero_state.workspace = true
 viewer_area.workspace = true
+viewer_combat.workspace = true
 flash_hud = { path = "../flash_hud", optional = true }
 # The first loading screen's picture, a JPEG beside the game's client.
 image.workspace = true

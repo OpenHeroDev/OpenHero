@@ -158,7 +158,27 @@ mod elevators {
     #[cfg(not(feature = "flash_hud"))]
     pub(crate) use viewer_area::elevators::open_fallback as open;
 }
-mod cast;
+pub(crate) use viewer_combat::{cast, loot_tables, target_ring};
+
+mod armory {
+    pub(crate) use viewer_combat::armory::*;
+    #[cfg(feature = "flash_hud")]
+    pub(crate) use crate::combat_flash::sync_equipped_gear_auras;
+}
+
+mod combat_input {
+    pub(crate) use viewer_combat::combat_input::*;
+    #[cfg(feature = "flash_hud")]
+    pub(crate) use crate::combat_flash::push_mail_hud_sync;
+}
+
+mod loot {
+    pub(crate) use viewer_combat::loot::*;
+    #[cfg(feature = "flash_hud")]
+    pub(crate) use crate::combat_flash::{put_in_bag, stack_onto};
+}
+
+mod combat_flash;
 #[cfg(test)]
 mod character_shader_tests;
 #[cfg(unix)]
@@ -186,21 +206,17 @@ use viewer_talk::*;
 
 mod action_hud;
 mod alloc_probe;
-mod armory;
 #[cfg(feature = "flash_hud")]
 mod ccs;
 mod companions;
 #[cfg(feature = "flash_hud")]
 mod charselect;
-mod combat_input;
 mod config;
 #[cfg(feature = "flash_hud")]
 mod flash;
 mod graphics;
 mod harness;
 mod hover_glow;
-mod loot;
-mod loot_tables;
 mod hud_bridge;
 mod map_givers;
 mod object_scripts;
@@ -209,7 +225,6 @@ mod save_menu;
 mod scene_setup;
 mod sit;
 mod stall_probe;
-mod target_ring;
 mod window_brand;
 #[cfg(feature = "flash_hud")]
 mod taxi;
@@ -352,6 +367,93 @@ fn register_openhero_hooks() {
                 ]);
             }
         },
+        run_on_interact: object_scripts::run_on_interact,
+        run_on_use: object_scripts::run_on_use,
+        use_taxi_pad: |_pos| {
+            #[cfg(feature = "flash_hud")]
+            taxi::use_pad(_pos);
+        },
+        complete_mission_reward: story::complete_mission_reward,
+        grant_for_kill: experience::grant_for_kill,
+        set_player_first_person: portrait::set_player_first_person,
+        charselect_lens: || {
+            #[cfg(feature = "flash_hud")]
+            {
+                charselect::lens()
+            }
+            #[cfg(not(feature = "flash_hud"))]
+            {
+                0.75
+            }
+        },
+        aura_slot_id: hud_bridge::aura_slot_id,
+        refusal_message: hud_bridge::refusal_message,
+        set_proc_abilities_from_kit: |kit| {
+            if let Ok(mut p) = hud_bridge::PROC_ABILITIES.lock() {
+                *p = swtor_world::auras::proc_abilities(kit);
+            }
+        },
+        set_player_interrupt: |interrupt| {
+            if let Ok(mut i) = hud_bridge::PLAYER_INTERRUPT.lock() {
+                *i = interrupt;
+            }
+        },
+        set_style: config::set_style,
+        save_gameplay: config::save_gameplay,
+        save_profiles: config::save_profiles,
+        has_pending_intro: story::has_pending_intro,
+        quests_path: story::quests_path,
+        reopen_intro: story::reopen_intro,
+        scripted_press: |_key| {
+            #[cfg(feature = "flash_hud")]
+            {
+                flash::input::SCRIPTED_KEYS
+                    .lock()
+                    .is_ok_and(|mut k| k.remove(&_key))
+            }
+            #[cfg(not(feature = "flash_hud"))]
+            {
+                false
+            }
+        },
+        grant_bag_items: |_commands, _fqns| {
+            #[cfg(feature = "flash_hud")]
+            _commands.queue(move |world: &mut bevy::ecs::world::World| {
+                let install = world
+                    .get_resource::<viewer::SharedInstall>()
+                    .map(|s| s.0.clone());
+                let catalog = world
+                    .get_resource::<viewer::SharedCatalog>()
+                    .map(|c| c.0.clone());
+                let (Some(install), Some(catalog)) = (install, catalog) else {
+                    return;
+                };
+                if let Some(mut inv) =
+                    world.get_resource_mut::<flash::inventory_ui::PlayerInventory>()
+                {
+                    for fqn in _fqns {
+                        let _ = combat_flash::put_in_bag(&mut inv, &install, &catalog, &fqn);
+                    }
+                }
+            });
+        },
+        open_mailbox_hud: |_commands, _inbox| {
+            #[cfg(feature = "flash_hud")]
+            _commands.queue(move |world: &mut bevy::ecs::world::World| {
+                if let Some(ov) = world.get_resource::<flash::Overlay>() {
+                    combat_flash::push_mail_hud_sync(&ov.thread, &_inbox, Some(true));
+                }
+            });
+        },
+        request_hud_layout: |_commands, _profile| {
+            #[cfg(feature = "flash_hud")]
+            _commands.insert_resource(flash::LayoutRequest(_profile));
+        },
+        request_hud_scale: |_commands, _scale| {
+            #[cfg(feature = "flash_hud")]
+            _commands.insert_resource(flash::ScaleRequest(_scale));
+        },
+        flash_hud_compiled: cfg!(feature = "flash_hud"),
     });
 }
 
@@ -601,6 +703,7 @@ fn main() {
     .insert_resource(ClearColor(Color::srgba(0.03, 0.05, 0.09, 0.0)))
     .insert_resource(game)
     .add_systems(Startup, creator::ask_at_start)
+    .init_resource::<openhero_state::FlashInputState>()
     .init_resource::<Walk>()
     .init_resource::<area_switch::AreaGeneration>()
     .init_resource::<companions::ActiveCompanion>()
@@ -651,7 +754,7 @@ fn main() {
             load_area_play,
             arm,
             perf_mark::<2>,
-            prepare_missions,
+            story::prepare_missions,
             perf_mark::<3>,
             setup,
             perf_mark::<4>,
@@ -710,9 +813,11 @@ fn main() {
         (
             picker,
             spawner::keys,
+            combat_flash::sync_flash_input_state,
             read_input,
             click_target,
             creator::update,
+            creator::sync_camera_snapshot,
             interact,
             aim,
             ground_aim,
@@ -884,7 +989,7 @@ fn main() {
     )
     .add_systems(
         Update,
-        restart_into_story
+        story::restart_into_story
             .run_if(resource_exists::<story::StoryTestRequest>)
             .in_set(Stage::World)
             .before(sync),
@@ -894,6 +999,12 @@ fn main() {
     .add_plugins(target_ring::TargetRingPlugin)
     .add_plugins(action_hud::ActionHudPlugin)
     .add_plugins(loot::LootPlugin)
+    .add_systems(
+        Update,
+        combat_flash::take_without_hud
+            .in_set(Stage::World)
+            .after(sync),
+    )
     .add_systems(Update, sit::sit.after(read_input).before(sync))
     .add_systems(
         Update,
