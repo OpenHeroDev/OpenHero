@@ -116,6 +116,26 @@ impl Stats {
         bonus_damage: 0,
         bonus_healing: 0,
     };
+
+    /// NPC base combat stats scaled by `toughness` (`2` weak, `3` standard,
+    /// `4` strong, `5+` boss/champion) and `armour` damage reduction in per mille.
+    /// Bosses (`toughness >= 5`) receive 10% PvE defense and resist (`100`),
+    /// while non-bosses receive 5% (`50`).
+    pub const fn for_npc(toughness: u8, armour: i32) -> Stats {
+        let avoid = if toughness >= 5 { 100 } else { 50 };
+        Stats {
+            accuracy: 1000,
+            defence: avoid,
+            resist: avoid,
+            crit: 50,
+            surge: 500,
+            shield: 0,
+            absorb: 0,
+            armour,
+            bonus_damage: 0,
+            bonus_healing: 0,
+        }
+    }
 }
 
 impl Default for Stats {
@@ -133,6 +153,24 @@ pub fn armour_reduction(rating: i64, level: i64) -> i32 {
     }
     let level = level.clamp(1, i64::from(u8::MAX)) as u8;
     (swtor_prep::stats::armour_reduction(rating as f32, level) * 10.0).round() as i32
+}
+
+/// Scales armor rating by `modifier_permille` (e.g. `+615` for +61.5%
+/// from Soresu Form / Ion Cell / Ion Gas Cylinder) before computing armor
+/// damage reduction at `level`. Falls back to scaling `base_dr` when
+/// `rating` or `level` is 0.
+pub fn scaled_armour_reduction(
+    base_dr: i32,
+    rating: i64,
+    level: i64,
+    modifier_permille: i32,
+) -> i32 {
+    if rating > 0 && level > 0 {
+        let scaled_rating = rating * i64::from((1_000 + modifier_permille).max(0)) / 1_000;
+        armour_reduction(scaled_rating, level)
+    } else {
+        (base_dr * (1_000 + modifier_permille) / 1_000).clamp(0, 750)
+    }
 }
 
 /// An ability's direct damage before the attack roll, from its numbers in
@@ -326,6 +364,19 @@ pub struct Strike {
 
 /// Resolves one attack. Rolls are drawn in a fixed order, only as needed.
 pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Outcome {
+    resolve_with_dr(s, attacker, target, 0, rng)
+}
+
+/// Resolves one attack with an explicit `internal_elemental_dr` (in per mille,
+/// clamped to `0..=750`) applied when `Internal` or `Elemental` damage
+/// bypasses armor.
+pub fn resolve_with_dr(
+    s: Strike,
+    attacker: &Stats,
+    target: &Stats,
+    internal_elemental_dr: i32,
+    rng: &mut Rng,
+) -> Outcome {
     if !s.periodic {
         // The attack lands when the roll is under accuracy less avoidance:
         // accuracy over 100% eats into the target's avoidance, and
@@ -384,6 +435,11 @@ pub fn resolve(s: Strike, attacker: &Stats, target: &Stats, rng: &mut Rng) -> Ou
     }
     if s.damage_type.armour_applies() {
         amount -= amount * target.armour as i64 / 1000;
+    } else {
+        let dr = internal_elemental_dr.clamp(0, 750) as i64;
+        if dr > 0 {
+            amount -= amount * dr / 1000;
+        }
     }
     Outcome::Hit {
         amount: amount.max(0),
@@ -736,5 +792,73 @@ mod tests {
         // 8000 armour on a level 50 defender: 8000 / (8000 + 10000 + 800),
         // 42.55%.
         assert_eq!(armour_reduction(8_000, 50), 426);
+    }
+
+    #[test]
+    fn soresu_scales_armor_rating_rather_than_damage_reduction() {
+        let base_rating = 8_000;
+        let base_dr = armour_reduction(base_rating, 50);
+        let scaled = scaled_armour_reduction(base_dr, base_rating, 50, 615);
+        // 8000 * 1.615 = 12,920 -> 12920 / (12920 + 10800) = 54.47% (545 per mille).
+        // Scaling base_dr (426) directly would have given 688 per mille.
+        assert_eq!(scaled, 545);
+        assert!(scaled < (base_dr * 1615 / 1000));
+    }
+
+    #[test]
+    fn internal_and_elemental_use_internal_elemental_dr_not_armour() {
+        let mut rng = Rng(1);
+        let attacker = Stats {
+            crit: 0,
+            ..Stats::PLAYER
+        };
+        let target = Stats {
+            defence: 0,
+            resist: 0,
+            armour: 500,
+            shield: 0,
+            ..Stats::STANDARD_ENEMY
+        };
+        let kinetic = Strike {
+            damage_type: DamageType::Kinetic,
+            damage: 1_000,
+            can_crit: false,
+            ..Default::default()
+        };
+        let internal = Strike {
+            damage_type: DamageType::Internal,
+            damage: 1_000,
+            can_crit: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_with_dr(kinetic, &attacker, &target, 100, &mut rng),
+            Outcome::Hit {
+                amount: 500,
+                critical: false,
+                shielded: false,
+            }
+        );
+        assert_eq!(
+            resolve_with_dr(internal, &attacker, &target, 100, &mut rng),
+            Outcome::Hit {
+                amount: 900,
+                critical: false,
+                shielded: false,
+            }
+        );
+    }
+
+    #[test]
+    fn npc_stats_scale_by_toughness() {
+        let std_npc = Stats::for_npc(3, 200);
+        let boss = Stats::for_npc(6, 350);
+        assert_eq!(std_npc.defence, 50);
+        assert_eq!(std_npc.resist, 50);
+        assert_eq!(boss.defence, 100);
+        assert_eq!(boss.resist, 100);
+        assert_eq!(crate::tuning::npc_armour_weight(2), crate::tuning::NPC_ARMOUR_LIGHT);
+        assert_eq!(crate::tuning::npc_armour_weight(3), crate::tuning::NPC_ARMOUR_MEDIUM);
+        assert_eq!(crate::tuning::npc_armour_weight(6), crate::tuning::NPC_ARMOUR_HEAVY);
     }
 }

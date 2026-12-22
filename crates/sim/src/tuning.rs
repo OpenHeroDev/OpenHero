@@ -14,9 +14,24 @@ pub const OUT_OF_COMBAT_HEALTH_PER_MILLE: i64 = 20;
 
 /// The armour weight and item quality an enemy's armour is read at in the
 /// armour table (`cbtArmorPerLevel`): no NPC record names its armour, so a
-/// medium set of premium quality at the enemy's own level. [estimate]
-pub const NPC_ARMOUR_WEIGHT: i64 = 589_686_270_506_543_030;
+/// weight selected by NPC toughness at quality 3 at the enemy's own level. [estimate]
+pub const NPC_ARMOUR_LIGHT: i64 = 5_763_611_092_890_301_551;
+pub const NPC_ARMOUR_MEDIUM: i64 = 589_686_270_506_543_030;
+pub const NPC_ARMOUR_HEAVY: i64 = 1_138_086_775_958_122_321;
+pub const NPC_ARMOUR_WEIGHT: i64 = NPC_ARMOUR_MEDIUM;
 pub const NPC_ARMOUR_QUALITY: i64 = 3;
+
+/// Selects an estimated armor weight by NPC toughness (`2` weak = light,
+/// `3` standard = medium, `4+` strong/champion/boss = heavy). [estimate]
+pub const fn npc_armour_weight(toughness: u8) -> i64 {
+    if toughness <= 2 {
+        NPC_ARMOUR_LIGHT
+    } else if toughness == 3 {
+        NPC_ARMOUR_MEDIUM
+    } else {
+        NPC_ARMOUR_HEAVY
+    }
+}
 
 /// The health a player revived where they fell comes back with, per mille
 /// of the maximum. [estimate: half]
