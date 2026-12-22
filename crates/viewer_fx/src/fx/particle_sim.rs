@@ -3077,6 +3077,51 @@ mod tests {
     }
 
     #[test]
+    fn stationary_live_particle_trail_expires_completely_after_decay() {
+        let t = tree(
+            &[
+                ("NumberToEmit", "1"),
+                ("EmitFrequency", "100"),
+                ("LinkChildren", "true"),
+            ],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("Buoyancy", "1"),
+                ("LifeSpan", "0"),
+                ("DoTrail", "true"),
+                ("TrailDecay", "0.25"),
+                ("TrailAddRate", "0"),
+                ("TrailVertex1", "(0.01,0,0)"),
+                ("TrailVertex2", "(-0.01,0,0)"),
+            ],
+        );
+        let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
+        let mut r = Ribbon::default();
+        let mut clock = 0.0;
+        let mut f = frame();
+        // Move the live particle (e.g. a lightsaber blade swinging).
+        for _ in 0..20 {
+            clock += 1.0 / 60.0;
+            f.pos.z += 1.0 / 60.0;
+            sim.update(1.0 / 60.0, clock, f, Vec3::new(0.0, 0.0, 30.0), false);
+        }
+        sim.draw_trails(clock, &mut r);
+        assert!(!r.positions.is_empty(), "moving trail should draw");
+
+        // Stop moving while the particle stays alive past TrailDecay (0.25 s).
+        for _ in 0..30 {
+            clock += 1.0 / 60.0;
+            sim.update(1.0 / 60.0, clock, f, Vec3::new(0.0, 0.0, 30.0), false);
+        }
+        sim.draw_trails(clock, &mut r);
+        assert!(
+            r.positions.is_empty(),
+            "stationary live trail must expire completely instead of lingering: {} verts",
+            r.positions.len()
+        );
+    }
+
+    #[test]
     fn a_lifespan_of_zero_never_expires() {
         // A buoyancy of 1 floats, so the particle stays near the camera.
         let t = tree(

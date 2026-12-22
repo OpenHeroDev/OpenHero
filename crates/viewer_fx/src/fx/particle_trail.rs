@@ -187,6 +187,19 @@ impl Trail {
                 self.add(frame.place(l1), frame.place(l2), clock);
             }
         }
+        if self.decay > 0.0 {
+            let life = f64::from(self.decay);
+            while !self.segs.is_empty()
+                && self.segs[0].time + life < clock
+                && (self.segs.len() == 1 || self.segs[1].time + life < clock)
+            {
+                self.segs.pop_front();
+            }
+            if self.segs.is_empty() {
+                self.head = None;
+                self.prev = None;
+            }
+        }
         // Detached trails fade for 1.5 seconds. A trail with fewer than two
         // pairs draws nothing.
         if let Some(t) = self.detached
@@ -194,12 +207,6 @@ impl Trail {
         {
             self.dead = true;
             return;
-        }
-        if self.decay > 0.0 {
-            let life = f64::from(self.decay);
-            while self.segs.len() > 1 && self.segs[0].time + life < clock && self.segs[1].time + life < clock {
-                self.segs.pop_front();
-            }
         }
     }
 
