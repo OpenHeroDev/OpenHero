@@ -32,6 +32,7 @@ pub mod companions;
 pub mod consumables;
 pub mod defeat;
 pub mod demo;
+pub mod factions;
 pub mod pop;
 pub mod progression;
 pub mod quests;
@@ -41,6 +42,7 @@ pub mod stealth;
 pub mod tuning;
 
 pub use action::{DodgeState, TelegraphKind};
+pub use factions::{FactionEntry, FactionMatrix};
 pub use pop::{Alignment, PopArchetype, PopBehavior};
 
 use std::fmt;
@@ -849,6 +851,7 @@ pub struct Unit {
     pub pace: u32,
     pub gcd_until: Ms,
     pub hostile: bool,
+    pub faction_id: Option<i64>,
     pub alignment: Alignment,
     pub engaged_by_player: bool,
     pub quest_protected: bool,
@@ -1013,6 +1016,7 @@ impl Unit {
             max_hp,
             position,
             hostile,
+            faction_id: None,
             alignment: if hostile {
                 Alignment::Mob
             } else {
@@ -1494,11 +1498,42 @@ struct WorldScratch {
     tier_candidates: Vec<(AbilityId, u32)>,
 }
 
+/// Default non-lethal HP floor percentage for staged NPC-vs-NPC combat.
+pub const DEFAULT_STAGED_FLOOR_PCT: u8 = 35;
+
+/// Returns whether a hit from `attacker` onto `target` should be clamped to a
+/// non-lethal HP floor because both units are non-player NPCs and `target` has
+/// not been engaged by the player.
+pub fn is_non_lethal_npc_hit(world: &World, attacker: &Unit, target: &Unit) -> bool {
+    if target.engaged_by_player {
+        return false;
+    }
+    if world.is_player_unit(attacker) || world.is_player_unit(target) {
+        return false;
+    }
+    let attacker_non_lethal = attacker
+        .faction_id
+        .is_some_and(|fid| !world.factions.deals_real_damage(fid))
+        || attacker
+            .brain
+            .as_ref()
+            .and_then(|b| b.non_lethal_floor_pct)
+            .is_some_and(|p| p > 0);
+    let target_non_lethal = target
+        .brain
+        .as_ref()
+        .and_then(|b| b.non_lethal_floor_pct)
+        .is_some_and(|p| p > 0);
+    attacker_non_lethal || target_non_lethal
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub rules: Rules,
     /// The area's line-of-sight test, when one is installed.
     pub sight: Option<SightHook>,
+    /// Deterministic faction attitude, opposition, and defense matrix.
+    pub factions: FactionMatrix,
     /// Every roll comes from here, in a fixed order: same seed and same
     /// intents, same world (`hash` includes it).
     pub rng: Rng,
@@ -1712,6 +1747,237 @@ impl World {
     pub fn unit(&self, id: EntityId) -> Option<&Unit> {
         self.unit_idx(id).map(|idx| &self.units[idx])
     }
+
+    pub(crate) fn is_player_unit(&self, u: &Unit) -> bool {
+        (u.alignment == Alignment::Player && u.brain.is_none() && u.faction_id.is_none())
+            || u.master.is_some_and(|m| {
+                m == demo::PLAYER
+                    || self.unit(m).is_some_and(|owner| {
+                        owner.alignment == Alignment::Player
+                            && owner.brain.is_none()
+                            && owner.faction_id.is_none()
+                    })
+            })
+    }
+
+    /// Whether unit `a` treats unit `b` as a hostile combatant according to
+    /// [`FactionMatrix`], with `u.hostile` and [`Alignment::opposes`]
+    /// fallbacks for units without a `faction_id`.
+    pub fn opposes(&self, a: &Unit, b: &Unit) -> bool {
+        if a.id == b.id {
+            return false;
+        }
+        if a.alignment == Alignment::Crowd || b.alignment == Alignment::Crowd {
+            return false;
+        }
+        let a_player = self.is_player_unit(a);
+        let b_player = self.is_player_unit(b);
+        if a_player && b_player {
+            return false;
+        }
+        if a_player || b_player {
+            let npc = if a_player { b } else { a };
+            return match npc.faction_id {
+                Some(fid) => self
+                    .factions
+                    .is_hostile_to_player(fid)
+                    .unwrap_or(npc.hostile),
+                None => npc.hostile,
+            };
+        }
+        if let (Some(fa), Some(fb)) = (a.faction_id, b.faction_id) {
+            if self.factions.opposes_faction(fa, fb) {
+                return true;
+            }
+            let a_has_threat = a
+                .brain
+                .as_ref()
+                .is_some_and(|br| br.threat.iter().any(|&(id, _)| id == b.id));
+            if a_has_threat {
+                return true;
+            }
+            if self.factions.opposes_faction(fb, fa) {
+                return b.target == Some(a.id);
+            }
+            return false;
+        }
+        a.alignment.opposes(b.alignment)
+    }
+
+    /// Whether `helper` defends `ally` when `ally` is attacked or pulls aggro.
+    pub fn defends(&self, helper: &Unit, ally: &Unit) -> bool {
+        if helper.id == ally.id {
+            return false;
+        }
+        if helper.alignment == Alignment::Crowd || ally.alignment == Alignment::Crowd {
+            return false;
+        }
+        if self.is_player_unit(helper) && self.is_player_unit(ally) {
+            return true;
+        }
+        match (helper.faction_id, ally.faction_id) {
+            (Some(hf), Some(af)) => self.factions.defends_faction(hf, af),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn npc_hit_floor_pct(
+        &self,
+        attacker_id: EntityId,
+        target_id: EntityId,
+    ) -> Option<u8> {
+        let (Some(attacker), Some(target)) = (self.unit(attacker_id), self.unit(target_id)) else {
+            return None;
+        };
+        if !is_non_lethal_npc_hit(self, attacker, target) {
+            return None;
+        }
+        let target_floor = target
+            .brain
+            .as_ref()
+            .and_then(|b| b.non_lethal_floor_pct)
+            .filter(|&p| p > 0);
+        let attacker_floor = attacker
+            .brain
+            .as_ref()
+            .and_then(|b| b.non_lethal_floor_pct)
+            .filter(|&p| p > 0);
+        Some(
+            target_floor
+                .or(attacker_floor)
+                .unwrap_or(DEFAULT_STAGED_FLOOR_PCT),
+        )
+    }
+
+    /// Nearby idle allies whose `defended_factions` covers `on` enter combat
+    /// against `by` when `on` takes damage.
+    fn assist_defended_allies(&mut self, by: EntityId, on: EntityId, threat: i64) {
+        if by == on || self.factions.entries.is_empty() {
+            return;
+        }
+        let Some(victim) = self.unit(on) else {
+            return;
+        };
+        let (victim_alignment, victim_faction, victim_pos, victim_is_player) = (
+            victim.alignment,
+            victim.faction_id,
+            victim.position,
+            self.is_player_unit(victim),
+        );
+        if victim_alignment == Alignment::Crowd || !self.unit(by).is_some_and(|u| u.alive()) {
+            return;
+        }
+        let now = self.now;
+        let add = threat.max(1);
+        for i in 0..self.units.len() {
+            let (id, alive, evading, has_target, pos, alignment, faction_id, radius) = {
+                let u = &self.units[i];
+                let Some(b) = &u.brain else {
+                    continue;
+                };
+                let radius = if b.friend_aggro > 0 {
+                    b.friend_aggro
+                } else if b.aggro > 0 {
+                    b.aggro.min(1_800)
+                } else {
+                    1_800
+                };
+                (
+                    u.id,
+                    u.alive(),
+                    u.evading,
+                    u.target.is_some(),
+                    u.position,
+                    u.alignment,
+                    u.faction_id,
+                    radius,
+                )
+            };
+            if id == on || id == by || !alive || evading || has_target {
+                continue;
+            }
+            if alignment == Alignment::Crowd {
+                continue;
+            }
+            let defends = if self.is_player_unit(&self.units[i]) && victim_is_player {
+                true
+            } else {
+                match (faction_id, victim_faction) {
+                    (Some(hf), Some(af)) => self.factions.defends_faction(hf, af),
+                    _ => false,
+                }
+            };
+            if !defends || dist2(pos, victim_pos) > i64::from(radius).pow(2) {
+                continue;
+            }
+            let u = &mut self.units[i];
+            u.target = Some(by);
+            if let Some(b) = &mut u.brain {
+                b.add_threat(by, add);
+                if b.pull_anchor.is_none() {
+                    b.pull_anchor = Some(pos);
+                }
+                b.ready_at = now;
+            }
+        }
+    }
+
+    /// Marks enemies currently fighting `ally` as `engaged_by_player` when
+    /// the player or a player-owned companion heals `ally`.
+    fn tag_enemies_of_healed_ally(&mut self, by: EntityId, ally: EntityId) {
+        if !self.unit(by).is_some_and(|u| self.is_player_unit(u)) {
+            return;
+        }
+        if self.unit(ally).is_some_and(|u| self.is_player_unit(u)) {
+            return;
+        }
+        let ally_target = self.unit(ally).and_then(|u| u.target);
+        for i in 0..self.units.len() {
+            let (id, alive, engaged, is_player, fighting_ally) = {
+                let u = &self.units[i];
+                let fighting = u.target == Some(ally)
+                    || ally_target == Some(u.id)
+                    || u.brain
+                        .as_ref()
+                        .is_some_and(|b| b.threat.iter().any(|&(tid, _)| tid == ally));
+                (u.id, u.alive(), u.engaged_by_player, self.is_player_unit(u), fighting)
+            };
+            let _ = id;
+            if alive && !is_player && !engaged && fighting_ally {
+                self.units[i].engaged_by_player = true;
+            }
+        }
+    }
+
+    /// Marks `target` as `engaged_by_player` when a player or companion lands
+    /// a taunt, stun, slow, debuff, or hostile target aura on it.
+    fn tag_if_player_debuff(&mut self, by: EntityId, target: EntityId, def: &AbilityDef) {
+        let is_player_attacker = self.unit(by).is_some_and(|u| self.is_player_unit(u));
+        if !is_player_attacker {
+            return;
+        }
+        let opposes_target = match (self.unit(by), self.unit(target)) {
+            (Some(a), Some(b)) => !self.is_player_unit(b) && self.opposes(a, b),
+            _ => false,
+        };
+        let has_debuff = def.taunt
+            || def.stun > 0
+            || def.slow.is_some()
+            || def.debuff.is_some()
+            || (opposes_target
+                && def
+                    .auras
+                    .iter()
+                    .any(|u| !u.on_self && u.whom.is_none()));
+        let is_player_target = self.unit(target).is_some_and(|u| self.is_player_unit(u));
+        if has_debuff
+            && !is_player_target
+            && let Some(tu) = self.unit_mut(target)
+        {
+            tu.engaged_by_player = true;
+        }
+    }
+
     fn unit_mut(&mut self, id: EntityId) -> Option<&mut Unit> {
         self.unit_idx_mut(id).map(|idx| &mut self.units[idx])
     }
@@ -2393,6 +2659,7 @@ impl World {
             critical,
         });
         self.record_heal_threat(source, after - before);
+        self.tag_enemies_of_healed_ally(source, target);
         self.after_heal(source, target, ability, after - before, critical);
     }
 
@@ -2438,13 +2705,15 @@ impl World {
             if amount > 0 {
                 self.break_on_damage(inst.target);
             }
-            let (attacker_alignment, floor_pct) = self
+            let is_player_attacker = self
                 .unit(inst.source)
-                .map_or((Alignment::Mob, None), |u| {
-                    (u.alignment, u.brain.as_ref().and_then(|b| b.non_lethal_floor_pct))
-                });
+                .is_some_and(|u| self.is_player_unit(u));
+            let floor_pct = self.npc_hit_floor_pct(inst.source, inst.target);
+            let is_player_target = self
+                .unit(inst.target)
+                .is_some_and(|u| self.is_player_unit(u));
             let tu = self.unit_mut(inst.target).unwrap();
-            if attacker_alignment == Alignment::Player && tu.alignment == Alignment::Mob {
+            if is_player_attacker && !is_player_target {
                 tu.engaged_by_player = true;
             }
             if !tu.god_mode {
@@ -2708,6 +2977,7 @@ impl World {
         {
             brain.add_threat(by, threat);
         }
+        self.assist_defended_allies(by, on, threat);
         // Past the current target's threat but short of 110% (melee) or 130% (ranged):
         // the enemy stays on its target, and the log says so.
         let held = self.unit(on).and_then(|u| {
@@ -4583,6 +4853,7 @@ impl World {
                 critical,
             });
             self.record_heal_threat(by, after - before);
+            self.tag_enemies_of_healed_ally(by, t);
             self.after_heal(by, t, def.id, after - before, critical);
             if let Some(p) = def.periodic {
                 self.periodics.push(PeriodicInstance {
@@ -4659,7 +4930,12 @@ impl World {
                 (Some(a), Some(b)) => dist2(a.position, b.position),
                 _ => 0,
             };
+            let is_player_attacker = self.unit(by).is_some_and(|u| self.is_player_unit(u));
+            let is_player_target = self.unit(t).is_some_and(|u| self.is_player_unit(u));
             if let Some(tu) = self.unit_mut(t) {
+                if is_player_attacker && !is_player_target {
+                    tu.engaged_by_player = true;
+                }
                 tu.taunted_by = Some((by, now + hold));
                 if let Some(brain) = &mut tu.brain {
                     tu.target = Some(by);
@@ -4818,13 +5094,11 @@ impl World {
         if amount > 0 {
             self.break_on_damage(t);
         }
-        let (attacker_alignment, floor_pct) = self
-            .unit(by)
-            .map_or((Alignment::Mob, None), |u| {
-                (u.alignment, u.brain.as_ref().and_then(|b| b.non_lethal_floor_pct))
-            });
+        let is_player_attacker = self.unit(by).is_some_and(|u| self.is_player_unit(u));
+        let floor_pct = self.npc_hit_floor_pct(by, t);
+        let is_player_target = self.unit(t).is_some_and(|u| self.is_player_unit(u));
         let tu = self.unit_mut(t).unwrap();
-        if attacker_alignment == Alignment::Player && tu.alignment == Alignment::Mob {
+        if is_player_attacker && !is_player_target {
             tu.engaged_by_player = true;
         }
         if !tu.god_mode {
@@ -4928,6 +5202,7 @@ impl World {
             });
         }
         if !died {
+            self.tag_if_player_debuff(by, t, def);
             self.apply_target_auras(by, t, def);
         }
         if died {

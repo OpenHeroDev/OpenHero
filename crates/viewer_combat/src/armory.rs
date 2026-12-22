@@ -233,7 +233,7 @@ pub struct Armory {
 /// (`OPENHERO_CLASS`, the character played), not their combat style's, so a
 /// Jedi Knight fighting in a Sith style is still a Republic character the
 /// Jedi do not attack. With no character, the class loadout decides.
-fn empire_player(loadout: &str) -> bool {
+pub(crate) fn empire_player(loadout: &str) -> bool {
     let origin = viewer::run_env::var("OPENHERO_CLASS").ok();
     let side = origin.as_deref().and_then(|class| match class {
         "jedi_consular" => Some("republic"),
@@ -3693,10 +3693,20 @@ pub fn arm_area_enemies(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut index: ResMut<crate::QuestIndex>,
     area_patrols: Option<Res<viewer_area::area_stream::AreaNpcPatrols>>,
+    mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
+    mut spawner_factions_cache: Local<std::collections::HashMap<String, Option<i64>>>,
+    mut combat_hydra_cache: Local<std::collections::HashMap<String, bool>>,
 ) {
     let Some(pending) = pending.as_deref_mut() else {
         return;
     };
+    let (Some(armory), Some(area), Some(walk)) = (armory, area, walk.as_deref_mut()) else {
+        return;
+    };
+    let loadout = game.menu.gameplay.loadout;
+    let empire_player =
+        empire_player(input::options::LOADOUTS[loadout.min(input::options::LOADOUTS.len() - 1)].0);
+    populate_world_factions(&mut game.world, &armory.factions, empire_player);
     if pending.queue.is_empty() {
         return;
     }
@@ -3704,9 +3714,6 @@ pub fn arm_area_enemies(
         pending.queue.clear();
         return;
     }
-    let (Some(armory), Some(area), Some(walk)) = (armory, area, walk.as_deref_mut()) else {
-        return;
-    };
     let install = &area.install;
     let source = swtor_world::catalog::InstallSource {
         catalog: &armory.catalog,
@@ -3714,9 +3721,6 @@ pub fn arm_area_enemies(
     };
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     let solo_flashpoint = is_story_mode_flashpoint(area_id);
-    let loadout = game.menu.gameplay.loadout;
-    let empire_player =
-        empire_player(input::options::LOADOUTS[loadout.min(input::options::LOADOUTS.len() - 1)].0);
 
     const MAX_PER_FRAME: usize = 16;
     const BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
@@ -3745,6 +3749,8 @@ pub fn arm_area_enemies(
                         &record,
                         empire_player,
                         false,
+                        false,
+                        None,
                         solo_flashpoint,
                         banks.as_deref(),
                         &mut sounds,
@@ -3761,7 +3767,34 @@ pub fn arm_area_enemies(
             // turn on the player once their step shows the ambush. Phasing
             // keeps it out of the fight until then.
             let forced = pending.forced.remove(&entity);
-            if spec.is_none() && !forced && !mission_foe(&mut index, &spawner) {
+            let faction_override = pending.faction_overrides.remove(&entity);
+            let is_mission_foe =
+                mission_foe(&mut index, &game.world.quests, &spawner, Some(&record));
+            let npc_fields = armory.catalog.fields_by_name(install, &record).ok();
+            let npc_proto = npc_fields
+                .as_ref()
+                .map(fmt_swtor::gom::known::Npc::from_fields);
+            let effective_faction = faction_override.or_else(|| npc_proto.as_ref().and_then(|n| n.faction));
+            let has_combat_reason = faction_override.is_some()
+                || effective_faction.is_some_and(|fid| {
+                    has_opposing_spawner_within_45m(
+                        &armory,
+                        install,
+                        fid,
+                        spawner.position,
+                        &pending.queue,
+                        &game,
+                        &mut spawner_factions_cache,
+                    )
+                })
+                || spawner_has_combat_hydra(
+                    install,
+                    &armory.catalog,
+                    &spawner,
+                    &record,
+                    &mut combat_hydra_cache,
+                );
+            if spec.is_none() && !forced && !is_mission_foe && !has_combat_reason {
                 // A target only by its NPC record, or one whose task hasn't
                 // come up: peaceful (talkable) until it does.
                 let names = [
@@ -3780,30 +3813,44 @@ pub fn arm_area_enemies(
                     pending.dormant.push((entity, spawner.clone(), names));
                 }
             }
-            if spec.is_none() && (forced || mission_foe(&mut index, &spawner)) {
+            if spec.is_none() && (forced || is_mission_foe || has_combat_reason) {
                 spec = build_area_enemy_spec(
                     install,
                     &source,
                     &armory,
                     &record,
                     empire_player,
-                    true,
+                    forced || is_mission_foe,
+                    has_combat_reason,
+                    faction_override,
                     solo_flashpoint,
                     banks.as_deref(),
                     &mut sounds,
                     &mut commands,
                 );
                 if spec.is_some() {
-                    info!("foes: {} fights as a mission's target", spawner.fqn);
+                    info!("foes: {} fights as a combatant", spawner.fqn);
                 }
             }
             if let Some(spec) = spec {
+                let is_hostile = effective_faction
+                    .is_some_and(|f| armory.factions.is_hostile_to(f, empire_player))
+                    || forced
+                    || is_mission_foe;
                 let g = &mut *game;
+                g.npc_attitudes
+                    .insert(spawner.fqn.clone(), (is_hostile, is_hostile && spec.aggro_cm > 0));
                 add_kit(&mut g.world, &spec.fight.kit);
                 let id = openhero_state::free_id(&g.world);
                 let at = Vec3::from(spawner.position);
                 let sim_at = viewer::from_bevy(at).map(|x| x.round() as i32);
-                let mut unit = sim::Unit::new(id, spec.fight.max_hp, sim_at, true);
+                let mut unit = sim::Unit::new(id, spec.fight.max_hp, sim_at, is_hostile);
+                unit.faction_id = effective_faction;
+                unit.alignment = if is_hostile {
+                    sim::Alignment::Mob
+                } else {
+                    sim::Alignment::FriendlyPop
+                };
                 unit.level = spec.fight.level;
                 // Where the drawn body looks (its own +z, turned to the
                 // spawner's forward); the sim's facing is 0 along its +y,
@@ -3824,6 +3871,14 @@ pub fn arm_area_enemies(
                     aggro_group,
                 );
                 brain.friend_aggro = spec.friend_aggro_cm;
+                brain.non_lethal_floor_pct = effective_faction
+                    .and_then(|f| armory.factions.packages.get(&f))
+                    .and_then(|pkg| {
+                        (!pkg.deal_real_damage_to_npcs
+                            || pkg.name.ends_with("_staged")
+                            || pkg.name.ends_with("_nokill"))
+                        .then_some(35)
+                    });
                 brain.chances = spec.fight.kit.chances.clone();
                 brain.priorities = spec.fight.kit.priorities.clone();
                 brain.thresholds = spec.fight.kit.thresholds.clone();
@@ -3908,11 +3963,49 @@ pub fn arm_area_enemies(
                         })
                         .count();
                     if living >= cap as usize {
+                        if let Some(ps) = phase_state.as_deref_mut() {
+                            ps.set_hydra_active(spawner.fqn.clone(), false, None);
+                        }
+                        commands.entity(entity).insert(Visibility::Hidden);
                         continue;
                     }
                 }
+                let phase_visible = phase_state.as_deref().is_none_or(|ps| {
+                    let missions_phase = index.missions().and_then(|m| {
+                        let spn = m.phase(&spawner.fqn, &g.world.quests);
+                        let enc = spawner
+                            .encounter
+                            .as_ref()
+                            .and_then(|e| m.phase(&e.fqn, &g.world.quests));
+                        match (spn, enc) {
+                            (Some(false), _) | (_, Some(false)) => Some(false),
+                            (Some(true), _) | (_, Some(true)) => Some(true),
+                            _ => None,
+                        }
+                    });
+                    let is_event = swtor_world::spawners::is_event_content(&spawner.fqn)
+                        || spawner
+                            .encounter
+                            .as_ref()
+                            .is_some_and(|e| swtor_world::spawners::is_event_content(&e.fqn));
+                    let input = swtor_story::phases::VisibilityInput {
+                        area_id,
+                        record: &spawner.fqn,
+                        is_companion_spawner: spawner.fqn.contains(".companion."),
+                        is_event_content: is_event,
+                        missions_phase,
+                        default_visible: true,
+                        ..Default::default()
+                    };
+                    let rules = viewer_area::area_stream::cached_phase_rules();
+                    swtor_story::phases::resolve_visibility(&input, &ps.0, rules).visible
+                });
                 unit.brain = Some(brain);
-                g.world.units.push(unit);
+                if phase_visible {
+                    g.world.units.push(unit);
+                } else {
+                    g.phased_units.push(unit);
+                }
                 walk.foes.insert(
                     id,
                     FoeWalk {
@@ -3921,6 +4014,7 @@ pub fn arm_area_enemies(
                             ..Default::default()
                         },
                         moving: false,
+                        active: phase_visible,
                         ..Default::default()
                     },
                 );
@@ -3930,7 +4024,12 @@ pub fn arm_area_enemies(
                 g.foe_toughness.insert(id, spec.fight.toughness);
                 // Effects gate on the rank (`IfToughness`); Champions and
                 // Bosses carry Boss Immunity.
-                if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
+                let unit_mut = if phase_visible {
+                    g.world.units.iter_mut().find(|u| u.id == id)
+                } else {
+                    g.phased_units.iter_mut().find(|u| u.id == id)
+                };
+                if let Some(u) = unit_mut {
                     u.set_rank(spec.fight.toughness.clamp(0, 255) as u8);
                 }
                 g.foe_respawns.insert(id, respawns);
@@ -3946,9 +4045,17 @@ pub fn arm_area_enemies(
                     base_color: colour,
                     ..default()
                 });
-                commands
-                    .entity(entity)
-                    .try_insert((Body(id), viewer_bodies::Tint(paint, colour)));
+                if phase_visible {
+                    commands
+                        .entity(entity)
+                        .try_insert((Body(id), viewer_bodies::Tint(paint, colour)));
+                } else {
+                    commands.entity(entity).try_insert((
+                        Body(id),
+                        viewer_bodies::Tint(paint, colour),
+                        Visibility::Hidden,
+                    ));
+                }
                 pending.armed_count += 1;
             }
         }
@@ -4010,17 +4117,159 @@ pub fn wake_mission_targets(
     }
 }
 
-/// Whether a mission's kill task names this spawner, or the encounter it
-/// belongs to.
-fn mission_foe(index: &mut crate::QuestIndex, spawner: &viewer::model::Spawner) -> bool {
+/// Whether an active mission's current kill step names this spawner, its
+/// encounter, or its NPC record.
+fn mission_foe(
+    index: &mut crate::QuestIndex,
+    log: &sim::quests::Log,
+    spawner: &viewer::model::Spawner,
+    npc_fqn: Option<&str>,
+) -> bool {
     let Some(missions) = index.missions() else {
         return false;
     };
-    !missions.kills(&spawner.fqn).is_empty()
+    missions.current_kill_target(log, &spawner.fqn)
         || spawner
             .encounter
             .as_ref()
-            .is_some_and(|e| !missions.kills(&e.fqn).is_empty())
+            .is_some_and(|e| missions.current_kill_target(log, &e.fqn))
+        || npc_fqn.is_some_and(|n| missions.current_kill_target(log, n))
+}
+
+fn populate_world_factions(
+    world: &mut sim::World,
+    factions: &fmt_swtor::gom::known::FactionTable,
+    empire_player: bool,
+) {
+    if !world.factions.entries.is_empty() && world.factions.empire_player == empire_player {
+        return;
+    }
+    let mut matrix = sim::factions::FactionMatrix::new(empire_player);
+    for (&id, pkg) in &factions.packages {
+        matrix.insert(
+            id,
+            sim::factions::FactionEntry {
+                republic_hostile: pkg.republic_attitude
+                    == Some(fmt_swtor::gom::known::FactionAttitude::Hostile),
+                empire_hostile: pkg.empire_attitude
+                    == Some(fmt_swtor::gom::known::FactionAttitude::Hostile),
+                deal_real_damage_to_npcs: pkg.deal_real_damage_to_npcs,
+                opposing_factions: pkg.opposing_factions.iter().copied().collect(),
+                defended_factions: pkg.defended_factions.iter().copied().collect(),
+            },
+        );
+    }
+    world.factions = matrix;
+}
+
+fn has_opposing_spawner_within_45m(
+    armory: &Armory,
+    install: &tor_vfs::Install,
+    faction_id: i64,
+    pos: [f32; 3],
+    queue: &[(Entity, viewer::model::Spawner)],
+    game: &Game,
+    spawner_factions_cache: &mut std::collections::HashMap<String, Option<i64>>,
+) -> bool {
+    let Some(pkg) = armory.factions.packages.get(&faction_id) else {
+        return false;
+    };
+    if pkg.opposing_factions.is_empty() && pkg.defended_factions.is_empty() {
+        return false;
+    }
+    let opposes = |other_fid: i64| -> bool {
+        pkg.opposing_factions.contains(&other_fid)
+            || armory
+                .factions
+                .packages
+                .get(&other_fid)
+                .is_some_and(|opkg| opkg.opposing_factions.contains(&faction_id))
+    };
+    let pos_v = Vec3::from(pos);
+    let max_dist_sq = 45.0_f32 * 45.0_f32;
+    if game.world.units.iter().any(|u| {
+        u.alive()
+            && u.faction_id.is_some_and(opposes)
+            && viewer::to_bevy(u.position).distance_squared(pos_v) <= max_dist_sq
+    }) {
+        return true;
+    }
+    let source = swtor_world::catalog::InstallSource {
+        catalog: &armory.catalog,
+        install,
+    };
+    queue.iter().any(|(_, other)| {
+        if Vec3::from(other.position).distance_squared(pos_v) > max_dist_sq {
+            return false;
+        }
+        let other_faction = *spawner_factions_cache
+            .entry(other.fqn.clone())
+            .or_insert_with(|| {
+                let rec = swtor_combat_data::encounter::posted_record(&source, other).ok()?;
+                let fields = armory.catalog.fields_by_name(install, &rec).ok()?;
+                fmt_swtor::gom::known::Npc::from_fields(&fields).faction
+            });
+        other_faction.is_some_and(opposes)
+    })
+}
+
+fn spawner_has_combat_hydra(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    spawner: &viewer::model::Spawner,
+    npc_record: &str,
+    combat_hydra_cache: &mut std::collections::HashMap<String, bool>,
+) -> bool {
+    if let Some(&cached) = combat_hydra_cache.get(&spawner.fqn) {
+        return cached;
+    }
+    const SPN_HYDRA: u64 = 0x4000_000a_4fa1_4a23;
+    const NPC_HYDRA: u64 = 0x4000_000a_4fa1_4a24;
+    const ENC_HYDRA: u64 = 0x4000_000a_4fa1_4a26;
+    let check_script = |record: &str, field_id: u64| -> bool {
+        let Ok(fields) = catalog.fields_by_name(install, record) else {
+            return false;
+        };
+        let Some(script_id) = fields.fields.iter().find_map(|f| {
+            (f.id == field_id)
+                .then(|| match f.value {
+                    fmt_swtor::gom::fields::Value::Ref(id) => Some(id),
+                    _ => None,
+                })
+                .flatten()
+        }) else {
+            return false;
+        };
+        let Some(script_name) = catalog.name_by_id(install, script_id) else {
+            return false;
+        };
+        let Some(script) = viewer_area::hydra_runner::script_named(install, catalog, &script_name)
+        else {
+            return false;
+        };
+        let is_combat_action = |a: &swtor_story::hydra::Action| {
+            let name = a.name.trim();
+            name.eq_ignore_ascii_case("Set Target")
+                || name.eq_ignore_ascii_case("Use Ability")
+                || name.eq_ignore_ascii_case("Execute Ability")
+                || name.eq_ignore_ascii_case("Set Faction")
+        };
+        script.events.iter().any(|ev| {
+            ev.actions.iter().any(is_combat_action)
+                || ev
+                    .groups
+                    .iter()
+                    .any(|g| g.actions.iter().any(is_combat_action))
+        })
+    };
+    let result = check_script(&spawner.fqn, SPN_HYDRA)
+        || check_script(npc_record, NPC_HYDRA)
+        || spawner
+            .encounter
+            .as_ref()
+            .is_some_and(|e| check_script(&e.fqn, ENC_HYDRA));
+    combat_hydra_cache.insert(spawner.fqn.clone(), result);
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4031,6 +4280,8 @@ fn build_area_enemy_spec(
     record: &str,
     empire_player: bool,
     mission_target: bool,
+    has_combat_reason: bool,
+    faction_override: Option<i64>,
     solo_flashpoint: bool,
     banks: Option<&viewer_music::sfx::SfxBanks>,
     sounds: &mut viewer_music::sfx::AbilitySounds,
@@ -4038,8 +4289,8 @@ fn build_area_enemy_spec(
 ) -> Option<std::sync::Arc<AreaEnemySpec>> {
     let fields = armory.catalog.fields_by_name(install, record).ok()?;
     let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
-    if !mission_target {
-        let faction_id = npc.faction?;
+    if !mission_target && !has_combat_reason {
+        let faction_id = faction_override.or(npc.faction)?;
         if !armory.factions.is_hostile_to(faction_id, empire_player) {
             return None;
         }
@@ -4048,7 +4299,7 @@ fn build_area_enemy_spec(
         "foes: {record} is hostile to the {}",
         if empire_player { "Empire" } else { "Republic" }
     );
-    let fight = swtor_combat_data::arsenal::npc_fight_scaled(
+    let mut fight = swtor_combat_data::arsenal::npc_fight_scaled(
         source,
         &armory.tables,
         &armory.keys,
@@ -4056,8 +4307,21 @@ fn build_area_enemy_spec(
         &armory.practice,
         solo_flashpoint,
     );
+    let weapons =
+        viewer::appearance::weapon_meshes_for_record(install, &armory.catalog, &fields, "bmf");
     if fight.kit.bar.is_empty() {
-        return None;
+        let is_ranged = weapons.melee.is_none() && weapons.ranged.is_some();
+        let (abl_name, reach) = if is_ranged {
+            ("abl.fallback.blaster_shot", 3_000)
+        } else {
+            ("abl.fallback.melee", 400)
+        };
+        let abl_id = play::rotation::ability(abl_name);
+        let dmg = (fight.max_hp / 10).max(100);
+        let mut def = sim::AbilityDef::instant(abl_id, dmg, reach);
+        def.cooldown = 1_500;
+        fight.kit.bar.push(abl_id);
+        fight.kit.abilities.push((def, abl_name.to_string()));
     }
     register_aura_texts(install, &fight.kit.aura_texts);
     let english = swtor_combat_data::abilities::english_names(install, &fight.kit.name_refs);
@@ -4068,8 +4332,6 @@ fn build_area_enemy_spec(
             .unwrap_or_else(|| swtor_combat_data::arsenal::display_name(name));
         remember_name(def.id, label);
     }
-    let weapons =
-        viewer::appearance::weapon_meshes_for_record(install, &armory.catalog, &fields, "bmf");
     let weapon = match (&weapons.melee, &weapons.ranged) {
         (Some(_), _) => "Saber",
         (None, Some(path)) if path.contains("rifle") => "Rifle",

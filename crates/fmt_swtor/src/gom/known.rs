@@ -2446,6 +2446,9 @@ pub const CHR_FACTION_SPEC_TO_PACKAGE_MAP: u64 = 0x4000_0009_6d06_6cd8;
 pub const CHR_FACTION_REPUBLIC_ATTITUDE: u64 = 0x4000_0008_d92e_86be;
 pub const CHR_FACTION_EMPIRE_ATTITUDE: u64 = 0x4000_0008_d92e_86bf;
 pub const CBT_FACTION_STRING: u64 = 0x4000_000a_f2f8_7997;
+pub const CHR_FACTION_OPPOSING_FACTIONS: u64 = 0x4000_000b_93ae_bf77;
+pub const CHR_FACTION_DEFENDED_FACTIONS: u64 = 0x4000_0009_6d06_6cda;
+pub const CHR_FACTION_DEAL_REAL_DAMAGE_TO_NPCS: u64 = 0x4000_0009_930c_01b7;
 pub const CHR_SPEC_MELEE_DISTANCE: u64 = 0x4000_000a_1082_3b5c;
 pub const CHR_ABILITY_PACKAGE: u64 = 0x4000_000a_1d72_ea3a;
 pub const ABL_PACKAGE_ABILITIES_LIST: u64 = 0x4000_0009_f478_7f5b;
@@ -3396,6 +3399,13 @@ pub const PHS_ALWAYS_ENTER: u64 = 0x4000_0008_9daa_9fb9;
 pub const PHS_CLASS_REQUIREMENTS: u64 = 0x4000_0010_36f1_a235;
 pub const PHS_REQUIRED_LEVEL: u64 = 0x4000_004c_165d_5dc0;
 pub const PHS_ACCESS_QUEST_IDS: u64 = 0x4000_004e_1580_74a8;
+pub const PHS_CONDITIONAL_HYDRA_SCRIPT: u64 = 0x4000_000a_4e63_e81d;
+pub const PHS_HYDRA_LOCK_PASS: u64 = 0x4000_0013_e617_8e85;
+pub const PHS_NORMAL_MODE_ACCESS_QUEST_IDS: u64 = 0x4000_0034_bed0_c400;
+pub const PHS_HARD_MODE_ACCESS_QUEST_IDS: u64 = 0x4000_0035_476b_29e0;
+pub const PHS_SOLO_MODE_ACCESS_QUEST_IDS: u64 = 0x4000_0041_cd4b_b910;
+pub const PHS_MASTER_MODE_ACCESS_QUEST_IDS: u64 = 0x4000_0043_56f1_7f02;
+pub const PHS_ONLY_SOLO_MODE_ACCESS_QUEST_IDS: u64 = 0x4000_0042_e92b_8970;
 
 /// Decoded `phs.*` area phase record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -3408,6 +3418,13 @@ pub struct PhaseRecord {
     pub required_level: Option<i64>,
     pub required_classes: Vec<u64>,
     pub access_quests: Vec<u64>,
+    pub normal_mode_access_quests: Vec<u64>,
+    pub hard_mode_access_quests: Vec<u64>,
+    pub solo_mode_access_quests: Vec<u64>,
+    pub master_mode_access_quests: Vec<u64>,
+    pub only_solo_mode_access_quests: Vec<u64>,
+    pub conditional_hydra_script: Option<u64>,
+    pub hydra_lock_pass: bool,
 }
 
 impl PhaseRecord {
@@ -3427,6 +3444,28 @@ impl PhaseRecord {
                 (PHS_ACCESS_QUEST_IDS, Value::Map(entries)) => {
                     out.access_quests = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
                 }
+                (PHS_NORMAL_MODE_ACCESS_QUEST_IDS, Value::Map(entries)) => {
+                    out.normal_mode_access_quests =
+                        entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
+                }
+                (PHS_HARD_MODE_ACCESS_QUEST_IDS, Value::Map(entries)) => {
+                    out.hard_mode_access_quests =
+                        entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
+                }
+                (PHS_SOLO_MODE_ACCESS_QUEST_IDS, Value::Map(entries)) => {
+                    out.solo_mode_access_quests =
+                        entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
+                }
+                (PHS_MASTER_MODE_ACCESS_QUEST_IDS, Value::Map(entries)) => {
+                    out.master_mode_access_quests =
+                        entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
+                }
+                (PHS_ONLY_SOLO_MODE_ACCESS_QUEST_IDS, Value::Map(entries)) => {
+                    out.only_solo_mode_access_quests =
+                        entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
+                }
+                (PHS_CONDITIONAL_HYDRA_SCRIPT, v) => out.conditional_hydra_script = ref_id(v),
+                (PHS_HYDRA_LOCK_PASS, Value::Bool(b)) => out.hydra_lock_pass = *b,
                 _ => {}
             }
         }
@@ -4191,6 +4230,9 @@ pub struct FactionPackage {
     pub name: String,
     pub republic_attitude: Option<FactionAttitude>,
     pub empire_attitude: Option<FactionAttitude>,
+    pub opposing_factions: std::collections::HashSet<i64>,
+    pub defended_factions: std::collections::HashSet<i64>,
+    pub deal_real_damage_to_npcs: bool,
 }
 
 /// Faction attitude lookup table read from `chrFactionPackagesPrototype`
@@ -4217,6 +4259,9 @@ impl FactionTable {
                 let mut name = String::new();
                 let mut republic_attitude = None;
                 let mut empire_attitude = None;
+                let mut opposing_factions = std::collections::HashSet::new();
+                let mut defended_factions = std::collections::HashSet::new();
+                let mut deal_real_damage_to_npcs = false;
                 for sub in obj {
                     match (sub.id, &sub.value) {
                         (CBT_FACTION_STRING, Value::Str(s)) => name = s.clone(),
@@ -4225,6 +4270,27 @@ impl FactionTable {
                         }
                         (CHR_FACTION_EMPIRE_ATTITUDE, v) => {
                             empire_attitude = int_value(v).map(FactionAttitude::from_enum);
+                        }
+                        (CHR_FACTION_OPPOSING_FACTIONS, Value::Map(map_entries)) => {
+                            for (fk, fv) in map_entries {
+                                if !matches!(fv, Value::Bool(false))
+                                    && let Some(fid) = int_value(fk)
+                                {
+                                    opposing_factions.insert(fid);
+                                }
+                            }
+                        }
+                        (CHR_FACTION_DEFENDED_FACTIONS, Value::Map(map_entries)) => {
+                            for (fk, fv) in map_entries {
+                                if !matches!(fv, Value::Bool(false))
+                                    && let Some(fid) = int_value(fk)
+                                {
+                                    defended_factions.insert(fid);
+                                }
+                            }
+                        }
+                        (CHR_FACTION_DEAL_REAL_DAMAGE_TO_NPCS, Value::Bool(b)) => {
+                            deal_real_damage_to_npcs = *b;
                         }
                         _ => {}
                     }
@@ -4236,11 +4302,22 @@ impl FactionTable {
                         name,
                         republic_attitude,
                         empire_attitude,
+                        opposing_factions,
+                        defended_factions,
+                        deal_real_damage_to_npcs,
                     },
                 );
             }
         }
         Self { packages }
+    }
+
+    /// Looks up a faction package by its symbolic `cbtFactionString` name
+    /// (case-insensitive).
+    pub fn by_name(&self, token: &str) -> Option<&FactionPackage> {
+        self.packages
+            .values()
+            .find(|pkg| pkg.name.eq_ignore_ascii_case(token))
     }
 
     /// Returns whether an NPC with `faction_id` is hostile to a player of the
@@ -4858,11 +4935,40 @@ mod combat_movement_tests {
                 fl(PHS_EXIT_AREA_ID, Value::Ref(1234)),
                 fl(PHS_REQUIRED_LEVEL, Value::Int(50)),
                 fl(PHS_ALWAYS_ENTER, Value::Bool(true)),
+                fl(PHS_CONDITIONAL_HYDRA_SCRIPT, Value::Ref(9901)),
+                fl(PHS_HYDRA_LOCK_PASS, Value::Bool(true)),
+                fl(
+                    PHS_NORMAL_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(101), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_HARD_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(102), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_SOLO_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(103), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_MASTER_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(104), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_ONLY_SOLO_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(105), Value::Bool(true))]),
+                ),
             ],
         });
         assert_eq!(phs.exit_area_id, Some(1234));
         assert_eq!(phs.required_level, Some(50));
         assert!(phs.always_enter);
+        assert_eq!(phs.conditional_hydra_script, Some(9901));
+        assert!(phs.hydra_lock_pass);
+        assert_eq!(phs.normal_mode_access_quests, vec![101]);
+        assert_eq!(phs.hard_mode_access_quests, vec![102]);
+        assert_eq!(phs.solo_mode_access_quests, vec![103]);
+        assert_eq!(phs.master_mode_access_quests, vec![104]);
+        assert_eq!(phs.only_solo_mode_access_quests, vec![105]);
 
         let cnt = ContactRecord::from_fields(&Fields {
             header_ids: vec![],
@@ -4942,6 +5048,51 @@ mod combat_movement_tests {
     }
 
     #[test]
+    fn reads_phase_record_difficulty_access_and_hydra_fields() {
+        let phs = PhaseRecord::from_fields(&Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                fl(PHS_EXIT_AREA_ID, Value::Ref(1234)),
+                fl(PHS_REQUIRED_LEVEL, Value::Int(50)),
+                fl(PHS_ALWAYS_ENTER, Value::Bool(true)),
+                fl(PHS_CONDITIONAL_HYDRA_SCRIPT, Value::Ref(9901)),
+                fl(PHS_HYDRA_LOCK_PASS, Value::Bool(true)),
+                fl(
+                    PHS_NORMAL_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(101), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_HARD_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(102), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_SOLO_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(103), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_MASTER_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(104), Value::Bool(true))]),
+                ),
+                fl(
+                    PHS_ONLY_SOLO_MODE_ACCESS_QUEST_IDS,
+                    Value::Map(vec![(Value::Ref(105), Value::Bool(true))]),
+                ),
+            ],
+        });
+        assert_eq!(phs.exit_area_id, Some(1234));
+        assert_eq!(phs.required_level, Some(50));
+        assert!(phs.always_enter);
+        assert_eq!(phs.conditional_hydra_script, Some(9901));
+        assert!(phs.hydra_lock_pass);
+        assert_eq!(phs.normal_mode_access_quests, vec![101]);
+        assert_eq!(phs.hard_mode_access_quests, vec![102]);
+        assert_eq!(phs.solo_mode_access_quests, vec![103]);
+        assert_eq!(phs.master_mode_access_quests, vec![104]);
+        assert_eq!(phs.only_solo_mode_access_quests, vec![105]);
+    }
+
+    #[test]
     fn reads_faction_table_and_negative_npc_faction_ids() {
         let rep_id: i64 = 1_086_966_210_362_573_345;
         let imp_id: i64 = -1_855_280_666_668_608_219;
@@ -4958,6 +5109,18 @@ mod combat_movement_tests {
                             fl(CBT_FACTION_STRING, Value::Str("republic".into())),
                             fl(CHR_FACTION_REPUBLIC_ATTITUDE, Value::Enum(3)),
                             fl(CHR_FACTION_EMPIRE_ATTITUDE, Value::Enum(2)),
+                            fl(
+                                CHR_FACTION_OPPOSING_FACTIONS,
+                                Value::Map(vec![
+                                    (Value::Int(imp_id), Value::Bool(true)),
+                                    (Value::Int(hostile_all), Value::Bool(false)),
+                                ]),
+                            ),
+                            fl(
+                                CHR_FACTION_DEFENDED_FACTIONS,
+                                Value::Map(vec![(Value::Int(rep_id), Value::Bool(true))]),
+                            ),
+                            fl(CHR_FACTION_DEAL_REAL_DAMAGE_TO_NPCS, Value::Bool(true)),
                         ]),
                     ),
                     (
@@ -4974,6 +5137,10 @@ mod combat_movement_tests {
                             fl(CBT_FACTION_STRING, Value::Str("hostile2_noinsta".into())),
                             fl(CHR_FACTION_REPUBLIC_ATTITUDE, Value::Enum(2)),
                             fl(CHR_FACTION_EMPIRE_ATTITUDE, Value::Enum(2)),
+                            fl(
+                                CHR_FACTION_OPPOSING_FACTIONS,
+                                Value::Map(vec![(Value::Int(rep_id), Value::Bool(true))]),
+                            ),
                         ]),
                     ),
                 ]),
@@ -4986,6 +5153,20 @@ mod combat_movement_tests {
         assert!(table.is_hostile_to(hostile_all, false));
         assert!(table.is_hostile_to(hostile_all, true));
         assert!(!table.is_hostile_to(999, false));
+
+        let rep_pkg = table.by_name("REPUBLIC").expect("republic package");
+        assert_eq!(rep_pkg.id, rep_id);
+        assert!(rep_pkg.opposing_factions.contains(&imp_id));
+        assert!(!rep_pkg.opposing_factions.contains(&hostile_all));
+        assert!(rep_pkg.defended_factions.contains(&rep_id));
+        assert!(rep_pkg.deal_real_damage_to_npcs);
+        assert!(table.by_name("missing_faction").is_none());
+
+        let hostile_pkg = table
+            .by_name("Hostile2_Noinsta")
+            .expect("hostile2_noinsta package");
+        assert!(!hostile_pkg.deal_real_damage_to_npcs);
+        assert!(hostile_pkg.opposing_factions.contains(&rep_id));
 
         let npc = Npc::from_fields(&Fields {
             header_ids: vec![],

@@ -344,6 +344,239 @@ mod tests {
     }
 
     #[test]
+    fn staged_npc_hit_clamps_to_default_35_pct_and_lifts_on_player_tag() {
+        use crate::{AbilityDef, FactionEntry, Unit, World, is_non_lethal_npc_hit};
+        use play::Aim;
+        use std::collections::BTreeSet;
+
+        let rep: i64 = 100;
+        let staged_mob: i64 = 200;
+
+        let mut world = World::default();
+        world.factions.insert(
+            rep,
+            FactionEntry {
+                republic_hostile: false,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::from([staged_mob]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+        world.factions.insert(
+            staged_mob,
+            FactionEntry {
+                republic_hostile: true,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: false,
+                opposing_factions: BTreeSet::from([rep]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+
+        let strike = AbilityId(7001);
+        let mut def = AbilityDef::instant(strike, 8_000, 500);
+        def.cooldown = 0;
+        world.abilities.push(def);
+
+        let mut attacker = Unit::new(EntityId(10), 10_000, [0, 0, 0], true);
+        attacker.faction_id = Some(staged_mob);
+        attacker.stats.accuracy = 1000;
+        attacker.stats.crit = 0;
+
+        let mut defender = Unit::new(EntityId(20), 10_000, [100, 0, 0], false);
+        defender.faction_id = Some(rep);
+        defender.stats.defence = 0;
+        defender.stats.armour = 0;
+
+        let mut player = Unit::new(EntityId(1), 10_000, [200, 0, 0], false);
+        player.alignment = Alignment::Player;
+        player.stats.accuracy = 1000;
+
+        assert!(is_non_lethal_npc_hit(&world, &attacker, &defender));
+
+        world.units.push(attacker);
+        world.units.push(defender);
+        world.units.push(player);
+
+        // Staged attacker hits defender for ~8000; defender clamps at 35% (3500).
+        world.step(&[(
+            EntityId(10),
+            Intent::Use {
+                ability: strike,
+                aim: Aim::Target(EntityId(20)),
+            },
+        )]);
+        let def_after = world.unit(EntityId(20)).unwrap();
+        assert_eq!(def_after.hp, 3_500);
+        assert!(!def_after.engaged_by_player);
+
+        // Once player engages attacker, floor lifts for player's hit.
+        world.step(&[(
+            EntityId(1),
+            Intent::Use {
+                ability: strike,
+                aim: Aim::Target(EntityId(10)),
+            },
+        )]);
+        let att_after = world.unit(EntityId(10)).unwrap();
+        assert!(att_after.engaged_by_player);
+        assert!(att_after.hp < 10_000);
+    }
+
+    #[test]
+    fn player_intervention_paths_tag_engaged_by_player() {
+        use crate::{AbilityDef, FactionEntry, PeriodicEffect, Unit, World, demo};
+        use play::Aim;
+        use std::collections::BTreeSet;
+
+        let rep: i64 = 100;
+        let mob_fac: i64 = 200;
+
+        let mut world = World::default();
+        world.factions.insert(
+            rep,
+            FactionEntry {
+                republic_hostile: false,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::from([mob_fac]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+        world.factions.insert(
+            mob_fac,
+            FactionEntry {
+                republic_hostile: true,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::from([rep]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+
+        let dot_id = AbilityId(8001);
+        let mut dot = AbilityDef::instant(dot_id, 0, 500);
+        dot.cooldown = 0;
+        dot.periodic = Some(PeriodicEffect {
+            tick_amount: 100,
+            interval_ms: 25,
+            duration_ms: 100,
+            is_heal: false,
+        });
+        world.abilities.push(dot);
+
+        let taunt_id = AbilityId(8002);
+        let mut taunt = AbilityDef::instant(taunt_id, 0, 500);
+        taunt.cooldown = 0;
+        taunt.taunt = true;
+        world.abilities.push(taunt);
+
+        let debuff_id = AbilityId(8003);
+        let mut debuff = AbilityDef::instant(debuff_id, 0, 500);
+        debuff.cooldown = 0;
+        debuff.slow = Some((30, 1_000));
+        world.abilities.push(debuff);
+
+        let heal_id = AbilityId(8004);
+        let mut heal = AbilityDef::healing(heal_id, crate::Heal {
+            coefficient: 1.0,
+            share: (0.1, 0.1),
+            standard_health: 500.0,
+        }, 3_000);
+        heal.cooldown = 0;
+        world.abilities.push(heal);
+
+        let strike_id = AbilityId(8005);
+        let mut strike = AbilityDef::instant(strike_id, 500, 500);
+        strike.cooldown = 0;
+        world.abilities.push(strike);
+
+        let mut player = Unit::new(demo::PLAYER, 10_000, [0, 0, 0], false);
+        player.stats.accuracy = 1000;
+
+        let mut comp = Unit::new(EntityId(2), 10_000, [50, 0, 0], false);
+        comp.master = Some(demo::PLAYER);
+        comp.stats.accuracy = 1000;
+
+        let mut ally = Unit::new(EntityId(3), 10_000, [100, 0, 0], false);
+        ally.faction_id = Some(rep);
+        ally.hp = 5_000;
+
+        let mut m1 = Unit::new(EntityId(11), 10_000, [100, 0, 0], true);
+        m1.faction_id = Some(mob_fac);
+        m1.stats.defence = 0;
+        let mut m2 = Unit::new(EntityId(12), 10_000, [100, 0, 0], true);
+        m2.faction_id = Some(mob_fac);
+        m2.stats.defence = 0;
+        let mut m3 = Unit::new(EntityId(13), 10_000, [100, 0, 0], true);
+        m3.faction_id = Some(mob_fac);
+        m3.stats.defence = 0;
+        let mut m4 = Unit::new(EntityId(14), 10_000, [100, 0, 0], true);
+        m4.faction_id = Some(mob_fac);
+        m4.target = Some(ally.id);
+        let mut m5 = Unit::new(EntityId(15), 10_000, [100, 0, 0], true);
+        m5.faction_id = Some(mob_fac);
+        m5.stats.defence = 0;
+
+        world.units = vec![player, comp, ally, m1, m2, m3, m4, m5];
+
+        // 1) DoT tick from player tags m1
+        world.step(&[(
+            demo::PLAYER,
+            Intent::Use {
+                ability: dot_id,
+                aim: Aim::Target(EntityId(11)),
+            },
+        )]);
+        world.step(&[]);
+        assert!(world.unit(EntityId(11)).unwrap().engaged_by_player);
+
+        // 2) Taunt from player tags m2
+        world.now += 2_000;
+        world.step(&[(
+            demo::PLAYER,
+            Intent::Use {
+                ability: taunt_id,
+                aim: Aim::Target(EntityId(12)),
+            },
+        )]);
+        assert!(world.unit(EntityId(12)).unwrap().engaged_by_player);
+
+        // 3) Debuff (slow) from player tags m3
+        world.now += 2_000;
+        world.step(&[(
+            demo::PLAYER,
+            Intent::Use {
+                ability: debuff_id,
+                aim: Aim::Target(EntityId(13)),
+            },
+        )]);
+        assert!(world.unit(EntityId(13)).unwrap().engaged_by_player);
+
+        // 4) Healing friendly NPC ally in combat with m4 tags m4
+        world.now += 2_000;
+        world.step(&[(
+            demo::PLAYER,
+            Intent::Use {
+                ability: heal_id,
+                aim: Aim::Target(EntityId(3)),
+            },
+        )]);
+        assert!(world.unit(EntityId(14)).unwrap().engaged_by_player);
+
+        // 5) Companion direct hit tags m5
+        world.step(&[(
+            EntityId(2),
+            Intent::Use {
+                ability: strike_id,
+                aim: Aim::Target(EntityId(15)),
+            },
+        )]);
+        assert!(world.unit(EntityId(15)).unwrap().engaged_by_player);
+    }
+
+    #[test]
     fn seat_registry_claims_exclusively_and_releases() {
         let seats = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
         let mut reg = SeatRegistry::default();

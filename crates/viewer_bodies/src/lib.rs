@@ -2654,11 +2654,13 @@ pub fn dress_area_npc(
         meshes,
         materials,
         images,
+        spawner.encounter.is_none(),
     )
 }
 
 /// Same as [`dress_area_npc`], reusing skinned part meshes across NPCs via
-/// `mesh_cache`.
+/// `mesh_cache`. When `allow_dedup` is `false` (or `spawner.encounter.is_some()`),
+/// 1.5 m look deduplication is skipped so combat and encounter NPCs are never dropped.
 #[allow(clippy::too_many_arguments)]
 pub fn dress_area_npc_cached(
     commands: &mut Commands,
@@ -2676,6 +2678,7 @@ pub fn dress_area_npc_cached(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    allow_dedup: bool,
 ) -> DressAreaOutcome {
     // `OPENHERO_LOOK_TIMING=1` names what one look costs, split into reading
     // its record, building its meshes and materials, and spawning it.
@@ -2736,27 +2739,10 @@ pub fn dress_area_npc_cached(
         }
     };
     let read_ms = started.elapsed().as_secs_f64() * 1000.0;
-    // An area often places one character twice, a spawner for each stage of
-    // the story (`kira_carsen` and `kira_carsen_ship`, 10 cm apart), and the
-    // game shows only one of them. Drawing both put a second face over the
-    // first. The same look within 1.5 m of one already drawn is not drawn
-    // again, and its name points at the one that was.
-    let look: String = std::iter::once(outfit.body_type.as_str())
-        .chain(outfit.parts.iter().map(|part| part.mesh.as_str()))
-        .collect::<Vec<_>>()
-        .join("|");
-    let at = Vec3::from(spawner.position);
-    if let Some((_, _, kept)) = placed
-        .iter()
-        .find(|(other, place, _)| *other == look && place.distance(at) < 1.5)
-    {
-        aliases.insert(spawner.name.clone(), kept.clone());
-        game.log.push(format!(
-            "look {}: the same as {kept}, drawn once",
-            spawner.name
-        ));
+    let Some(look) = dedup_look(game, spawner, outfit, allow_dedup, placed, aliases) else {
         return DressAreaOutcome::Deduplicated;
-    }
+    };
+    let at = Vec3::from(spawner.position);
     if look_trace() {
         println!(
             "look trace {}: body {}, parts {:?}, unresolved {:?}",
@@ -2918,8 +2904,41 @@ pub fn dress_area_npc_cached(
     DressAreaOutcome::Spawned(root)
 }
 
+/// Checks 1.5 m look deduplication when `allow_dedup` is true and the spawner
+/// is not part of an encounter. Returns `None` when deduplicated (recording an
+/// alias), or `Some(look_key)` when the NPC should be spawned.
+fn dedup_look(
+    game: &mut Game,
+    spawner: &viewer::model::Spawner,
+    outfit: &viewer::appearance::Outfit,
+    allow_dedup: bool,
+    placed: &[(String, Vec3, String)],
+    aliases: &mut std::collections::HashMap<String, String>,
+) -> Option<String> {
+    let look: String = std::iter::once(outfit.body_type.as_str())
+        .chain(outfit.parts.iter().map(|part| part.mesh.as_str()))
+        .collect::<Vec<_>>()
+        .join("|");
+    let at = Vec3::from(spawner.position);
+    if allow_dedup
+        && spawner.encounter.is_none()
+        && let Some((_, _, kept)) = placed
+            .iter()
+            .find(|(other, place, _)| *other == look && place.distance(at) < 1.5)
+    {
+        aliases.insert(spawner.name.clone(), kept.clone());
+        game.log.push(format!(
+            "look {}: the same as {kept}, drawn once",
+            spawner.name
+        ));
+        return None;
+    }
+    Some(look)
+}
+
 /// Main-thread counterpart of [`prepare_npc_geometry`]: deduplicates near-identical
-/// NPCs, re-checks `mesh_cache` before uploading worker-built meshes, resolves
+/// ambient NPCs when `allow_dedup` is true and `spawner.encounter.is_none()`,
+/// re-checks `mesh_cache` before uploading worker-built meshes, resolves
 /// materials from `library`, and spawns the rigged body with [`attach_outfit_inner`].
 #[allow(clippy::too_many_arguments)]
 pub fn dress_area_npc_prepared(
@@ -2937,26 +2956,15 @@ pub fn dress_area_npc_prepared(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
+    allow_dedup: bool,
 ) -> DressAreaOutcome {
     let timing = look_timing();
     let started = std::time::Instant::now();
     let outfit = &read.outfit;
-    let look: String = std::iter::once(outfit.body_type.as_str())
-        .chain(outfit.parts.iter().map(|part| part.mesh.as_str()))
-        .collect::<Vec<_>>()
-        .join("|");
-    let at = Vec3::from(spawner.position);
-    if let Some((_, _, kept)) = placed
-        .iter()
-        .find(|(other, place, _)| *other == look && place.distance(at) < 1.5)
-    {
-        aliases.insert(spawner.name.clone(), kept.clone());
-        game.log.push(format!(
-            "look {}: the same as {kept}, drawn once",
-            spawner.name
-        ));
+    let Some(look) = dedup_look(game, spawner, outfit, allow_dedup, placed, aliases) else {
         return DressAreaOutcome::Deduplicated;
-    }
+    };
+    let at = Vec3::from(spawner.position);
     if look_trace() {
         println!(
             "look trace {}: body {}, parts {:?}, unresolved {:?}",
@@ -10503,6 +10511,7 @@ mod m1_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        true,
                     );
                     match out {
                         DressAreaOutcome::Spawned(e) => e,
@@ -10553,6 +10562,7 @@ mod m1_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        true,
                     ) {
                         DressAreaOutcome::Spawned(e) => e,
                         other => panic!("expected Spawned, got {other:?}"),
@@ -10590,6 +10600,7 @@ mod m1_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        true,
                     ) {
                         DressAreaOutcome::Spawned(e) => e,
                         other => panic!("expected Spawned, got {other:?}"),
@@ -10947,6 +10958,7 @@ mod m1_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        true,
                     )
                 })
             })
@@ -11001,6 +11013,7 @@ mod m1_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        true,
                     )
                 })
             })
@@ -11039,6 +11052,7 @@ mod m1_tests {
                         &mut meshes,
                         &mut materials,
                         &mut images,
+                        true,
                     )
                 })
             })
@@ -11163,6 +11177,7 @@ mod m1_tests {
                             &mut meshes,
                             &mut materials,
                             &mut images,
+                            true,
                         )
                     })
                 })
@@ -11225,6 +11240,7 @@ mod m1_tests {
                             &mut meshes,
                             &mut materials,
                             &mut images,
+                            true,
                         )
                     })
                 })
@@ -12869,5 +12885,77 @@ mod m1_tests {
         assert_eq!(out_b.skeleton.skeleton.len(), skel_b.skeleton.len());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn encounter_spawners_1_42m_apart_are_not_deduplicated_while_ambient_spawners_deduplicate() {
+        let mut game = make_test_game();
+        let outfit = viewer::appearance::Outfit {
+            body_type: "bmn".to_string(),
+            parts: vec![viewer::appearance::Part {
+                slot: "chest".to_string(),
+                model: 1,
+                mesh: "art/armor/flesh_raider.gr2".to_string(),
+                material: None,
+                overrides: Vec::new(),
+                attachments: Vec::new(),
+                skin_group: None,
+            }],
+            no_index: Vec::new(),
+            unresolved: Vec::new(),
+            player: false,
+        };
+        let encounter = Some(swtor_world::spawners::EncounterSlot {
+            fqn: "enc.location.tython.callef_flesh_raiders".to_string(),
+            slot: "PREDATOR_B".to_string(),
+        });
+        let enc_a = Spawner {
+            name: "predator_1".to_string(),
+            path: "predator_1".to_string(),
+            fqn: "enc.location.tython.callef_flesh_raiders".to_string(),
+            kind: SpawnerKind::Creature,
+            encounter: encounter.clone(),
+            encounter_instance: Some(1),
+            position: [0.0, 0.0, 0.0],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let enc_b = Spawner {
+            name: "predator_2".to_string(),
+            position: [1.42, 0.0, 0.0],
+            ..enc_a.clone()
+        };
+
+        let mut placed = Vec::new();
+        let mut aliases = std::collections::HashMap::new();
+        let look_a = dedup_look(&mut game, &enc_a, &outfit, false, &placed, &mut aliases)
+            .expect("first encounter spawner spawns");
+        placed.push((look_a, Vec3::from(enc_a.position), enc_a.name.clone()));
+
+        // Encounter spawner 1.42 m away must not be deduplicated (neither via allow_dedup=false nor true).
+        assert!(dedup_look(&mut game, &enc_b, &outfit, false, &placed, &mut aliases).is_some());
+        assert!(dedup_look(&mut game, &enc_b, &outfit, true, &placed, &mut aliases).is_some());
+        assert!(aliases.is_empty());
+
+        // Ambient non-combat spawner 1.42 m away with identical appearance still deduplicates.
+        let ambient_a = Spawner {
+            name: "ambient_1".to_string(),
+            path: "ambient_1".to_string(),
+            fqn: "spn.location.tython.ambient_guard_1".to_string(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [10.0, 0.0, 0.0],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let ambient_b = Spawner {
+            name: "ambient_2".to_string(),
+            position: [11.42, 0.0, 0.0],
+            ..ambient_a.clone()
+        };
+        let amb_look = dedup_look(&mut game, &ambient_a, &outfit, true, &placed, &mut aliases)
+            .expect("first ambient spawner spawns");
+        placed.push((amb_look, Vec3::from(ambient_a.position), ambient_a.name.clone()));
+        assert!(dedup_look(&mut game, &ambient_b, &outfit, true, &placed, &mut aliases).is_none());
+        assert_eq!(aliases.get("ambient_2").map(String::as_str), Some("ambient_1"));
     }
 }

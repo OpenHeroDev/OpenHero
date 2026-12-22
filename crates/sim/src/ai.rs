@@ -553,7 +553,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     let leashed = |p: [i32; 3]| dist2(p, home) <= leash_sq;
     let is_valid_foe = |tid: EntityId| {
         w.unit(tid)
-            .is_some_and(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
+            .is_some_and(|u| u.alive() && w.opposes(&w.units[idx], u) && leashed(u.position))
     };
     // A taunt holds the unit on its taunter while it lasts (unless evading).
     let forced = if evading {
@@ -610,9 +610,14 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             return None;
         }
         let consider_foe = |u: &crate::Unit, best: &mut Option<(i64, EntityId)>| {
-            if u.alive() && alignment.opposes(u.alignment) && leashed(u.position) {
+            if u.alive() && w.opposes(&w.units[idx], u) && leashed(u.position) {
                 let d = dist2(u.position, position);
-                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                let base_aggro = if w.is_player_unit(u) {
+                    aggro
+                } else {
+                    aggro.min(1_800)
+                };
+                let scaled = effective_aggro_cm(base_aggro, my_level, u.level);
                 let in_range = if !u.stealthed {
                     let r = i64::from(perception_aggro_cm(
                         scaled,
@@ -632,6 +637,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         };
         if let Some(grid) = grid
             && alignment == crate::pop::Alignment::Mob
+            && w.units[idx].faction_id.is_none()
             && !grid.has_friendly_brain
             && grid.mob_opponents.len() <= DIRECT_OPPONENT_SCAN_MAX
         {
@@ -670,10 +676,15 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
         w.units
             .iter()
-            .filter(|u| u.alive() && alignment.opposes(u.alignment) && leashed(u.position))
+            .filter(|u| u.alive() && w.opposes(&w.units[idx], u) && leashed(u.position))
             .map(|u| (dist2(u.position, position), u))
             .filter(|&(d, u)| {
-                let scaled = effective_aggro_cm(aggro, my_level, u.level);
+                let base_aggro = if w.is_player_unit(u) {
+                    aggro
+                } else {
+                    aggro.min(1_800)
+                };
+                let scaled = effective_aggro_cm(base_aggro, my_level, u.level);
                 if !u.stealthed {
                     let r = i64::from(perception_aggro_cm(
                         scaled,
@@ -1369,17 +1380,14 @@ fn suspicion(
     let suspect = if due {
         if let Some(grid) = grid
             && me.alignment == crate::pop::Alignment::Mob
+            && me.faction_id.is_none()
             && !grid.has_friendly_brain
             && grid.mob_opponents.len() <= DIRECT_OPPONENT_SCAN_MAX
         {
             let mut best: Option<(i64, EntityId)> = None;
             for &opp_idx in &grid.mob_opponents {
                 let u = &w.units[opp_idx as usize];
-                if u.alive()
-                    && u.stealthed
-                    && me.alignment.opposes(u.alignment)
-                    && leashed(u.position)
-                {
+                if u.alive() && u.stealthed && w.opposes(me, u) && leashed(u.position) {
                     let d = dist2(u.position, me.position);
                     if d <= aggro_sq
                         && w.suspects(me, u, d)
@@ -1410,11 +1418,7 @@ fn suspicion(
                             .unwrap_or(u32::MAX);
                         while cur != u32::MAX {
                             let u = &w.units[cur as usize];
-                            if u.alive()
-                                && u.stealthed
-                                && me.alignment.opposes(u.alignment)
-                                && leashed(u.position)
-                            {
+                            if u.alive() && u.stealthed && w.opposes(me, u) && leashed(u.position) {
                                 let d = dist2(u.position, me.position);
                                 if d <= aggro_sq
                                     && w.suspects(me, u, d)
@@ -1431,12 +1435,7 @@ fn suspicion(
             } else {
                 w.units
                     .iter()
-                    .filter(|u| {
-                        u.alive()
-                            && u.stealthed
-                            && me.alignment.opposes(u.alignment)
-                            && leashed(u.position)
-                    })
+                    .filter(|u| u.alive() && u.stealthed && w.opposes(me, u) && leashed(u.position))
                     .map(|u| (dist2(u.position, me.position), u))
                     .filter(|&(d, u)| d <= aggro_sq && w.suspects(me, u, d))
                     .min_by_key(|&(d, u)| (d, u.id))
@@ -1445,12 +1444,7 @@ fn suspicion(
         } else {
             w.units
                 .iter()
-                .filter(|u| {
-                    u.alive()
-                        && u.stealthed
-                        && me.alignment.opposes(u.alignment)
-                        && leashed(u.position)
-                })
+                .filter(|u| u.alive() && u.stealthed && w.opposes(me, u) && leashed(u.position))
                 .map(|u| (dist2(u.position, me.position), u))
                 .filter(|&(d, u)| d <= aggro_sq && w.suspects(me, u, d))
                 .min_by_key(|&(d, u)| (d, u.id))
@@ -1986,5 +1980,142 @@ mod tests {
                 pair
             );
         }
+    }
+
+    #[test]
+    fn swtor_brain_acquires_opposing_faction_within_18m_cap_and_resets_tag_on_leash() {
+        use crate::{Unit, World, ai::Brain, factions::FactionEntry};
+        use play::EntityId;
+        use std::collections::BTreeSet;
+
+        let fac_a: i64 = 101;
+        let fac_b: i64 = 202;
+
+        let mut w = World::default();
+        w.factions.insert(
+            fac_a,
+            FactionEntry {
+                republic_hostile: false,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::from([fac_b]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+        w.factions.insert(
+            fac_b,
+            FactionEntry {
+                republic_hostile: true,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::from([fac_a]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+
+        // NPC A has 30 m aggro, but NPC-vs-NPC pulls cap at 18 m (1800 cm).
+        let mut npc_a = Unit::new(EntityId(10), 1_000, [0, 0, 0], false);
+        npc_a.faction_id = Some(fac_a);
+        let mut brain_a = Brain::swtor([0, 0, 0], vec![], 200, 3_000, None);
+        brain_a.leash = 1_000;
+        npc_a.brain = Some(brain_a);
+
+        // Far opposing NPC at 20 m (2000 cm) -> outside 18 m cap.
+        let mut npc_far = Unit::new(EntityId(11), 1_000, [2_000, 0, 0], true);
+        npc_far.faction_id = Some(fac_b);
+
+        w.units = vec![npc_a, npc_far];
+        w.step(&[]);
+        assert_eq!(w.unit(EntityId(10)).unwrap().target, None);
+
+        // Move opposing NPC to 10 m (1000 cm, within 18 m cap and 10 m leash).
+        w.units[1].position = [1_000, 0, 0];
+        w.units[0].engaged_by_player = true;
+        w.step(&[]);
+        assert_eq!(w.unit(EntityId(10)).unwrap().target, Some(EntityId(11)));
+
+        // Move npc_a away from home and opposing NPC past leash (15 m > 10 m leash):
+        // npc_a leashes, enters evading, and resets engaged_by_player.
+        w.units[0].position = [500, 0, 0];
+        w.units[1].position = [1_500, 0, 0];
+        w.step(&[]);
+        let a_after = w.unit(EntityId(10)).unwrap();
+        assert_eq!(a_after.target, None);
+        assert!(a_after.evading);
+        assert!(!a_after.engaged_by_player);
+    }
+
+    #[test]
+    fn defended_factions_assists_attacked_ally_within_range() {
+        use crate::{AbilityDef, Unit, World, ai::Brain, factions::FactionEntry};
+        use play::{AbilityId, Aim, EntityId, Intent};
+        use std::collections::BTreeSet;
+
+        let rep: i64 = 100;
+        let guard_help: i64 = 101;
+        let hostile: i64 = 200;
+
+        let mut w = World::default();
+        w.factions.insert(
+            rep,
+            FactionEntry {
+                republic_hostile: false,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::new(),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+        w.factions.insert(
+            guard_help,
+            FactionEntry {
+                republic_hostile: false,
+                empire_hostile: false,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::new(),
+                defended_factions: BTreeSet::from([rep]),
+            },
+        );
+        w.factions.insert(
+            hostile,
+            FactionEntry {
+                republic_hostile: true,
+                empire_hostile: true,
+                deal_real_damage_to_npcs: true,
+                opposing_factions: BTreeSet::from([rep]),
+                defended_factions: BTreeSet::new(),
+            },
+        );
+
+        let strike = AbilityId(9001);
+        let mut def = AbilityDef::instant(strike, 100, 500);
+        def.cooldown = 0;
+        w.abilities.push(def);
+
+        let mut attacker = Unit::new(EntityId(10), 1_000, [0, 0, 0], true);
+        attacker.faction_id = Some(hostile);
+        attacker.stats.accuracy = 1000;
+
+        let mut ally = Unit::new(EntityId(11), 1_000, [100, 0, 0], false);
+        ally.faction_id = Some(rep);
+        ally.stats.defence = 0;
+
+        let mut guard = Unit::new(EntityId(12), 1_000, [500, 0, 0], false);
+        guard.faction_id = Some(guard_help);
+        guard.brain = Some(Brain::swtor([500, 0, 0], vec![], 200, 0, None));
+
+        w.units = vec![attacker, ally, guard];
+
+        w.step(&[(
+            EntityId(10),
+            Intent::Use {
+                ability: strike,
+                aim: Aim::Target(EntityId(11)),
+            },
+        )]);
+
+        let guard_after = w.unit(EntityId(12)).unwrap();
+        assert_eq!(guard_after.target, Some(EntityId(10)));
+        assert!(!guard_after.brain.as_ref().unwrap().threat.is_empty());
     }
 }
