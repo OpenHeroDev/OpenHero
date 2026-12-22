@@ -34,13 +34,13 @@ When a player opens a menu (for example through a menubar click or Escape menu b
 
 ### Stage 3 Readiness gating and GameData asset overlay
 
-The HUD worker thread passes the specification to `FlashHud::open_custom_menu`. First, `FlashHud` calls `MenuSpec::validate()` and rejects invalid IDs, non-positive sizes, out-of-range anchor alignments, duplicate widget IDs, or non-finite numeric fields. Second, if `FlashHud` has not yet reached `Stage::Ready`, it pushes `QueuedCommand::OpenCustomMenu(spec)` into `FlashHud::queued` and replays it once `ui_hud.swf` finishes settling.
+The HUD worker thread passes the specification to `FlashHud::open_custom_menu`. First, `FlashHud` calls `MenuSpec::validate()`. That validator enforces ASCII `[A-Za-z0-9_-]` identifiers for menu and widget IDs (`is_valid_avm1_id`), rejects non-positive sizes, rejects out-of-range anchor alignments, rejects duplicate widget IDs, rejects non-finite numeric fields, rejects `..` path traversal in `IconSlot.image_url`, `Viewport.image_url`, and `ScrollingList` row icons (`has_path_traversal`), requires `IconSlot.alpha` to stay within `0.0..=100.0`, and requires positive `cols` and `rows` on `ColorGrid`. Second, if `FlashHud` has not yet reached `Stage::Ready`, it pushes `QueuedCommand::OpenCustomMenu(spec)` into `FlashHud::queued` and replays it once `ui_hud.swf` finishes settling.
 
 During `FlashHud` startup, the host builds `openhero_widget_manifest.swf` in memory with `build_widget_manifest_swf()` and registers it on `GameData` via `register_custom_movie("openhero_widget_manifest.swf", ...)`. When Ruffle's `NullNavigatorBackend` resolves any local movie request, it checks `GameData`'s custom movie overlay map first, then checks loose mod overrides in `tor_vfs::Install`, and finally reads `/resources/gfx/gfx_production/<stem>.gfx` from the game archives.
 
 ### Stage 4 Manifest preloading via ensure_custom_menu_host
 
-Before mounting the first custom menu in a session (`custom_menu_host_preloaded == false`), `FlashHud::open_custom_menu_now` runs a readiness loop of up to 16 iterations. In each iteration it calls `Player::ensure_custom_menu_host("openhero_widget_manifest.swf")`, which creates `_root.openheroMenuHost` if it does not exist, creates a child clip named `manifest`, constructs a `MovieClipLoader`, attaches an `onLoadInit` listener that sets `_root.openheroMenuHost.__ohManifestLoaded = true`, and invokes `loadClip`. Because `loadClip` queues an asynchronous fetch on Ruffle's `NullExecutor`, `open_custom_menu_now` drops the `Player` lock, runs `self.executor.run()`, ticks `player.tick(16 ms)`, and runs `self.executor.run()` again until `ensure_custom_menu_host` returns `true`. Once loaded, every `ImportAssets2` library in the manifest is registered in Ruffle's `Library`. If `ensure_custom_menu_host` still returns `false` after 16 iterations, `open_custom_menu_now` logs an error and returns early instead of mounting an empty shell.
+Before mounting the first custom menu in a session (`custom_menu_host_preloaded == false`), `FlashHud::open_custom_menu_now` runs a readiness loop of up to 16 iterations. In each iteration it calls `Player::ensure_custom_menu_host("openhero_widget_manifest.swf")`, which creates `_root.openheroMenuHost` if it does not exist, creates a child clip named `manifest`, constructs a `MovieClipLoader`, attaches an `onLoadInit` listener that sets `_root.openheroMenuHost.__ohManifestLoaded = true`, attaches an `onLoadError` listener (`manifest_on_load_error`) that clears `__ohManifestLoading` so preloading can recover on retry, and invokes `loadClip`. Because `loadClip` queues an asynchronous fetch on Ruffle's `NullExecutor`, `open_custom_menu_now` drops the `Player` lock, runs `self.executor.run()`, ticks `player.tick(16 ms)`, and runs `self.executor.run()` again until `ensure_custom_menu_host` returns `true`. Once loaded, every `ImportAssets2` library in the manifest is registered in Ruffle's `Library`. If `ensure_custom_menu_host` still returns `false` after 16 iterations, `open_custom_menu_now` logs an error and returns early instead of mounting an empty shell.
 
 ### Stage 5 Mounting the display tree in mount_custom_menu
 
@@ -67,9 +67,9 @@ Inside `Bridge::answer_call`, `"cmdOpenHeroCustomEvent"` is intercepted immediat
 
 When host state changes in response to an event, the host sends `Vec<MenuPatch>` through `HudThread::patch_custom_menu`. Inside `UpdateContext`, `patch_custom_menu` looks up each `(menu_id, widget_id)` in `ExternalInterface::custom_menu_widgets` in O(1) time, mutates the target clip's properties, and calls `invalidateData()` or `invalidate()` so CLIK redraws on the next frame.
 
-Closing a menu normally hides it rather than destroying it. Before hiding or unmounting a menu, `set_custom_menu_visible(menu_id, false)` and `unmount_custom_menu(menu_id)` close any open `Dropdown` widget (`isOpen == true`) by calling `close()`, call `stopDrag()` on the menu clip, and clear `Selection.setFocus(null)` alongside emitting `ExternalInterface.call("cmdSetFocus", false)` if focus is inside the menu so `overlay.typing()` never remains stuck `true`. `set_custom_menu_visible(menu_id, false)` then sets `_visible = false` and `visible = false`, stashes any own `onEnterFrame` handlers across the subtree into `__ohSavedOnEnterFrame` before deleting `onEnterFrame` so hidden menus cost zero tick and render time, and removes the menu's rectangle from `custom_menu_rects` and `hit_rects`. When `set_custom_menu_visible(menu_id, true)` shows the menu again, it restores `__ohSavedOnEnterFrame` back onto `onEnterFrame` so sub-SWFs with persistent `onEnterFrame` loops resume cleanly.
+Closing a menu normally hides it rather than destroying it. Before hiding or unmounting a menu, `set_custom_menu_visible(menu_id, false)` and `unmount_custom_menu(menu_id)` close any open `Dropdown` widget (`isOpen == true`) by calling `close()`, call `stopDrag()` on the menu clip, and call `clear_menu_focus`, which checks `is_descendant_or_self` so it clears `Selection.setFocus(null)` and emits `ExternalInterface.call("cmdSetFocus", false)` only when focus is inside the menu. `set_custom_menu_visible(menu_id, false)` then sets `_visible = false` and `visible = false`, stashes any own `onEnterFrame` handlers across the subtree into `__ohSavedOnEnterFrame` before deleting `onEnterFrame` so hidden menus cost zero tick and render time, and removes the menu's rectangle from `custom_menu_rects` and `hit_rects`. When `set_custom_menu_visible(menu_id, true)` shows the menu again, it restores `__ohSavedOnEnterFrame` back onto `onEnterFrame` so sub-SWFs with persistent `onEnterFrame` loops resume cleanly.
 
-Unmounting a menu with `unmount_custom_menu(menu_id)` closes open `Dropdown` widgets first so `Mouse` and `as.Invokes` listeners do not leak, disposes any `img://rtt_*` `BitmapData` instances owned by the clip or its descendants (`dispose_rtt_bitmaps_for_clip`), removes the clip from `as.UI.DepthManager`, calls `removeMovieClip()`, removes all widget entries for `menu_id` from `ExternalInterface::custom_menu_widgets`, and removes the hit rectangle.
+Unmounting a menu with `unmount_custom_menu(menu_id)` closes open `Dropdown` widgets first, calls `cleanup_mouse_listeners` so `Mouse` wheel listeners do not leak, disposes any `img://rtt_*` `BitmapData` instances owned by the clip or its descendants (`dispose_rtt_bitmaps_for_clip`), removes the clip from `as.UI.DepthManager`, calls `removeMovieClip()`, removes all widget entries for `menu_id` from `ExternalInterface::custom_menu_widgets`, and removes the hit rectangle.
 
 ## Rust API and `Value::Object` wire contract
 
@@ -111,7 +111,7 @@ The Rust API lives in `crates/flash_hud/src/custom_menu.rs`, while `third_party/
 
 `Rect` stores logical stage coordinates `(x, y, w, h)` relative to the parent container (`__ohContent` or a parent `Container`). On every `WidgetSpec` wire object, `Rect` is flattened into top-level keys `"x"`, `"y"`, `"width"`, and `"height"`.
 
-### All 15 `WidgetSpec` variants
+### All 18 `WidgetSpec` variants
 
 Every `WidgetSpec` wire object includes `"id"`, `"kind"`, `"x"`, `"y"`, `"width"`, and `"height"`, plus variant-specific fields.
 
@@ -121,7 +121,7 @@ Every `WidgetSpec` wire object includes `"id"`, `"kind"`, `"x"`, `"y"`, `"width"
 | `Button` | `"Button"` | `"label"` (`String`), `"skin"` (`"NotchedPrimary"`, `"NotchedDefault"`, `"NotchedGold"`, `"Standard"`, `"Accept"`, `"Decline"`, `"Delete"`, `"Green"`, `"Red"`, `"Small"`), `"sound"` (`String` or `Null`) | `Click` (`Null`) |
 | `Checkbox` | `"Checkbox"` | `"label"` (`String`), `"checked"` (`Bool`) | `Change` (`Bool` `selected`) |
 | `RadioGroup` | `"RadioGroup"` | `"options"` (`List<String>`), `"selected"` (`Number`) | `Change` (`Number` option index) |
-| `Slider` | `"Slider"` | `"min"`, `"max"`, `"step"`, `"value"` (`Number`) | `Change` (`Number` value) |
+| `Slider` | `"Slider"` | `"min"`, `"max"`, `"step"`, `"value"` (`Number`) | `Change` (`Number` value), `Release` (`Null`) |
 | `Dropdown` | `"Dropdown"` | `"items"` (`List<String>`), `"selected"` (`Number`) | `Change` (`Number` `selectedIndex`) |
 | `TextInput` | `"TextInput"` | `"text"` (`String`), `"placeholder"` (`String`), `"max_chars"` (`Number`) | `Change` (`String`), `Submit` (`String`) |
 | `SearchBar` | `"SearchBar"` | `"query"` (`String`) | `Change` (`String`), `Submit` (`String`) |
@@ -129,13 +129,16 @@ Every `WidgetSpec` wire object includes `"id"`, `"kind"`, `"x"`, `"y"`, `"width"
 | `ScrollingList` | `"ScrollingList"` | `"rows"` (`List<ListRow>`), `"item_renderer"` (`String`) | `RowSelect` (`Number` row index), `RowDoubleClick` (`Number` row index) |
 | `GridView` | `"GridView"` | `"columns"` (`List<GridColumn>`), `"rows"` (`List<List<String>>`) | `RowSelect` (`arg0`), `RowDoubleClick` (`arg0`) |
 | `ProgressBar` | `"ProgressBar"` | `"skin"` (`"Hueable"`, `"Health"`, `"Cast"`, `"Xp"`, `"Green"`, `"Gold"`), `"fraction"` (`Number`), `"tint_rgb"` (`Number` or `Null`) | None |
-| `IconSlot` | `"IconSlot"` | `"image_url"` (`String`), `"quality"` (`Number`), `"count"` (`Number`) | None |
+| `IconSlot` | `"IconSlot"` | `"image_url"` (`String`), `"quality"` (`Number`), `"count"` (`Number`), `"clickable"` (`Bool`), `"label"` (`String`), `"selected"` (`Bool`), `"alpha"` (`Number` or `Null`) | `Click` (`Null` when `clickable` is `true`) |
 | `Divider` | `"Divider"` | `"style"` (`"Solid"`, `"Dashed"`, `"Fade"`, `"FadeBoth"`, `"Bracket"`, `"Double"`) | None |
-| `Container` | `"Container"` | `"visible"` (`Bool`), `"children"` (`List<WidgetSpec>`) | None (children emit their own) |
+| `Container` | `"Container"` | `"visible"` (`Bool`), `"wheel_events"` (`Bool`), `"children"` (`List<WidgetSpec>`) | `Wheel` (`Number` delta when `wheel_events` is `true`) |
+| `Viewport` | `"Viewport"` | `"image_url"` (`String`) | `Drag` (`Object` `{ dx, dy }`), `Release` (`Null`), `Wheel` (`Number` delta) |
+| `ColorSwatch` | `"ColorSwatch"` | `"rgb"` (`Number`), `"selected"` (`Bool`), `"clickable"` (`Bool`) | `Click` (`Null` when `clickable` is `true`) |
+| `ColorGrid` | `"ColorGrid"` | `"cols"` (`Number`), `"rows"` (`Number`), `"colors"` (`List<Number>`), `"selected"` (`Number` or `Null`) | `RowSelect` (`Number` cell index) |
 
 `ListRow` serializes to an object with `"id"`, `"label"`, `"sublabel"`, `"icon"`, `"enabled"`, and `"checked"`. `GridColumn` serializes to an object with `"key"`, `"title"`, and `"width"`.
 
-### All 8 `MenuPatch` variants
+### All 15 `MenuPatch` variants
 
 `patches_to_external_value(&[MenuPatch])` encodes a slice of patches into a `Value::List` of objects. Every patch object carries `"kind"` and `"widget_id"`.
 
@@ -149,10 +152,17 @@ Every `WidgetSpec` wire object includes `"id"`, `"kind"`, `"x"`, `"y"`, `"width"
 | `SetEnabled` | `"SetEnabled"` | `"enabled"` (`Bool`) | Sets `disabled = !enabled`, `enabled`, calls `setIsDisabled()`, `setEnabled()`, and `invalidate()`. |
 | `SetImage` | `"SetImage"` | `"image_url"` (`String`) | Calls `setSlotIcon(image_url)` and `mc_icon.loadMovie(image_url)`. |
 | `SetProgress` | `"SetProgress"` | `"fraction"` (`Number`), `"tint_rgb"` (`Number` or `Null`) | Sets `value`, scales `mc_bar._xscale = fraction * 100`, and applies `ColorTransform` RGB multiply tint. |
+| `SetColor` | `"SetColor"` | `"rgb"` (`Number`), `"selected"` (`Bool` or `Null`) | Redraws a `ColorSwatch` clip (`draw_color_swatch`) with the new RGB color and selection border. |
+| `SetColors` | `"SetColors"` | `"colors"` (`List<Number>`), `"selected"` (`Number` or `Null`) | Redraws a `ColorGrid` clip (`draw_color_grid`) with the new color palette and selected index. |
+| `SetTextColor` | `"SetTextColor"` | `"rgb"` (`Number`) | Updates `textColor` on the widget and its child `textField` masked to 24-bit RGB. |
+| `SetAlpha` | `"SetAlpha"` | `"alpha"` (`Number`) | Clamps `alpha` to `0.0..=100.0` and writes `_alpha`. |
+| `SetSelected` | `"SetSelected"` | `"selected"` (`Bool`) | Sets `selected`, calls `setIsSelected()`, redraws a `ColorSwatch` or calls `update_selection_border`, and calls `invalidate()`. |
+| `SetQuality` | `"SetQuality"` | `"quality"` (`Number`) | Sets `quality`, calls `setQuality()`, and calls `invalidate()`. |
+| `SetFocus` | `"SetFocus"` | None | Resolves `textInput` or `textField` (falling back to the widget) and calls `Selection.setFocus(target)`. |
 
 ### Event and lifecycle types
 
-`CustomMenuEvent` holds `menu_id: String`, `widget_id: String`, `kind: CustomMenuEventKind`, and `payload: Value`. `CustomMenuEventKind` maps wire strings to typed variants: `"click"` -> `Click`, `"change"` -> `Change`, `"submit"` -> `Submit`, `"tab_select"` -> `TabSelect`, `"row_select"` -> `RowSelect`, `"row_double_click"` -> `RowDoubleClick`, `"close"` -> `Close`, `"moved"` -> `Moved`, and any other string -> `Custom(String)`.
+`CustomMenuEvent` holds `menu_id: String`, `widget_id: String`, `kind: CustomMenuEventKind`, and `payload: Value`. `CustomMenuEventKind` maps wire strings to typed variants: `"click"` -> `Click`, `"change"` -> `Change`, `"submit"` -> `Submit`, `"tab_select"` -> `TabSelect`, `"row_select"` -> `RowSelect`, `"row_double_click"` -> `RowDoubleClick`, `"close"` -> `Close`, `"moved"` -> `Moved`, `"drag"` -> `Drag`, `"wheel"` -> `Wheel`, `"release"` -> `Release`, and any other string -> `Custom(String)`.
 
 `CustomMenuState` tracks a menu's lifecycle in `WindowRegistry` across five explicit states: `Registered`, `Preloaded`, `Mounted`, `Hidden`, and `Disposed`.
 
@@ -297,7 +307,7 @@ Ruffle's AVM1 `TextField` implementation supports Scaleform's `verticalAlign` an
 
 #### `Slider` (`bwaui_slider.swf` -> `Slider`)
 
-`Slider` drives `as.UI.Component.SliderBar.SliderBar` with child clips `mc_knobButton`, `mc_leftButton`, `mc_rightButton`, `mc_valueTextbox`, and `mc_labelTextbox`. `MenuBuilder` calls `setWidth(w)`, `setRange(min, max, step)`, `setCurrentValue(value)`, sets `value`, passes a `FunctionObject` (`listener.get("onEvent")`) to `setOnValueChanged`, and binds CLIK `"change"`. When emitting `Change`, the handler reads `getCurrentValue()` or `args[0]` before falling back to `.value` because `SliderBar` tracks its live value in `m_currentValue`.
+`Slider` drives `as.UI.Component.SliderBar.SliderBar` with child clips `mc_knobButton`, `mc_leftButton`, `mc_rightButton`, `mc_valueTextbox`, and `mc_labelTextbox`. `MenuBuilder` calls `setWidth(w)`, `setRange(min, max, step)`, `setCurrentValue(value)`, sets `value`, passes a `FunctionObject` (`listener.get("onEvent")`) to `setOnValueChanged`, and binds CLIK `"change"`. When emitting `Change`, the handler reads `getCurrentValue()` or `args[0]` before falling back to `.value` because `SliderBar` tracks its live value in `m_currentValue`. `MenuBuilder` also wraps `mc_knobButton.onRelease` (`slider_knob_release_wrapper`) and `mc_knobButton.onReleaseOutside` (`slider_knob_release_outside_wrapper`) so releasing a slider drag emits `Release`.
 
 #### `GridView` (`bwaui_gridview.swf` -> `GridView`)
 
@@ -309,11 +319,18 @@ Ruffle's AVM1 `TextField` implementation supports Scaleform's `verticalAlign` an
 
 #### `IconSlot` (`bwaui_slot.swf` -> `IconSlot` or `ConversionSlot`)
 
-`IconSlot` has child clips `mc_icon` and `mc_stateGraphics`, while `ConversionSlot` exposes `setSlotIcon()` and `setQuantityText()`. `MenuBuilder` attaches `IconSlot` (falling back to `ConversionSlot`), calls `setSlotIcon(image_url)` and `mc_icon.loadMovie(image_url)` when `image_url` is non-empty, calls `setQuantityText` when `count > 1`, and sets `quality` when `quality > 0`.
+`IconSlot` has child clips `mc_icon` and `mc_stateGraphics`, while `ConversionSlot` exposes `setSlotIcon()` and `setQuantityText()`. `MenuBuilder` attaches `IconSlot` (falling back to `ConversionSlot`), calls `setSlotIcon(image_url)` and `mc_icon.loadMovie(image_url)` when `image_url` is non-empty, calls `setQuantityText` when `count > 1`, and sets `quality` when `quality > 0`. When `clickable` is `true`, `MenuBuilder` enables `useHandCursor` and binds `Click` via `bind_button_click_or_release`. When `label` is non-empty, it creates `__ohSlotLabel` at the bottom of the slot, draws a selection border via `update_selection_border` when `selected` is `true`, and applies `_alpha` when `alpha` is set.
 
 #### `Divider` (`bwaui_lib_containers.swf` -> `hr*` and `gridDivider`)
 
 `DividerStyle` maps `Solid` -> `hr`, `Dashed` -> `hrDashed`, `Fade` -> `hrFade`, `FadeBoth` -> `hrFadeBoth`, `Bracket` -> `hrBracket`, and `Double` -> `hrx2` (and `"Vertical"` on the wire maps to `gridDivider`). All are 9-sliced vector sprites with no child logic.
+
+#### `Viewport`, `ColorSwatch`, `ColorGrid`, and `Container` wheel events
+
+- `Viewport` creates a clip sized to `(w, h)`, loads `image_url` into a child bitmap via `load_viewport_bitmap`, and binds `onPress`, `onMouseMove`, `onRelease`, `onReleaseOutside`, and a mouse wheel listener to emit `Drag` (`{ dx, dy }`), `Release`, and `Wheel` (delta).
+- `ColorSwatch` draws a solid RGB tile via `draw_color_swatch`, draws an outer highlight frame when `selected` is `true`, and emits `Click` when `clickable` is `true`.
+- `ColorGrid` lays out `cols * rows` swatches via `draw_color_grid` from `colors` and emits `RowSelect` with the clicked cell index.
+- `Container` registers `register_mouse_wheel_listener` when `wheel_events` is `true` so scrolling anywhere inside the container bounds emits `Wheel` with the delta.
 
 ## Host integration contracts
 
@@ -338,11 +355,11 @@ In `crates/openhero/src/flash/input.rs`, two gates coordinate keyboard input bet
 
 ### Dynamic `MenubarRegistry` entries
 
-`MenubarRegistry` in `crates/flash_hud/src/menubar.rs` holds all built-in and custom categories and items behind a global `RwLock`. Subsystems register entries at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)` (for example, `"openhero_mod_manager"` under `"options"` and `"openhero_wardrobe_preview"` under `"character"`). Selecting a custom entry in `as.Menubar` calls `ExternalInterface.call("cmdOpenHeroMenubarSelect", id)`. In `crates/openhero/src/flash/commands.rs`, `drain_hud_commands` toggles built-in custom menus via `toggle_builtin_menu`, toggles any other window registered in `WindowRegistry`, or falls back to `call_external_callback("onMenubarSelect", [id])` for custom SWF controllers.
+`MenubarRegistry` in `crates/flash_hud/src/menubar.rs` holds all built-in and custom categories and items behind a global `RwLock`. Subsystems register entries at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)` (for example, `"openhero_mod_manager"` under `"options"`). Selecting a custom entry in `as.Menubar` calls `ExternalInterface.call("cmdOpenHeroMenubarSelect", id)`. In `crates/openhero/src/flash/commands.rs`, `drain_hud_commands` toggles built-in custom menus via `toggle_builtin_menu`, toggles any other window registered in `WindowRegistry`, or falls back to `call_external_callback("onMenubarSelect", [id])` for custom SWF controllers. For complex Bevy-rendered tools hosted inside `ModernWindow` shells (`openhero_wardrobe`, `openhero_save_game`, `openhero_load_game`, `openhero_travel`, and `openhero_spawner`), see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md).
 
 ### Event-driven `GameOptionsWindow` buttons
 
-Escape menu buttons are configured once via `HudThread::set_escape_menu_buttons(Vec<(String, String)>)` (for example `save`, `load`, and `openhero_mod_manager`). Instead of polling every tick, `FlashHud` sets `inject_game_options_pending = true` only when `onChangedGameOptionsEnabled(true)` is dispatched, and then calls `Player::inject_game_options_buttons` once. Inside `third_party/ruffle/core/src/external.rs`, `inject_game_options_buttons` caches `mc.__openhero_orig_cancel_y` on the first injection, attaches `as.UI.Component.ButtonWithText` instances above that original `mc_cancelBtn` position on every run, and removes or hides obsolete `mc_oh_*Btn` clips if the button list changes later. Clicking `"save"` or `"load"` emits `cmdOpenHeroSaveMenu(mode)`; clicking any other injected button emits `cmdOpenHeroCustomEvent("game_options", id, "click", null)`.
+Escape menu buttons are configured once via `HudThread::set_escape_menu_buttons(Vec<(String, String)>)` (for example `save`, `load`, and `openhero_mod_manager`). Instead of polling every tick, `FlashHud` sets `inject_game_options_pending = true` only when `onChangedGameOptionsEnabled(true)` is dispatched, and then calls `Player::inject_game_options_buttons` once. Inside `third_party/ruffle/core/src/external.rs`, `inject_game_options_buttons` caches `mc.__openhero_orig_cancel_y` on the first injection, attaches `as.UI.Component.ButtonWithText` instances above that original `mc_cancelBtn` position on every run, and removes or hides obsolete `mc_oh_*Btn` clips if the button list changes later. Clicking `"save"` (`game_options_save_on_release`) or `"load"` (`game_options_load_on_release`) emits `cmdOpenHeroSaveMenu(mode)`, which opens the docked `openhero_save_game` or `openhero_load_game` `ModernWindow` shell; clicking any other injected button emits `cmdOpenHeroCustomEvent("game_options", id, "click", null)`.
 
 ### `OptionPageProvider` in `PreferencesWindow`
 
@@ -368,7 +385,7 @@ In `crates/tor_vfs/src/package.rs`, `Manifest` accepts a `ui_menus` key in eithe
 
 `crates/flash_hud/src/menu_text.rs` parses plain-text menu files into `MenuSpec`. Comments start with `#` outside quotes. Key-value lines accept either `key = value` or `key value`.
 
-Top-level keys are `id` (or `menu`), `title`, `chrome`, `dialog_kind`, `size` (`w h`), `width`, `height`, `anchor` (`centered [x y]`, `top_left [x y]`, or `<align> <x> <y> [anchor_type]`), `draggable`, `modal`, `close_on_escape`, and `cache_static_chrome`. Widget blocks use `<WidgetKind> <id> { ... }` (or `widget <WidgetKind> <id> { ... }`) and support all 15 `WidgetSpec` variants, with nested blocks allowed inside `Container`. `parse_menu_text` rejects non-finite (`NaN` or `inf`) floats in `parse_f32` and `parse_f64`, treats quoted `row` values containing `=` as bare labels instead of key-value pairs, and calls `spec.validate()` at the end of `parse_menu_text_with_loc`.
+Top-level keys are `id` (or `menu`), `title`, `chrome`, `dialog_kind`, `size` (`w h`), `width`, `height`, `anchor` (`centered [x y]`, `top_left [x y]`, or `<align> <x> <y> [anchor_type]`), `draggable`, `modal`, `close_on_escape`, and `cache_static_chrome`. Widget blocks use `<WidgetKind> <id> { ... }` (or `widget <WidgetKind> <id> { ... }`) and support all 18 `WidgetSpec` variants, including `Viewport`, `ColorSwatch`, `ColorGrid`, `IconSlot` (`clickable`, `selected`, `alpha`), and `Container` (`wheel_events` and nested widget blocks). `parse_menu_text` rejects non-finite (`NaN` or `inf`) floats in `parse_f32` and `parse_f64`, treats quoted `row` values containing `=` as bare labels instead of key-value pairs, and calls `spec.validate()` at the end of `parse_menu_text_with_loc`.
 
 - `resolve_loc_tokens` resolves `loc:<id>[:<table>][:u|:l]` tokens (defaulting table to `"scaleform"` and applying optional `:u` uppercase or `:l` lowercase) against a mod's string lookup first, preserving unresolved tokens so Ruffle's `TEXT_TRANSLATOR` resolves them against base game `.stb` tables at render time.
 - `normalize_img_url` normalizes backslashes to forward slashes, ensures an `img://` prefix, and rejects empty paths or `..` path-traversal segments.
@@ -431,7 +448,7 @@ Follow this six-step recipe to add a new custom menu in Rust and verify both uni
 
 ### Step 1 Define the menu state and `MenuSpec`
 
-Create a state struct (following `ModManagerState` or `WardrobePreviewState` in `crates/openhero/src/flash/custom_menus.rs`) with a `spec(&self) -> MenuSpec` method and a `handle_event(&mut self, ev: &CustomMenuEvent) -> MenuEventOutcome` method. Keep top-row widget coordinates at `y >= 88.0` for `WindowChrome::ModernWindow` or `y >= 64.0` for `WindowChrome::ModernSmallWindow`, use `"OldListItemRenderer"` for any `ScrollingList`, and set `Checkbox` height to at least `30.0`.
+Create a state struct (following `ModManagerState` in `crates/openhero/src/flash/custom_menus.rs`) with a `spec(&self) -> MenuSpec` method and a `handle_event(&mut self, ev: &CustomMenuEvent) -> MenuEventOutcome` method. Keep top-row widget coordinates at `y >= 88.0` for `WindowChrome::ModernWindow` or `y >= 64.0` for `WindowChrome::ModernSmallWindow`, use `"OldListItemRenderer"` for any `ScrollingList`, and set `Checkbox` height to at least `30.0`.
 
 ### Step 2 Register menubar and Escape menu triggers
 

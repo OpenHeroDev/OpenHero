@@ -96,6 +96,9 @@ after core-hud                           # ordering only (section 3)
 | `affects` | no | `cosmetic` (default) or `sim`. Says whether this mod can make two players' simulations differ. |
 | `requires` | no | Comma- or space-separated ids that must also be present; a missing one disables this package with a notice. |
 | `after` | no | Comma- or space-separated ids this package must load after. Ordering only: it does not imply `requires`. |
+| `ui_menus` | no | Paths to `.menu.txt` custom menu files relative to the package directory, written as a bracketed list or space/comma-separated list and deduplicated in declared order. |
+
+Custom menu definitions in `ui_menus`, the `ModUiHost` scripting bridge, and live hot reload under `OPENHERO_MOD_DEV=1` are documented in [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
 
 **`affects` is checked, not trusted.** A package that declares `cosmetic`
 but carries `records/` or `data/` is reported: those edit values the sim

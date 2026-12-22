@@ -1,34 +1,42 @@
-# Docked Bevy Panels and Custom Menubar Items
+# Docked Bevy panels and custom menubar items
 
-OpenHero runs SWTOR's Scaleform HUD inside Ruffle and renders the HUD as a transparent image overlay (`OverlayNode`). Because Ruffle renders on its own thread and Bevy owns the application window, Bevy UI panels can be docked directly onto any rectangular region of a Scaleform window—such as a `PreferencesWindow` page—without injecting complex interactive widgets into AVM1.
+OpenHero runs Star Wars The Old Republic's Scaleform HUD inside Ruffle and renders the HUD as an image overlay (`OverlayNode`). Because Bevy owns the application window and Ruffle renders on its own thread, Bevy UI panels can dock onto rectangular regions of either shipped Scaleform windows or custom Flash `ModernWindow` shells. This lets complex data-heavy tools use Bevy UI while the surrounding titlebar, close button, dragging, and Escape stack remain native Flash. For custom Flash menus built from native CLIK widgets, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
 
-## How Docked Bevy Panels Work
+## Docking onto shipped Scaleform windows
 
-1. **Expose the target rectangle and active state from AVM1 (`ruffle_core::external`)**
-   - Query the Scaleform window or widget (for example, `WindowManager.getWindowManager().getWindow("PreferencesWindow")`) inside `mutate_with_update_context`.
-   - Check whether the window is visible and the target tab or page is selected.
-   - Read the `world_bounds(BoundsMode::Engine)` of the anchor clip (such as `mc_scrollListMask`) to get `[x_min, y_min, x_max, y_max]` in HUD stage pixels.
+Shipped Scaleform windows expose target rectangles through `PrefsDockState` in `third_party/ruffle/core/src/external.rs`. `HudThread` updates `PrefsDockState` on each tick, and `SharedHudGpuBridge` synchronizes `overlay.frame_dock` and `overlay.frame_size` with each rendered GPU frame so docked Bevy nodes never drift behind or ahead of the Scaleform texture during window drags or resizes.
 
-2. **Publish the dock state from `HudThread`**
-   - `HudThread` updates a shared `Arc<Mutex<PrefsDockState>>` each tick when the stage is ready and exposes it via `HudThread::prefs_dock()`.
-   - Keeping this lock-free of the main thread's Ruffle mutex lets Bevy read the rectangle every frame without blocking.
+1. `PreferencesWindow` `OpenHero` -> `Menubar` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::menubar_dock`) docks the drag-and-drop menubar customizer over `mc_scrollListMask` (`PrefsDockState::rect` when `open` and `menubar_page_active` are `true`).
+2. `PreferencesWindow` `OpenHero` -> `Testing` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::issue_dock`) docks the issue report button over `PrefsDockState::rect` when `open` and `testing_page_active` are `true`.
+3. `CharacterSheet` (`crates/openhero/src/flash/bevy_char_sheet.rs`) docks a Bevy 3D portrait `MaterialNode` (`PreviewPicture` with a softened silhouette edge in `crates/openhero/src/preview_picture.wgsl`) over `SWTORVirtualRoom`'s `container` bounds (`PrefsDockState::char_sheet_rect`), leaving Flash mouse drag-to-rotate and scroll-zoom active on `container`.
+4. `CharacterSelect` (`crates/openhero/src/flash/docks.rs::char_select_play_dock`) docks `RESUME` and `LOAD` buttons over `btnPlay` (`PrefsDockState::char_select_play_rect`), where `LOAD` opens the `openhero_load_game` window for the selected character.
 
-3. **Position and show the Bevy `Node` (`crates/openhero/src/menubar_ui.rs`)**
-   - Spawn an absolute-positioned Bevy `Node` with `GlobalZIndex(20)` (above `OverlayNode`) and `Visibility::Hidden`.
-   - When the dock state reports active, scale `[x_min, y_min, x_max, y_max]` from HUD pixels to Bevy window pixels and update `left`, `top`, `width`, and `height`.
-   - Use the loaded `SWTOREuro` font (`GameUiFont`) and matching palette so the docked panel blends with the surrounding Scaleform chrome.
+## Docking inside custom Flash `ModernWindow` shells
 
-4. **Route pointer input cleanly (`crates/openhero/src/flash.rs`)**
-   - In `pointer`, check whether the cursor is inside the active dock rectangle.
-   - When it is inside (and no Ruffle drag is already held), send `Mouse::Leave` to Ruffle, set `game.hud_pointer = true`, and return early so Bevy handles clicks, hovers, and drags inside the docked panel while Ruffle continues to handle clicks on surrounding Scaleform buttons (tabs, Apply, OK, Cancel, Close).
+Data-heavy OpenHero tools mount an empty-interior `WindowChrome::ModernWindow` shell via `docks::modern_window_shell_spec_at` in `crates/openhero/src/flash/docks.rs`, then dock a Bevy `Node` inside its glowing blue inner border. Flash owns the titlebar, drag hit area, `X` close button, bottom bezel, Escape-stack ordering, and drag position persistence (`Moved(x, y)`), while Bevy renders the interior list, grid, or preview widgets.
 
-## Custom Menubar Framework (`crates/flash_hud/src/menubar.rs`)
+`docks::modern_window_dock_frac` reads the live `ModernWindow` bounds from `HudThread::window_hit_rects()` and subtracts four logical-pixel insets (`MODERN_WINDOW_INSET_LEFT = 18.0`, `MODERN_WINDOW_INSET_TOP = 88.0`, `MODERN_WINDOW_INSET_RIGHT = 18.0`, `MODERN_WINDOW_INSET_BOTTOM = 58.0`) to produce normalized screen fractions `[left, top, right, bottom]`.
 
-Top-bar icons and dropdown entries are configured through `MenubarConfig` and persisted to `menubar.txt` in the settings folder.
+| Menu ID | Title | Shell size | Module | Notes |
+| --- | --- | --- | --- | --- |
+| `openhero_wardrobe` | `WARDROBE` | `1360x840` | `crates/openhero/src/flash/wardrobe_ui.rs` | Outfit slots, 3D preview, 5-column square style tiles with full-bleed icons and top-left uppercase titles, and garment dye controls. |
+| `openhero_save_game` | `SAVE GAME` | `640x560` | `crates/openhero/src/save_menu.rs` | Save slot creation and overwrite UI opened from the Escape menu `Save` button. |
+| `openhero_load_game` | `LOAD GAME` | `640x560` | `crates/openhero/src/save_menu.rs` | Save slot browser opened from the Escape menu `Load` button or Character Select `LOAD` button. |
+| `openhero_travel` | `SELECT MAP` | `860x620` | `crates/openhero/src/picker_dock.rs` | Searchable area picker for switching maps (`PickerDockState`). |
+| `openhero_spawner` | `SPAWN NPC` | `920x680` | `crates/openhero/src/picker_dock.rs` | Searchable NPC spawner menu (`PickerDockState`). |
 
-- **Categories (`MenubarCategory`)**: `Character`, `Content`, `Exploration`, `Social`, `Options`, and `Cartel`. Each category can be enabled or disabled (`enabled[i]`), and disabled icons are hidden and excluded from `as.Menubar.doLayout()`.
-- **Moving or hiding built-in items**: Vanilla `MenuBarPulldownOption` objects are snapshotted once on `as.Menubar` with their original `on*PulldownSelect` handler name (`__openhero_orig_handler`). Moving an entry (such as `Collections`) to another icon preserves its original action when clicked.
-- **Adding custom menu items**:
-  1. Register a `MenuItemDef` in `ALL_MENU_ITEMS` in `crates/flash_hud/src/menubar.rs` using `custom("openhero_<id>", "<Label>", MenubarCategory::<DefaultCategory>)`.
-  2. When selected in the HUD, `menubar_on_change` in `third_party/ruffle/core/src/external.rs` forwards `cmdOpenHeroMenubarSelect` with the item's `id` through `ExternalInterface`.
-  3. Handle that `id` in `crates/openhero/src/flash.rs` (inside the `"cmdOpenHeroMenubarSelect"` match arm) to trigger any Bevy resource, window, or action.
+## Shared Bevy UI theme
+
+Docked Bevy panels share a dark-navy glass theme defined in `crates/openhero/src/flash/ui_theme.rs` so they match SWTOR's `ModernWindow` chrome. The theme provides surface and border color constants, corner radius constants (`RADIUS_SM`, `RADIUS_MD`, `RADIUS_LG`), vertical and radial `BackgroundGradient` presets, `BoxShadow` glow helpers, `ButtonKind` color and gradient tables, and `text_font` helpers using the loaded `SWTOREuro` font (`GameUiFont`).
+
+## Pointer and keyboard routing
+
+In `crates/openhero/src/flash/input.rs`, `pointer` checks whether the cursor falls inside any active `PrefsDockState` dock rect or any open `ModernWindow` interior via `docks::modern_window_covers`. When the cursor is inside an active dock interior and no Ruffle drag is held (`!o.held`), `pointer` sends `Mouse::Leave` to Ruffle, sets `game.hud_pointer = true`, and returns early so Bevy handles clicks, hovers, and scroll wheels inside the panel. Over the Flash titlebar, `X` close button, and outer frame, `modern_window_covers` returns `false` so Ruffle handles dragging and closing.
+
+## Custom menubar registry
+
+Top-bar categories and dropdown entries are managed by `MenubarRegistry` and `MenubarConfig` in `crates/flash_hud/src/menubar.rs` and persisted to `menubar.txt` in the settings folder.
+
+- Categories (`MenubarCategory`) include `Character`, `Content`, `Exploration`, `Social`, `Options`, and `Cartel`. Disabled categories are hidden and excluded from `as.Menubar.doLayout()`.
+- Built-in `MenuBarPulldownOption` objects are snapshotted once on `as.Menubar` with their original `on*PulldownSelect` handler name (`__openhero_orig_handler`), so moving an item between categories preserves its original action.
+- Custom items are registered at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)`. When selected in the HUD, `ExternalInterface` emits `cmdOpenHeroMenubarSelect` with the item `id`, which `crates/openhero/src/flash/commands.rs` routes to built-in custom menus, `WindowRegistry::toggle`, or `onMenubarSelect`.

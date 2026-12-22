@@ -1,6 +1,6 @@
 # Custom Flash menu injection framework
 
-This document specifies the architecture for injecting custom menus into Star Wars The Old Republic interface movies inside OpenHero. Every custom menu uses native game window chrome, buttons, lists, fonts, and sound events so custom tools and mod interfaces match the shipped game interface. For the implemented runtime pipeline, Rust and wire contracts, verified widget mechanics, and pitfall guide, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md). This design works alongside [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md), which lists the runtime fixes and performance upgrades that this framework depends on.
+This document specifies the architecture for injecting custom menus into Star Wars The Old Republic interface movies inside OpenHero. Every custom menu uses native game window chrome, buttons, lists, fonts, and sound events so custom tools and mod interfaces match the shipped game interface. The framework is implemented on `main`; for the current 18-widget and 15-patch runtime contract, verified widget mechanics, and pitfall guide, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md). For Bevy UI panels docked inside custom `ModernWindow` shells or shipped Scaleform windows, see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md). This design works alongside [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md), which lists the runtime fixes and performance upgrades that this framework depends on.
 
 ## Architecture overview and injection mechanism
 
@@ -12,7 +12,7 @@ OpenHero adopts a hybrid architecture that hosts custom menus inside `ui_hud.swf
 
 1. A lightweight manifest SWF (`openhero_widget_manifest.swf`) is served through the custom asset overlay on `GameData` and loaded into a dedicated container clip (`_root.openheroMenuHost`) inside `ui_hud.swf` via `MovieClipLoader.loadClip`. This manifest uses `ImportAssets2` (SWF tag 71) to preload the shared game widget libraries into Ruffle's symbol `Library` on demand.
 2. A Rust-driven AVM1 procedural builder runs inside `mutate_with_update_context` to instantiate native game widgets with `attachMovie` (resolving symbols from the loaded libraries), configure Scaleform Common Lightweight Interface Kit (CLIK, Scaleform's ActionScript UI component library) properties, bind `ExternalInterface.call` event handlers, and register windows with `WindowManager` and `DepthManager`.
-3. For standard modal prompts or tabbed panels, the builder optionally wraps a cloned game shell movie (`bwaui_panel_small_window_blank.swf`, `bwaui_panel_window.swf`, or `bwaui_dialog.swf`). For complex data-heavy tools where Bevy native UI is preferred, the framework continues to support docking a Bevy `Node` over a native game window's `content` rectangle as documented in [DOCKED-BEVY-PANELS.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/DOCKED-BEVY-PANELS.md).
+3. For standard modal prompts or tabbed panels, the builder optionally wraps a cloned game shell movie (`bwaui_panel_small_window_blank.swf`, `bwaui_panel_window.swf`, or `bwaui_dialog.swf`). For complex data-heavy tools where Bevy native UI is preferred, the framework continues to support docking a Bevy `Node` over a native game window's `content` rectangle or inside a custom `ModernWindow` shell as documented in [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md).
 
 ```mermaid
 flowchart TD
@@ -298,7 +298,7 @@ The framework supports both extending shipped game screens and opening standalon
 
 ## Modding and scripting extensibility
 
-The custom menu framework integrates directly with [MODDING-SUPPORT-DESIGN.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/MODDING-SUPPORT-DESIGN.md) so mod authors can add menus without recompiling OpenHero.
+The custom menu framework integrates directly with [MODDING-SUPPORT-DESIGN.md](MODDING-SUPPORT-DESIGN.md) so mod authors can add menus without recompiling OpenHero.
 
 - A mod package declares `ui_menus = ["ui/dps_meter.menu.txt"]` in `mod.txt`. OpenHero parses the plain-text definition into a `MenuSpec`, resolves `loc:` keys through the mod's additive `strings/<lang>.txt` table, and resolves `img://` textures through `tor_vfs` overrides and the `GameData` custom asset overlay (`FA-15`).
 - Client-side Lua scripts in `crates/mod_lua` (cosmetic and safe when co-op peers differ) call `ui.register_menu(spec)`, `ui.open_menu(id)`, `ui.patch_menu(id, patches)`, and `ui.on_menu_event(id, callback)`. Every Lua callback runs under the per-callback instruction and memory budget defined in `MODDING-SUPPORT-DESIGN.md`.
@@ -398,7 +398,7 @@ Every stage of the menu injection pipeline requires automated tests and live gam
 
 ## Phased implementation roadmap
 
-Implementation proceeds in four phases, explicitly sequenced after the prerequisite fixes cataloged in [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md).
+Implementation proceeds in four phases, explicitly sequenced after the prerequisite fixes cataloged in [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md).
 
 ### Phase 1 Foundation prerequisites
 
