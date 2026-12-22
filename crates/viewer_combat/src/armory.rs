@@ -1602,6 +1602,56 @@ fn classify_combat_voice_priority(is_loco: bool, is_loop: bool, dist: f32, reach
     effective_priority(base, dist, reach, if is_loco { -20 } else { -15 })
 }
 
+struct PendingBarkPlay {
+    bark_kind: fmt_swtor::acb::CombatBarkKind,
+    ev: viewer_bodies::fx::AttenuatedSoundEvent,
+    is_player: bool,
+    incoming_gain: f32,
+}
+
+type AcbBarkDecodeResult = Option<Vec<(fmt_swtor::acb::CombatBarkKind, Vec<Vec<u8>>)>>;
+
+enum BarkResolve {
+    Ready(Handle<AudioSource>),
+    Pending,
+    Missing,
+}
+
+fn decode_acb_barks(install: &tor_vfs::Install, lang: &str, key: &str) -> AcbBarkDecodeResult {
+    const ALL_KINDS: [fmt_swtor::acb::CombatBarkKind; 8] = [
+        fmt_swtor::acb::CombatBarkKind::Aggro,
+        fmt_swtor::acb::CombatBarkKind::LowHealth,
+        fmt_swtor::acb::CombatBarkKind::CriticalHit,
+        fmt_swtor::acb::CombatBarkKind::Defeat,
+        fmt_swtor::acb::CombatBarkKind::Taunt,
+        fmt_swtor::acb::CombatBarkKind::Attack,
+        fmt_swtor::acb::CombatBarkKind::Pain,
+        fmt_swtor::acb::CombatBarkKind::Victory,
+    ];
+    for path in swtor_world::combat_audio::acb_paths_for_voice_set(lang, key) {
+        if let Some(Ok(bytes)) = install.read(&path)
+            && let Ok(table) = fmt_swtor::acb::OwnedAcbBarkTable::from_bytes(&bytes)
+            && !table.is_empty()
+        {
+            let mut decoded = Vec::new();
+            for k in ALL_KINDS {
+                let oggs: Vec<Vec<u8>> = table
+                    .entries_for(k)
+                    .iter()
+                    .filter_map(|(_, wem)| fmt_swtor::wwise::to_ogg(wem).ok())
+                    .collect();
+                if !oggs.is_empty() {
+                    decoded.push((k, oggs));
+                }
+            }
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
 /// Lazily decoded live `.acb` combat bark handles cached per voice-set key.
 #[derive(Default)]
 pub struct AcbBarkCache {
@@ -1612,79 +1662,129 @@ pub struct AcbBarkCache {
         String,
         Option<std::collections::HashMap<fmt_swtor::acb::CombatBarkKind, Vec<Handle<AudioSource>>>>,
     >,
+    /// In-flight background `.acb` decode tasks keyed by lowercase `voice_set`.
+    pending: std::collections::HashMap<
+        String,
+        (
+            bevy::tasks::Task<AcbBarkDecodeResult>,
+            Vec<PendingBarkPlay>,
+        ),
+    >,
     /// Last bark timestamp per actor to avoid spamming overlapping barks.
     last_bark_at: std::collections::HashMap<EntityId, f64>,
 }
 
 impl AcbBarkCache {
-    /// Resolves a live `.acb` combat bark `Handle<AudioSource>` for `voice_set`
-    /// and `kind`, lazily loading and decoding the `.acb` from `install` on
-    /// first use.
-    fn resolve(
+    /// Polls any in-flight `.acb` decode tasks, inserts finished `AudioSource`
+    /// handles into the cache, and returns ready bark plays to spawn.
+    fn poll_pending(
         &mut self,
-        install: &tor_vfs::Install,
         audio: &mut Assets<AudioSource>,
+        now: f64,
+    ) -> Vec<(Handle<AudioSource>, PendingBarkPlay)> {
+        let keys: Vec<String> = self.pending.keys().cloned().collect();
+        let mut ready = Vec::new();
+        for key in keys {
+            let Some((task, _)) = self.pending.get_mut(&key) else {
+                continue;
+            };
+            let Some(decoded_opt) =
+                bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(task))
+            else {
+                continue;
+            };
+            let (_, queued) = self.pending.remove(&key).expect("pending acb bark entry");
+            let entry = decoded_opt.map(|categories| {
+                let mut map = std::collections::HashMap::with_capacity(categories.len());
+                for (kind, oggs) in categories {
+                    let handles: Vec<Handle<AudioSource>> = oggs
+                        .into_iter()
+                        .map(|ogg| audio.add(AudioSource { bytes: ogg.into() }))
+                        .collect();
+                    if !handles.is_empty() {
+                        map.insert(kind, handles);
+                    }
+                }
+                map
+            });
+            self.sets.insert(key.clone(), entry);
+            let Some(Some(map)) = self.sets.get(&key) else {
+                continue;
+            };
+            for play in queued {
+                if let Some(id) = play.ev.source_entity
+                    && play.bark_kind != fmt_swtor::acb::CombatBarkKind::Defeat
+                    && let Some(&prev) = self.last_bark_at.get(&id)
+                    && now - prev < 2.2
+                {
+                    continue;
+                }
+                let Some(list) = map.get(&play.bark_kind).filter(|l| !l.is_empty()) else {
+                    continue;
+                };
+                if let Some(id) = play.ev.source_entity {
+                    self.last_bark_at.insert(id, now);
+                }
+                let pick = viewer_music::sfx::fastrand_index(list.len());
+                ready.push((list[pick].clone(), play));
+            }
+        }
+        ready
+    }
+
+    /// Resolves a cached `.acb` combat bark `Handle<AudioSource>` for
+    /// `voice_set` and `kind`, or queues a background decode on
+    /// `AsyncComputeTaskPool` when uncached.
+    fn resolve_or_queue(
+        &mut self,
+        install: &std::sync::Arc<tor_vfs::Install>,
         voice_set: &str,
         kind: fmt_swtor::acb::CombatBarkKind,
-        actor: Option<EntityId>,
+        ev: &viewer_bodies::fx::AttenuatedSoundEvent,
+        is_player: bool,
+        incoming_gain: f32,
         now: f64,
-    ) -> Option<Handle<AudioSource>> {
-        if let Some(id) = actor
+    ) -> BarkResolve {
+        if let Some(id) = ev.source_entity
             && kind != fmt_swtor::acb::CombatBarkKind::Defeat
             && let Some(&prev) = self.last_bark_at.get(&id)
             && now - prev < 2.2
         {
-            return None;
+            return BarkResolve::Missing;
         }
         let key = voice_set.to_ascii_lowercase();
-        let entry = self.sets.entry(key.clone()).or_insert_with(|| {
-            let lang = active_lang();
-            for path in swtor_world::combat_audio::acb_paths_for_voice_set(&lang, &key) {
-                if let Some(Ok(bytes)) = install.read(&path)
-                    && let Ok(table) = fmt_swtor::acb::OwnedAcbBarkTable::from_bytes(&bytes)
-                    && !table.is_empty()
-                {
-                    let mut decoded: std::collections::HashMap<
-                        fmt_swtor::acb::CombatBarkKind,
-                        Vec<Handle<AudioSource>>,
-                    > = std::collections::HashMap::new();
-                    for k in [
-                        fmt_swtor::acb::CombatBarkKind::Aggro,
-                        fmt_swtor::acb::CombatBarkKind::LowHealth,
-                        fmt_swtor::acb::CombatBarkKind::CriticalHit,
-                        fmt_swtor::acb::CombatBarkKind::Defeat,
-                        fmt_swtor::acb::CombatBarkKind::Taunt,
-                        fmt_swtor::acb::CombatBarkKind::Attack,
-                        fmt_swtor::acb::CombatBarkKind::Pain,
-                        fmt_swtor::acb::CombatBarkKind::Victory,
-                    ] {
-                        let handles: Vec<Handle<AudioSource>> = table
-                            .entries_for(k)
-                            .iter()
-                            .filter_map(|(_, wem)| fmt_swtor::wwise::to_ogg(wem).ok())
-                            .map(|ogg| audio.add(AudioSource { bytes: ogg.into() }))
-                            .collect();
-                        if !handles.is_empty() {
-                            decoded.insert(k, handles);
-                        }
-                    }
-                    if !decoded.is_empty() {
-                        return Some(decoded);
-                    }
-                }
+        if let Some(entry) = self.sets.get(&key) {
+            let Some(map) = entry.as_ref() else {
+                return BarkResolve::Missing;
+            };
+            let Some(list) = map.get(&kind).filter(|l| !l.is_empty()) else {
+                return BarkResolve::Missing;
+            };
+            if let Some(id) = ev.source_entity {
+                self.last_bark_at.insert(id, now);
             }
-            None
-        });
-        let map = entry.as_ref()?;
-        let list = map.get(&kind)?;
-        if list.is_empty() {
-            return None;
+            let pick = viewer_music::sfx::fastrand_index(list.len());
+            return BarkResolve::Ready(list[pick].clone());
         }
-        if let Some(id) = actor {
-            self.last_bark_at.insert(id, now);
+        let play = PendingBarkPlay {
+            bark_kind: kind,
+            ev: ev.clone(),
+            is_player,
+            incoming_gain,
+        };
+        if let Some((_, queued)) = self.pending.get_mut(&key) {
+            if queued.len() < 8 {
+                queued.push(play);
+            }
+            return BarkResolve::Pending;
         }
-        let pick = viewer_music::sfx::fastrand_index(list.len());
-        Some(list[pick].clone())
+        let install_arc = install.clone();
+        let lang = active_lang();
+        let key_owned = key.clone();
+        let task = bevy::tasks::AsyncComputeTaskPool::get()
+            .spawn(async move { decode_acb_barks(&install_arc, &lang, &key_owned) });
+        self.pending.insert(key, (task, vec![play]));
+        BarkResolve::Pending
     }
 }
 
@@ -2187,6 +2287,40 @@ pub fn play_fx_sounds(
         .collect();
     let mut count = active_voices.len();
 
+    // Poll any in-flight async `.acb` combat bark decode tasks first.
+    for (bark_handle, play) in acb_barks.poll_pending(&mut audio, app_now) {
+        let bark_prio = fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority();
+        if !ensure_voice_slot(
+            &mut commands,
+            &mut active_voices,
+            &mut count,
+            bark_prio,
+            play.incoming_gain,
+        ) {
+            continue;
+        }
+        if let Some(ent) = spawn_fx_sound_entity_with_meta(
+            &mut commands,
+            bark_handle,
+            &[],
+            &play.ev,
+            tune.effects_volume,
+            0.0,
+            false,
+            cam_pos,
+            &bodies,
+            &audio,
+            &mut scaled_audio,
+            collision,
+            bark_prio,
+            app_now,
+            play.is_player,
+        ) {
+            active_voices.push((ent, bark_prio, play.incoming_gain, app_now, false));
+            count += 1;
+        }
+    }
+
     // Poll any in-flight async FX sound decode tasks first.
     if let Some(mut sounds) = sounds {
         for (ent, mut p) in &mut pending {
@@ -2317,42 +2451,48 @@ pub fn play_fx_sounds(
                         })
                     })
                 });
-                if let Some(vs) = voice_set.as_deref()
-                    && let Some(bark_handle) = acb_barks.resolve(
+                if let Some(vs) = voice_set.as_deref() {
+                    match acb_barks.resolve_or_queue(
                         &install.0,
-                        &mut audio,
                         vs,
                         bark_kind,
-                        ev.source_entity,
-                        app_now,
-                    )
-                    && let Some(ent) = spawn_fx_sound_entity_with_meta(
-                        &mut commands,
-                        bark_handle,
-                        &[],
                         &ev,
-                        tune.effects_volume,
-                        0.0,
-                        false,
-                        cam_pos,
-                        &bodies,
-                        &audio,
-                        &mut scaled_audio,
-                        collision,
-                        fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
-                        app_now,
                         is_player,
-                    )
-                {
-                    active_voices.push((
-                        ent,
-                        fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
                         incoming_gain,
                         app_now,
-                        false,
-                    ));
-                    count += 1;
-                    continue;
+                    ) {
+                        BarkResolve::Ready(bark_handle) => {
+                            if let Some(ent) = spawn_fx_sound_entity_with_meta(
+                                &mut commands,
+                                bark_handle,
+                                &[],
+                                &ev,
+                                tune.effects_volume,
+                                0.0,
+                                false,
+                                cam_pos,
+                                &bodies,
+                                &audio,
+                                &mut scaled_audio,
+                                collision,
+                                fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
+                                app_now,
+                                is_player,
+                            ) {
+                                active_voices.push((
+                                    ent,
+                                    fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
+                                    incoming_gain,
+                                    app_now,
+                                    false,
+                                ));
+                                count += 1;
+                                continue;
+                            }
+                        }
+                        BarkResolve::Pending => continue,
+                        BarkResolve::Missing => {}
+                    }
                 }
             }
             if let Some(layers) = sounds.fx_layers.get(&key).cloned() {
