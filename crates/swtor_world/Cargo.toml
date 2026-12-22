@@ -13,7 +13,6 @@ memmap2.workspace = true
 swtor_prep.workspace = true
 play.workspace = true
 sim.workspace = true
-physics.workspace = true
 store.workspace = true
 
 [dev-dependencies]

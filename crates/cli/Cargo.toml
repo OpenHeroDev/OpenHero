@@ -24,6 +24,7 @@ swtor_prep.workspace = true
 # `tor combat --definition` prints the built `sim::AbilityDef`.
 sim.workspace = true
 swtor_world.workspace = true
+swtor_physics.workspace = true
 
 # Dev probes that open compressed blobs inside area files.
 [dev-dependencies]

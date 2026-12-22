@@ -1513,7 +1513,7 @@ fn trace_5_creature_ability_fallback_and_fx() {
     );
 
     // Step Driven to advance animation and emit clip/script note events.
-    let motion = swtor_world::driver::Motion::default();
+    let motion = swtor_physics::driver::Motion::default();
     let mut anim_started = false;
     for _ in 0..8 {
         driven.step(

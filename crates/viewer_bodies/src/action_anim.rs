@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 use swtor_world::clipset::{Role, Stance, Weapon};
-use swtor_world::driver::Sets;
+use swtor_physics::driver::Sets;
 
 use crate::driven::{ClipBank, clip_fits};
 use crate::AnimationSet;

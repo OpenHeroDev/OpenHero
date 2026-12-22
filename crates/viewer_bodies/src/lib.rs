@@ -270,7 +270,7 @@ pub struct OutfitMeshCache {
     pieces: std::collections::HashMap<(String, String), Vec<PieceMesh>>,
     cloth: std::collections::HashMap<
         (String, String),
-        std::sync::Arc<swtor_world::cloth::BoundCloth>,
+        std::sync::Arc<swtor_physics::cloth::BoundCloth>,
     >,
 }
 
@@ -340,7 +340,7 @@ pub struct PreparedOutfitPart {
 /// One cloth model's bound simulation and joint indices prepared off the main thread.
 pub struct PreparedClothPiece {
     pub joints: Vec<usize>,
-    pub sim: swtor_world::cloth::ClothInstance,
+    pub sim: swtor_physics::cloth::ClothInstance,
 }
 
 /// Worker-built NPC geometry, skinned meshes, cloth simulations, and weapon
@@ -407,7 +407,7 @@ pub struct OutfitAssets {
 /// the body's joint list. A name two models share keeps one joint.
 pub struct ClothPiece {
     pub joints: Vec<usize>,
-    pub cloth: swtor_world::cloth::BoundCloth,
+    pub cloth: swtor_physics::cloth::BoundCloth,
 }
 
 /// Reads the `.clo` beside a cloth model and binds it to `skeleton`, adding
@@ -450,7 +450,7 @@ fn take_cloth_with(
     cloth_cache: Option<
         &mut std::collections::HashMap<
             (String, String),
-            std::sync::Arc<swtor_world::cloth::BoundCloth>,
+            std::sync::Arc<swtor_physics::cloth::BoundCloth>,
         >,
     >,
     joints_at: &mut std::collections::HashMap<String, usize>,
@@ -496,7 +496,7 @@ fn take_cloth_with(
             };
             &parsed
         };
-        let bound = match swtor_world::cloth::bind(file, skeleton) {
+        let bound = match swtor_physics::cloth::bind(file, skeleton) {
             Ok(bound) => bound,
             Err(e) => {
                 notes.push(format!("{clo_path}: {e}"));
@@ -1450,7 +1450,7 @@ pub fn prepare_npc_geometry_with_set(
     let mut cloth_at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut cloth_cache: std::collections::HashMap<
         (String, String),
-        std::sync::Arc<swtor_world::cloth::BoundCloth>,
+        std::sync::Arc<swtor_physics::cloth::BoundCloth>,
     > = std::collections::HashMap::new();
 
     for (part_idx, part) in look.outfit.parts.iter().enumerate() {
@@ -1644,7 +1644,7 @@ pub fn prepare_npc_geometry_with_set(
         .into_iter()
         .map(|piece| PreparedClothPiece {
             joints: piece.joints,
-            sim: swtor_world::cloth::ClothInstance::new(piece.cloth),
+            sim: swtor_physics::cloth::ClothInstance::new(piece.cloth),
         })
         .collect();
 
@@ -1676,7 +1676,7 @@ pub fn attach_outfit(
         .into_iter()
         .map(|piece| PreparedClothPiece {
             joints: piece.joints,
-            sim: swtor_world::cloth::ClothInstance::new(piece.cloth),
+            sim: swtor_physics::cloth::ClothInstance::new(piece.cloth),
         })
         .collect();
     attach_outfit_inner(
@@ -5058,7 +5058,7 @@ impl SkinnedBody {
 
 /// One cloth model bound to a body: its simulation and one joint per cloth bone.
 pub struct ClothRun {
-    pub sim: swtor_world::cloth::ClothInstance,
+    pub sim: swtor_physics::cloth::ClothInstance,
     pub joints: Vec<Entity>,
 }
 
@@ -5584,9 +5584,9 @@ pub fn foot_ik_transforms_compiled(
 pub fn combat_facial_transforms_compiled(
     compiled: &viewer::model::CompiledSkeleton,
     places: &mut [Transform],
-    facial: swtor_world::driver::CombatFacialState,
+    facial: swtor_physics::driver::CombatFacialState,
 ) {
-    use swtor_world::driver::CombatExpression;
+    use swtor_physics::driver::CombatExpression;
     if facial.intensity <= 1e-3 || facial.expression == CombatExpression::Neutral {
         return;
     }
@@ -6537,7 +6537,7 @@ pub fn animate_skinned_bodies(
                 }
             }
             let motion = if player {
-                swtor_world::driver::Motion {
+                swtor_physics::driver::Motion {
                     moving: game.movement != (0.0, 0.0),
                     running: !game.walking,
                     grounded: walk.collision.is_empty() || walk.motion.grounded,
@@ -6549,7 +6549,7 @@ pub fn animate_skinned_bodies(
                     turn_rate: game.turn_rate,
                 }
             } else {
-                swtor_world::driver::Motion {
+                swtor_physics::driver::Motion {
                     moving: npc_moving,
                     running: npc_moving && !npc_walking,
                     ..Default::default()
@@ -6576,7 +6576,7 @@ pub fn animate_skinned_bodies(
             } else {
                 0.0
             };
-            d.driver.set_combat_params(swtor_world::driver::CombatParameters {
+            d.driver.set_combat_params(swtor_physics::driver::CombatParameters {
                 move_speed,
                 strafe: if player { game.movement.0 } else { 0.0 },
                 target_bearing_deg: d.target_bearing.unwrap_or(0.0),
@@ -7311,13 +7311,13 @@ pub fn animate_skinned_bodies(
             let cloth_physics =
                 !body.snap_cloth_only && game.menu.gameplay.cloth_physics && !cutscene.cloth_off;
             let dt = time.delta_secs() + std::mem::take(&mut body.cloth_skipped_secs);
-            let world_rot = swtor_world::cloth::Quat::from_xyzw(
+            let world_rot = swtor_physics::cloth::Quat::from_xyzw(
                 transform.rotation.x,
                 transform.rotation.y,
                 transform.rotation.z,
                 transform.rotation.w,
             );
-            let world_pos = swtor_world::cloth::Vec3::new(
+            let world_pos = swtor_physics::cloth::Vec3::new(
                 transform.translation.x,
                 transform.translation.y,
                 transform.translation.z,
@@ -9251,17 +9251,17 @@ mod m3_tests {
         );
 
         let mut d = driven::Driven::new_for_test(&set, swtor_world::clipset::Weapon::Saber, 1);
-        d.pose = Some(swtor_world::driver::Pose {
+        d.pose = Some(swtor_physics::driver::Pose {
             stance: swtor_world::clipset::Stance::Normal,
             turn: None,
             full_prev: None,
-            full: Some(swtor_world::driver::Play {
+            full: Some(swtor_physics::driver::Play {
                 clip: "attack".into(),
                 time: 0.4,
                 looped: false,
                 weight: 0.65,
             }),
-            upper: Some(swtor_world::driver::Play {
+            upper: Some(swtor_physics::driver::Play {
                 clip: "wave".into(),
                 time: 0.25,
                 looped: false,
@@ -10540,15 +10540,15 @@ mod m1_tests {
         for _ in 0..4 {
             leg_sim.step(
                 &world_pose,
-                swtor_world::cloth::Quat::IDENTITY,
-                swtor_world::cloth::Vec3::ZERO,
+                swtor_physics::cloth::Quat::IDENTITY,
+                swtor_physics::cloth::Vec3::ZERO,
                 1.0 / 60.0,
                 Some(5.0),
             );
             prep_sim.step(
                 &world_pose,
-                swtor_world::cloth::Quat::IDENTITY,
-                swtor_world::cloth::Vec3::ZERO,
+                swtor_physics::cloth::Quat::IDENTITY,
+                swtor_physics::cloth::Vec3::ZERO,
                 1.0 / 60.0,
                 Some(5.0),
             );
@@ -12062,7 +12062,7 @@ mod m1_tests {
     #[test]
     fn combat_ik_aim_pitch_foot_grounding_and_facial_expressions() {
         use fmt_swtor::gr2::{Bone, Bounds, Kind, Model};
-        use swtor_world::driver::{CombatExpression, CombatFacialState};
+        use swtor_physics::driver::{CombatExpression, CombatFacialState};
 
         let mk = |name: &str, parent: Option<u32>, pos: [f32; 3]| Bone {
             name: name.to_string(),
@@ -12309,7 +12309,7 @@ mod m1_tests {
     #[test]
     fn combat_head_turning_converges_in_two_seconds() {
         use swtor_world::clipset::Weapon;
-        use swtor_world::driver::{CombatParameters, Driver, Motion, Sets};
+        use swtor_physics::driver::{CombatParameters, Driver, Motion, Sets};
 
         let skel = make_test_skeleton();
         let set = make_test_animation_set(skel);
@@ -12406,7 +12406,7 @@ mod m1_tests {
     #[test]
     fn stance_change_after_idle_blends_from_last_idle_pose() {
         use swtor_world::clipset::Weapon;
-        use swtor_world::driver::Motion;
+        use swtor_physics::driver::Motion;
 
         let tmp = std::env::temp_dir().join(format!(
             "openhero_oh05_test_{}",
@@ -12479,7 +12479,7 @@ mod m1_tests {
     #[test]
     fn death_without_clip_activates_driven_layers() {
         use swtor_world::clipset::Weapon;
-        use swtor_world::driver::{Motion, Request, Sets};
+        use swtor_physics::driver::{Motion, Request, Sets};
 
         let tmp = std::env::temp_dir().join(format!(
             "openhero_oh12_death_test_{}",
@@ -12515,7 +12515,7 @@ mod m1_tests {
     #[test]
     fn idle_fighter_with_facial_expression_activates_driven_layers() {
         use swtor_world::clipset::Weapon;
-        use swtor_world::driver::Motion;
+        use swtor_physics::driver::Motion;
 
         let tmp = std::env::temp_dir().join(format!(
             "openhero_oh12_facial_test_{}",
@@ -12543,7 +12543,7 @@ mod m1_tests {
     fn two_skeletons_with_same_folder_keep_own_stance_sets_and_clips() {
         use fmt_swtor::gr2::{Bone, Bounds, Kind, Model};
         use swtor_world::clipset::Weapon;
-        use swtor_world::driver::Motion;
+        use swtor_physics::driver::Motion;
 
         let tmp = std::env::temp_dir().join(format!(
             "openhero_oh13_skel_key_test_{}",

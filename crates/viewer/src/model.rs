@@ -1223,7 +1223,7 @@ pub fn inverse_bindposes_with(
     out
 }
 
-/// A cloth joint's transform from [`swtor_world::cloth::ClothInstance::joint_matrices_metres`].
+/// A cloth joint's transform from [`swtor_physics::cloth::ClothInstance::joint_matrices_metres`].
 /// The matrix already carries the model-space half turn, matching [`joint_transforms`].
 pub fn cloth_joint_transform(place: &gr2::Mat4) -> Transform {
     Transform::from_matrix(bevy::math::Mat4::from_cols_array_2d(place))

@@ -15,7 +15,7 @@ pub use physics::cloth::{
     GROUND_BONE_IDX, GlamMat4, PoseTransform, Quat, Vec3,
 };
 
-use crate::spawners::GR2_TO_METRES;
+use swtor_world::spawners::GR2_TO_METRES;
 
 /// One cloth bone appended to the character skeleton after the base skeleton bones.
 #[derive(Debug, Clone, PartialEq)]
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(bound.attached_bones.len(), 1);
         assert_eq!(bound.attached_bones[0].parent_idx, 1);
 
-        let rest = crate::skin::rest_world(&skel);
+        let rest = swtor_world::skin::rest_world(&skel);
         let mut inst = ClothInstance::new(bound.clone());
         inst.snap_to_pose(&rest, Quat::IDENTITY, Vec3::ZERO);
         let joints = inst.joint_matrices_metres(&rest);
@@ -562,7 +562,7 @@ mod tests {
         };
 
         let bound = bind(&file, &skel).expect("bind succeeds");
-        let rest = crate::skin::rest_world(&skel);
+        let rest = swtor_world::skin::rest_world(&skel);
         let mut inst = ClothInstance::new(bound);
         inst.snap_to_pose(&rest, Quat::IDENTITY, Vec3::ZERO);
 

@@ -1,4 +1,4 @@
-//! The viewer's side of the animation driver (`swtor_world::driver`).
+//! The viewer's side of the animation driver (`swtor_physics::driver`).
 //!
 //! A body with a [`Driven`] component takes its movement clips from the
 //! stance the driver picks, and plays the driver's jump, landing, turn,
@@ -17,7 +17,7 @@ use fmt_swtor::jba::Jba;
 use play::EntityId;
 use play::rotation::ability;
 use swtor_world::clipset::{Role, Stance, Weapon};
-use swtor_world::driver::{ActionClip, Driver, Motion, Pose, Request, Sets};
+use swtor_physics::driver::{ActionClip, Driver, Motion, Pose, Request, Sets};
 
 use super::AnimationSet;
 
@@ -457,7 +457,7 @@ pub enum Ask {
     Hitstop(f32),
 }
 
-pub use swtor_world::driver::{HIT_DELAY, Wait};
+pub use swtor_physics::driver::{HIT_DELAY, Wait};
 
 /// The fight's asks this frame, by body, each with how long it waits.
 #[derive(Resource, Default)]
@@ -2393,7 +2393,7 @@ impl Driven {
         // that does not loop reaches its end or is replaced before it. The
         // time of the blend-out note is not known, so it comes with the end
         // (inferred). A slot whose time is infinite has reported its end.
-        let mut check = |play: Option<&swtor_world::driver::Play>,
+        let mut check = |play: Option<&swtor_physics::driver::Play>,
                          prev_slot: &mut Option<(String, f32)>| {
             let Some(play) = play else {
                 if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
@@ -2534,7 +2534,7 @@ impl Driven {
             }
         }
         if driver_log_enabled() {
-            let name = |p: &Option<swtor_world::driver::Play>| {
+            let name = |p: &Option<swtor_physics::driver::Play>| {
                 p.as_ref().map_or("-".to_string(), |p| p.clip.clone())
             };
             let line = format!(
@@ -2636,7 +2636,7 @@ impl Driven {
             let scratch = &mut self.sample_scratch;
             let upper_mask = self.upper_mask.as_deref();
             let mut layer = |local: &mut Vec<viewer::model::LocalBone>,
-                             play: &swtor_world::driver::Play,
+                             play: &swtor_physics::driver::Play,
                              mask: Option<&[bool]>| {
                 let Some(loaded) = bank.clip_cached(folder, skeleton, &play.clip) else {
                     return;
@@ -2710,7 +2710,7 @@ impl Driven {
             let scratch = &mut self.sample_scratch;
             let upper_mask = self.upper_mask.as_deref();
             let mut layer = |local: &mut Vec<viewer::model::LocalBone>,
-                             play: &swtor_world::driver::Play,
+                             play: &swtor_physics::driver::Play,
                              mask: Option<&[bool]>| {
                 let Some(loaded) = bank.clip(install, folder, skeleton, &play.clip) else {
                     return;
@@ -3016,7 +3016,7 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
 }
 
 /// The fight's asks waiting for their time.
-pub type Pending = swtor_world::driver::Pending<EntityId, Ask>;
+pub type Pending = swtor_physics::driver::Pending<EntityId, Ask>;
 
 /// Converts a vector between Bevy Y-up (+Z forward) and `physics::ragdoll`
 /// Z-up (+Y forward). This 180-degree rotation around `(0, 1, 1)/sqrt(2)` is a
@@ -3037,31 +3037,31 @@ pub fn ragdoll_to_bevy_vec(v: Vec3) -> Vec3 {
 }
 
 #[inline]
-pub fn bevy_to_ragdoll_frame(t: Transform) -> swtor_world::driver::ragdoll::Frame {
+pub fn bevy_to_ragdoll_frame(t: Transform) -> swtor_physics::driver::ragdoll::Frame {
     let q = bevy_ragdoll_basis();
     let rot = (q * t.rotation * q).normalize();
-    swtor_world::driver::ragdoll::Frame::new(bevy_to_ragdoll_vec(t.translation), rot)
+    swtor_physics::driver::ragdoll::Frame::new(bevy_to_ragdoll_vec(t.translation), rot)
 }
 
 #[inline]
-pub fn ragdoll_to_bevy_frame(f: swtor_world::driver::ragdoll::Frame) -> Transform {
+pub fn ragdoll_to_bevy_frame(f: swtor_physics::driver::ragdoll::Frame) -> Transform {
     let q = bevy_ragdoll_basis();
     let rot = (q * f.rotation * q).normalize();
     Transform::from_translation(ragdoll_to_bevy_vec(f.translation)).with_rotation(rot)
 }
 
 struct ActiveRagdoll {
-    id: swtor_world::driver::ragdoll::Id,
+    id: swtor_physics::driver::ragdoll::Id,
     ground_key: u32,
-    template: Arc<swtor_world::driver::ragdoll::Template>,
+    template: Arc<swtor_physics::driver::ragdoll::Template>,
     /// Owning ragdoll part index for each skeleton bone, or `None` if above root.
     bone_owner: Vec<Option<usize>>,
     /// Rest offset of each non-part bone in its owning part's Bevy local frame.
     bone_rest_on_part: Vec<Transform>,
     /// Reusable target frame buffer for `World::drive`.
-    targets: Vec<swtor_world::driver::ragdoll::Frame>,
+    targets: Vec<swtor_physics::driver::ragdoll::Frame>,
     /// Reusable simulated frame buffer for `World::places_into`.
-    sim_places: Vec<swtor_world::driver::ragdoll::Frame>,
+    sim_places: Vec<swtor_physics::driver::ragdoll::Frame>,
 }
 
 /// Active defeat ragdoll physics world managed by `viewer_bodies`.
@@ -3071,8 +3071,8 @@ struct ActiveRagdoll {
 /// for creatures, droids, or rigs missing humanoid bones.
 #[derive(Resource, Default)]
 pub struct DefeatRagdolls {
-    pub world: swtor_world::driver::ragdoll::World,
-    templates: HashMap<String, Option<Arc<swtor_world::driver::ragdoll::Template>>>,
+    pub world: swtor_physics::driver::ragdoll::World,
+    templates: HashMap<String, Option<Arc<swtor_physics::driver::ragdoll::Template>>>,
     active: HashMap<EntityId, ActiveRagdoll>,
     next_ground_key: u32,
 }
@@ -3138,11 +3138,11 @@ impl DefeatRagdolls {
         compiled: &viewer::model::CompiledSkeleton,
         skeleton: &fmt_swtor::gr2::Model,
         humanoid: bool,
-    ) -> Option<Arc<swtor_world::driver::ragdoll::Template>> {
+    ) -> Option<Arc<swtor_physics::driver::ragdoll::Template>> {
         if let Some(hit) = self.templates.get(cache_key) {
             return hit.clone();
         }
-        use swtor_world::driver::ragdoll::{Material, Node, Skeleton, Template, humanoid::SWTOR_PLAN};
+        use swtor_physics::driver::ragdoll::{Material, Node, Skeleton, Template, humanoid::SWTOR_PLAN};
         let mut world_mats = Vec::new();
         viewer::model::world_from_local_into(skeleton, &compiled.rest_local, &mut world_mats);
         let mut rest_places = Vec::new();
@@ -3194,13 +3194,13 @@ impl DefeatRagdolls {
         bone_places: &[Transform],
         velocity_bevy: Vec3,
         fatal_impulse_local: Vec3,
-    ) -> Option<swtor_world::driver::ragdoll::Id> {
+    ) -> Option<swtor_physics::driver::ragdoll::Id> {
         if let Some(existing) = self.active.get(&who) {
             return Some(existing.id);
         }
         let template = self.template_for_skeleton(cache_key, compiled, skeleton, humanoid)?;
         let body_mat = body_transform.to_matrix();
-        let start_places: Vec<swtor_world::driver::ragdoll::Frame> = template
+        let start_places: Vec<swtor_physics::driver::ragdoll::Frame> = template
             .parts
             .iter()
             .map(|part| {
@@ -3287,7 +3287,7 @@ impl DefeatRagdolls {
         &mut self,
         who: EntityId,
         seconds: f64,
-        muscles: swtor_world::driver::ragdoll::Muscles,
+        muscles: swtor_physics::driver::ragdoll::Muscles,
         body_transform: Transform,
         bone_places: &mut [Transform],
     ) -> bool {

@@ -1997,6 +1997,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "play",
  "sim",
+ "swtor_physics",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",
@@ -6436,6 +6437,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "swtor_physics"
+version = "0.2.0"
+dependencies = [
+ "fmt_swtor",
+ "physics",
+ "swtor_world",
+ "tor_vfs",
+]
+
+[[package]]
 name = "swtor_prep"
 version = "0.2.0"
 dependencies = [
@@ -6450,7 +6461,6 @@ dependencies = [
  "fmt_swtor",
  "memmap2",
  "miniz_oxide 0.9.1",
- "physics",
  "play",
  "sim",
  "store",
@@ -7091,6 +7101,7 @@ dependencies = [
  "input",
  "play",
  "sim",
+ "swtor_physics",
  "swtor_prep",
  "swtor_world",
  "tor_vfs",

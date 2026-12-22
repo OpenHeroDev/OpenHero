@@ -7,7 +7,7 @@ use fmt_swtor::gr2;
 use fmt_swtor::math::V3;
 use tor_vfs::Install;
 
-use swtor_world::cloth::{self as solver, ClothInstance, Quat, Vec3};
+use swtor_physics::cloth::{self as solver, ClothInstance, Quat, Vec3};
 use swtor_world::skin;
 use swtor_world::spawners::GR2_TO_METRES;
 

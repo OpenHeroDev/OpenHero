@@ -8,7 +8,7 @@
 //!
 //! - The **stance** picks the clip set the legs move with: the plain set,
 //!   a weapon's ready set, or a weapon's combat set
-//!   ([`crate::clipset::Stance`]). The viewer blends that set's idle, walk,
+//!   ([`swtor_world::clipset::Stance`]). The viewer blends that set's idle, walk,
 //!   run and back clips by direction and speed, as it already does.
 //! - The **full-body layer** replaces the movement while it plays. Jumps,
 //!   falls and landings, deaths, knockdowns and get-ups, and full-body
@@ -21,7 +21,7 @@
 //! the table's defaults (0.2 s in, 0.4 s out). A dead body plays its death
 //! clip once and then holds the death pose until it is revived.
 
-use crate::clipset::{ClipSet, Role, Stance, Weapon};
+use swtor_world::clipset::{ClipSet, Role, Stance, Weapon};
 pub use physics::ragdoll;
 
 /// Seconds a layer takes to fade in when nothing names a time.
@@ -485,14 +485,14 @@ pub struct Sets {
     pub death_pose_back: Option<String>,
     pub death_pose_front: Option<String>,
     /// Whether the clips follow the creature and droid naming (see
-    /// [`crate::clipset::is_creature`]).
+    /// [`swtor_world::clipset::is_creature`]).
     pub creature: bool,
 }
 
 impl Sets {
     /// The sets for `weapon`, from one body type's clip names.
     pub fn from_clips(clips: &std::collections::BTreeSet<String>, weapon: Weapon) -> Self {
-        use crate::clipset::{clip_set, death_pose, deaths};
+        use swtor_world::clipset::{clip_set, death_pose, deaths};
         Sets {
             normal: clip_set(clips, Stance::Normal),
             ready: clip_set(clips, Stance::Ready(weapon)),
@@ -500,7 +500,7 @@ impl Sets {
             deaths: deaths(clips),
             death_pose_back: death_pose(clips, true),
             death_pose_front: death_pose(clips, false),
-            creature: crate::clipset::is_creature(clips),
+            creature: swtor_world::clipset::is_creature(clips),
         }
     }
 
