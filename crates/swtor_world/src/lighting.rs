@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 
-use fmt_swtor::area::{self, Area};
+use fmt_swtor::area;
 use tor_vfs::Install;
 
 use crate::materials::Files;
@@ -2156,70 +2156,8 @@ pub fn of_area_from(
 }
 
 pub fn of_area(install: &Install, area_id: &str, named: Option<&str>) -> Result<Lighting, String> {
-    let base = crate::areas::area_folder(area_id);
-    let bytes = install
-        .read(&format!("{base}/area.dat"))
-        .ok_or("area.dat is not in the install")?
-        .map_err(|error| error.to_string())?;
-    let area = area::read_area(&bytes).map_err(|error| error.to_string())?;
-    let profiles = profiles_of(&bytes)?;
-    if profiles.is_empty() {
-        return Err("its area.dat carries no room lighting profile".into());
-    }
-    let chosen = named
-        .and_then(|name| self::named(&profiles, name))
-        .or_else(|| room_profile(install, &area, &base, &profiles))
-        .unwrap_or(&profiles[0]);
-    Ok(Lighting::of(chosen))
-}
-
-/// The profile of the room whose props surround the area's arrival point, or
-/// of the nearest room that has one.
-fn room_profile<'a>(
-    install: &Install,
-    area: &Area,
-    base: &str,
-    profiles: &'a [Profile],
-) -> Option<&'a Profile> {
-    let point = area
-        .arrival()
-        .and_then(|path| path.points.first())
-        .map(|path| path.position);
-    let mut room_bytes: Vec<Option<Vec<u8>>> = Vec::with_capacity(area.rooms.len());
-    let mut schemes: Vec<Option<String>> = Vec::with_capacity(area.rooms.len());
-    for room in &area.rooms {
-        match install.read(&format!("{base}/{room}.dat")) {
-            Some(Ok(bytes)) => {
-                schemes.push(area::read_room_meta(&bytes).ok().and_then(|m| m.scheme));
-                room_bytes.push(Some(bytes.into_owned()));
-            }
-            _ => {
-                schemes.push(None);
-                room_bytes.push(None);
-            }
-        }
-    }
-    let mapped = rooms_to_profiles_with_schemes(profiles, &area.rooms, &schemes);
-    let mut best: Option<(f32, &'a Profile)> = None;
-    for (bytes, slot) in room_bytes.iter().zip(&mapped) {
-        let Some(profile) = slot.and_then(|slot| profiles.get(slot)) else {
-            continue;
-        };
-        let Some(bytes) = bytes else {
-            continue;
-        };
-        let Ok(instances) = area::read_room(bytes) else {
-            continue;
-        };
-        let Some(bounds) = props_box(&instances) else {
-            continue;
-        };
-        let distance = point.map_or(0.0, |point| distance_to(point, bounds));
-        if best.is_none_or(|(best, _)| distance < best) {
-            best = Some((distance, profile));
-        }
-    }
-    best.map(|(_, profile)| profile)
+    let parsed = crate::areas::ParsedArea::read(install, area_id)?;
+    of_area_from(&parsed, named, None)
 }
 
 /// The box most of a room's placed positions fall in, in the area's own

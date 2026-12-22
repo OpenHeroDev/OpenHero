@@ -65,27 +65,18 @@ pub fn stage_asset_fqn(path: &str) -> Option<String> {
     Some(trimmed.replace('/', "."))
 }
 
-/// Reads every placed `.stg` instance in an area's rooms.
-pub fn area_stages(install: &tor_vfs::Install, area_id: &str) -> Result<Vec<PlacedStage>, String> {
-    use fmt_swtor::area::{read_area, read_room};
-    let base = crate::areas::area_folder(area_id);
-    let bytes = install
-        .read(&format!("{base}/area.dat"))
-        .ok_or("area.dat is not in the install")?
-        .map_err(|e| e.to_string())?;
-    let area = read_area(&bytes).map_err(|e| e.to_string())?;
+/// Reads every placed `.stg` instance from an already-parsed area.
+pub fn area_stages_from(parsed: &crate::areas::ParsedArea) -> Result<Vec<PlacedStage>, String> {
+    let assets = parsed.area.asset_map();
     let mut out = Vec::new();
-    for room in &area.rooms {
-        let Some(Ok(rbytes)) = install.read(&format!("{base}/{room}.dat")) else {
-            continue;
-        };
-        let Ok(instances) = read_room(&rbytes) else {
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
             continue;
         };
         let objects: HashMap<u64, &fmt_swtor::area::Instance> =
             instances.iter().map(|i| (i.id, i)).collect();
-        for inst in &instances {
-            let Some(path) = area.asset(inst.asset) else {
+        for inst in instances {
+            let Some(&path) = assets.get(&inst.asset) else {
                 continue;
             };
             let Some(fqn) = stage_asset_fqn(path) else {
@@ -103,6 +94,12 @@ pub fn area_stages(install: &tor_vfs::Install, area_id: &str) -> Result<Vec<Plac
         }
     }
     Ok(out)
+}
+
+/// Reads every placed `.stg` instance in an area's rooms.
+pub fn area_stages(install: &tor_vfs::Install, area_id: &str) -> Result<Vec<PlacedStage>, String> {
+    let parsed = crate::areas::ParsedArea::read(install, area_id)?;
+    area_stages_from(&parsed)
 }
 
 /// Finds the placed instance of `fqn` closest to `near`, when the area places
