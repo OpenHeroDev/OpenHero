@@ -277,7 +277,7 @@ pub struct Install {
     pub archives: Vec<Archive>,
     pub notices: Vec<Notice>,
     index: hash::U64Map<Located>,
-    names: hash::U64Map<String>,
+    names: hash::U64Map<Box<str>>,
     /// The mod folder, if any, and what it replaces (by name hash).
     pub override_dir: Option<PathBuf>,
     overrides: HashMap<u64, overrides::Loose>,
@@ -781,14 +781,22 @@ impl Install {
     /// Names are only ever looked up by hash, so a dictionary from an older
     /// patch still names every file that kept its path.
     pub fn load_names(&mut self, text: &str) -> usize {
+        if text.is_empty() {
+            self.rescan_overrides();
+            return 0;
+        }
+        let est_lines = text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+        self.names.reserve(est_lines);
         let mut n = 0;
         for line in text.lines() {
-            let path = match line.split('#').collect::<Vec<_>>().as_slice() {
-                [_, _, path, ..] => *path,
-                [path] if !path.is_empty() => *path,
+            let mut parts = line.split('#');
+            let first = parts.next().unwrap_or("");
+            let path = match (parts.next(), parts.next()) {
+                (Some(_), Some(path)) => path,
+                (None, _) if !first.is_empty() => first,
                 _ => continue,
             };
-            self.names.insert(hash::file_hash(path), path.to_string());
+            self.names.insert(hash::file_hash(path), Box::from(path));
             n += 1;
         }
         self.rescan_overrides();
@@ -812,7 +820,7 @@ impl Install {
         self.index.is_empty()
     }
     pub fn name(&self, h: u64) -> Option<&str> {
-        self.names.get(&h).map(|s| s.as_str())
+        self.names.get(&h).map(|s| s.as_ref())
     }
     pub fn archive_path(&self, i: usize) -> &Path {
         &self.archives[i].path
@@ -1593,6 +1601,23 @@ pub(crate) mod tests {
                 notice.describe()
             );
         }
+    }
+
+    #[test]
+    fn load_names_parses_hash_dict_and_bare_paths_without_comments() {
+        let root = tempdir::Dir::new();
+        std::fs::create_dir_all(root.0.join("Assets")).unwrap();
+        let mut inst = Install::open(&root.0).unwrap();
+        let dict = "\n# comment line\nonly_two#parts\n00000001#00000002#/resources/a.gr2#deadbeef\n/resources/b.dds\n";
+        assert_eq!(inst.load_names(dict), 2);
+        assert_eq!(
+            inst.name(hash::file_hash("/resources/a.gr2")),
+            Some("/resources/a.gr2")
+        );
+        assert_eq!(
+            inst.name(hash::file_hash("/resources/b.dds")),
+            Some("/resources/b.dds")
+        );
     }
 
     /// A temporary folder without a dependency.

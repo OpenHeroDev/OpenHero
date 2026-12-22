@@ -200,7 +200,7 @@ pub struct Scan {
 /// Scans `dir`: what each file replaces, what each package changes, and
 /// anything to tell the player. A folder that doesn't exist is no mods,
 /// not an error.
-pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, String, S>) -> Scan {
+pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, Box<str>, S>) -> Scan {
     let mut files = vec![];
     walk(dir, dir, None, &mut files);
     if files.is_empty() {
