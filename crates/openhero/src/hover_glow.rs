@@ -43,7 +43,7 @@ pub(crate) enum HoverKind {
 /// Returns the SWTOR silhouette rim colour for `kind`.
 pub(crate) fn rim_color(kind: HoverKind) -> LinearRgba {
     match kind {
-        HoverKind::Hostile => LinearRgba::new(1.0, 0.20, 0.16, 0.95),
+        HoverKind::Hostile => LinearRgba::new(0.88, 0.012, 0.012, 0.95),
         HoverKind::Neutral => LinearRgba::new(1.0, 0.84, 0.18, 0.95),
         HoverKind::Friendly => LinearRgba::new(0.24, 0.96, 0.36, 0.95),
         HoverKind::Focus => LinearRgba::new(0.22, 0.80, 1.0, 0.95),
@@ -174,7 +174,7 @@ fn setup(
     });
 }
 
-/// Keeps the mask at half the window's physical resolution.
+/// Keeps the mask at the window's full physical resolution for crisp outlines.
 fn fit(
     mut glow: ResMut<Glow>,
     mut images: ResMut<Assets<Image>>,
@@ -185,7 +185,7 @@ fn fit(
     if phys.x == 0 || phys.y == 0 {
         return;
     }
-    let size = UVec2::new((phys.x / 2).max(1), (phys.y / 2).max(1));
+    let size = UVec2::new(phys.x.max(1), phys.y.max(1));
     if size == glow.size {
         return;
     }

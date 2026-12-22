@@ -26,8 +26,9 @@ fn mask_occupancy(sample_uv: vec2<f32>) -> f32 {
     let s = textureSample(mask, mask_sampler, sample_uv);
     // Weapons use StandardMaterial (alpha = 1), while SWTOR character shaders
     // write bloom mask to alpha (0 on non-blooming armor/skin) and non-zero RGB.
+    // Smoothly ramp above the empty clear value to preserve bilinear edge AA.
     let m = max(s.a, max(s.r, max(s.g, s.b)));
-    return select(0.0, 1.0, m > 0.0002);
+    return smoothstep(0.0001, 0.0005, m);
 }
 
 @fragment
@@ -35,14 +36,14 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let uv = uv_rect.xy + in.uv * uv_rect.zw;
     let texel = 1.0 / vec2<f32>(textureDimensions(mask));
     let here = mask_occupancy(uv);
-    if here >= 0.5 {
+    if here >= 0.99 {
         discard;
     }
     var near = 0.0;
     for (var i = 0; i < 12; i = i + 1) {
         let o = OFFSETS[i] * texel;
-        near = max(near, mask_occupancy(uv + o * 1.5));
-        near = max(near, 0.5 * mask_occupancy(uv + o * 3.0));
+        near = max(near, mask_occupancy(uv + o * 0.9));
+        near = max(near, 0.45 * mask_occupancy(uv + o * 1.8));
     }
     let rim = clamp(near - here, 0.0, 1.0);
     return vec4<f32>(color.rgb, color.a * rim);
