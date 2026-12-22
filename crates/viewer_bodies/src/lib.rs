@@ -59,22 +59,19 @@ impl Plugin for BodiesPlugin {
             .add_systems(
                 Update,
                 (
-                    spin,
-                    animate_bodies,
-                    attach_drivers,
+                    watch_look_preview.before(spin).before(animate_bodies),
+                    (spin, animate_bodies)
+                        .chain()
+                        .before(animate_skinned_bodies),
+                    attach_drivers.before(animate_skinned_bodies),
                     animate_skinned_bodies,
-                    saber_blades,
-                    stow_weapons,
-                    holster_weapons,
+                    (saber_blades, stow_weapons, holster_weapons)
+                        .chain()
+                        .after(animate_skinned_bodies),
                 )
-                    .chain()
                     .in_set(Stage::Animation),
             )
-            .add_systems(Update, lip_sync.in_set(Stage::Audio))
-            .add_systems(
-                Update,
-                watch_look_preview.in_set(Stage::Animation).before(spin),
-            );
+            .add_systems(Update, lip_sync.in_set(Stage::Audio));
         // A body's pieces carry joint attributes from the moment they are spawned,
         // so the pipeline that draws them is the skinned one. Until [`bind_skins`]
         // gives a piece its joints, the mesh instance has no skin and is handed

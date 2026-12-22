@@ -50,21 +50,17 @@ impl Plugin for FxPlugin {
             .add_systems(
                 Update,
                 (
-                    release_held_hits,
-                    fx::spawn_fx,
-                    fx::watch_activations,
+                    (release_held_hits, fx::spawn_fx, fx::watch_activations)
+                        .chain()
+                        .after(viewer_bodies::attach_drivers)
+                        .before(viewer_bodies::animate_skinned_bodies),
+                    fly_bolts.after(viewer_bodies::animate_skinned_bodies),
+                    fx::end_appearances.after(viewer_bodies::animate_skinned_bodies),
+                    fx::step_scripts
+                        .after(fly_bolts)
+                        .after(fx::end_appearances),
                 )
-                    .chain()
-                    .in_set(Stage::Animation)
-                    .after(viewer_bodies::attach_drivers)
-                    .before(viewer_bodies::animate_skinned_bodies),
-            )
-            .add_systems(
-                Update,
-                (fly_bolts, fx::end_appearances, fx::step_scripts)
-                    .chain()
-                    .in_set(Stage::Animation)
-                    .after(viewer_bodies::holster_weapons),
+                    .in_set(Stage::Animation),
             )
             .add_systems(
                 PostUpdate,
@@ -73,18 +69,21 @@ impl Plugin for FxPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    fx::mirror_body_ids,
-                    fx::materialize_pending_fx_spawns,
-                    fx::step_fx_instances,
-                    fx::sync_stealth_and_interact_vfx,
-                    fx::step_action_fx,
-                    fx::step_fx,
-                    fx::step_particle_systems,
-                    fx::step_decal_shells,
-                    fx::step_projector_fresnel,
-                    accum_trails::sync_post_accum_blend,
+                    fx::mirror_body_ids.before(fx::step_fx_instances),
+                    fx::materialize_pending_fx_spawns.before(fx::step_fx_instances),
+                    (
+                        fx::step_fx_instances,
+                        fx::step_fx,
+                        fx::step_particle_systems,
+                        fx::sync_stealth_and_interact_vfx,
+                        fx::step_action_fx,
+                        accum_trails::sync_post_accum_blend,
+                    )
+                        .chain(),
+                    (fx::step_decal_shells, fx::step_projector_fresnel)
+                        .chain()
+                        .after(fx::step_fx),
                 )
-                    .chain()
                     .after(bevy::transform::TransformSystems::Propagate)
                     .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             );
