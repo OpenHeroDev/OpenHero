@@ -1,6 +1,6 @@
 # Custom Flash menu injection framework
 
-This document specifies the architecture for injecting custom menus into Star Wars The Old Republic interface movies inside OpenHero. Every custom menu uses native game window chrome, buttons, lists, fonts, and sound events so custom tools and mod interfaces match the shipped game interface. This design works alongside [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md), which lists the runtime fixes and performance upgrades that this framework depends on.
+This document specifies the architecture for injecting custom menus into Star Wars The Old Republic interface movies inside OpenHero. Every custom menu uses native game window chrome, buttons, lists, fonts, and sound events so custom tools and mod interfaces match the shipped game interface. For the implemented runtime pipeline, Rust and wire contracts, verified widget mechanics, and pitfall guide, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md). This design works alongside [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md), which lists the runtime fixes and performance upgrades that this framework depends on.
 
 ## Architecture overview and injection mechanism
 
