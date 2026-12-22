@@ -4600,7 +4600,12 @@ pub fn step(
                 center,
                 radius_cm,
                 until,
-            } if g.world.rules.action => {
+            } if g.world.rules.action
+                || matches!(
+                    kind,
+                    sim::TelegraphKind::GroundArea | sim::TelegraphKind::ConeArea
+                ) =>
+            {
                 let mapped_kind = match kind {
                     sim::TelegraphKind::YellowSparks => viewer::ActionTelegraphKind::YellowSparks,
                     sim::TelegraphKind::RedSparks => viewer::ActionTelegraphKind::RedSparks,
@@ -4610,10 +4615,14 @@ pub fn step(
                 let yaw = g
                     .world
                     .unit(by)
-                    .and_then(|u| {
-                        let tgt = u.target.and_then(|t| g.world.unit(t))?;
-                        let to = |p: [i32; 3]| p.map(|v| v as f32);
-                        Some(targeting::face_yaw(to(u.position), to(tgt.position)))
+                    .map(|u| {
+                        u.target
+                            .and_then(|t| g.world.unit(t))
+                            .map(|tgt| {
+                                let to = |p: [i32; 3]| p.map(|v| v as f32);
+                                targeting::face_yaw(to(u.position), to(tgt.position))
+                            })
+                            .unwrap_or_else(|| (u.facing_deg as f32).to_radians())
                     })
                     .unwrap_or(0.0);
                 g.action_telegraphs

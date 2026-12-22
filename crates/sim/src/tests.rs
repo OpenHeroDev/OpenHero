@@ -1401,6 +1401,87 @@ fn enemy_ground_cast_emits_telegraph_until_cast_ends() {
 }
 
 #[test]
+fn enemy_cone_and_sphere_casts_emit_telegraphs_in_classic_mode() {
+    let mut w = world();
+    assert!(!w.rules.action);
+
+    let mut cone = AbilityDef::instant(ability("t.flame_cone"), 0, 1_000);
+    cone.aoe = AoE::Cone {
+        range_cm: 800,
+        half_arc_deg: 45,
+        max_targets: 8,
+    };
+    cone.activation = Some(Activation::Cast { ms: 1_500 });
+    cone.on_gcd = false;
+    w.abilities.push(cone);
+
+    let mut nova = AbilityDef::instant(ability("t.nova"), 0, 0);
+    nova.aoe = AoE::Sphere {
+        radius_cm: 600,
+        max_targets: 8,
+    };
+    nova.activation = Some(Activation::Cast { ms: 1_800 });
+    nova.on_gcd = false;
+    w.abilities.push(nova);
+
+    w.step(&[(
+        FOE,
+        Intent::Use {
+            ability: ability("t.flame_cone"),
+            aim: Aim::Target(ME),
+        },
+    )]);
+    let cone_tele = w.events.iter().find_map(|e| match *e {
+        Event::Telegraph {
+            by,
+            ability: id,
+            kind,
+            center,
+            radius_cm,
+            until,
+        } => Some((by, id, kind, center, radius_cm, until)),
+        _ => None,
+    });
+    let (by, id, kind, center, radius_cm, until) = cone_tele.expect("cone telegraph emitted");
+    assert_eq!(by, FOE);
+    assert_eq!(id, ability("t.flame_cone"));
+    assert_eq!(kind, TelegraphKind::ConeArea);
+    assert_eq!(center, w.unit(FOE).unwrap().position);
+    assert_eq!(radius_cm, 800);
+    assert_eq!(until, w.now + 1_500);
+
+    // Advance past cone cast so FOE can cast caster-centered Sphere AoE.
+    for _ in 0..80 {
+        w.step(&[]);
+    }
+    w.step(&[(
+        FOE,
+        Intent::Use {
+            ability: ability("t.nova"),
+            aim: Aim::Target(ME),
+        },
+    )]);
+    let nova_tele = w.events.iter().find_map(|e| match *e {
+        Event::Telegraph {
+            by,
+            ability: id,
+            kind,
+            center,
+            radius_cm,
+            until,
+        } => Some((by, id, kind, center, radius_cm, until)),
+        _ => None,
+    });
+    let (by, id, kind, center, radius_cm, until) = nova_tele.expect("sphere telegraph emitted");
+    assert_eq!(by, FOE);
+    assert_eq!(id, ability("t.nova"));
+    assert_eq!(kind, TelegraphKind::GroundArea);
+    assert_eq!(center, w.unit(FOE).unwrap().position);
+    assert_eq!(radius_cm, 600);
+    assert_eq!(until, w.now + 1_800);
+}
+
+#[test]
 fn channel_survives_small_settle_step_and_breaks_on_jump_releasing_gcd() {
     let mut w = world();
     let mut chan = AbilityDef::instant(ability("t.chan"), 1_000, 3_000);

@@ -508,24 +508,55 @@ fn place(
                 def.target_rule,
                 sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
             ) || matches!(def.aoe, sim::AoE::GroundCircle { .. });
-            if !ground {
+            let (kind, center, radius_cm, yaw) = if ground {
+                let center = u
+                    .cast_ground
+                    .or_else(|| a.target.and_then(|t| g.world.unit(EntityId(t)).map(|x| x.position)))
+                    .unwrap_or(u.position);
+                let radius_cm = match def.aoe {
+                    sim::AoE::GroundCircle { radius_cm, .. } => radius_cm,
+                    _ => def.ground_reticule_cm,
+                }
+                .max(100);
+                (viewer::ActionTelegraphKind::GroundArea, center, radius_cm, 0.0)
+            } else if let sim::AoE::Cone { range_cm, .. } = def.aoe {
+                let yaw = a
+                    .target
+                    .and_then(|t| g.world.unit(EntityId(t)))
+                    .map(|tgt| {
+                        let to = |p: [i32; 3]| p.map(|v| v as f32);
+                        play::targeting::face_yaw(to(u.position), to(tgt.position))
+                    })
+                    .unwrap_or_else(|| (u.facing_deg as f32).to_radians());
+                (
+                    viewer::ActionTelegraphKind::ConeArea,
+                    u.position,
+                    range_cm.max(100),
+                    yaw,
+                )
+            } else if let sim::AoE::Sphere { radius_cm, .. } = def.aoe {
+                let center = if def.range > 0 {
+                    a.target
+                        .and_then(|t| g.world.unit(EntityId(t)).map(|x| x.position))
+                        .unwrap_or(u.position)
+                } else {
+                    u.position
+                };
+                (
+                    viewer::ActionTelegraphKind::GroundArea,
+                    center,
+                    radius_cm.max(100),
+                    0.0,
+                )
+            } else {
                 continue;
-            }
-            let center = u
-                .cast_ground
-                .or_else(|| a.target.and_then(|t| g.world.unit(EntityId(t)).map(|x| x.position)))
-                .unwrap_or(u.position);
-            let radius_cm = match def.aoe {
-                sim::AoE::GroundCircle { radius_cm, .. } => radius_cm,
-                _ => def.ground_reticule_cm,
-            }
-            .max(100);
+            };
             let p = viewer::to_bevy(center);
             rendered.push(RenderedTelegraph {
                 point: [p.x, p.y, p.z],
                 radius_m: radius_cm as f32 / 100.0,
-                yaw: 0.0,
-                kind: viewer::ActionTelegraphKind::GroundArea,
+                yaw,
+                kind,
                 fill_progress: telegraph_fill_progress(g.world.now, a.started, a.ends),
             });
         }

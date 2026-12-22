@@ -3521,18 +3521,37 @@ impl World {
                     radius_cm,
                     until,
                 });
+            } else if let AoE::Cone { range_cm, .. } = def.aoe {
+                let center = self.unit(who).map_or([0, 0, 0], |u| u.position);
+                self.events.push(Event::Telegraph {
+                    by: who,
+                    ability,
+                    kind: TelegraphKind::ConeArea,
+                    center,
+                    radius_cm: range_cm,
+                    until,
+                });
+            } else if let AoE::Sphere { radius_cm, .. } = def.aoe {
+                let center = if def.range > 0 {
+                    target
+                        .and_then(|t| self.unit(t))
+                        .map(|u| u.position)
+                        .or_else(|| self.unit(who).map(|u| u.position))
+                        .unwrap_or([0, 0, 0])
+                } else {
+                    self.unit(who).map_or([0, 0, 0], |u| u.position)
+                };
+                self.events.push(Event::Telegraph {
+                    by: who,
+                    ability,
+                    kind: TelegraphKind::GroundArea,
+                    center,
+                    radius_cm,
+                    until,
+                });
             } else if self.rules.action {
                 let center = self.unit(who).map_or([0, 0, 0], |u| u.position);
-                if let AoE::Cone { range_cm, .. } = def.aoe {
-                    self.events.push(Event::Telegraph {
-                        by: who,
-                        ability,
-                        kind: TelegraphKind::ConeArea,
-                        center,
-                        radius_cm: range_cm,
-                        until,
-                    });
-                } else if def.defence == Defence::Staggers {
+                if def.defence == Defence::Staggers {
                     self.events.push(Event::Telegraph {
                         by: who,
                         ability,
