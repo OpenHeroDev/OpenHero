@@ -631,11 +631,12 @@ impl Toon {
         Some(Self::from_profile(id, profile))
     }
 
-    /// The sixteen values the movie's `createCharacterButtons` reads for one
+    /// The seventeen values the movie's `createCharacterButtons` reads for one
     /// character: name, id, Republic or not, where they are, their origin
     /// story's icon, level, the "Level n Style" line, refundable, boosted,
     /// needs a new name, origin server, active, character type, preferred
-    /// difficulty, pending, and season character.
+    /// difficulty, pending, season character, and their origin's name for the
+    /// search box. One value too few shifts every row after the first.
     fn row(&self) -> Vec<Value> {
         let info = self.info();
         vec![
@@ -659,6 +660,7 @@ impl Toon {
             Value::Number(f64::from(self.mode)),
             Value::Bool(false),
             Value::Bool(false),
+            Value::String(info.label.to_string()),
         ]
     }
 
@@ -2814,7 +2816,7 @@ mod origin_tests {
         t.level = 52;
         t.kit = kit_of_style("sorcerer");
         let row = t.row();
-        assert_eq!(row.len(), 16);
+        assert_eq!(row.len(), 17);
         assert_eq!(row[0], Value::String("T7".into()));
         assert_eq!(row[1], Value::Number(7.0));
         assert_eq!(row[2], Value::Bool(true));
@@ -2827,6 +2829,7 @@ mod origin_tests {
         assert_eq!(row[12], Value::Number(CHARACTER_TYPE_STANDARD));
         assert_eq!(row[13], Value::Number(1.0));
         assert_eq!(row[14], Value::Bool(false));
+        assert_eq!(row[16], Value::String("Jedi Knight".into()));
         // A Classic Venture character, as saved and read back.
         t.mode = 2;
         let saved = Toon::read(7, &t.write()).unwrap();

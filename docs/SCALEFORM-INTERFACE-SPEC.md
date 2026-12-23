@@ -71,6 +71,10 @@ When the host's function runs, it interacts with the following ActionScript prop
 - **Per-icon properties read or written.** `m_isFiltered`, `m_worldPositionX`, `m_worldPositionY`, `m_isOnScreen`, `m_position`, `m_movieClip`, `m_arrowIfOffScreen`, `m_isInGutter`, `m_shouldRotate`, and `m_rotation`.
 - **Per-icon callbacks invoked.** `onReturnToScreen`, `onLeaveScreen`, `onEnterGutter`, and `onLeaveGutter`.
 
+### Character list values
+
+`createCharacterButtons` reads 17 values for each character, one after another in a single list. They are the name, the number, whether the character is in the Republic, the planet, the origin story's icon, the level, the "Level n Style" line, refundable, boosted, needs a new name, origin server, active, character type, preferred difficulty, pending, season character, and the origin's name. Only the search box uses the last one. A missing value shifts every character after the first.
+
 ## GUI profile XML storage
 
 Interface layouts are stored as XML files in both the shipped archives and the user's local settings folder.

@@ -51,7 +51,7 @@ fn main() -> Result<(), String> {
     let b = Value::Bool;
     // name, id, isRepublic, planet, class icon, level, "Level n Class",
     // refundable, boosted, nameChange, originShard, active, character type,
-    // preferred difficulty, pending, season character
+    // preferred difficulty, pending, season character, origin's name
     let toon =
         |name: &str, id: f64, rep: bool, planet: &str, icon: &str, level: f64, line: &str| {
             vec![
@@ -71,6 +71,7 @@ fn main() -> Result<(), String> {
                 n(1.0),
                 b(false),
                 b(false),
+                s("Jedi Knight"),
             ]
         };
     let mut list = Vec::new();
