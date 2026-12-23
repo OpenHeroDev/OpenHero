@@ -1903,6 +1903,8 @@ pub struct FxVoice {
     pub path: Vec<u32>,
     pub stop_event: String,
     pub source_entity: Option<EntityId>,
+    /// The effect that started it.
+    pub owner: Option<Entity>,
 }
 
 /// Drives one repeating or delayed Wwise layer of an FX sound event.
@@ -1933,8 +1935,38 @@ pub struct PendingFxSound {
     pub switches: Vec<(u32, u32)>,
     pub ev: viewer_bodies::fx::AttenuatedSoundEvent,
     pub plan: Vec<swtor_world::sfx::EventLayer>,
+    /// What stopped it before it was ready to play.
+    pub stopped: Option<StoppedEarly>,
     #[allow(clippy::type_complexity)]
     pub task: bevy::tasks::Task<Vec<Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>>>,
+}
+
+/// How much of a sound was stopped while it was still being decoded.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StoppedEarly {
+    /// Its stop event came: none of it plays.
+    All,
+    /// Its effect ended: the layers that never end do not play.
+    Loops,
+}
+
+/// Whether the stop cue `stop` stops the sound `ev` asks for, whose layers
+/// have the Wwise object paths `paths`, and how much of it.
+fn stops_early<'a>(
+    stop: &viewer_bodies::fx::AttenuatedSoundEvent,
+    stops: &[swtor_world::sfx::StopTarget],
+    ev: &viewer_bodies::fx::AttenuatedSoundEvent,
+    mut paths: impl Iterator<Item = &'a [u32]>,
+) -> Option<StoppedEarly> {
+    if stop.stop_event.is_empty() {
+        return (stop.owner.is_some() && stop.owner == ev.owner).then_some(StoppedEarly::Loops);
+    }
+    if stop.source_entity.is_some() && stop.source_entity != ev.source_entity {
+        return None;
+    }
+    (ev.stop_event.eq_ignore_ascii_case(&stop.stop_event)
+        || paths.any(|p| stops.iter().any(|s| p.contains(&s.target))))
+    .then_some(StoppedEarly::All)
 }
 
 fn entity_audio_switches(
@@ -2087,6 +2119,7 @@ fn spawn_fx_sound_entity_with_meta(
             path: path.to_vec(),
             stop_event: ev.stop_event.clone(),
             source_entity: ev.source_entity,
+            owner: ev.owner,
         },
         FxSoundScale {
             base_vol,
@@ -2182,6 +2215,7 @@ fn spawn_fx_layers(
                 path: layer.path.clone(),
                 stop_event: ev.stop_event.clone(),
                 source_entity: ev.source_entity,
+                owner: ev.owner,
             },
             FxLayerDriver {
                 choices: layer.choices.clone(),
@@ -2293,6 +2327,40 @@ fn apply_fx_stops(
             stop_fx_sound_entity(commands, child_ent, fade_opt, scale_opt, fo, effects_volume);
         } else if fo <= 0.02 {
             commands.entity(child_ent).try_despawn();
+        }
+    }
+}
+
+/// Ends the endless sounds the effect `owner` started.
+#[allow(clippy::type_complexity)]
+fn end_owned_loops(
+    commands: &mut Commands,
+    owner: Entity,
+    fade_out: f32,
+    effects_volume: f32,
+    voices: &mut Query<(
+        Entity,
+        &FxVoice,
+        Option<&FxLayerDriver>,
+        Option<&mut FxSoundFade>,
+        Option<&FxSoundScale>,
+    )>,
+) {
+    let mut playing = Vec::new();
+    for (ent, voice, driver, _, _) in voices.iter() {
+        if voice.owner == Some(owner)
+            && let Some(driver) = driver
+            && driver.remaining.is_none()
+        {
+            playing.extend(driver.current.map(|(sound, _, _)| sound));
+            commands.entity(ent).try_despawn();
+        }
+    }
+    for sound in playing {
+        if let Ok((_, _, _, fade, scale)) = voices.get_mut(sound) {
+            stop_fx_sound_entity(commands, sound, fade, scale, fade_out, effects_volume);
+        } else {
+            commands.entity(sound).try_despawn();
         }
     }
 }
@@ -2459,6 +2527,9 @@ pub fn play_fx_sounds(
                 commands.entity(ent).try_despawn();
             }
         }
+        // The sounds started in this run: their voices are not there to be
+        // stopped until the next one.
+        let mut just_started: Vec<viewer_bodies::fx::AttenuatedSoundEvent> = Vec::new();
         for (ent, mut p) in &mut pending {
             if let Some(decoded_layers) =
                 bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut p.task))
@@ -2496,10 +2567,20 @@ pub fn play_fx_sounds(
                         cached_layers.len()
                     );
                 }
-                if !cached_layers.is_empty() {
+                let to_play: Vec<viewer_music::sfx::CachedFxLayer> = match p.stopped {
+                    None => cached_layers.clone(),
+                    Some(StoppedEarly::All) => Vec::new(),
+                    Some(StoppedEarly::Loops) => cached_layers
+                        .iter()
+                        .filter(|l| !matches!(l.repeat, swtor_world::sfx::Repeat::Forever { .. }))
+                        .cloned()
+                        .collect(),
+                };
+                if !to_play.is_empty() {
+                    just_started.push(p.ev.clone());
                     spawn_fx_layers(
                         &mut commands,
-                        &cached_layers,
+                        &to_play,
                         &p.ev,
                         tune.effects_volume,
                         app_now,
@@ -2528,11 +2609,11 @@ pub fn play_fx_sounds(
         if queue.0.is_empty() {
             return;
         }
-        let events = std::mem::take(&mut queue.0);
+        let mut events = std::mem::take(&mut queue.0);
         let (Some(install), Some(banks)) = (install, banks) else {
             return;
         };
-        for mut ev in events {
+        for mut ev in events.drain(..) {
             // Some effects write their loop's start and stop as one pair
             // (`Play_…loop,Stop_…loop`): the bank knows them apart.
             if let Some((start, stop)) = split_event_pair(&ev.start_event) {
@@ -2550,8 +2631,44 @@ pub fn play_fx_sounds(
             }
             // Stop-only cue emitted when an FxInstance ends or is cancelled.
             if ev.start_event.is_empty() {
+                let stops = if ev.stop_event.is_empty() {
+                    Vec::new()
+                } else {
+                    banks.0.event_stops(&ev.stop_event.to_ascii_lowercase())
+                };
+                if just_started
+                    .iter()
+                    .any(|s| stops_early(&ev, &stops, s, std::iter::empty()).is_some())
+                {
+                    queue.0.push(ev);
+                    continue;
+                }
+                for (ent, d) in &delayed {
+                    if stops_early(&ev, &stops, &d.ev, std::iter::empty()).is_some() {
+                        commands.entity(ent).try_despawn();
+                    }
+                }
+                for (_, mut p) in &mut pending {
+                    let how = stops_early(
+                        &ev,
+                        &stops,
+                        &p.ev,
+                        p.plan.iter().map(|l| l.path.as_slice()),
+                    );
+                    if how.is_some() && p.stopped != Some(StoppedEarly::All) {
+                        p.stopped = how;
+                    }
+                }
+                if let Some(owner) = ev.owner {
+                    end_owned_loops(
+                        &mut commands,
+                        owner,
+                        ev.fade_out,
+                        tune.effects_volume,
+                        &mut voices,
+                    );
+                }
                 if !ev.stop_event.is_empty() {
-                    let stops = banks.0.event_stops(&ev.stop_event.to_ascii_lowercase());
                     apply_fx_stops(
                         &mut commands,
                         &ev.stop_event,
@@ -2564,6 +2681,7 @@ pub fn play_fx_sounds(
                 }
                 continue;
             }
+            just_started.push(ev.clone());
             let key = ev.start_event.to_ascii_lowercase();
             let stops = banks.0.event_stops(&key);
             if !stops.is_empty() {
@@ -2763,10 +2881,14 @@ pub fn play_fx_sounds(
                 continue;
             }
             // Skip duplicate in-flight decode for the same event key + switches.
-            if pending
-                .iter()
-                .any(|(_, p)| p.event_key == key && p.switches == switches)
+            if let Some((_, mut p)) = pending
+                .iter_mut()
+                .find(|(_, p)| p.event_key == key && p.switches == switches)
             {
+                // One already stopped gives its place to the new one.
+                if p.stopped.take().is_some() {
+                    p.ev = ev;
+                }
                 continue;
             }
             let refs: Vec<Vec<swtor_world::sfx::SoundRef>> =
@@ -2788,6 +2910,7 @@ pub fn play_fx_sounds(
                 switches,
                 ev,
                 plan,
+                stopped: None,
                 task,
             });
         }
@@ -5954,16 +6077,53 @@ mod script_selection_tests {
     }
 
     #[test]
+    fn a_stop_reaches_a_sound_that_is_not_playing_yet() {
+        use viewer_bodies::fx::AttenuatedSoundEvent;
+        let mut world = bevy::prelude::World::new();
+        let (effect, other) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let sound = AttenuatedSoundEvent {
+            start_event: "Play_crackle_loop".into(),
+            source_entity: Some(EntityId(1)),
+            owner: Some(effect),
+            ..AttenuatedSoundEvent::stop_only("Stop_crackle_loop".into(), 0.0)
+        };
+        let none = || std::iter::empty::<&[u32]>();
+        let stop = |name: &str, id| {
+            AttenuatedSoundEvent::stop_only_for(name.into(), 0.0, Some(EntityId(id)))
+        };
+        let all = Some(StoppedEarly::All);
+        assert_eq!(stops_early(&stop("stop_crackle_loop", 1), &[], &sound, none()), all);
+        assert_eq!(stops_early(&stop("stop_crackle_loop", 2), &[], &sound, none()), None);
+        assert_eq!(stops_early(&stop("stop_other", 1), &[], &sound, none()), None);
+        // By the object the bank's stop event names.
+        let target = [swtor_world::sfx::StopTarget { target: 7, fade_ms: 0 }];
+        let path: &[u32] = &[3, 7];
+        assert_eq!(
+            stops_early(&stop("stop_other", 1), &target, &sound, std::iter::once(path)),
+            all
+        );
+        // The end of its own effect ends only what loops.
+        let ended = |e| AttenuatedSoundEvent::end_loops_of(e, 0.0);
+        assert_eq!(
+            stops_early(&ended(effect), &[], &sound, none()),
+            Some(StoppedEarly::Loops)
+        );
+        assert_eq!(stops_early(&ended(other), &[], &sound, none()), None);
+    }
+
+    #[test]
     fn fx_voice_matches_stop_scopes_by_source_entity_and_target_path() {
         let player_voice = FxVoice {
             path: vec![0x15fb_de0b, 0x0a2e_14bc],
             stop_event: "Stop_ability_sithinquisitor_forcelightning_casterloop".to_string(),
             source_entity: Some(EntityId(1)),
+            owner: None,
         };
         let enemy_voice = FxVoice {
             path: vec![0x15fb_de0b, 0x0a2e_14bc],
             stop_event: "Stop_ability_sithinquisitor_forcelightning_casterloop".to_string(),
             source_entity: Some(EntityId(2)),
+            owner: None,
         };
         let stops = [swtor_world::sfx::StopTarget {
             target: 0x15fb_de0b,
@@ -6077,6 +6237,7 @@ mod script_selection_tests {
             volume_outside_cones: 1.0,
             delay: 0.0,
             always_play: true,
+            owner: None,
         };
 
         let layers = vec![
@@ -6180,6 +6341,7 @@ mod script_selection_tests {
             volume_outside_cones: 1.0,
             delay: 0.0,
             always_play: true,
+            owner: None,
         };
 
         app.add_systems(
@@ -6266,6 +6428,7 @@ mod script_selection_tests {
             volume_outside_cones: 1.0,
             delay: 0.0,
             always_play: true,
+            owner: None,
         };
 
         app.add_systems(

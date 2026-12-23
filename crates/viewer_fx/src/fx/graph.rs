@@ -1197,6 +1197,7 @@ pub fn step_fx_instances(
                     volume_outside_cones: 1.0,
                     delay: 0.0,
                     always_play: *always_play,
+                    owner: None,
                 });
                 trim_fx_sound_queue(&mut sound_queue.0, FX_SOUND_QUEUE_CAP);
             }
@@ -1276,13 +1277,14 @@ pub fn step_fx_instances(
         }
         // An effect nothing holds goes once its start events have had a
         // whole frame to run and no start action still waits on its delay.
-        // Its sounds keep playing, so clear `sounds_started` before removal.
+        // Its sounds play to their end, except the endless ones, which
+        // nothing could stop later.
         if inst.remove_once_started
             && was_started
             && prev_age > inst.start_delay
             && inst.pending.is_empty()
         {
-            inst.sounds_started.clear();
+            super::appearance::end_loops(inst_entity, &mut inst, &mut sound_queue);
             destroy_now = true;
         }
         // An effect bound to a target entity (such as a weapon anchor) has no
@@ -2534,6 +2536,7 @@ pub fn step_fx_instances(
                                 // The start delay was already spent in `pending`.
                                 delay: 0.0,
                                 always_play: false,
+                                owner: Some(inst_entity),
                             });
                             inst.sounds_started.insert(i as u16);
                         }
@@ -2541,10 +2544,11 @@ pub fn step_fx_instances(
                     }
                     ActionKind::StopSound(i) => {
                         // Only a sound this instance started is stopped, and
-                        // only once. One with no stop event plays to its end.
-                        if inst.sounds_started.remove(&(i as u16))
-                            && let Some(snd) = spec.sounds.get(i)
+                        // only once. One with no stop event plays to its end,
+                        // or to the effect's end when it loops.
+                        if let Some(snd) = spec.sounds.get(i)
                             && !snd.audio_stop_event.is_empty()
+                            && inst.sounds_started.remove(&(i as u16))
                         {
                             let src_id = match snd.place.attach {
                                 NodeRef::Target => inst.target.unwrap_or(inst.caster),
@@ -4136,6 +4140,7 @@ mod timer_tests {
             volume_outside_cones: 1.0,
             delay: 0.0,
             always_play: true,
+            owner: None,
         });
         // Push a stop-only cue second.
         queue.push(AttenuatedSoundEvent::stop_only("Stop_loop".into(), 0.2));
@@ -4156,6 +4161,7 @@ mod timer_tests {
                 volume_outside_cones: 1.0,
                 delay: 0.0,
                 always_play: false,
+                owner: None,
             });
         }
         trim_fx_sound_queue(&mut queue, FX_SOUND_QUEUE_CAP);

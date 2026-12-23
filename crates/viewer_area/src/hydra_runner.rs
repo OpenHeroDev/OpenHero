@@ -1084,6 +1084,7 @@ pub fn run(world: &mut World) {
                             volume_outside_cones: 1.0,
                             delay: 0.0,
                             always_play: true,
+                            owner: None,
                         });
                     }
                 }

@@ -458,11 +458,28 @@ pub(super) fn remove_instance(
             ));
         }
     }
+    end_loops(ent, inst, sound_queue);
     for child in inst.owned.drain(..) {
         commands.entity(child).try_despawn();
     }
     inst.appearance = None;
     commands.entity(ent).try_despawn();
+}
+
+/// Ends the endless sounds an effect leaves behind. Not every one has a stop
+/// event, and nothing else could end those once the effect is gone.
+pub(super) fn end_loops(ent: Entity, inst: &mut FxInstance, sound_queue: &mut FxSoundQueue) {
+    let started = std::mem::take(&mut inst.sounds_started);
+    let fade = started
+        .iter()
+        .filter_map(|i| inst.spec.sounds.get(*i as usize))
+        .map(|s| s.fade_out_length)
+        .fold(0.1, f32::max);
+    if !started.is_empty() {
+        sound_queue
+            .0
+            .push(AttenuatedSoundEvent::end_loops_of(ent, fade));
+    }
 }
 
 #[cfg(test)]

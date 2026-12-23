@@ -1577,6 +1577,7 @@ pub fn click_target(
                                         volume_outside_cones: 1.0,
                                         delay: 0.0,
                                         always_play: true,
+                                        owner: None,
                                     });
                                 }
                             } else {
@@ -6028,6 +6029,7 @@ pub fn consume_hydra_commands(
                     volume_outside_cones: 1.0,
                     delay: 0.0,
                     always_play: true,
+                    owner: None,
                 });
             }
             AudioCommand::StopLoopingSound { event, target } => {
@@ -6063,6 +6065,7 @@ pub fn consume_hydra_commands(
                     volume_outside_cones: 1.0,
                     delay: 0.0,
                     always_play: true,
+                    owner: None,
                 });
             }
             AudioCommand::PlayAmbient {
@@ -6096,6 +6099,7 @@ pub fn consume_hydra_commands(
                         volume_outside_cones: 1.0,
                         delay: 0.0,
                         always_play: true,
+                        owner: None,
                     });
                 }
             }

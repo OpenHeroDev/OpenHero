@@ -2871,6 +2871,7 @@ pub(crate) fn preview(
                 volume_outside_cones: 1.0,
                 delay: 0.0,
                 always_play: true,
+                owner: None,
             }),
             Cue::Fx(fx) => match swtor_world::fx::resolve(install, &fx, false) {
                 Some(resolved) => {

@@ -585,8 +585,14 @@ fn apply(
     }
 }
 
-/// Removes an effect at once. Its sounds stop through their own path.
+/// Removes an effect at once. One that has started is left to the effect
+/// step, which stops its sounds as it removes it.
 fn remove_instance_quiet(commands: &mut Commands, ent: Entity, inst: &mut FxInstance) {
+    if inst.started {
+        inst.appearance = None;
+        inst.max_age = inst.age;
+        return;
+    }
     for child in inst.owned.drain(..) {
         commands.entity(child).try_despawn();
     }

@@ -326,9 +326,21 @@ pub struct AttenuatedSoundEvent {
     pub volume_outside_cones: f32,
     pub delay: f32,
     pub always_play: bool,
+    /// The effect that asked for the sound, if one did. A loop does not
+    /// outlive it (see [`Self::end_loops_of`]).
+    pub owner: Option<Entity>,
 }
 
 impl AttenuatedSoundEvent {
+    /// Ends the endless sounds of an effect that is gone. A sound that ends
+    /// by itself plays on.
+    pub fn end_loops_of(owner: Entity, fade_out: f32) -> Self {
+        Self {
+            owner: Some(owner),
+            ..Self::stop_only(String::new(), fade_out)
+        }
+    }
+
     pub fn stop_only(stop_event: String, fade_out: f32) -> Self {
         Self::stop_only_for(stop_event, fade_out, None)
     }
@@ -353,6 +365,7 @@ impl AttenuatedSoundEvent {
             volume_outside_cones: 1.0,
             delay: 0.0,
             always_play: false,
+            owner: None,
         }
     }
 }
