@@ -3,6 +3,7 @@ use crate::globals::Globals;
 use fnv::FnvHashMap;
 use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 type PoolInner<T> = Mutex<Vec<T>>;
@@ -12,6 +13,9 @@ type Constructor<Type, Description> = Box<dyn Fn(&Descriptors, &Description) -> 
 pub struct TexturePool {
     pools: FnvHashMap<TextureKey, BufferPool<(wgpu::Texture, wgpu::TextureView), AlwaysCompatible>>,
     globals_cache: FnvHashMap<GlobalsKey, Arc<Globals>>,
+    /// OpenHero patch: bytes of every texture this pool has made. A pool keeps
+    /// its textures until it is dropped, so this is also what it holds.
+    bytes: Arc<AtomicU64>,
 }
 
 impl TexturePool {
@@ -33,6 +37,7 @@ impl TexturePool {
             format,
             sample_count,
         };
+        let bytes = &self.bytes;
         let pool = self.pools.entry(key).or_insert_with(|| {
             let label = if cfg!(feature = "render_debug_labels") {
                 use std::sync::atomic::{AtomicU32, Ordering};
@@ -42,7 +47,9 @@ impl TexturePool {
             } else {
                 None
             };
+            let bytes = bytes.clone();
             BufferPool::new(Box::new(move |descriptors, _description| {
+                bytes.fetch_add(texture_bytes(size, format, sample_count), Ordering::Relaxed);
                 let texture = descriptors.device.create_texture(&wgpu::TextureDescriptor {
                     label: label.as_deref(),
                     size,
@@ -58,6 +65,11 @@ impl TexturePool {
             }))
         });
         pool.take(descriptors, AlwaysCompatible)
+    }
+
+    /// Bytes of texture memory this pool holds, in use or waiting for reuse.
+    pub fn held_bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
     }
 
     pub fn get_globals(
@@ -81,6 +93,15 @@ impl TexturePool {
             })
             .clone()
     }
+}
+
+/// The size of a pooled texture's pixels: one mip, every sample.
+fn texture_bytes(size: wgpu::Extent3d, format: wgpu::TextureFormat, sample_count: u32) -> u64 {
+    u64::from(size.width)
+        * u64::from(size.height)
+        * u64::from(size.depth_or_array_layers)
+        * u64::from(sample_count)
+        * u64::from(format.block_copy_size(None).unwrap_or(4))
 }
 
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]

@@ -25,4 +25,5 @@ Each change is marked "OpenHero patch" in the code.
 - **Scaleform text height.** With `loader::SCALEFORM_LOAD_ORDER` set, a text field's laid-out height leaves out the leading Flash Player adds under a single or last line (`core/src/html/layout.rs`), as Scaleform measures text. SWTOR sizes its buttons from that height, so the options window's rows were 2 px too far apart.
 - **Stable Rust.** `swf/src/read.rs` carries a small stand-in for `std::mem::DropGuard`, so the crates build on Rust 1.98.
 - **No Java.** `core/build.rs` copies the ActionScript library from `core/prebuilt/` instead of compiling it, because compiling it needs Java. The files were built from this copy's own sources.
+- **Offscreen picture budget.** Temporary textures for cached and filtered pictures are freed during a frame once they pass 256 MB (`trim_offscreen_pool` in `render/wgpu/src/backend.rs`). Ruffle keeps them all until the frame ends, and reuses one only for a picture of exactly the same size.
 - **Logging.** Library errors name the movie they happened in, and local fetches log their URL under the `fetch` target.

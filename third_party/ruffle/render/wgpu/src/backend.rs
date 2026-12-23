@@ -68,6 +68,10 @@ pub fn create_wgpu_instance(
     })
 }
 
+/// OpenHero patch: the texture memory cached and filtered pictures may take up
+/// within one frame, in bytes.
+const OFFSCREEN_POOL_BUDGET: u64 = 256 * 1024 * 1024;
+
 pub struct WgpuRenderBackend<T: RenderTarget> {
     pub(crate) descriptors: Arc<Descriptors>,
     target: T,
@@ -79,6 +83,11 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     viewport_scale_factor: f64,
     texture_pool: TexturePool,
     offscreen_texture_pool: TexturePool,
+    /// OpenHero patch: how much `offscreen_texture_pool` may hold within one
+    /// frame before it is emptied. See `trim_offscreen_pool`.
+    offscreen_pool_budget: u64,
+    /// The most `offscreen_texture_pool` has held at once.
+    offscreen_pool_peak: u64,
     pub(crate) offscreen_buffer_pool: Arc<BufferPool<wgpu::Buffer, BufferDimensions>>,
     chunk_buffers: ChunkBuffers,
     active_frame: ActiveFrame,
@@ -297,6 +306,8 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             viewport_scale_factor: 1.0,
             texture_pool: TexturePool::new(),
             offscreen_texture_pool: TexturePool::new(),
+            offscreen_pool_budget: OFFSCREEN_POOL_BUDGET,
+            offscreen_pool_peak: 0,
             offscreen_buffer_pool: Arc::new(offscreen_buffer_pool),
             chunk_buffers,
             active_frame,
@@ -310,6 +321,28 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
     pub fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
         self.scaleform_add_keeps_alpha = keep_alpha;
         self.surface.set_add_keeps_alpha(keep_alpha);
+    }
+
+    /// OpenHero patch: empties the offscreen texture pool once it holds more than
+    /// its budget. The pool only reuses a texture of exactly the same size, and
+    /// cached or filtered pictures each have their own size, so a frame that
+    /// first draws a busy page would otherwise keep several textures for every
+    /// one of them until it ended. The work so far is submitted and waited for,
+    /// because the driver frees a texture only when the GPU is done with it.
+    fn trim_offscreen_pool(&mut self) {
+        let held = self.offscreen_texture_pool.held_bytes();
+        self.offscreen_pool_peak = self.offscreen_pool_peak.max(held);
+        if held <= self.offscreen_pool_budget {
+            return;
+        }
+        let index = self.active_frame.submit_direct(&self.descriptors);
+        self.offscreen_texture_pool = TexturePool::new();
+        if let Err(e) = self.descriptors.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(index),
+            timeout: None,
+        }) {
+            tracing::warn!("Could not wait for the offscreen pictures: {e}");
+        }
     }
 
     pub fn scaleform_add_keeps_alpha(&self) -> bool {
@@ -703,6 +736,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             // accumulate (e.g. when a large container's cacheAsBitmap is skipped
             // but its hundreds of children each have their own bitmap caches).
             self.active_frame.maybe_flush(&self.descriptors);
+            self.trim_offscreen_pool();
         }
 
         self.surface.set_damage_rect(self.damage_rect.take());
@@ -901,6 +935,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
 
         self.active_frame.maybe_flush(&self.descriptors);
+        self.trim_offscreen_pool();
         Some(self.make_queue_sync_handle(target, None, handle, bounds))
     }
 
@@ -1011,6 +1046,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
 
         self.active_frame.maybe_flush(&self.descriptors);
+        self.trim_offscreen_pool();
         Some(self.make_queue_sync_handle(target, None, destination, copy_area))
     }
 
@@ -1394,5 +1430,85 @@ impl ActiveFrame {
         if self.draws_since_flush > Self::MAX_DRAWS_PER_FLUSH {
             self.submit_direct(descriptors);
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod offscreen_pool_tests {
+    use super::*;
+    use crate::target::TextureTarget;
+    use ruffle_render::bitmap::PixelSnapping;
+    use ruffle_render::commands::CommandHandler;
+    use ruffle_render::matrix::Matrix;
+    use ruffle_render::transform::Transform;
+    use swf::{BlurFilterFlags, Fixed16, Twips};
+
+    const PICTURES: u32 = 12;
+
+    /// Draws one frame of blurred pictures, no two the same size, and answers
+    /// the frame and the most the offscreen pool held. `None` without a GPU.
+    fn draw(budget: u64) -> Option<(Vec<u8>, u64)> {
+        let mut backend = WgpuRenderBackend::<TextureTarget>::for_offscreen(
+            (256, 256),
+            wgpu::Backends::PRIMARY,
+            wgpu::PowerPreference::default(),
+        )
+        .ok()?;
+        backend.offscreen_pool_budget = budget;
+        let mut commands = CommandList::new();
+        let mut entries = vec![];
+        for i in 0..PICTURES {
+            let side = 200 + i;
+            let size = NonZeroU32::new(side).unwrap();
+            let handle = backend.create_empty_texture(size, size).unwrap();
+            let mut picture = CommandList::new();
+            picture.draw_rect(
+                Color::from_rgb(0x20_40_60 + i * 0x0a_05_03, 255),
+                Matrix::scale(100.0, 100.0),
+            );
+            entries.push(BitmapCacheEntry {
+                handle: handle.clone(),
+                commands: picture,
+                clear: Color::from_rgba(0),
+                filters: vec![Filter::BlurFilter(swf::BlurFilter {
+                    blur_x: Fixed16::from_f32(8.0),
+                    blur_y: Fixed16::from_f32(8.0),
+                    flags: BlurFilterFlags::from_passes(2),
+                })],
+            });
+            commands.render_bitmap(
+                handle,
+                Transform {
+                    matrix: Matrix::translate(
+                        Twips::from_pixels(f64::from(i * 12)),
+                        Twips::from_pixels(f64::from(i * 12)),
+                    ),
+                    ..Default::default()
+                },
+                false,
+                PixelSnapping::Always,
+                PixelRegion::for_whole_size(side, side),
+            );
+        }
+        backend.submit_frame(Color::BLACK, commands, entries);
+        let frame = backend.capture_frame().unwrap().into_raw();
+        Some((frame, backend.offscreen_pool_peak))
+    }
+
+    #[test]
+    fn a_busy_frame_keeps_within_its_offscreen_budget() {
+        let Some((whole, unlimited)) = draw(u64::MAX) else {
+            eprintln!("no GPU here, not tested");
+            return;
+        };
+        let one_picture = unlimited / u64::from(PICTURES);
+        let budget = one_picture * 2;
+        let (trimmed, peak) = draw(budget).unwrap();
+        println!("unlimited {unlimited} bytes, trimmed {peak} bytes");
+        // It is checked after each picture, so it can pass the budget by one.
+        assert!(peak <= budget + one_picture * 2, "{peak} over {budget}");
+        assert!(unlimited > peak * 2);
+        assert!(whole.iter().any(|&b| b != 0 && b != 255));
+        assert!(whole == trimmed, "trimming changed the picture");
     }
 }
