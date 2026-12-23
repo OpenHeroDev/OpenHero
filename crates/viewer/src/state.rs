@@ -590,6 +590,23 @@ impl Game {
 }
 
 impl Talk {
+    /// The conversation or shared bank whose files voice `node`, and the
+    /// line's number there: a generic player line, a shared alien line, or
+    /// the conversation's own.
+    pub fn voice_source(&self, node: i64) -> (String, i64) {
+        if let Some(&said) = self.generic.get(&node) {
+            return (fmt_swtor::cnv::GENERIC_LINES.to_string(), said);
+        }
+        self.walk
+            .conversation
+            .resolve(node)
+            .and_then(|n| n.shared_voice())
+            .map_or_else(
+                || (self.name.clone(), node),
+                |(bank, sound)| (bank.to_string(), sound),
+            )
+    }
+
     /// Whether the dialogue wheel should be shown right now: on choice nodes,
     /// SWTOR waits until the NPC's line reaches its final ~0.85 s (or the
     /// player taps Space to skip ahead to the wheel).

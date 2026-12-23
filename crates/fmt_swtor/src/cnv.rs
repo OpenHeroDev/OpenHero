@@ -785,6 +785,13 @@ pub struct Node {
 }
 
 impl Node {
+    /// The shared bank and the sound in it that voice this line, for a
+    /// speaker of an alien language.
+    pub fn shared_voice(&self) -> Option<(&str, i64)> {
+        let bank = self.voice_bank.as_deref().filter(|b| !b.is_empty())?;
+        Some((bank, self.sound.filter(|s| *s != 0)?))
+    }
+
     /// The cinematic timeline track that applies to `class` and `female`,
     /// preferring a conditional match and falling back to an unconditional
     /// track or the first track present.
@@ -1039,13 +1046,24 @@ impl Conversation {
 /// The voice bank of a conversation's own voiced lines:
 /// `/resources/<language>/bnk2/<name, dots as underscores>.acb`. Checked on a
 /// flashpoint conversation: all 15 of its bank's sounds are named for its
-/// nodes with lines. Some speakers (the ship droid) use a shared bank and a
-/// sound id instead ([`Node::voice_bank`], [`Node::sound`]), not mapped yet.
+/// nodes with lines. Lines in an alien language come from a shared bank
+/// instead ([`Node::shared_voice`], [`shared_bank_path`]).
 pub fn voice_bank_path(language: &str, conversation: &str) -> String {
     format!(
         "/resources/{language}/bnk2/{}.acb",
         conversation.replace('.', "_")
     )
+}
+
+/// The bank of a language's shared lines, which nodes name in
+/// [`Node::voice_bank`]: `cnv.alien_vo.bith.m_med` is
+/// `/resources/bnk2/cnv_alien_vo_bith_m_med.acb`. It is the same in every
+/// game language. Its sounds are named as a conversation's are
+/// ([`voice_entries`]), with [`Node::sound`] for the node. Checked on every
+/// conversation: 24,014 of 24,358 such lines have their sound, and the banks
+/// of the other 344 are missing or lack it.
+pub fn shared_bank_path(bank: &str) -> String {
+    format!("/resources/bnk2/{}.acb", bank.replace('.', "_"))
 }
 
 /// The bank of the player's generic lines for one class and gender:
@@ -1117,6 +1135,10 @@ pub fn face_anim_paths(language: &str, conversation: &str) -> Vec<String> {
         .strip_prefix("cnv.")
         .unwrap_or(conversation)
         .replace('.', "/");
+    // A shared alien bank's name already starts with `alien_vo`.
+    if stem.starts_with("alien_vo/") {
+        return vec![format!("/resources/alien/fxe/cnv/{stem}.fxe")];
+    }
     vec![
         format!("/resources/{language}/fxe/cnv/{stem}.fxe"),
         format!("/resources/alien/fxe/cnv/alien_vo/{stem}.fxe"),
@@ -2125,6 +2147,14 @@ mod tests {
                 "/resources/en-us/fxe/cnv/location/a/b.fxe".to_string(),
                 "/resources/alien/fxe/cnv/alien_vo/location/a/b.fxe".to_string(),
             ]
+        );
+        assert_eq!(
+            face_anim_paths("en-us", "cnv.alien_vo.bith.m_med"),
+            ["/resources/alien/fxe/cnv/alien_vo/bith/m_med.fxe"]
+        );
+        assert_eq!(
+            shared_bank_path("cnv.alien_vo.bith.m_med"),
+            "/resources/bnk2/cnv_alien_vo_bith_m_med.acb"
         );
     }
 

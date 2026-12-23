@@ -5409,12 +5409,10 @@ pub fn lip_sync(
     {
         return;
     }
-    // A reply said with a generic line moves the face as that line does.
-    let (conversation, line_node) = match t.generic.get(&node_id) {
-        Some(&said) => (fmt_swtor::cnv::GENERIC_LINES, said),
-        None => (t.name.as_str(), node_id),
-    };
-    let key = (conversation.to_string(), line_node, body_type.clone(), female);
+    // A line said with a generic or a shared recording moves the face as that
+    // recording does.
+    let (conversation, line_node) = t.voice_source(node_id);
+    let key = (conversation.clone(), line_node, body_type.clone(), female);
     let result = if let Some(hit) = preloaded.as_mut().and_then(|p| p.lines.remove(&key)) {
         hit
     } else {
@@ -5431,7 +5429,7 @@ pub fn lip_sync(
         }
         swtor_world::face::spoken_line_for(
             &area.install,
-            conversation,
+            &conversation,
             line_node,
             &body_type,
             &t.class,

@@ -91,8 +91,10 @@ impl CutscenePreloadState {
     }
 }
 
+/// Each sound's place in a bank, the first names in it, and the bank's bytes
+/// when it is a shared one, which the talk does not hold.
 type BankIndexResult =
-    Result<(std::collections::HashMap<String, (usize, usize)>, Vec<String>), ()>;
+    Result<(std::collections::HashMap<String, (usize, usize)>, Vec<String>, Vec<u8>), ()>;
 
 /// Cached `.acb` voice-bank lookup table and in-flight background WEM->Ogg
 /// decode task for the active conversation.
@@ -102,6 +104,8 @@ pub struct VoiceDecodeState {
     bank_index: std::collections::HashMap<String, (usize, usize)>,
     bank_samples: Vec<String>,
     bank_unreadable: bool,
+    /// The shared alien bank in use. The other banks are kept by the talk.
+    shared_bank: Vec<u8>,
     #[allow(clippy::type_complexity)]
     pending_index: Option<((String, usize), bevy::tasks::Task<BankIndexResult>)>,
     #[allow(clippy::type_complexity)]
@@ -653,6 +657,7 @@ pub fn speak(
     mut game: ResMut<Game>,
     mut sources: ResMut<Assets<AudioSource>>,
     mut voice_decode: ResMut<VoiceDecodeState>,
+    install: Option<Res<viewer::SharedInstall>>,
     voice_lines: Query<(Entity, Option<&AudioSink>), With<VoiceLineAudio>>,
 ) {
     let stop_all = |commands: &mut Commands| {
@@ -673,6 +678,7 @@ pub fn speak(
             voice_decode.bank_key.1 = 0;
             voice_decode.bank_index.clear();
             voice_decode.bank_samples.clear();
+            voice_decode.shared_bank = Vec::new();
             voice_decode.bank_unreadable = false;
         }
         return;
@@ -684,8 +690,10 @@ pub fn speak(
             voice_decode.bank_key = key;
             voice_decode.bank_index.clear();
             voice_decode.bank_samples.clear();
+            voice_decode.shared_bank = Vec::new();
             match result {
-                Ok((index, samples)) => {
+                Ok((index, samples, shared)) => {
+                    voice_decode.shared_bank = shared;
                     voice_decode.bank_index = index;
                     voice_decode.bank_samples = samples;
                     voice_decode.bank_unreadable = false;
@@ -767,31 +775,56 @@ pub fn speak(
         return;
     }
     // A reply said with a generic line is voiced from the class's generic
-    // bank; any other line from the conversation's own.
-    let (bank, bank_name, wanted) = match t.generic.get(&node_id) {
-        Some(&said) => (
+    // bank, an alien's line from its language's shared bank, and any other
+    // line from the conversation's own.
+    let shared = node
+        .shared_voice()
+        .filter(|_| !t.generic.contains_key(&node_id));
+    let (bank, bank_name, wanted) = match (t.generic.get(&node_id), shared) {
+        (None, Some((name, sound))) => (
+            None,
+            name.to_string(),
+            fmt_swtor::cnv::voice_entries(name, sound, &t.class, t.female),
+        ),
+        (Some(&said), _) => (
             t.generic_bank.as_ref(),
             format!("{} {} {}", fmt_swtor::cnv::GENERIC_LINES, t.class, t.female),
             vec![fmt_swtor::cnv::generic_voice_entry(
                 said, &t.class, t.female,
             )],
         ),
-        None => (
+        (None, None) => (
             t.bank.as_ref(),
             t.name.clone(),
             fmt_swtor::cnv::voice_entries(&t.name, node_id, &t.class, t.female),
         ),
     };
-    let Some(bank) = bank else { return };
-    let wanted_key = (bank_name, bank.len());
+    let shared = match (shared, &install) {
+        (Some((name, _)), Some(install)) => Some((install.0.clone(), name)),
+        _ => None,
+    };
+    if bank.is_none() && shared.is_none() {
+        return;
+    }
+    let wanted_key = (bank_name, bank.map_or(0, |b| b.len()));
     if voice_decode.bank_key != wanted_key {
         let already_indexing = voice_decode
             .pending_index
             .as_ref()
             .is_some_and(|(k, _)| *k == wanted_key);
         if !already_indexing {
-            let bank_bytes = bank.clone();
+            let own = bank.cloned();
+            let shared = shared.map(|(i, name)| (i, fmt_swtor::cnv::shared_bank_path(name)));
             let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let bank_bytes = match (own, &shared) {
+                    (Some(own), _) => own,
+                    (None, Some((install, path))) => install
+                        .read(path)
+                        .and_then(|b| b.ok())
+                        .ok_or(())?
+                        .into_owned(),
+                    (None, None) => return Err(()),
+                };
                 let sounds = fmt_swtor::acb::read(&bank_bytes).map_err(|_| ())?;
                 let base_ptr = bank_bytes.as_ptr() as usize;
                 let mut index = std::collections::HashMap::with_capacity(sounds.len());
@@ -803,7 +836,9 @@ pub fn speak(
                     let offset = s.bytes.as_ptr() as usize - base_ptr;
                     index.insert(s.name.to_string(), (offset, s.bytes.len()));
                 }
-                Ok((index, samples))
+                drop(sounds);
+                let kept = if shared.is_some() { bank_bytes } else { Vec::new() };
+                Ok((index, samples, kept))
             });
             voice_decode.pending_index = Some((wanted_key, task));
         }
@@ -829,7 +864,8 @@ pub fn speak(
     {
         println!("voice: node {node_id} plays {name}");
     }
-    let wem = bank[offset..offset + len].to_vec();
+    let bytes = bank.unwrap_or(&voice_decode.shared_bank);
+    let wem = bytes[offset..offset + len].to_vec();
     t.voice.playing = true;
     let task = bevy::tasks::AsyncComputeTaskPool::get()
         .spawn(async move { fmt_swtor::wwise::to_ogg(&wem) });
@@ -1940,10 +1976,7 @@ pub fn film(
             if node.line.is_none() {
                 continue;
             }
-            let (conv, line_node) = match t.generic.get(&nid) {
-                Some(&said) => (fmt_swtor::cnv::GENERIC_LINES.to_string(), said),
-                None => (t.name.clone(), nid),
-            };
+            let (conv, line_node) = t.voice_source(nid);
             if node.speaker.is_none() {
                 if let Some((bt, female)) = &player_bt
                     && !face_preload.missing_fxa.contains(bt)
@@ -3452,7 +3485,7 @@ mod tests {
         }));
         assert_eq!(
             fmt_swtor::cnv::voice_bank_path("en-us", conv),
-            "/resources/en-us/bnk2/cnv/location/player_ships/republic/jedi_knight/ship_droid_intro.acb"
+            "/resources/en-us/bnk2/cnv_location_player_ships_republic_jedi_knight_ship_droid_intro.acb"
         );
     }
 }

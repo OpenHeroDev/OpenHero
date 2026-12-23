@@ -101,6 +101,40 @@ pub fn bones(model: &gr2::Model, actor: Option<&Actor>) -> Bones {
 mod tests {
     use super::*;
 
+    /// Benor Unaw speaks Bith: his lines in Callef's cave are in a shared bank.
+    #[test]
+    fn live_shared_alien_lines_have_a_sound_and_a_face() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+        let fields = catalog
+            .fields_by_name(
+                &install,
+                "cnv.location.tython.class.jedi_knight_new.callef",
+            )
+            .expect("the conversation");
+        let c = fmt_swtor::cnv::read(&fields).expect("a conversation");
+        for id in [3, 5, 9, 23] {
+            let (bank, sound) = c.node(id).unwrap().shared_voice().expect("a shared line");
+            let bytes = install
+                .read(&fmt_swtor::cnv::shared_bank_path(bank))
+                .expect("the bank")
+                .expect("read");
+            let wanted = fmt_swtor::cnv::voice_entries(bank, sound, "jedi_knight", false);
+            let sounds = fmt_swtor::acb::read(&bytes).expect("sounds");
+            let wem = sounds
+                .iter()
+                .find(|s| wanted.iter().any(|w| w == s.name))
+                .expect("the line's sound");
+            assert!(fmt_swtor::wwise::to_ogg(wem.bytes).is_ok());
+            let line = spoken_line_for(&install, bank, sound, "bma", "jedi_knight", false)
+                .expect("the line's face");
+            println!("UNAW node {id}: {} and face {}", wem.name, line.anim.name);
+        }
+    }
+
     fn model(skeleton: &[&str], skinned: usize, loose: usize) -> gr2::Model {
         let vertex = |skinned: bool| gr2::Vertex {
             weights: if skinned {

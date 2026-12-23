@@ -28,6 +28,7 @@ This specification defines the observable dynamic character assembly, texture at
 - Combat appearance scripts (`epp`) gate outcome-specific sounds (such as lightsaber clashes and blaster deflections) using `IfEffResult` and `IfDeathBlow` step conditions so they play only on matching combat outcomes.
 - Active lightsaber blades trigger ignition, extinguishing, and distance-attenuated looping hum audio, while paired saberlocks trigger clash impact and looping saberlock audio that stops cleanly when the lock ends or either fighter is incapacitated or defeated.
 - Locomotion footsteps, landings, armor foley, bodyfalls, and weapon handling sounds trigger from each clip's discrete event tracks.
+- A conversation line in an alien language names a shared voice bank and a sound number. The bank `cnv.alien_vo.bith.m_med` is the file `/resources/bnk2/cnv_alien_vo_bith_m_med.acb`, and it is the same in every game language. Its face animation is in `/resources/alien/fxe/cnv/alien_vo/bith/m_med.fxe`. Of the 24,358 such lines, 24,014 have their sound. The banks of the other 344 are missing or lack it.
 - A dual saber swings with both hands and is only a main-hand weapon. The left-hand swing sounds therefore use the main-hand weapon's sound type when there is no off-hand weapon.
 
 ## Stowed Weapons
