@@ -8803,6 +8803,17 @@ impl TestPlayers {
     }
 }
 
+/// The parameters that light a weapon effect. `ON` plays the ignition, which
+/// takes 0.2 seconds. Without it the effect starts with the whole blade.
+pub fn weapon_on_params(at_once: bool, hand: &str) -> Vec<(String, String)> {
+    let ignite = if at_once { "FALSE" } else { "TRUE" };
+    vec![
+        ("ON".to_string(), ignite.to_string()),
+        ("TRAILS".to_string(), "TRUE".to_string()),
+        ("WEAPONHAND".to_string(), hand.to_string()),
+    ]
+}
+
 /// Lights a driven body's lightsaber blades while it is in the combat stance
 /// and puts them out when it leaves it, growing each blade out of its hilt.
 /// Conversations keep their own weapon handling, so the blades are left
@@ -8814,6 +8825,7 @@ fn drive_weapon_fx(
     anchor_ent: Entity,
     anchor: &mut driven::WeaponFxAnchor,
     on: bool,
+    at_once: bool,
     caster: EntityId,
 ) -> bool {
     if anchor.lit == on {
@@ -8824,11 +8836,7 @@ fn drive_weapon_fx(
         commands.entity(prev).insert(fx::FxStopNow);
     }
     let params: Vec<(String, String)> = if on {
-        vec![
-            ("ON".to_string(), "TRUE".to_string()),
-            ("TRAILS".to_string(), "TRUE".to_string()),
-            ("WEAPONHAND".to_string(), anchor.hand.to_string()),
-        ]
+        weapon_on_params(at_once, anchor.hand)
     } else {
         vec![
             ("OFF".to_string(), "TRUE".to_string()),
@@ -8903,6 +8911,7 @@ pub fn saber_blades(
                     *piece,
                     &mut anchor,
                     on,
+                    for_show,
                     caster,
                 )
                 && anchor.hand == "RIGHT"
@@ -9031,6 +9040,7 @@ pub fn holster_weapons(
                     *piece,
                     &mut anchor,
                     in_hand,
+                    for_show,
                     caster,
                 )
                 && anchor.hand == "RIGHT"
