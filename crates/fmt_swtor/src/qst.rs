@@ -254,6 +254,8 @@ pub struct Task {
     /// The records a kill ticks, then those an interaction ticks.
     pub objects: Vec<u64>,
     pub interacts: Vec<u64>,
+    /// The area it sends the player to ([`TASK_AREA`]).
+    pub area: Option<u64>,
     /// The map page it points to ([`TASK_MAP_PAGE`]).
     pub map_page: Option<u64>,
     /// The quest variable its script event sets ([`TASK_HOOK`]).
@@ -554,6 +556,10 @@ fn task(fields: &[Field]) -> Task {
         interacts: map_keys(get(fields, TASK_INTERACTS)),
         map_page: match get(fields, TASK_LOCATION) {
             Some(Value::Object(at)) => int(get(at, TASK_MAP_PAGE)).map(|p| p as u64),
+            _ => None,
+        },
+        area: match get(fields, TASK_LOCATION) {
+            Some(Value::Object(at)) => ref_id(get(at, TASK_AREA)).filter(|a| *a != 0),
             _ => None,
         },
         hook: ref_id(get(fields, TASK_HOOK)),

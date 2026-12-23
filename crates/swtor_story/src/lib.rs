@@ -7,6 +7,7 @@ pub mod companion_gear;
 pub mod companions;
 pub mod crafting;
 pub mod cutscene;
+pub mod galaxy_map;
 pub mod hydra;
 pub mod item_catalog;
 pub mod mail;
