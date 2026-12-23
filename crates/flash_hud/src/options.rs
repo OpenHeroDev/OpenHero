@@ -230,6 +230,8 @@ pub struct GraphicsOptions {
     pub ground_clutter: bool,
     pub grass_quality: String,
     pub grass_distance: f64,
+    /// Lightsaber blades burn marks into walls and floors.
+    pub saber_marks: bool,
     pub colorblind: String,
     /// The upscaler's name, such as "FSR 1.0".
     pub upscaler: String,
@@ -260,6 +262,7 @@ impl Default for GraphicsOptions {
             ground_clutter: true,
             grass_quality: "High".to_string(),
             grass_distance: 50.0,
+            saber_marks: true,
             colorblind: "Off".to_string(),
             upscaler: "Off".to_string(),
             upscale_quality: "Quality".to_string(),
@@ -538,6 +541,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             f64::from(input::options::GRASS_DISTANCE_MIN),
             f64::from(input::options::GRASS_DISTANCE_MAX),
             5.0,
+        ),
+        record_bool(
+            "openhero_saber_marks",
+            "Lightsaber Marks",
+            "A lightsaber blade burns a mark into each wall and floor it touches. The mark glows for 1.5 seconds and disappears after 10 seconds. SWTOR does not have this effect.",
+            true,
+            g.saber_marks,
         ),
         record_enum(
             "openhero_colorblind",

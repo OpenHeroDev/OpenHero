@@ -137,6 +137,9 @@ pub struct Graphics {
     pub upscale_sharpness: f32,
     /// When true, draws the on-screen FPS, CPU, RAM, and GPU overlay.
     pub show_perf_overlay: bool,
+    /// When true, a lightsaber blade burns glowing marks into the walls and
+    /// floors it touches.
+    pub saber_marks: bool,
 }
 
 impl Default for Graphics {
@@ -159,6 +162,7 @@ impl Default for Graphics {
             upscale_quality: DEFAULT_UPSCALE_QUALITY,
             upscale_sharpness: DEFAULT_UPSCALE_SHARPNESS,
             show_perf_overlay: false,
+            saber_marks: true,
         }
     }
 }
@@ -370,7 +374,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -388,6 +392,7 @@ impl Graphics {
             key(self.upscale_quality_name()),
             self.upscale_sharpness(),
             u8::from(self.show_perf_overlay),
+            u8::from(self.saber_marks),
         )
     }
 
@@ -478,6 +483,7 @@ impl Graphics {
                 }
             }
             "show_perf_overlay" => self.show_perf_overlay = on,
+            "saber_marks" => self.saber_marks = on,
             _ => return false,
         }
         true
@@ -518,6 +524,7 @@ mod tests {
             upscale_quality: 4,
             upscale_sharpness: 0.25,
             show_perf_overlay: true,
+            saber_marks: false,
         };
         let mut back = Graphics::default();
         for line in g.to_text().lines() {
