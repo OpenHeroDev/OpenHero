@@ -521,6 +521,7 @@ fn main() {
         viewer::crash::install_signal_handlers(folder);
         if player_run.0 {
             viewer::crash::mark(folder, viewer::crash::PLAYER);
+            viewer::crash::start_watchdog(folder.clone());
             if let Some(runs) = viewer::crash::runs_dir() {
                 if let Some(previous) = viewer::crash::unexpected_end(&runs, folder) {
                     viewer::crash::mark(&previous, viewer::crash::SEEN);
@@ -538,6 +539,10 @@ fn main() {
                     let crash_file = previous.join(viewer::crash::CRASH);
                     if crash_file.exists() {
                         eprintln!("  crash report: {}", crash_file.display());
+                    }
+                    let hang_file = previous.join(viewer::crash::HANG);
+                    if hang_file.exists() {
+                        eprintln!("  freeze report: {}", hang_file.display());
                     }
                     let log_file = previous.join(viewer::crash::LOG);
                     if log_file.exists() {
@@ -1192,6 +1197,7 @@ fn main() {
         app.insert_resource(reset);
     }
     app.run();
+    viewer::crash::stop_watchdog();
     if let Some(folder) = &run_folder {
         viewer::crash::mark(folder, viewer::crash::ENDED);
     }

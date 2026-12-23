@@ -9,19 +9,23 @@
 //! validation or internal) writes `crash.txt` with the message,
 //! backtrace, build and machine facts, and gameplay breadcrumbs, and updates
 //! `latest-crash.txt` in the parent `runs` directory. A clean exit writes
-//! `ended`; an interactive player run writes `player`, so the next launch can
+//! `ended`; a main thread that stops responding writes `hang.txt`; an
+//! interactive player run writes `player`, so the next launch can
 //! detect an unexpected crash or kill once (`seen`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
 use bevy::render::error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy};
 
 /// The panic or signal report written inside a run's folder.
 pub const CRASH: &str = "crash.txt";
+/// The report written inside a run's folder when the main thread stops
+/// responding.
+pub const HANG: &str = "hang.txt";
 /// The mirrored stdout/stderr log written inside a run's folder.
 pub const LOG: &str = "log.txt";
 /// File in `runs_dir()` pointing to the newest `crash.txt`.
@@ -238,6 +242,8 @@ fn tell_player() {
     if !PLAYER_DIALOG.load(Ordering::Relaxed) || TOLD.swap(true, Ordering::Relaxed) {
         return;
     }
+    // The dialog holds the main thread until the player closes it.
+    stop_watchdog();
     rfd::MessageDialog::new()
         .set_title("OpenHero")
         .set_description(DRIVER_STOPPED)
@@ -254,6 +260,7 @@ pub struct DeviceLostPlugin;
 impl Plugin for DeviceLostPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(First, end_on_lost_device)
+            .add_systems(Update, heartbeat)
             .add_systems(Startup, record_adapter);
     }
 
@@ -351,6 +358,131 @@ fn on_render_error(
     ));
     main_world.write_message(AppExit::error());
     RenderErrorPolicy::StopRendering
+}
+
+/// How long the main thread may go without a frame before `hang.txt` is
+/// written, and how often the watchdog looks.
+const HANG_AFTER: Duration = Duration::from_secs(15);
+const WATCHDOG_POLL: Duration = Duration::from_secs(2);
+
+/// When the main thread last ran a frame, in milliseconds since `clock_ms`
+/// was first read. It is 0 before the first frame, so a slow start is never
+/// reported as a hang.
+static LAST_BEAT_MS: AtomicU64 = AtomicU64::new(0);
+static WATCHDOG_STOP: AtomicBool = AtomicBool::new(false);
+
+fn clock_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed();
+    u64::try_from(elapsed.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1)
+}
+
+fn heartbeat() {
+    LAST_BEAT_MS.store(clock_ms(), Ordering::Relaxed);
+}
+
+/// What the watchdog has to report after a look at the main thread.
+#[derive(Debug, PartialEq, Eq)]
+enum Hang {
+    Began(Duration),
+    Ended(Duration),
+}
+
+/// The last beat before the hang being watched, if there is one.
+#[derive(Default)]
+struct HangWatch(Option<u64>);
+
+impl HangWatch {
+    /// Compares the last beat with the clock, both in milliseconds. Each hang
+    /// is reported once when it begins and once when it ends.
+    fn look(&mut self, beat: u64, now: u64) -> Option<Hang> {
+        if beat == 0 {
+            return None;
+        }
+        if let Some(stuck) = self.0 {
+            if beat == stuck {
+                return None;
+            }
+            self.0 = None;
+            return Some(Hang::Ended(Duration::from_millis(
+                beat.saturating_sub(stuck),
+            )));
+        }
+        let stalled = Duration::from_millis(now.saturating_sub(beat));
+        if stalled < HANG_AFTER {
+            return None;
+        }
+        self.0 = Some(beat);
+        Some(Hang::Began(stalled))
+    }
+}
+
+/// Starts the thread that writes `hang.txt` into `folder` when the main
+/// thread runs no frame for `HANG_AFTER`. A long load can do the same, so the
+/// report also says when the main thread came back. Call once per process.
+pub fn start_watchdog(folder: PathBuf) {
+    let spawned = std::thread::Builder::new()
+        .name("hang watchdog".into())
+        .spawn(move || {
+            let mut watch = HangWatch::default();
+            loop {
+                std::thread::sleep(WATCHDOG_POLL);
+                if WATCHDOG_STOP.load(Ordering::Relaxed) {
+                    return;
+                }
+                // The beat is read first, so it is never newer than the clock.
+                let beat = LAST_BEAT_MS.load(Ordering::Relaxed);
+                if let Some(hang) = watch.look(beat, clock_ms()) {
+                    report_hang(&folder, &hang);
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("cannot start the hang watchdog: {error}");
+    }
+}
+
+/// Stops the watchdog when the program ends.
+pub fn stop_watchdog() {
+    WATCHDOG_STOP.store(true, Ordering::Relaxed);
+}
+
+fn report_hang(folder: &Path, hang: &Hang) {
+    let path = folder.join(HANG);
+    let text = match hang {
+        Hang::Began(stalled) => {
+            let facts = HOOKED
+                .try_lock()
+                .ok()
+                .and_then(|hooked| hooked.as_ref().map(|(_, facts)| facts.clone()))
+                .unwrap_or_else(facts);
+            let crumbs =
+                crumbs().map_or_else(|| "breadcrumbs: unavailable\n".into(), |c| c.to_string());
+            format!(
+                "the main thread has not responded for {:.1} s\n\n{facts}\n{crumbs}\n",
+                stalled.as_secs_f64()
+            )
+        }
+        Hang::Ended(stalled) => format!(
+            "the main thread responded again after {:.1} s\n\n",
+            stalled.as_secs_f64()
+        ),
+    };
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            file.sync_all()
+        });
+    let first = text.lines().next().unwrap_or_default();
+    match written {
+        Ok(()) => bevy::log::warn!("{first}; see {}", path.display()),
+        Err(error) => bevy::log::warn!("{first}; cannot write {}: {error}", path.display()),
+    }
 }
 
 /// Message shown when only a CPU software renderer is available.
@@ -1153,6 +1285,35 @@ mod tests {
             render_error_line(ErrorType::Internal, "", None),
             "render error (Internal): (no details)"
         );
+    }
+
+    #[test]
+    fn hang_watch_reports_each_hang_once_and_its_end() {
+        let mut watch = HangWatch::default();
+        assert_eq!(watch.look(0, 60_000), None, "still starting");
+        assert_eq!(watch.look(60_000, 74_999), None);
+        assert_eq!(
+            watch.look(60_000, 75_000),
+            Some(Hang::Began(Duration::from_secs(15)))
+        );
+        assert_eq!(watch.look(60_000, 77_000), None, "already reported");
+        assert_eq!(
+            watch.look(80_000, 80_010),
+            Some(Hang::Ended(Duration::from_secs(20)))
+        );
+        assert_eq!(watch.look(80_000, 82_000), None);
+    }
+
+    #[test]
+    fn hang_report_records_the_hang_and_the_recovery() {
+        let root = std::env::temp_dir().join(format!("openhero-hang-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        report_hang(&root, &Hang::Began(Duration::from_secs(16)));
+        report_hang(&root, &Hang::Ended(Duration::from_secs(20)));
+        let text = std::fs::read_to_string(root.join(HANG)).unwrap();
+        assert!(text.contains("has not responded for 16.0 s"));
+        assert!(text.contains("responded again after 20.0 s"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
