@@ -573,6 +573,8 @@ pub(super) fn sync_and_drain(
             ("save".to_string(), "SAVE GAME".to_string()),
             ("load".to_string(), "LOAD GAME".to_string()),
             (MOD_MANAGER_ID.to_string(), "MOD MANAGER".to_string()),
+            // The movie's own Log Out, renamed.
+            ("logout".to_string(), "EXIT TO MAIN MENU".to_string()),
         ]);
     }
 

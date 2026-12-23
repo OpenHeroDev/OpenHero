@@ -847,9 +847,16 @@ fn trace_game_options_save_buttons() {
         save_y < load_y && load_y < cancel_y,
         "unexpected vertical order: save_y={save_y}, load_y={load_y}, cancel_y={cancel_y}"
     );
+    let logout_y = as_num(&mut hud, &format!("{mc_base}.mc_logoutBtn"), "_y");
+    let quit_y = as_num(&mut hud, &format!("{mc_base}.mc_quitBtn"), "_y");
+    let pref_y = as_num(&mut hud, &format!("{mc_base}.mc_prefBtn"), "_y");
     assert!(
-        bg_h >= cancel_y + cancel_h,
-        "background height {bg_h} too small for cancel_y={cancel_y} + cancel_h={cancel_h}"
+        pref_y < save_y && cancel_y < logout_y && logout_y < quit_y,
+        "the last two leave: pref={pref_y} cancel={cancel_y} logout={logout_y} quit={quit_y}"
+    );
+    assert!(
+        bg_h >= quit_y + cancel_h,
+        "background height {bg_h} too small for quit_y={quit_y} + cancel_h={cancel_h}"
     );
 
     let _ = hud.take_commands();

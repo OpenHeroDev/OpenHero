@@ -325,7 +325,7 @@ impl MenubarRegistry {
             ),
             builtin_item(
                 "logout",
-                "Log Out",
+                "Exit to Main Menu",
                 MenubarCategory::Options,
                 "CONST_PULLDOWN_ENTRY_LOGOUT",
             ),

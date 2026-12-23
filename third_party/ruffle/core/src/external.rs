@@ -4475,6 +4475,18 @@ pub fn inject_game_options_buttons(
     context: &mut UpdateContext<'_>,
     buttons: &[(String, String)],
 ) -> bool {
+    let all_buttons = buttons;
+    // `logout` is the movie's own button: it gets the label and no copy.
+    let logout_label = all_buttons
+        .iter()
+        .find(|(id, _)| id == "logout")
+        .map(|(_, label)| label.as_str());
+    let own: Vec<(String, String)> = all_buttons
+        .iter()
+        .filter(|(id, _)| id != "logout")
+        .cloned()
+        .collect();
+    let buttons = own.as_slice();
     let Some(base_clip) = context.stage.root_clip() else {
         return false;
     };
@@ -4514,7 +4526,7 @@ pub fn inject_game_options_buttons(
         return false;
     };
     let injected_k = AvmString::new_utf8(activation.gc(), "__openhero_btns_sig");
-    let sig: String = buttons
+    let sig: String = all_buttons
         .iter()
         .map(|(id, label)| format!("{id}:{label}"))
         .collect::<Vec<_>>()
@@ -4547,30 +4559,12 @@ pub fn inject_game_options_buttons(
         return false;
     };
 
-    let orig_cancel_y_k = AvmString::new_utf8(activation.gc(), "__openhero_orig_cancel_y");
-    let base_cancel_y = match mc
-        .get(orig_cancel_y_k, &mut activation)
-        .ok()
-        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
-        .filter(|n| n.is_finite())
-    {
-        Some(y) => y,
-        None => {
-            let _ = mc.set(
-                orig_cancel_y_k,
-                Avm1Value::Number(cancel_y),
-                &mut activation,
-            );
-            cancel_y
-        }
-    };
-
+    // The movie lays its own buttons out again when it loads, with Quit Game
+    // near the top: below Cancel means this order still stands.
     if !buttons.is_empty() && already_injected {
-        let last_id = &buttons[buttons.len() - 1].0;
-        let last_mc_name = format!("mc_oh_{last_id}Btn");
-        let last_y = mc
+        let quit_y = mc
             .get(
-                AvmString::new_utf8(activation.gc(), &last_mc_name),
+                AvmString::new_utf8(activation.gc(), "mc_quitBtn"),
                 &mut activation,
             )
             .ok()
@@ -4581,7 +4575,7 @@ pub fn inject_game_options_buttons(
             })
             .and_then(|v| v.coerce_to_f64(&mut activation).ok())
             .filter(|n| n.is_finite());
-        if last_y.is_some_and(|ly| cancel_y > ly) {
+        if quit_y.is_some_and(|y| y > cancel_y) {
             return false;
         }
     }
@@ -4921,12 +4915,87 @@ pub fn inject_game_options_buttons(
         );
         created_btns.push(btn);
     }
-    created_btns.push(cancel_btn);
 
+    fn movie_button<'gc>(
+        act: &mut Avm1Activation<'_, 'gc>,
+        go: Avm1Object<'gc>,
+        field: &str,
+    ) -> Option<Avm1Object<'gc>> {
+        go.get(AvmString::new_utf8(act.gc(), field), act)
+            .ok()
+            .and_then(|v| v.coerce_to_object(act).ok().flatten())
+    }
+
+    // The menu from top to bottom: what the movie shows only at times, its
+    // plain buttons, the added ones, Cancel, and last the two that leave.
+    let mut stack: Vec<Avm1Object<'_>> = Vec::with_capacity(created_btns.len() + 9);
+    for field in ["m_exitSkirmishBtn", "m_enableDisableTutorialBtn"] {
+        if let Some(btn) = movie_button(&mut activation, go, field)
+            && btn
+                .get(
+                    AvmString::new_utf8(activation.gc(), "visibleFlag"),
+                    &mut activation,
+                )
+                .is_ok_and(|v| v.as_bool(activation.swf_version()))
+        {
+            stack.push(btn);
+        }
+    }
+    for field in ["m_latestBtn", "m_tutorialBtn", "m_prefBtn", "m_editLayoutBtn"] {
+        stack.extend(movie_button(&mut activation, go, field));
+    }
+    stack.extend(created_btns);
+    stack.push(cancel_btn);
+    let logout_btn = movie_button(&mut activation, go, "m_logoutBtn");
+    stack.extend(logout_btn);
+    stack.extend(movie_button(&mut activation, go, "m_quitBtn"));
+
+    // A longer label than any of the movie's widens the whole menu.
+    let mut btn_width = btn_width;
+    if let (Some(btn), Some(label)) = (logout_btn, logout_label) {
+        let text = AvmString::new_utf8(activation.gc(), label);
+        let _ = btn.call_method(
+            AvmString::new_utf8(activation.gc(), "setText"),
+            &[Avm1Value::String(text)],
+            &mut activation,
+            crate::avm1::ExecutionReason::Special,
+        );
+        let wanted = btn
+            .call_method(
+                AvmString::new_utf8(activation.gc(), "getWidth"),
+                &[],
+                &mut activation,
+                crate::avm1::ExecutionReason::Special,
+            )
+            .ok()
+            .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.0)
+            .ceil();
+        if wanted > btn_width {
+            btn_width = wanted;
+            let _ = go.set(
+                AvmString::new_utf8(activation.gc(), "m_btnWidth"),
+                Avm1Value::Number(wanted),
+                &mut activation,
+            );
+            for btn in &stack {
+                let _ = btn.call_method(
+                    AvmString::new_utf8(activation.gc(), "setMinimumWidth"),
+                    &[Avm1Value::Number(wanted)],
+                    &mut activation,
+                    crate::avm1::ExecutionReason::Special,
+                );
+            }
+        }
+    }
+
+    // `GameOptions.DEFAULT_Y`, the first button's place.
+    const FIRST_BUTTON_Y: f64 = 42.0;
     let r2 = btn_width + side_buffer;
     let r4 = (r2 - btn_width) * 0.5;
-    let mut y = base_cancel_y;
-    for btn in created_btns {
+    let mut y = FIRST_BUTTON_Y;
+    for btn in stack {
         let _ = btn.call_method(
             AvmString::new_utf8(activation.gc(), "setXPosition"),
             &[Avm1Value::Number(r4)],
@@ -4960,6 +5029,11 @@ pub fn inject_game_options_buttons(
     ) && let Ok(Some(bg)) = bg_val.coerce_to_object(&mut activation)
     {
         let _ = bg.set(
+            AvmString::new_utf8(activation.gc(), "_width"),
+            Avm1Value::Number(r2),
+            &mut activation,
+        );
+        let _ = bg.set(
             AvmString::new_utf8(activation.gc(), "_height"),
             Avm1Value::Number(r5),
             &mut activation,
@@ -4970,6 +5044,11 @@ pub fn inject_game_options_buttons(
         &mut activation,
     ) && let Ok(Some(dyn_sz)) = dyn_val.coerce_to_object(&mut activation)
     {
+        let _ = dyn_sz.set(
+            AvmString::new_utf8(activation.gc(), "x"),
+            Avm1Value::Number(r2),
+            &mut activation,
+        );
         let _ = dyn_sz.set(
             AvmString::new_utf8(activation.gc(), "y"),
             Avm1Value::Number(r5),

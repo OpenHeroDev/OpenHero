@@ -1752,10 +1752,12 @@ pub(super) fn drain_hud_commands(
             ("cmdQuitGame", _) => {
                 commands.write_message(AppExit::Success);
             }
-            // The Escape menu's Log Out.
-            ("cmdLogout", _) => {
+            // The Escape menu's Exit to Main Menu asks first.
+            ("cmdLogout", _) => super::exit_prompt::ask(o),
+            (super::exit_prompt::CONFIRM, _) => {
                 commands.insert_resource(crate::charselect::BackToSelect);
             }
+            (super::exit_prompt::CANCEL, _) => {}
             ("cmdOpenHeroSaveMenu", _) => {
                 let mode = match args.first() {
                     Some(Value::String(s)) if s == "save" => {
@@ -1797,9 +1799,7 @@ pub(super) fn drain_hud_commands(
                 };
                 match id {
                     // SWTOR's Log Out: back to character select.
-                    "logout" => {
-                        commands.insert_resource(crate::charselect::BackToSelect);
-                    }
+                    "logout" => super::exit_prompt::ask(o),
                     "openhero_creator" => {
                         commands.insert_resource(crate::creator::CreatorRequest);
                     }

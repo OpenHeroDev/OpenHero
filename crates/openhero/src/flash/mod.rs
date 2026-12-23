@@ -20,6 +20,7 @@ mod companion_ui;
 pub(crate) mod custom_menus;
 pub(crate) mod death_window;
 pub(crate) mod destroy;
+mod exit_prompt;
 mod discipline;
 pub(crate) mod docks;
 mod flytext_ui;
