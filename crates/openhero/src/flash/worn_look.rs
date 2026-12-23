@@ -101,12 +101,12 @@ fn weapon_filter(
     if crate::ccs::active() {
         return None;
     }
-    let (worn, origin) = if crate::charselect::active() {
-        select_worn()?
-    } else {
-        (current(), super::inventory_ui::origin())
-    };
-    worn_weapons(&worn, origin, install, catalog)
+    let id = |record: &str| super::inventory_ui::item_id(install, catalog, record);
+    if !crate::charselect::active() {
+        return weapons_of(&current(), None, id);
+    }
+    let shown = crate::charselect::load_toon_by_id(crate::charselect::shown()?)?;
+    weapons_of(&select_worn()?.0, Some(shown.style()), id)
 }
 
 /// The player's appearance with the worn gear in its gear slots.
@@ -353,39 +353,35 @@ fn undersuit(
         .collect()
 }
 
-/// The weapons the player carries: the main-hand (and off-hand) item's own
-/// when it is not the class's starter weapon (the kit's weapon stands for
-/// that one), `"none"` with an empty main hand, `None` to keep the kit's.
-fn worn_weapons(
+/// The weapons the player carries: the main-hand (and off-hand) item's own,
+/// or `"none"` with an empty main hand. A starting weapon is the one of the
+/// style they fight as now: `style`'s when it is given, else `None`, which
+/// keeps the kit's. An off-hand item of their own is drawn with either.
+fn weapons_of(
     worn: &Worn,
-    origin: &str,
-    install: &tor_vfs::Install,
-    catalog: &viewer::talk::PrototypeCatalog,
+    style: Option<&str>,
+    id: impl Fn(&str) -> Option<u64>,
 ) -> Option<String> {
-    weapons_of(
-        worn,
-        swtor_world::arsenal::starter_weapon_record(origin),
-        |record| super::inventory_ui::item_id(install, catalog, record),
-    )
-}
-
-/// [`worn_weapons`] with the starter weapon's record and the item ids given.
-fn weapons_of(worn: &Worn, starter: &str, id: impl Fn(&str) -> Option<u64>) -> Option<String> {
-    let id = |part: &Part| match part {
-        Part::Item(record) => id(record),
+    use swtor_world::arsenal::{STARTING_ITEMS, starter_weapons};
+    let starter = |r: &str| r.starts_with(STARTING_ITEMS);
+    let main = match &worn.parts[7] {
+        Part::Empty => return Some("none".into()),
+        Part::Item(main) => main,
+        Part::Keep => return None,
+    };
+    let off = match &worn.parts[8] {
+        Part::Item(off) => Some(off),
         _ => None,
     };
-    match (&worn.parts[7], &worn.parts[8]) {
-        (Part::Empty, _) => Some("none".into()),
-        (Part::Item(main), off) if main != starter || matches!(off, Part::Item(_)) => {
-            let main = id(&worn.parts[7])?;
-            Some(match id(off) {
-                Some(off) => format!("item:{main}+{off}"),
-                None => format!("item:{main}"),
-            })
-        }
-        _ => None,
+    if starter(main) && off.is_none_or(|o| starter(o)) {
+        let (main, off) = starter_weapons(style?);
+        return Some(format!("item:{main}+{off}"));
     }
+    let main = id(main)?;
+    Some(match off.and_then(|o| id(o)) {
+        Some(off) => format!("item:{main}+{off}"),
+        None => format!("item:{main}"),
+    })
 }
 
 /// Rebuilds the player's body when what they wear changed since it was
@@ -523,6 +519,28 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_starting_weapon_becomes_the_styles_own() {
+        use super::super::inventory_ui::fit_starters;
+        let item = |n: &str| format!("itm.gen.quest.starting_items.{n}");
+        let held = |list: &[(u8, String)], slot: u8| {
+            list.iter().find(|e| e.0 == slot).map(|e| e.1.clone())
+        };
+        // An Assassin saved with the blade every Force user had.
+        let mut gear = vec![(7, item("mainhand_vibroblade"))];
+        fit_starters(&mut gear, &[], "assassin");
+        assert_eq!(held(&gear, 7), Some(item("mainhand_electrostaff")));
+        assert_eq!(held(&gear, 8), Some(item("offhand_force_focus")));
+        // An off-hand item they took off stays in the bag.
+        gear.truncate(1);
+        fit_starters(&mut gear, &[(1, item("offhand_force_focus"))], "assassin");
+        assert_eq!(gear.len(), 1);
+        // Their own weapon is left alone.
+        let mut own = vec![(7, "itm.saber.crossguard".to_string())];
+        fit_starters(&mut own, &[], "assassin");
+        assert_eq!(own, [(7, "itm.saber.crossguard".to_string())]);
+    }
+
+    #[test]
     fn the_body_holds_the_equipped_weapons() {
         let mut worn = Worn {
             key: "k".into(),
@@ -534,19 +552,30 @@ mod tests {
         let id = |record: &str| match record {
             "itm.saber.crossguard" => Some(7),
             "itm.offhand" => Some(9),
-            "itm.starter" => Some(1),
+            "itm.gen.quest.starting_items.mainhand_vibroblade" => Some(1),
             _ => None,
         };
         // Empty hands hold nothing.
-        assert_eq!(weapons_of(&worn, "itm.starter", id).as_deref(), Some("none"));
-        // The starter weapon: the kit's weapon stands for it.
-        worn.parts[7] = Part::Item("itm.starter".into());
-        assert_eq!(weapons_of(&worn, "itm.starter", id), None);
+        assert_eq!(weapons_of(&worn, None, id).as_deref(), Some("none"));
+        // A starting weapon: the kit's, or the shown character's style's.
+        worn.parts[7] = Part::Item("itm.gen.quest.starting_items.mainhand_vibroblade".into());
+        assert_eq!(weapons_of(&worn, None, id), None);
+        assert_eq!(
+            weapons_of(&worn, Some("assassin"), id).as_deref(),
+            Some(
+                "item:itm.gen.quest.starting_items.mainhand_electrostaff\
+                 +itm.gen.quest.starting_items.offhand_force_focus"
+            )
+        );
+        // With an off hand of their own, both are drawn as they are.
+        worn.parts[8] = Part::Item("itm.offhand".into());
+        assert_eq!(weapons_of(&worn, None, id).as_deref(), Some("item:1+9"));
+        worn.parts[8] = Part::Empty;
         // Another weapon: its own model, with the off hand's.
         worn.parts[7] = Part::Item("itm.saber.crossguard".into());
-        assert_eq!(weapons_of(&worn, "itm.starter", id).as_deref(), Some("item:7"));
+        assert_eq!(weapons_of(&worn, None, id).as_deref(), Some("item:7"));
         worn.parts[8] = Part::Item("itm.offhand".into());
-        assert_eq!(weapons_of(&worn, "itm.starter", id).as_deref(), Some("item:7+9"));
+        assert_eq!(weapons_of(&worn, None, id).as_deref(), Some("item:7+9"));
     }
 
     #[test]

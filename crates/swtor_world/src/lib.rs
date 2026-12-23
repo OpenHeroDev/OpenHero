@@ -36,6 +36,7 @@ pub mod sampler;
 pub mod sfx;
 pub mod skin;
 pub mod spawners;
+pub mod starting_items;
 pub mod terrain;
 pub mod ui;
 pub mod wardrobe;

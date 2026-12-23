@@ -926,32 +926,11 @@ pub struct CreatorCameraSnapshot {
     pub fallback_camera: Transform,
 }
 
-/// A record that carries a blaster pistol, for the Bounty Hunter.
-pub const PISTOL_LOOK: &str =
-    "npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1";
-
-/// The record or weapon preset key the player carries for each loadout.
-pub fn weapon_record(class: swtor_combat_data::arsenal::ClassKit) -> &'static str {
-    use swtor_combat_data::arsenal::Weapon;
-    match class.weapon {
-        Weapon::Lightsaber if class.imperial() => FOE_LOOKS_MELEE[0],
-        Weapon::Lightsaber => FOE_LOOKS_MELEE[1],
-        Weapon::DualLightsabers if class.imperial() => {
-            "dual:npc.location.flashpoint.republic.revan.enemy.prison_sith_warrior"
-        }
-        Weapon::DualLightsabers => {
-            "dual:npc.location.flashpoint.imperial.revan.enemy.foundry_jedi_knight"
-        }
-        Weapon::DoubleBladedLightsaber if class.imperial() => "staff:red",
-        Weapon::DoubleBladedLightsaber => "staff:blue",
-        Weapon::BlasterRifle => FOE_LOOKS_RANGED[0],
-        Weapon::AssaultCannon => "cannon",
-        Weapon::SniperRifle => "sniper",
-        Weapon::BlasterPistol => PISTOL_LOOK,
-        Weapon::DualBlasterPistols => {
-            "dual:npc.location.flashpoint.raid.hutt_palace.enemy.difficulty_1.boss_bounty_hunter_1"
-        }
-    }
+/// The weapons the player holds without any of their own: the ones a new
+/// character of their style starts with (`item:<main>+<off>`).
+pub fn weapon_record(class: swtor_combat_data::arsenal::ClassKit) -> String {
+    let (main, off) = swtor_combat_data::arsenal::starter_weapons(class.advanced);
+    format!("item:{main}+{off}")
 }
 
 /// The looks the area's practice foes wear: melee foes first, then ranged

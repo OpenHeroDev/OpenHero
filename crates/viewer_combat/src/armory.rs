@@ -4996,7 +4996,7 @@ pub fn arm_player(
         g.world.apply_aura(PLAYER, PLAYER, cover);
     }
     (openhero_state::hooks().set_proc_abilities_from_kit)(&kit);
-    g.player_weapons = Some(weapon_record(class).to_string());
+    g.player_weapons = Some(weapon_record(class));
     let now = g.world.now;
     if let Ok(mut w) = PLAYER_WEAPON.lock() {
         *w = kit.weapon;

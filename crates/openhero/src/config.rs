@@ -87,7 +87,7 @@ pub(crate) fn preset_path() -> std::path::PathBuf {
 }
 
 pub(crate) use openhero_state::{
-    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, PISTOL_LOOK, foe_label,
+    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, foe_label,
     group_spots, place_foes, probe_walk, walkable_spots, weapon_record,
 };
 

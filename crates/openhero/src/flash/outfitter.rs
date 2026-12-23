@@ -717,7 +717,7 @@ pub(crate) fn worn_from_saved(key: String, saved: Option<SavedGear>) -> super::w
     let (equipped, hide_helmet, active, outfits, colours) = match saved {
         Some(s) => (s.equipped, s.hide_helmet, s.active, s.outfits, s.colours),
         None => (
-            inventory_ui::starter_records(inventory_ui::origin()),
+            inventory_ui::starter_records(inventory_ui::origin(), crate::charselect::style()),
             false,
             0,
             Vec::new(),

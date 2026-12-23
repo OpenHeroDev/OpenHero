@@ -1026,6 +1026,16 @@ pub fn weapon_from_model(path: &str, slot: &str) -> Weapon {
     }
 }
 
+/// Whether a weapon model's file name is that of a melee weapon. A name it
+/// does not recognise counts as a gun.
+pub fn melee_model(file: &str) -> bool {
+    file.to_ascii_lowercase().contains("vibro")
+        || matches!(
+            weapon_from_model(file, "ranged"),
+            Weapon::Saber | Weapon::Staff
+        )
+}
+
 /// Whether a melee weapon is holstered on the back: one whose model is not a
 /// lightsaber (`vibrosword`, `vibroknife`, `electrostaff`). A lightsaber
 /// hangs from the belt.
@@ -1516,6 +1526,25 @@ mod tests {
             Some("socket_weapon_back_left")
         );
         assert_eq!(stow_socket(Weapon::Unarmed, false), None);
+    }
+
+    #[test]
+    fn the_starting_blade_and_staff_are_melee_weapons() {
+        for file in [
+            "electroblade_low05_a01_v01.gr2",
+            "electrostaff_low01_a01_v01.gr2",
+            "vibroknife_low01_a01_v01.gr2",
+            "saber_low03_a01_v01.gr2",
+        ] {
+            assert!(melee_model(file), "{file}");
+        }
+        for file in [
+            "blaster_low06_a01_v02.gr2",
+            "rifle_sniperlow02_a01_v02.gr2",
+            "assaultcannon_high36_a01_v01.gr2",
+        ] {
+            assert!(!melee_model(file), "{file}");
+        }
     }
 
     #[test]

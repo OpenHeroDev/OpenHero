@@ -308,15 +308,37 @@ impl ClassKit {
 /// character levels in. Our choice; the item level is the character's.
 pub const PLAYER_WEAPON_QUALITY: i64 = 3;
 
-/// The weapon a new character of `class` starts with: the install's
-/// `starting_items` records. Every Force user starts with the training
-/// saber (`wep.melee.training.saber`), the Trooper and the Agent with a
-/// blaster rifle, the Smuggler and the Bounty Hunter with a blaster pistol.
-pub fn starter_weapon_record(class: &str) -> &'static str {
-    match class {
-        "trooper" | "agent" | "imperial_agent" => "itm.gen.quest.starting_items.mainhand_rifle",
-        "smuggler" | "bounty_hunter" => "itm.gen.quest.starting_items.mainhand_blaster",
-        _ => "itm.gen.quest.starting_items.mainhand_vibroblade",
+/// Every record of the weapons and off-hand items new characters start with.
+pub const STARTING_ITEMS: &str = "itm.gen.quest.starting_items.";
+
+/// What a new character of the advanced class `advanced` holds: the main-hand
+/// weapon's record and the off-hand item's. They are the ones the style's
+/// starting package lists (`swtor_world::starting_items` reads it, and a test
+/// below compares the two). Force users start with a training blade or an
+/// electrostaff, not with a lightsaber.
+pub fn starter_weapons(advanced: &str) -> (&'static str, &'static str) {
+    const BLADE: &str = "itm.gen.quest.starting_items.mainhand_vibroblade";
+    const STAFF: &str = "itm.gen.quest.starting_items.mainhand_electrostaff";
+    const PISTOL: &str = "itm.gen.quest.starting_items.mainhand_blaster";
+    const RIFLE: &str = "itm.gen.quest.starting_items.mainhand_rifle";
+    const SNIPER: &str = "itm.gen.quest.starting_items.mainhand_sniper_rifle";
+    const CANNON: &str = "itm.gen.quest.starting_items.mainhand_cannon";
+    const FOCUS: &str = "itm.gen.quest.starting_items.offhand_force_focus";
+    const GENERATOR: &str = "itm.gen.quest.starting_items.offhand_tech_generator";
+    const SHOTGUN: &str = "itm.gen.quest.starting_items.offhand_shotgun";
+    const KNIFE: &str = "itm.gen.quest.starting_items.offhand_vibroknife";
+    match advanced {
+        "sentinel" | "marauder" => (BLADE, BLADE),
+        "shadow" | "assassin" => (STAFF, FOCUS),
+        "commando" => (CANNON, GENERATOR),
+        "specialist" | "vanguard" => (RIFLE, GENERATOR),
+        "gunslinger" | "mercenary" => (PISTOL, PISTOL),
+        "powertech" => (PISTOL, GENERATOR),
+        "scoundrel" => (PISTOL, SHOTGUN),
+        "sniper" => (SNIPER, KNIFE),
+        "operative" => (RIFLE, KNIFE),
+        // The Guardian, the Juggernaut, the Sage and the Sorcerer.
+        _ => (BLADE, FOCUS),
     }
 }
 
@@ -332,7 +354,7 @@ pub fn player_weapon(
 ) -> Option<known::WeaponDamage> {
     let level = i64::from(level);
     let starter = source
-        .fields_by_name(starter_weapon_record(kit.class))
+        .fields_by_name(starter_weapons(kit.advanced).0)
         .ok()
         .and_then(|f| known::WeaponItem::from_fields(&f));
     match starter {
@@ -1662,7 +1684,7 @@ mod tests {
 
     impl PrototypeSource for Starter {
         fn fields_by_name(&self, name: &str) -> Result<Fields, String> {
-            if name == starter_weapon_record("jedi_knight") {
+            if name == starter_weapons("guardian").0 {
                 Ok(self.0.clone())
             } else {
                 Err(format!("no fixture {name}"))
@@ -1709,10 +1731,6 @@ mod tests {
             player_weapon(&source, &tables, knight, 2),
             Some(wd(27.5, 41.5)),
             "past the starter's item level: levelling gear"
-        );
-        assert_eq!(
-            starter_weapon_record("smuggler"),
-            "itm.gen.quest.starting_items.mainhand_blaster"
         );
     }
 
@@ -2650,5 +2668,32 @@ mod tests {
         assert_eq!(w.min, 420.0);
         assert_eq!(w.max, 680.0);
         assert_eq!(w.force_power, 1_500.0);
+    }
+
+    #[test]
+    fn live_every_style_holds_what_its_package_lists() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("open install"));
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        for style in swtor_world::starting_items::STYLES {
+            let mut listed: Vec<String> = swtor_world::starting_items::package(&install, &catalog, style)
+                .into_iter()
+                .flat_map(|(id, count)| {
+                    let (name, _) = catalog.fields_and_name_by_id(&install, id).unwrap();
+                    std::iter::repeat_n(name, count as usize)
+                })
+                .filter(|name| name.starts_with(STARTING_ITEMS))
+                .collect();
+            listed.sort();
+            let (main, off) = starter_weapons(style);
+            assert_eq!(listed, [main, off], "{style}");
+            let id = catalog.id_by_name(&install, main).expect(main);
+            use swtor_world::appearance as look;
+            assert!(look::weapon_mesh_from_item(&install, &catalog, id).is_some(), "{style}");
+            assert!(look::weapon_sound_type_from_item(&install, &catalog, id).is_some(), "{style}");
+            assert!(look::weapon_stow_from_item(&install, &catalog, id, false).is_some(), "{style}");
+        }
     }
 }

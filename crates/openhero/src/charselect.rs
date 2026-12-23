@@ -525,6 +525,13 @@ impl Toon {
         (li, di)
     }
 
+    /// The combat style they fight as (an advanced class, `sorcerer`).
+    pub(crate) fn style(&self) -> &'static str {
+        let (li, di) = self.kit_indices();
+        let list = input::options::DISCIPLINES[li.min(input::options::DISCIPLINES.len() - 1)];
+        list.get(di).or(list.first()).map_or("", |d| d.advanced)
+    }
+
     fn info(&self) -> &'static ClassInfo {
         class_info(&self.class)
     }
@@ -1165,6 +1172,21 @@ pub(crate) fn origin_label() -> Option<&'static str> {
 pub(crate) fn origin_key() -> Option<&'static str> {
     let label = origin_label()?;
     CLASSES.iter().find(|c| c.label == label).map(|c| c.key)
+}
+
+/// The played character's combat style (`sorcerer`). With no listed character
+/// played, it is their origin's first one.
+pub(crate) fn style() -> &'static str {
+    crate::story::current_toon()
+        .and_then(load_toon_by_id)
+        .map_or_else(
+            || {
+                swtor_world::arsenal::default_advanced_for_class(
+                    origin_key().unwrap_or("jedi_knight"),
+                )
+            },
+            |t| t.style(),
+        )
 }
 
 /// The origin label (`Jedi Knight`) of a data class name (`jedi_knight`).

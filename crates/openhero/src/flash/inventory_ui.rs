@@ -602,17 +602,18 @@ fn origin_outfit(origin: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// The gear a new character of `origin` wears: the class's starter weapon
-/// (`itm.gen.quest.starting_items.*`, the one the fight strikes with) and
-/// the origin planet's outfit
+/// The gear a new character of `origin` and the combat style `style` wears:
+/// the style's starting weapon and off-hand item
+/// (`itm.gen.quest.starting_items.*`) and the origin planet's outfit
 /// (`itm.custom.vanity.origin_story.<planet>.<class>.armor_*`), by
 /// equipment slot.
-pub(crate) fn starter_records(origin: &str) -> Vec<(u8, String)> {
+pub(crate) fn starter_records(origin: &str, style: &str) -> Vec<(u8, String)> {
     use flash_hud::hsl_enums::EQUIP_SLOT_WRISTS;
-    let mut out = vec![(
-        SLOT_MAIN_HAND,
-        swtor_world::arsenal::starter_weapon_record(origin).to_string(),
-    )];
+    let (main, off) = swtor_world::arsenal::starter_weapons(style);
+    let mut out = vec![
+        (SLOT_MAIN_HAND, main.to_string()),
+        (SLOT_OFFHAND, off.to_string()),
+    ];
     if let Some((planet, outfit)) = origin_outfit(origin) {
         for (slot, part) in [
             (SLOT_HEAD, "head"),
@@ -630,6 +631,29 @@ pub(crate) fn starter_records(origin: &str) -> Vec<(u8, String)> {
         }
     }
     out
+}
+
+/// Gives a character who still holds a starting weapon the one of their own
+/// combat style, and its off-hand item when they have none. Saves from before
+/// each style had its own hold one weapon for every Force user and nothing in
+/// the off hand. Other gear is left alone.
+pub(crate) fn fit_starters(equipped: &mut Vec<(u8, String)>, bag: &[(u8, String)], style: &str) {
+    let starter = |r: &str| r.starts_with(swtor_world::arsenal::STARTING_ITEMS);
+    let (main, off) = swtor_world::arsenal::starter_weapons(style);
+    let Some(held) = equipped
+        .iter_mut()
+        .find(|(slot, r)| *slot == SLOT_MAIN_HAND && starter(r))
+    else {
+        return;
+    };
+    held.1 = main.to_string();
+    match equipped.iter_mut().find(|(slot, _)| *slot == SLOT_OFFHAND) {
+        Some((_, r)) if starter(r) => *r = off.to_string(),
+        Some(_) => {}
+        // One they took off themselves is in the bag.
+        None if bag.iter().any(|(_, r)| r == off) => {}
+        None => equipped.push((SLOT_OFFHAND, off.to_string())),
+    }
 }
 
 /// A character's gear read from the install: what they saved, else what a
@@ -651,8 +675,12 @@ pub(crate) fn resolve_seed(
     catalog: &swtor_world::catalog::PrototypeCatalog,
 ) -> Seed {
     let key = seed_key();
+    let style = crate::charselect::style();
     let (equipped, bag, hide_helmet) = match super::outfitter::SavedGear::load() {
-        Some(saved) => (saved.equipped, saved.bag, saved.hide_helmet),
+        Some(mut saved) => {
+            fit_starters(&mut saved.equipped, &saved.bag, style);
+            (saved.equipped, saved.bag, saved.hide_helmet)
+        }
         None => {
             let given: Vec<(u8, String)> = std::env::var("OPENHERO_GIVE_ITEMS")
                 .unwrap_or_default()
@@ -672,7 +700,7 @@ pub(crate) fn resolve_seed(
                 .enumerate()
                 .map(|(i, r)| ((i + 1) as u8, r))
                 .collect();
-            (starter_records(origin()), given, false)
+            (starter_records(origin(), style), given, false)
         }
     };
     let records: Vec<String> = equipped

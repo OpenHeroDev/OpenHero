@@ -1610,7 +1610,7 @@ fn trace_live_wardrobe_looks_reach_the_body() {
     let mut library = viewer::materials::Library::with_budget(1 << 30);
 
     let mut inventory = inventory_ui::PlayerInventory::default();
-    let starter = swtor_world::arsenal::starter_weapon_record(origin);
+    let starter = swtor_world::arsenal::starter_weapons(crate::charselect::style()).0;
     inventory.equipped[6] = Some(flash_hud::panels::ItemEntry {
         id: 1,
         name: "Training Lightsaber".into(),
@@ -1804,7 +1804,7 @@ fn trace_live_wardrobe_looks_reach_the_body() {
     });
 
     // The starter gear against the look it was made from.
-    for (slot, record) in inventory_ui::starter_records(origin) {
+    for (slot, record) in inventory_ui::starter_records(origin, crate::charselect::style()) {
         let fields = inventory_ui::item_fields(&install, &catalog, &record);
         let piece = fields.and_then(|f| {
             let id = fmt_swtor::gom::known::ItemRecord::from_fields(&f).appearance_for_class(class)?;
