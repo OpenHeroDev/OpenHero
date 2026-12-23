@@ -1825,3 +1825,90 @@ fn trace_7_blaster_combat_pipeline() {
     }
     let _ = caster_ent;
 }
+
+/// A saber shown lit from the start has its whole blade within a few frames,
+/// and its white core and its glow sort from the same point wherever the
+/// saber is in the world, so the core is always drawn last.
+#[test]
+fn trace_8_saber_lit_at_once_and_core_over_glow() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let blade_after = |at_once: bool, frames: usize| -> (f32, Vec<Vec3>) {
+        let mut app = build_fx_app(env.install.clone());
+        let at = Vec3::new(210.0, -9.0, 45.0);
+        spawn_camera(&mut app, at + Vec3::new(3.0, 1.5, 4.0));
+        let who = EntityId(2101);
+        let body = spawn_actor(&mut app, who, at);
+        app.world_mut()
+            .entity_mut(body)
+            .insert(Transform::from_translation(at).with_rotation(Quat::from_rotation_x(1.2)));
+        let anchor = app
+            .world_mut()
+            .spawn((
+                Transform::IDENTITY,
+                GlobalTransform::default(),
+                Visibility::Visible,
+                ChildOf(body),
+            ))
+            .id();
+        step_app(&mut app, 1.0 / 60.0);
+        spawn_weapon_fx(
+            &mut app.world_mut().commands(),
+            &env.install,
+            hue_table(&env.install),
+            "all_lightsaber_dynamic",
+            Some("RED"),
+            &viewer_bodies::weapon_on_params(at_once, "RIGHT"),
+            who,
+            anchor,
+        )
+        .expect("the saber's effect");
+        app.world_mut().flush();
+        for _ in 0..frames {
+            step_app(&mut app, 1.0 / 60.0);
+        }
+        let xf = *app.world().get::<GlobalTransform>(anchor).unwrap();
+        let axis = xf.rotation() * Vec3::Y;
+        let world = app.world_mut();
+        let mut q = world.query::<(&Mesh3d, &Visibility)>();
+        let shown: Vec<Handle<Mesh>> = q
+            .iter(world)
+            .filter(|(_, v)| **v == Visibility::Visible)
+            .map(|(m, _)| m.0.clone())
+            .collect();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut reach = 0.0f32;
+        let mut centres = Vec::new();
+        for mesh in shown.iter().filter_map(|h| meshes.get(h)) {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                continue;
+            };
+            let far = pos
+                .iter()
+                .map(|p| (Vec3::from(*p) - xf.translation()).dot(axis))
+                .fold(0.0, f32::max);
+            reach = reach.max(far);
+            // The hilt's small flare is not part of the blade.
+            if far > 0.3 {
+                centres.push(Vec3::from(bevy::camera::primitives::MeshAabb::compute_aabb(mesh).unwrap().center));
+            }
+        }
+        (reach, centres)
+    };
+    let (full, centres) = blade_after(true, 30);
+    let (early, _) = blade_after(true, 4);
+    let (igniting, _) = blade_after(false, 4);
+    eprintln!(
+        "[trace 8] blade {full:.2} m; lit at once {early:.2} m and igniting {igniting:.2} m after 4 frames; centres {centres:?}"
+    );
+    assert!(full > 0.6);
+    assert!(early > full * 0.9, "the blade is not whole at once: {early} of {full}");
+    assert!(igniting < full * 0.9, "the ignition is skipped");
+    assert!(centres.len() >= 2, "core and glow");
+    for c in &centres {
+        assert!(c.distance(centres[0]) < 0.02, "core and glow sort apart: {centres:?}");
+    }
+}
+

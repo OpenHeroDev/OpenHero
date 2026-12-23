@@ -916,6 +916,11 @@ pub(super) fn update_ribbon_mesh(mesh: &mut Mesh, r: &Ribbon) {
         .min(r.uvs.len())
         .min(r.colors.len());
     let i_count = r.indices.len();
+    // Spare vertices wait on the first real one. A transparent mesh is sorted
+    // by the middle of its bounds, and vertices left at the world's origin
+    // would pull that toward the origin: a lightsaber's white core was then
+    // drawn under its glow from some sides.
+    let spare = r.positions.first().copied().unwrap_or([0.0; 3]);
 
     let cur_v_cap = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
         Some(VertexAttributeValues::Float32x3(v)) => v.len(),
@@ -935,9 +940,9 @@ pub(super) fn update_ribbon_mesh(mesh: &mut Mesh, r: &Ribbon) {
             pos.resize(v_cap, [0.0; 3]);
         }
         pos[..v_count].copy_from_slice(&r.positions[..v_count]);
-        pos[v_count..].fill([0.0; 3]);
+        pos[v_count..].fill(spare);
     } else {
-        let mut pos = vec![[0.0f32; 3]; v_cap];
+        let mut pos = vec![spare; v_cap];
         pos[..v_count].copy_from_slice(&r.positions[..v_count]);
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
     }
@@ -1446,8 +1451,11 @@ mod tests {
             assert_eq!(&col[..count], &ribbon.colors[..]);
             assert_eq!(&idx[..ribbon.indices.len()], &ribbon.indices[..]);
 
-            // Trailing vertices are zeroed and trailing triangles are degenerate (0, 0, 0).
-            assert!(pos[count..].iter().all(|&p| p == [0.0, 0.0, 0.0]));
+            // Trailing vertices rest on the first real one, so they do not
+            // move the middle the ribbon is sorted by. Trailing triangles are
+            // degenerate (0, 0, 0).
+            let rest = pos.first().copied().filter(|_| count > 0).unwrap_or_default();
+            assert!(pos[count..].iter().all(|&p| p == rest));
             assert!(col[count..].iter().all(|&c| c == [0.0, 0.0, 0.0, 0.0]));
             assert!(idx[ribbon.indices.len()..].iter().all(|&i| i == 0));
         }
