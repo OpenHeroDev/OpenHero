@@ -41,6 +41,11 @@ pub(super) enum FxEvent {
     Tick(String, u32),
 }
 
+/// The most rounds of starts one effect runs in a frame. Each round starts
+/// the nodes that waited on the round before. What is left after the last
+/// round starts in the next frame.
+const MOST_START_PASSES: usize = 32;
+
 #[derive(Clone, Debug)]
 pub(super) enum ActionKind {
     StartGroup(usize),
@@ -62,6 +67,27 @@ pub(super) enum ActionKind {
 }
 
 impl ActionKind {
+    /// The node this action needs to be there already: the one its own node
+    /// attaches to, or the one it moves.
+    fn needs<'a>(&self, spec: &'a ResolvedFx) -> Option<&'a str> {
+        let attach = match self {
+            Self::StartDummy(i) => &spec.dummies[*i].place.attach,
+            Self::StartModel(i) => &spec.models[*i].place.attach,
+            Self::StartEmitter(i) => &spec.emitters[*i].place.attach,
+            Self::StartProjector(i) => &spec.projectors[*i].place.attach,
+            Self::StartLight(i) => &spec.lights[*i].place.attach,
+            Self::StartTransformer(i) => return Some(&spec.transformers[*i].asset_name),
+            Self::StartArc(i) => return Some(&spec.arcs[*i].asset_name),
+            Self::StartAttacher(i) => return Some(&spec.attachers[*i].attach_this),
+            Self::StartModelFader(i) => return Some(&spec.model_faders[*i].asset_name),
+            _ => return None,
+        };
+        match attach {
+            NodeRef::Node(n) => Some(n),
+            _ => None,
+        }
+    }
+
     /// The start conditions of the node this action starts, if it starts one.
     pub(super) fn gate<'a>(
         &self,
@@ -625,6 +651,10 @@ impl FxInstance {
     }
     pub fn target_id(&self) -> Option<EntityId> {
         self.target
+    }
+    /// The entity of one of its nodes, by the node's name in any case.
+    pub fn node(&self, name: &str) -> Option<Entity> {
+        self.nodes.get(&name.to_ascii_lowercase()).copied()
     }
     pub fn node_count(&self) -> usize {
         self.nodes.len()
@@ -1649,7 +1679,7 @@ pub fn step_fx_instances(
         inst.events.extend(scratch.fader_events.drain(..));
 
         // Drain events and schedule matching actions (bounded passes to handle chained starts).
-        for _pass in 0..8 {
+        for _pass in 0..MOST_START_PASSES {
             scratch.events.clear();
             std::mem::swap(&mut scratch.events, &mut inst.events);
             if scratch.events.is_empty() && inst.pending.iter().all(|p| p.fire_at > now) {
@@ -2116,8 +2146,28 @@ pub fn step_fx_instances(
             }
             inst.pending.truncate(keep);
             scratch.due.sort_by_key(ActionKind::priority);
+            // Whether an action due now needs no waiting: it may start the
+            // node another one waits for.
+            let starts_a_parent = scratch.due.iter().any(|a| {
+                a.needs(&spec)
+                    .is_none_or(|n| inst.nodes.contains_key(&n.to_ascii_lowercase()))
+            });
 
+            // The client raises a node's start event from inside its start, so
+            // a whole chain of starts is done before the next node begins. A
+            // node here is therefore held back while the node it attaches to
+            // can still start this frame, and so is whatever moves a node.
+            // Korriban's shuttle hangs from a chain of nodes, and one near
+            // the end of it starts together with the first.
+            let settled = scratch.events.is_empty() && !starts_a_parent;
             for action in scratch.due.drain(..) {
+                if !settled
+                    && let Some(needed) = action.needs(&spec)
+                    && !inst.nodes.contains_key(&needed.to_ascii_lowercase())
+                {
+                    inst.pending.push(PendingAction { fire_at: now, kind: action });
+                    continue;
+                }
                 // A node whose `_fxStartIF` conditions fail does not start,
                 // and the nodes waiting on its start event never hear it.
                 if action.gate(&spec).is_some_and(|g| {

@@ -1912,6 +1912,69 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
     }
 }
 
+/// The Sith Inquisitor's arrival: the shuttle the film flies in comes to rest
+/// level and on the heading of the parked one that takes its place. The marks
+/// and the 13.25 degree turn are the film's own (nodes 1017 and 911).
+#[test]
+fn trace_9_the_landing_shuttle_rests_as_the_parked_one() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let dir = "Cinematics/location/korriban";
+    let ship = |fx: &str, at: Vec3, yaw: f32, seconds: f32| -> (Vec3, Quat) {
+        let mut app = build_fx_app(env.install.clone());
+        spawn_camera(&mut app, at + Vec3::new(-20.0, 8.0, -10.0));
+        let who = EntityId(9001);
+        let actor = spawn_actor(&mut app, who, at);
+        app.world_mut().entity_mut(actor).insert(
+            Transform::from_translation(at)
+                .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
+        );
+        step_app(&mut app, 1.0 / 60.0);
+        let spec = swtor_combat_data::fx::resolve(&env.install, &format!("{dir}/{fx}"), false)
+            .unwrap_or_else(|| panic!("{fx}"));
+        let id =
+            viewer_bodies::fx::spawn_actor_fx(&mut app.world_mut().commands(), spec, who);
+        app.world_mut().flush();
+        for _ in 0..(seconds * 60.0) as usize {
+            step_app(&mut app, 1.0 / 60.0);
+        }
+        let node = app
+            .world()
+            .get::<FxInstance>(id)
+            .and_then(|i| i.node("geo_zak_dropship_Main"))
+            .expect("the ship");
+        let (_, turn, pos) = app
+            .world()
+            .get::<GlobalTransform>(node)
+            .unwrap()
+            .to_scale_rotation_translation();
+        (pos, turn)
+    };
+    let approach = "inquisitor/cine_inquisitor_kor_intro_shuttle_approach_01";
+    let parked = "warrior/cine_warrior_kor_intro_shuttle_approach_01_static";
+    let (park_at, park) = ship(parked, Vec3::new(186.65, -8.77, -43.15), 111.0, 2.0);
+    let heading = |q: Quat| {
+        let f = q * Vec3::Z;
+        f.x.atan2(f.z).to_degrees()
+    };
+    let tilt = |q: Quat| (q * Vec3::Y).angle_between(Vec3::Y).to_degrees();
+    eprintln!("[trace 9] parked at {park_at:.2?}, heading {:.1}, tilt {:.1}", heading(park), tilt(park));
+    for seconds in [4.0, 8.0, 10.0, 12.0] {
+        let (at, turn) = ship(approach, Vec3::new(185.88, -8.96, -45.05), 93.0 + 13.25, seconds);
+        eprintln!(
+            "[trace 9] landing after {seconds} s at {at:.2?}, heading {:.1}, tilt {:.1}",
+            heading(turn),
+            tilt(turn)
+        );
+        if seconds == 12.0 {
+            let off = (heading(turn) - heading(park) + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(off.abs() < 6.0, "{off} degrees off the parked ship");
+            assert!(at.distance(park_at) < 3.0, "{at} against {park_at}");
+        }
+    }
+    assert!(tilt(park) < 2.0, "the parked ship leans");
+}
+
 /// Uses every ability of the eight classes once, with its hit, ends its
 /// animation, and waits. No effect of a finished attack may stay in the air.
 ///

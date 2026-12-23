@@ -2506,8 +2506,9 @@ pub fn film(
                             Visibility::Inherited,
                         ));
                     } else if let Some(entity) = entity
-                        && let Ok((_, body, _, mut transform, mut vis)) = actors.get_mut(entity)
+                        && let Ok((_, mut body, _, mut transform, mut vis)) = actors.get_mut(entity)
                     {
+                        body.cutscene_anim.root_turn = 0.0;
                         let who = body.spawner.as_deref().unwrap_or("npc").to_string();
                         println!(
                             "cutscene place: {who} -> [{:.2}, {:.2}, {:.2}] yaw={:.1} deg",
@@ -2572,11 +2573,11 @@ pub fn film(
                     continue;
                 };
                 let player_mark = cutscene.player_pose.map(|p| Vec3::from(p.position));
-                if let Ok((_, mut body, sim, mark, _)) = actors.get_mut(entity) {
+                if let Ok((_, mut body, sim, mut actor, _)) = actors.get_mut(entity) {
                     let mark = if sim.is_some_and(|b| b.0 == PLAYER) {
-                        player_mark.unwrap_or(mark.translation)
+                        player_mark.unwrap_or(actor.translation)
                     } else {
-                        mark.translation
+                        actor.translation
                     };
                     let folder = body.set.folder.clone();
                     let skeleton = body.set.skeleton.clone();
@@ -2653,6 +2654,10 @@ pub fn film(
                                     .set_control(&name, clip, map, value, speed);
                             }
                         }
+                    }
+                    if !queued {
+                        let clipless = loaded.is_none().then_some(&play);
+                        body.cutscene_anim.turn_without_clip(&mut actor, clipless);
                     }
                     if let Some((clip, bone_map)) = loaded {
                         let who = body.spawner.as_deref().unwrap_or("player");

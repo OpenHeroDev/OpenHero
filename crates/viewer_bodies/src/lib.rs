@@ -4803,6 +4803,9 @@ pub struct CutsceneAnim {
     pub snapshot: Option<(Vec<viewer::model::LocalBone>, f32)>,
     /// Set when a transition happens; the next frame freezes `last_pose`.
     pub capture: bool,
+    /// The turn, in radians, an action whose clip this body lacks gave the
+    /// actor itself ([`CutsceneAnim::turn_without_clip`]).
+    pub root_turn: f32,
     /// Radians the actor is turned from its mark now, easing toward the
     /// showing clip's `rotation`.
     pub turn: f32,
@@ -4826,6 +4829,23 @@ pub struct ControlLayer {
 }
 
 impl CutsceneAnim {
+    /// Turns the actor from its mark for an action whose clip its body does
+    /// not have. The invisible actors that carry a scene's effects have no
+    /// clips, and a film aims those effects by turning them: Korriban's
+    /// shuttle lands 13.25 degrees off its pad otherwise. `None` ends the
+    /// turn.
+    pub fn turn_without_clip(
+        &mut self,
+        actor: &mut Transform,
+        play: Option<&swtor_story::cutscene::Playback>,
+    ) {
+        let turn = play.map_or(0.0, |p| p.rotation.to_radians());
+        if turn != self.root_turn {
+            actor.rotate_local_y(turn - self.root_turn);
+            self.root_turn = turn;
+        }
+    }
+
     /// Sends a control's layer toward `target` at `speed` a second, adding
     /// it at weight 0 the first time.
     pub fn set_control(
@@ -4866,6 +4886,7 @@ impl CutsceneAnim {
         self.gesture = None;
         self.outgoing = None;
         self.queue.clear();
+        self.root_turn = 0.0;
         self.capture = true;
     }
 
