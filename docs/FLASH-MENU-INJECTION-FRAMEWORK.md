@@ -248,7 +248,7 @@ Keyboard input flows through the upgraded `forward_keyboard` system (`FA-35`), w
 
 - `FocusHandler` and `InputDelegate` manage tab order and arrow-key list navigation inside the custom menu.
 - `HudThread` defers `blur_text()` until `KeyInput::Up(Enter | Escape)` (`FA-26`) so `onKeyUp` handlers in custom text inputs can read `Selection.getFocus()`.
-- `WindowRegistry` maintains an ordered Escape stack of open windows (both shipped game windows and custom menus with `close_on_escape: true`). Pressing Escape closes the topmost open window first and only opens `GameOptionsWindow` when the stack is empty.
+- `WindowRegistry` maintains an ordered Escape stack of open windows (both shipped game windows and custom menus with `close_on_escape: true`). Pressing Escape closes the topmost open window first and only opens the Escape menu when the stack is empty.
 
 ### Mouse input, hit-testing, and drag safety
 
@@ -287,7 +287,7 @@ The framework supports both extending shipped game screens and opening standalon
 
 1. Extending the top menubar (`as.Menubar`) replaces the fixed `MenubarCategory` array and `const ALL_MENU_ITEMS` slice (`FA-30`) with a dynamic `MenubarRegistry`. Any Rust subsystem or mod calls `register_menubar_item(MenubarItemDef)` to add a dropdown entry to an existing category or to a dynamically allocated custom category (`FA-33`). Selecting the entry fires `cmdOpenHeroMenubarSelect` with the item ID and toggles the registered window in `WindowRegistry`.
 2. Extending `PreferencesWindow` replaces the hardcoded `option_description_data` builder (`FA-40`) with an `OptionPageProvider` registry. Features and mods append named pages and typed option records (checkboxes, sliders, and dropdowns) under the `"OpenHero"` or `"Mods"` tree node, and receive `cmdSetOptionValue` callbacks routed by option ID prefix.
-3. Extending the Escape menu (`GameOptionsWindow`) replaces the per-tick `inject_game_options_save_buttons` poll (`AV-01`, `FA-33`) with an event-driven hook triggered when `onChangedGameOptionsEnabled(true)` fires, allowing registered buttons (such as Save Game, Load Game, and Mod Manager) to attach cleanly once per open.
+3. The Escape menu is a docked Bevy window since December 2026, so a new button is an entry in its `MENU` list (`crates/openhero/src/flash/game_windows/mod.rs`). Buttons are no longer injected into `GameOptionsWindow`.
 4. Extending existing tabbed panels (`CharacterSheet`, `LogWindow`, and `Inventory`) lets a custom tab attach native widgets inside a new `SWTORPanelGroup` panel clip or dock a Bevy `Node` over the panel's `content` bounds when Bevy-specific widgets (such as a 3D viewport picker) are required.
 
 ### Standalone custom windows using game chrome
