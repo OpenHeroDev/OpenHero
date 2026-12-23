@@ -1,0 +1,42 @@
+# The small pictures on the character sheet and inventory windows.
+#
+# Each line is a name, the movie that holds the art, and the piece. A piece
+# written `WxH@n` is the movie's n-th region of that size, counted from 0.
+# Everything else in these windows (panels, tabs, slots, buttons and rules) is
+# drawn by Bevy with the shared theme.
+
+# The five buttons over the bag.
+bag.move bwaui_panel_inventory 50x50@7
+bag.disassemble bwaui_panel_inventory 48x48@0
+bag.crafting bwaui_panel_inventory 48x48@6
+bag.collections bwaui_panel_inventory 48x48@3
+bag.packs bwaui_panel_inventory 48x48@9
+
+# Money.
+credits bwaui_lib_icons 64x64@15
+cartel bwaui_lib_icons 64x64@17
+
+# The preview's buttons.
+plus bwaui_lib_icons 64x64@13
+minus bwaui_lib_icons 64x64@14
+turn.left bwaui_lib_icons 19x19@1
+turn.right bwaui_lib_icons 19x19@0
+weapon bwaui_lib_icons 64x64@4
+reset bwaui_lib_icons 16x18@0
+
+# The outfit list and the gear slots.
+eye bwaui_lib_icons 63x39@0
+pencil bwaui_lib_icons 64x64@5
+copy bwaui_lib_icons 25x25@2
+unify bwaui_lib_icons 25x25@0
+star bwaui_lib_icons 32x32@0
+star.on bwaui_lib_icons 32x32@1
+lock bwaui_lib_icons 64x64@21
+loadout bwaui_lib_icons 64x64@19
+
+# The header's emblem and the disciplines' roles.
+emblem.republic bwaui_layout_charactersheet 256x256@0
+emblem.empire bwaui_layout_charactersheet 256x256@1
+role.heal bwaui_layout_loadouts 128x128@0
+role.tank bwaui_layout_loadouts 128x128@1
+role.damage bwaui_layout_loadouts 128x128@2

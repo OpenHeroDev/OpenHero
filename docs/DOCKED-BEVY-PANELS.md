@@ -16,15 +16,31 @@ Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` sh
 
 `docks::modern_window_dock_frac` reads the live window bounds from `HudThread::window_hit_rects()` and subtracts four logical-pixel insets (`MODERN_WINDOW_INSET_LEFT = 18.0`, `MODERN_WINDOW_INSET_TOP = 62.0`, `MODERN_WINDOW_INSET_RIGHT = 26.0`, `MODERN_WINDOW_INSET_BOTTOM = 46.0`) to produce normalized screen fractions `[left, top, right, bottom]`.
 
-`DockedPanel` is SWTOR's `window_small` frame, which its inventory window uses, with the dark content box switched off. The title is black on the blue header. `ModernWindow` is SWTOR's `window` frame. Both share the same outline, but `ModernWindow` lays a dark strip for tabs over the header.
+`DockedPanel` is SWTOR's `window_small` frame, which its inventory window uses, with the dark content box switched off. The title is black on the blue header. `ModernWindow` is SWTOR's `window` frame. Both share the same outline, but `ModernWindow` lays a dark strip for tabs over the header. The character sheet uses `ModernWindow` without a title, as SWTOR's does, and has its own insets in `sheet_ui/layout.rs`.
 
 | Menu ID | Title | Shell size | Module | Notes |
 | --- | --- | --- | --- | --- |
 | `openhero_wardrobe` | `WARDROBE` | `1360x840` | `crates/openhero/src/flash/wardrobe_ui.rs` | Outfit slots, 3D preview, 5-column square style tiles with full-bleed icons and top-left uppercase titles, and garment dye controls. |
+| `openhero_character` | None | Fitted to the stage as it opens | `crates/openhero/src/flash/sheet_ui/` | The GEAR, OUTFITTER, COMBAT STYLE, LOADOUTS and COMPANION tabs, with the inventory panel or the ability tree and ability list on the right. |
+| `openhero_inventory` | `INVENTORY` | Fitted to the stage as it opens | `crates/openhero/src/flash/sheet_ui/` | The INVENTORY, MISSION ITEMS and CURRENCY panel alone. |
 | `openhero_save_game` | `SAVE GAME` | `640x560` | `crates/openhero/src/save_menu.rs` | Save slot creation and overwrite UI opened from the Escape menu `Save` button. |
 | `openhero_load_game` | `LOAD GAME` | `640x560` | `crates/openhero/src/save_menu.rs` | Save slot browser opened from the Escape menu `Load` button or Character Select `LOAD` button. |
 | `openhero_travel` | `SELECT MAP` | `860x620` | `crates/openhero/src/picker_dock.rs` | Searchable area picker for switching maps (`PickerDockState`). |
 | `openhero_spawner` | `SPAWN NPC` | `920x680` | `crates/openhero/src/picker_dock.rs` | Searchable NPC spawner menu (`PickerDockState`). |
+
+## Character sheet and inventory window
+
+These two windows replace SWTOR's own character sheet and inventory movies. `sheet_ui::set_open` opens and closes them, and only one of them is open at a time. The character sheet also closes the Wardrobe, because both show the 3D preview.
+
+- `layout.rs` holds every position in design units. One slot is 51 units wide and the next slot starts 60 units further. The body is 1550 by 790 units. A test compares the grid with SWTOR screenshots.
+- `draw.rs` draws the windows with the shared theme. The small icons come from SWTOR's atlases through `data/ui/sheet_icons.txt`. A piece written `WxH@n` is the movie's n-th region of that size, counted from 0.
+- `data.rs` reads the ability tree and writes the tooltips and the Details list.
+- `mod.rs` handles the mouse and the keyboard. It puts commands in `Overlay::local_commands` under the names SWTOR's movies use, so `drain_hud_commands` has one set of rules for both.
+- A drag that leaves the window is carried by the HUD's own dragger, so an item can be dropped on another HUD window or on the world.
+
+The character sheet and the inventory window leave the keyboard to the game, unless a text box is being typed in. Other custom windows take the keyboard while they are open.
+
+The ability records do not say which column of the tree an ability belongs in. `data::tree_places` infers the columns from a screenshot of the Vigilance tree.
 
 ## Shared Bevy UI theme
 

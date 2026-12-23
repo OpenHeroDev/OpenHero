@@ -41,6 +41,7 @@ mod panel_data;
 mod panels_sync;
 mod portraits;
 mod render;
+mod sheet_ui;
 mod sync;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
@@ -526,10 +527,16 @@ impl WindowRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn any_custom_open_or_focused(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|w| w.is_custom && (w.open || w.focused))
+        self.any_custom_open_besides(&[])
+    }
+
+    /// Whether a custom window other than those in `besides` is open.
+    pub(crate) fn any_custom_open_besides(&self, besides: &[&str]) -> bool {
+        self.entries.iter().any(|w| {
+            w.is_custom && (w.open || w.focused) && !besides.contains(&w.id.as_str())
+        })
     }
 
     #[allow(dead_code)]
@@ -820,11 +827,21 @@ pub(crate) struct Overlay {
     pub(super) alliance_open: bool,
     /// Window open flags for keyboard and menubar toggles.
     pub(super) char_sheet_open: bool,
-    /// Whether the player has opened the character sheet since this movie
-    /// started. The HUD's settle-time warm-up opens it for one frame by
-    /// itself; its preview is not drawn until the player has opened it.
-    pub(super) sheet_opened: bool,
     pub(super) inventory_open: bool,
+    /// A text box of the character sheet or the bag takes the keys.
+    pub(super) sheet_typing: bool,
+    /// An icon is being dragged from the character sheet or the bag.
+    pub(super) sheet_drag: bool,
+    /// The character sheet should show its COMBAT STYLE tab.
+    pub(super) sheet_styles_wanted: bool,
+    /// Commands the docked Bevy windows send, in SWTOR's own form. They run
+    /// with the movie's (`commands::drain_hud_commands`).
+    pub(super) local_commands: Vec<(String, Vec<flash_hud::Value>)>,
+    /// What the character sheet's numbers were last worked out from.
+    pub(super) sheet_inputs: Option<char_stats::Inputs>,
+    /// The currencies and the mission items last sent to the HUD.
+    pub(super) currencies: Vec<flash_hud::panels::CurrencyEntry>,
+    pub(super) mission_items: Vec<flash_hud::panels::ItemEntry>,
     pub(super) mission_log_open: bool,
     /// SWTOR's revive window, shown while the player is defeated.
     pub(super) death_window_open: bool,
@@ -887,6 +904,16 @@ pub(crate) struct Overlay {
     pub(super) frame_age_count: u32,
 }
 
+/// Opens or closes the character sheet window.
+pub(crate) fn set_character_sheet_open(o: &mut Overlay, open: bool) {
+    sheet_ui::set_open(o, sheet_ui::Which::Character, open);
+}
+
+/// Opens or closes the inventory window.
+pub(crate) fn set_inventory_open(o: &mut Overlay, open: bool) {
+    sheet_ui::set_open(o, sheet_ui::Which::Inventory, open);
+}
+
 impl Overlay {
     /// The id of the map page the player is on (`minimap::Page::id`), and
     /// whether it is a page inside another (an interior), once the area's
@@ -920,7 +947,7 @@ impl Overlay {
 
     /// Whether a text field of the HUD or the wardrobe takes the keys.
     pub(crate) fn typing(&self) -> bool {
-        self.wardrobe_typing || self.thread.text_focused()
+        self.wardrobe_typing || self.sheet_typing || self.thread.text_focused()
     }
 
     /// Open or close a HUD panel once its data has been sent, so the window's
@@ -932,9 +959,9 @@ impl Overlay {
     /// Closes the panels the galaxy map covers. The movie shuts its own
     /// windows as the map opens, without telling the host.
     fn close_panels_for_galaxy_map(&mut self) {
+        sheet_ui::set_open(self, sheet_ui::Which::Character, false);
+        sheet_ui::set_open(self, sheet_ui::Which::Inventory, false);
         for (open, event) in [
-            (&mut self.char_sheet_open, "onChangedCharacterSheetEnabled"),
-            (&mut self.inventory_open, "onChangedGuiInventoryEnabled"),
             (&mut self.abilities_open, "onChangedAbilityPageEnabled"),
             (&mut self.mission_log_open, "onChangedMissionLogEnabled"),
             (&mut self.map_open, "showWorldMap"),
@@ -1001,6 +1028,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
+            .init_resource::<sheet_ui::SheetState>()
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<galaxy_map_ui::GalaxyMapState>()
             .init_resource::<custom_menus::CustomMenusState>()
@@ -1062,6 +1090,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     wardrobe::drive,
                     wardrobe_ui::update,
+                    sheet_ui::update,
                     outfitter::sync,
                     worn_look::redress,
                 )

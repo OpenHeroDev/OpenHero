@@ -231,8 +231,12 @@ pub(crate) fn modern_window_shell_spec_at(
     }
 }
 
-/// The insets (left, top, right, bottom) of a window's frame.
-pub(crate) fn insets(_menu_id: &str) -> [f32; 4] {
+/// The insets (left, top, right, bottom) of a window's frame: the character
+/// sheet's has a strip for tabs in place of the title.
+pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
+    if menu_id == super::sheet_ui::CHARACTER_ID {
+        return super::sheet_ui::STRIP_INSETS;
+    }
     [
         MODERN_WINDOW_INSET_LEFT,
         MODERN_WINDOW_INSET_TOP,

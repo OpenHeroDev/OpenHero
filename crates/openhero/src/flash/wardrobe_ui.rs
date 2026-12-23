@@ -733,7 +733,7 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-fn load_icon(install: &tor_vfs::Install, icon: &str) -> Option<Image> {
+pub(super) fn load_icon(install: &tor_vfs::Install, icon: &str) -> Option<Image> {
     let path = format!("/resources/gfx/icons/{}.dds", icon.to_ascii_lowercase());
     let bytes = install.read(&path)?.ok()?;
     viewer::dds::image(&bytes).ok()

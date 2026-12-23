@@ -35,6 +35,9 @@ pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
     match id {
         WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
+        super::sheet_ui::CHARACTER_ID | super::sheet_ui::INVENTORY_ID => {
+            super::sheet_ui::shell_spec(id, saved_position)
+        }
         SAVE_GAME_ID => Some(modern_window_shell_spec_at(
             SAVE_GAME_ID,
             "SAVE GAME",
@@ -475,8 +478,10 @@ pub(crate) struct CustomMenusState {
     pub mod_bridge: ModUiBridge,
 }
 
-const BUILTIN_DOCKED_IDS: [&str; 5] = [
+const BUILTIN_DOCKED_IDS: [&str; 7] = [
     WARDROBE_ID,
+    super::sheet_ui::CHARACTER_ID,
+    super::sheet_ui::INVENTORY_ID,
     SAVE_GAME_ID,
     LOAD_GAME_ID,
     TRAVEL_ID,
@@ -485,6 +490,11 @@ const BUILTIN_DOCKED_IDS: [&str; 5] = [
 
 pub(crate) fn is_builtin_custom_menu(id: &str) -> bool {
     id == MOD_MANAGER_ID || BUILTIN_DOCKED_IDS.contains(&id)
+}
+
+/// Registers the built-in custom menus that are not registered yet.
+pub(super) fn register_builtins(o: &mut Overlay) {
+    ensure_registered(o, None);
 }
 
 fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
@@ -597,11 +607,10 @@ pub(super) fn sync_and_drain(
                 && let Some(pos) = parse_moved_payload(&ev.payload)
             {
                 state.docked_positions.insert(ev.menu_id.clone(), pos);
-                if let (Some(spec), Some(updated)) = (
-                    o.windows.custom_spec_mut(&ev.menu_id),
-                    docked_shell_spec(&ev.menu_id, Some(pos)),
-                ) {
-                    *spec = updated;
+                // Its size stays: the sheet and the bag are fitted to the
+                // screen as they open.
+                if let Some(spec) = o.windows.custom_spec_mut(&ev.menu_id) {
+                    spec.anchor = MenuAnchor::top_left(pos[0], pos[1]);
                 }
                 if o.windows.is_open(&ev.menu_id) {
                     o.windows.set_focused(&ev.menu_id, true);

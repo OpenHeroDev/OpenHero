@@ -144,7 +144,9 @@ pub(super) fn pointer(
         && picker.is_none()
         && enemy_list.is_none()
         && !overlay.typing()
-        && !overlay.windows.any_custom_open_or_focused();
+        // The character sheet and the bag leave the keys to the game, as
+        // SWTOR's own do.
+        && !overlay.windows.any_custom_open_besides(&super::sheet_ui::IDS);
     // Keys a test script pressed while a field has the focus went to the
     // field, as typed ones do: none waits to run later.
     if overlay.typing()
@@ -169,20 +171,7 @@ pub(super) fn pointer(
             overlay.schedule_panel_sync();
         };
         if keys.just_pressed(KeyCode::KeyC) || scripted(KeyCode::KeyC) {
-            overlay.char_sheet_open = !overlay.char_sheet_open;
-            let open = overlay.char_sheet_open;
-            overlay.sheet_opened |= open;
-            overlay.open_panel("onChangedCharacterSheetEnabled", vec![Value::Bool(open)]);
-            if let Some(ref mut vr) = cmd_ctx.virtual_room {
-                if overlay.char_sheet_open {
-                    vr.activate("rtt_csheet_pc", None, 1.0);
-                } else {
-                    vr.deactivate();
-                }
-            }
-            if overlay.char_sheet_open {
-                schedule_sync(&mut overlay);
-            }
+            super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Character);
         }
         // B also opens the inventory, unless the key scheme gives B to
         // another action (the action scheme frees the cursor with it).
@@ -194,12 +183,7 @@ pub(super) fn pointer(
             || (!b_taken && keys.just_pressed(KeyCode::KeyB))
             || scripted(KeyCode::KeyB)
         {
-            overlay.inventory_open = !overlay.inventory_open;
-            let open = overlay.inventory_open;
-            overlay.open_panel("onChangedGuiInventoryEnabled", vec![Value::Bool(open)]);
-            if overlay.inventory_open {
-                schedule_sync(&mut overlay);
-            }
+            super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Inventory);
         }
         if keys.just_pressed(KeyCode::KeyL) || scripted(KeyCode::KeyL) {
             overlay.mission_log_open = !overlay.mission_log_open;
@@ -329,8 +313,9 @@ pub(super) fn pointer(
         ]
         .into_iter()
         .any(|id| o.windows.is_open(id) && super::docks::modern_window_covers(o, id, nx, ny));
+    let in_sheet_dock = !modal_open && super::sheet_ui::covers(o, nx, ny);
     let in_dock =
-        in_menubar_dock || in_issue_dock || in_char_select_play_dock || in_modern_dock;
+        in_menubar_dock || in_issue_dock || in_char_select_play_dock || in_modern_dock || in_sheet_dock;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -440,7 +425,8 @@ pub(super) fn pointer(
             .mouse(flash_hud::Mouse::Wheel(f64::from(wheel.delta.y)));
     }
     // The world gets the mouse back once every button is up.
-    game.hud_pointer = over;
+    // Nor does it get a drag that began in the character sheet or the bag.
+    game.hud_pointer = over || o.sheet_drag;
     if !mouse.pressed(MouseButton::Left)
         && !mouse.pressed(MouseButton::Right)
         && !mouse.pressed(MouseButton::Middle)
@@ -462,10 +448,6 @@ pub(super) fn reconcile_shipped_windows(
         .reconcile_shipped_escape("__shipped:game_options", o.game_options_open);
     o.windows
         .reconcile_shipped_escape("__shipped:prefs", g.flash_prefs_open);
-    o.windows
-        .reconcile_shipped_escape("__shipped:char_sheet", o.char_sheet_open);
-    o.windows
-        .reconcile_shipped_escape("__shipped:inventory", o.inventory_open);
     o.windows
         .reconcile_shipped_escape("__shipped:abilities", o.abilities_open);
     o.windows
@@ -559,7 +541,7 @@ pub(super) fn escape(
     let o = &mut *overlay;
     // When a Flash TextInput/SearchBar or Bevy Wardrobe text box holds focus,
     // Escape blurs the field instead of closing the window.
-    if o.wardrobe_typing || o.thread.text_focused() {
+    if o.typing() {
         return;
     }
     let g = &mut *game;
@@ -586,16 +568,6 @@ pub(super) fn escape(
                 o.prefs_open = false;
                 o.thread
                     .invoke("onChangedPreferencesWindowEnabled", vec![Value::Bool(false)]);
-            }
-            "__shipped:char_sheet" => {
-                o.char_sheet_open = false;
-                o.thread
-                    .invoke("onChangedCharacterSheetEnabled", vec![Value::Bool(false)]);
-            }
-            "__shipped:inventory" => {
-                o.inventory_open = false;
-                o.thread
-                    .invoke("onChangedGuiInventoryEnabled", vec![Value::Bool(false)]);
             }
             "__shipped:abilities" => {
                 o.abilities_open = false;
@@ -781,7 +753,7 @@ pub(super) fn forward_keyboard(
         }
         let focus_active = overlay.typing()
             || game.flash_prefs_open
-            || overlay.windows.any_custom_open_or_focused();
+            || overlay.windows.any_custom_open_besides(&super::sheet_ui::IDS);
         let desc = bevy_key_to_ruffle(ev.key_code).filter(|_| {
             focus_active
                 || matches!(

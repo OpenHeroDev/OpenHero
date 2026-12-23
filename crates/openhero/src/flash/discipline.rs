@@ -524,6 +524,173 @@ pub(super) fn ability_tree_answers(
     Some(out)
 }
 
+/// A combat style the character has, for the character sheet window.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct StyleRow {
+    pub id: u64,
+    pub name: String,
+    pub active: bool,
+}
+
+/// One of the played style's disciplines.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DisciplineRow {
+    pub id: u64,
+    pub name: String,
+    /// What it does, such as "Damage Over Time + Melee".
+    pub line: String,
+    /// 2 is healer, 3 is tank and 4 is damage.
+    pub role: i64,
+    pub active: bool,
+}
+
+/// One level of a discipline's ability tree.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct TreeRow {
+    pub level: i64,
+    /// The abilities the discipline gives at this level.
+    pub granted: Vec<u64>,
+    /// The abilities offered at this level, one of which is picked.
+    pub choices: Vec<u64>,
+    /// The place of the picked one in `choices`.
+    pub picked: usize,
+}
+
+/// What the COMBAT STYLE tab shows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct StyleSheet {
+    /// The styles the character has: one, or two.
+    pub styles: Vec<StyleRow>,
+    /// The styles they could take as a second one, while they have none.
+    pub offered: Vec<StyleRow>,
+    pub disciplines: Vec<DisciplineRow>,
+    /// The played discipline's levels, highest first.
+    pub tree: Vec<TreeRow>,
+}
+
+/// The COMBAT STYLE tab for a character of `class` fighting as `chosen`.
+/// `None` while the install is still being read.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn style_sheet(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    class: &str,
+    chosen: input::options::Discipline,
+    second_style: Option<&str>,
+    second_style_unlocked: bool,
+    slots: &[u8; 8],
+) -> Option<StyleSheet> {
+    let data = data(install, catalog)?;
+    let mut out = StyleSheet::default();
+    let mut keys = styles_of(&data.roster, class);
+    if !keys.contains(&chosen.advanced) {
+        keys.insert(0, chosen.advanced);
+    }
+    for key in keys {
+        let Some(style) = advanced_for_style(&data.roster, key)
+            .filter(|a| a.fqn == format!("class.pc.advanced.{}", record_key(key)))
+        else {
+            continue;
+        };
+        let row = StyleRow {
+            id: style.id,
+            name: style.display_name.clone(),
+            active: key == chosen.advanced,
+        };
+        if row.active || second_style == Some(key) {
+            out.styles.push(row);
+        } else if second_style.is_none() && second_style_unlocked {
+            out.offered.push(row);
+        }
+    }
+    let prefix = format!("dis.{}.", chosen.advanced);
+    let played = swtor_world::conditions::discipline_record(chosen.advanced, chosen.key);
+    let mut list: Vec<_> = data
+        .roster
+        .disciplines
+        .iter()
+        .filter(|d| d.fqn.starts_with(&prefix))
+        .collect();
+    // Tanks, then healers, then damage, as the game lists them.
+    list.sort_by_key(|d| match d.role {
+        Some(3) => 0,
+        Some(2) => 1,
+        _ => 2,
+    });
+    out.disciplines = list
+        .iter()
+        .map(|d| DisciplineRow {
+            id: d.id,
+            name: d.display_name.clone(),
+            line: data.lines.get(&d.fqn).cloned().unwrap_or_default(),
+            role: d.role.unwrap_or(4),
+            active: d.fqn == played,
+        })
+        .collect();
+    if let Some(d) = list.iter().find(|d| d.fqn == played) {
+        let levels = |fields: &fmt_swtor::gom::fields::Fields| -> Vec<(u64, i64)> {
+            swtor_world::loadout::entries(fields)
+                .iter()
+                .filter_map(|e| Some((e.id, e.level?)))
+                .collect()
+        };
+        let own: Vec<_> = d
+            .ability_package_ids
+            .iter()
+            .filter_map(|id| catalog.fields_and_name_by_id(install, *id).ok())
+            .flat_map(|(_, fields)| levels(&fields))
+            .collect();
+        out.tree = tree_rows(d, slots, &own);
+    }
+    Some(out)
+}
+
+/// The levels the ability tree shows: a discipline is chosen well before its
+/// first row, and no character passes level 80.
+const TREE_LEVELS: std::ops::RangeInclusive<i64> = 15..=80;
+
+/// A discipline's levels, highest first, from the abilities its own packages
+/// teach, each with its level.
+fn tree_rows(
+    d: &swtor_world::classes::Discipline,
+    slots: &[u8; 8],
+    own: &[(u64, i64)],
+) -> Vec<TreeRow> {
+    let mut rows = std::collections::BTreeMap::<i64, TreeRow>::new();
+    let choices: std::collections::HashSet<u64> =
+        d.utility_bit_to_unlocked_asset.values().copied().collect();
+    for (id, level) in own {
+        if !TREE_LEVELS.contains(level) || choices.contains(id) {
+            continue;
+        }
+        let row = rows.entry(*level).or_default();
+        if !row.granted.contains(id) {
+            row.granted.push(*id);
+        }
+    }
+    for (tier, (level, bits)) in d.unlock_level_to_utility_choices.iter().enumerate() {
+        let row = rows.entry(*level).or_default();
+        row.choices = bits
+            .iter()
+            .take(3)
+            .filter_map(|bit| d.utility_bit_to_unlocked_asset.get(bit).copied())
+            .collect();
+        let slot = usize::from(slots.get(tier).copied().unwrap_or(u8::MAX));
+        row.picked = if slot < bits.len() {
+            slot
+        } else {
+            d.unlock_level_to_default_utility_bit
+                .get(level)
+                .and_then(|default| bits.iter().position(|bit| bit == default))
+                .unwrap_or(0)
+        };
+    }
+    rows.into_iter()
+        .rev()
+        .map(|(level, row)| TreeRow { level, ..row })
+        .collect()
+}
+
 /// `getsDisciplineModifyStatus`' answer: the status of each change (the
 /// discipline, its utilities, its combat style) and the error text for one
 /// that cannot be made. Every entry is `DISMODIFYSTATUS_OK` (2) with an

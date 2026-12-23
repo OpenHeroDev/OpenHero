@@ -1344,6 +1344,37 @@ impl PlayerInventory {
         true
     }
 
+    /// Sorts the bag as the Sort By menu asks (`cmdRequestInventorySort`):
+    /// 0 closes the gaps, 1 and 2 go by quality, 3 and 4 by value, and 5 and
+    /// 6 by quantity. The first of each pair puts the highest first. False
+    /// for any other number.
+    pub fn sort_bag(&mut self, order: u32) -> bool {
+        if order > 6 {
+            return false;
+        }
+        let mut items: Vec<ItemEntry> =
+            self.bag.iter_mut().filter_map(Option::take).collect();
+        let key = |item: &ItemEntry| -> u64 {
+            let count = u64::from(item.stack_count.max(1));
+            match order {
+                1 | 2 => u64::from(item.quality),
+                3 | 4 => u64::from(self.sell_value_of(item)) * count,
+                _ => count,
+            }
+        };
+        match order {
+            0 => {}
+            // Equal items keep the order they had.
+            1 | 3 | 5 => items.sort_by_key(|item| std::cmp::Reverse(key(item))),
+            _ => items.sort_by_key(key),
+        }
+        for (slot, item) in self.bag.iter_mut().zip(items) {
+            *slot = Some(item);
+        }
+        self.dirty = true;
+        true
+    }
+
     /// Equip an item from a 1-based bag slot into a 1-based equipment slot (`1..=15`).
     pub fn equip_from_bag(&mut self, bag_slot: u32, equip_slot: u32) -> bool {
         let Some(bag_idx) = bag_slot.checked_sub(1).map(|i| i as usize) else {
@@ -1826,6 +1857,40 @@ mod tests {
             slot.get_or_insert_with(ItemEntry::default);
         }
         assert_eq!(inv.put_in_bag(ItemEntry::default(), None), None);
+    }
+
+    #[test]
+    fn the_sort_menu_orders_the_bag_and_loses_nothing() {
+        let mut inventory = PlayerInventory::default();
+        inventory.bag = std::array::from_fn(|_| None);
+        let item = |id, quality, stack_count, item_rating| ItemEntry {
+            id,
+            quality,
+            stack_count,
+            item_rating,
+            ..Default::default()
+        };
+        inventory.bag[2] = Some(item(1, 2, 5, 1));
+        inventory.bag[5] = Some(item(2, 4, 1, 100));
+        inventory.bag[9] = Some(item(3, 2, 9, 1));
+        let ids = |inv: &PlayerInventory| -> Vec<u32> {
+            inv.bag.iter().flatten().map(|i| i.id).collect()
+        };
+        for (order, want) in [
+            (0, [1, 2, 3]),
+            (1, [2, 1, 3]),
+            (2, [1, 3, 2]),
+            (3, [2, 3, 1]),
+            (4, [1, 3, 2]),
+            (5, [3, 1, 2]),
+            (6, [2, 1, 3]),
+        ] {
+            assert!(inventory.sort_bag(order));
+            assert_eq!(ids(&inventory), want, "order {order}");
+            assert!(inventory.bag[..3].iter().all(Option::is_some), "no gaps");
+        }
+        assert!(!inventory.sort_bag(7));
+        assert_eq!(ids(&inventory).len(), 3);
     }
 
     #[test]

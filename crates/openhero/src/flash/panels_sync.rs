@@ -863,7 +863,7 @@ pub(super) fn sync_panels(
                 Value::Number(credits as f64),
             ],
         );
-        overlay.thread.set_currencies(vec![
+        let currencies = vec![
             flash_hud::panels::CurrencyEntry {
                 id: 9501,
                 name: "Tech Fragments".to_string(),
@@ -886,7 +886,9 @@ pub(super) fn sync_panels(
                 current_weekly: 0,
                 order: 2,
             },
-        ]);
+        ];
+        overlay.currencies.clone_from(&currencies);
+        overlay.thread.set_currencies(currencies);
         overlay
             .thread
             .invoke("setMaxPermittedQuickslotIndex", vec![Value::Number(72.0)]);
@@ -1691,6 +1693,7 @@ pub(super) fn sync_panels(
                     armory.tables.at(Kind::Healing, key, at).map(|v| v as f64);
             }
             let rated = super::char_stats::numbers(&inputs);
+            overlay.sheet_inputs = Some(inputs);
             let [damage_tooltip, survivability_tooltip, support_tooltip, item_rating_tooltip] =
                 super::char_stats::tooltips(&inputs, avg_rating);
             let player_weight = crate::armory::player_armor_weight(

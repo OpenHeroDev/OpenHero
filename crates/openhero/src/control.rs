@@ -1187,19 +1187,11 @@ fn poll_control(
                             true
                         }
                         "character" | "character_sheet" => {
-                            o.char_sheet_open = open;
-                            o.sheet_opened |= open;
-                            o.thread.invoke(
-                                "onChangedCharacterSheetEnabled",
-                                vec![flash_hud::Value::Bool(open)],
-                            );
+                            crate::flash::set_character_sheet_open(o, open);
                             true
                         }
                         "inventory" | "bags" => {
-                            o.thread.invoke(
-                                "onChangedGuiInventoryEnabled",
-                                vec![flash_hud::Value::Bool(open)],
-                            );
+                            crate::flash::set_inventory_open(o, open);
                             true
                         }
                         "missions" | "mission_log" => {
