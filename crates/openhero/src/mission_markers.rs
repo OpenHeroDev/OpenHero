@@ -318,6 +318,7 @@ pub(crate) fn sync_phase_visibility(
         ),
     >,
     aliases: Option<Res<viewer_bodies::SpeakerAliases>>,
+    cutscene: Option<Res<viewer::state::CutsceneState>>,
     mut last: Local<Option<(sim::quests::Log, usize, usize, usize, u64, u64)>>,
     mut scratch: Local<(
         HashSet<String>,
@@ -692,6 +693,16 @@ pub(crate) fn sync_phase_visibility(
         &last_cast.as_ref().expect("just populated").2
     });
     for (entity, skinned, unit, mut shown) in &mut bodies {
+        // A scene decides itself whether the bodies it has placed are seen.
+        // The inquisitor's opening uses the area's own apprentices, which the
+        // mission otherwise hides.
+        if cast.is_some()
+            && cutscene
+                .as_ref()
+                .is_some_and(|c| c.saved_npcs.contains_key(&entity))
+        {
+            continue;
+        }
         if let Some(cast_set) = cast
             && let Some(spawner) = skinned.and_then(|s| s.spawner.as_deref())
             && cast_set.contains(&spawner.to_ascii_lowercase())
