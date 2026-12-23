@@ -19,6 +19,7 @@ use swtor_world::spawners::{Spawner, area_spawners_with_problems};
 use tor_vfs::Install;
 
 const TYTHON_BLOCKOUT: &str = "4611686019869492753";
+const KORRIBAN: &str = "4611686022825732973";
 const ORD_RESIZE: &str = "4611686019802843831";
 
 /// Runs `--all` or a single numbered trace (`1..=3`).
@@ -37,12 +38,12 @@ pub fn run(install: &Install, which: Option<u8>, lang: &str) {
     let missions = Missions::load(install, &catalog, lang);
 
     let targets: Vec<u8> = match which {
-        Some(n @ 1..=3) => vec![n],
+        Some(n @ 1..=4) => vec![n],
         Some(other) => {
-            eprintln!("unknown trace {other}; expected 1..=3 or --all");
+            eprintln!("unknown trace {other}; expected 1..=4 or --all");
             std::process::exit(2);
         }
-        None => vec![1, 2, 3],
+        None => vec![1, 2, 3, 4],
     };
 
     for trace in targets {
@@ -55,6 +56,9 @@ pub fn run(install: &Install, which: Option<u8>, lang: &str) {
             ),
             3 => trace_3_ord_mantell_skirmish(
                 install, &catalog, &factions, &matrix, &tables, &keys, &practice,
+            ),
+            4 => trace_4_spindralls_acolytes(
+                install, &catalog, &factions, &tables, &keys, &practice, &missions,
             ),
             _ => unreachable!(),
         }
@@ -263,6 +267,84 @@ fn trace_1_tython_gnarls_cave(
         callef_fight.max_hp / 100,
         callef_fight.level
     );
+}
+
+/// The three waves of acolytes in Spindrall's chamber: who they are to the
+/// player, and which quest steps show and target them.
+fn trace_4_spindralls_acolytes(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    factions: &FactionTable,
+    tables: &Tables,
+    keys: &Keys,
+    practice: &Practice,
+    missions: &Missions,
+) {
+    const QUEST: &str = "qst.location.korriban.class.sith_sorcerer.of_mind_and_matter";
+    let (_area, spawners, _problems) = area_spawners_with_problems(install, KORRIBAN)
+        .unwrap_or_else(|e| panic!("failed to load {KORRIBAN}: {e}"));
+    let mission = missions
+        .iter()
+        .find(|m| m.name == QUEST)
+        .unwrap_or_else(|| panic!("no mission {QUEST}"));
+    let mut seen = BTreeSet::new();
+    for spn in &spawners {
+        let Some(enc) = spn.encounter.as_ref().filter(|e| e.fqn.contains("spindralls_acolytes"))
+        else {
+            continue;
+        };
+        let (rec, npc, _fight) =
+            try_resolve_spawner_npc(install, catalog, spn, tables, keys, practice)
+                .unwrap_or_else(|| panic!("failed to resolve {}", spn.fqn));
+        if !seen.insert((enc.fqn.clone(), rec.clone())) {
+            continue;
+        }
+        let facts = catalog
+            .fields_by_name(install, &enc.fqn)
+            .map(|f| fmt_swtor::gom::known::Encounter::from_fields(&f))
+            .unwrap_or_default();
+        let hostile = npc.faction.is_some_and(|f| factions.is_hostile_to(f, true));
+        let name = npc
+            .faction
+            .and_then(|f| factions.packages.get(&f))
+            .map_or("none", |p| p.name.as_str());
+        println!(
+            "{} | {} | faction {name} hostile {hostile} aggressive {:?} aggro {:?} max alive {:?} delay {:?} world mob {}",
+            enc.fqn.rsplit('.').next().unwrap_or_default(),
+            rec.rsplit('.').next().unwrap_or_default(),
+            npc.aggressive,
+            npc.aggro_package,
+            facts.max_alive,
+            facts.pull_delay_ms(),
+            facts.world_mob,
+        );
+        let mut log = sim::quests::Log::default();
+        println!("  no quest: spawner {:?} encounter {:?}", missions.phase(&spn.fqn, &log), missions.phase(&enc.fqn, &log));
+        log.take(mission.id);
+        for step in 1..=10 {
+            log.set_step(mission.id, step);
+            println!(
+                "  step {step}: spawner {:?} encounter {:?} target {}",
+                missions.phase(&spn.fqn, &log),
+                missions.phase(&enc.fqn, &log),
+                missions.current_kill_target(&log, &enc.fqn)
+                    || missions.current_kill_target(&log, &spn.fqn),
+            );
+        }
+    }
+    // A friendly unit cannot fight the player whatever its hostile mark says;
+    // under `hostile1`, the faction a mission's target joins, it can.
+    let hostile1 = factions.by_name("hostile1").map(|p| p.id);
+    let friendly = factions.by_name("friendly").map(|p| p.id);
+    let mut world = World::default();
+    world.factions = build_faction_matrix(factions, true);
+    let player = Unit::new(demo::PLAYER, 10_000, [0, 0, 0], false);
+    let mut acolyte = Unit::new(EntityId(2), 10_000, [100, 0, 0], true);
+    acolyte.faction_id = friendly;
+    assert!(!world.opposes(&player, &acolyte));
+    acolyte.faction_id = hostile1;
+    assert!(world.opposes(&player, &acolyte));
+    println!("[trace 4] PASS");
 }
 
 fn trace_2_tython_staged_skirmish(

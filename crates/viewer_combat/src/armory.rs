@@ -3774,7 +3774,13 @@ pub fn arm_area_enemies(
             let npc_proto = npc_fields
                 .as_ref()
                 .map(fmt_swtor::gom::known::Npc::from_fields);
-            let effective_faction = faction_override.or_else(|| npc_proto.as_ref().and_then(|n| n.faction));
+            let own_faction =
+                faction_override.or_else(|| npc_proto.as_ref().and_then(|n| n.faction));
+            let effective_faction = if forced || is_mission_foe {
+                mission_foe_faction(&armory.factions, own_faction, empire_player)
+            } else {
+                own_faction
+            };
             let has_combat_reason = faction_override.is_some()
                 || effective_faction.is_some_and(|fid| {
                     has_opposing_spawner_within_45m(
@@ -4075,31 +4081,99 @@ pub fn arm_area_enemies(
     }
 }
 
+/// The faction a mission's target fights the player under. The sim asks the
+/// faction table who is an enemy, so a target whose own faction is friendly
+/// could neither attack the player nor be attacked. Such a target joins the
+/// game's plain `hostile1` faction (inferred: the game's encounter scripts
+/// change the faction on its server).
+fn mission_foe_faction(
+    factions: &fmt_swtor::gom::known::FactionTable,
+    own: Option<i64>,
+    empire_player: bool,
+) -> Option<i64> {
+    match own {
+        Some(f) if factions.is_hostile_to(f, empire_player) => own,
+        // No faction at all: the unit's own hostile mark decides.
+        None => None,
+        Some(_) => factions.by_name("hostile1").map(|p| p.id),
+    }
+}
+
+/// Turns an armed but peaceful unit on the player, once a mission's step has
+/// the player defeat it.
+fn turn_on_player(unit: &mut sim::Unit, faction: Option<i64>) {
+    unit.faction_id = faction;
+    unit.hostile = true;
+    unit.alignment = sim::Alignment::Mob;
+    if let Some(brain) = &mut unit.brain {
+        brain.pull_delay_ms = 0;
+        brain.add_threat(crate::PLAYER, 1);
+    }
+}
+
 /// Arms the peaceful mission targets ([`PendingAreaEnemies::dormant`])
 /// whose task has come up: the game's encounter scripts turn them on the
 /// player when the step that has them defeated starts (Callef once his
 /// conversation moves "Attack of the Flesh Raiders" to "Defeat Callef").
 /// Looked at again whenever the log changes.
 pub fn wake_mission_targets(
-    game: Res<Game>,
+    mut game: ResMut<Game>,
+    armory: Option<Res<Armory>>,
     mut pending: Option<ResMut<PendingAreaEnemies>>,
     mut index: ResMut<crate::QuestIndex>,
-    mut last: Local<Option<(sim::quests::Log, usize)>>,
+    mut last: Local<Option<(sim::quests::Log, usize, usize)>>,
 ) {
-    let Some(pending) = pending.as_deref_mut() else {
+    let (Some(pending), Some(armory)) = (pending.as_deref_mut(), armory) else {
         return;
     };
-    if pending.dormant.is_empty()
-        || game.talk.is_some()
-        || last
-            .as_ref()
-            .is_some_and(|(l, n)| *l == game.world.quests && *n == pending.dormant.len())
+    if game.talk.is_some()
+        || last.as_ref().is_some_and(|(l, n, f)| {
+            *l == game.world.quests
+                && *n == pending.dormant.len()
+                && *f == game.foe_spawners.len()
+        })
     {
         return;
     }
     let Some(missions) = index.loaded() else {
         return;
     };
+    // The ones already armed as peaceful, because an enemy of theirs stood
+    // near: they turn where they stand.
+    let empire_player = game.world.factions.empire_player;
+    let turned: Vec<(play::EntityId, String)> = {
+        let g = &*game;
+        g.world
+            .units
+            .iter()
+            .chain(&g.phased_units)
+            .filter(|u| u.brain.is_some() && !u.hostile && u.alive())
+            .filter_map(|u| {
+                let (spawner, encounter) = g.foe_spawners.get(&u.id)?;
+                let record = g.foe_records.get(&u.id);
+                [Some(spawner), encounter.as_ref(), record]
+                    .into_iter()
+                    .flatten()
+                    .any(|n| missions.current_kill_target(&g.world.quests, n))
+                    .then(|| (u.id, spawner.clone()))
+            })
+            .collect()
+    };
+    for (id, spawner) in turned {
+        info!("foes: {spawner} turns on the player");
+        game.npc_attitudes.insert(spawner, (true, true));
+        let g = &mut *game;
+        if let Some(u) = g
+            .world
+            .units
+            .iter_mut()
+            .chain(&mut g.phased_units)
+            .find(|u| u.id == id)
+        {
+            let faction = mission_foe_faction(&armory.factions, u.faction_id, empire_player);
+            turn_on_player(u, faction);
+        }
+    }
     let log = &game.world.quests;
     let (wake, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut pending.dormant)
         .into_iter()
@@ -4109,7 +4183,11 @@ pub fn wake_mission_targets(
                 .any(|n| !n.is_empty() && missions.current_kill_target(log, n))
         });
     pending.dormant = keep;
-    *last = Some((game.world.quests.clone(), pending.dormant.len()));
+    *last = Some((
+        game.world.quests.clone(),
+        pending.dormant.len(),
+        game.foe_spawners.len(),
+    ));
     for (entity, spawner, _) in wake {
         info!("foes: {} is now a mission's target", spawner.fqn);
         pending.forced.insert(entity);
@@ -6355,5 +6433,50 @@ mod script_selection_tests {
             "expected wall occlusion to reduce attenuation: clear={clear_atten}, occluded={occluded_atten}"
         );
         assert!(occluded_atten > 0.1, "occluded sound should remain audible");
+    }
+}
+
+#[cfg(test)]
+mod mission_foe_tests {
+    use super::*;
+    use fmt_swtor::gom::known::{FactionAttitude, FactionPackage, FactionTable};
+
+    fn package(id: i64, name: &str, empire: FactionAttitude) -> (i64, FactionPackage) {
+        let package = FactionPackage {
+            id,
+            name: name.into(),
+            republic_attitude: Some(empire),
+            empire_attitude: Some(empire),
+            opposing_factions: Default::default(),
+            defended_factions: Default::default(),
+            deal_real_damage_to_npcs: false,
+        };
+        (id, package)
+    }
+
+    #[test]
+    fn a_friendly_mission_target_and_the_player_can_fight() {
+        let table = FactionTable {
+            packages: [
+                package(1, "friendly", FactionAttitude::Friendly),
+                package(2, "hostile1", FactionAttitude::Hostile),
+                package(3, "hostile2", FactionAttitude::Hostile),
+            ]
+            .into(),
+        };
+        assert_eq!(mission_foe_faction(&table, Some(1), true), Some(2));
+        assert_eq!(mission_foe_faction(&table, Some(3), true), Some(3));
+        assert_eq!(mission_foe_faction(&table, None, true), None);
+
+        let mut world = sim::World::default();
+        populate_world_factions(&mut world, &table, true);
+        let player = sim::Unit::new(crate::PLAYER, 100, [0; 3], false);
+        let mut foe = sim::Unit::new(play::EntityId(9), 100, [100, 0, 0], false);
+        foe.faction_id = Some(1);
+        foe.alignment = sim::Alignment::FriendlyPop;
+        assert!(!world.opposes(&foe, &player));
+        let faction = mission_foe_faction(&table, foe.faction_id, true);
+        turn_on_player(&mut foe, faction);
+        assert!(world.opposes(&foe, &player) && world.opposes(&player, &foe));
     }
 }
