@@ -5,7 +5,8 @@
 //!
 //! Each run gets a folder where stdout/stderr are mirrored to `log.txt`, and a
 //! Rust panic, fatal OS signal (`SIGSEGV`, `SIGABRT`, `SIGBUS`, `SIGFPE`,
-//! `SIGILL`), or lost render device writes `crash.txt` with the message,
+//! `SIGILL`), lost render device, or fatal render error (out of memory,
+//! validation or internal) writes `crash.txt` with the message,
 //! backtrace, build and machine facts, and gameplay breadcrumbs, and updates
 //! `latest-crash.txt` in the parent `runs` directory. A clean exit writes
 //! `ended`; an interactive player run writes `player`, so the next launch can
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+use bevy::render::error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy};
 
 /// The panic or signal report written inside a run's folder.
 pub const CRASH: &str = "crash.txt";
@@ -245,6 +247,8 @@ fn tell_player() {
 
 /// Replaces Bevy's lost-device callback so a GPU driver hang records the
 /// reason in `crash.txt` and exits cleanly instead of panicking silently.
+/// Bevy's default handler for other render errors quits without a report, so
+/// it is replaced as well (`on_render_error`).
 pub struct DeviceLostPlugin;
 
 impl Plugin for DeviceLostPlugin {
@@ -256,6 +260,7 @@ impl Plugin for DeviceLostPlugin {
     fn finish(&self, app: &mut App) {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app.add_systems(bevy::render::RenderStartup, watch_device);
+            app.insert_resource(RenderErrorHandler(on_render_error));
         }
     }
 }
@@ -282,25 +287,70 @@ fn end_on_lost_device(mut exit: MessageWriter<AppExit>, mut ended: Local<bool>) 
     };
     *ended = true;
     bevy::log::error!("the render device was lost, so OpenHero ends");
+    write_render_crash(&lost_line(&reason));
+    tell_player();
+    exit.write(AppExit::error());
+}
+
+/// Writes `crash.txt` for a fault of the renderer, unless this run already
+/// has one.
+fn write_render_crash(message: &str) {
     let hooked = HOOKED.try_lock().ok().and_then(|h| h.clone());
     if let Some((folder, facts)) = hooked
         && !folder.join(CRASH).exists()
     {
         let thread = std::thread::current();
-        if let Err(error) = write_crash(
+        match write_crash(
             &folder,
-            &lost_line(&reason),
+            message,
             "the render device",
             thread.name().unwrap_or("unnamed"),
             "",
             &facts,
             crumbs().as_ref(),
         ) {
-            bevy::log::error!("cannot write {}: {error}", folder.join(CRASH).display());
+            Ok(()) => {
+                bevy::log::error!("crash report written to {}", folder.join(CRASH).display());
+            }
+            Err(error) => {
+                bevy::log::error!("cannot write {}: {error}", folder.join(CRASH).display());
+            }
         }
     }
-    tell_player();
-    exit.write(AppExit::error());
+}
+
+/// The report's line for a render error. Bevy leaves the description of an
+/// out-of-memory error empty, so its source is used instead.
+fn render_error_line(ty: ErrorType, description: &str, source: Option<&str>) -> String {
+    let detail = [Some(description), source]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .unwrap_or("(no details)");
+    format!("render error ({ty:?}): {detail}")
+}
+
+/// Writes `crash.txt` for a fatal render error and ends the program. Bevy
+/// calls this every frame until the program has ended.
+fn on_render_error(
+    error: &RenderError,
+    main_world: &mut World,
+    _render_world: &mut World,
+) -> RenderErrorPolicy {
+    if matches!(error.ty, ErrorType::DeviceLost) {
+        // `end_on_lost_device` writes the report and ends the program.
+        lose_device(error.description.clone());
+        return RenderErrorPolicy::StopRendering;
+    }
+    let source = error.source.as_ref().map(|source| source.to_string());
+    write_render_crash(&render_error_line(
+        error.ty,
+        &error.description,
+        source.as_deref(),
+    ));
+    main_world.write_message(AppExit::error());
+    RenderErrorPolicy::StopRendering
 }
 
 /// Message shown when only a CPU software renderer is available.
@@ -1086,6 +1136,52 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("INFO test line"));
         assert!(text.contains("ERROR urgent line"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn render_error_line_falls_back_to_the_source() {
+        assert_eq!(
+            render_error_line(ErrorType::Validation, " bad bind group ", Some("source")),
+            "render error (Validation): bad bind group"
+        );
+        assert_eq!(
+            render_error_line(ErrorType::OutOfMemory, "", Some("Out of Memory")),
+            "render error (OutOfMemory): Out of Memory"
+        );
+        assert_eq!(
+            render_error_line(ErrorType::Internal, "", None),
+            "render error (Internal): (no details)"
+        );
+    }
+
+    #[test]
+    fn render_error_writes_one_report_and_ends_the_program() {
+        let root =
+            std::env::temp_dir().join(format!("openhero-render-error-test-{}", std::process::id()));
+        let run = root.join("0001-1");
+        std::fs::create_dir_all(&run).unwrap();
+        *HOOKED.lock().unwrap() = Some((run.clone(), "test facts\n".into()));
+        let mut main_world = World::new();
+        main_world.init_resource::<Messages<AppExit>>();
+        let error = RenderError {
+            ty: ErrorType::Validation,
+            description: "bad bind group".into(),
+            source: None,
+        };
+        for _ in 0..2 {
+            let policy = on_render_error(&error, &mut main_world, &mut World::new());
+            assert!(matches!(policy, RenderErrorPolicy::StopRendering));
+        }
+        *HOOKED.lock().unwrap() = None;
+        let text = std::fs::read_to_string(run.join(CRASH)).unwrap();
+        assert_eq!(
+            text.matches("render error (Validation): bad bind group")
+                .count(),
+            1
+        );
+        assert!(text.contains("test facts"));
+        assert!(!main_world.resource::<Messages<AppExit>>().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
