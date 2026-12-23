@@ -1025,8 +1025,6 @@ pub struct PrefsDockState {
     pub menubar_page_active: bool,
     pub testing_page_active: bool,
     pub rect: Option<[f32; 4]>,
-    pub char_sheet_open: bool,
-    pub char_sheet_rect: Option<[f32; 4]>,
     pub char_select_play_rect: Option<[f32; 4]>,
 }
 
@@ -1042,117 +1040,6 @@ fn transform_bounds_to_pixels(
         p1.x.to_pixels() as f32,
         p1.y.to_pixels() as f32,
     ]
-}
-
-fn find_rtt_clip_recursive<'gc>(
-    dobj: crate::display_object::DisplayObject<'gc>,
-    activation: &mut Avm1Activation<'_, 'gc>,
-    rtt_name: &str,
-) -> Option<crate::display_object::DisplayObject<'gc>> {
-    use crate::display_object::{TDisplayObject as _, TDisplayObjectContainer as _};
-    if !dobj.visible() {
-        return None;
-    }
-    if let Some(obj) = dobj.object1()
-        && let Ok(rtt_val) = obj.get(AvmString::new_utf8(activation.gc(), "_rtt"), activation)
-        && let Ok(rtt_s) = rtt_val.coerce_to_string(activation)
-        && rtt_s.to_utf8_lossy() == rtt_name
-    {
-        return Some(dobj);
-    }
-    if let Some(container) = dobj.as_container() {
-        for child in container.iter_render_list() {
-            if let Some(found) = find_rtt_clip_recursive(child, activation, rtt_name) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-fn find_character_sheet_rect<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> Option<[f32; 4]> {
-    use crate::display_object::{TDisplayObject as _, TDisplayObjectContainer as _};
-    let root = activation.context.stage.root_clip()?.as_container()?;
-    let mut found_layout = None;
-    for child in root.iter_render_list() {
-        if !child.visible() {
-            continue;
-        }
-        let Some(raw_name) = child.name() else {
-            continue;
-        };
-        let name = raw_name.to_utf8_lossy();
-        if !name.starts_with("panelwindow") {
-            continue;
-        }
-        // Walk `panelwindow -> windowContainer -> window -> content -> panelBase -> container -> bwaui_layout_charactersheet`.
-        let mut cur = child;
-        let mut ok = true;
-        for step in [
-            "panelwindow",
-            "windowContainer",
-            "window",
-            "content",
-            "panelBase",
-            "container",
-            "bwaui_layout_charactersheet",
-        ] {
-            let Some(container) = cur.as_container() else {
-                ok = false;
-                break;
-            };
-            let Some(next) =
-                container.child_by_name(crate::string::WStr::from_units(step.as_bytes()), false)
-            else {
-                ok = false;
-                break;
-            };
-            if !next.visible() {
-                ok = false;
-                break;
-            }
-            cur = next;
-        }
-        if ok {
-            found_layout = Some(cur);
-            break;
-        }
-    }
-    let layout_dobj = found_layout?;
-    let vr_dobj = find_rtt_clip_recursive(layout_dobj, activation, "rtt_csheet_pc")?;
-    let vm = activation.context.stage.view_matrix();
-
-    let cont_dobj = vr_dobj
-        .as_container()
-        .and_then(|c| c.child_by_name(crate::string::WStr::from_units(b"container"), false))
-        .filter(|d| d.visible());
-
-    if let Some(cont) = cont_dobj {
-        if let Some(cont_obj) = cont.object1() {
-            let _ = cont_obj.set(
-                AvmString::new_utf8(activation.gc(), "_alpha"),
-                Avm1Value::Number(0.0),
-                activation,
-            );
-        }
-        let rect = transform_bounds_to_pixels(
-            cont.world_bounds(crate::display_object::BoundsMode::Engine),
-            vm,
-        );
-        if (rect[2] - rect[0]) > 40.0 && (rect[3] - rect[1]) > 40.0 {
-            return Some(rect);
-        }
-    }
-
-    let vr_rect = transform_bounds_to_pixels(
-        vr_dobj.world_bounds(crate::display_object::BoundsMode::Engine),
-        vm,
-    );
-    if (vr_rect[2] - vr_rect[0]) > 40.0 && (vr_rect[3] - vr_rect[1]) > 40.0 {
-        Some(vr_rect)
-    } else {
-        None
-    }
 }
 
 fn find_char_select_play_rect<'gc>(activation: &mut Avm1Activation<'_, 'gc>) -> Option<[f32; 4]> {
@@ -1387,13 +1274,9 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
         Avm1ActivationIdentifier::root("[PrefsDockState]"),
         base_clip,
     );
-    let char_sheet_rect = find_character_sheet_rect(&mut activation);
-    let char_sheet_open = char_sheet_rect.is_some();
     let char_select_play_rect = find_char_select_play_rect(&mut activation);
     let Some(win) = find_prefs_window(&mut activation) else {
         return PrefsDockState {
-            char_sheet_open,
-            char_sheet_rect,
             char_select_play_rect,
             ..PrefsDockState::default()
         };
@@ -1409,8 +1292,6 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
         .is_ok_and(|v| v.as_bool(activation.swf_version()));
     if !open {
         return PrefsDockState {
-            char_sheet_open,
-            char_sheet_rect,
             char_select_play_rect,
             ..PrefsDockState::default()
         };
@@ -1581,8 +1462,6 @@ pub fn prefs_dock_state(context: &mut UpdateContext<'_>) -> PrefsDockState {
         menubar_page_active: page_active,
         testing_page_active: testing_active,
         rect,
-        char_sheet_open,
-        char_sheet_rect,
         char_select_play_rect,
     }
 }

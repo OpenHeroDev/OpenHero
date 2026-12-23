@@ -41,7 +41,7 @@ impl UiMaterial for PremultipliedHudMaterial {
 }
 
 use super::maps::{MINIMAP_SIZE, MINIMAP_ZOOM_DEFAULT, SMALLMAP_SIZE, WORLDMAP_SIZE};
-use super::{Feed, Overlay, SavedProfiles, bevy_char_sheet, menubar_ui};
+use super::{Feed, Overlay, SavedProfiles, menubar_ui};
 
 #[derive(Component)]
 pub(super) struct OverlayNode;
@@ -567,7 +567,6 @@ pub(super) fn start(
     commands.insert_resource(SavedProfiles(saved.0));
     menubar_ui::setup_dock(&mut commands);
     super::docks::setup_char_select_dock(&mut commands, None);
-    bevy_char_sheet::setup_dock(&mut commands);
     commands.insert_resource(Overlay::fresh(
         thread,
         image,

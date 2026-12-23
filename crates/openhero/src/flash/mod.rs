@@ -12,7 +12,6 @@
 //! viewer's own.
 
 mod alignment;
-mod bevy_char_sheet;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;
@@ -1006,7 +1005,6 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<galaxy_map_ui::GalaxyMapState>()
             .init_resource::<custom_menus::CustomMenusState>()
             .insert_resource(mod_hot_reload)
-            .init_resource::<bevy_char_sheet::BevyCharSheetState>()
             .init_resource::<portraits::PortraitState>()
             .add_systems(
                 Startup,
@@ -1052,7 +1050,6 @@ impl Plugin for FlashHudPlugin {
                         docks::menubar_dock,
                         docks::issue_dock,
                         docks::char_select_play_dock,
-                        bevy_char_sheet::update_dock,
                         docks::step_aside,
                     ),
                 )

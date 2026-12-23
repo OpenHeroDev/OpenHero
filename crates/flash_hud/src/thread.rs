@@ -1777,7 +1777,6 @@ fn run(
                 if discrete_event
                     || (pointer_moved
                         && (dock_state.open
-                            || dock_state.char_sheet_open
                             || dock_state.char_select_play_rect.is_some()))
                     || last_dock_poll.elapsed() >= Duration::from_millis(150)
                 {

@@ -1,6 +1,6 @@
 # Docked Bevy panels and custom menubar items
 
-OpenHero runs Star Wars The Old Republic's Scaleform HUD inside Ruffle and renders the HUD as an image overlay (`OverlayNode`). Because Bevy owns the application window and Ruffle renders on its own thread, Bevy UI panels can dock onto rectangular regions of either shipped Scaleform windows or custom Flash `ModernWindow` shells. This lets complex data-heavy tools use Bevy UI while the surrounding titlebar, close button, dragging, and Escape stack remain native Flash. For custom Flash menus built from native CLIK widgets, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
+OpenHero runs Star Wars The Old Republic's Scaleform HUD inside Ruffle and renders the HUD as an image overlay (`OverlayNode`). Because Bevy owns the application window and Ruffle renders on its own thread, Bevy UI panels can dock onto rectangular regions of either shipped Scaleform windows or custom Flash window shells. This lets complex data-heavy tools use Bevy UI while the surrounding titlebar, close button, dragging, and Escape stack remain native Flash. For custom Flash menus built from native CLIK widgets, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
 
 ## Docking onto shipped Scaleform windows
 
@@ -8,8 +8,7 @@ Shipped Scaleform windows expose target rectangles through `PrefsDockState` in `
 
 1. `PreferencesWindow` `OpenHero` -> `Menubar` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::menubar_dock`) docks the drag-and-drop menubar customizer over `mc_scrollListMask` (`PrefsDockState::rect` when `open` and `menubar_page_active` are `true`).
 2. `PreferencesWindow` `OpenHero` -> `Testing` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::issue_dock`) docks the issue report button over `PrefsDockState::rect` when `open` and `testing_page_active` are `true`.
-3. `CharacterSheet` (`crates/openhero/src/flash/bevy_char_sheet.rs`) docks a Bevy 3D portrait `MaterialNode` (`PreviewPicture` with a softened silhouette edge in `crates/openhero/src/preview_picture.wgsl`) over `SWTORVirtualRoom`'s `container` bounds (`PrefsDockState::char_sheet_rect`), leaving Flash mouse drag-to-rotate and scroll-zoom active on `container`.
-4. `CharacterSelect` (`crates/openhero/src/flash/docks.rs::char_select_play_dock`) docks `RESUME` and `LOAD` buttons over `btnPlay` (`PrefsDockState::char_select_play_rect`), where `LOAD` opens the `openhero_load_game` window for the selected character.
+3. `CharacterSelect` (`crates/openhero/src/flash/docks.rs::char_select_play_dock`) docks `RESUME` and `LOAD` buttons over `btnPlay` (`PrefsDockState::char_select_play_rect`), where `LOAD` opens the `openhero_load_game` window for the selected character.
 
 ## Docking inside custom Flash `ModernWindow` shells
 
