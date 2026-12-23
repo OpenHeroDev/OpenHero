@@ -3509,6 +3509,51 @@ fn menubar_on_change<'gc>(
     Ok(Avm1Value::Undefined)
 }
 
+/// Set on the item list of each dropdown [`apply_avm1_menubar`] fills. The
+/// movie throws the lists away when it fills the dropdowns itself, so a list
+/// without it is the movie's own.
+const MENUBAR_LIST_MARK: &str = "__openhero_list";
+
+/// Whether the item list of `menubar`'s Options dropdown is the movie's own.
+/// The movie fills every dropdown at once, so this one stands for all.
+/// `None` when it has no list.
+fn menubar_list_is_the_movies<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    menubar: Avm1Object<'gc>,
+) -> Option<bool> {
+    // The dropdown and its list go by the same name.
+    let key = AvmString::new_utf8(activation.gc(), "m_pulldownOptions");
+    let dropdown = menubar.get(key, activation).ok()?.as_object(activation)?;
+    let list = dropdown.get(key, activation).ok()?.as_object(activation)?;
+    let mark = AvmString::new_utf8(activation.gc(), MENUBAR_LIST_MARK);
+    let marked = list
+        .get(mark, activation)
+        .is_ok_and(|v| v.as_bool(activation.swf_version()));
+    Some(!marked)
+}
+
+/// Whether the movie has filled the menubar's dropdowns with its own items.
+/// It does so each time the menubar comes back after a conversation, the
+/// galaxy map or another screen that hides it.
+pub fn avm1_menubar_was_refilled(context: &mut UpdateContext<'_>) -> bool {
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[MenubarRefilled]"),
+        base_clip,
+    );
+    let Some(menubar) = avm1_object_at_path(&mut activation, "as.Menubar.m_menubar") else {
+        return false;
+    };
+    let loaded = AvmString::new_utf8(activation.gc(), "m_loaded");
+    menubar
+        .get(loaded, &mut activation)
+        .is_ok_and(|v| v.as_bool(activation.swf_version()))
+        && menubar_list_is_the_movies(&mut activation, menubar) == Some(true)
+}
+
 /// Applies `categories` to `as.Menubar`: hides/shows each pulldown icon,
 /// rebuilds each dropdown's `m_pulldownOptions`, and re-runs `doLayout()`.
 pub fn apply_avm1_menubar(
@@ -3546,10 +3591,12 @@ pub fn apply_avm1_menubar(
         return false;
     }
 
-    // Snapshot original vanilla MenuBarPulldownOption objects once per Menubar instance.
+    // Keep the movie's own MenuBarPulldownOption objects, read anew each time
+    // the movie has filled the dropdowns: it makes new ones then.
     let snap_key = AvmString::new_utf8(activation.gc(), "__openhero_orig_options");
+    let refilled = menubar_list_is_the_movies(&mut activation, mb) == Some(true);
     let snap_obj = match mb.get(snap_key, &mut activation) {
-        Ok(Avm1Value::Object(o)) => o,
+        Ok(Avm1Value::Object(o)) if !refilled => o,
         _ => {
             let obj_proto = activation.prototypes().object;
             let obj = Avm1Object::new(&activation.strings(), Some(obj_proto));
@@ -3848,13 +3895,16 @@ pub fn apply_avm1_menubar(
             &mut activation,
         );
 
+        let empty_arr: Avm1Object<'_> =
+            Avm1ArrayBuilder::new(&mut activation).with(Vec::new()).into();
+        let mark_k = AvmString::new_utf8(activation.gc(), MENUBAR_LIST_MARK);
+        let _ = empty_arr.set(mark_k, Avm1Value::Bool(true), &mut activation);
+        let _ = pd.set(opts_k, Avm1Value::Object(empty_arr), &mut activation);
+
         if !cat.enabled {
             continue;
         }
         active_pds.push(pd_val);
-
-        let empty_arr = Avm1ArrayBuilder::new(&mut activation).with(Vec::new());
-        let _ = pd.set(opts_k, Avm1Value::Object(empty_arr.into()), &mut activation);
 
         for entry in &cat.entries {
             let opt_val = if !entry.is_custom {

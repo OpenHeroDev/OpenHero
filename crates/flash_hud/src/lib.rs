@@ -2128,6 +2128,14 @@ impl FlashHud {
         })
     }
 
+    /// Whether the movie has put its own items back in the menubar's
+    /// dropdowns, so that [`Self::apply_menubar`] is due again.
+    pub fn menubar_was_refilled(&mut self) -> bool {
+        lock_player_slot(&self.player, &mut self.poison_error).is_some_and(|mut player| {
+            player.mutate_with_update_context(ruffle_core::external::avm1_menubar_was_refilled)
+        })
+    }
+
     fn apply_profile_options(&mut self, options: Vec<game::ProfileOption>) {
         for option in options {
             let (value, serialized) = match option.value {

@@ -1338,6 +1338,8 @@ fn run(
     // The last menubar layout the game sent. A new root movie starts with
     // the default menubar, so this is applied again after a root change.
     let mut last_menubar: Option<crate::menubar::MenubarConfig> = None;
+    // When the menubar was last checked for the movie's own items.
+    let mut menubar_checked = Instant::now();
     let mut dialog_state = crate::dialog::DialogState::default();
     let mut queued_cmd: Option<Command> = None;
     let mut global_scale: Option<f64> = None;
@@ -1755,6 +1757,15 @@ fn run(
                 }
             }
             if hud.stage() == Stage::Ready {
+                if pending_menubar.is_none()
+                    && last_menubar.is_some()
+                    && menubar_checked.elapsed() >= Duration::from_millis(100)
+                {
+                    menubar_checked = Instant::now();
+                    if hud.menubar_was_refilled() {
+                        pending_menubar = last_menubar.clone();
+                    }
+                }
                 if let Some(cfg) = pending_menubar.take()
                     && !hud.apply_menubar(&cfg)
                 {

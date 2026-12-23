@@ -761,6 +761,75 @@ fn dump_player_cast_bar() {
     }
 }
 
+/// A conversation or the galaxy map hides the menubar, and the movie fills
+/// the dropdowns with its own items when it comes back.
+#[test]
+#[ignore]
+fn live_the_menubar_keeps_its_own_items_after_a_conversation() {
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let mut hud = FlashHud::new(install, 1920, 1080).expect("boot FlashHud");
+    let dt = std::time::Duration::from_secs_f64(1.0 / 30.0);
+    for _ in 0..200 {
+        hud.tick(dt);
+        if matches!(hud.stage(), Stage::Ready) {
+            break;
+        }
+    }
+    let mut config = crate::menubar::MenubarConfig::default();
+    let moved = config.category_items("social")[0].clone();
+    config.move_item(&moved, "character", Some(0));
+    config.set_enabled("cartel", false);
+    let wanted: Vec<String> = config.category_items("character").to_vec();
+    assert!(wanted.len() > 2);
+
+    let bar = "_global.as.Menubar.m_menubar";
+    let shown = |hud: &mut FlashHud| -> Vec<String> {
+        let list = format!("{bar}.m_pulldownCharacter.m_pulldownOptions");
+        let len = hud
+            .get(&list, "length")
+            .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+            .unwrap_or(0.0) as usize;
+        (0..len)
+            .map(|i| {
+                hud.get(&format!("{list}.{i}"), "__openhero_item_id")
+                    .unwrap_or_default()
+                    .trim_start_matches("String(\"")
+                    .trim_end_matches("\")")
+                    .to_string()
+            })
+            .collect()
+    };
+    assert!(hud.apply_menubar(&config));
+    assert_eq!(shown(&mut hud), wanted);
+    assert!(!hud.menubar_was_refilled());
+
+    // Twice, since the second time the movie clears the reapplied items.
+    let manager = "_global.as.UI.Window.WindowManager.WindowManager.m_windowManager";
+    for round in 0..2 {
+        hud.call(manager, "setFilter", vec![Value::Number(2.0)]);
+        for _ in 0..30 {
+            hud.tick(dt);
+        }
+        assert_eq!(hud.get(bar, "m_loaded").as_deref(), Some("Bool(false)"), "{round}");
+        assert!(!hud.menubar_was_refilled(), "hidden, {round}");
+        hud.call(manager, "setFilter", vec![Value::Number(1.0)]);
+        hud.call(bar, "awake", vec![]);
+        for _ in 0..30 {
+            hud.tick(dt);
+        }
+        assert_ne!(shown(&mut hud), wanted, "the movie filled it, {round}");
+        assert!(hud.menubar_was_refilled(), "{round}");
+        assert!(hud.apply_menubar(&config));
+        assert_eq!(shown(&mut hud), wanted, "{round}");
+        assert!(!hud.menubar_was_refilled(), "{round}");
+        assert_eq!(
+            hud.get(&format!("{bar}.m_pulldownCartel"), "m_visible").as_deref(),
+            Some("Bool(false)")
+        );
+    }
+}
+
 #[test]
 #[ignore]
 fn trace_game_options_save_buttons() {
@@ -852,6 +921,7 @@ fn trace_game_options_save_buttons() {
     );
     let logout_y = as_num(&mut hud, &format!("{mc_base}.mc_logoutBtn"), "_y");
     let quit_y = as_num(&mut hud, &format!("{mc_base}.mc_quitBtn"), "_y");
+    let quit_h = as_num(&mut hud, &format!("{mc_base}.mc_quitBtn"), "_height");
     let pref_y = as_num(&mut hud, &format!("{mc_base}.mc_prefBtn"), "_y");
     assert!(
         pref_y < save_y && load_y < logout_y && logout_y < quit_y,
@@ -920,7 +990,6 @@ fn custom_menu_spec_validation_checks_invariants() {
                 visible: true,
                 wheel_events: false,
                 children: vec![WidgetSpec::Slider {
-    let quit_h = as_num(&mut hud, &format!("{mc_base}.mc_quitBtn"), "_height");
                     id: "sld".into(),
                     rect: Rect::new(0.0, 0.0, 180.0, 24.0),
                     min: 0.0,
