@@ -1,4 +1,4 @@
-//! Docked Bevy overlays (menubar editor, issue reporter, ModernWindow docks)
+//! Docked Bevy overlays (menubar editor, issue reporter, docked panels)
 //! and fallback HUD visibility.
 
 use bevy::prelude::*;
@@ -191,23 +191,21 @@ pub(super) fn char_select_play_dock(
     }
 }
 
-/// Logical-pixel insets inside `bwaui_lib_containers::window` (`ModernWindow`),
-/// leaving the Flash titlebar (`y < 88`), drag hit area, `X` close button,
-/// bottom wallet/bezel lip (`58px` above `visible_world_bounds().y_max`), and
-/// outer frame exposed to Flash while docked Bevy content sits cleanly inside
-/// the glowing blue inner border on all four sides.
+/// Logical-pixel insets inside the `DockedPanel` frame (SWTOR's `window_small`).
+/// They leave the blue header with the title and the `X` button to Flash, and
+/// a thin blue edge on the other sides, as SWTOR's inventory window has.
 pub(crate) const MODERN_WINDOW_INSET_LEFT: f32 = 18.0;
-pub(crate) const MODERN_WINDOW_INSET_TOP: f32 = 88.0;
-pub(crate) const MODERN_WINDOW_INSET_RIGHT: f32 = 18.0;
-pub(crate) const MODERN_WINDOW_INSET_BOTTOM: f32 = 58.0;
+pub(crate) const MODERN_WINDOW_INSET_TOP: f32 = 62.0;
+pub(crate) const MODERN_WINDOW_INSET_RIGHT: f32 = 26.0;
+pub(crate) const MODERN_WINDOW_INSET_BOTTOM: f32 = 46.0;
 
-/// Builds a draggable, centered, empty-interior SWTOR `ModernWindow` shell
+/// Builds a draggable, centered, empty-interior SWTOR `DockedPanel` shell
 /// specification for hosting a docked Bevy UI panel.
 pub(crate) fn modern_window_shell_spec(id: &str, title: &str, size: [f32; 2]) -> MenuSpec {
     modern_window_shell_spec_at(id, title, size, None)
 }
 
-/// Builds a `ModernWindow` shell specification at a persisted top-left position
+/// Builds a `DockedPanel` shell specification at a persisted top-left position
 /// (or centered when `saved_position` is `None`).
 pub(crate) fn modern_window_shell_spec_at(
     id: &str,
@@ -222,7 +220,7 @@ pub(crate) fn modern_window_shell_spec_at(
     MenuSpec {
         id: id.to_string(),
         title: title.to_string(),
-        chrome: WindowChrome::ModernWindow,
+        chrome: WindowChrome::DockedPanel,
         size,
         anchor,
         draggable: true,
@@ -233,19 +231,30 @@ pub(crate) fn modern_window_shell_spec_at(
     }
 }
 
+/// The insets (left, top, right, bottom) of a window's frame.
+pub(crate) fn insets(_menu_id: &str) -> [f32; 4] {
+    [
+        MODERN_WINDOW_INSET_LEFT,
+        MODERN_WINDOW_INSET_TOP,
+        MODERN_WINDOW_INSET_RIGHT,
+        MODERN_WINDOW_INSET_BOTTOM,
+    ]
+}
+
 /// Computes the docked Bevy interior rectangle in screen fractions
 /// `[left, top, right, bottom]` (`0.0..=1.0`) from the live Flash custom
-/// `ModernWindow` bounds published in `window_hit_rects()`.
+/// `DockedPanel` bounds published in `window_hit_rects()`.
 pub(crate) fn modern_window_dock_frac(overlay: &Overlay, menu_id: &str) -> Option<[f32; 4]> {
     let rects = overlay.thread.window_hit_rects();
     let r = rects.iter().find(|r| r.name == menu_id)?;
+    let [left, top, right, bottom] = insets(menu_id);
     let sf = overlay.scale_factor.max(0.1);
     let stage_w = (f64::from(overlay.frame_size.0.max(1)) / sf) as f32;
     let stage_h = (f64::from(overlay.frame_size.1.max(1)) / sf) as f32;
-    let x0 = (r.x_min as f32) + MODERN_WINDOW_INSET_LEFT;
-    let y0 = (r.y_min as f32) + MODERN_WINDOW_INSET_TOP;
-    let x1 = ((r.x_max as f32) - MODERN_WINDOW_INSET_RIGHT).max(x0 + 1.0);
-    let y1 = ((r.y_max as f32) - MODERN_WINDOW_INSET_BOTTOM).max(y0 + 1.0);
+    let x0 = (r.x_min as f32) + left;
+    let y0 = (r.y_min as f32) + top;
+    let x1 = ((r.x_max as f32) - right).max(x0 + 1.0);
+    let y1 = ((r.y_max as f32) - bottom).max(y0 + 1.0);
     Some([
         (x0 / stage_w).clamp(0.0, 1.0),
         (y0 / stage_h).clamp(0.0, 1.0),
@@ -255,7 +264,7 @@ pub(crate) fn modern_window_dock_frac(overlay: &Overlay, menu_id: &str) -> Optio
 }
 
 /// Returns whether normalized screen coordinates `(nx, ny)` fall inside the
-/// docked Bevy interior of custom Flash `ModernWindow` `menu_id`. Returns
+/// docked Bevy interior of custom Flash `DockedPanel` `menu_id`. Returns
 /// `false` over the Flash titlebar, `X` close button, and outer border so Flash
 /// handles window dragging and closing.
 pub(crate) fn modern_window_covers(overlay: &Overlay, menu_id: &str, nx: f32, ny: f32) -> bool {
@@ -386,7 +395,7 @@ pub(super) fn step_aside(
         return;
     }
     // SWTOR's own creator is this HUD; when the map picker is docked inside its
-    // custom Flash ModernWindow shell, keep the HUD visible so the shell draws.
+    // custom Flash shell, keep the HUD visible so the shell draws.
     let picker_fullscreen =
         picker.is_some() && !overlay.windows.is_open(super::custom_menus::TRAVEL_ID);
     let want = if !game.flash_prefs_open

@@ -2598,7 +2598,7 @@ fn mount_chrome<'gc>(
     let symbol = match chrome {
         "StandardFrame" => Some("StandardWindowFrame"),
         "ModernWindow" => Some("window"),
-        "ModernSmallWindow" => Some("window_small"),
+        "ModernSmallWindow" | "DockedPanel" => Some("window_small"),
         "BlankPanel" => Some("window"),
         "DialogShell" => Some(match dialog_kind {
             "Error" | "ErrorDialog" => "ErrorDialog",
@@ -2650,6 +2650,14 @@ fn mount_chrome<'gc>(
         );
     } else {
         set_clip_pos_and_size(activation, chrome_clip, 0.0, 0.0, width, height);
+        if chrome == "DockedPanel" {
+            // `SWTORWindow.CONTENT_BG_OFF`
+            let _ = chrome_clip.set(
+                AvmString::new_utf8(activation.gc(), "contentBackground"),
+                Avm1Value::Number(0.0),
+                activation,
+            );
+        }
         let upper_title = title.to_uppercase();
         let _ = chrome_clip.set(
             AvmString::new_utf8(activation.gc(), "title"),

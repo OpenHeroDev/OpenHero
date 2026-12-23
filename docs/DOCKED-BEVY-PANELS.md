@@ -10,11 +10,13 @@ Shipped Scaleform windows expose target rectangles through `PrefsDockState` in `
 2. `PreferencesWindow` `OpenHero` -> `Testing` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::issue_dock`) docks the issue report button over `PrefsDockState::rect` when `open` and `testing_page_active` are `true`.
 3. `CharacterSelect` (`crates/openhero/src/flash/docks.rs::char_select_play_dock`) docks `RESUME` and `LOAD` buttons over `btnPlay` (`PrefsDockState::char_select_play_rect`), where `LOAD` opens the `openhero_load_game` window for the selected character.
 
-## Docking inside custom Flash `ModernWindow` shells
+## Docking inside custom Flash window shells
 
-Data-heavy OpenHero tools mount an empty-interior `WindowChrome::ModernWindow` shell via `docks::modern_window_shell_spec_at` in `crates/openhero/src/flash/docks.rs`, then dock a Bevy `Node` inside its glowing blue inner border. Flash owns the titlebar, drag hit area, `X` close button, bottom bezel, Escape-stack ordering, and drag position persistence (`Moved(x, y)`), while Bevy renders the interior list, grid, or preview widgets.
+Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` shell via `docks::modern_window_shell_spec_at` in `crates/openhero/src/flash/docks.rs`, then dock a Bevy `Node` inside its glowing blue inner border. Flash owns the titlebar, drag hit area, `X` close button, bottom bezel, Escape-stack ordering, and drag position persistence (`Moved(x, y)`), while Bevy renders the interior list, grid, or preview widgets.
 
-`docks::modern_window_dock_frac` reads the live `ModernWindow` bounds from `HudThread::window_hit_rects()` and subtracts four logical-pixel insets (`MODERN_WINDOW_INSET_LEFT = 18.0`, `MODERN_WINDOW_INSET_TOP = 88.0`, `MODERN_WINDOW_INSET_RIGHT = 18.0`, `MODERN_WINDOW_INSET_BOTTOM = 58.0`) to produce normalized screen fractions `[left, top, right, bottom]`.
+`docks::modern_window_dock_frac` reads the live window bounds from `HudThread::window_hit_rects()` and subtracts four logical-pixel insets (`MODERN_WINDOW_INSET_LEFT = 18.0`, `MODERN_WINDOW_INSET_TOP = 62.0`, `MODERN_WINDOW_INSET_RIGHT = 26.0`, `MODERN_WINDOW_INSET_BOTTOM = 46.0`) to produce normalized screen fractions `[left, top, right, bottom]`.
+
+`DockedPanel` is SWTOR's `window_small` frame, which its inventory window uses, with the dark content box switched off. The title is black on the blue header. `ModernWindow` is SWTOR's `window` frame. Both share the same outline, but `ModernWindow` lays a dark strip for tabs over the header.
 
 | Menu ID | Title | Shell size | Module | Notes |
 | --- | --- | --- | --- | --- |
@@ -26,11 +28,11 @@ Data-heavy OpenHero tools mount an empty-interior `WindowChrome::ModernWindow` s
 
 ## Shared Bevy UI theme
 
-Docked Bevy panels share a dark-navy glass theme defined in `crates/openhero/src/flash/ui_theme.rs` so they match SWTOR's `ModernWindow` chrome. The theme provides surface and border color constants, corner radius constants (`RADIUS_SM`, `RADIUS_MD`, `RADIUS_LG`), vertical and radial `BackgroundGradient` presets, `BoxShadow` glow helpers, `ButtonKind` color and gradient tables, and `text_font` helpers using the loaded `SWTOREuro` font (`GameUiFont`).
+Docked Bevy panels share a dark-navy glass theme defined in `crates/openhero/src/flash/ui_theme.rs` so they match SWTOR's window frames. The theme provides surface and border color constants, corner radius constants (`RADIUS_SM`, `RADIUS_MD`, `RADIUS_LG`), vertical and radial `BackgroundGradient` presets, `BoxShadow` glow helpers, `ButtonKind` color and gradient tables, and `text_font` helpers using the loaded `SWTOREuro` font (`GameUiFont`).
 
 ## Pointer and keyboard routing
 
-In `crates/openhero/src/flash/input.rs`, `pointer` checks whether the cursor falls inside any active `PrefsDockState` dock rect or any open `ModernWindow` interior via `docks::modern_window_covers`. When the cursor is inside an active dock interior and no Ruffle drag is held (`!o.held`), `pointer` sends `Mouse::Leave` to Ruffle, sets `game.hud_pointer = true`, and returns early so Bevy handles clicks, hovers, and scroll wheels inside the panel. Over the Flash titlebar, `X` close button, and outer frame, `modern_window_covers` returns `false` so Ruffle handles dragging and closing.
+In `crates/openhero/src/flash/input.rs`, `pointer` checks whether the cursor falls inside any active `PrefsDockState` dock rect or any open docked window interior via `docks::modern_window_covers`. When the cursor is inside an active dock interior and no Ruffle drag is held (`!o.held`), `pointer` sends `Mouse::Leave` to Ruffle, sets `game.hud_pointer = true`, and returns early so Bevy handles clicks, hovers, and scroll wheels inside the panel. Over the Flash titlebar, `X` close button, and outer frame, `modern_window_covers` returns `false` so Ruffle handles dragging and closing.
 
 ## Custom menubar registry
 

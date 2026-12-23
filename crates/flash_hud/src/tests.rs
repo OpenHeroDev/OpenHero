@@ -2099,3 +2099,120 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     );
 }
 
+
+/// The frame of our docked panels has SWTOR's black title on the bare blue
+/// header, no box of its own behind the panel, and a working close button.
+/// The character sheet's has a dark strip for tabs instead, and no title.
+#[test]
+#[ignore]
+fn a_docked_panel_has_swtors_header() {
+    use crate::custom_menu::*;
+
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let mut hud = FlashHud::new(install, 1920, 1200).expect("start FlashHud");
+    let dt = Duration::from_millis(33);
+    for _ in 0..160 {
+        hud.tick(dt);
+        if hud.stage() == Stage::Ready {
+            break;
+        }
+    }
+    assert_eq!(hud.stage(), Stage::Ready);
+    let number = |v: Option<&Value>| match v {
+        Some(Value::Number(n)) => *n,
+        other => panic!("no number: {other:?}"),
+    };
+    let frames = [
+        ([1360.0, 840.0], true),
+        ([552.0, 898.0], true),
+        ([640.0, 560.0], true),
+        ([1592.0, 919.0], false),
+    ];
+    for (n, (size, titled)) in frames.into_iter().enumerate() {
+        let id = format!("openhero_dock_{n}");
+        hud.open_custom_menu(MenuSpec {
+            id: id.clone(),
+            title: if titled { "Inventory".into() } else { String::new() },
+            chrome: if titled { WindowChrome::DockedPanel } else { WindowChrome::ModernWindow },
+            size,
+            anchor: MenuAnchor::top_left(40.0, 60.0),
+            draggable: true,
+            modal: false,
+            close_on_escape: true,
+            cache_static_chrome: true,
+            children: vec![],
+        });
+        for _ in 0..8 {
+            hud.tick(dt);
+        }
+        let menu = format!("_root.openheroMenuHost.{id}");
+        let chrome = format!("{menu}.__ohChrome");
+        let mut bounds = |part: &str| {
+            let path = format!("{chrome}.{part}");
+            let to = hud.call(&path, "getBounds", vec![Value::String(menu.clone())]);
+            let Some(Value::Object(b)) = to else {
+                panic!("{part} has no bounds: {to:?}");
+            };
+            ["xMin", "yMin", "xMax", "yMax"].map(|k| number(b.get(k)))
+        };
+        let back = bounds("background");
+        let close = bounds("content.btnClose");
+        let header = if titled {
+            // A text field has no `getBounds`.
+            let mut at = |k: &str| {
+                let mut read = |path: String| {
+                    let v = hud.get(&path, k).unwrap_or_default();
+                    v.trim_start_matches("Number(").trim_end_matches(')').parse::<f64>().ok()
+                };
+                let own = read(format!("{chrome}.content.textField"));
+                let of = read(format!("{chrome}.content"));
+                (own.expect("a number"), of.expect("a number"))
+            };
+            let (x, y) = (at("_x"), at("_y"));
+            let (x, y) = (x.0 + x.1, y.0 + y.1);
+            [x, y, x + at("_width").0, y + at("_height").0]
+        } else {
+            bounds("backgroundHeader")
+        };
+        println!("{size:?}: background {back:.1?} header {header:.1?} close {close:.1?}");
+        // The outline's blue lines stand 16 and 39 inside the picture.
+        let (w, h) = (f64::from(size[0]), f64::from(size[1]));
+        let shift = if titled { 2.9 } else { 0.0 };
+        assert!((back[0] + shift).abs() < 1.0 && back[1].abs() < 1.0);
+        assert!((back[2] - (w - shift)).abs() < 4.0, "{back:?}");
+        assert!((back[3] - h).abs() < 4.0, "{back:?}");
+        assert!(close[2] < w && close[0] > w - 60.0 && close[3] < 42.0, "{close:?}");
+        if titled {
+            assert!(header[0] > 10.0 && header[1] > 20.0 && header[3] <= 62.0, "{header:?}");
+            let text = |hud: &mut FlashHud, k: &str| hud.get(&format!("{chrome}.content.textField"), k);
+            assert_eq!(text(&mut hud, "text").as_deref(), Some("String(\"INVENTORY\")"));
+            assert_eq!(text(&mut hud, "textColor").as_deref(), Some("Number(0.0)"));
+            for part in ["contentbg", "contentbgrounded"] {
+                let shown = hud.get(&format!("{chrome}.{part}"), "_visible");
+                assert_eq!(shown.as_deref(), Some("Bool(false)"), "{part}");
+            }
+        } else {
+            // The strip the tabs stand in, 41 to 86 from the top.
+            assert!(header[0] < 20.0 && header[2] > w - 40.0, "{header:?}");
+            assert!(header[1] < 41.0 && header[3] > 77.0 && header[3] < 90.0, "{header:?}");
+            assert_eq!(hud.get(&format!("{menu}.__ohTitle"), "text"), None);
+            let wallet = hud.get(&format!("{chrome}.wallet"), "_visible");
+            assert_eq!(wallet.as_deref(), Some("Bool(false)"));
+        }
+        let _ = hud.drain_custom_menu_events();
+        let (x, y) = (40.0 + (close[0] + close[2]) * 0.5, 60.0 + (close[1] + close[3]) * 0.5);
+        hud.mouse(Mouse::Move { x, y });
+        hud.mouse(Mouse::Down { x, y, right: false });
+        hud.tick(dt);
+        hud.mouse(Mouse::Up { x, y, right: false });
+        hud.tick(dt);
+        let events = hud.drain_custom_menu_events();
+        assert!(
+            events.iter().any(|e| e.menu_id == id && e.kind == CustomMenuEventKind::Close),
+            "{events:?}"
+        );
+        hud.unmount_custom_menu(&id);
+        hud.tick(dt);
+    }
+}

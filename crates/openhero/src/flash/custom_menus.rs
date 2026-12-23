@@ -285,7 +285,7 @@ impl ModManagerState {
         MenuSpec {
             id: MOD_MANAGER_ID.to_string(),
             title: "MOD MANAGER".to_string(),
-            chrome: WindowChrome::ModernWindow,
+            chrome: WindowChrome::ModernSmallWindow,
             size: [680.0, 520.0],
             anchor,
             draggable: true,
