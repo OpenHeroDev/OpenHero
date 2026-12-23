@@ -94,7 +94,7 @@ Acceptance criteria:
 id: WP-1.2
 title: Player ship Galaxy Map console
 workstream: 1
-status: pending
+status: done
 depends_on:
   - WP-5.1
 files:
@@ -109,6 +109,8 @@ data_files:
 verification:
   - cargo test -p openhero area_exits
 ```
+
+This package is done. `GALAXY-MAP-SPEC.md` describes the result. One step below was not done: docking does not change the skybox. The ship has a single sky room, and its scripts draw the planet outside with placeables.
 
 1. Detect the ship's Galaxy Map placeable (`plc.*galaxy_map*`) in `crates/openhero/src/area_exits.rs`.
 2. Trace the Galaxy Map Scaleform movie in `/run/media/system/HD2/working files/OpenHero_Reference/hud_dump/`, then build a planet destination selector backed by `mapAreasDataProto` and `data/areas.txt` filtered to reachable planetary spaceports and orbital stations.

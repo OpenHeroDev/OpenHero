@@ -32,7 +32,7 @@ Design plan for reconstructing SWTOR's server-side area-to-area transitions, tax
 
 ### C. Taxi, Quick Travel, & Ship Galaxy Map (`crates/fmt_swtor/src/gom/known.rs:2190`)
 - **Taxi pads (`tax.*`):** Interacting with a taxi droid opens the unlocked destination list from `TaxiRecord`; picking a route spawns a speeder mount and glides the player along the `TaxiRoute` spline (or instant-fades if no spline is present).
-- **Quick Travel & Ship Galaxy Map:** Persist discovered bind points (`mpn.*` bind terminals) in `OPENHERO_SETTINGS/travel.txt`; interacting with the player ship's Galaxy Map console lets the player pick any planet in `data/areas.txt` / `mapAreasDataProto` and updates the ship's docked destination (and exterior planet skybox when supported).
+- **Quick Travel & Ship Galaxy Map:** Persist discovered bind points (`mpn.*` bind terminals) in `OPENHERO_SETTINGS/travel.txt`; the player ship's console and the menu bar open the game's own galaxy map, which `GALAXY-MAP-SPEC.md` describes. Travel from aboard the ship docks it at the planet. Travel from anywhere else lands the player there.
 
 ---
 

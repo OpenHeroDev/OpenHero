@@ -1,9 +1,9 @@
 # Complete covered SWTOR Flash HUD calls (2026-12-05)
-# Covered gets*:           99
-# Covered cmd*:            37
-# Covered other EI:        1
-# Sent invoke events:      47
-# Sent invoke_functions:   11
+# Covered gets*:           104
+# Covered cmd*:            41
+# Covered other EI:        2
+# Sent invoke events:      49
+# Sent invoke_functions:   12
 
 ## Covered gets* queries
 getsAbilityActionPointCost
@@ -50,6 +50,11 @@ getsEffectDescription
 getsEffectIcon
 getsEffectName
 getsEffectTimeRemaining
+getsForGUIGalaxyMapPOIData
+getsForGUIGalaxyMapQuestData
+getsForGUIGalaxyMapRegionData
+getsForGUIGalaxyMapTravelDistance
+getsForGUIGroupCurrentLocationAreaIDs
 getsGCDTimeRemaining
 getsGUIColorTable
 getsGroupMemberCount
@@ -116,6 +121,7 @@ cmdDragIconBegin
 cmdDragIconClear
 cmdDragIconEnd
 cmdEditWindowClosed
+cmdGalaxyMapWindowClose
 cmdGuiNumberOfComponentsLoaded
 cmdGuiNumberOfComponentsToLoad
 cmdInventoryWindowClosed
@@ -127,8 +133,11 @@ cmdLocalizedString
 cmdLocalizedStringWithClock
 cmdOnWorldMapClosed
 cmdOnWorldMapOpened
+cmdOpenGalaxyMapToLocation
 cmdOptionPreChangeCallback
 cmdPlaySound
+cmdRequestGalaxyMapTravel
+cmdRequestTravelToPlayerShip
 cmdResetQuest
 cmdSendChat
 cmdSetCrewSkillsWindowEnabled
@@ -147,6 +156,7 @@ cmdWindowStatusCallback
 
 ## Covered other ExternalInterface calls
 OnCancelChangeOptionValues
+requestSetGUIShipTravelAbility
 
 ## Sent registerInvokeListener events
 addChatMessage
@@ -178,6 +188,7 @@ onConversationUpdateMemberPortraits
 onPlayerQuickslotInputEvent
 onRemoveQuests
 onUpdateQuests
+openGalaxyMapToLocation
 setCharacterCast
 setCharacterCastState
 setCharacterClass
@@ -186,6 +197,7 @@ setCharacterLevel
 setCharacterName
 setCharacterResourceStyle
 setCurrentMapID
+setGalaxyMapModeEnabled
 setGlobalCooldownTime
 setInventoryCapacity
 setInventoryMaxCapacity
@@ -202,6 +214,7 @@ onChangedPlayerAbilities
 onConversationAlphaBackgroundChange
 onConversationSubtitleBackgroundColorChange
 onConversationSubtitleColorChange
+onHandleGUICancel
 setAbilityTabNames
 setPlayerLevel
 setPlayerPosition

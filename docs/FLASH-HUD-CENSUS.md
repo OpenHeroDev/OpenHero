@@ -1,6 +1,6 @@
 # ActionScript and Scaleform HUD census
 
-This document records the 2026-12-05 census of SWTOR's Scaleform HUD (`ui_hud.gfx` and its loaded `bwaui_*.gfx` movies) against OpenHero's `flash_hud` and `openhero` integration on the `flash-hud-complete` branch (now merged into `main`). Subsequent `main` commits also wired map-page trigger links (`1762ea3`, `252efb4`) and Phase 0 HUD optimizations (`8bd4900`, `OPT-01`, `OPT-03`).
+This document records the 2026-12-05 census of SWTOR's Scaleform HUD (`ui_hud.gfx` and its loaded `bwaui_*.gfx` movies) against OpenHero's `flash_hud` and `openhero` integration on the `flash-hud-complete` branch (now merged into `main`). Subsequent `main` commits also wired map-page trigger links (`1762ea3`, `252efb4`) and Phase 0 HUD optimizations (`8bd4900`, `OPT-01`, `OPT-03`). The counts also include the galaxy map, which was wired on 2026-12-22 ([`GALAXY-MAP-SPEC.md`](GALAXY-MAP-SPEC.md)).
 
 ## Coverage totals
 
@@ -8,13 +8,13 @@ This document records the 2026-12-05 census of SWTOR's Scaleform HUD (`ui_hud.gf
 
 | Interface surface | Total in `ui_hud.gfx` | Handled or sent by OpenHero | Remaining gaps |
 | --- | --- | --- | --- |
-| `gets*` / `Get*` host queries | 595 | 99 | 496 |
-| `cmd*` UI commands | 729 | 37 | 692 |
-| Other `ExternalInterface` calls | 81 | 1 | 80 |
-| `registerInvokeListener` events | 984 | 54 | 930 |
-| `InvokeFunctions` direct calls | 1,195 | 11 | 1,184 |
+| `gets*` / `Get*` host queries | 595 | 104 | 491 |
+| `cmd*` UI commands | 729 | 41 | 688 |
+| Other `ExternalInterface` calls | 81 | 2 | 79 |
+| `registerInvokeListener` events | 984 | 56 | 928 |
+| `InvokeFunctions` direct calls | 1,195 | 12 | 1,183 |
 
-The exhaustive machine-generated list of every covered call lives in [`docs/census/flash-hud-coverage.txt`](census/flash-hud-coverage.txt), and the exhaustive list of all 496 unhandled `gets*` queries, 692 unhandled `cmd*` commands, 80 unhandled other `ExternalInterface` calls, and 930 unsent `registerInvokeListener` events lives in [`docs/census/flash-hud-gaps.txt`](census/flash-hud-gaps.txt).
+The exhaustive machine-generated list of every covered call lives in [`docs/census/flash-hud-coverage.txt`](census/flash-hud-coverage.txt), and the exhaustive list of all 491 unhandled `gets*` queries, 688 unhandled `cmd*` commands, 79 unhandled other `ExternalInterface` calls, and 928 unsent `registerInvokeListener` events lives in [`docs/census/flash-hud-gaps.txt`](census/flash-hud-gaps.txt).
 
 ## Mismatches found and fixed
 
