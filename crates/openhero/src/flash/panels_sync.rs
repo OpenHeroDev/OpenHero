@@ -225,6 +225,7 @@ pub(super) fn options_fingerprint(
     g.menu.gameplay.god_mode.hash(&mut h);
     g.menu.gameplay.autoplay.hash(&mut h);
     g.menu.gameplay.unlock_all_appearances.hash(&mut h);
+    crate::config::require_class_trainer().hash(&mut h);
     g.menu.gameplay.cloth_physics.hash(&mut h);
     g.menu.gameplay.sim_pop.hash(&mut h);
     g.menu.gameplay.prop_detail_name().hash(&mut h);
@@ -349,6 +350,7 @@ pub(super) fn build_options(
         god_mode: g.menu.gameplay.god_mode,
         autoplay: g.menu.gameplay.autoplay,
         unlock_all_appearances: g.menu.gameplay.unlock_all_appearances,
+        require_class_trainer: crate::config::require_class_trainer(),
         cloth_physics: g.menu.gameplay.cloth_physics,
         sim_pop: g.menu.gameplay.sim_pop > 0,
         show_perf_overlay: g.menu.gameplay.graphics.show_perf_overlay,
