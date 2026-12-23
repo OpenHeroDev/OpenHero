@@ -20,6 +20,7 @@
 //! screen.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use bevy::prelude::*;
@@ -604,7 +605,7 @@ fn player_class() -> Option<String> {
 
 /// Resolves a class- and faction-aware arrival point from `area.dat` (and
 /// `data/travel/arrivals.txt`) when no explicit path was named.
-fn class_arrival_point(
+pub fn class_arrival_point(
     install: &tor_vfs::Install,
     area_id: &str,
     class: Option<&str>,
@@ -956,236 +957,179 @@ fn poll_shuttle_picker(world: &mut World, here: &str) {
     }
 }
 
-#[derive(Resource)]
-struct GalaxyMapPicker {
-    area: String,
-    destinations: Vec<swtor_story::travel::GalaxyDestination>,
-    root_entity: Entity,
+/// The galaxy map console was used, and the map waits to be opened.
+static GALAXY_MAP_ASKED: AtomicBool = AtomicBool::new(false);
+/// A trip chosen on the galaxy map, waiting for [`travel_when_asked`].
+static GALAXY_TRIP: Mutex<Option<GalaxyTrip>> = Mutex::new(None);
+/// A planet's travel script to run on arrival: the area and the script.
+static ON_ARRIVAL: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// The planet scripts' events. The first runs aboard the ship as it leaves
+/// for the planet. The second tests that the player is on the planet and
+/// moves the same missions on.
+const ON_TRAVEL: &str = "On Custom:On Travel";
+const ON_PLANET: &str = "On Custom:Autocomplete";
+
+/// A trip chosen on the galaxy map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GalaxyTrip {
+    /// To a landing zone, with the planet's travel script for the class.
+    To {
+        area: String,
+        script: Option<String>,
+    },
+    /// To the player's own ship.
+    Ship,
 }
 
-#[derive(Component)]
-struct GalaxyMapDestButton(usize);
+/// Whether the galaxy map console was used since the last call.
+pub fn take_galaxy_map_request() -> bool {
+    GALAXY_MAP_ASKED.swap(false, Ordering::Relaxed)
+}
 
-#[derive(Component)]
-struct GalaxyMapCancelButton;
+/// Asks for `trip` to be made at the next frame.
+pub fn ask_galaxy_trip(trip: GalaxyTrip) {
+    if let Ok(mut t) = GALAXY_TRIP.lock() {
+        *t = Some(trip);
+    }
+}
 
-fn close_galaxy_map_picker(world: &mut World) {
-    if let Some(picker) = world.remove_resource::<GalaxyMapPicker>()
-        && let Ok(entity) = world.get_entity_mut(picker.root_entity)
+/// Whether area `here` is the player's own ship.
+pub fn aboard_own_ship(here: &str) -> bool {
+    player_class().is_some_and(|c| openhero_state::class_info(&c).ship == here)
+}
+
+/// Where the galaxy map shows the player: the area they are in, or the one
+/// their ship is docked at while they are aboard it.
+pub fn galaxy_location(install: &tor_vfs::Install, here: &str) -> String {
+    if !aboard_own_ship(here) {
+        return here.to_string();
+    }
+    let dir = ::input::settings_dir();
+    off_ship_destination(
+        install,
+        here,
+        dir.as_deref(),
+        &current_char_id(),
+        player_class().as_deref(),
+    )
+    .map_or_else(|_| here.to_string(), |(area, _)| area)
+}
+
+/// Keeps `area` as the place the player's ship is docked at.
+fn dock_at(area: &str) {
+    if let Some(dir) = ::input::settings_dir()
+        && let Err(why) =
+            swtor_story::travel::set_docked_destination(&dir, &current_char_id(), area, None)
     {
-        entity.despawn();
+        warn!("galaxy map: the docked planet was not saved: {why}");
     }
 }
 
-fn galaxy_destinations_for_world(
-    world: &World,
-) -> Vec<swtor_story::travel::GalaxyDestination> {
-    let republic = crate::elevators::player_is_republic();
-    let mut areas = swtor_world::arealist::listed(&swtor_world::arealist::path()).unwrap_or_default();
-    if let (Some(install), Some(catalog)) = (
-        world.get_resource::<viewer::SharedInstall>(),
-        world.get_resource::<viewer::SharedCatalog>(),
-    ) {
-        if areas.is_empty() {
-            areas = swtor_world::arealist::discover_from_gom(&install.0, &catalog.0);
-        }
-        areas.retain(|a| area_exists(&install.0, &a.id));
-    }
-    swtor_story::travel::galaxy_destinations_from_areas(&areas, republic)
-}
-
-fn open_galaxy_map_picker(world: &mut World, here: &str) {
-    close_shuttle_picker(world);
-    close_galaxy_map_picker(world);
-    let destinations = galaxy_destinations_for_world(world);
-    if destinations.is_empty() {
-        if let Some(mut game) = world.get_resource_mut::<crate::Game>() {
-            game.log
-                .push("No reachable planetary destinations found on the Galaxy Map.".to_string());
-        }
-        return;
-    }
-    (openhero_state::hooks().push_galaxy_map_flash_answers)(&destinations, here);
-
-    let root = world
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Percent(14.0),
-                left: Val::Percent(30.0),
-                width: Val::Percent(40.0),
-                max_height: Val::Percent(72.0),
-                padding: UiRect::all(Val::Px(16.0)),
-                row_gap: Val::Px(6.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Stretch,
-                border: UiRect::all(Val::Px(2.0)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.04, 0.07, 0.13, 0.95)),
-            BorderColor::all(Color::srgb(0.32, 0.72, 0.94)),
-            GlobalZIndex(6),
-        ))
-        .with_children(|parent| {
-            parent.spawn((
-                Text::new("Galaxy Map - Select Destination"),
-                TextFont {
-                    font_size: FontSize::Px(20.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.95, 0.84, 0.42)),
-            ));
-            for (idx, dest) in destinations.iter().take(12).enumerate() {
-                parent
-                    .spawn((
-                        Button,
-                        Node {
-                            padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.09, 0.16, 0.26, 0.95)),
-                        BorderColor::all(Color::srgb(0.24, 0.48, 0.70)),
-                        GalaxyMapDestButton(idx),
-                    ))
-                    .with_children(|btn| {
-                        let prefix = if idx < 9 {
-                            format!("{}. ", idx + 1)
-                        } else {
-                            String::new()
-                        };
-                        btn.spawn((
-                            Text::new(format!("{prefix}{} ({})", dest.name, dest.region)),
-                            TextFont {
-                                font_size: FontSize::Px(15.0),
-                                ..default()
-                            },
-                            TextColor(Color::WHITE),
-                        ));
-                    });
-            }
-            parent
-                .spawn((
-                    Button,
-                    Node {
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
-                        margin: UiRect::top(Val::Px(4.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.20, 0.10, 0.10, 0.92)),
-                    BorderColor::all(Color::srgb(0.65, 0.30, 0.30)),
-                    GalaxyMapCancelButton,
-                ))
-                .with_children(|btn| {
-                    btn.spawn((
-                        Text::new("Close Galaxy Map (Esc)"),
-                        TextFont {
-                            font_size: FontSize::Px(14.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.92, 0.82, 0.82)),
-                    ));
-                });
-        })
-        .id();
-    world.insert_resource(GalaxyMapPicker {
-        area: here.to_string(),
-        destinations,
-        root_entity: root,
-    });
-}
-
-fn select_galaxy_destination(
-    world: &mut World,
-    dest: &swtor_story::travel::GalaxyDestination,
-) {
-    if let Some(dir) = ::input::settings_dir() {
-        let cid = current_char_id();
-        let _ = swtor_story::travel::set_docked_destination(&dir, &cid, &dest.area_id, None);
-    }
-    if let Ok(mut boarded) = BOARDED_FROM.lock() {
-        *boarded = Some((dest.area_id.clone(), [0.0; 3]));
-    }
-    if let Some(mut transition) = world.get_resource_mut::<viewer_lighting::RoomTransition>() {
-        transition.active_sky = Some(dest.skyscene_room.to_ascii_lowercase());
-    }
-    info!(
-        "galaxy map: docked at {} ({}), skybox {}",
-        dest.name, dest.area_id, dest.skyscene_room
-    );
-    if let Some(mut game) = world.get_resource_mut::<crate::Game>() {
+/// Says that the console does nothing in a build without the game's own HUD,
+/// which draws the map.
+pub fn note_no_galaxy_map(world: &mut World) {
+    if take_galaxy_map_request()
+        && let Some(mut game) = world.get_resource_mut::<crate::Game>()
+    {
         game.log
-            .push(format!("Ship docked at {} ({}).", dest.name, dest.region));
+            .push("The galaxy map needs the Flash HUD, which this build leaves out.".to_string());
     }
 }
 
-fn poll_galaxy_map_picker(world: &mut World, here: &str) {
-    let Some(picker_area) = world
-        .get_resource::<GalaxyMapPicker>()
-        .map(|p| p.area.clone())
+/// Takes the player from `here`, where they stand at `from`, to their ship.
+fn board_ship(
+    world: &mut World,
+    here: &str,
+    from: [f32; 3],
+    ship: String,
+    spawn: Option<swtor_world::areas::TaxiPoint>,
+) {
+    if let Ok(mut boarded) = BOARDED_FROM.lock() {
+        *boarded = Some((here.to_string(), from));
+    }
+    dock_at(here);
+    crate::area_switch::switch_area(
+        world,
+        crate::area_stream::AreaChoice { id: ship, spawn },
+        None,
+    );
+}
+
+/// Makes a trip chosen on the galaxy map. Aboard the ship the ship docks at
+/// the planet and the player stays aboard. Anywhere else the player lands.
+fn make_galaxy_trip(world: &mut World, here: &str, trip: GalaxyTrip) {
+    let Some(install) = world
+        .get_resource::<viewer::SharedInstall>()
+        .map(|i| i.0.clone())
     else {
         return;
     };
-    if picker_area != here {
-        close_galaxy_map_picker(world);
-        return;
-    }
-    let mut picked: Option<usize> = None;
-    let mut cancelled = false;
-    if let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() {
-        if keys.just_pressed(KeyCode::Escape) {
-            cancelled = true;
-        } else {
-            let digits = [
-                KeyCode::Digit1,
-                KeyCode::Digit2,
-                KeyCode::Digit3,
-                KeyCode::Digit4,
-                KeyCode::Digit5,
-                KeyCode::Digit6,
-                KeyCode::Digit7,
-                KeyCode::Digit8,
-                KeyCode::Digit9,
-            ];
-            for (idx, key) in digits.iter().enumerate() {
-                if keys.just_pressed(*key) {
-                    picked = Some(idx);
-                    break;
+    let class = player_class();
+    match trip {
+        GalaxyTrip::Ship => {
+            let Some(class) = class.filter(|_| !aboard_own_ship(here)) else {
+                return;
+            };
+            let from = world
+                .get_resource::<viewer::Walk>()
+                .zip(world.get_resource::<crate::Game>())
+                .and_then(|(walk, game)| walk.feet(&game.world))
+                .map_or([0.0; 3], |p| p.to_array());
+            let ship = openhero_state::class_info(&class).ship;
+            let spawn = class_arrival_point(&install, ship, Some(&class));
+            info!("galaxy map: from {here} to the player's ship");
+            board_ship(world, here, from, ship.to_string(), spawn);
+        }
+        GalaxyTrip::To { area, script } => {
+            dock_at(&area);
+            if let Ok(mut boarded) = BOARDED_FROM.lock() {
+                *boarded = None;
+            }
+            if aboard_own_ship(here) {
+                info!("galaxy map: the ship docks at {area}");
+                if let Some(script) = script {
+                    crate::hydra_runner::enqueue_event(
+                        &script,
+                        ON_TRAVEL,
+                        here,
+                        false,
+                        galaxy_script_actor(),
+                    );
                 }
+                return;
             }
-        }
-    }
-    if !cancelled && picked.is_none() {
-        let mut dest_q = world.query::<(&GalaxyMapDestButton, &Interaction)>();
-        for (btn, interaction) in dest_q.iter(world) {
-            if *interaction == Interaction::Pressed {
-                picked = Some(btn.0);
-                break;
+            let spawn = class_arrival_point(&install, &area, class.as_deref());
+            info!("galaxy map: from {here} to {area}");
+            if let Ok(mut arrival) = ON_ARRIVAL.lock() {
+                *arrival = script.map(|s| (area.clone(), s));
             }
+            crate::area_switch::switch_area(
+                world,
+                crate::area_stream::AreaChoice { id: area, spawn },
+                None,
+            );
         }
     }
-    if !cancelled && picked.is_none() {
-        let mut cancel_q = world.query_filtered::<&Interaction, With<GalaxyMapCancelButton>>();
-        for interaction in cancel_q.iter(world) {
-            if *interaction == Interaction::Pressed {
-                cancelled = true;
-                break;
-            }
-        }
+}
+
+/// Who a planet's travel script runs for.
+fn galaxy_script_actor() -> crate::hydra_runner::ActorContext {
+    crate::hydra_runner::ActorContext {
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        ..Default::default()
     }
-    if cancelled {
-        close_galaxy_map_picker(world);
-        return;
-    }
-    if let Some(idx) = picked {
-        let chosen = world
-            .get_resource::<GalaxyMapPicker>()
-            .and_then(|p| p.destinations.get(idx).cloned());
-        if let Some(dest) = chosen {
-            close_galaxy_map_picker(world);
-            select_galaxy_destination(world, &dest);
-        }
+}
+
+/// Runs the travel script of the planet the player has just landed on. An
+/// arrival anywhere else forgets it.
+fn run_arrival_script(here: &str) {
+    let waiting = ON_ARRIVAL.lock().ok().and_then(|mut a| a.take());
+    if let Some((area, script)) = waiting
+        && area == here
+    {
+        crate::hydra_runner::enqueue_event(&script, ON_PLANET, here, false, galaxy_script_actor());
     }
 }
 
@@ -1224,10 +1168,14 @@ pub fn travel_when_asked(world: &mut World) {
     }
     if let Some(here) = world.get_resource::<viewer::AreaPlay>().map(|a| a.id.clone()) {
         poll_shuttle_picker(world, &here);
-        poll_galaxy_map_picker(world, &here);
+        run_arrival_script(&here);
+        if let Some(trip) = GALAXY_TRIP.lock().ok().and_then(|mut t| t.take()) {
+            close_shuttle_picker(world);
+            make_galaxy_trip(world, &here, trip);
+            return;
+        }
     } else {
         close_shuttle_picker(world);
-        close_galaxy_map_picker(world);
     }
     let Some((exit, from)) = ASKED.lock().ok().and_then(|mut a| a.take()) else {
         return;
@@ -1254,15 +1202,6 @@ pub fn travel_when_asked(world: &mut World) {
             }
         }
         ResolvedExit::Direct { dest, spawn } => {
-            if exit.leads == Leads::Ship {
-                if let Ok(mut boarded) = BOARDED_FROM.lock() {
-                    *boarded = Some((here.clone(), from));
-                }
-                if let Some(dir) = ::input::settings_dir() {
-                    let cid = current_char_id();
-                    let _ = swtor_story::travel::set_docked_destination(&dir, &cid, &here, None);
-                }
-            }
             info!(
                 "area exit: {} from {here} to {dest}, arriving at {}",
                 exit.record,
@@ -1271,6 +1210,10 @@ pub fn travel_when_asked(world: &mut World) {
                     |p| format!("{} {:?}", p.name, p.position)
                 )
             );
+            if exit.leads == Leads::Ship {
+                board_ship(world, &here, from, dest, spawn);
+                return;
+            }
             crate::area_switch::switch_area(
                 world,
                 crate::area_stream::AreaChoice { id: dest, spawn },
@@ -1278,7 +1221,7 @@ pub fn travel_when_asked(world: &mut World) {
             );
         }
         ResolvedExit::GalaxyMap => {
-            open_galaxy_map_picker(world, &here);
+            GALAXY_MAP_ASKED.store(true, Ordering::Relaxed);
         }
     }
 }

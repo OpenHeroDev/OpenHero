@@ -963,6 +963,7 @@ impl Overlay {
             game_options_open: false,
             abilities_open: false,
             map_open: false,
+            galaxy_map_open: false,
             layout_editor_open: false,
             ship_open: false,
             crew_skills_open: false,

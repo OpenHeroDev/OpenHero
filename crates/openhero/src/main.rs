@@ -309,67 +309,6 @@ fn register_openhero_hooks() {
             (equipped, inventory)
         },
         begin_story: story::begin_story,
-        push_galaxy_map_flash_answers: |_destinations, _here| {
-            #[cfg(feature = "flash_hud")]
-            {
-                use flash_hud::Value;
-                let mut poi_flat = Vec::with_capacity(_destinations.len() * 22);
-                let mut seen_regions = Vec::new();
-                let mut region_flat = Vec::new();
-                for (idx, dest) in _destinations.iter().enumerate() {
-                    if !seen_regions.contains(&dest.region) {
-                        seen_regions.push(dest.region.clone());
-                        region_flat.extend([
-                            Value::Number(seen_regions.len() as f64),
-                            Value::String(dest.region.clone()),
-                            Value::String(dest.region.clone()),
-                            Value::Number(0.0),
-                            Value::Number(0.0),
-                            Value::Number(100.0),
-                        ]);
-                    }
-                    let area_num = dest.area_id.parse::<f64>().unwrap_or((idx + 1) as f64);
-                    let x = ((idx % 5) as f64 - 2.0) * 160.0;
-                    let y = ((idx / 5) as f64 - 1.0) * 120.0;
-                    poi_flat.extend([
-                        Value::Number(area_num),
-                        Value::Number(x),
-                        Value::Number(y),
-                        Value::String(String::new()),
-                        Value::String(String::new()),
-                        Value::String(dest.name.clone()),
-                        Value::String(dest.region.clone()),
-                        Value::Number(0.0),
-                        Value::String(dest.region.clone()),
-                        Value::String(dest.region.clone()),
-                        Value::Number(1.0),
-                        Value::Number(area_num),
-                        Value::Bool(true),
-                        Value::String(format!("{} Spaceport", dest.name)),
-                        Value::Number(0.0),
-                        Value::Number(0.0),
-                        Value::Number(1.0),
-                        Value::String(dest.region.clone()),
-                        Value::String(dest.faction.clone().unwrap_or_default()),
-                        Value::Number(0.0),
-                        Value::String(format!("Level {}-{}", dest.min_level, dest.max_level)),
-                        Value::Number(f64::from(dest.min_level)),
-                    ]);
-                }
-                let here_num = _here.parse::<f64>().unwrap_or(0.0);
-                flash_hud::set_answers_batch([
-                    ("getsForGUIGalaxyMapRegionData".to_string(), Value::List(region_flat)),
-                    ("getsForGUIGalaxyMapPOIData".to_string(), Value::List(poi_flat)),
-                    (
-                        "getsForGUIGroupCurrentLocationAreaIDs".to_string(),
-                        Value::List(vec![Value::Number(here_num)]),
-                    ),
-                    ("getsForGUISpaceCombatData".to_string(), Value::List(Vec::new())),
-                    ("getsForGUIGalaxyMapQuestData".to_string(), Value::List(Vec::new())),
-                    ("getsGalaxyMapEventData".to_string(), Value::List(Vec::new())),
-                ]);
-            }
-        },
         run_on_interact: object_scripts::run_on_interact,
         run_on_use: object_scripts::run_on_use,
         use_taxi_pad: |_pos| {
@@ -1145,6 +1084,8 @@ fn main() {
         .add_plugins(BatchSetLogPlugin)
         .add_systems(Last, log_draw_stats);
     }
+    #[cfg(not(feature = "flash_hud"))]
+    app.add_systems(Update, area_exits::note_no_galaxy_map);
     // `OPENHERO_TALK_PICKS` answers conversations in any run with no one at
     // the window (a story run's intro too), not only a screenshot run's.
     if shot.is_none() && std::env::var_os("OPENHERO_TALK_PICKS").is_some() {
