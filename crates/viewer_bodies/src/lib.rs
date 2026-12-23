@@ -227,8 +227,11 @@ pub struct OutfitPart {
     /// For a held weapon: what kind it is, read from its model's file name.
     pub weapon: Option<swtor_world::clipset::Weapon>,
     /// A melee weapon that is not a lightsaber (a vibrosword, a vibroknife,
-    /// an electrostaff): it is holstered on the back, not the hip.
+    /// an electrostaff): it is holstered on the back, not the hip. Used when
+    /// [`OutfitPart::stow`] is absent.
     pub on_back: bool,
+    /// Where the weapon's own data stows it.
+    pub stow: Option<swtor_world::appearance::WeaponStow>,
     /// For a gun: its `fx_muzzle` point under the hand bone, in metres.
     pub muzzle: Option<Vec3>,
     /// Named weapon attachment points (`fx_saber`, `fx_clash`, `fx_muzzle`, etc.).
@@ -331,6 +334,7 @@ pub struct PreparedOutfitPart {
     pub outfit_part_index: Option<usize>,
     pub weapon: Option<swtor_world::clipset::Weapon>,
     pub on_back: bool,
+    pub stow: Option<swtor_world::appearance::WeaponStow>,
     pub muzzle: Option<Vec3>,
     pub weapon_material_path: Option<String>,
     pub weapon_model_name: Option<String>,
@@ -973,6 +977,7 @@ fn dress_part_shapes(
     OutfitPart {
         weapon: None,
         on_back: false,
+        stow: None,
         muzzle: None,
         weapon_attachments: Vec::new(),
         weapon_color: None,
@@ -1107,6 +1112,7 @@ fn prepare_weapon_part(
         outfit_part_index: None,
         weapon: Some(driven::weapon_from_model(path, slot)),
         on_back: driven::holstered_on_back(path, slot),
+        stow: None,
         muzzle,
         weapon_material_path,
         weapon_model_name: Some(file_name(path).to_string()),
@@ -1292,6 +1298,7 @@ fn weapon_assets_with_model(
         pieces,
         weapon: Some(driven::weapon_from_model(path, slot)),
         on_back: driven::holstered_on_back(path, slot),
+        stow: None,
         muzzle,
         weapon_attachments,
         weapon_color: weapon_fx.map(|(_, hue, wc)| hue.unwrap_or(wc).to_string()),
@@ -1597,6 +1604,7 @@ pub fn prepare_npc_geometry_with_set(
             outfit_part_index: Some(part_idx),
             weapon: None,
             on_back: false,
+            stow: None,
             muzzle: None,
             weapon_material_path: None,
             weapon_model_name: None,
@@ -1614,9 +1622,19 @@ pub fn prepare_npc_geometry_with_set(
                 .unwrap_or("blue"),
         )
     });
-    for (slot, path, wfx) in [
-        ("mainhand", look.weapons.melee.as_deref(), main_wfx),
-        ("ranged", look.weapons.ranged.as_deref(), None),
+    for (slot, path, wfx, stow) in [
+        (
+            "mainhand",
+            look.weapons.melee.as_deref(),
+            main_wfx,
+            &look.weapons.melee_stow,
+        ),
+        (
+            "ranged",
+            look.weapons.ranged.as_deref(),
+            None,
+            &look.weapons.ranged_stow,
+        ),
     ] {
         let Some(path) = path else {
             continue;
@@ -1635,7 +1653,8 @@ pub fn prepare_npc_geometry_with_set(
             parsed = model;
             &parsed
         };
-        if let Some(part) = prepare_weapon_part(path, slot, wfx, model) {
+        if let Some(mut part) = prepare_weapon_part(path, slot, wfx, model) {
+            part.stow = stow.clone();
             parts.push(part);
         }
     }
@@ -1795,6 +1814,29 @@ fn attach_outfit_inner(
             body_weapon_color = Some(wc.clone());
         }
         let weapon = WEAPON_SLOTS.contains(&part.slot.as_str());
+        // The point the weapon hangs from while it is stowed: a child of its
+        // socket, which holds the weapon's own offset, turn and size there.
+        let holster = part
+            .weapon
+            .filter(|_| weapon)
+            .and_then(|kind| {
+                driven::stow_place(part.stow.as_ref(), kind, part.on_back, part.slot == "offhand", |s| {
+                    set.compiled.index_of(s)
+                })
+            })
+            .map(|(joint, at, shown)| {
+                commands
+                    .spawn((
+                        at,
+                        if shown {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        },
+                        ChildOf(joints[joint]),
+                    ))
+                    .id()
+            });
         // Spawn tracked attachment entities (`fx_saber`, `fx_clash`, `fx_muzzle`,
         // `fx_muzzle_offhand`, etc.) under the weapon's hand bone and register
         // them in `weapon_homes` so they follow stow/draw transitions.
@@ -1809,15 +1851,8 @@ fn attach_outfit_inner(
                 for (att_name, att_tf) in &part.weapon_attachments {
                     let point = commands.spawn((*att_tf, Visibility::Inherited)).id();
                     commands.entity(hand).add_child(point);
-                    if let Some(kind) = part.weapon
-                        && let Some(socket) = if part.on_back {
-                            Some(driven::back_socket(offhand))
-                        } else {
-                            driven::stow_socket(kind, offhand)
-                        }
-                        && let Some(i) = set.compiled.index_of(socket)
-                    {
-                        weapon_homes.push((point, hand, joints[i]));
+                    if let Some(holster) = holster {
+                        weapon_homes.push((point, hand, holster));
                     }
                     let key = if offhand {
                         format!("{att_name}_offhand")
@@ -1848,11 +1883,8 @@ fn attach_outfit_inner(
                         ChildOf(hand),
                     ))
                     .id();
-                if let Some(kind) = part.weapon
-                    && let Some(socket) = driven::stow_socket(kind, part.slot == "offhand")
-                    && let Some(i) = set.compiled.index_of(socket)
-                {
-                    weapon_homes.push((point, hand, joints[i]));
+                if let Some(holster) = holster {
+                    weapon_homes.push((point, hand, holster));
                 }
                 let key = if part.slot == "offhand" {
                     "fx_muzzle_offhand".to_string()
@@ -2093,16 +2125,8 @@ fn attach_outfit_inner(
                 // A weapon also has a socket on the body where it is
                 // stowed out of combat: a hip for a saber or pistol,
                 // the back for a rifle, staff or cannon.
-                if weapon
-                    && let Some(kind) = part.weapon
-                    && let Some(socket) = if part.on_back {
-                        Some(driven::back_socket(part.slot == "offhand"))
-                    } else {
-                        driven::stow_socket(kind, part.slot == "offhand")
-                    }
-                    && let Some(at) = set.compiled.index_of(socket)
-                {
-                    weapon_homes.push((drawn, parent, joints[at]));
+                if let Some(holster) = holster {
+                    weapon_homes.push((drawn, parent, holster));
                 }
                 if weapon && let Some(kind) = part.weapon {
                     if ranged_weapon {
@@ -2787,9 +2811,14 @@ pub fn dress_area_npc_cached(
             weapons.melee_weapon_color.as_deref().unwrap_or("blue"),
         )
     });
-    for (slot, path, wfx) in [
-        ("mainhand", weapons.melee.as_deref(), main_wfx),
-        ("ranged", weapons.ranged.as_deref(), None),
+    for (slot, path, wfx, stow) in [
+        (
+            "mainhand",
+            weapons.melee.as_deref(),
+            main_wfx,
+            &weapons.melee_stow,
+        ),
+        ("ranged", weapons.ranged.as_deref(), None, &weapons.ranged_stow),
     ] {
         let Some(path) = path else {
             continue;
@@ -2797,7 +2826,7 @@ pub fn dress_area_npc_cached(
         let prefetched_weapon = prefetched_models
             .and_then(|map| map.get(&path.to_ascii_lowercase()))
             .map(|p| &p.model);
-        if let Some(part) = weapon_assets_with_model(
+        if let Some(mut part) = weapon_assets_with_model(
             install,
             path,
             slot,
@@ -2813,6 +2842,7 @@ pub fn dress_area_npc_cached(
                 spawner.name,
                 file_name(&path)
             ));
+            part.stow = stow.clone();
             assets.parts.push(part);
         }
     }
@@ -3191,6 +3221,7 @@ pub fn dress_area_npc_prepared(
                 pieces,
                 weapon: prep_part.weapon,
                 on_back: prep_part.on_back,
+                stow: prep_part.stow,
                 muzzle: prep_part.muzzle,
                 weapon_attachments: Vec::new(),
                 weapon_color: None,
@@ -3951,7 +3982,7 @@ pub fn dress_unit(
         // weapons for a style.
         let mut r_color: Option<String> = None;
         let mut w = if let Some(ids) = rec_name.strip_prefix("item:") {
-            let mesh = |id: Option<u64>| {
+            let mesh = |id: Option<u64>, off_hand: bool| {
                 let item_id = id?;
                 let path =
                     swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
@@ -3965,35 +3996,42 @@ pub fn dress_unit(
                 );
                 let sound_type =
                     swtor_world::appearance::weapon_sound_type_from_item(install, catalog, item_id);
-                Some((path, melee, fx_spec, hue, wc, sound_type))
+                let stow = swtor_world::appearance::weapon_stow_from_item(
+                    install, catalog, item_id, off_hand,
+                );
+                Some((path, melee, fx_spec, hue, wc, sound_type, stow))
             };
             let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
-            let main = mesh(main.parse().ok());
-            let off = mesh(off.parse().ok());
+            let main = mesh(main.parse().ok(), false);
+            let off = mesh(off.parse().ok(), true);
             let mut w = swtor_world::appearance::WeaponMeshes::default();
-            if let Some((path, melee, fx_spec, hue, wc, sound_type)) = main {
+            if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = main {
                 if melee {
                     w.melee = Some(path);
                     w.melee_fx_spec = fx_spec;
                     w.melee_hue = hue;
                     w.melee_weapon_color = wc;
                     w.melee_sound_type = sound_type;
+                    w.melee_stow = stow;
                 } else {
                     w.ranged = Some(path);
                     w.ranged_sound_type = sound_type;
+                    w.ranged_stow = stow;
                     r_color = hue.or(wc);
                 }
             }
-            if let Some((path, melee, fx_spec, hue, wc, sound_type)) = off {
+            if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = off {
                 if melee {
                     w.melee_offhand = Some(path);
                     w.melee_offhand_fx_spec = fx_spec;
                     w.melee_offhand_hue = hue;
                     w.melee_offhand_weapon_color = wc;
                     w.melee_offhand_sound_type = sound_type;
+                    w.melee_offhand_stow = stow;
                 } else {
                     w.ranged_offhand = Some(path);
                     w.ranged_offhand_sound_type = sound_type;
+                    w.ranged_offhand_stow = stow;
                     if r_color.is_none() {
                         r_color = hue.or(wc);
                     }
@@ -4047,11 +4085,26 @@ pub fn dress_unit(
                 .unwrap_or("blue"),
         )
     });
-    for (slot, path, wfx) in [
-        ("mainhand", weapons.melee.as_deref(), main_wfx),
-        ("offhand", weapons.melee_offhand.as_deref(), off_wfx),
-        ("ranged", weapons.ranged.as_deref(), None),
-        ("offhand", weapons.ranged_offhand.as_deref(), None),
+    for (slot, path, wfx, stow) in [
+        (
+            "mainhand",
+            weapons.melee.as_deref(),
+            main_wfx,
+            &weapons.melee_stow,
+        ),
+        (
+            "offhand",
+            weapons.melee_offhand.as_deref(),
+            off_wfx,
+            &weapons.melee_offhand_stow,
+        ),
+        ("ranged", weapons.ranged.as_deref(), None, &weapons.ranged_stow),
+        (
+            "offhand",
+            weapons.ranged_offhand.as_deref(),
+            None,
+            &weapons.ranged_offhand_stow,
+        ),
     ] {
         let Some(path) = path else {
             continue;
@@ -4062,6 +4115,7 @@ pub fn dress_unit(
             if part.weapon_color.is_none() && (slot == "ranged" || slot == "offhand") {
                 part.weapon_color = ranged_color.clone();
             }
+            part.stow = stow.clone();
             say(
                 game,
                 format!("{who} {name}: {slot} weapon {}", file_name(&path)),
@@ -9347,6 +9401,7 @@ mod m3_tests {
                 }],
                 weapon: None,
                 on_back: false,
+                stow: None,
                 muzzle: None,
                 weapon_attachments: Vec::new(),
                 weapon_color: None,

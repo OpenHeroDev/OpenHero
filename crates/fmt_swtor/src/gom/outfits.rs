@@ -57,6 +57,10 @@ pub const ITM_WEAPON_TYPE: u64 = 0x4000_0005_de89_74be;
 pub const ITM_MODEL: u64 = 0x4000_0005_de89_74c0;
 pub const ITM_FX_SPEC: u64 = 0x4000_0005_de89_74c1;
 pub const ITM_BONE_NAME: u64 = 0x4000_0005_de89_74c2;
+pub const ITM_STOWED_OFFSET: u64 = 0x4000_0005_de89_74c3;
+pub const ITM_STOWED_ROTATION: u64 = 0x4000_0005_de89_74c4;
+pub const ITM_STOWED_SCALE: u64 = 0x4000_0005_de89_74c5;
+pub const ITM_OFFHAND_BONE_NAME: u64 = 0x4000_0043_1189_3f20;
 pub const ITM_DYNAMIC_DATA: u64 = 0x4000_0005_de89_74ca;
 pub const ITM_COMBAT_STANCE: u64 = 0x4000_0005_f197_9f14;
 
@@ -104,6 +108,14 @@ fn bool_val(v: &Value) -> Option<bool> {
     match v {
         Value::Bool(b) => Some(*b),
         _ => None,
+    }
+}
+
+/// A three-number field, zero when the object does not have it.
+fn vec3_field(fields: &[Field], id: u64) -> [f32; 3] {
+    match find_field(fields, id) {
+        Some(Value::Vec3(v)) => *v,
+        _ => [0.0; 3],
     }
 }
 
@@ -459,13 +471,23 @@ pub fn item_tuning_spec(fields: &Fields) -> Option<u64> {
 }
 
 /// One row of `itmAppearanceDatatable` (`0x4000_0005_de89_74cc`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct WeaponAppearanceEntry {
     pub key: String,
     pub weapon_type: Option<i64>,
     pub model: Option<String>,
     pub fx_spec: Option<String>,
     pub bone_name: Option<String>,
+    /// `itmOffhandBoneName`: the socket an off-hand weapon is stowed on, when
+    /// it is not `bone_name`'s other side.
+    pub offhand_bone_name: Option<String>,
+    /// `itmStowedOffset`, in the socket's frame and in the model's units.
+    pub stowed_offset: [f32; 3],
+    /// `itmStowedRotation`, in degrees.
+    pub stowed_rotation: [f32; 3],
+    /// `itmStowedScale`: what is added to the weapon's normal size of 1 while
+    /// it is stowed.
+    pub stowed_scale: [f32; 3],
     pub default_color: Option<String>,
     pub combat_stance: Option<String>,
 }
@@ -495,6 +517,13 @@ pub fn parse_weapon_datatable(fields: &Fields) -> HashMap<String, WeaponAppearan
                 .and_then(str_val)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+            offhand_bone_name: find_field(obj, ITM_OFFHAND_BONE_NAME)
+                .and_then(str_val)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            stowed_offset: vec3_field(obj, ITM_STOWED_OFFSET),
+            stowed_rotation: vec3_field(obj, ITM_STOWED_ROTATION),
+            stowed_scale: vec3_field(obj, ITM_STOWED_SCALE),
             default_color: find_field(obj, ITM_DYNAMIC_DATA)
                 .and_then(str_val)
                 .filter(|s| !s.is_empty())

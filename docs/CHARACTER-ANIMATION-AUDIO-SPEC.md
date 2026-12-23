@@ -28,4 +28,10 @@ This specification defines the observable dynamic character assembly, texture at
 - Combat appearance scripts (`epp`) gate outcome-specific sounds (such as lightsaber clashes and blaster deflections) using `IfEffResult` and `IfDeathBlow` step conditions so they play only on matching combat outcomes.
 - Active lightsaber blades trigger ignition, extinguishing, and distance-attenuated looping hum audio, while paired saberlocks trigger clash impact and looping saberlock audio that stops cleanly when the lock ends or either fighter is incapacitated or defeated.
 - Locomotion footsteps, landings, armor foley, bodyfalls, and weapon handling sounds trigger from each clip's discrete event tracks.
+## Stowed Weapons
+
+- The table `itmAppearanceDatatable` says where each weapon hangs out of combat. `itmBoneName` names the socket, and `itmOffhandBoneName` names another one for the off hand.
+- `socket_saber` and `socket_pistol` stand for a left and a right socket. OpenHero hangs a main-hand saber on the left hip and a main-hand pistol on the right hip. The off hand uses the other side. This choice of sides is an inference.
+- `itmStowedOffset`, `itmStowedRotation` (in degrees) and `itmStowedScale` place the weapon in the socket. OpenHero adds the scale to the normal size of 1 and turns the weapon in the order Y, X, Z. Both are inferences.
+- A stowed scale of -100 means the weapon is not drawn while it is stowed. This is an inference too.
 - Music can be muted globally (`DisableMusic`), and pre-rendered cinematic movies activate the `mixsnapshot_prerendered_cinematic` audio mix snapshot.

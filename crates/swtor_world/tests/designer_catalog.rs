@@ -411,6 +411,7 @@ fn synthetic_outfit_assembly_covers_undersuit_unify_single_channel_dyes_rules_an
             bone_name: Some("socket_saber".into()),
             default_color: Some("BLUE".into()),
             combat_stance: Some("Saber".into()),
+            ..Default::default()
         },
     );
     catalog.crystals.insert(

@@ -1082,6 +1082,46 @@ pub fn stow_socket(weapon: Weapon, off_hand: bool) -> Option<&'static str> {
     })
 }
 
+/// Where a stowed weapon hangs: the socket's bone, its place in the socket's
+/// frame, and whether it is drawn there. The weapon's own data decides
+/// (`itmAppearanceDatatable`). A weapon without a row, or one whose socket
+/// the skeleton lacks, uses its kind's usual socket.
+pub fn stow_place(
+    stow: Option<&swtor_world::appearance::WeaponStow>,
+    kind: Weapon,
+    on_back: bool,
+    off_hand: bool,
+    bone: impl Fn(&str) -> Option<usize>,
+) -> Option<(usize, Transform, bool)> {
+    if let Some(stow) = stow {
+        let socket = stow.socket.as_deref()?;
+        if let Some(joint) = bone(socket) {
+            let shown = !stow.hidden();
+            let [x, y, z] = stow.rotation.map(f32::to_radians);
+            return Some((
+                joint,
+                Transform {
+                    translation: Vec3::from(stow.offset) * viewer::model::GR2_TO_METRES,
+                    // The order the game's effects turn in.
+                    rotation: Quat::from_euler(EulerRot::YXZ, y, x, z),
+                    scale: if shown {
+                        Vec3::from(stow.scale)
+                    } else {
+                        Vec3::ONE
+                    },
+                },
+                shown,
+            ));
+        }
+    }
+    let socket = if on_back {
+        back_socket(off_hand)
+    } else {
+        stow_socket(kind, off_hand)?
+    };
+    Some((bone(socket)?, Transform::IDENTITY, true))
+}
+
 /// The name shared by a basic attack's numbered variants, when `name` is
 /// one: a plain swing (`cb_saber_attack_right_3`), a plain shot
 /// (`cb_rifle_fire_2`), a high deflect (`cb_saber_deflect_high_right_2`) or
@@ -1476,6 +1516,49 @@ mod tests {
             Some("socket_weapon_back_left")
         );
         assert_eq!(stow_socket(Weapon::Unarmed, false), None);
+    }
+
+    #[test]
+    fn a_stowed_weapon_hangs_where_its_own_data_says() {
+        use fmt_swtor::gom::outfits::WeaponAppearanceEntry;
+        use swtor_world::appearance::WeaponStow;
+        let bones = [
+            "socket_saber_left",
+            "socket_staff_back_right",
+            "socket_weapon_back_right",
+            "socket_weapon_back_left_upper",
+        ];
+        let bone = |s: &str| bones.iter().position(|b| *b == s);
+        // `mtx.weapon.dualsaber.mtx41_a01_v01`'s row: a dual saber at the belt.
+        let dual = WeaponAppearanceEntry {
+            bone_name: Some("socket_saber".into()),
+            stowed_offset: [0.0, 0.0, 0.016],
+            stowed_scale: [0.0, 0.0, -0.25],
+            ..Default::default()
+        };
+        let stow = WeaponStow::from_row(&dual, false);
+        let (joint, at, shown) =
+            stow_place(stow.as_ref(), Weapon::Staff, false, false, bone).unwrap();
+        assert_eq!(bones[joint], "socket_saber_left");
+        assert!((at.translation.z - 0.16).abs() < 1e-5 && shown);
+        assert_eq!(at.scale, Vec3::new(1.0, 1.0, 0.75));
+        // A vibrosword's off hand has a socket of its own, and a scale of
+        // -100 hides the weapon.
+        let sword = WeaponAppearanceEntry {
+            bone_name: Some("socket_weapon_back_right".into()),
+            offhand_bone_name: Some("socket_weapon_back_left_upper".into()),
+            stowed_scale: [-100.0; 3],
+            ..Default::default()
+        };
+        let stow = WeaponStow::from_row(&sword, true);
+        let (joint, _, shown) =
+            stow_place(stow.as_ref(), Weapon::Saber, true, true, bone).unwrap();
+        assert_eq!(bones[joint], "socket_weapon_back_left_upper");
+        assert!(!shown);
+        // Without a row the weapon's kind decides.
+        let (joint, at, _) = stow_place(None, Weapon::Staff, false, false, bone).unwrap();
+        assert_eq!(bones[joint], "socket_staff_back_right");
+        assert_eq!(at, Transform::IDENTITY);
     }
 }
 

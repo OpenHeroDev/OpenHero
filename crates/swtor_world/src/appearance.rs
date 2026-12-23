@@ -261,6 +261,79 @@ pub struct WeaponMeshes {
     pub ranged_sound_type: Option<String>,
     /// GOM `itmSoundType` for the offhand ranged weapon.
     pub ranged_offhand_sound_type: Option<String>,
+    /// Where each weapon is stowed out of combat.
+    pub melee_stow: Option<WeaponStow>,
+    pub melee_offhand_stow: Option<WeaponStow>,
+    pub ranged_stow: Option<WeaponStow>,
+    pub ranged_offhand_stow: Option<WeaponStow>,
+}
+
+/// Where a weapon is stowed out of combat, from its row of
+/// `itmAppearanceDatatable`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct WeaponStow {
+    /// The socket's bone. `None` when the row says `NONE`.
+    pub socket: Option<String>,
+    /// The weapon's place in the socket's frame, in the model's units.
+    pub offset: [f32; 3],
+    /// Its turn there, in degrees.
+    pub rotation: [f32; 3],
+    /// Its size there, 1 being the size in the hand.
+    pub scale: [f32; 3],
+}
+
+impl WeaponStow {
+    /// Reads a table row for the main hand or the off hand. `None` when the
+    /// row names no bone at all.
+    ///
+    /// `socket_saber` and `socket_pistol` name a pair of sockets. A saber in
+    /// the right hand hangs on the left hip, and a pistol in the right hand on
+    /// the right hip.
+    pub fn from_row(
+        row: &fmt_swtor::gom::outfits::WeaponAppearanceEntry,
+        off_hand: bool,
+    ) -> Option<Self> {
+        let own = row.bone_name.as_deref();
+        let bone = if off_hand {
+            row.offhand_bone_name.as_deref().or(own)
+        } else {
+            own
+        }?
+        .to_ascii_lowercase();
+        let socket = match (bone.as_str(), off_hand) {
+            ("none", _) => None,
+            ("socket_saber", false) => Some("socket_saber_left".to_string()),
+            ("socket_saber", true) => Some("socket_saber_right".to_string()),
+            ("socket_pistol", false) => Some("socket_pistol_right".to_string()),
+            ("socket_pistol", true) => Some("socket_pistol_left".to_string()),
+            _ => Some(bone),
+        };
+        Some(Self {
+            socket,
+            offset: row.stowed_offset,
+            rotation: row.stowed_rotation,
+            scale: row.stowed_scale.map(|s| 1.0 + s),
+        })
+    }
+
+    /// Whether the weapon is not drawn at all while it is stowed. Such a row
+    /// has a scale of -100, and most have a twin named `_show` without it.
+    pub fn hidden(&self) -> bool {
+        self.scale.iter().any(|s| *s <= 0.0)
+    }
+}
+
+/// Where an item's weapon is stowed ([`WeaponStow`]), if the appearance
+/// table has a row for it.
+pub fn weapon_stow_from_item(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    item: u64,
+    off_hand: bool,
+) -> Option<WeaponStow> {
+    let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
+    let spec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields).weapon_appearance_spec?;
+    WeaponStow::from_row(catalog.weapon_row(install, &spec)?, off_hand)
 }
 
 impl WeaponMeshes {
@@ -383,7 +456,14 @@ pub fn weapon_meshes_for_record(
         ranged_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
     let ranged_offhand_sound_type =
         ranged_off_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
+    let stow = |item: Option<u64>, off_hand: bool| {
+        weapon_stow_from_item(install, catalog, item?, off_hand)
+    };
     WeaponMeshes {
+        melee_stow: stow(melee_item, false),
+        melee_offhand_stow: stow(melee_off_item.or(melee_item), true),
+        ranged_stow: stow(ranged_item, false),
+        ranged_offhand_stow: stow(ranged_off_item.or(ranged_item), true),
         melee,
         melee_offhand,
         ranged: ranged_item.and_then(|item| weapon_mesh_from_item(install, catalog, item)),

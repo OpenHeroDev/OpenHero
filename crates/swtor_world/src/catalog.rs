@@ -101,6 +101,9 @@ pub struct PrototypeCatalog {
     /// repeated spawner/NPC/conversation queries do not re-decompress the same
     /// bucket and full mission scans cannot balloon memory.
     bucket_cache: std::sync::Mutex<BucketCache>,
+    /// `itmAppearanceDatatable` by lower-case weapon appearance name, read at
+    /// its first use.
+    weapon_rows: std::sync::OnceLock<HashMap<String, fmt_swtor::gom::outfits::WeaponAppearanceEntry>>,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
@@ -500,6 +503,7 @@ impl PrototypeCatalog {
             sorted_names,
             objects_by_id,
             bucket_cache: std::sync::Mutex::new(BucketCache::default()),
+            weapon_rows: std::sync::OnceLock::new(),
         }
     }
 
@@ -585,6 +589,25 @@ impl PrototypeCatalog {
             }
         }
         (proto_hashes, bucket_hashes)
+    }
+
+    /// The row of `itmAppearanceDatatable` a weapon appearance name
+    /// (`itm.*`'s `cbtWeaponAppearanceSpec`) picks.
+    pub fn weapon_row(
+        &self,
+        install: &tor_vfs::Install,
+        spec: &str,
+    ) -> Option<&fmt_swtor::gom::outfits::WeaponAppearanceEntry> {
+        self.weapon_rows
+            .get_or_init(|| {
+                self.fields_by_name(install, "itmAppearanceDatatable")
+                    .map(|f| fmt_swtor::gom::outfits::parse_weapon_datatable(&f))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(name, row)| (name.to_ascii_lowercase(), row))
+                    .collect()
+            })
+            .get(&spec.to_ascii_lowercase())
     }
 
     /// A record by name, decoded.
