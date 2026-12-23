@@ -873,7 +873,7 @@ struct Picks {
 impl Default for Picks {
     fn default() -> Self {
         Self {
-            page: GAME_MODE,
+            page: ALLEGIANCE,
             mode: CAMPAIGN,
             // One is picked from the start: the movie only lets Next be pressed
             // on a page opened with a faction.
@@ -974,24 +974,14 @@ fn answer(name: &str, args: &[Value]) -> Option<Value> {
         // The modes: number, name, text, picture and whether the account
         // may not play it. The movie leaves out the first, which its own
         // Full Campaign button stands for.
-        "getsGameDifficultyModes" => Some(Value::List(
-            [
-                (CAMPAIGN, 0x217, None, "cnq_missions_1"),
-                (CLASSIC, 0x215, Some(0x20f), "cnq_missions_2"),
-                (EXPERT, 0x216, Some(0x210), "cnq_missions_3"),
-            ]
-            .into_iter()
-            .flat_map(|(mode, name, about, image)| {
-                [
-                    n(mode),
-                    s(text(name)),
-                    s(about.map(text).unwrap_or_default()),
-                    s(image),
-                    Value::Bool(false),
-                ]
-            })
-            .collect(),
-        )),
+        // The Venture modes (Classic and Expert) are not offered for now.
+        "getsGameDifficultyModes" => Some(Value::List(vec![
+            n(CAMPAIGN),
+            s(text(0x217)),
+            s(""),
+            s("cnq_missions_1"),
+            Value::Bool(false),
+        ])),
         "getsBoostCount" => Some(n(0)),
         // The buttons that open the game's store, which there is none of:
         // kind, id, owner, state (7 not shown), tooltip, text and colour.
@@ -1007,10 +997,10 @@ fn answer(name: &str, args: &[Value]) -> Option<Value> {
             ]))
         }
         "cmdSetGameMode" => {
-            if let Some(mode) =
-                first.filter(|m| matches!(*m, CAMPAIGN | CLASSIC | EXPERT | BOOSTED))
-            {
-                with_picks(|p| p.mode = mode);
+            // Only the full campaign can be started for now. The movie still
+            // lists a Boosted Start of its own, on a page no longer shown.
+            if first == Some(CAMPAIGN) {
+                with_picks(|p| p.mode = CAMPAIGN);
             }
             None
         }
@@ -1503,13 +1493,16 @@ pub(crate) fn act(
     for (name, args) in inbox {
         let first = number(args.first());
         match name.as_str() {
-            "ccsGuiOnIsReady" => go_to(overlay.as_deref(), GAME_MODE),
+            // The first page would choose between the campaign, a Boosted
+            // Start and the Venture modes. Only the campaign is offered, so
+            // the creator opens on the second.
+            "ccsGuiOnIsReady" => go_to(overlay.as_deref(), ALLEGIANCE),
             // Next (true) or Back; Back on the first page is Exit.
             "ccsUpdateState" => {
                 let page = picks().page;
                 if first == Some(1.0) {
                     go_to(overlay.as_deref(), (page + 1).min(CUSTOMIZE));
-                } else if page <= GAME_MODE {
+                } else if page <= ALLEGIANCE {
                     commands.queue(|world: &mut World| crate::charselect::creator_to_select(world));
                 } else {
                     go_to(overlay.as_deref(), page - 1);
@@ -2479,7 +2472,7 @@ mod tests {
                 n(0),
                 n(MALE),
                 n(CAMPAIGN),
-                n(GAME_MODE)
+                n(ALLEGIANCE)
             ]
         );
         p.faction = EMPIRE;
@@ -2511,18 +2504,18 @@ mod tests {
     }
 
     #[test]
-    fn the_modes_have_the_five_values_the_movie_reads_each() {
+    fn only_the_full_campaign_is_offered() {
         let Some(Value::List(modes)) = answer("getsGameDifficultyModes", &[]) else {
             panic!("no modes");
         };
-        assert_eq!(modes.len(), 15);
-        assert_eq!(modes[5], n(CLASSIC));
-        assert_eq!(modes[8], s("cnq_missions_2"));
-        assert_eq!(modes[10], n(EXPERT));
-        // None of them is closed to the account.
+        // The five values the movie reads for each mode, for one mode.
+        assert_eq!(modes.len(), 5);
+        assert_eq!(modes[0], n(CAMPAIGN));
         assert_eq!(modes[4], Value::Bool(false));
-        assert_eq!(modes[9], Value::Bool(false));
-        assert_eq!(modes[14], Value::Bool(false));
+        for mode in [CLASSIC, EXPERT, BOOSTED] {
+            answer("cmdSetGameMode", &[n(mode)]);
+            assert_eq!(picks().mode, CAMPAIGN);
+        }
     }
 
     #[test]
