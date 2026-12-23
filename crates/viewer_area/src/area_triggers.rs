@@ -1535,6 +1535,83 @@ mod tests {
         assert!(!script_has_trigger_actions(&empty));
     }
 
+    /// The Inquisitor's walk into Harkun's chamber, from Of Mind and
+    /// Matter's last fight to The Plight Of The Acolyte, with the game's own
+    /// conversations, script and volume.
+    #[test]
+    #[ignore = "reads the installed game"]
+    fn harkuns_chamber_finishes_the_report() {
+        const QUEST: &str = "qst.location.korriban.class.sith_sorcerer.of_mind_and_matter";
+        const NEXT: &str = "qst.location.korriban.class.sith_sorcerer.plight_of_the_acolyte";
+        const SCRIPT: &str =
+            "hyd.location.korriban.class.sith_sorcerer.multi.trig_enter_harkuns_chambers";
+        const HARKUN: &str = "cnv.location.korriban.class.sith_sorcerer.overseer_harkun";
+        const KORRIBAN: &str = "4611686022825732973";
+        let install = tor_vfs::Install::open(&tor_vfs::Install::find().unwrap()).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        let id = |name: &str| {
+            let at = missions.find(name).unwrap().id;
+            missions.get(at).unwrap().id
+        };
+        let (quest, next) = (id(QUEST), id(NEXT));
+        let open = |name: &str, log: &sim::quests::Log| {
+            let talk = fmt_swtor::cnv::read(&catalog.fields_by_name(&install, name).unwrap())
+                .expect("a conversation");
+            let quests: HashMap<u64, fmt_swtor::qst::Quest> =
+                swtor_story::talk::quests_checked(&talk)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let (_, fields) = catalog.fields_and_name_by_id(&install, id).ok()?;
+                        Some((id, fmt_swtor::qst::read(&fields)?))
+                    })
+                    .collect();
+            let start = swtor_story::talk::start(&talk, &quests, log, "sith_sorcerer", false);
+            (talk, start)
+        };
+        let play = |name: &str, log: &mut sim::quests::Log| {
+            let (talk, start) = open(name, log);
+            let node = talk.node(start.expect("an opening")).unwrap();
+            swtor_story::story::apply_node_in(&missions, log, node, Some(&talk));
+            node.id
+        };
+
+        let mut log = sim::quests::Log::default();
+        log.take(quest);
+        log.set_step(quest, 5);
+        for wave in 1..=3 {
+            missions.record_kill(
+                &mut log,
+                &format!(
+                    "enc.location.korriban.class.sith_sorcerer.of_mind_and_matter.end_spindralls_acolytes_wave{wave}"
+                ),
+            );
+        }
+        assert_eq!(log.step(quest), Some(8));
+        play("cnv.location.korriban.class.sith_sorcerer.spindrall", &mut log);
+        assert_eq!(log.step(quest), Some(9));
+        assert_eq!(open(HARKUN, &log).1, None, "Harkun waits for the walk in");
+
+        let area = swtor_world::areas::ParsedArea::read(&install, KORRIBAN).unwrap();
+        assert!(hydra::area_triggers(&area).iter().any(|t| t.script == SCRIPT));
+        let script = hydra::read(SCRIPT, &catalog.fields_by_name(&install, SCRIPT).unwrap().fields);
+        let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(false));
+        let entered = evaluate_volume_event(&script, "On Enter", &ctx, &missions, false);
+        assert_eq!(entered.conversations, [HARKUN]);
+        for (q, hook) in &entered.waited_hooks {
+            missions.record_hook(&mut log, q, hook);
+        }
+        assert_eq!(log.step(quest), Some(10));
+
+        assert_eq!(play(HARKUN, &mut log), 477);
+        assert_eq!(log.progress(quest), Some(sim::quests::Progress::Done));
+        assert!(log.step(next).is_some(), "The Plight Of The Acolyte is given");
+        // Walking in again does nothing.
+        let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(false));
+        let again = evaluate_volume_event(&script, "On Enter", &ctx, &missions, false);
+        assert!(again.conversations.is_empty() && again.waited_hooks.is_empty());
+    }
+
     #[test]
     fn evaluate_volume_event_filters_quest_state_and_protects_open_talk() {
         let script = Script {

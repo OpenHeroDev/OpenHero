@@ -838,35 +838,101 @@ pub fn eval_group(
     group.eval_three_valued(&mut test)
 }
 
-/// Evaluates `group` against `script` and `ctx`, preferring postfix
-/// `hydCompiledConditionList` when non-empty and never falling back to flat
-/// `hydConditions` on a malformed compiled program.
+/// Evaluates `group` against `script` and `ctx`. The compiled program
+/// (`hydCompiledConditionList`) says how the group's tests join, so it is used
+/// when there is one, and a malformed program is unknown.
 pub fn eval_group_in_script(
     script: &Script,
     group: &Group,
     ctx: &EvalContext,
 ) -> Option<bool> {
-    if !group.compiled_condition.is_empty() {
-        let term = |r: u64| -> Option<i64> {
-            if let Some(cond) = group.conditions.iter().find(|c| {
-                c.subject.as_ref().and_then(|s| s.id) == Some(r)
-                    || c.subject_key == Some(r as i64)
-            }) {
-                return test_condition_with_ctx(script, cond, ctx).map(i64::from);
-            }
-            let quest = swtor_story::talk::quest_of_variable(r);
-            if let Some(v) = ctx.log.variable(quest, r) {
-                return Some(v);
-            }
-            (r > 0xfff).then_some(0)
-        };
-        return match fmt_swtor::cnv::eval_condition(&group.compiled_condition, &term) {
-            fmt_swtor::cnv::Truth::True => Some(true),
-            fmt_swtor::cnv::Truth::False => Some(false),
-            fmt_swtor::cnv::Truth::Unknown => None,
-        };
+    let test = |c: &Condition| test_condition_with_ctx(script, c, ctx);
+    if group.compiled_condition.is_empty() {
+        return group.eval_three_valued(&mut |c| test(c));
     }
-    group.eval_three_valued(&mut |c| test_condition_with_ctx(script, c, ctx))
+    let written: Vec<&Condition> = group.conditions.iter().filter(|c| !c.ignored).collect();
+    match eval_program(&group.compiled_condition, &written, &test) {
+        Program::Value(v) => v,
+        Program::Mismatch => group.eval_three_valued(&mut |c| test(c)),
+    }
+}
+
+/// What a compiled program came to.
+#[derive(Debug, PartialEq)]
+enum Program {
+    Value(Option<bool>),
+    /// Its comparisons don't pair with the written conditions.
+    Mismatch,
+}
+
+/// Runs a compiled condition program, which is postfix. Its tokens are the
+/// literals 0 to 2, 16 (the next token is a literal number), the comparisons
+/// 3 to 7, 11 and 12 (`!=`, `>`, `>=`, `<`, `<=`, and two kinds of `==`),
+/// 8 ("and"), 9 ("or"), 10 ("not") and references.
+///
+/// A reference to one of the game's own tests ("Is Phase Owner", "Has
+/// Effect") leaves out what it asks about, which only the written condition
+/// gives. The comparisons are in the order of the written conditions, so
+/// each one is answered by its written condition. A written "not" is its own
+/// token in the program, so it is left out of that answer.
+fn eval_program(
+    tokens: &[u64],
+    written: &[&Condition],
+    test: &dyn Fn(&Condition) -> Option<bool>,
+) -> Program {
+    const UNKNOWN: Program = Program::Value(None);
+    let mut stack: Vec<Option<bool>> = Vec::new();
+    let mut compared = 0;
+    let mut tokens = tokens.iter();
+    while let Some(&t) = tokens.next() {
+        match t {
+            0..=2 => stack.push(Some(t != 0)),
+            16 => {
+                let Some(&n) = tokens.next() else {
+                    return UNKNOWN;
+                };
+                stack.push(Some(n != 0));
+            }
+            3..=7 | 11 | 12 => {
+                if stack.pop().is_none() || stack.pop().is_none() {
+                    return UNKNOWN;
+                }
+                let Some(c) = written.get(compared) else {
+                    return Program::Mismatch;
+                };
+                compared += 1;
+                stack.push(test(c).map(|holds| holds != c.negated));
+            }
+            8 | 9 => {
+                let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                    return UNKNOWN;
+                };
+                // The answer that settles the join whatever the other is.
+                let settles = Some(t == 9);
+                stack.push(if a == settles || b == settles {
+                    settles
+                } else {
+                    a.and(b)
+                });
+            }
+            10 => {
+                let Some(a) = stack.pop() else {
+                    return UNKNOWN;
+                };
+                stack.push(a.map(|a| !a));
+            }
+            13..=0xfff => return UNKNOWN,
+            // Only a comparison gives a reference a meaning here.
+            _ => stack.push(None),
+        }
+    }
+    if compared != 0 && compared != written.len() {
+        return Program::Mismatch;
+    }
+    match stack.as_slice() {
+        [v] => Program::Value(*v),
+        _ => UNKNOWN,
+    }
 }
 
 /// Picks one candidate from `(group, weight)` pairs with probability proportional
@@ -939,5 +1005,39 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(eval_group_in_script(&script, &group_bad, &ctx), None);
+    }
+
+    #[test]
+    fn compiled_programs_are_answered_by_their_written_conditions() {
+        const VAR: u64 = 0xb378_bd42_7ff4_00c8;
+        const BUILT_IN: u64 = 0x0f74_c2d6_8f49_008b;
+        let yes = Condition { op: "yes".into(), ..Default::default() };
+        let no = Condition { op: "no".into(), ..Default::default() };
+        let unknown = Condition { op: "?".into(), ..Default::default() };
+        // As the reader gives it: the answer already has the "not" applied.
+        let not_no = Condition { negated: true, ..no.clone() };
+        let test = |c: &Condition| match c.op.as_str() {
+            "yes" => Some(!c.negated),
+            "no" => Some(c.negated),
+            _ => None,
+        };
+        let run = |tokens: &[u64], written: &[&Condition]| eval_program(tokens, written, &test);
+        let is = |v| Program::Value(v);
+        // `a == true and b == false and Is Phase Owner true`, all holding.
+        let harkun = [VAR, 1, 12, VAR + 30, 0, 12, 8, BUILT_IN, 1, 11, 8];
+        assert_eq!(run(&harkun, &[&yes, &yes, &yes]), is(Some(true)));
+        assert_eq!(run(&harkun, &[&yes, &no, &yes]), is(Some(false)));
+        assert_eq!(run(&harkun, &[&yes, &unknown, &yes]), is(None));
+        assert_eq!(run(&harkun, &[&yes, &unknown, &no]), is(Some(false)));
+        // A written "not" is the program's 10, and isn't applied twice.
+        assert_eq!(run(&[BUILT_IN, 1, 11, 10], &[&not_no]), is(Some(true)));
+        // "Not" over a group: none of them may hold.
+        let none_of = [BUILT_IN, 1, 11, BUILT_IN, 1, 11, 9, 10];
+        assert_eq!(run(&none_of, &[&no, &no]), is(Some(true)));
+        assert_eq!(run(&none_of, &[&yes, &no]), is(Some(false)));
+        // 16 marks a number, which may look like an operator.
+        assert_eq!(run(&[VAR, 16, 8, 12], &[&yes]), is(Some(true)));
+        assert_eq!(run(&[VAR, 1, 12], &[&yes, &yes]), Program::Mismatch);
+        assert_eq!(run(&[8], &[&yes]), is(None));
     }
 }
