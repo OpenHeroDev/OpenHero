@@ -5722,6 +5722,17 @@ pub fn head_look_angles(actor_pos: Vec3, actor_yaw: f32, target_pos: Vec3) -> (f
     (yaw, pitch)
 }
 
+/// Whether a character out of a scene keeps its eyes on its target: within
+/// 25 m, and no more than 80 degrees to a side. The neck turns 55 degrees at
+/// most, so with a target further round the head would stay at that limit,
+/// looking at nothing.
+fn head_follows(to_target: Vec3, forward: Vec3) -> bool {
+    let flat = to_target.xz();
+    to_target.length_squared() <= 25.0 * 25.0
+        && flat.length_squared() > 1e-4
+        && flat.normalize().dot(forward.xz().normalize_or_zero()) >= 80f32.to_radians().cos()
+}
+
 /// Applies a smooth cutscene head/neck look-at turn across whichever bones of
 /// [`HEAD_LOOK_CHAIN`] exist in `skeleton`, normalizing their shares so a rig
 /// with only `Neck` and `Head` still completes the full turn.
@@ -6398,12 +6409,13 @@ pub fn animate_skinned_bodies(
                 .world
                 .unit(PLAYER)
                 .and_then(|u| u.target)
+                .filter(|&tid| game.world.unit(tid).is_some_and(|t| t.alive()))
                 .and_then(|tid| sim_entities.get(&tid).copied())
                 .filter(|&target_ent| {
                     target_ent != entity
-                        && actor_positions
-                            .get(&target_ent)
-                            .is_some_and(|p| p.distance_squared(transform.translation) <= 25.0 * 25.0)
+                        && actor_positions.get(&target_ent).is_some_and(|p| {
+                            head_follows(p - transform.translation, transform.rotation * Vec3::Z)
+                        })
                 }),
             None => None,
         };
@@ -6746,6 +6758,9 @@ pub fn animate_skinned_bodies(
             // fall back to Driver's CombatIkPose for combat head tracking.
             if !in_cutscene
                 && body.look_at_target.is_none()
+                && target_unit.is_some_and(|u| {
+                    u.alive() && head_follows(to_bevy(u.position) - my_pos, my_fwd)
+                })
                 && let Some(ik) = d.pose.as_ref().map(|p| p.ik)
             {
                 combat_ik_angles = Some((ik.head_look_yaw, ik.head_look_pitch));
@@ -8638,6 +8653,16 @@ mod gait_tests {
             anim.step(0.05);
         }
         assert!(anim.gesture.is_none());
+    }
+
+    #[test]
+    fn the_head_lets_go_of_a_target_far_away_or_behind() {
+        let ahead = Vec3::Z;
+        assert!(head_follows(Vec3::new(0.0, 0.0, 10.0), ahead));
+        assert!(head_follows(Vec3::new(5.0, 1.0, 5.0), ahead));
+        assert!(!head_follows(Vec3::new(0.0, 0.0, 30.0), ahead));
+        assert!(!head_follows(Vec3::new(5.0, 0.0, 0.0), ahead));
+        assert!(!head_follows(Vec3::new(0.0, 0.0, -5.0), ahead));
     }
 
     #[test]
