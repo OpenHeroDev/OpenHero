@@ -24,6 +24,7 @@ mod exit_prompt;
 mod discipline;
 pub(crate) mod docks;
 mod flytext_ui;
+mod galaxy_map_ui;
 mod graphics_opts;
 mod holocom;
 pub(crate) mod input;
@@ -841,6 +842,8 @@ pub(crate) struct Overlay {
     pub(super) game_options_open: bool,
     pub(super) abilities_open: bool,
     pub(super) map_open: bool,
+    /// The whole HUD shows the galaxy map ([`galaxy_map_ui`]).
+    pub(super) galaxy_map_open: bool,
     pub(super) layout_editor_open: bool,
     pub(super) ship_open: bool,
     pub(super) crew_skills_open: bool,
@@ -927,6 +930,25 @@ impl Overlay {
         self.pending_panel_events.push((event, args));
     }
 
+    /// Closes the panels the galaxy map covers. The movie shuts its own
+    /// windows as the map opens, without telling the host.
+    fn close_panels_for_galaxy_map(&mut self) {
+        for (open, event) in [
+            (&mut self.char_sheet_open, "onChangedCharacterSheetEnabled"),
+            (&mut self.inventory_open, "onChangedGuiInventoryEnabled"),
+            (&mut self.abilities_open, "onChangedAbilityPageEnabled"),
+            (&mut self.mission_log_open, "onChangedMissionLogEnabled"),
+            (&mut self.map_open, "showWorldMap"),
+            (&mut self.ship_open, "onChangedShipSheetEnabled"),
+            (&mut self.crew_skills_open, "onChangedGuiCrewSkillsEnabled"),
+        ] {
+            if std::mem::take(open) {
+                self.thread
+                    .invoke(event, vec![flash_hud::Value::Bool(false)]);
+            }
+        }
+    }
+
     /// Send the panel events that were waiting for their data.
     pub(super) fn flush_panel_events(&mut self) {
         for (event, args) in std::mem::take(&mut self.pending_panel_events) {
@@ -981,6 +1003,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
             .init_resource::<menubar_ui::MenubarState>()
+            .init_resource::<galaxy_map_ui::GalaxyMapState>()
             .init_resource::<custom_menus::CustomMenusState>()
             .insert_resource(mod_hot_reload)
             .init_resource::<bevy_char_sheet::BevyCharSheetState>()
@@ -1014,6 +1037,7 @@ impl Plugin for FlashHudPlugin {
                     (
                         sync::send,
                         panels_sync::sync_panels,
+                        galaxy_map_ui::drive,
                         custom_menus::sync_and_drain,
                         mod_hot_reload::poll_mod_hot_reload,
                         death_window::sync,

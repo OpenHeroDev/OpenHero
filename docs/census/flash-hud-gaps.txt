@@ -1,8 +1,8 @@
 # Complete unhandled SWTOR Flash HUD calls (2026-12-05)
-# Unhandled gets*: 496 / 595
-# Unhandled cmd*:  692 / 729
-# Unhandled other: 80 / 81
-# Unsent invokes:  930 / 984
+# Unhandled gets*: 491 / 595
+# Unhandled cmd*:  688 / 729
+# Unhandled other: 79 / 81
+# Unsent invokes:  928 / 984
 
 ## Unhandled gets* queries
 GetCurrentCompanionOutfitCanUseColorMatch
@@ -152,11 +152,6 @@ getsEquipSlots
 getsExplorationMissionsEnabled
 getsExtendedAlertData
 getsFilteredCollectionItemsCount
-getsForGUIGalaxyMapPOIData
-getsForGUIGalaxyMapQuestData
-getsForGUIGalaxyMapRegionData
-getsForGUIGalaxyMapTravelDistance
-getsForGUIGroupCurrentLocationAreaIDs
 getsForGUISpaceCombatData
 getsFrDiscounts
 getsFreeFlightColorInformation
@@ -682,7 +677,6 @@ cmdGUIRequestGroupFinderData
 cmdGUIRequestOpenCollectionItemDetails
 cmdGalacticSeasonWindowClosed
 cmdGalacticSeasonWindowOpened
-cmdGalaxyMapWindowClose
 cmdGetAdvancedClassDetails
 cmdGetAdvancedClassesForClass
 cmdGetAdvancedClassesInfo
@@ -810,7 +804,6 @@ cmdOpenAndShowEvent
 cmdOpenCollectionsPurchaseReclaimDialog
 cmdOpenDecorationsWindow
 cmdOpenGCItemStashWindow
-cmdOpenGalaxyMapToLocation
 cmdOpenGuildWindow
 cmdOpenLegacyItemStashWindow
 cmdOpenMailMessage
@@ -913,7 +906,6 @@ cmdRequestCreateGroupPvPChallenge
 cmdRequestCustomerSupportTicketData
 cmdRequestCustomerSupportTicketDetails
 cmdRequestDebugMapInfoHyperlink
-cmdRequestGalaxyMapTravel
 cmdRequestGrantEraMission
 cmdRequestGuildModifyBanNote
 cmdRequestGuildWindow
@@ -953,7 +945,6 @@ cmdRequestTrainPrfBundle
 cmdRequestTrainSchematic
 cmdRequestTrainerClose
 cmdRequestTravelCost
-cmdRequestTravelToPlayerShip
 cmdRequestUntrainCrewSkill
 cmdRequestUpdateCombatStylesIcons
 cmdRequestUpdateGuildHeraldry
@@ -1270,7 +1261,6 @@ onEncodeWZBattlerecordHyperlink
 onRenderOptionsReset
 openAbilitiesWindowToGuildTab
 requestCancelCrewTask
-requestSetGUIShipTravelAbility
 setLoadoutsVisible
 ssReady
 updatePvPQueueWidgetInfo
@@ -1854,7 +1844,6 @@ openCollectionItemDetails
 openCopilotBarkWindow
 openCrewSkillSelectWindow
 openFlagshipRenameDialog
-openGalaxyMapToLocation
 openInvitePanel
 openItemModificationPanel
 openKeyholderList
@@ -1965,7 +1954,6 @@ setFocusedChatPanelToChannel
 setFreeFlightModeEnabled
 setGTNBuySlots
 setGTNSellSlots
-setGalaxyMapModeEnabled
 setGeneratedContentWindowAlpha
 setGiftBoxMoney
 setGroupComposition

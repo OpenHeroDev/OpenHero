@@ -474,7 +474,6 @@ pub struct OpenHeroHooks {
     pub armory_wait_state: fn(&bevy::ecs::world::World) -> (bool, bool, bool, bool),
     pub inventory_items: fn(&bevy::ecs::world::World) -> (Vec<String>, Vec<String>),
     pub begin_story: fn(&mut Commands, String),
-    pub push_galaxy_map_flash_answers: fn(&[swtor_story::travel::GalaxyDestination], &str),
     pub run_on_interact: fn(
         &str,
         &str,
@@ -535,7 +534,6 @@ impl Default for OpenHeroHooks {
             armory_wait_state: |_| (false, false, false, false),
             inventory_items: |_| (Vec::new(), Vec::new()),
             begin_story: |_, _| {},
-            push_galaxy_map_flash_answers: |_, _| {},
             run_on_interact: |_, _, _, _, _| {},
             run_on_use: |_, _, _, _, _, _| false,
             use_taxi_pad: |_| {},

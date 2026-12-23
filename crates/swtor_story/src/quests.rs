@@ -33,6 +33,8 @@ pub struct MissionTask {
     /// The map page it sends the player to (`qst::TASK_MAP_PAGE`): a task
     /// with nothing to kill or use is done on arriving there.
     pub map_page: Option<u64>,
+    /// The area it sends the player to (`qst::TASK_AREA`).
+    pub area: Option<u64>,
     /// The name of the quest variable its script event sets
     /// (`hook_take_a_transport_to_the_gnarls`).
     pub hook: Option<String>,
@@ -2210,6 +2212,7 @@ impl Missions {
                         talks: t.interacts.clone(),
                         variable: t.id,
                         map_page: t.map_page,
+                        area: t.area,
                         hook: t.hook.and_then(|h| {
                             quest
                                 .variables

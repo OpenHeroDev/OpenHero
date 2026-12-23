@@ -473,6 +473,8 @@ pub(super) fn reconcile_shipped_windows(
     o.windows
         .reconcile_shipped_escape("__shipped:map", o.map_open);
     o.windows
+        .reconcile_shipped_escape("__shipped:galaxy_map", o.galaxy_map_open);
+    o.windows
         .reconcile_shipped_escape("__shipped:ship", o.ship_open);
     o.windows
         .reconcile_shipped_escape("__shipped:crew_skills", o.crew_skills_open);
@@ -515,6 +517,7 @@ pub(super) fn window_open(
         || o.death_window_open
         || o.abilities_open
         || o.map_open
+        || o.galaxy_map_open
         || o.layout_editor_open
         || o.ship_open
         || o.crew_skills_open
@@ -607,6 +610,11 @@ pub(super) fn escape(
             "__shipped:map" => {
                 o.map_open = false;
                 o.thread.invoke("showWorldMap", vec![Value::Bool(false)]);
+            }
+            // The movie decides: a planet's view goes back to the galaxy,
+            // and the galaxy's asks the host to close the map.
+            "__shipped:galaxy_map" => {
+                o.thread.invoke_function("onHandleGUICancel", vec![]);
             }
             "__shipped:ship" => {
                 o.ship_open = false;

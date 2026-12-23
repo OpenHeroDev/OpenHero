@@ -133,6 +133,7 @@ pub(super) fn drain_hud_commands(
             || crate::ccs::take_command(&name, &args)
             || super::outfitter::take_command(&name, &args)
             || super::destroy::take_command(&name)
+            || super::galaxy_map_ui::take_command(&name, &args)
         {
             continue;
         }
@@ -1900,13 +1901,7 @@ pub(super) fn drain_hud_commands(
                             o.schedule_panel_sync();
                         }
                     }
-                    "galaxy_map" => {
-                        if std::mem::take(&mut o.map_open) {
-                            o.open_panel("showWorldMap", vec![Value::Bool(false)]);
-                        }
-                        super::custom_menus::open_builtin_menu(o, super::custom_menus::TRAVEL_ID);
-                        commands.insert_resource(crate::area_stream::OpenPickerRequest);
-                    }
+                    "galaxy_map" => super::galaxy_map_ui::toggle(),
                     "interface_editor" => {
                         o.layout_editor_open = !o.layout_editor_open;
                         o.thread.invoke(
@@ -1964,12 +1959,6 @@ pub(super) fn drain_hud_commands(
                         o.last_minimap = None;
                     }
                 }
-            }
-            ("cmdToggleGalaxyMapWindow", _) => {
-                if std::mem::take(&mut o.map_open) {
-                    o.open_panel("showWorldMap", vec![Value::Bool(false)]);
-                }
-                commands.insert_resource(crate::area_stream::OpenPickerRequest);
             }
             ("cmdSetCompanionRole" | "cmdSelectCompanionRole", _) => {
                 // `cmdSetCompanionRole(companionID, role)` / `cmdSelectCompanionRole(contactID, role)`

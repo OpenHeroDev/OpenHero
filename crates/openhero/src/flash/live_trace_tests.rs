@@ -1,7 +1,7 @@
 use super::*;
 use flash_hud::Value;
 
-static LIVE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static LIVE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct CreditsFileGuard {
     path: Option<std::path::PathBuf>,

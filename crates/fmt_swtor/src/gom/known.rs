@@ -3388,6 +3388,169 @@ impl CodexRecord {
     }
 }
 
+// --- Galaxy map (`gmGlobalDataPrototype`) -------------------------------
+
+/// The one record that holds the whole galaxy map.
+pub const GALAXY_MAP_RECORD: &str = "gmGlobalDataPrototype";
+pub const GM_REGIONS: u64 = 0x4000_004e_a741_891b;
+pub const GM_REGION_NAME_ID: u64 = 0x4000_000a_f35b_a845;
+pub const GM_REGION_X: u64 = 0x4000_004e_a743_d309;
+pub const GM_REGION_Y: u64 = 0x4000_004e_a743_d30a;
+pub const GM_REGION_ZOOM: u64 = 0x4000_004e_a743_d30b;
+pub const GM_REGION_CLIP: u64 = 0x4000_004e_a743_d30f;
+pub const GM_POIS: u64 = 0x4000_004e_b22d_6749;
+pub const GM_POI_REGION: u64 = 0x4000_000a_a998_e7dc;
+pub const GM_POI_AREA_ID: u64 = 0x4000_0043_13c0_9180;
+pub const GM_POI_TRAVEL_COST: u64 = 0x4000_004c_165d_5dc1;
+pub const GM_CALLOUT: u64 = 0x4000_004e_a741_891f;
+pub const GM_POI_X: u64 = 0x4000_004e_a869_dc78;
+pub const GM_POI_Y: u64 = 0x4000_004e_a869_dc79;
+pub const GM_POI_IMAGE: u64 = 0x4000_004e_a869_dc7b;
+pub const GM_POI_MOVIE: u64 = 0x4000_004e_a869_dc7c;
+pub const GM_POI_LANDING_ZONES: u64 = 0x4000_004e_b22d_6748;
+pub const GM_POI_TRAVEL_SCRIPTS: u64 = 0x4000_004e_b4db_e579;
+pub const GM_LZ_FACTION: u64 = 0x4000_000a_a998_e7e3;
+pub const GM_LZ_MIN_LEVEL: u64 = 0x4000_0011_434e_ce27;
+pub const GM_LZ_MAX_LEVEL: u64 = 0x4000_0011_434e_ce28;
+pub const GM_LZ_AREA_ID: u64 = 0x4000_0043_1183_c0e0;
+pub const GM_LZ_CODEX: u64 = 0x4000_0043_5dee_bde1;
+pub const GM_LZ_X: u64 = 0x4000_004e_a869_dc81;
+pub const GM_LZ_Y: u64 = 0x4000_004e_a869_dc82;
+pub const GM_LZ_VISIBLE_IF: u64 = 0x4000_004e_a869_dc84;
+pub const GM_LZ_ICON: u64 = 0x4000_004e_aba0_2848;
+pub const GM_LZ_TRAVEL_IF: u64 = 0x4000_004e_b4db_e578;
+
+/// One region of the galaxy map ("Hutt Space").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GalaxyRegionRecord {
+    pub id: i64,
+    /// Its name in `str.gui.galaxymap`.
+    pub name_id: Option<u64>,
+    /// Where the map moves to, and its scale in percent, when the region
+    /// is clicked.
+    pub zoom_to: [i64; 2],
+    pub zoom_percent: i64,
+    /// The clip that draws it in the movie (`mc_regionHuttSpace`).
+    pub clip: String,
+}
+
+/// One place to land at a planet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GalaxyLandingZoneRecord {
+    pub area_id: u64,
+    pub at: [i64; 2],
+    /// Where its label sits (1 to 8).
+    pub callout: Option<i64>,
+    /// 1 neutral, 2 Republic, 3 Empire, 4 Zakuul, 5 contested.
+    pub faction: Option<i64>,
+    pub min_level: i64,
+    pub max_level: i64,
+    /// 1 or none a place, 2 a space battle, 3 a fleet.
+    pub icon: Option<i64>,
+    /// Its codex entry (`cdx.*`).
+    pub codex_id: Option<u64>,
+    /// The `cnd.*` records that say whether it shows and can be travelled to.
+    pub visible_if: Option<u64>,
+    pub travel_if: Option<u64>,
+}
+
+/// One planet, fleet, station or ship on the galaxy map.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GalaxyPoiRecord {
+    pub area_id: u64,
+    pub region: i64,
+    pub at: [i64; 2],
+    pub callout: Option<i64>,
+    pub travel_cost: i64,
+    /// Its picture's name under `gfx/galaxymap/`.
+    pub image: String,
+    /// The movie that draws its close view.
+    pub movie: String,
+    pub landing_zones: Vec<GalaxyLandingZoneRecord>,
+    /// The script a trip runs, by class record (`class.pc.*` to `hyd.*`).
+    pub travel_scripts: Vec<(u64, u64)>,
+}
+
+/// Decoded [`GALAXY_MAP_RECORD`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GalaxyMapRecord {
+    pub regions: Vec<GalaxyRegionRecord>,
+    pub pois: Vec<GalaxyPoiRecord>,
+}
+
+/// The objects a map field holds, with their keys.
+fn map_objects(v: Option<&Value>) -> impl Iterator<Item = (&Value, &[Field])> {
+    let entries: &[(Value, Value)] = match v {
+        Some(Value::Map(entries)) => entries,
+        _ => &[],
+    };
+    entries.iter().filter_map(|(k, v)| match v {
+        Value::Object(inner) => Some((k, inner.as_slice())),
+        _ => None,
+    })
+}
+
+impl GalaxyMapRecord {
+    pub fn from_fields(f: &Fields) -> Self {
+        let int = |o: &[Field], id| field(o, id).and_then(int_value);
+        let num = |o: &[Field], id| int(o, id).unwrap_or(0);
+        let id = |o: &[Field], id| field(o, id).and_then(ref_id).filter(|x| *x != 0);
+        let text = |o: &[Field], id| match field(o, id) {
+            Some(Value::Str(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let regions = map_objects(field(&f.fields, GM_REGIONS))
+            .filter_map(|(key, o)| {
+                Some(GalaxyRegionRecord {
+                    id: int_value(key)?,
+                    name_id: id(o, GM_REGION_NAME_ID),
+                    zoom_to: [num(o, GM_REGION_X), num(o, GM_REGION_Y)],
+                    zoom_percent: int(o, GM_REGION_ZOOM).unwrap_or(100),
+                    clip: text(o, GM_REGION_CLIP),
+                })
+            })
+            .collect();
+        let zone = |(key, o): (&Value, &[Field])| {
+            Some(GalaxyLandingZoneRecord {
+                area_id: id(o, GM_LZ_AREA_ID).or_else(|| ref_id(key))?,
+                at: [num(o, GM_LZ_X), num(o, GM_LZ_Y)],
+                callout: int(o, GM_CALLOUT),
+                faction: int(o, GM_LZ_FACTION),
+                min_level: num(o, GM_LZ_MIN_LEVEL),
+                max_level: num(o, GM_LZ_MAX_LEVEL),
+                icon: int(o, GM_LZ_ICON),
+                codex_id: id(o, GM_LZ_CODEX),
+                visible_if: id(o, GM_LZ_VISIBLE_IF),
+                travel_if: id(o, GM_LZ_TRAVEL_IF),
+            })
+        };
+        let pois = map_objects(field(&f.fields, GM_POIS))
+            .filter_map(|(key, o)| {
+                Some(GalaxyPoiRecord {
+                    area_id: id(o, GM_POI_AREA_ID).or_else(|| ref_id(key))?,
+                    region: int(o, GM_POI_REGION)?,
+                    at: [num(o, GM_POI_X), num(o, GM_POI_Y)],
+                    callout: int(o, GM_CALLOUT),
+                    travel_cost: num(o, GM_POI_TRAVEL_COST),
+                    image: text(o, GM_POI_IMAGE),
+                    movie: text(o, GM_POI_MOVIE),
+                    landing_zones: map_objects(field(o, GM_POI_LANDING_ZONES))
+                        .filter_map(zone)
+                        .collect(),
+                    travel_scripts: match field(o, GM_POI_TRAVEL_SCRIPTS) {
+                        Some(Value::Map(m)) => m
+                            .iter()
+                            .filter_map(|(class, script)| Some((ref_id(class)?, ref_id(script)?)))
+                            .collect(),
+                        _ => Vec::new(),
+                    },
+                })
+            })
+            .collect();
+        Self { regions, pois }
+    }
+}
+
 // --- Phases (`phs.*`), Contacts (`nco.*`), Achievements (`ach.*`),
 //     and Crafting Schematics (`schem.*`) -------------------------------
 
@@ -4930,6 +5093,59 @@ mod combat_movement_tests {
         });
         assert_eq!(cdx.bit_index, Some(392));
         assert!(cdx.is_planet_codex);
+
+        let galaxy = GalaxyMapRecord::from_fields(&Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                fl(
+                    GM_REGIONS,
+                    Value::Map(vec![(
+                        Value::Int(-32),
+                        Value::Object(vec![
+                            fl(GM_REGION_Y, Value::Int(-470)),
+                            fl(GM_REGION_ZOOM, Value::Int(130)),
+                            fl(GM_REGION_CLIP, Value::Str("mc_regionDistantOuterRim".into())),
+                        ]),
+                    )]),
+                ),
+                fl(
+                    GM_POIS,
+                    Value::Map(vec![(
+                        Value::Ref(20),
+                        Value::Object(vec![
+                            fl(GM_POI_REGION, Value::Int(-32)),
+                            fl(GM_POI_AREA_ID, Value::Ref(20)),
+                            fl(GM_POI_X, Value::Int(882)),
+                            fl(
+                                GM_POI_LANDING_ZONES,
+                                Value::Map(vec![(
+                                    Value::Ref(21),
+                                    Value::Object(vec![
+                                        fl(GM_LZ_AREA_ID, Value::Ref(21)),
+                                        fl(GM_LZ_FACTION, Value::Enum(5)),
+                                        fl(GM_LZ_TRAVEL_IF, Value::Ref(9)),
+                                    ]),
+                                )]),
+                            ),
+                            fl(
+                                GM_POI_TRAVEL_SCRIPTS,
+                                Value::Map(vec![(Value::Ref(1), Value::Ref(2))]),
+                            ),
+                        ]),
+                    )]),
+                ),
+            ],
+        });
+        // A region at 0 leaves its field out, and ids can be negative.
+        assert_eq!(galaxy.regions[0].id, -32);
+        assert_eq!(galaxy.regions[0].zoom_to, [0, -470]);
+        let poi = &galaxy.pois[0];
+        assert_eq!((poi.area_id, poi.region, poi.travel_cost), (20, -32, 0));
+        assert_eq!(poi.travel_scripts, vec![(1, 2)]);
+        assert_eq!(poi.landing_zones[0].area_id, 21);
+        assert_eq!(poi.landing_zones[0].travel_if, Some(9));
+        assert_eq!(poi.landing_zones[0].visible_if, None);
 
         let phs = PhaseRecord::from_fields(&Fields {
             header_ids: vec![],
