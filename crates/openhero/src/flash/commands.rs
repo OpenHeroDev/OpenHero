@@ -1155,6 +1155,9 @@ pub(super) fn drain_hud_commands(
                         game.menu.gameplay.unlock_all_appearances = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
+                    "openhero_require_class_trainer" => {
+                        crate::config::set_require_class_trainer(val == "true" || val == "1");
+                    }
                     "openhero_cloth_physics" => {
                         game.menu.gameplay.cloth_physics = val == "true" || val == "1";
                     }
