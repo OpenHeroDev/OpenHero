@@ -928,6 +928,7 @@ struct AppearanceXmlCache {
     dye_palettes: HashMap<tor_vfs::ContentKey, Option<fmt_swtor::mat::SurfacePalette>>,
     gom_palettes: HashMap<String, Option<fmt_swtor::mat::SurfacePalette>>,
     face_xml: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<String>>>,
+    hide_rules: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<fmt_swtor::rules::TestRules>>>,
 }
 
 fn xml_cache() -> &'static std::sync::RwLock<AppearanceXmlCache> {
@@ -953,6 +954,29 @@ fn cached_slot_index(install: &tor_vfs::Install, slot: &str) -> Option<std::sync
     });
     if let Ok(mut guard) = xml_cache().write() {
         guard.slots.insert(key, parsed.clone());
+    }
+    parsed
+}
+
+/// The rules for which worn pieces hide others: a closed helmet hides the
+/// hair, a raised hood the hair, and so on. `None` when the install has none.
+fn cached_hide_rules(
+    install: &tor_vfs::Install,
+) -> Option<std::sync::Arc<fmt_swtor::rules::TestRules>> {
+    const PATH: &str = "resources/art/dynamic/testrules.rul";
+    let key = install.content_key(tor_vfs::hash::game_path_hash(PATH))?;
+    if let Ok(guard) = xml_cache().read()
+        && let Some(cached) = guard.hide_rules.get(&key)
+    {
+        return cached.clone();
+    }
+    let parsed = install
+        .read(PATH)
+        .and_then(Result::ok)
+        .and_then(|xml| fmt_swtor::rules::TestRules::parse(&xml).ok())
+        .map(std::sync::Arc::new);
+    if let Ok(mut guard) = xml_cache().write() {
+        guard.hide_rules.insert(key, parsed.clone());
     }
     parsed
 }
@@ -1015,6 +1039,10 @@ pub fn outfit_for_appearance(install: &tor_vfs::Install, appearance: &Appearance
     }
     let mut outfit = appearance::outfit_from(appearance, &indexes);
     own_body_materials(install, &mut outfit);
+    // Last, so a hidden head has already lent the body its skin.
+    if let Some(rules) = cached_hide_rules(install) {
+        rules.hide_pieces(&mut outfit);
+    }
     outfit
 }
 

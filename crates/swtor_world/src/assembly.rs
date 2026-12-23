@@ -566,7 +566,10 @@ pub fn assemble_outfit(
     // 5. Evaluate `testrules.rul` exclusions against equipped slot art names, tags,
     //    attachment names, and character species.
     let mut initial_tags = HashSet::new();
-    initial_tags.insert(species.clone());
+    // The bare names are the rubber NPC heads', which hide hands and helmets.
+    if !matches!(species.as_str(), "togruta" | "nautolan") {
+        initial_tags.insert(species.clone());
+    }
     match species.as_str() {
         "togruta" => {
             initial_tags.insert("pctogruta".to_string());
@@ -584,7 +587,7 @@ pub fn assemble_outfit(
         if let Some(tag_idx) = catalog.slot_tags.get(app_name) {
             if let Some(info) = tag_idx.by_model.get(&ws.slot.model) {
                 if !info.art_name.is_empty() {
-                    initial_tags.insert(info.art_name.clone());
+                    initial_tags.extend(fmt_swtor::rules::file_words(&info.art_name));
                 }
                 for t in &info.tags {
                     initial_tags.insert(t.clone());
@@ -592,7 +595,7 @@ pub fn assemble_outfit(
             }
             for att_id in &ws.slot.attachments {
                 if let Some(att_name) = tag_idx.attachment_names.get(att_id) {
-                    initial_tags.insert(att_name.clone());
+                    initial_tags.extend(fmt_swtor::rules::file_words(att_name));
                 }
             }
         }
@@ -608,7 +611,8 @@ pub fn assemble_outfit(
                 tag_idx
                     .attachment_names
                     .get(att_id)
-                    .is_none_or(|att_name| !rules_eval.is_attachment_hidden(app_name, att_name))
+                    .and_then(|name| fmt_swtor::rules::file_words(name).pop())
+                    .is_none_or(|last| !rules_eval.is_attachment_hidden(app_name, &last))
             });
         }
     }

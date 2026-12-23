@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::appearance::Outfit;
 use crate::mat::{decode_text, read_xml, Element};
 
 // ---------------------------------------------------------------------------
@@ -180,23 +181,16 @@ impl TestRules {
             }
         }
 
-        // Apply TagExclusions first (e.g. Twi'lek/Togruta excludes `hoodup`,
-        // rubber-head species exclude `helmetclosed`).
-        let mut excluded_tags = HashSet::new();
-        for ex in &self.exclusions {
-            let triggered = ex
-                .tags
-                .iter()
-                .any(|cond| self.expand_tag(cond).iter().any(|t| active.contains(t)));
-            if triggered {
-                for t in self.expand_tag(&ex.excluded_tag) {
-                    excluded_tags.insert(t);
-                }
-            }
-        }
-        for ex_tag in &excluded_tags {
-            active.remove(ex_tag);
-        }
+        // A tag is excluded when any of its exclusion's tags is worn. The
+        // exclusions all look at the tags as worn, not at each other.
+        let none = HashSet::new();
+        let excluded_tags: HashSet<String> = self
+            .exclusions
+            .iter()
+            .filter(|ex| self.any_tag_worn(&ex.tags, &active, &none))
+            .map(|ex| ex.excluded_tag.clone())
+            .collect();
+        active.retain(|tag| !excluded_tags.contains(tag));
 
         // Evaluate hide rules against the surviving active tags.
         let archetype_norm = archetype.map(|s| s.trim().to_ascii_lowercase());
@@ -210,11 +204,7 @@ impl TestRules {
             {
                 continue;
             }
-            let matched = rule
-                .tags
-                .iter()
-                .any(|cond| self.expand_tag(cond).iter().any(|t| active.contains(t)));
-            if !matched {
+            if !self.any_tag_worn(&rule.tags, &active, &excluded_tags) {
                 continue;
             }
             match &rule.attachment_name {
@@ -236,6 +226,75 @@ impl TestRules {
             hidden_attachments,
         }
     }
+
+    /// Whether any of `tags` is worn, by its own name or through a member of
+    /// the group it names. An excluded tag never counts, not even through
+    /// its members.
+    fn any_tag_worn(
+        &self,
+        tags: &[String],
+        active: &HashSet<String>,
+        excluded: &HashSet<String>,
+    ) -> bool {
+        tags.iter().any(|tag| {
+            !excluded.contains(tag) && self.expand_tag(tag).iter().any(|t| active.contains(t))
+        })
+    }
+
+    /// Takes the pieces the rules hide out of a look, as a closed helmet
+    /// does with the hair and the face under it. The tags are the words of
+    /// the worn models' file names (`face_gehelmet170_bfn_…` wears
+    /// `gehelmet170`), and a rule names a file by its first word, the slot,
+    /// and its last, the attachment. An archetype rule only takes a file
+    /// that names the archetype.
+    pub fn hide_pieces(&self, outfit: &mut Outfit) {
+        let worn: HashSet<String> = outfit
+            .parts
+            .iter()
+            .flat_map(|part| std::iter::once(&part.mesh).chain(&part.attachments))
+            .flat_map(|file| file_words(file))
+            .collect();
+        let eval = self.evaluate(&worn, None);
+        let hidden = |file: &str| {
+            let words = file_words(file);
+            let (Some(slot), Some(last)) = (words.first(), words.last()) else {
+                return false;
+            };
+            if words.starts_with(&["face".to_string(), "forceshow".to_string()]) {
+                return false;
+            }
+            self.rules.iter().any(|rule| {
+                rule.slot == *slot
+                    && rule.archetype.as_ref().is_none_or(|a| words.contains(a))
+                    && rule
+                        .attachment_name
+                        .as_ref()
+                        .is_none_or(|name| self.expand_tag(name).contains(last))
+                    && self.any_tag_worn(&rule.tags, &eval.effective_tags, &eval.excluded_tags)
+            })
+        };
+        outfit.parts.retain_mut(|part| {
+            let had_mesh = !part.mesh.is_empty();
+            let had_pieces = !part.attachments.is_empty();
+            part.attachments.retain(|file| !hidden(file));
+            if had_mesh && hidden(&part.mesh) {
+                part.mesh.clear();
+            }
+            // A part that named nothing to begin with is not ours to drop.
+            !part.mesh.is_empty() || !part.attachments.is_empty() || !(had_mesh || had_pieces)
+        });
+    }
+}
+
+/// The lower-case words of a model's file name, without its folder and
+/// extension: the tags `testrules.rul` knows it by.
+pub fn file_words(path: &str) -> Vec<String> {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = file.split('.').next().unwrap_or(file);
+    stem.split('_')
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 /// Convenience helper matching [`TestRules::parse`].
@@ -737,6 +796,79 @@ mod tests {
         assert!(eval_twi.excluded_tags.contains("hoodup"));
         assert!(eval_twi.is_attachment_hidden("chest", "hoodup"));
         assert!(!eval_twi.is_slot_hidden("hair"));
+    }
+
+    fn worn(files: &[(&str, &[&str])]) -> Outfit {
+        Outfit {
+            parts: files
+                .iter()
+                .map(|(mesh, extra)| crate::appearance::Part {
+                    slot: file_words(mesh).first().cloned().unwrap_or_default(),
+                    model: 1,
+                    mesh: (*mesh).to_string(),
+                    material: None,
+                    overrides: vec![],
+                    attachments: extra.iter().map(|a| (*a).to_string()).collect(),
+                    skin_group: None,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_look_loses_the_pieces_its_helmet_covers() {
+        let rules = parse_test_rules(
+            br#"<Rules>
+  <Rule Slot="hair" Tags="helmetclosed, hoodup"/>
+  <Rule Slot="facehair" Archetype="miralukan" Tags="helmetclosed"/>
+  <Rule Slot="chest" AttachmentName="hoodup" Tags="helmetclosed, rakata"/>
+  <TagExclusion ExcludedTag="helmetclosed" Tags="rakata"/>
+  <TagExclusion ExcludedTag="hoodup" Tags="rakata"/>
+  <Group Name="helmetclosed" Tags="gehelmet170"/>
+</Rules>"#,
+        )
+        .unwrap();
+        let hair = "/art/dynamic/hair/model/hair_human_non_a03_f.gr2";
+        let chest = "/art/dynamic/chest/model/chest_robe01_bfn.gr2";
+        let hood = "/art/dynamic/chest/model/chest_robe01_bfn_light_hoodup.gr2";
+        let cape = "/art/dynamic/chest/model/chest_robe01_bfn_light_back.gr2";
+        let helmet = "/art/dynamic/face/model/face_gehelmet170_bfn_archetype.gr2";
+        let beard = "/art/dynamic/facehair/model/facehair_human_bfn_a01.gr2";
+        let veil = "/art/dynamic/facehair/model/facehair_miralukan_bfn_a01.gr2";
+        let left = |mut outfit: Outfit| {
+            rules.hide_pieces(&mut outfit);
+            outfit
+                .parts
+                .into_iter()
+                .flat_map(|p| std::iter::once(p.mesh).chain(p.attachments))
+                .collect::<Vec<_>>()
+        };
+        // The helmet takes the hair, the hood and the veil. The cape and the
+        // human beard stay.
+        assert_eq!(
+            left(worn(&[
+                (hair, &[]),
+                (chest, &[hood, cape]),
+                (beard, &[]),
+                (veil, &[]),
+                (helmet, &[]),
+            ])),
+            [chest, cape, beard, helmet]
+        );
+        // A raised hood alone takes the hair.
+        assert_eq!(left(worn(&[(hair, &[]), (chest, &[hood])])), [chest, hood]);
+        // Bareheaded, everything stays.
+        assert_eq!(
+            left(worn(&[(hair, &[]), (chest, &[cape])])),
+            [hair, chest, cape]
+        );
+        // A species the exclusion names keeps its own pieces.
+        let head = "/art/dynamic/head/model/head_rakata_bfn_a01.gr2";
+        assert_eq!(
+            left(worn(&[(head, &[]), (hair, &[]), (helmet, &[])])),
+            [head, hair, helmet]
+        );
     }
 
     #[test]
