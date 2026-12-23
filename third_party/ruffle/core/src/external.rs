@@ -4472,8 +4472,9 @@ pub fn inject_game_options_save_buttons(context: &mut UpdateContext<'_>) -> bool
 }
 
 /// Injects a dynamic list of `(id, label)` buttons into SWTOR's Escape
-/// (`GameOptions`) menu above `CANCEL` and expands the window background and
-/// layout to fit (`FA-33` / `AV-01`).
+/// (`GameOptions`) menu, hides `CANCEL` and resizes the window background and
+/// layout to fit (`FA-33` / `AV-01`). The corner X and the Escape key close
+/// the window the way Cancel did.
 pub fn inject_game_options_buttons(
     context: &mut UpdateContext<'_>,
     buttons: &[(String, String)],
@@ -4553,32 +4554,27 @@ pub fn inject_game_options_buttons(
     else {
         return false;
     };
-    let Some(cancel_y) = cancel_mc
-        .get(AvmString::new_utf8(activation.gc(), "_y"), &mut activation)
-        .ok()
-        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
-        .filter(|n| n.is_finite())
-    else {
-        return false;
-    };
-
     // The movie lays its own buttons out again when it loads, with Quit Game
-    // near the top: below Cancel means this order still stands.
-    if !buttons.is_empty() && already_injected {
-        let quit_y = mc
-            .get(
-                AvmString::new_utf8(activation.gc(), "mc_quitBtn"),
-                &mut activation,
-            )
-            .ok()
-            .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
-            .and_then(|o| {
-                o.get(AvmString::new_utf8(activation.gc(), "_y"), &mut activation)
-                    .ok()
-            })
-            .and_then(|v| v.coerce_to_f64(&mut activation).ok())
-            .filter(|n| n.is_finite());
-        if quit_y.is_some_and(|y| y > cancel_y) {
+    // near the top: below the first added button means this order still
+    // stands.
+    if let Some((first, _)) = buttons.first()
+        && already_injected
+    {
+        let mut clip_y = |clip: &str| {
+            mc.get(AvmString::new_utf8(activation.gc(), clip), &mut activation)
+                .ok()
+                .and_then(|v| v.coerce_to_object(&mut activation).ok().flatten())
+                .and_then(|o| {
+                    o.get(AvmString::new_utf8(activation.gc(), "_y"), &mut activation)
+                        .ok()
+                })
+                .and_then(|v| v.coerce_to_f64(&mut activation).ok())
+                .filter(|n| n.is_finite())
+        };
+        if let Some(quit) = clip_y("mc_quitBtn")
+            && let Some(added) = clip_y(&format!("mc_oh_{first}Btn"))
+            && quit > added
+        {
             return false;
         }
     }
@@ -4930,7 +4926,7 @@ pub fn inject_game_options_buttons(
     }
 
     // The menu from top to bottom: what the movie shows only at times, its
-    // plain buttons, the added ones, Cancel, and last the two that leave.
+    // plain buttons, the added ones, and last the two that leave.
     let mut stack: Vec<Avm1Object<'_>> = Vec::with_capacity(created_btns.len() + 9);
     for field in ["m_exitSkirmishBtn", "m_enableDisableTutorialBtn"] {
         if let Some(btn) = movie_button(&mut activation, go, field)
@@ -4948,7 +4944,14 @@ pub fn inject_game_options_buttons(
         stack.extend(movie_button(&mut activation, go, field));
     }
     stack.extend(created_btns);
-    stack.push(cancel_btn);
+    // Hidden through the component, so it stays hidden when the menu opens
+    // again. Its clip is still what the added buttons are copied from.
+    let _ = cancel_btn.call_method(
+        AvmString::new_utf8(activation.gc(), "setVisible"),
+        &[Avm1Value::Bool(false)],
+        &mut activation,
+        crate::avm1::ExecutionReason::Special,
+    );
     let logout_btn = movie_button(&mut activation, go, "m_logoutBtn");
     stack.extend(logout_btn);
     stack.extend(movie_button(&mut activation, go, "m_quitBtn"));

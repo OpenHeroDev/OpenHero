@@ -840,23 +840,26 @@ fn trace_game_options_save_buttons() {
     let mc_base = "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions.m_movieClip";
     let save_y = as_num(&mut hud, &format!("{mc_base}.mc_oh_saveBtn"), "_y");
     let load_y = as_num(&mut hud, &format!("{mc_base}.mc_oh_loadBtn"), "_y");
-    let cancel_y = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
-    let cancel_h = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_height");
+    let shown = |hud: &mut FlashHud, clip: &str| {
+        hud.get(&format!("{mc_base}.{clip}"), "_visible")
+    };
+    assert_eq!(shown(&mut hud, "mc_cancelBtn").as_deref(), Some("Bool(false)"));
+    assert_eq!(shown(&mut hud, "mc_oh_saveBtn").as_deref(), Some("Bool(true)"));
     let bg_h = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
     assert!(
-        save_y < load_y && load_y < cancel_y,
-        "unexpected vertical order: save_y={save_y}, load_y={load_y}, cancel_y={cancel_y}"
+        save_y < load_y,
+        "unexpected vertical order: save_y={save_y}, load_y={load_y}"
     );
     let logout_y = as_num(&mut hud, &format!("{mc_base}.mc_logoutBtn"), "_y");
     let quit_y = as_num(&mut hud, &format!("{mc_base}.mc_quitBtn"), "_y");
     let pref_y = as_num(&mut hud, &format!("{mc_base}.mc_prefBtn"), "_y");
     assert!(
-        pref_y < save_y && cancel_y < logout_y && logout_y < quit_y,
-        "the last two leave: pref={pref_y} cancel={cancel_y} logout={logout_y} quit={quit_y}"
+        pref_y < save_y && load_y < logout_y && logout_y < quit_y,
+        "the last two leave: pref={pref_y} load={load_y} logout={logout_y} quit={quit_y}"
     );
     assert!(
-        bg_h >= quit_y + cancel_h,
-        "background height {bg_h} too small for quit_y={quit_y} + cancel_h={cancel_h}"
+        bg_h >= quit_y + quit_h && bg_h < quit_y + 2.0 * quit_h + 16.0,
+        "background height {bg_h} does not end below quit_y={quit_y} + quit_h={quit_h}"
     );
 
     let _ = hud.take_commands();
@@ -883,11 +886,10 @@ fn trace_game_options_save_buttons() {
     }
     let save_y2 = as_num(&mut hud, &format!("{mc_base}.mc_oh_saveBtn"), "_y");
     let load_y2 = as_num(&mut hud, &format!("{mc_base}.mc_oh_loadBtn"), "_y");
-    let cancel_y2 = as_num(&mut hud, &format!("{mc_base}.mc_cancelBtn"), "_y");
+    assert_eq!(shown(&mut hud, "mc_cancelBtn").as_deref(), Some("Bool(false)"));
     let bg_h2 = as_num(&mut hud, &format!("{go_path}.m_backgroundMC"), "_height");
     assert_eq!(save_y, save_y2);
     assert_eq!(load_y, load_y2);
-    assert_eq!(cancel_y, cancel_y2);
     assert_eq!(bg_h, bg_h2);
 }
 
@@ -918,6 +920,7 @@ fn custom_menu_spec_validation_checks_invariants() {
                 visible: true,
                 wheel_events: false,
                 children: vec![WidgetSpec::Slider {
+    let quit_h = as_num(&mut hud, &format!("{mc_base}.mc_quitBtn"), "_height");
                     id: "sld".into(),
                     rect: Rect::new(0.0, 0.0, 180.0, 24.0),
                     min: 0.0,
