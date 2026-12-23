@@ -118,6 +118,8 @@ pub const REQ_CONDITION: u64 = 0x4000_004e_3b32_6b48;
 pub const QUEST_TERM_HELD: u64 = 1;
 pub const QUEST_TERM_COMPLETED: u64 = 2;
 pub const QUEST_TERM_ELIGIBLE: u64 = 4;
+/// Neither held nor done.
+pub const QUEST_TERM_NOT_STARTED: u64 = 5;
 
 /// A task's own number within its step (`qstTaskId`), 1 to 18 seen.
 pub const TASK_NUMBER: u64 = 0x4000_0000_4c85_bfc6;

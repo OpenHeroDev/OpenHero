@@ -363,25 +363,6 @@ fn evaluate_counter_condition(op: &str, subject: Option<&hydra::Term>, value: &s
     }
 }
 
-const CND_HAS_CONTACT_ID: u64 = 0x4000_0042_b743_3340;
-const CND_INFLUENCE_CONTACT_ID: u64 = 0x4000_004e_0c0f_288d;
-const CND_INFLUENCE_VALUE: u64 = 0x4000_004e_0c0f_288e;
-const CND_INFLUENCE_COMPARISON: u64 = 0x4000_004e_0c0f_288f;
-const CND_CONTACT_STATUS_STATUSES: u64 = 0x4000_004e_2b65_777b;
-const CND_CONTACT_REF_ALT: u64 = 0x4000_004e_0c0f_2895;
-
-fn compare_cnd_op(actual: i64, target: i64, op: Option<i64>) -> bool {
-    match op {
-        Some(1) => actual != target,
-        Some(2) => actual < target,
-        Some(3) => actual <= target,
-        Some(4) => actual == target,
-        Some(5) => actual >= target,
-        Some(6) => actual > target,
-        _ => actual >= target,
-    }
-}
-
 fn parse_companion_id(raw: &str, ctx: &EvalContext) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -407,147 +388,6 @@ fn parse_companion_id(raw: &str, ctx: &EvalContext) -> Option<u64> {
         .and_then(|(inst, cat)| cat.id_by_name(inst, trimmed))
 }
 
-fn gom_ref_id(v: &fmt_swtor::gom::fields::Value) -> Option<u64> {
-    match v {
-        fmt_swtor::gom::fields::Value::Ref(id) | fmt_swtor::gom::fields::Value::Ref2(id) => {
-            Some(*id)
-        }
-        _ => None,
-    }
-}
-
-fn gom_int_value(v: &fmt_swtor::gom::fields::Value) -> Option<i64> {
-    match v {
-        fmt_swtor::gom::fields::Value::Int(n)
-        | fmt_swtor::gom::fields::Value::Enum(n)
-        | fmt_swtor::gom::fields::Value::Time(n) => Some(*n),
-        fmt_swtor::gom::fields::Value::Bool(b) => Some(i64::from(*b)),
-        _ => None,
-    }
-}
-
-/// Evaluates companion-specific `cnd.*` fields (`cndHasContactId`,
-/// `cndSummonedCompanionId`, `cndInfluenceValue`, `cndInfluenceComparison`,
-/// `cndContactStatusStatuses`) on a decoded GOM condition record.
-pub fn evaluate_companion_cnd_fields(
-    fields: &fmt_swtor::gom::fields::Fields,
-    ctx: &EvalContext,
-    resolve_nested: &mut dyn FnMut(u64) -> Option<fmt_swtor::gom::fields::Fields>,
-    depth: usize,
-) -> bool {
-    use fmt_swtor::gom::fields::{Field, Fields, Value};
-    use fmt_swtor::gom::known;
-
-    let mut logic: Option<i64> = None;
-    let mut negate = false;
-    let mut clauses: Vec<&[Field]> = Vec::new();
-    for field in &fields.fields {
-        match (field.id, &field.value) {
-            (known::CND_LOGIC, v) => logic = gom_int_value(v),
-            (known::CND_NEGATE, Value::Bool(b)) => negate = *b,
-            (known::CND_CONDITIONS, Value::List(items)) => {
-                for item in items {
-                    if let Value::Object(inner) = item {
-                        clauses.push(inner.as_slice());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if clauses.is_empty() {
-        clauses.push(&fields.fields);
-    }
-
-    let eval_clause = |slice: &[Field],
-                       resolve_nested: &mut dyn FnMut(u64) -> Option<Fields>|
-     -> bool {
-        let mut clause_negate = false;
-        let mut has_contact_id: Option<u64> = None;
-        let mut summoned_id: Option<u64> = None;
-        let mut influence_contact_id: Option<u64> = None;
-        let mut influence_value: Option<i64> = None;
-        let mut influence_op: Option<i64> = None;
-        let mut status_list: Vec<i64> = Vec::new();
-        let mut alt_contact_id: Option<u64> = None;
-        let mut nested_id: Option<u64> = None;
-
-        for f in slice {
-            match (f.id, &f.value) {
-                (known::CND_NEGATE, Value::Bool(b)) => clause_negate = *b,
-                (CND_HAS_CONTACT_ID, v) => has_contact_id = gom_ref_id(v),
-                (known::CND_SUMMONED_COMPANION_ID, v) => summoned_id = gom_ref_id(v),
-                (CND_INFLUENCE_CONTACT_ID, v) => influence_contact_id = gom_ref_id(v),
-                (CND_INFLUENCE_VALUE, v) => influence_value = gom_int_value(v),
-                (CND_INFLUENCE_COMPARISON, v) => influence_op = gom_int_value(v),
-                (CND_CONTACT_REF_ALT, v) => alt_contact_id = gom_ref_id(v),
-                (known::CND_NESTED_CONDITIONAL_ID, v) => nested_id = gom_ref_id(v),
-                (CND_CONTACT_STATUS_STATUSES, Value::List(items)) => {
-                    for item in items {
-                        if let Some(code) = gom_int_value(item) {
-                            status_list.push(code);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let mut matched = true;
-        if let Some(cid) = has_contact_id {
-            matched &= ctx.log.companions().is_unlocked(cid);
-        }
-        if let Some(sid) = summoned_id {
-            matched &= ctx.log.companions().summoned_id() == Some(sid);
-        }
-        if let Some(target_inf) = influence_value {
-            let cid = influence_contact_id
-                .or(has_contact_id)
-                .or(alt_contact_id)
-                .or_else(|| ctx.log.companions().summoned_id());
-            matched &= cid.is_some_and(|id| {
-                compare_cnd_op(ctx.log.influence(id), target_inf, influence_op)
-            });
-        }
-        if !status_list.is_empty() {
-            let cid = influence_contact_id
-                .or(has_contact_id)
-                .or(alt_contact_id)
-                .or_else(|| ctx.log.companions().summoned_id());
-            matched &= cid.is_some_and(|id| {
-                let unlocked = ctx.log.companions().is_unlocked(id);
-                status_list.iter().any(|&code| {
-                    if code == 0 { !unlocked } else { unlocked }
-                })
-            });
-        }
-        if let Some(nid) = nested_id
-            && depth < 16
-            && let Some(nf) = resolve_nested(nid)
-        {
-            matched &= evaluate_companion_cnd_fields(&nf, ctx, resolve_nested, depth + 1);
-        }
-        if clause_negate { !matched } else { matched }
-    };
-
-    let result = match logic {
-        Some(2) => clauses
-            .iter()
-            .any(|c| eval_clause(c, resolve_nested)),
-        Some(3) => {
-            clauses
-                .iter()
-                .filter(|c| eval_clause(c, resolve_nested))
-                .count()
-                == 1
-        }
-        _ => clauses
-            .iter()
-            .all(|c| eval_clause(c, resolve_nested)),
-    };
-    if negate { !result } else { result }
-}
-
 fn evaluate_passes_conditional(c: &Condition, ctx: &EvalContext) -> Option<bool> {
     let install = ctx.install.as_ref()?;
     let catalog = ctx.catalog.as_ref()?;
@@ -567,53 +407,75 @@ fn evaluate_passes_conditional(c: &Condition, ctx: &EvalContext) -> Option<bool>
     } else {
         catalog.id_by_name(install, cnd_name)?
     };
-    let mut pctx = swtor_combat_data::conditions::PlayerContext {
+    conditional_holds(cond_id, ctx)
+}
+
+/// Whether the `cnd.*` record `id` holds for the player. `None` when the
+/// install does not hold the record.
+pub fn conditional_holds(id: u64, ctx: &EvalContext) -> Option<bool> {
+    let (install, catalog) = (ctx.install.as_ref()?, ctx.catalog.as_ref()?);
+    let pctx = player_context(ctx, install, catalog);
+    swtor_combat_data::conditions::evaluate_by_id(install, catalog, id, &pctx)
+}
+
+/// What a `cnd.*` record can test about the player: their class, faction,
+/// missions and mission variables, companions, items and abilities.
+fn player_context(
+    ctx: &EvalContext,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> swtor_combat_data::conditions::PlayerContext {
+    use sim::quests::Progress;
+    let ids = |names: &[String]| {
+        names
+            .iter()
+            .filter_map(|name| catalog.id_by_name(install, name))
+            .collect::<Vec<u64>>()
+    };
+    let companions = ctx.log.companions();
+    swtor_combat_data::conditions::PlayerContext {
+        class_id: ctx.class.as_deref().and_then(|key| {
+            let key = key.strip_prefix("class.pc.").unwrap_or(key);
+            catalog.id_by_name(install, &format!("class.pc.{key}"))
+        }),
+        faction: ctx.republic.map(swtor_combat_data::conditions::faction_id),
         level: ctx.level,
         area_id: ctx.area_id.parse::<u64>().ok(),
-        faction: ctx.republic.map(|r| if r { 1 } else { 2 }),
-        summoned_companion_id: ctx
+        summoned_companion_id: companions.summoned_id().or_else(|| {
+            ctx.active_companion
+                .as_deref()
+                .and_then(|s| parse_companion_id(s, ctx))
+        }),
+        equipped_items: ids(&ctx.equipped_items),
+        inventory_items: ids(&ctx.inventory_items),
+        abilities: ids(&ctx.abilities),
+        completed_quests: ctx
             .log
-            .companions()
-            .summoned_id()
-            .or_else(|| {
-                ctx.active_companion
-                    .as_deref()
-                    .and_then(|s| parse_companion_id(s, ctx))
-            }),
+            .iter()
+            .filter(|(_, p)| *p == Progress::Done)
+            .map(|(id, _)| id)
+            .collect(),
+        active_quests: ctx
+            .log
+            .iter()
+            .filter_map(|(id, p)| match p {
+                Progress::At(step) => Some((id, step)),
+                Progress::Done => None,
+            })
+            .collect(),
+        quest_variables: ctx.log.variables().collect(),
+        unlocked_contacts: companions
+            .iter()
+            .map(|c| c.spec_id)
+            .filter(|id| companions.is_unlocked(*id))
+            .collect(),
+        contact_influence: companions
+            .iter()
+            .map(|c| (c.spec_id, ctx.log.influence(c.spec_id)))
+            .collect(),
+        active_world_events: ctx.active_world_events.iter().cloned().collect(),
         ..Default::default()
-    };
-    if let Some(class_key) = ctx.class.as_deref() {
-        let fqn = if class_key.starts_with("class.pc.") {
-            class_key.to_string()
-        } else {
-            format!("class.pc.{class_key}")
-        };
-        pctx.class_id = catalog.id_by_name(install, &fqn);
     }
-    for item in &ctx.equipped_items {
-        if let Some(id) = catalog.id_by_name(install, item) {
-            pctx.equipped_items.push(id);
-        }
-    }
-    for item in &ctx.inventory_items {
-        if let Some(id) = catalog.id_by_name(install, item) {
-            pctx.inventory_items.push(id);
-        }
-    }
-    for abl in &ctx.abilities {
-        if let Some(id) = catalog.id_by_name(install, abl) {
-            pctx.abilities.push(id);
-        }
-    }
-    let base = swtor_combat_data::conditions::evaluate_by_id(install, catalog, cond_id, &pctx)?;
-    let (_, root_fields) = catalog.fields_and_name_by_id(install, cond_id).ok()?;
-    let comp = evaluate_companion_cnd_fields(
-        &root_fields,
-        ctx,
-        &mut |nid| catalog.fields_and_name_by_id(install, nid).ok().map(|(_, f)| f),
-        0,
-    );
-    Some(base && comp)
 }
 
 /// Evaluates a single Hydra [`Condition`] against `script` and `ctx`, returning
@@ -1031,11 +893,8 @@ pub fn pick_weighted<'a, T>(candidates: &[(&'a T, f32)], unit: f32) -> Option<&'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fmt_swtor::gom::fields::{Field, Fields, Value};
-    use fmt_swtor::gom::known;
 
     const KIRA: u64 = 0xe000_1111_2222_3333;
-    const T7: u64 = 0xe000_4444_5555_6666;
 
     fn make_ctx() -> EvalContext {
         let mut ctx = EvalContext::default();
@@ -1043,76 +902,6 @@ mod tests {
         ctx.log.companions_mut().summon(KIRA);
         ctx.log.companions_mut().set_influence(KIRA, 500);
         ctx
-    }
-
-    fn fields_from(list: Vec<(u64, Value)>) -> Fields {
-        Fields {
-            header_ids: Vec::new(),
-            class: 0,
-            fields: list
-                .into_iter()
-                .map(|(id, value)| Field {
-                    id,
-                    kind: 0,
-                    value,
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn evaluates_companion_cnd_conditions() {
-        let ctx = make_ctx();
-        let mut no_nested = |_id: u64| None;
-
-        // cndHasContactId: Kira unlocked, T7 not unlocked.
-        let has_kira = fields_from(vec![(CND_HAS_CONTACT_ID, Value::Ref(KIRA))]);
-        let has_t7 = fields_from(vec![(CND_HAS_CONTACT_ID, Value::Ref(T7))]);
-        assert!(evaluate_companion_cnd_fields(&has_kira, &ctx, &mut no_nested, 0));
-        assert!(!evaluate_companion_cnd_fields(&has_t7, &ctx, &mut no_nested, 0));
-
-        // cndSummonedCompanionId: Kira summoned, T7 not summoned.
-        let sum_kira = fields_from(vec![(known::CND_SUMMONED_COMPANION_ID, Value::Ref(KIRA))]);
-        let sum_t7 = fields_from(vec![(known::CND_SUMMONED_COMPANION_ID, Value::Ref(T7))]);
-        assert!(evaluate_companion_cnd_fields(&sum_kira, &ctx, &mut no_nested, 0));
-        assert!(!evaluate_companion_cnd_fields(&sum_t7, &ctx, &mut no_nested, 0));
-
-        // cndInfluenceValue + cndInfluenceComparison (1=!=, 2=<, 3=<=, 4===, 5=>=, 6=>).
-        let inf_ge_500 = fields_from(vec![
-            (CND_INFLUENCE_CONTACT_ID, Value::Ref(KIRA)),
-            (CND_INFLUENCE_VALUE, Value::Int(500)),
-            (CND_INFLUENCE_COMPARISON, Value::Enum(5)),
-        ]);
-        let inf_gt_500 = fields_from(vec![
-            (CND_INFLUENCE_CONTACT_ID, Value::Ref(KIRA)),
-            (CND_INFLUENCE_VALUE, Value::Int(500)),
-            (CND_INFLUENCE_COMPARISON, Value::Enum(6)),
-        ]);
-        let inf_eq_500 = fields_from(vec![
-            (CND_INFLUENCE_CONTACT_ID, Value::Ref(KIRA)),
-            (CND_INFLUENCE_VALUE, Value::Int(500)),
-            (CND_INFLUENCE_COMPARISON, Value::Enum(4)),
-        ]);
-        assert!(evaluate_companion_cnd_fields(&inf_ge_500, &ctx, &mut no_nested, 0));
-        assert!(!evaluate_companion_cnd_fields(&inf_gt_500, &ctx, &mut no_nested, 0));
-        assert!(evaluate_companion_cnd_fields(&inf_eq_500, &ctx, &mut no_nested, 0));
-
-        // cndContactStatusStatuses: non-zero matches unlocked Kira, not locked T7.
-        let status_kira = fields_from(vec![
-            (CND_CONTACT_REF_ALT, Value::Ref(KIRA)),
-            (CND_CONTACT_STATUS_STATUSES, Value::List(vec![Value::Int(1)])),
-        ]);
-        let status_t7 = fields_from(vec![
-            (CND_CONTACT_REF_ALT, Value::Ref(T7)),
-            (CND_CONTACT_STATUS_STATUSES, Value::List(vec![Value::Int(1)])),
-        ]);
-        let status_t7_locked = fields_from(vec![
-            (CND_CONTACT_REF_ALT, Value::Ref(T7)),
-            (CND_CONTACT_STATUS_STATUSES, Value::List(vec![Value::Int(0)])),
-        ]);
-        assert!(evaluate_companion_cnd_fields(&status_kira, &ctx, &mut no_nested, 0));
-        assert!(!evaluate_companion_cnd_fields(&status_t7, &ctx, &mut no_nested, 0));
-        assert!(evaluate_companion_cnd_fields(&status_t7_locked, &ctx, &mut no_nested, 0));
     }
 
     #[test]

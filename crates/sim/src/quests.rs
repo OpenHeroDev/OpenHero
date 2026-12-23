@@ -152,6 +152,13 @@ impl Log {
         self.variables.get(&quest)?.get(&variable).copied()
     }
 
+    /// Every variable of every quest, finished ones too.
+    pub fn variables(&self) -> impl Iterator<Item = (u64, i64)> + '_ {
+        self.variables
+            .values()
+            .flat_map(|vars| vars.iter().map(|(id, value)| (*id, *value)))
+    }
+
     /// Add light (`light`) or dark side points.
     pub fn add_alignment(&mut self, light: bool, points: i64) {
         let points = points.max(0);

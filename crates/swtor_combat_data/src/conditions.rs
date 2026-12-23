@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use fmt_swtor::gom::fields::{Field, Fields, Value};
 use fmt_swtor::gom::known::{self, ConditionClause, ConditionRecord};
+use fmt_swtor::qst;
 use tor_vfs::Install;
 
 use swtor_world::catalog::PrototypeCatalog;
@@ -38,6 +39,31 @@ const CND_GLOBAL_VARIABLE_ID: u64 = 0x4000_004e_0c0f_2895;
 const CND_GLOBAL_VARIABLE_COMPARISON: u64 = 0x4000_004e_0c0f_2894;
 const CND_GLOBAL_VARIABLE_BOOLEAN_VALUE: u64 = 0x4000_004e_0c0f_2892;
 const CND_GLOBAL_VARIABLE_INTEGER_VALUE: u64 = 0x4000_004e_0c0f_2891;
+
+/// A moment, in milliseconds since 1601, and how the current time must
+/// compare with it.
+const CND_TARGET_DATE_TIME: u64 = 0x4000_0043_86bf_3290;
+const CND_IS_DATE_TIME_OP: u64 = 0x4000_0043_86bf_3291;
+/// Milliseconds from 1601 to 1970.
+const EPOCH_1601_MS: i64 = 11_644_473_600_000;
+
+/// The faction ids `cnd.global.is_rep` and `cnd.global.is_imp` compare with.
+const FACTION_REPUBLIC: i64 = 1_086_966_210_362_573_345;
+const FACTION_EMPIRE: i64 = -1_855_280_666_668_608_219;
+
+/// The id [`PlayerContext::faction`] holds for a Republic or Imperial
+/// character.
+pub fn faction_id(republic: bool) -> i64 {
+    if republic { FACTION_REPUBLIC } else { FACTION_EMPIRE }
+}
+
+/// Now, as a `cnd.*` record writes a moment.
+fn now_ms_since_1601() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX - EPOCH_1601_MS))
+        + EPOCH_1601_MS
+}
 
 /// Character and world state tested by a `cnd.*` condition tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,6 +106,27 @@ impl PlayerContext {
     /// Returns `true` if `quest_id` is in the completed quest set.
     pub fn is_quest_completed(&self, quest_id: u64) -> bool {
         self.completed_quests.contains(&quest_id)
+    }
+
+    /// The value of a quest variable: what was stored for it, else what the
+    /// character's missions say when it is one of the terms the game works
+    /// out (on the mission, finished it, neither), else 0. Whether the
+    /// character could be given a mission is not worked out.
+    pub fn quest_variable(&self, id: u64) -> i64 {
+        if let Some(value) = self.quest_variables.get(&id) {
+            return *value;
+        }
+        let quest = 0xe000_0000_0000_0000 | (id >> 16);
+        let (held, done) = (
+            self.active_quests.contains_key(&quest),
+            self.is_quest_completed(quest),
+        );
+        i64::from(match id & 0xffff {
+            qst::QUEST_TERM_HELD => held,
+            qst::QUEST_TERM_COMPLETED => done,
+            qst::QUEST_TERM_NOT_STARTED => !held && !done,
+            _ => false,
+        })
     }
 
     /// Returns the current step number for an active quest, if any.
@@ -158,6 +205,68 @@ pub fn discipline_record(advanced: &str, key: &str) -> String {
     format!("dis.{advanced}.{key}")
 }
 
+/// The record that links each quest's text id to its record, and the map in
+/// it that does.
+const QUEST_LINKS_RECORD: &str = "qstSharedInformationPrototype";
+const QUEST_LINKS: u64 = 0x4000_0034_b21e_56a2;
+
+/// Each quest's record id by the quest's text id (`fmt_swtor::qst::TITLE`),
+/// read once.
+fn quest_owners(install: &Install, catalog: &PrototypeCatalog) -> &'static HashMap<u64, u64> {
+    static OWNERS: std::sync::OnceLock<HashMap<u64, u64>> = std::sync::OnceLock::new();
+    OWNERS.get_or_init(|| {
+        let fields = catalog.fields_by_name(install, QUEST_LINKS_RECORD).ok();
+        let links = fields.as_ref().and_then(|f| {
+            f.fields
+                .iter()
+                .find(|f| f.id == QUEST_LINKS)
+                .map(|f| &f.value)
+        });
+        match links {
+            Some(Value::Map(entries)) => entries
+                .iter()
+                .filter_map(|(text, quest)| Some((int_value(text)? as u64, ref_id(quest)?)))
+                .collect(),
+            _ => HashMap::new(),
+        }
+    })
+}
+
+/// A quest variable's id as the character's log holds it. A `cnd.*` record
+/// names the quest by its text id, and the log by its record. Both keep the
+/// variable's own number in the low 16 bits.
+fn log_variable_id(id: u64, owners: &HashMap<u64, u64>) -> u64 {
+    owners
+        .get(&(id & !0xffff))
+        .map_or(id, |quest| quest << 16 | (id & 0xffff))
+}
+
+/// Rewrites the quest variables a `cnd.*` record tests to the log's ids
+/// ([`log_variable_id`]).
+fn use_quest_records(fields: &mut [Field], owners: &HashMap<u64, u64>) {
+    fn rewrite(value: &mut Value, owners: &HashMap<u64, u64>) {
+        if let Value::Ref(id) | Value::Ref2(id) = value {
+            *id = log_variable_id(*id, owners);
+        }
+    }
+    for field in fields {
+        match (field.id, &mut field.value) {
+            (CND_GLOBAL_VARIABLE_ID, value) => rewrite(value, owners),
+            (CND_QUEST_VARIABLE_LIST, Value::List(items)) => {
+                items.iter_mut().for_each(|item| rewrite(item, owners));
+            }
+            (known::CND_CONDITIONS, Value::List(items)) => {
+                for item in items {
+                    if let Value::Object(clause) = item {
+                        use_quest_records(clause, owners);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Evaluates a `cnd.*` condition object by its GOM id using `catalog` to
 /// resolve the root record, any `cndNestedConditionalId` references, and any
 /// referenced world-event or quest names.
@@ -167,13 +276,16 @@ pub fn evaluate_by_id(
     condition_id: u64,
     ctx: &PlayerContext,
 ) -> Option<bool> {
-    let (name, fields) = catalog.fields_and_name_by_id(install, condition_id).ok()?;
+    let owners = quest_owners(install, catalog);
+    let (name, mut fields) = catalog.fields_and_name_by_id(install, condition_id).ok()?;
+    use_quest_records(&mut fields.fields, owners);
     Some(evaluate_fields(
         &fields,
         Some(&name),
         ctx,
         &mut |nested_id| {
-            let (nn, nf) = catalog.fields_and_name_by_id(install, nested_id).ok()?;
+            let (nn, mut nf) = catalog.fields_and_name_by_id(install, nested_id).ok()?;
+            use_quest_records(&mut nf.fields, owners);
             Some((Some(nn), nf))
         },
         &mut |ref_id| catalog.name_by_id(install, ref_id),
@@ -316,6 +428,8 @@ fn evaluate_field_clause(
     let mut conditional_int: Option<i64> = None;
     let mut conditional_op: Option<i64> = None;
     let mut quest_variables: Vec<u64> = Vec::new();
+    let mut target_date: Option<i64> = None;
+    let mut target_date_op: Option<i64> = None;
     let mut global_var_id: Option<u64> = None;
     let mut global_var_op: Option<i64> = None;
     let mut global_var_bool: Option<bool> = None;
@@ -371,6 +485,8 @@ fn evaluate_field_clause(
                     }
                 }
             }
+            (CND_TARGET_DATE_TIME, v) => target_date = int_value(v),
+            (CND_IS_DATE_TIME_OP, v) => target_date_op = int_value(v),
             (CND_GLOBAL_VARIABLE_ID, v) => global_var_id = ref_id(v),
             (CND_GLOBAL_VARIABLE_COMPARISON, v) => global_var_op = int_value(v),
             (CND_GLOBAL_VARIABLE_BOOLEAN_VALUE, Value::Bool(b)) => global_var_bool = Some(*b),
@@ -417,10 +533,13 @@ fn evaluate_field_clause(
     if !quest_variables.is_empty() {
         matched &= quest_variables
             .iter()
-            .all(|var_id| ctx.quest_variables.get(var_id).copied().unwrap_or(0) != 0);
+            .all(|var_id| ctx.quest_variable(*var_id) != 0);
+    }
+    if let Some(moment) = target_date {
+        matched &= compare_level(now_ms_since_1601(), moment, target_date_op);
     }
     if let Some(var_id) = global_var_id {
-        let actual = ctx.quest_variables.get(&var_id).copied().unwrap_or(0);
+        let actual = ctx.quest_variable(var_id);
         let target = global_var_int
             .or_else(|| global_var_bool.map(i64::from))
             .unwrap_or(1);
@@ -716,6 +835,72 @@ mod tests {
             &mut no_nested,
             &mut quest_names,
         ));
+    }
+
+    #[test]
+    fn a_missions_text_id_becomes_its_record() {
+        let text = 0x0011_cbeb_0000_0000;
+        let quest = 0xe000_1234_5678_9abc_u64;
+        let owners = HashMap::from([(text, quest)]);
+        let mut fields = fields_from(vec![(
+            known::CND_CONDITIONS,
+            Value::List(vec![Value::Object(vec![field(
+                CND_GLOBAL_VARIABLE_ID,
+                Value::Ref(text | 2),
+            )])]),
+        )]);
+        use_quest_records(&mut fields.fields, &owners);
+        let mut ctx = PlayerContext::default();
+        let holds = |ctx: &PlayerContext| {
+            evaluate_fields(&fields, None, ctx, &mut |_| None, &mut |_| None)
+        };
+        assert!(!holds(&ctx));
+        ctx.completed_quests.push(quest);
+        assert!(holds(&ctx));
+        assert_eq!(log_variable_id(0x99 << 32 | 7, &owners), 0x99 << 32 | 7);
+    }
+
+    #[test]
+    fn works_out_whether_a_mission_is_held_or_done() {
+        let quest = |n: u64| 0xe000_0000_0000_0000 | n;
+        let mut ctx = PlayerContext::default();
+        ctx.active_quests.insert(quest(0x10), 3);
+        ctx.completed_quests.push(quest(0x20));
+        let value = |ctx: &PlayerContext, n: u64, term: u64| ctx.quest_variable(n << 16 | term);
+        assert_eq!([1, 2, 5].map(|t| value(&ctx, 0x10, t)), [1, 0, 0]);
+        assert_eq!([1, 2, 5].map(|t| value(&ctx, 0x20, t)), [0, 1, 0]);
+        assert_eq!([1, 2, 5].map(|t| value(&ctx, 0x30, t)), [0, 0, 1]);
+        assert_eq!(value(&ctx, 0x20, 117), 0, "an unset variable is 0");
+        ctx.quest_variables.insert(0x20 << 16 | 117, 1);
+        assert_eq!(value(&ctx, 0x20, 117), 1);
+    }
+
+    #[test]
+    fn compares_factions_by_id_and_dates_with_now() {
+        let holds = |fields: &Fields, republic: bool| {
+            let ctx = PlayerContext {
+                faction: Some(faction_id(republic)),
+                ..Default::default()
+            };
+            evaluate_fields(fields, None, &ctx, &mut |_| None, &mut |_| None)
+        };
+        // As `cnd.global.is_imp` stores it.
+        let is_imp = fields_from(vec![(
+            known::CND_OF_FACTION,
+            Value::Int(-1_855_280_666_668_608_219),
+        )]);
+        assert!(holds(&is_imp, false));
+        assert!(!holds(&is_imp, true));
+
+        // The moment the record that opens Ossus holds; op 6 is "later than".
+        let date = |op| {
+            fields_from(vec![
+                (CND_TARGET_DATE_TIME, Value::Time(12_991_809_775_000)),
+                (CND_IS_DATE_TIME_OP, Value::Enum(op)),
+            ])
+        };
+        assert!(holds(&date(6), true));
+        assert!(!holds(&date(2), true));
     }
 
     #[test]
