@@ -1139,6 +1139,10 @@ impl Collision {
             return false;
         }
         let dir = span * (1.0 / length);
+        // The terrain is one skin over the ground, and a cave or a tomb lies
+        // below it. When either end is under the skin, the walls of that
+        // place decide what is hidden, and the terrain above does not.
+        let under_terrain = self.under_terrain(from) || self.under_terrain(to);
         // A box a piece, so a long line does not gather the whole area.
         const PIECE: f32 = 2.0;
         let pieces = (length / PIECE).ceil().max(1.0) as usize;
@@ -1157,11 +1161,17 @@ impl Collision {
                 return true;
             }
             let mid = from + dir * ((t0 + t1) * 0.5);
-            if self.terrain_height_at(mid).is_some_and(|(y, _)| mid.y < y) {
+            if !under_terrain && self.terrain_height_at(mid).is_some_and(|(y, _)| mid.y < y) {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether `p` is below the terrain's surface, as inside a cave.
+    fn under_terrain(&self, p: V3) -> bool {
+        self.terrain_height_at(p)
+            .is_some_and(|(y, _)| p.y < y - UNDER_TERRAIN)
     }
 
     /// Where a camera looking along `forward` can stand: the boom from
@@ -1176,9 +1186,7 @@ impl Collision {
         // cave or under an overhang the terrain covers stands below it, and
         // the boom there is stopped by the cave's own walls: the terrain
         // above must not stop it, or every such view is first person.
-        let focus_under_terrain = self
-            .terrain_height_at(focus)
-            .is_some_and(|(y, _)| focus.y < y - UNDER_TERRAIN);
+        let focus_under_terrain = self.under_terrain(focus);
         while t <= wanted {
             let probe = focus + back * t;
             let hit_terrain = !focus_under_terrain
@@ -1721,8 +1729,8 @@ pub struct Shot {
 /// How close the camera has to be before it moves into the character's head.
 pub const FIRST_PERSON: f32 = 0.7;
 
-/// How far below the terrain's surface a camera focus must be to count as
-/// under it (inside a cave), in metres.
+/// How far below the terrain's surface a point must be to count as under it
+/// (inside a cave), in metres.
 const UNDER_TERRAIN: f32 = 0.5;
 
 /// Clearance under the feet still counted as standing on the floor.
@@ -2654,6 +2662,75 @@ mod tests {
             (clear.eye.z - 6.0).abs() < 0.05,
             "ignored banner lets boom extend: {clear:?}"
         );
+    }
+
+    /// A terrain tile over -30..30 m whose ground is `height(x, z)` metres up.
+    fn terrain_tile(height: impl Fn(f32, f32) -> f32) -> crate::terrain::PlacedTile {
+        use fmt_swtor::hms::{GRID_SIDE, SAMPLE_SPACING, Sample, Tile};
+        let step = SAMPLE_SPACING * GR2_TO_METRES;
+        let side = u16::from(GRID_SIDE);
+        let half = f32::from(side - 1) * 0.5;
+        let mut samples = Vec::new();
+        for j in 0..side {
+            for i in 0..side {
+                let (x, z) = ((f32::from(i) - half) * step, (f32::from(j) - half) * step);
+                samples.push(Sample {
+                    i,
+                    j,
+                    height: height(x, z) / GR2_TO_METRES,
+                    tangent: [1.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                });
+            }
+        }
+        crate::terrain::PlacedTile {
+            room: "outdoor".into(),
+            instance: 1,
+            asset: r"\engine\heightmap.hms".into(),
+            position: [0.0, 0.0, 0.0],
+            turn: Quat::IDENTITY,
+            scale: [1.0, 1.0, 1.0],
+            tile: Tile {
+                samples,
+                triangles: vec![],
+                lod_triangles: vec![],
+                layers: 1,
+                lowest: 0.0,
+                unknown: 0,
+                field: None,
+            },
+        }
+    }
+
+    #[test]
+    fn terrain_over_a_cave_does_not_block_sight_inside_it() {
+        // The ground is 20 m up and the cave's floor is at 0, with a wall
+        // across z = 5.
+        let mut world = Collision::default();
+        world.add_terrain_tiles(&[terrain_tile(|_, _| 20.0)]);
+        let mut tris = floor(0.0, 20.0);
+        tris.extend(wall(5.0, 0.0, 3.0, 4.0));
+        world.add_triangles(tris);
+        let eye = V3::new(0.0, 1.5, 0.0);
+        assert!(!world.segment_blocked(eye, V3::new(0.0, 1.5, 4.0)));
+        assert!(!world.segment_blocked(eye, V3::new(10.0, 1.5, 0.0)));
+        // The cave's own wall still does.
+        assert!(world.segment_blocked(eye, V3::new(0.0, 1.5, 12.0)));
+    }
+
+    #[test]
+    fn a_hill_blocks_sight_and_a_cave_mouth_in_it_does_not() {
+        // Flat ground at 0 with a hill 10 m high from x = 5 to x = 15.
+        let mut world = Collision::default();
+        world.add_terrain_tiles(&[terrain_tile(|x, _| {
+            if (5.0..=15.0).contains(&x) { 10.0 } else { 0.0 }
+        })]);
+        let outside = V3::new(0.0, 1.5, 0.0);
+        assert!(world.segment_blocked(outside, V3::new(20.0, 1.5, 0.0)));
+        // Into a cave under the hill, and back out of it.
+        let inside = V3::new(10.0, 1.5, 0.0);
+        assert!(!world.segment_blocked(outside, inside));
+        assert!(!world.segment_blocked(inside, outside));
     }
 
     #[test]
