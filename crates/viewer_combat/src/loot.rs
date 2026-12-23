@@ -17,8 +17,9 @@
 //!
 //! Taken, a mission item counts towards its mission's item variable and
 //! ticks the task ([`swtor_story::quests::Missions::record_loot`]). An
-//! emptied body loses its effect and dissolves away over
-//! [`crate::CORPSE_LOOTED_FADE_MS`] with the characters' own dissolve
+//! emptied body loses its effect and its cursor. Every body stays until its
+//! foe comes back, and dissolves over the last [`crate::CORPSE_FADE_MS`]
+//! before that with the characters' own dissolve
 //! (`CharacterDissolve`), on copies of its materials so bodies that share
 //! them stay whole.
 //!
@@ -599,8 +600,8 @@ pub fn holds_anything(loot: &CorpseLoot, corpse: EntityId) -> bool {
     loot.corpses.get(&corpse).is_some_and(|h| !h.is_empty()) || loot.credits.contains_key(&corpse)
 }
 
-/// Marks a corpse or chest emptied once it holds nothing: corpses start to
-/// fade, and chests are marked consumed/restricted so they cannot be re-looted.
+/// Marks a corpse or chest emptied once it holds nothing: corpses lose their
+/// loot effect and cursor, and chests are marked consumed/restricted so they cannot be re-looted.
 pub fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
     if !holds_anything(loot, corpse) {
         if g.corpse_loot.get(&corpse) == Some(&None) {
@@ -619,7 +620,7 @@ pub fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
 
 /// Takes one thing off a corpse: a mission item counts towards its mission
 /// and may tick its task (an estimated item is put in the bag by the
-/// caller first). An emptied corpse starts to fade. False when the corpse
+/// caller first). False when the corpse
 /// doesn't hold it.
 pub fn take(
     g: &mut Game,
@@ -659,8 +660,8 @@ pub fn take_credits(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) -> u3
     credits
 }
 
-/// Expires abandoned unlooted corpses once `corpse_gone` becomes true,
-/// clearing their remaining items, credits, and loot markers.
+/// Clears the items, credits and loot markers left on a corpse whose foe has
+/// come back or gone.
 pub fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
     let expired: Vec<EntityId> = g
         .corpse_loot
@@ -668,7 +669,7 @@ pub fn expire_abandoned_corpses(g: &mut Game, loot: &mut CorpseLoot) {
         .filter_map(|(&id, &state)| {
             (state.is_none()
                 && !loot.chests.contains_key(&id)
-                && crate::corpse_gone(g.foe_died_at.get(&id).copied(), Some(state), g.world.now))
+                && g.world.unit(id).is_none_or(|u| u.alive()))
             .then_some(id)
         })
         .collect();
@@ -992,12 +993,8 @@ fn own_copy<M: Material + Clone>(
     }
 }
 
-/// How far an emptied corpse has dissolved (0 whole, 1 gone).
-pub fn fade_at(emptied: u64, now: u64) -> f32 {
-    (now.saturating_sub(emptied) as f32 / crate::CORPSE_LOOTED_FADE_MS as f32).clamp(0.0, 1.0)
-}
-
-/// Dissolves each emptied corpse over [`crate::CORPSE_LOOTED_FADE_MS`]. The
+/// Dissolves each corpse over the last [`crate::CORPSE_FADE_MS`] before its
+/// foe comes back. The
 /// first frame copies its materials (bodies of one kind share them), the
 /// next starts the dissolve; a body that comes back is whole again.
 #[allow(clippy::type_complexity)]
@@ -1027,9 +1024,9 @@ fn fade(
     ),
 ) {
     for (root, body, dissolve) in &bodies {
-        let emptied = game.corpse_loot.get(&body.0).copied().flatten();
-        let Some(emptied) = emptied.filter(|_| game.world.unit(body.0).is_some_and(|u| !u.alive()))
-        else {
+        let back = game.respawn.iter().find(|(w, _)| *w == body.0).map(|r| r.1);
+        let fade = crate::corpse_fade(back, game.world.now);
+        if fade <= 0.0 || game.world.unit(body.0).is_none_or(|u| u.alive()) {
             // Whole again (revived), if it was dissolving.
             if dissolve.is_some_and(|d| d.fade > 0.0) {
                 commands
@@ -1054,7 +1051,6 @@ fn fade(
             }
             continue;
         }
-        let fade = fade_at(emptied, game.world.now);
         if dissolve.is_none_or(|d| (d.fade - fade).abs() > 0.001) {
             commands
                 .entity(root)
@@ -1066,14 +1062,6 @@ fn fade(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_emptied_corpse_dissolves_over_the_looted_fade() {
-        assert_eq!(fade_at(10_000, 10_000), 0.0);
-        assert!((fade_at(10_000, 11_000) - 0.5).abs() < 1e-6);
-        assert_eq!(fade_at(10_000, 10_000 + crate::CORPSE_LOOTED_FADE_MS), 1.0);
-        assert_eq!(fade_at(10_000, 5_000), 0.0, "a clock behind the emptying");
-    }
 
     #[test]
     fn strings_fill_their_first_token_and_drop_the_count() {
@@ -1182,12 +1170,14 @@ mod tests {
     }
 
     #[test]
-    fn abandoned_corpse_despawns_on_timer() {
+    fn a_corpse_keeps_its_loot_until_its_foe_comes_back() {
         let mut g = crate::new_game(false);
         let corpse = EntityId(42);
-        g.foe_died_at.insert(corpse, 10_000);
+        let mut foe = sim::Unit::new(corpse, 100, [0, 0, 0], true);
+        foe.hp = 0;
+        g.world.units.push(foe);
         g.corpse_loot.insert(corpse, None);
-        g.world.now = 10_000 + crate::CORPSE_ABANDONED_MS - 1;
+        g.world.now = 10_000_000;
 
         let mut loot = CorpseLoot::default();
         loot.credits.insert(corpse, 25);
@@ -1200,7 +1190,7 @@ mod tests {
         assert!(holds_anything(&loot, corpse));
         assert_eq!(g.corpse_loot.get(&corpse), Some(&None));
 
-        g.world.now = 10_000 + crate::CORPSE_ABANDONED_MS;
+        g.world.reset_unit_for_respawn(corpse);
         expire_abandoned_corpses(&mut g, &mut loot);
         assert!(!holds_anything(&loot, corpse));
         assert!(!g.corpse_loot.contains_key(&corpse));

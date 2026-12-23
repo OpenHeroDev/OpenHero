@@ -3439,12 +3439,10 @@ pub fn autoplay(g: &mut Game, locked: bool) {
 pub const PRACTICE_RESPAWN_MS: u64 = 5_000;
 
 /// How long after its death a world mob encounter's foe comes back at its
-/// post. The game keeps this on its servers: a tuned estimate, not data.
-pub const WORLD_MOB_RESPAWN_MS: u64 = 180_000;
+/// post: 6 minutes. The game keeps this on its servers, so it is our choice.
+pub const WORLD_MOB_RESPAWN_MS: u64 = 360_000;
 
-pub use openhero_state::{
-    CORPSE_ABANDONED_MS, CORPSE_LOOTED_FADE_MS, CORPSE_UNLOOTED_MS, corpse_gone,
-};
+pub use openhero_state::{CORPSE_FADE_MS, corpse_fade};
 
 /// When a foe that died comes back, if ever: soon in the practice arena;
 /// in an area only a world mob encounter's foe, after its respawn time. A
@@ -6716,15 +6714,9 @@ pub fn sync(
             m.base_color = colour;
         }
         // In first person the player's own body is in the camera's way. A
-        // dressed body stays on show while dead, so its death clip and pose
-        // can be seen; the shapes vanish as before.
-        let shown = (u.alive() || skinned.is_some())
-            && (u.alive()
-                || !corpse_gone(
-                    g.foe_died_at.get(&u.id).copied(),
-                    g.corpse_loot.get(&u.id).copied(),
-                    g.world.now,
-                ));
+        // dressed body stays on show while dead, until its foe comes back;
+        // the shapes vanish as before.
+        let shown = u.alive() || skinned.is_some();
         // SWTOR's creator shows no one on its Allegiance page.
         let off_stage = u.id == PLAYER
             && creating
@@ -6904,28 +6896,14 @@ mod respawn_tests {
     }
 
     #[test]
-    fn a_corpse_lingers_then_goes() {
-        assert!(!corpse_gone(Some(1_000), None, 1_000 + 10_000));
-        assert!(corpse_gone(Some(1_000), None, 1_000 + CORPSE_UNLOOTED_MS));
-        assert!(!corpse_gone(None, None, u64::MAX));
-        // One holding loot stays until CORPSE_ABANDONED_MS; one emptied goes once it has faded.
-        assert!(!corpse_gone(
-            Some(1_000),
-            Some(None),
-            1_000 + CORPSE_ABANDONED_MS - 1
-        ));
-        assert!(corpse_gone(
-            Some(1_000),
-            Some(None),
-            1_000 + CORPSE_ABANDONED_MS
-        ));
-        assert!(!corpse_gone(None, Some(None), u64::MAX));
-        assert!(!corpse_gone(Some(1_000), Some(Some(90_000)), 90_000 + 1_000));
-        assert!(corpse_gone(
-            Some(1_000),
-            Some(Some(90_000)),
-            90_000 + CORPSE_LOOTED_FADE_MS
-        ));
+    fn a_body_stays_whole_until_its_foe_is_about_to_come_back() {
+        let back = 1_000 + WORLD_MOB_RESPAWN_MS;
+        assert_eq!(corpse_fade(Some(back), 1_000), 0.0);
+        assert_eq!(corpse_fade(Some(back), back - CORPSE_FADE_MS), 0.0);
+        assert!((corpse_fade(Some(back), back - CORPSE_FADE_MS / 2) - 0.5).abs() < 1e-6);
+        assert_eq!(corpse_fade(Some(back), back), 1.0);
+        // A mission's foe never comes back, and its body stays.
+        assert_eq!(corpse_fade(None, u64::MAX), 0.0);
     }
 
     #[test]

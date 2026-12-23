@@ -132,25 +132,17 @@ pub struct AreaGeneration(pub u32);
 #[derive(Component)]
 pub struct DestroyablePart(pub Vec3);
 
-/// How long a corpse with nothing to loot stays before it goes (estimate).
-pub const CORPSE_UNLOOTED_MS: u64 = 30_000;
+/// How long a body takes to dissolve, just before its foe comes back
+/// (estimate).
+pub const CORPSE_FADE_MS: u64 = 2_000;
 
-/// How long an abandoned corpse still holding loot stays before it despawns (estimate).
-pub const CORPSE_ABANDONED_MS: u64 = 180_000;
-
-/// How long a looted corpse takes to fade away (estimate).
-pub const CORPSE_LOOTED_FADE_MS: u64 = 2_000;
-
-/// Whether a dead foe's body has gone: its corpse lingers a while first.
-/// `loot` is its entry in `Game::corpse_loot`: an unlooted corpse holding
-/// loot stays until `CORPSE_ABANDONED_MS` elapses, and one emptied goes
-/// once it has faded.
-pub fn corpse_gone(died_at: Option<u64>, loot: Option<Option<u64>>, now: u64) -> bool {
-    match loot {
-        Some(None) => died_at.is_some_and(|at| now >= at + CORPSE_ABANDONED_MS),
-        Some(Some(emptied)) => now >= emptied + CORPSE_LOOTED_FADE_MS,
-        None => died_at.is_some_and(|at| now >= at + CORPSE_UNLOOTED_MS),
-    }
+/// How far a dead foe's body has dissolved (0 whole, 1 gone). A body stays
+/// whole, looted or not, until the last [`CORPSE_FADE_MS`] before its foe
+/// comes back at `respawn_at`. One whose foe never comes back stays.
+pub fn corpse_fade(respawn_at: Option<u64>, now: u64) -> f32 {
+    respawn_at.map_or(0.0, |at| {
+        1.0 - (at.saturating_sub(now) as f32 / CORPSE_FADE_MS as f32).min(1.0)
+    })
 }
 
 /// Pairs of 1x and 2x texture handles for the player and NPCs so conversations
