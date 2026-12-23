@@ -6,6 +6,7 @@
 //! overlays.
 
 pub mod accum_trails;
+pub mod body_marks;
 pub mod blaster;
 pub mod distortion;
 pub mod fx;
@@ -13,6 +14,7 @@ pub mod fx_batches;
 pub mod fx_budget;
 pub mod fx_eval;
 pub mod projectile_oracle;
+pub mod saber_marks;
 
 use bevy::prelude::*;
 use viewer::*;
@@ -36,6 +38,8 @@ impl Plugin for FxPlugin {
             .init_resource::<fx_batches::FxAccumTrailState>()
             .init_resource::<fx_budget::FxRelevanceBudget>()
             .init_resource::<projectile_oracle::ProjectileOracle>()
+            .init_resource::<saber_marks::SaberMarks>()
+            .init_resource::<body_marks::BodyMarks>()
             .init_resource::<viewer_bodies::held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
             .init_resource::<fx::FxStops>()
@@ -66,6 +70,12 @@ impl Plugin for FxPlugin {
             .add_systems(
                 PostUpdate,
                 fx::apply_camera_shake.before(bevy::transform::TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                (saber_marks::burn_marks, body_marks::mark_bodies)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems),
             )
             .add_systems(
                 PostUpdate,

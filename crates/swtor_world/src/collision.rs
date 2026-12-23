@@ -559,6 +559,27 @@ impl HeightTile {
     }
 }
 
+/// What a [`SurfaceHit`] landed on. A `Placed` number is only good for the
+/// [`Collision`] it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Terrain,
+    /// A raw triangle that belongs to no placed model.
+    Fixed,
+    Placed(u32),
+}
+
+/// Where a line met a surface, from [`Collision::segment_hit`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceHit {
+    pub point: V3,
+    /// The way the surface faces, towards the side the line came from.
+    pub normal: V3,
+    /// Metres along the line.
+    pub distance: f32,
+    pub surface: Surface,
+}
+
 /// Everything solid in an area: placed models indexed by a two-level immutable
 /// 3D BVH (one top-level BVH over placed instances and one local-space BVH per
 /// unique model), raw synthetic triangles indexed by a flat 3D BVH, and `.hms`
@@ -673,11 +694,24 @@ impl Collision {
         for_camera: bool,
         visit: &mut impl FnMut(Solid) -> bool,
     ) -> bool {
+        self.visit_tagged_solids(query, for_camera, &mut |s, _| visit(s))
+    }
+
+    /// [`Self::visit_solids_filtered`], also telling which placed model each
+    /// triangle belongs to (its index in `instances`), or `None` for a raw
+    /// triangle.
+    #[inline]
+    fn visit_tagged_solids(
+        &self,
+        query: &Aabb3,
+        for_camera: bool,
+        visit: &mut impl FnMut(Solid, Option<u32>) -> bool,
+    ) -> bool {
         if !self.solids.is_empty()
             && !self.solid_bvh.visit_aabb(query, |i| {
                 let s = self.solids[i];
                 if Aabb3::from_min_max(s.min, s.max).overlaps(query) {
-                    visit(s)
+                    visit(s, None)
                 } else {
                     true
                 }
@@ -715,7 +749,7 @@ impl Collision {
                         return true;
                     };
                     if Aabb3::from_min_max(solid.min, solid.max).overlaps(query) {
-                        visit(solid)
+                        visit(solid, Some(inst_idx as u32))
                     } else {
                         true
                     }
@@ -1172,6 +1206,117 @@ impl Collision {
     pub fn under_terrain(&self, p: V3) -> bool {
         self.terrain_height_at(p)
             .is_some_and(|(y, _)| p.y < y - UNDER_TERRAIN)
+    }
+
+    /// The first surface a short line from `from` to `to` meets, such as a
+    /// lightsaber blade from its hilt to its tip. The normal faces the side
+    /// `from` is on, whichever way the model's triangle is wound.
+    pub fn segment_hit(&self, from: V3, to: V3) -> Option<SurfaceHit> {
+        let span = to - from;
+        let length = span.length();
+        if !length.is_finite() || length < 1e-4 {
+            return None;
+        }
+        let dir = span * (1.0 / length);
+        let query = Aabb3::from_min_max(least(from, to), greatest(from, to));
+        let mut best: Option<SurfaceHit> = None;
+        self.visit_tagged_solids(&query, false, &mut |s, placed| {
+            if let Some(t) = ray_triangle(from, dir, &s.tri)
+                && t <= length
+                && best.is_none_or(|b| t < b.distance)
+            {
+                let normal = s.tri.normal();
+                best = Some(SurfaceHit {
+                    point: from + dir * t,
+                    normal: if normal.dot(dir) > 0.0 { -normal } else { normal },
+                    distance: t,
+                    surface: placed.map_or(Surface::Fixed, Surface::Placed),
+                });
+            }
+            true
+        });
+        if let Some(hit) = self.terrain_segment_hit(from, dir, length)
+            && best.is_none_or(|b| hit.distance < b.distance)
+        {
+            best = Some(hit);
+        }
+        best
+    }
+
+    /// Where a line that starts above the terrain first goes under it.
+    fn terrain_segment_hit(&self, from: V3, dir: V3, length: f32) -> Option<SurfaceHit> {
+        // Terrain samples stand 2 m apart, so steps of a quarter metre do
+        // not jump over a fold of the ground.
+        const STEP: f32 = 0.25;
+        let above = |t: f32| {
+            let p = from + dir * t;
+            self.terrain_height_at(p).map(|(y, _)| p.y - y)
+        };
+        if above(0.0)? <= 0.0 {
+            return None;
+        }
+        let steps = (length / STEP).ceil().max(1.0) as usize;
+        let mut low = 0.0;
+        for i in 1..=steps {
+            let high = (i as f32 * STEP).min(length);
+            if above(high)? > 0.0 {
+                low = high;
+                continue;
+            }
+            let mut high = high;
+            for _ in 0..12 {
+                let middle = (low + high) * 0.5;
+                if above(middle)? > 0.0 {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let point = from + dir * high;
+            return Some(SurfaceHit {
+                point,
+                normal: self.terrain_normal(point),
+                distance: high,
+                surface: Surface::Terrain,
+            });
+        }
+        None
+    }
+
+    /// The way the terrain faces at `p`, from its height a little to each
+    /// side. A side with no terrain counts as level.
+    fn terrain_normal(&self, p: V3) -> V3 {
+        const REACH: f32 = 0.05;
+        let height = |x: f32, z: f32| {
+            self.terrain_height_at(V3::new(p.x + x, p.y, p.z + z))
+                .map_or(p.y, |(y, _)| y)
+        };
+        let dx = height(REACH, 0.0) - height(-REACH, 0.0);
+        let dz = height(0.0, REACH) - height(0.0, -REACH);
+        V3::new(-dx, 2.0 * REACH, -dz).normalized().unwrap_or(V3::Y)
+    }
+
+    /// The height of the terrain under or over `p`, when there is any.
+    pub fn terrain_y(&self, p: V3) -> Option<f32> {
+        self.terrain_height_at(p).map(|(y, _)| y)
+    }
+
+    /// Visits every solid triangle whose bounds overlap the box from `low`
+    /// to `high`, with the surface it belongs to. Terrain is not visited.
+    pub fn visit_surfaces(&self, low: V3, high: V3, mut visit: impl FnMut(Triangle, Surface)) {
+        let query = Aabb3::from_min_max(low, high);
+        self.visit_tagged_solids(&query, false, &mut |s, placed| {
+            visit(s.tri, placed.map_or(Surface::Fixed, Surface::Placed));
+            true
+        });
+    }
+
+    /// Whether `surface` is still there: an opened door is not.
+    pub fn surface_active(&self, surface: Surface) -> bool {
+        match surface {
+            Surface::Terrain | Surface::Fixed => true,
+            Surface::Placed(i) => self.instances.get(i as usize).is_some_and(|p| p.active),
+        }
     }
 
     /// Where a camera looking along `forward` can stand: the boom from
@@ -2848,5 +2993,27 @@ mod tests {
             motion.feet.y
         );
         assert!(col.floor_y_near(V3::new(-4588.0, 702.05, -4700.0), 0.5).is_some());
+    }
+
+    #[test]
+    fn a_segment_meets_the_nearest_surface_and_its_normal_faces_the_start() {
+        let wall = |x: f32, flip: bool| {
+            let (a, b, c) = (
+                V3::new(x, -5.0, -5.0),
+                V3::new(x, 5.0, -5.0),
+                V3::new(x, 0.0, 5.0),
+            );
+            if flip { Triangle::new(a, c, b) } else { Triangle::new(a, b, c) }
+        };
+        for flip in [false, true] {
+            let col = Collision::from_triangles([wall(2.0, flip), wall(1.0, flip)]);
+            let hit = col
+                .segment_hit(V3::ZERO, V3::new(3.0, 0.0, 0.0))
+                .expect("the wall is in the way");
+            assert!((hit.distance - 1.0).abs() < 1e-4);
+            assert!(hit.normal.x < -0.999, "{:?}", hit.normal);
+            assert_eq!(hit.surface, Surface::Fixed);
+            assert!(col.segment_hit(V3::ZERO, V3::new(0.9, 0.0, 0.0)).is_none());
+        }
     }
 }

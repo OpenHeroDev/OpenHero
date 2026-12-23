@@ -1,0 +1,1275 @@
+//! The glowing cut a lightsaber leaves on a character it hits.
+//!
+//! Adapted from KJK's `body_marks` module (MIT, see
+//! `THIRD_PARTY_NOTICES.md`). SWTOR has no such effect. The Lightsaber Marks
+//! option on the Graphics page turns it off, together with [`saber_marks`].
+//!
+//! - The sim decides a hit when the ability is used, before the swing reaches
+//!   its target. A mark waits for the moment the attacker's clip lands its
+//!   blow, as the target's reaction does.
+//! - Around that moment, each lit blade of the attacker is followed over the
+//!   target's skin as it is posed. The path it takes is one cut.
+//! - SWTOR lets a melee attack land from about 4 m, where the drawn blade
+//!   misses the body. The blade is then slid until it passes through the
+//!   target, so every hit leaves a cut at the blade's own angle. A raised
+//!   blade is lowered to the chest; otherwise the cut is at its own height.
+//! - The blades also cut every other body they pass through while the attack
+//!   plays, whether or not the sim counts a hit there. These bodies are cut
+//!   only where a blade really is, and take no damage from it.
+//! - A cut is a copy of the body's own triangles around the path, a few
+//!   millimetres out of the skin, bound to the same joints. The graphics card
+//!   bends it with the body.
+//! - The path is kept in the bind pose, the pose the body was modelled in, so
+//!   it stays put on the skin however the body moves.
+//!
+//! [`saber_marks`]: crate::saber_marks
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::ecs::system::SystemParam;
+use bevy::image::ImageAddressMode;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::prelude::*;
+use play::{AbilityId, EntityId};
+use swtor_prep::combat::{Activation, Ms};
+use viewer::Game;
+use viewer_bodies::SkinnedBody;
+use viewer_bodies::driven::{Driven, HIT_DELAY, WeaponFxAnchor};
+use viewer_bodies::fx::{FxId, ability_launches_projectile};
+
+use crate::saber_marks::{BLADE_LENGTH, band, glow_colour, noise, paint};
+
+/// How long a cut lasts, and how much of its end it fades over.
+pub const CUT_SECS: f32 = 10.0;
+const FADE_SECS: f32 = 2.0;
+/// How long a cut glows.
+pub const GLOW_SECS: f32 = 3.0;
+/// How long before the blow lands the blade is followed from.
+const EARLY: f32 = 0.06;
+/// How long after the blow lands a blade has to meet the body.
+const LATE: f32 = 0.4;
+/// How long a blade is followed once it has met the body.
+const SWEEP: f32 = 0.2;
+/// How long an attacker's body has to start its clip.
+const SETTLE: f32 = 0.1;
+/// How near the blade's middle line skin has to be to be cut, in metres.
+const TOUCH: f32 = 0.06;
+/// How far a blade is slid to reach a target it does not touch, in metres.
+const REACH: f32 = 5.0;
+/// A blade slid onto a target is also lowered to this share of its height,
+/// so that a raised blade cuts the chest and not the air over the head.
+const CHEST: f32 = 0.78;
+/// A blow whose blade never meets the body cuts the skin nearest to it, when
+/// that is within this distance.
+const NEAR: f32 = 0.6;
+/// The most a path moves in one frame and is still the same cut.
+const MAX_STEP: f32 = 0.35;
+/// The longest a cut gets, in metres.
+const MOST_LENGTH: f32 = 0.6;
+/// The shortest a cut is drawn, in metres.
+const LEAST_LENGTH: f32 = 0.14;
+/// Half a cut's width, in metres. The textures fade out inside it.
+const HALF_WIDTH: f32 = 0.045;
+/// How far a cut reaches past either end of its path, in metres.
+const PAST_END: f32 = 0.03;
+/// How far under and over the path skin is cut, in metres.
+const DEPTH: f32 = 0.12;
+/// How far a cut stands out of the skin, in metres.
+const LIFT: f32 = 0.004;
+/// Fights further than this from the camera leave no cuts, in metres.
+const RANGE: f32 = 25.0;
+/// The most blows followed at once.
+const MOST_BLOWS: usize = 16;
+/// The most cuts on one body, and on all of them. The oldest goes first.
+const MOST_ON_ONE: usize = 8;
+const MOST_CUTS: usize = 96;
+/// How near the skin a passing blade has to be to cut, in metres. It is more
+/// than [`TOUCH`] because a creature's corners are far apart.
+const GRAZE: f32 = 0.1;
+/// The furthest a blade's tip goes between two looks at the bodies around
+/// it, in metres, and the most looks in one frame.
+const LOOK_STEP: f32 = 0.15;
+const MOST_LOOKS: usize = 4;
+/// A tip that moves further than this in one frame was put there, by a leap
+/// for example, and is not looked at on the way.
+const JUMP: f32 = 4.0;
+/// How slow a blade's tip can be and still cut a bystander, in metres a
+/// second. A blade held still in a guard does not cut.
+const LEAST_SPEED: f32 = 1.5;
+/// How long a blade is off a body before it can start another cut on it.
+const AGAIN: f32 = 0.25;
+/// The most searches of a body's skin for passing blades in one frame.
+const MOST_SEARCHES: usize = 24;
+
+/// A hit whose blow has not finished landing.
+struct Blow {
+    by: EntityId,
+    on: EntityId,
+    /// When it was first looked at, and when it lands.
+    asked: Option<f32>,
+    lands: f32,
+    /// When a blade first met the body.
+    met: Option<f32>,
+    paths: Vec<Path>,
+}
+
+/// An attacker's latest melee ability, while its animation can cut.
+struct Swing {
+    /// When it was first looked at.
+    asked: Option<f32>,
+    /// Those who blocked, parried or dodged it. It does not cut them.
+    spared: HashSet<EntityId>,
+}
+
+/// A blade passing through a body.
+struct Pass {
+    on: EntityId,
+    path: Path,
+    last: f32,
+}
+
+/// The way one blade has gone over the target's skin, in the bind pose.
+struct Path {
+    blade: Entity,
+    start: Vec3,
+    end: Vec3,
+    normal: Vec3,
+    /// The way the blade was moving where the path is still one point.
+    way: Vec3,
+    /// The cut drawn for it, by its number.
+    cut: u32,
+}
+
+/// A cut on a body.
+struct Cut {
+    id: u32,
+    on: Entity,
+    /// One of the joints that hold it. A body that is dressed again gets new
+    /// ones, and its cuts go with the old.
+    joint: Entity,
+    laid: f32,
+    mesh: Handle<Mesh>,
+    burn: (Entity, Handle<StandardMaterial>),
+    glow: (Entity, Handle<StandardMaterial>),
+}
+
+/// The blows being followed, and the cuts on every body.
+#[derive(Resource, Default)]
+pub struct BodyMarks {
+    blows: Vec<Blow>,
+    cuts: VecDeque<Cut>,
+    textures: Option<(Handle<Image>, Handle<Image>)>,
+    next_id: u32,
+    /// What each fighter used last, and when.
+    used: HashMap<EntityId, (AbilityId, Ms)>,
+    swings: HashMap<EntityId, Swing>,
+    passes: Vec<Pass>,
+    /// Where each swinging blade was in the last frame, hilt and tip.
+    were: HashMap<Entity, (Vec3, Vec3)>,
+}
+
+impl BodyMarks {
+    /// How many cuts there are on every body.
+    pub fn len(&self) -> usize {
+        self.cuts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cuts.is_empty()
+    }
+
+    /// Takes in the events of the sim's last step. Blocked, parried, dodged
+    /// and missed blows have events of their own and leave no cut, and
+    /// neither does a thrown lightsaber.
+    fn note(&mut self, world: &sim::World) {
+        let melee = |ability| {
+            world.ability(ability).is_some_and(|def| {
+                def.attack == sim::resolve::Attack::Melee
+                    && (def.damage > 0 || !def.follow_ups.is_empty())
+                    && def.travel.is_none()
+                    && !ability_launches_projectile(ability)
+            })
+        };
+        for event in &world.events {
+            match *event {
+                sim::Event::Used { by, ability, at } => {
+                    self.used.insert(by, (ability, at));
+                    if melee(ability) {
+                        let swing = Swing {
+                            asked: None,
+                            spared: HashSet::new(),
+                        };
+                        self.swings.insert(by, swing);
+                    } else {
+                        self.swings.remove(&by);
+                    }
+                }
+                sim::Event::Hit {
+                    by, on, ability, ..
+                } => {
+                    let swung = world.ability(ability).is_some_and(|def| {
+                        melee(ability)
+                            && self.used.get(&by).is_some_and(|(last, at)| {
+                                *last == ability && swinging(def, *at, world.now)
+                            })
+                    });
+                    if swung {
+                        self.strike(by, on);
+                    }
+                }
+                sim::Event::Blocked { by, on, .. }
+                | sim::Event::Defended { by, on, .. }
+                | sim::Event::Avoided { by, on, .. } => {
+                    if let Some(swing) = self.swings.get_mut(&by) {
+                        swing.spared.insert(on);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.used.retain(|_, (_, at)| *at + 60_000 > world.now);
+    }
+
+    /// Notes that a lightsaber blow from `by` is about to land on `on`.
+    pub fn strike(&mut self, by: EntityId, on: EntityId) {
+        let known = |b: &Blow| b.by == by && b.on == on && b.asked.is_none();
+        if by != on && self.blows.len() < MOST_BLOWS && !self.blows.iter().any(known) {
+            self.blows.push(Blow {
+                by,
+                on,
+                asked: None,
+                lands: 0.0,
+                met: None,
+                paths: Vec::new(),
+            });
+        }
+    }
+}
+
+/// Takes the lightsaber hits out of a step of the sim. It runs after every
+/// step, because a slow frame has several and each one drops the events of
+/// the one before.
+pub fn note_strikes(
+    game: Option<Res<Game>>,
+    mut marks: ResMut<BodyMarks>,
+    mut seen: Local<Option<Ms>>,
+) {
+    let Some(game) = game else {
+        return;
+    };
+    // A conversation stops the sim and leaves its last events standing.
+    if seen.replace(game.world.now) != Some(game.world.now)
+        && game.menu.gameplay.graphics.saber_marks
+    {
+        marks.note(&game.world);
+    }
+}
+
+/// Whether a use of `def` at `used` can still be swinging at `now`. Its
+/// damage over time comes later than that.
+fn swinging(def: &sim::AbilityDef, used: Ms, now: Ms) -> bool {
+    let lasts = match def.activation {
+        Some(Activation::Cast { ms } | Activation::Channel { ms, .. }) => ms,
+        None => 0,
+    };
+    now <= used + lasts + 4 * sim::TICK
+}
+
+/// When the blow of the ability clip `driven` is playing lands, in seconds
+/// from now. A blow that was due already, such as a later one of a channel,
+/// lands now. `None` when no such clip plays, or it does not say.
+fn lands_in(driven: Option<&Driven>) -> Option<f32> {
+    let driven = driven?;
+    let pose = driven.pose.as_ref()?;
+    let playing = [&pose.full, &pose.upper]
+        .into_iter()
+        .flatten()
+        .find(|play| Some(&play.clip) == driven.ability_clip.as_ref())?;
+    Some((driven.strike? - playing.time).max(0.0))
+}
+
+/// Whether the body plays an ability clip that began no more than [`SETTLE`]
+/// before `asked`. The clips of a flurry's later blows begin after it.
+fn attacks(driven: &Driven, asked: f32, now: f32) -> bool {
+    let Some(pose) = driven.pose.as_ref() else {
+        return false;
+    };
+    [&pose.full, &pose.upper].into_iter().flatten().any(|play| {
+        Some(&play.clip) == driven.ability_clip.as_ref() && now - play.time >= asked - SETTLE
+    })
+}
+
+/// Whether the line from `a` to `b` comes within the box.
+fn crosses(a: Vec3, b: Vec3, low: Vec3, high: Vec3) -> bool {
+    let along = b - a;
+    let (mut enter, mut leave) = (0.0f32, 1.0f32);
+    for axis in 0..3 {
+        if along[axis].abs() < 1e-6 {
+            if a[axis] < low[axis] || a[axis] > high[axis] {
+                return false;
+            }
+            continue;
+        }
+        let one = (low[axis] - a[axis]) / along[axis];
+        let two = (high[axis] - a[axis]) / along[axis];
+        enter = enter.max(one.min(two));
+        leave = leave.min(one.max(two));
+    }
+    enter <= leave
+}
+
+/// What the bodies are made of.
+#[derive(SystemParam)]
+pub struct Bodies<'w, 's> {
+    bodies: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static FxId,
+            &'static SkinnedBody,
+            &'static GlobalTransform,
+            Option<&'static Driven>,
+        ),
+    >,
+    pieces: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static SkinnedMesh,
+            Option<&'static InheritedVisibility>,
+        ),
+    >,
+    blades: Query<'w, 's, (&'static WeaponFxAnchor, &'static GlobalTransform)>,
+    places: Query<'w, 's, &'static GlobalTransform>,
+    bindposes: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
+}
+
+impl Bodies<'_, '_> {
+    /// The body's shown pieces, and the skin they share.
+    fn skin(&self, body: &SkinnedBody) -> Option<(Vec<AssetId<Mesh>>, &SkinnedMesh)> {
+        let mut shown = Vec::with_capacity(body.pieces.len());
+        let mut skin = None;
+        for piece in &body.pieces {
+            let Ok((mesh, own, visible)) = self.pieces.get(*piece) else {
+                continue;
+            };
+            if visible.is_none_or(|v| v.get()) {
+                shown.push(mesh.0.id());
+                skin = Some(own);
+            }
+        }
+        Some((shown, skin?))
+    }
+
+    /// The body's lit lightsaber blades, each from its hilt to its tip.
+    fn lit(&self, body: &SkinnedBody) -> Vec<(Entity, Vec3, Vec3)> {
+        body.melee_pieces
+            .iter()
+            .filter_map(|piece| {
+                let (anchor, place) = self.blades.get(*piece).ok()?;
+                let lit = anchor.lit && anchor.fx_spec.contains("lightsaber");
+                let tip = place.transform_point(Vec3::Y * BLADE_LENGTH);
+                (lit && tip.is_finite()).then(|| (*piece, place.translation(), tip))
+            })
+            .collect()
+    }
+
+    /// The box around the body's joints, with room for its flesh.
+    fn reach(&self, body: &SkinnedBody) -> (Vec3, Vec3) {
+        let (low, high) = body
+            .active_joints
+            .iter()
+            .filter_map(|(_, joint)| self.places.get(*joint).ok())
+            .map(GlobalTransform::translation)
+            .fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
+        (low - 0.25, high + 0.25)
+    }
+
+    /// Where each joint carries the bind pose to in the world.
+    fn joints(&self, skin: &SkinnedMesh) -> Option<Vec<Mat4>> {
+        let binds = self.bindposes.get(&skin.inverse_bindposes)?;
+        Some(
+            skin.joints
+                .iter()
+                .zip(binds.iter())
+                .map(|(joint, bind)| {
+                    self.places
+                        .get(*joint)
+                        .map_or(Mat4::NAN, |place| place.to_matrix() * *bind)
+                })
+                .collect(),
+        )
+    }
+}
+
+/// A point of the skin, in the bind pose.
+#[derive(Clone, Copy, Debug)]
+struct Skin {
+    at: Vec3,
+    normal: Vec3,
+    joint: usize,
+}
+
+/// The skin a blade meets first, from its hilt, and the skin nearest to it
+/// with its distance.
+#[derive(Default)]
+struct Met {
+    touched: Option<Skin>,
+    nearest: Option<(f32, Skin)>,
+}
+
+/// The attributes of a skinned mesh that a cut needs.
+struct Parts<'a> {
+    at: &'a [[f32; 3]],
+    normals: &'a [[f32; 3]],
+    joints: &'a [[u16; 4]],
+    weights: &'a [[f32; 4]],
+}
+
+fn parts(mesh: &Mesh) -> Option<Parts<'_>> {
+    let (
+        Some(VertexAttributeValues::Float32x3(at)),
+        Some(VertexAttributeValues::Float32x3(normals)),
+        Some(VertexAttributeValues::Uint16x4(joints)),
+        Some(VertexAttributeValues::Float32x4(weights)),
+    ) = (
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+        mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+    )
+    else {
+        return None;
+    };
+    Some(Parts {
+        at,
+        normals,
+        joints,
+        weights,
+    })
+}
+
+/// Looks for the skin of `meshes` along a blade. Each vertex counts as moving
+/// with the joint that holds it most, so the blade is brought into each
+/// joint's bind pose once and no vertex has to be posed.
+fn meet(meshes: &[&Mesh], joints: &[Mat4], (hilt, tip): (Vec3, Vec3)) -> Met {
+    let blades: Vec<Option<(Vec3, Vec3, f32)>> = joints
+        .iter()
+        .map(|joint| {
+            let back = joint.inverse();
+            let (h, t) = (back.transform_point3(hilt), back.transform_point3(tip));
+            let along = t - h;
+            (h.is_finite() && t.is_finite() && along.length_squared() > 1e-6)
+                .then(|| (h, along, 1.0 / along.length_squared()))
+        })
+        .collect();
+    let mut met = Met::default();
+    let mut first = f32::MAX;
+    for parts in meshes.iter().filter_map(|m| parts(m)) {
+        for (((at, normal), held), weights) in parts
+            .at
+            .iter()
+            .zip(parts.normals)
+            .zip(parts.joints)
+            .zip(parts.weights)
+        {
+            let most = (1..4).fold(0, |m, k| if weights[k] > weights[m] { k } else { m });
+            let joint = usize::from(held[most]);
+            let Some(&(h, along, inverse)) = blades.get(joint).and_then(Option::as_ref) else {
+                continue;
+            };
+            let at = Vec3::from_array(*at);
+            let t = ((at - h).dot(along) * inverse).clamp(0.0, 1.0);
+            let off = at.distance_squared(h + along * t);
+            let touches = off < TOUCH * TOUCH && t < first;
+            let nearer = met.nearest.is_none_or(|(d, _)| off < d);
+            if !touches && !nearer {
+                continue;
+            }
+            // Only the side of the body turned towards the hilt is cut.
+            let normal = Vec3::from_array(*normal);
+            if normal.dot(along) >= 0.0 {
+                continue;
+            }
+            let skin = Skin { at, normal, joint };
+            if touches {
+                first = t;
+                met.touched = Some(skin);
+            }
+            if nearer {
+                met.nearest = Some((off, skin));
+            }
+        }
+    }
+    met
+}
+
+/// Where a blade cuts a body that stands at `feet` and is `height` tall,
+/// sliding the blade onto the body when it does not touch it. With `near`,
+/// a blade that still misses cuts the skin nearest to it.
+fn contact(
+    meshes: &[&Mesh],
+    joints: &[Mat4],
+    (hilt, tip): (Vec3, Vec3),
+    (feet, height): (Vec3, f32),
+    near: bool,
+) -> Option<Skin> {
+    if let Some(skin) = meet(meshes, joints, (hilt, tip)).touched {
+        return Some(skin);
+    }
+    let middle = hilt.lerp(tip, 0.6);
+    let level = (feet - middle).with_y(0.0);
+    if level.length() > REACH {
+        return None;
+    }
+    let slide = level.with_y((feet.y + height * CHEST - middle.y).min(0.0));
+    let met = meet(meshes, joints, (hilt + slide, tip + slide));
+    met.touched.or_else(|| {
+        let (off, skin) = met.nearest.filter(|_| near)?;
+        (off < NEAR * NEAR).then_some(skin)
+    })
+}
+
+/// The cut along `path`: the body's triangles around it, lifted off the skin,
+/// with texture coordinates from 0 to 1 along and across it. `None` when no
+/// skin is there.
+fn cut_mesh(meshes: &[&Mesh], path: &Path) -> Option<Mesh> {
+    let normal = path.normal.try_normalize()?;
+    let gone = (path.end - path.start).reject_from(normal);
+    let along = gone
+        .try_normalize()
+        .filter(|_| gone.length() > 0.02)
+        .or_else(|| path.way.reject_from(normal).try_normalize())
+        .unwrap_or_else(|| normal.any_orthonormal_vector());
+    let across = along.cross(normal);
+    let middle = (path.start + path.end) / 2.0;
+    let half = gone.length().max(LEAST_LENGTH) / 2.0 + PAST_END;
+
+    let (mut at, mut normals, mut uvs) = (vec![], vec![], vec![]);
+    let (mut joints, mut weights, mut indices) = (vec![], vec![], Vec::<u32>::new());
+    for mesh in meshes {
+        let (Some(parts), Some(list)) = (parts(mesh), mesh.indices()) else {
+            continue;
+        };
+        // Each corner's place on the cut: along, across, and out of it.
+        let place = |i: usize| {
+            let d = Vec3::from_array(*parts.at.get(i)?) - middle;
+            Some(Vec3::new(
+                d.dot(along) / half,
+                d.dot(across) / HALF_WIDTH,
+                d.dot(normal) / DEPTH,
+            ))
+        };
+        let mut taken = HashMap::<usize, u32>::new();
+        let mut corners = list.iter();
+        while let (Some(a), Some(b), Some(c)) = (corners.next(), corners.next(), corners.next()) {
+            let (Some(pa), Some(pb), Some(pc)) = (place(a), place(b), place(c)) else {
+                continue;
+            };
+            let low = pa.min(pb).min(pc);
+            let high = pa.max(pb).max(pc);
+            if low.cmpgt(Vec3::ONE).any() || high.cmplt(Vec3::NEG_ONE).any() {
+                continue;
+            }
+            let faces: Vec3 = [a, b, c]
+                .into_iter()
+                .map(|i| Vec3::from_array(parts.normals[i]))
+                .sum();
+            if faces.normalize_or_zero().dot(normal) < 0.15 {
+                continue;
+            }
+            for (i, p) in [(a, pa), (b, pb), (c, pc)] {
+                let index = *taken.entry(i).or_insert_with(|| {
+                    let out = Vec3::from_array(parts.normals[i]).normalize_or_zero();
+                    at.push((Vec3::from_array(parts.at[i]) + out * LIFT).to_array());
+                    normals.push(parts.normals[i]);
+                    uvs.push([0.5 + 0.5 * p.x, 0.5 + 0.5 * p.y]);
+                    joints.push(parts.joints[i]);
+                    weights.push(parts.weights[i]);
+                    at.len() as u32 - 1
+                });
+                indices.push(index);
+            }
+        }
+    }
+    (!indices.is_empty()).then(|| {
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(joints),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights)
+            .with_inserted_indices(Indices::U32(indices))
+    })
+}
+
+/// Takes a new contact into a path. Tells whether the path grew.
+fn extend(path: &mut Path, skin: &Skin) -> bool {
+    let length = path.start.distance(path.end);
+    let reached = path.start.distance(skin.at);
+    if skin.at.distance(path.end) > MAX_STEP
+        || reached > MOST_LENGTH
+        || reached < length + 0.01
+        || skin.normal.dot(path.normal) <= 0.0
+    {
+        return false;
+    }
+    path.end = skin.at;
+    path.normal += skin.normal;
+    true
+}
+
+/// Follows the blows that are landing, cuts the bodies they land on, and
+/// cools the cuts.
+#[allow(clippy::too_many_arguments)]
+pub fn mark_bodies(
+    mut commands: Commands,
+    time: Res<Time>,
+    game: Option<Res<Game>>,
+    mut state: ResMut<BodyMarks>,
+    bodies: Bodies,
+    camera: Query<&GlobalTransform, With<viewer::MainCamera>>,
+    alive: Query<(), With<Mesh3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let state = &mut *state;
+    let now = time.elapsed_secs();
+    let on = game.is_none_or(|g| g.menu.gameplay.graphics.saber_marks);
+    if !on {
+        state.blows.clear();
+        state.swings.clear();
+        state.passes.clear();
+    }
+    cool(&mut commands, state, now, on, (&alive, &bodies.places), &mut materials);
+
+    let eye = camera.iter().next().map(GlobalTransform::translation);
+    let mut blows = std::mem::take(&mut state.blows);
+    blows.retain_mut(|blow| {
+        let find = |id: EntityId| bodies.bodies.iter().find(|(_, own, ..)| own.0 == id);
+        let (Some(by), Some(on)) = (find(blow.by), find(blow.on)) else {
+            return false;
+        };
+        let feet = on.3.translation();
+        if eye.is_some_and(|eye| eye.distance_squared(feet) > RANGE * RANGE) {
+            return false;
+        }
+        let asked = *blow.asked.get_or_insert(now);
+        if now - asked <= SETTLE {
+            blow.lands = lands_in(by.4).map_or(asked + HIT_DELAY, |wait| now + wait);
+        }
+        if now < blow.lands - EARLY {
+            return true;
+        }
+        let over = blow.met.map_or(blow.lands + LATE, |met| met + SWEEP);
+        follow(
+            &mut commands,
+            state,
+            blow,
+            (by.2, on.0, on.2, feet),
+            (now, now >= over),
+            &bodies,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+        );
+        if now >= over {
+            // The blade may still be in the body, which is the same cut.
+            let id = blow.on;
+            state.passes.extend(blow.paths.drain(..).map(|path| Pass {
+                on: id,
+                path,
+                last: now,
+            }));
+        }
+        now < over
+    });
+    blows.append(&mut state.blows);
+    state.blows = blows;
+    pass_through(
+        &mut commands,
+        state,
+        (now, time.delta_secs()),
+        eye,
+        &bodies,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+    );
+}
+
+/// Follows a landing blow's blades for one frame.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    commands: &mut Commands,
+    state: &mut BodyMarks,
+    blow: &mut Blow,
+    (by, on, body, feet): (&SkinnedBody, Entity, &SkinnedBody, Vec3),
+    (now, last): (f32, bool),
+    bodies: &Bodies,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let blades = bodies.lit(by);
+    if blades.is_empty() {
+        return;
+    }
+    let Some((pieces, skin)) = bodies.skin(body) else {
+        return;
+    };
+    let Some(joints) = bodies.joints(skin) else {
+        return;
+    };
+    let height = body
+        .joints
+        .iter()
+        .filter_map(|j| bodies.places.get(*j).ok())
+        .map(|place| place.translation().y - feet.y)
+        .fold(0.0, f32::max);
+    let near = last && blow.met.is_none();
+    for (blade, hilt, tip) in blades {
+        let shown: Vec<&Mesh> = pieces.iter().filter_map(|id| meshes.get(*id)).collect();
+        let Some(met) = contact(&shown, &joints, (hilt, tip), (feet, height), near) else {
+            continue;
+        };
+        blow.met.get_or_insert(now);
+        let known = blow.paths.iter().position(|p| p.blade == blade);
+        let path = match known {
+            Some(i) => {
+                if !extend(&mut blow.paths[i], &met) {
+                    continue;
+                }
+                &blow.paths[i]
+            }
+            None => {
+                blow.paths.push(begin(state, blade, &met, &joints, tip - hilt));
+                &blow.paths[blow.paths.len() - 1]
+            }
+        };
+        let Some(mesh) = cut_mesh(&shown, path) else {
+            continue;
+        };
+        draw(commands, state, path.cut, on, skin, mesh, now, meshes, materials, images);
+    }
+}
+
+/// Starts a path where a blade that points `along` meets the skin.
+fn begin(state: &mut BodyMarks, blade: Entity, met: &Skin, joints: &[Mat4], along: Vec3) -> Path {
+    state.next_id += 1;
+    // A blade cuts across its own length.
+    let along = joints[met.joint].inverse().transform_vector3(along);
+    Path {
+        blade,
+        start: met.at,
+        end: met.at,
+        normal: met.normal,
+        way: along.cross(met.normal),
+        cut: state.next_id,
+    }
+}
+
+/// Follows every swinging blade through the bodies around it that no blow is
+/// landing on. Returns how many times it searched a skin.
+#[allow(clippy::too_many_arguments)]
+fn pass_through(
+    commands: &mut Commands,
+    state: &mut BodyMarks,
+    (now, frame): (f32, f32),
+    eye: Option<Vec3>,
+    bodies: &Bodies,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> usize {
+    let were = std::mem::take(&mut state.were);
+    state.passes.retain(|p| now - p.last < AGAIN);
+    if state.swings.is_empty() {
+        return 0;
+    }
+    // Each blade's looks this frame, with whose it is.
+    let mut looks: Vec<(EntityId, Entity, Vec<(Vec3, Vec3)>)> = Vec::new();
+    for (_, own, body, place, driven) in &bodies.bodies {
+        let (Some(swing), Some(driven)) = (state.swings.get_mut(&own.0), driven) else {
+            continue;
+        };
+        let asked = *swing.asked.get_or_insert(now);
+        let far = |eye: Vec3| eye.distance_squared(place.translation()) > RANGE * RANGE;
+        if eye.is_some_and(far) || !attacks(driven, asked, now) {
+            continue;
+        }
+        for (blade, hilt, tip) in bodies.lit(body) {
+            state.were.insert(blade, (hilt, tip));
+            let Some(&(hilt_was, tip_was)) = were.get(&blade) else {
+                continue;
+            };
+            let moved = tip.distance(tip_was);
+            if moved > JUMP || moved < LEAST_SPEED * frame {
+                continue;
+            }
+            let count = ((moved / LOOK_STEP).ceil() as usize).clamp(1, MOST_LOOKS);
+            let at = |i: usize| {
+                let t = i as f32 / count as f32;
+                (hilt_was.lerp(hilt, t), tip_was.lerp(tip, t))
+            };
+            looks.push((own.0, blade, (1..=count).map(at).collect()));
+        }
+    }
+    let mut searches = 0;
+    if looks.is_empty() {
+        return searches;
+    }
+    for (on, own, body, ..) in &bodies.bodies {
+        let id = own.0;
+        let free = |by: EntityId| {
+            by != id
+                && !state.swings.get(&by).is_some_and(|s| s.spared.contains(&id))
+                && !state.blows.iter().any(|b| b.by == by && b.on == id)
+        };
+        let (low, high) = bodies.reach(body);
+        let near: Vec<(Entity, Vec3, Vec3)> = looks
+            .iter()
+            .filter(|(by, ..)| free(*by))
+            .flat_map(|(_, blade, at)| at.iter().map(|(h, t)| (*blade, *h, *t)))
+            .filter(|(_, h, t)| crosses(*h, *t, low, high))
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        let Some((pieces, skin)) = bodies.skin(body) else {
+            continue;
+        };
+        let Some(joints) = bodies.joints(skin) else {
+            continue;
+        };
+        for (blade, hilt, tip) in near {
+            if searches >= MOST_SEARCHES {
+                return searches;
+            }
+            searches += 1;
+            let shown: Vec<&Mesh> = pieces.iter().filter_map(|m| meshes.get(*m)).collect();
+            let found = meet(&shown, &joints, (hilt, tip));
+            let grazed = || found.nearest.filter(|(off, _)| *off < GRAZE * GRAZE);
+            let Some(met) = found.touched.or_else(|| grazed().map(|(_, skin)| skin)) else {
+                continue;
+            };
+            let known = state.passes.iter().position(|p| p.on == id && p.path.blade == blade);
+            let mesh = match known {
+                Some(i) => {
+                    let pass = &mut state.passes[i];
+                    pass.last = now;
+                    if !extend(&mut pass.path, &met) {
+                        continue;
+                    }
+                    cut_mesh(&shown, &pass.path).map(|mesh| (pass.path.cut, mesh))
+                }
+                None => {
+                    let path = begin(state, blade, &met, &joints, tip - hilt);
+                    let mesh = cut_mesh(&shown, &path).map(|mesh| (path.cut, mesh));
+                    state.passes.push(Pass {
+                        on: id,
+                        path,
+                        last: now,
+                    });
+                    mesh
+                }
+            };
+            if let Some((cut, mesh)) = mesh {
+                draw(commands, state, cut, on, skin, mesh, now, meshes, materials, images);
+            }
+        }
+    }
+    searches
+}
+
+/// Draws the cut numbered `id`, or draws it again where it has grown.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    commands: &mut Commands,
+    state: &mut BodyMarks,
+    id: u32,
+    on: Entity,
+    skin: &SkinnedMesh,
+    mesh: Mesh,
+    now: f32,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    if let Some(cut) = state.cuts.iter_mut().find(|c| c.id == id) {
+        cut.laid = now;
+        if let Some(mut slot) = meshes.get_mut(&cut.mesh) {
+            *slot = mesh;
+        }
+        return;
+    }
+    lay(commands, state, id, on, skin, mesh, now, meshes, materials, images);
+}
+
+/// Puts a new cut on a body, taking the oldest away when there are too many.
+#[allow(clippy::too_many_arguments)]
+fn lay(
+    commands: &mut Commands,
+    state: &mut BodyMarks,
+    id: u32,
+    on: Entity,
+    skin: &SkinnedMesh,
+    mesh: Mesh,
+    now: f32,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let on_it = state.cuts.iter().filter(|c| c.on == on).count();
+    let spent = if on_it >= MOST_ON_ONE {
+        state.cuts.iter().position(|c| c.on == on)
+    } else {
+        (state.cuts.len() >= MOST_CUTS).then_some(0)
+    };
+    if let Some(cut) = spent.and_then(|i| state.cuts.remove(i)) {
+        remove(commands, &cut);
+    }
+    let (burn, glow) = state
+        .textures
+        .get_or_insert_with(|| (images.add(burn_texture()), images.add(glow_texture())))
+        .clone();
+    let mesh = meshes.add(mesh);
+    let mut layer = |texture, alpha_mode, depth_bias, name: &'static str| {
+        let material = materials.add(StandardMaterial {
+            base_color_texture: Some(texture),
+            unlit: true,
+            fog_enabled: alpha_mode != AlphaMode::Add,
+            alpha_mode,
+            depth_bias,
+            ..default()
+        });
+        let entity = commands
+            .spawn((
+                Name::new(name),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                skin.clone(),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NotShadowCaster,
+                NoFrustumCulling,
+                ChildOf(on),
+            ))
+            .id();
+        (entity, material)
+    };
+    let cut = Cut {
+        id,
+        on,
+        joint: skin.joints[0],
+        laid: now,
+        burn: layer(burn, AlphaMode::Blend, 10.0, "lightsaber cut"),
+        glow: layer(glow, AlphaMode::Add, 12.0, "lightsaber cut glow"),
+        mesh,
+    };
+    state.cuts.push_back(cut);
+}
+
+fn remove(commands: &mut Commands, cut: &Cut) {
+    for (entity, _) in [&cut.burn, &cut.glow] {
+        commands.entity(*entity).try_despawn();
+    }
+}
+
+/// Sets each cut's colours for its age, and takes away the ones that are
+/// over or whose body is gone.
+fn cool(
+    commands: &mut Commands,
+    state: &mut BodyMarks,
+    now: f32,
+    on: bool,
+    (alive, places): (&Query<(), With<Mesh3d>>, &Query<&GlobalTransform>),
+    materials: &mut Assets<StandardMaterial>,
+) {
+    state.cuts.retain(|cut| {
+        let age = now - cut.laid;
+        if !on || age >= CUT_SECS || !alive.contains(cut.burn.0) || !places.contains(cut.joint) {
+            remove(commands, cut);
+            return false;
+        }
+        if age < GLOW_SECS {
+            let c = glow_colour(age / GLOW_SECS * crate::saber_marks::GLOW_SECS);
+            if let Some(mut material) = materials.get_mut(&cut.glow.1) {
+                material.base_color = Color::linear_rgb(c.x, c.y, c.z);
+            }
+        } else if alive.contains(cut.glow.0) {
+            commands.entity(cut.glow.0).try_despawn();
+        }
+        if age > CUT_SECS - FADE_SECS
+            && let Some(mut material) = materials.get_mut(&cut.burn.1)
+        {
+            let left = ((CUT_SECS - age) / FADE_SECS).clamp(0.0, 1.0);
+            material.base_color = Color::linear_rgba(1.0, 1.0, 1.0, left);
+        }
+        true
+    });
+}
+
+const TEXTURE_SIZE: (u32, u32) = (128, 48);
+
+/// How far a point of the texture is from the middle of a cut that narrows to
+/// a point at both ends: 0 on its line, 1 at its edge.
+fn off_line(u: f32, v: f32) -> f32 {
+    let end = (u * 2.0 - 1.0).abs();
+    let width = (1.0 - end * end).max(0.0).sqrt();
+    (v * 2.0 - 1.0).abs() / width.max(1e-3)
+}
+
+/// A charred slit with a ragged edge. Clear along the whole border.
+fn burn_texture() -> Image {
+    paint(TEXTURE_SIZE, ImageAddressMode::ClampToEdge, |u, v| {
+        let ragged = 0.55 + 0.35 * noise(u * 12.0, v * 4.0, 12, 5);
+        let char = (band(off_line(u, v), ragged) * 1.7).min(1.0);
+        let fine = noise(u * 40.0, v * 14.0, 40, 6);
+        [0.05, 0.035, 0.03, border(u, v) * char * (0.8 + 0.2 * fine)]
+    })
+}
+
+/// A white line with a soft halo; its colour comes from the material.
+fn glow_texture() -> Image {
+    paint(TEXTURE_SIZE, ImageAddressMode::ClampToEdge, |u, v| {
+        let off = off_line(u, v);
+        let core = band(off, 0.32 + 0.12 * noise(u * 12.0, v * 4.0, 12, 5));
+        let alpha = (core + 0.3 * band(off, 0.95)).min(1.0);
+        [1.0, 1.0, 1.0, border(u, v) * alpha]
+    })
+}
+
+/// 0 on the texture's outermost pixels and 1 inside, so that a triangle that
+/// reaches past the cut is clear there.
+fn border(u: f32, v: f32) -> f32 {
+    let (w, h) = (TEXTURE_SIZE.0 as f32, TEXTURE_SIZE.1 as f32);
+    let edge = (u.min(1.0 - u) * w).min(v.min(1.0 - v) * h);
+    f32::from(edge >= 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A post 2 m high and 0.4 m thick, its lower half held by joint 0 and
+    /// its upper half by joint 1, with a corner every 5 cm.
+    fn post() -> Mesh {
+        let (sides, rows) = (24u32, 41u32);
+        let (mut at, mut normals, mut joints, mut indices) = (vec![], vec![], vec![], vec![]);
+        for row in 0..rows {
+            for side in 0..sides {
+                let turn = side as f32 / sides as f32 * std::f32::consts::TAU;
+                let out = Vec3::new(turn.cos(), 0.0, turn.sin());
+                let y = row as f32 * 0.05;
+                at.push((out * 0.2 + Vec3::Y * y).to_array());
+                normals.push(out.to_array());
+                joints.push([u16::from(y > 1.0), 0, 0, 0]);
+                if row + 1 < rows {
+                    let (a, b) = (row * sides + side, row * sides + (side + 1) % sides);
+                    indices.extend([a, a + sides, b, b, a + sides, b + sides]);
+                }
+            }
+        }
+        let count = at.len();
+        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(joints),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0f32, 0.0, 0.0, 0.0]; count])
+            .with_inserted_indices(Indices::U32(indices))
+    }
+
+    /// A level blade pointing along +X at height `y`, its hilt 0.7 m from
+    /// the middle of something at `x`.
+    fn blade(x: f32, y: f32, z: f32) -> (Vec3, Vec3) {
+        let hilt = Vec3::new(x - 0.7, y, z);
+        (hilt, hilt + Vec3::X)
+    }
+
+    #[test]
+    fn a_blade_cuts_the_side_it_comes_from() {
+        let post = post();
+        let still = [Mat4::IDENTITY; 2];
+        let skin = contact(&[&post], &still, blade(0.0, 1.2, 0.0), (Vec3::ZERO, 2.0), false).expect("met");
+        assert!(skin.at.x < -0.15, "the near side: {:?}", skin.at);
+        assert!((skin.at.y - 1.2).abs() < TOUCH);
+    }
+
+    #[test]
+    fn a_blade_that_falls_short_is_slid_onto_the_target_at_its_own_height() {
+        let post = post();
+        let still = [Mat4::IDENTITY; 2];
+        let short = blade(-3.0, 1.4, 0.8);
+        let skin = contact(&[&post], &still, short, (Vec3::ZERO, 2.0), false).expect("slid");
+        assert!(skin.at.x < -0.1 && (skin.at.y - 1.4).abs() < TOUCH, "{skin:?}");
+        let far = blade(-9.0, 1.4, 0.0);
+        assert!(contact(&[&post], &still, far, (Vec3::ZERO, 2.0), true).is_none());
+    }
+
+    #[test]
+    fn a_raised_blade_is_lowered_to_the_chest_and_a_miss_cuts_only_at_the_end() {
+        let post = post();
+        let still = [Mat4::IDENTITY; 2];
+        let body = (Vec3::ZERO, 2.0);
+        let raised = blade(-2.0, 2.6, 0.0);
+        let skin = contact(&[&post], &still, raised, body, false).expect("lowered");
+        assert!((skin.at.y - 2.0 * CHEST).abs() < TOUCH, "{skin:?}");
+        // This blade points straight down beside the target's feet.
+        let hilt = Vec3::new(-1.0, 0.0, 0.0);
+        let under = (hilt, hilt - Vec3::Y);
+        assert!(contact(&[&post], &still, under, body, false).is_none());
+    }
+
+    #[test]
+    fn a_contact_is_found_on_the_posed_skin_and_kept_in_the_bind_pose() {
+        let post = post();
+        // The upper half has moved 5 m along x, and the lower half has not.
+        let posed = [
+            Mat4::IDENTITY,
+            Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+        ];
+        let feet = Vec3::new(5.0, 0.0, 0.0);
+        let skin = contact(&[&post], &posed, blade(5.0, 1.5, 0.0), (feet, 2.0), false).expect("met");
+        assert_eq!(skin.joint, 1);
+        assert!(skin.at.x < -0.15 && skin.at.x > -0.21, "bind pose: {:?}", skin.at);
+    }
+
+    fn path(start: Vec3, end: Vec3) -> Path {
+        Path {
+            blade: Entity::PLACEHOLDER,
+            start,
+            end,
+            normal: Vec3::NEG_X,
+            way: Vec3::Y,
+            cut: 1,
+        }
+    }
+
+    #[test]
+    fn a_cut_wraps_the_near_side_and_keeps_the_body_s_joints() {
+        let post = post();
+        let down = path(Vec3::new(-0.2, 1.2, 0.0), Vec3::new(-0.2, 0.8, 0.0));
+        let cut = cut_mesh(&[&post], &down).expect("skin is there");
+        let got = parts(&cut).expect("a skinned mesh");
+        let ends = got.at.iter().fold((f32::MAX, f32::MIN), |(l, h), p| {
+            (l.min(p[1]), h.max(p[1]))
+        });
+        assert!(ends.0 < 0.8 && ends.0 > 0.65 && ends.1 > 1.2 && ends.1 < 1.35, "{ends:?}");
+        for (p, held) in got.at.iter().zip(got.joints) {
+            assert!(p[0] < 0.0, "the far side is not cut: {p:?}");
+            let out = Vec2::new(p[0], p[2]).length();
+            assert!((out - 0.2 - LIFT).abs() < 1e-3, "off the skin: {out}");
+            assert_eq!(held[0], u16::from(p[1] > 1.001));
+        }
+        assert!(got.at.len() < 80, "only the skin near the path: {}", got.at.len());
+    }
+
+    #[test]
+    fn a_line_is_near_a_box_only_where_it_crosses_it() {
+        let (low, high) = (Vec3::ZERO, Vec3::ONE);
+        let half = Vec3::splat(0.5);
+        assert!(crosses(half - Vec3::X * 2.0, half + Vec3::X * 2.0, low, high));
+        assert!(crosses(half, half + Vec3::Y * 9.0, low, high));
+        assert!(!crosses(half - Vec3::X * 2.0, half - Vec3::X, low, high), "too short");
+        let past = Vec3::new(-1.0, 1.2, 0.5);
+        assert!(!crosses(past, past + Vec3::X * 3.0, low, high), "over it");
+    }
+
+    #[test]
+    fn a_path_grows_one_way_and_does_not_jump() {
+        let at = |y: f32| Skin {
+            at: Vec3::new(-0.2, y, 0.0),
+            normal: Vec3::NEG_X,
+            joint: 0,
+        };
+        let mut p = path(Vec3::new(-0.2, 1.0, 0.0), Vec3::new(-0.2, 1.0, 0.0));
+        assert!(extend(&mut p, &at(0.9)));
+        assert!(extend(&mut p, &at(0.7)));
+        assert!(!extend(&mut p, &at(0.8)), "back over the cut");
+        assert!(!extend(&mut p, &at(0.1)), "too far in one frame");
+        assert_eq!(p.end.y, 0.7);
+        assert!(extend(&mut p, &at(0.45)));
+        assert!(!extend(&mut p, &at(0.35)), "longer than a cut gets");
+    }
+
+    #[test]
+    fn a_cut_s_textures_are_clear_along_the_border() {
+        for image in [burn_texture(), glow_texture()] {
+            let data = image.data.as_ref().expect("pixels");
+            let (w, h) = (TEXTURE_SIZE.0 as usize, TEXTURE_SIZE.1 as usize);
+            let alpha = |x: usize, y: usize| data[(y * w + x) * 4 + 3];
+            assert!((0..w).all(|x| alpha(x, 0) == 0 && alpha(x, h - 1) == 0));
+            assert!((0..h).all(|y| alpha(0, y) == 0 && alpha(w - 1, y) == 0));
+            assert!(alpha(w / 2, h / 2) > 180);
+        }
+    }
+
+    #[test]
+    fn only_a_swing_that_got_through_counts() {
+        let (by, on) = (EntityId(1), EntityId(2));
+        let slash = play::rotation::ability("abl.test.slash");
+        let push = play::rotation::ability("abl.test.push");
+        let mut world = sim::World::default();
+        world.now = 1_000;
+        world.abilities.push(sim::AbilityDef::instant(slash, 100, 450));
+        let mut force = sim::AbilityDef::instant(push, 100, 450);
+        force.attack = sim::resolve::Attack::Force;
+        world.abilities.push(force);
+        let used = |ability| sim::Event::Used {
+            by,
+            ability,
+            at: 1_000,
+        };
+        let hit = |ability, on| sim::Event::Hit {
+            by,
+            on,
+            ability,
+            amount: 100,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        };
+        let blows = |world: &sim::World, marks: &mut BodyMarks| {
+            marks.note(world);
+            std::mem::take(&mut marks.blows).len()
+        };
+
+        let mut marks = BodyMarks::default();
+        world.events = vec![used(slash), hit(slash, on), hit(slash, on)];
+        assert_eq!(blows(&world, &mut marks), 1, "one swing is one blow");
+        world.events = vec![hit(slash, by)];
+        assert_eq!(blows(&world, &mut marks), 0, "nobody cuts themselves");
+        world.events = vec![used(push), hit(push, on)];
+        assert_eq!(blows(&world, &mut marks), 0, "the Force does not cut");
+        world.events = vec![
+            used(slash),
+            sim::Event::Blocked {
+                by,
+                on,
+                ability: slash,
+                amount: 10,
+                perfect: false,
+            },
+        ];
+        assert_eq!(blows(&world, &mut marks), 0, "a blocked blow does not cut");
+        assert!(marks.swings[&by].spared.contains(&on), "nor does its swing");
+        // A second later the same ability's bleed ticks.
+        world.now = 2_000;
+        world.events = vec![hit(slash, on)];
+        assert_eq!(blows(&world, &mut marks), 0, "a bleed does not cut");
+    }
+}

@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 22] = [
+const IDS: [&str; 23] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -32,6 +32,7 @@ const IDS: [&str; 22] = [
     "openhero_ground_clutter",
     "openhero_grass_quality",
     "openhero_grass_distance",
+    "openhero_saber_marks",
     "openhero_colorblind",
     "openhero_upscaler",
     "openhero_upscale_quality",
@@ -110,11 +111,12 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, the colour-blind filter and the upscaler options are not part
-    // of any preset.
+    // Gamma, lightsaber marks, the colour-blind filter and the upscaler
+    // options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
+            | "openhero_saber_marks"
             | "openhero_colorblind"
             | "openhero_upscaler"
             | "openhero_upscale_quality"
@@ -202,6 +204,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
                 gp.prop_detail = i;
             }
         }
+        "openhero_saber_marks" => g.saber_marks = truthy(val),
         "openhero_ground_clutter" => g.ground_clutter = truthy(val),
         "openhero_grass_quality" => {
             if let Some(i) = o::index_of(&o::GRASS_QUALITY.map(|(n, _)| n), val) {
@@ -250,6 +253,11 @@ mod tests {
         // Gamma is not part of a preset.
         let mut gp = Gameplay::default();
         apply_play(&mut gp, "openhero_gamma", "1.2");
+        assert_eq!(gp.graphics.preset_name(), "High");
+        // Nor are the lightsaber marks.
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_saber_marks", "false");
+        assert!(!gp.graphics.saber_marks);
         assert_eq!(gp.graphics.preset_name(), "High");
         // Nor are the upscaler options.
         let mut gp = Gameplay::default();

@@ -308,6 +308,7 @@ pub(super) fn build_graphics(
         ground_clutter: gr.ground_clutter,
         grass_quality: gr.grass_quality_name().to_string(),
         grass_distance: f64::from(gr.grass_distance()),
+        saber_marks: gr.saber_marks,
         colorblind: gr.colorblind_name().to_string(),
         upscaler: gr.upscaler_name().to_string(),
         upscale_quality: gr.upscale_quality_name().to_string(),
