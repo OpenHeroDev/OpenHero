@@ -2298,6 +2298,84 @@ pub fn upload_swtor_local_lights(
     *pending_upload = false;
 }
 
+/// The room a player is in after walking from `prev` to `pos`, judged by the
+/// doorways: the room beyond a doorway they went through, else the one they
+/// were in. `None` leaves the choice to the rooms' boxes.
+///
+/// An outdoor room's box often covers the tombs and buildings below it, so
+/// its box never lets go of a player inside one. It is given up once the
+/// player stands well inside an indoor room that no doorway joins to it,
+/// because they can only have got there without a doorway being seen.
+fn zone_through_portals(
+    zones: &[LoadedZone],
+    portals: &[swtor_world::lighting::RoomPortal],
+    outdoor_rooms: &std::collections::HashSet<String>,
+    known_indoor_rooms: &std::collections::HashSet<String>,
+    cur_idx: usize,
+    prev: Vec3,
+    pos: Vec3,
+) -> Option<usize> {
+    if portals.is_empty() {
+        return None;
+    }
+    let cur = zones.get(cur_idx)?;
+    let named = |room: &str| zones.iter().position(|z| z.zone.room.eq_ignore_ascii_case(room));
+    let cur_lower = cur.zone.room.to_ascii_lowercase();
+    let cur_is_outdoor_fallback = cur_lower == "area" && cur.zone.lighting.outdoor;
+    if prev.distance_squared(pos) > 1e-6
+        && let Some(next_room) = swtor_world::lighting::portal_crossed(
+            portals,
+            &cur_lower,
+            cur_is_outdoor_fallback,
+            outdoor_rooms,
+            known_indoor_rooms,
+            prev.to_array(),
+            pos.to_array(),
+        )
+    {
+        return named(next_room).or_else(|| {
+            let outside =
+                outdoor_rooms.contains(next_room) || !known_indoor_rooms.contains(next_room);
+            outside
+                .then(|| {
+                    zones.iter().position(|z| {
+                        z.zone.room.eq_ignore_ascii_case("Area") && z.zone.lighting.outdoor
+                    })
+                })
+                .flatten()
+        });
+    }
+    let has_doorway = portals
+        .iter()
+        .any(|p| p.other_room(&cur_lower).is_some() || cur_is_outdoor_fallback);
+    if !has_doorway || cur.zone.distance(pos.to_array()) > 15.0 {
+        return None;
+    }
+    if cur.zone.lighting.outdoor {
+        let at = pos.to_array();
+        let inside = swtor_world::lighting::zone_at_iter(zones.iter().map(|z| &z.zone), at)
+            .map(|i| &zones[i].zone)
+            .filter(|z| {
+                !z.lighting.outdoor && z.depth(at) >= swtor_world::lighting::ROOM_SWITCH_MARGIN_M
+            });
+        if let Some(inside) = inside {
+            let room = inside.room.to_ascii_lowercase();
+            let joined = portals.iter().any(|p| {
+                p.other_room(&room).is_some_and(|other| {
+                    other == cur_lower
+                        || (cur_is_outdoor_fallback
+                            && (outdoor_rooms.contains(other)
+                                || !known_indoor_rooms.contains(other)))
+                })
+            });
+            if !joined {
+                return None;
+            }
+        }
+    }
+    Some(cur_idx)
+}
+
 /// Tracks which room zone the player stands in and smoothly blends ambient
 /// fill, directional lights, bloom, fog, environment cubemap, 3D colour cube,
 /// and active skyscene room as the player walks between rooms.
@@ -2478,62 +2556,27 @@ pub fn update_room_lighting(
                 .iter()
                 .position(|z| z.zone.room.eq_ignore_ascii_case(room))
         });
-    let portal_target = if named.is_none()
-        && !snap
-        && !area_lighting.portal_quads.is_empty()
-        && let (Some(cur_idx), Some(prev)) = (transition.active_zone, *last_focus)
-        && let Some(cur_zone) = area_lighting.zones.get(cur_idx)
-        && prev.distance(pos) <= 20.0
-    {
-        let (outdoor_rooms, known_indoor_rooms) = (&cached_room_sets.0, &cached_room_sets.1);
-        let cur_lower = cur_zone.zone.room.to_ascii_lowercase();
-        let cur_is_outdoor_fallback = cur_lower == "area" && cur_zone.zone.lighting.outdoor;
-        if prev.distance_squared(pos) > 1e-6
-            && let Some(next_room) = swtor_world::lighting::portal_crossed(
-                &area_lighting.portal_quads,
-                &cur_lower,
-                cur_is_outdoor_fallback,
-                outdoor_rooms,
-                known_indoor_rooms,
-                prev.to_array(),
-                pos.to_array(),
-            )
-        {
-            area_lighting
-                .zones
-                .iter()
-                .position(|z| z.zone.room.eq_ignore_ascii_case(next_room))
-                .or_else(|| {
-                    if outdoor_rooms.contains(next_room)
-                        || !known_indoor_rooms.contains(next_room)
-                    {
-                        area_lighting
-                            .zones
-                            .iter()
-                            .position(|z| z.zone.room.eq_ignore_ascii_case("Area") && z.zone.lighting.outdoor)
-                    } else {
-                        None
-                    }
-                })
-        } else if area_lighting
-            .portal_quads
-            .iter()
-            .any(|p| p.other_room(&cur_lower).is_some() || cur_is_outdoor_fallback)
-            && cur_zone.zone.distance(pos.to_array()) <= 15.0
-        {
-            Some(cur_idx)
-        } else {
-            None
-        }
-    } else {
-        None
+    // A jump is a new place, not a walk: nothing holds the old room there.
+    let walked_from = last_focus.filter(|prev| !snap && prev.distance(pos) <= 20.0);
+    let current = transition.active_zone.filter(|_| walked_from.is_some());
+    let portal_target = match (named, current, walked_from) {
+        (None, Some(cur), Some(prev)) => zone_through_portals(
+            &area_lighting.zones,
+            &area_lighting.portal_quads,
+            &cached_room_sets.0,
+            &cached_room_sets.1,
+            cur,
+            prev,
+            pos,
+        ),
+        _ => None,
     };
     *last_focus = Some(pos);
     let Some(target_idx) = named.or(portal_target).or_else(|| {
         swtor_world::lighting::zone_at_sticky(
             area_lighting.zones.iter().map(|z| &z.zone),
             pos.to_array(),
-            transition.active_zone,
+            current,
         )
     }) else {
         return;
@@ -3809,6 +3852,94 @@ mod tests {
         app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(0.0, 1.0, -10.2), false));
         app.update();
         assert_eq!(app.world().resource::<RoomTransition>().active_zone, Some(1));
+    }
+
+    /// Ajunta Pall's tomb on Korriban lies under the outdoor room, whose box
+    /// covers all of it. A walk in through the front keeps the tomb's own
+    /// lighting in every room, and so does a walk that starts with the
+    /// outdoor room still up.
+    #[test]
+    fn live_a_tomb_under_the_outdoor_room_is_lit_as_a_tomb() {
+        let Some(install) = tor_vfs::Install::find().and_then(|r| tor_vfs::Install::open(&r).ok())
+        else {
+            return;
+        };
+        let parsed = swtor_world::areas::ParsedArea::read(&install, "4611686022825732973").unwrap();
+        let portals = swtor_world::lighting::room_portal_quads_from(&parsed);
+        let zones: Vec<LoadedZone> = swtor_world::lighting::room_zones_from(&parsed)
+            .unwrap()
+            .into_iter()
+            .map(|z| {
+                let mut zone = make_test_zone(&z.room, z.min, z.max, z.lighting.clone());
+                zone.zone = z;
+                zone
+            })
+            .collect();
+        let sets = |outdoor: bool| -> std::collections::HashSet<String> {
+            zones
+                .iter()
+                .filter(|z| z.zone.lighting.outdoor == outdoor)
+                .map(|z| z.zone.room.to_ascii_lowercase())
+                .collect()
+        };
+        let (outdoors, indoors) = (sets(true), sets(false));
+        let outside = zones.iter().position(|z| z.zone.room == "baseroom").unwrap();
+        // The same rule as `update_room_lighting` for a player on foot.
+        let walk = |start: usize, path: &[Vec3]| -> Vec<String> {
+            let mut cur = start;
+            let mut rooms = vec![zones[cur].zone.room.clone()];
+            for leg in path.windows(2) {
+                let steps = (leg[0].distance(leg[1]) / 0.12).ceil() as usize;
+                for i in 0..steps {
+                    let at = |i: usize| leg[0].lerp(leg[1], i as f32 / steps as f32);
+                    let (prev, pos) = (at(i), at(i + 1));
+                    cur = zone_through_portals(
+                        &zones, &portals, &outdoors, &indoors, cur, prev, pos,
+                    )
+                    .or_else(|| {
+                        swtor_world::lighting::zone_at_sticky(
+                            zones.iter().map(|z| &z.zone),
+                            pos.to_array(),
+                            Some(cur),
+                        )
+                    })
+                    .unwrap();
+                    if rooms.last() != Some(&zones[cur].zone.room) {
+                        rooms.push(zones[cur].zone.room.clone());
+                    }
+                }
+            }
+            rooms
+        };
+        let v = Vec3::new;
+        let hall = [
+            v(-117.0, -30.0, 73.3),
+            v(-117.0, -30.0, 140.0),
+            v(-117.0, -25.0, 188.0),
+            v(-77.0, -25.0, 188.0),
+        ];
+        let entrance = [
+            v(-125.0, -6.0, -2.5),
+            v(-97.0, -6.0, -2.5),
+            v(-97.0, -15.0, -37.0),
+            v(-97.0, -25.0, -67.0),
+            v(-60.0, -28.0, -67.0),
+            v(-60.0, -28.0, 38.0),
+            v(-110.0, -26.0, 38.0),
+            v(-117.0, -26.0, 60.0),
+        ];
+        let walked_in: Vec<Vec3> = entrance.iter().chain(&hall).copied().collect();
+        let rooms = walk(outside, &walked_in);
+        assert_eq!(rooms[0], "baseroom");
+        assert!(rooms[1..].iter().all(|r| r.starts_with("tomb_01_new")), "{rooms:?}");
+        assert!(rooms.len() > 8, "{rooms:?}");
+        // The save this was reported from stands between two rooms' boxes.
+        let stuck = walk(outside, &hall);
+        assert!(stuck.len() > 3, "{stuck:?}");
+        assert!(stuck[1..].iter().all(|r| r.starts_with("tomb_01_new")), "{stuck:?}");
+        // On the ground above the tomb it is still outdoors.
+        let above = walk(outside, &[v(-60.0, 5.0, -60.0), v(-60.0, 5.0, 60.0)]);
+        assert_eq!(above, ["baseroom"]);
     }
 
     #[test]

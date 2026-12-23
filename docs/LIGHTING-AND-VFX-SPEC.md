@@ -55,6 +55,8 @@ Area lighting profiles support three static lighting models (`ambient_diffuse`, 
 
 Room visibility uses a portal-and-cell graph linking rooms through `\engine\portal.p` doorway portals and room bounds. Active lights and shadows are capped by the configuration keys `StaticLightsLimit`, `StaticLightsCompareValueLimit`, `DynamicLightsLimit`, `DynamicLightsCompareValueLimit`, `ShadowLimit`, `Graphics_ShadowQuality`, `Graphics_ShadowMapCascades`, `Graphics_ShadowMapResolution`, `ShadowMapCameraDepth`, `ShadowMapCameraDistance`, `Graphics_Bloom`, and `Graphics_SSAO`. Directional shadows support up to 8 cascades.
 
+OpenHero keeps the lighting of the room the player is in until the player walks through a doorway. Two cases need more than that, and both rules are inferences. A jump of more than 20 metres counts as a new place, so the old room is forgotten. An outdoor room also lets go when the player stands at least 0.5 metres inside an indoor room that no doorway joins to it. Ajunta Pall's tomb on Korriban needs the second rule, because the bounds of the outdoor room cover the whole tomb.
+
 ## Forward Rendering Stage Order
 
 The rendering pipeline uses a multi-pass forward architecture that stays identical across both DX9 and DX12 backends.

@@ -11,3 +11,6 @@ bevy.workspace = true
 swtor_world.workspace = true
 tuning.workspace = true
 viewer.workspace = true
+
+[dev-dependencies]
+tor_vfs.workspace = true
