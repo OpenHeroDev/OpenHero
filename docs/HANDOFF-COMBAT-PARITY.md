@@ -1086,8 +1086,10 @@ Populations (`WP-4.6`).
   positive `Event::Hit` or `Event::Blocked`, and `On Arrive` and `On Depart`
   fire in `step_npc_patrols` when a Hydra script is attached.
 - **WP-4.6 (Area Loot, Group Loot/XP, Corpse Despawn, and Pop Squads)**:
-  `CORPSE_ABANDONED_MS` is `180_000` ms (3 minutes) and `AREA_LOOT_RADIUS_M` is
-  `20.0` m. `LOOT_ROLL_TIMEOUT_MS` is `60_000` ms (auto-pass on expiry), and
+  Every body stays until its foe respawns (`WORLD_MOB_RESPAWN_MS` is `360_000`
+  ms, 6 minutes; `CORPSE_ABANDONED_MS` was removed), dissolving over the last
+  `CORPSE_FADE_MS` (`2_000` ms) via `corpse_fade` in `openhero_state`.
+  `AREA_LOOT_RADIUS_M` is `20.0` m. `LOOT_ROLL_TIMEOUT_MS` is `60_000` ms (auto-pass on expiry), and
   `RollChoice` resolves `Need > Greed > Pass` with deterministic `1..=100`
   rolls. `GROUP_XP_RANGE_M` is `50.0` m, `group_xp_share` applies `+10%` per
   additional member (capped at `+30%`) split by level weight,
