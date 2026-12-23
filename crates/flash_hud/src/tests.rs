@@ -653,6 +653,10 @@ fn dump_player_cast_bar() {
                     m.tx.to_pixels(),
                     m.ty.to_pixels()
                 );
+                // What the 9-slice drawing goes by. The player's background
+                // is mirrored, so its `a` is negative.
+                let (own, grid) = (d.base().matrix(), d.scaling_grid());
+                println!("    own a={:.3} d={:.3} grid={grid:?}", own.a, own.d);
             }
             if let Some(c) = d.as_container() {
                 for ch in c.iter_render_list() {

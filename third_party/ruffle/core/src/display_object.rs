@@ -1478,8 +1478,11 @@ fn render_self_with_scaling_grid<'gc>(
 ) {
     let grid = this.scaling_grid();
     let local_matrix = this.base().matrix();
-    let sx = local_matrix.a;
-    let sy = local_matrix.d;
+    // A mirrored clip (a negative `_xscale`, as the player's cast bar has) is
+    // sliced by its size like any other (OpenHero patch). The mirroring stays
+    // in the clip's own matrix, which only has its size cancelled below.
+    let sx = local_matrix.a.abs();
+    let sy = local_matrix.d.abs();
     let is_viewstack_sentinel = grid.x_min == Twips::ZERO
         && grid.y_min == Twips::ZERO
         && grid.width() <= Twips::from_pixels_i32(1)
