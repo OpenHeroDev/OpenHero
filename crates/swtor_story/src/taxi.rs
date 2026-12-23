@@ -26,6 +26,7 @@ const VEH_APPEARANCE: u64 = 0x4000_0007_ca75_b6c0;
 /// An appearance's model (a `.mag` spec or a `.gr2`) and the clips its
 /// rider plays getting on, riding and getting off.
 const APP_MODEL: u64 = 0x4000_000a_246c_3181;
+const APP_SCALE: u64 = 0x4000_000a_2bc8_a757;
 const APP_ENTER: u64 = 0x4000_000a_2bc8_a758;
 const APP_RIDE: u64 = 0x4000_000a_2bc8_a759;
 const APP_EXIT: u64 = 0x4000_000a_2bc8_a75b;
@@ -43,6 +44,15 @@ pub struct Vehicle {
     pub enter: Option<String>,
     pub ride: Option<String>,
     pub exit: Option<String>,
+    /// How many times its own size the model is drawn (a thranta is 4.25).
+    pub scale: f32,
+    /// The skeleton the model hangs on and the idle clip that holds it, as
+    /// install paths, when its spec names them. The idle clip is what puts
+    /// the air speeder's seat under its rider.
+    pub skeleton: Option<String>,
+    pub idle: Option<String>,
+    /// The animation network that names the idle clip's bones.
+    pub network: Option<String>,
 }
 
 /// One taxi terminal: where its pad's map note is, what it is called, and
@@ -207,19 +217,42 @@ fn vehicle(
             _ => None,
         })?;
     let look = table_entry(looks, look)?;
-    let model = model_path(install, &text_of(look, APP_MODEL)?)?;
+    let drawn = drawn_model(install, &text_of(look, APP_MODEL)?)?;
+    let scale = look
+        .iter()
+        .find(|f| f.id == APP_SCALE)
+        .and_then(|f| match f.value {
+            Value::Float(s) if s > 0.0 => Some(s),
+            _ => None,
+        })
+        .unwrap_or(1.0);
     Some(Vehicle {
         name,
-        model,
+        model: drawn.model,
+        scale,
+        skeleton: drawn.skeleton,
+        idle: drawn.idle,
+        network: drawn.network,
         enter: text_of(look, APP_ENTER),
         ride: text_of(look, APP_RIDE),
         exit: text_of(look, APP_EXIT),
     })
 }
 
-/// An appearance's model as an install path: a `.gr2` as it is, and a
-/// `.mag` spec by the mesh it names (`Mesh=art\dynamic\mag\model\….gr2`).
-fn model_path(install: &tor_vfs::Install, named: &str) -> Option<String> {
+/// What an appearance's model is drawn from, as install paths.
+struct Drawn {
+    model: String,
+    skeleton: Option<String>,
+    idle: Option<String>,
+    network: Option<String>,
+}
+
+/// An appearance's model: a `.gr2` as it is, and a `.mag` spec by the mesh
+/// it names (`Mesh=art\dynamic\mag\model\….gr2`). A spec also names its
+/// skeleton, through a `.dyc` file beside it (`Model=taxi.dyc`), and the
+/// folder of its clips (`AnimNetworkFolder=anim\placeable\taxi\`) with the
+/// name of the network there (`AnimNetworkPrefix=spacevehicle_idleonly`).
+fn drawn_model(install: &tor_vfs::Install, named: &str) -> Option<Drawn> {
     let path = |p: &str| {
         let p = p.trim().replace('\\', "/").to_ascii_lowercase();
         let p = p.trim_start_matches('/');
@@ -231,12 +264,41 @@ fn model_path(install: &tor_vfs::Install, named: &str) -> Option<String> {
     };
     let file = path(named);
     if file.ends_with(".gr2") {
-        return Some(file);
+        return Some(Drawn {
+            model: file,
+            skeleton: None,
+            idle: None,
+            network: None,
+        });
     }
-    let spec = install.read(&file)?.ok()?;
-    String::from_utf8_lossy(&spec)
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Mesh=").map(path))
+    let text = |file: &str| {
+        let bytes = install.read(file)?.ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let value = |text: &str, key: &str| {
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix(key)?.trim().strip_prefix('='))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let spec = text(&file)?;
+    let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let skeleton = value(&spec, "Model")
+        .and_then(|dyc| text(&format!("{folder}/{}", dyc.to_ascii_lowercase())))
+        .and_then(|dyc| value(&dyc, "Skeleton"))
+        .map(|gr2| format!("{folder}/{}", gr2.to_ascii_lowercase()));
+    let clips =
+        value(&spec, "AnimNetworkFolder").map(|dir| path(&dir).trim_end_matches('/').to_string());
+    let idle = clips.as_ref().map(|dir| format!("{dir}/idle.jba"));
+    let network = clips
+        .zip(value(&spec, "AnimNetworkPrefix"))
+        .map(|(dir, prefix)| format!("{dir}/{}.mph", prefix.to_ascii_lowercase()));
+    Some(Drawn {
+        model: path(&value(&spec, "Mesh")?),
+        skeleton,
+        idle,
+        network,
+    })
 }
 
 /// The `mpn.*` record a map note's template file names:

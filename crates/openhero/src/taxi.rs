@@ -521,6 +521,8 @@ pub(crate) struct TaxiRide {
     vehicle: swtor_world::taxi::Vehicle,
     /// How far the taxi is parked off its route's start.
     shift: Vec3,
+    /// Where the rider's origin goes on the taxi, along its own axes.
+    rider: Vec3,
     speeder: Option<Entity>,
     done: bool,
     /// The area and character the ride is in.
@@ -536,6 +538,71 @@ fn fallback_vehicle() -> swtor_world::taxi::Vehicle {
         enter: Some("as_mount_landspeeder_enter_1".into()),
         ride: Some("as_mount_landspeeder_ride_idle".into()),
         exit: Some("as_mount_landspeeder_exit".into()),
+        scale: 1.0,
+        skeleton: Some("/resources/art/dynamic/spec/taxi_skeleton.gr2".into()),
+        idle: Some("/resources/anim/placeable/taxi/idle.jba".into()),
+        network: Some("/resources/anim/placeable/taxi/spacevehicle_idleonly.mph".into()),
+    }
+}
+
+/// How a taxi stands on its own origin, metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stance {
+    /// Where its model goes. The idle clip holds the model off its origin:
+    /// the air speeder's by 0.35 m up and 0.55 m back, which puts the seat
+    /// under the rider's clip.
+    model: Transform,
+    /// Where the rider's own origin goes: the skeleton's rider bone when it
+    /// has one (a thranta's neck), else the taxi's origin.
+    rider: Vec3,
+}
+
+/// The bone a taxi's skeleton carries its rider on, when it has one.
+const RIDER_BONE: &str = "character_attach";
+
+/// The [`Stance`] of `vehicle`, from its skeleton held in its idle clip's
+/// first frame. A model without a skeleton stands on its origin.
+fn stance(install: &tor_vfs::Install, vehicle: &swtor_world::taxi::Vehicle) -> Stance {
+    let size = Transform::from_scale(Vec3::splat(vehicle.scale));
+    let plain = Stance {
+        model: size,
+        rider: Vec3::ZERO,
+    };
+    let read = |path: &Option<String>| install.read(path.as_deref()?)?.ok();
+    let Some(skeleton) = read(&vehicle.skeleton).and_then(|b| fmt_swtor::gr2::read(&b).ok()) else {
+        return plain;
+    };
+    let Some(mut clip) = read(&vehicle.idle).and_then(|b| fmt_swtor::jba::read(&b).ok()) else {
+        return plain;
+    };
+    let names: Vec<&str> = skeleton.skeleton.iter().map(|b| b.name.as_str()).collect();
+    // The clip does not name its bones; its network does, which is the
+    // folder's own library or the one the taxi's spec names.
+    let named = vehicle.idle.as_deref().and_then(|idle| {
+        swtor_world::clips::network_names(install, idle).or_else(|| {
+            let network = fmt_swtor::mph::read(&read(&vehicle.network)?).ok()?;
+            network.bones_for("idle.jba").map(<[String]>::to_vec)
+        })
+    });
+    let Some(named) = named else { return plain };
+    let order: Vec<&str> = named.iter().map(String::as_str).collect();
+    clip.name_bones(&order);
+    let map = viewer::model::match_bones(&skeleton, &clip);
+    let joints =
+        viewer::model::joint_transforms(&viewer::model::pose_world(&skeleton, &clip, &map, 0.0));
+    let binds = viewer::model::inverse_bindposes(&skeleton);
+    let bone = |name: &str| names.iter().position(|n| *n == name);
+    let model = bone("Root").map_or(Transform::IDENTITY, |i| {
+        Transform::from_matrix(joints[i].to_matrix() * binds[i])
+    });
+    // A van's rider bone is above its roof, and it has no riding clip: its
+    // passenger stays at the origin.
+    let rider = bone(RIDER_BONE)
+        .filter(|_| vehicle.ride.is_some())
+        .map_or(Vec3::ZERO, |i| joints[i].translation);
+    Stance {
+        model: size * model,
+        rider: rider * vehicle.scale,
     }
 }
 
@@ -892,6 +959,7 @@ pub(crate) fn choose(
         alight: None,
         vehicle,
         shift: Vec3::ZERO,
+        rider: Vec3::ZERO,
         speeder: None,
         done: false,
     });
@@ -985,7 +1053,7 @@ pub(crate) fn fly(
         * Quat::from_rotation_x(-ride.pitch)
         * Quat::from_rotation_z(-ride.bank);
     ride.at = here;
-    // The rider's feet are on the speeder's origin; their clips seat them.
+    // The sim's player goes with the speeder's origin; `lean` seats them.
     let feet = here;
     walk.motion = viewer::collision::Motion {
         feet: viewer::bevy_to_area(feet),
@@ -1108,7 +1176,6 @@ pub(crate) fn speeder(
         return;
     }
     let turn = ride.turn;
-    // The rider's feet are on the model's origin; their clips seat them.
     let model_at = ride.at;
     if let Some(e) = ride.speeder {
         if let Ok(mut t) = places.get_mut(e) {
@@ -1135,12 +1202,15 @@ pub(crate) fn speeder(
         .read(&ride.vehicle.model)
         .and_then(Result::ok)
         .and_then(|bytes| fmt_swtor::gr2::read(&bytes).ok());
+    let stance = stance(&install, &ride.vehicle);
+    ride.rider = stance.rider;
     if model.is_none() {
         warn!("taxis: {} did not read", ride.vehicle.model);
     }
     if let Some(model) = model {
-        let length =
-            (model.bounds.max[2] - model.bounds.min[2]) * swtor_world::spawners::GR2_TO_METRES;
+        let length = (model.bounds.max[2] - model.bounds.min[2])
+            * swtor_world::spawners::GR2_TO_METRES
+            * ride.vehicle.scale;
         ride.chase = (length * CHASE_PER_LENGTH).max(CHASE_LEAST);
         // The finest level of detail, each piece in its own material (as
         // the area's props are drawn, so the glass keeps its glow).
@@ -1160,7 +1230,7 @@ pub(crate) fn speeder(
             commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material),
-                Transform::default(),
+                stance.model,
                 ChildOf(root),
             ));
         }
@@ -1203,14 +1273,14 @@ pub(crate) fn speeder(
             );
             // The taxi parks so the player stands where the clip starts
             // them: its root's first place, in centimetres, across (x, to
-            // the taxi's left) and along (y, to its nose) from its origin.
+            // the taxi's left) and back from its nose (y) from its origin.
             if let Some(root) = clip
                 .bones
                 .iter()
                 .position(|b| b.name.as_deref() == Some("Root"))
             {
                 let t = clip.pose_at(0.0)[root].1;
-                let from = Vec3::new(t.x, 0.0, t.y) / 100.0;
+                let from = Vec3::new(t.x, 0.0, -t.y) / 100.0;
                 ride.shift = -(Quat::from_rotation_y(ride.yaw) * from);
             }
             board = clip.length;
@@ -1225,6 +1295,123 @@ pub(crate) fn speeder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every taxi of the areas in `TAXI_AREAS` with a skeleton and a riding
+    /// clip has its rider's pelvis just over its seat, on six body types.
+    #[test]
+    #[ignore = "reads the installed game"]
+    fn every_taxi_seats_its_rider() {
+        let install = tor_vfs::Install::open(&tor_vfs::Install::find().unwrap()).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let mut vehicles: Vec<swtor_world::taxi::Vehicle> = Vec::new();
+        let areas = std::env::var("TAXI_AREAS").expect("TAXI_AREAS: area ids, by spaces");
+        for area in areas.split_whitespace() {
+            for t in swtor_world::taxi::terminals(&install, &catalog, area) {
+                if let Some(v) = t.vehicle
+                    && !vehicles.contains(&v)
+                {
+                    vehicles.push(v);
+                }
+            }
+        }
+        assert!(!vehicles.is_empty());
+        let mut names = None;
+        let mut gestures = viewer_bodies::GestureCache::default();
+        for v in vehicles {
+            let stance = stance(&install, &v);
+            println!(
+                "{} x{} {:?} rider at {}",
+                v.name, v.scale, stance.model, stance.rider
+            );
+            let model = fmt_swtor::gr2::read(&install.read(&v.model).unwrap().unwrap()).unwrap();
+            let mut faces: Vec<[Vec3; 3]> = Vec::new();
+            for part in viewer::model::submeshes(&model)
+                .into_iter()
+                .filter(|p| p.lod.is_none_or(|(level, _)| level == 0))
+            {
+                let Some(bevy::mesh::VertexAttributeValues::Float32x3(at)) =
+                    part.mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                else {
+                    panic!("no positions");
+                };
+                let at: Vec<Vec3> = at
+                    .iter()
+                    .map(|p| stance.model.transform_point(Vec3::from(*p)))
+                    .collect();
+                let order: Vec<usize> = part.mesh.indices().unwrap().iter().collect();
+                faces.extend(
+                    order
+                        .chunks_exact(3)
+                        .map(|f| [at[f[0]], at[f[1]], at[f[2]]]),
+                );
+            }
+            let Some(ride) = v.ride.as_deref() else {
+                continue;
+            };
+            for body in ["bmn", "bfn", "bms", "bmf", "bma", "bfb"] {
+                let set = viewer_bodies::cached_body_set(&install, body).unwrap();
+                let (clip, map) = numbered(ride)
+                    .iter()
+                    .find_map(|c| {
+                        viewer_bodies::load_gesture_clip(
+                            &mut gestures,
+                            &install,
+                            &mut names,
+                            &set.folder,
+                            &set.skeleton,
+                            c,
+                        )
+                    })
+                    .unwrap_or_else(|| panic!("{body} has no {ride}"));
+                let joints = viewer::model::joint_transforms(&viewer::model::pose_world(
+                    &set.skeleton,
+                    &clip,
+                    &map,
+                    0.0,
+                ));
+                let bone = |n: &str| {
+                    let i = set
+                        .skeleton
+                        .skeleton
+                        .iter()
+                        .position(|b| b.name == n)
+                        .unwrap();
+                    joints[i].translation + stance.rider
+                };
+                let pelvis = bone("Pelvis");
+                let under = faces
+                    .iter()
+                    .filter_map(|[a, b, c]| {
+                        let d = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+                        let (x, z) = (pelvis.x - c.x, pelvis.z - c.z);
+                        let u = ((b.z - c.z) * x + (c.x - b.x) * z) / d;
+                        let v = ((c.z - a.z) * x + (a.x - c.x) * z) / d;
+                        let w = 1.0 - u - v;
+                        (d.abs() > 1e-9 && u >= 0.0 && v >= 0.0 && w >= 0.0)
+                            .then_some(u * a.y + v * b.y + w * c.y)
+                    })
+                    .map(|y| pelvis.y - y)
+                    .collect::<Vec<f32>>();
+                let gap = under
+                    .iter()
+                    .copied()
+                    .filter(|g| *g > -0.15)
+                    .fold(f32::MAX, f32::min);
+                let cover = under.iter().copied().filter(|g| *g <= -0.15).count();
+                if v.skeleton.is_some() {
+                    assert!(
+                        (-0.1..0.3).contains(&gap) && cover == 0,
+                        "{} {body}: {gap}",
+                        v.name
+                    );
+                }
+                println!(
+                    "  {body} {ride}: pelvis {pelvis} toe {} | {gap:.2} m over the surface, {cover} surfaces above",
+                    bone("LeftToe")
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_curve_passes_its_points_without_overshooting() {
@@ -1284,6 +1471,7 @@ pub(crate) fn lean(
     }
     if let Some((_, mut t)) = bodies.iter_mut().find(|(b, _)| b.0 == sim::demo::PLAYER) {
         t.rotation = ride.turn;
+        t.translation += ride.turn * ride.rider;
     }
 }
 
