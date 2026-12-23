@@ -540,3 +540,9 @@ Limits of the current version:
 - Level-up has no matching `play_gui_*levelup` event in the loaded sound banks (`Play_gui_state_levelup_guild_achievement` is for guild achievements).
 
 The full list of the 162 table entries, with the events that do not resolve, is in `docs/census/ui-sound-events.txt`.
+
+## The mouse wheel
+
+Scaleform tells the movies' `Mouse` listeners two things when the wheel turns: how far it turned, and the path of the topmost clip under the pointer. The game's `MouseManager.onMouseWheel` finds the list or map to scroll by that path, so nothing scrolls without it. The vendored Ruffle passes both.
+
+The character creator zooms the same way. The wheel over the character asks for the close camera or the far one (`ccsZoomIn`, `ccsZoomOut`), and so does the zoom button. The close camera is the stage's own close-up mark.

@@ -1412,7 +1412,7 @@ impl Player {
                         Some((
                             istr!(context, "Mouse"),
                             istr!(context, "onMouseWheel"),
-                            vec![delta],
+                            vec![delta, scaleform_mouse_target(context)],
                         )),
                     )
                 }
@@ -3510,26 +3510,33 @@ pub struct DragObject<'gc> {
     pub constraint: Rectangle<Twips>,
 }
 
+/// The path of the topmost clip under the mouse, which Scaleform gives
+/// `Mouse` listeners with a press and with a turn of the wheel. SWTOR's
+/// `MouseManager` finds what to scroll or zoom by it.
+fn scaleform_mouse_target<'gc>(context: &mut UpdateContext<'gc>) -> Value<'gc> {
+    use crate::display_object::TDisplayObject as _;
+    let Some(root) = context.stage.root_clip() else {
+        return Value::Undefined;
+    };
+    let mut activation = Activation::from_nothing(
+        context,
+        ActivationIdentifier::root("[MouseTarget]"),
+        root,
+    );
+    crate::avm1::globals::mouse::top_most_entity(&mut activation)
+        .map(|d| Value::String(AvmString::new(activation.gc(), d.path())))
+        .unwrap_or(Value::Undefined)
+}
+
 /// The arguments Scaleform gives `Mouse` listeners' `onMouseDown`:
 /// (button, target path, mouse index, x, y, double click). SWTOR's drag and
 /// drop drops a carried icon where the next click lands by them.
 fn scaleform_mouse_down_args<'gc>(context: &mut UpdateContext<'gc>) -> Vec<Value<'gc>> {
-    use crate::display_object::TDisplayObject as _;
-    let Some(root) = context.stage.root_clip() else {
-        return vec![];
-    };
     let (x, y) = (
         context.mouse_position.x.to_pixels(),
         context.mouse_position.y.to_pixels(),
     );
-    let mut activation = Activation::from_nothing(
-        context,
-        ActivationIdentifier::root("[MouseDownArgs]"),
-        root,
-    );
-    let target = crate::avm1::globals::mouse::top_most_entity(&mut activation)
-        .map(|d| Value::String(AvmString::new(activation.gc(), d.path())))
-        .unwrap_or(Value::Undefined);
+    let target = scaleform_mouse_target(context);
     vec![
         Value::Number(0.0),
         target,

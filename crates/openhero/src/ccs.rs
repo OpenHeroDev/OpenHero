@@ -1693,9 +1693,10 @@ pub(crate) fn act(
                 show(screen, d, now);
             }
             // Each page starts with the character on its mark's facing.
+            // The zoom stays as it is: only Customize films it, and the
+            // movie's zoom button keeps its own state across pages.
             if turned {
                 TURN.store_f32(0.0);
-                ZOOM.store(false, Ordering::Relaxed);
             }
             screen.model.view = if p.page == CUSTOMIZE {
                 View::Face
@@ -2009,13 +2010,16 @@ pub(crate) fn film(
     mut aimed: Local<Option<(u32, u32, u32, bool)>>,
     mut logged_facing: Local<Option<usize>>,
     mut seen: Local<u32>,
+    mut turned: Local<f32>,
 ) {
     let (true, Some(screen)) = (active(), screen.as_deref_mut()) else {
         return;
     };
     if new_session(&mut seen) {
         (*glide, *aimed, *logged_facing) = (None, None, None);
+        *turned = 0.0;
     }
+    *turned = ease_turn(*turned, TURN.load_f32(), time.delta_secs());
     let p = picks();
     let now = time.elapsed_secs();
     let view = ZOOM.load(Ordering::Relaxed);
@@ -2050,7 +2054,7 @@ pub(crate) fn film(
             shot.fov_degrees,
         ));
         if let Some(facing) = g.to.facing {
-            game.facing = (facing_angle(facing) + style_turn(&p) + TURN.load_f32())
+            game.facing = (facing_angle(facing) + style_turn(&p) + *turned)
                 .rem_euclid(std::f32::consts::TAU);
             if std::env::var_os("OPENHERO_CCS_DEBUG").is_some() && *logged_facing != Some(p.style) {
                 *logged_facing = Some(p.style);
@@ -2066,6 +2070,17 @@ pub(crate) fn film(
             }
         }
     }
+}
+
+/// The turn drawn this frame on its way from `shown` to `asked`, the short
+/// way round. The movie turns the character 30 times a second in steps, and
+/// this spreads each step over the frames drawn between them. The rate is
+/// ours: it trails a steady turn by a twentieth of a second.
+fn ease_turn(shown: f32, asked: f32, dt: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    const RATE: f32 = 20.0;
+    let left = (asked - shown + PI).rem_euclid(TAU) - PI;
+    (shown + left * (1.0 - (-RATE * dt).exp())).rem_euclid(TAU)
 }
 
 /// How far the Origin page turns the character from the camera for its
@@ -2414,6 +2429,105 @@ pub(crate) fn script(
 mod tests {
     use super::*;
     use swtor_world::creator::BODY_TYPES;
+
+    /// The game's own creator movie on its Customize page: the wheel over the
+    /// character and the zoom button each ask for the face camera once.
+    #[test]
+    #[ignore = "reads the installed game"]
+    fn the_wheel_and_the_button_zoom_to_the_face() {
+        let install = tor_vfs::Install::open(&tor_vfs::Install::find().unwrap()).unwrap();
+        activate();
+        flash_hud::use_root(flash_hud::CHARACTER_CREATE_ROOT);
+        let mut hud = flash_hud::FlashHud::new_root(
+            install,
+            1280,
+            720,
+            None,
+            flash_hud::CHARACTER_CREATE_ROOT,
+        )
+        .unwrap();
+        fn run(hud: &mut flash_hud::FlashHud, ticks: usize) -> Vec<String> {
+            let mut said = vec![];
+            for _ in 0..ticks {
+                hud.tick(std::time::Duration::from_secs_f32(1.0 / 30.0));
+                said.extend(hud.take_commands().into_iter().map(|(name, _)| name));
+            }
+            said
+        }
+        let zooms = |said: Vec<String>| -> Vec<String> {
+            said.into_iter().filter(|n| n.starts_with("ccsZoom")).collect()
+        };
+        for _ in 0..20 {
+            if run(&mut hud, 15).iter().any(|n| n == "ccsGuiOnIsReady") {
+                break;
+            }
+        }
+        for page in [GAME_MODE, ALLEGIANCE, ORIGIN, CUSTOMIZE] {
+            with_picks(|p| p.page = page);
+            hud.invoke("ccsUpdateCCState", state(&picks()));
+            run(&mut hud, 60);
+        }
+        hud.mouse(flash_hud::Mouse::Move { x: 640.0, y: 360.0 });
+        run(&mut hud, 2);
+        for (lines, asked) in [(1.0, "ccsZoomIn"), (-1.0, "ccsZoomOut")] {
+            hud.mouse(flash_hud::Mouse::Wheel(lines));
+            assert_eq!(zooms(run(&mut hud, 3)), [asked], "the wheel by {lines}");
+        }
+        let button = hud
+            .inspect_ui(Some("btnZoom"))
+            .into_iter()
+            .find(|e| e.path.ends_with("btnZoom"))
+            .expect("the zoom button");
+        let (x, y) = (
+            f64::from(button.x) + f64::from(button.width) / 2.0,
+            f64::from(button.y) + f64::from(button.height) / 2.0,
+        );
+        for asked in ["ccsZoomIn", "ccsZoomOut"] {
+            hud.mouse(flash_hud::Mouse::Move { x, y });
+            run(&mut hud, 3);
+            hud.mouse(flash_hud::Mouse::Down { x, y, right: false });
+            run(&mut hud, 3);
+            hud.mouse(flash_hud::Mouse::Up { x, y, right: false });
+            assert_eq!(zooms(run(&mut hud, 6)), [asked], "the zoom button");
+        }
+        // Both genders of both factions have a nearer camera to go to.
+        for faction in [REPUBLIC, EMPIRE] {
+            for gender in [MALE, FEMALE] {
+                let mut p = picks();
+                (p.page, p.faction, p.gender) = (CUSTOMIZE, faction, gender);
+                // How much height the camera sees at the character.
+                let seen = |zoomed: bool| {
+                    let at = page_shot(&p, zoomed).expect("a camera");
+                    let away = Vec3::from(at.shot.eye) - at.stand.unwrap();
+                    2.0 * away.with_y(0.0).length()
+                        * (at.shot.fov_degrees.to_radians() / 2.0).tan()
+                };
+                let (near, far) = (seen(true), seen(false));
+                assert!(near < 1.2 && far > 1.5, "{faction} {gender}: {near} m, {far} m");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_character_never_turns_back() {
+        use std::f32::consts::{PI, TAU};
+        for fps in [30.0, 60.0, 144.0, 400.0_f32] {
+            let (mut asked, mut shown, mut ticks) = (6.0_f32, 6.0_f32, 0.0_f32);
+            for frame in 1..(fps * 3.0) as usize {
+                // The movie's own step for a drag, 30 times a second.
+                while ticks < frame as f32 / fps {
+                    asked = (asked + 0.05).rem_euclid(TAU);
+                    ticks += 1.0 / 30.0;
+                }
+                let next = ease_turn(shown, asked, 1.0 / fps);
+                let by = (next - shown + PI).rem_euclid(TAU) - PI;
+                assert!(by > 0.0 && by < 0.1, "{fps} fps: turned by {by}");
+                shown = next;
+            }
+            let left = (asked - shown + PI).rem_euclid(TAU) - PI;
+            assert!(left < 0.13, "{fps} fps: {left} behind");
+        }
+    }
 
     #[test]
     fn every_combat_style_is_a_kit_of_its_own_class() {

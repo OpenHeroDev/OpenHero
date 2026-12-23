@@ -2653,7 +2653,10 @@ impl Driven {
         {
             let turn = (now - before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
-            motion.turn_rate = turn / dt;
+            // A facing is a bearing that grows to the right, and the driver
+            // counts a left turn as positive. The other way round, the turn
+            // clip steps against the body and drags it back.
+            motion.turn_rate = -turn / dt;
         }
         self.last_facing = facing;
         if let Some((_, time, length)) = self.overlay.as_mut() {

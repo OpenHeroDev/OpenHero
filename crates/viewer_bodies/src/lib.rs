@@ -6709,7 +6709,7 @@ pub fn animate_skinned_bodies(
                     } else {
                         walk.motion.velocity_y
                     },
-                    turn_rate: game.turn_rate,
+                    turn_rate: if game.creating { 0.0 } else { game.turn_rate },
                 }
             } else {
                 swtor_physics::driver::Motion {
@@ -6719,7 +6719,9 @@ pub fn animate_skinned_bodies(
                 }
             };
             // Steering facing, so releasing a strafe key never fires TurnLeft/TurnRight.
-            let facing = player.then_some(game.facing);
+            // The character creator turns the character like a statue on a
+            // stand, so no turning step plays there.
+            let facing = (player && !game.creating).then_some(game.facing);
             // Feed live combat parameters into the driver for `.mph` blend-tree
             // evaluation and combat IK (head look-at, ranged aim-pitch, foot grounding).
             let target_unit = id
