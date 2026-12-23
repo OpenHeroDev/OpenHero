@@ -1145,12 +1145,15 @@ fn main() {
     }
 }
 
+/// The graphics APIs to look for a card on. Windows prefers Vulkan and uses
+/// DirectX 12 where no card supports it: wgpu lists Vulkan's cards first and
+/// takes the first of the best kind. `WGPU_BACKEND` overrides it.
 fn preferred_backends(
     env_override: Option<bevy::render::settings::Backends>,
     is_windows: bool,
 ) -> bevy::render::settings::Backends {
     env_override.unwrap_or(if is_windows {
-        bevy::render::settings::Backends::DX12
+        bevy::render::settings::Backends::VULKAN | bevy::render::settings::Backends::DX12
     } else {
         bevy::render::settings::Backends::all()
     })
@@ -1196,12 +1199,19 @@ mod backend_tests {
     use bevy::render::settings::Backends;
 
     #[test]
-    fn windows_prefers_dx12_unless_overridden() {
-        assert_eq!(preferred_backends(None, true), Backends::DX12);
+    fn windows_uses_vulkan_or_dx12_unless_overridden() {
+        assert_eq!(
+            preferred_backends(None, true),
+            Backends::VULKAN | Backends::DX12
+        );
         assert_eq!(preferred_backends(None, false), Backends::all());
         assert_eq!(
             preferred_backends(Some(Backends::VULKAN), true),
             Backends::VULKAN
+        );
+        assert_eq!(
+            preferred_backends(Some(Backends::DX12), true),
+            Backends::DX12
         );
         assert_eq!(
             preferred_backends(Some(Backends::DX12), false),
