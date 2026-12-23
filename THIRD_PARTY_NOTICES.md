@@ -37,7 +37,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## KJK (`kjk-engine/kjk`), source of `store`, `movie`, `console`, `ragdoll`, the viewer `crash`, `display`, and `setup` modules, and the `viewer_fx` `saber_marks` module
+## KJK (`kjk-engine/kjk`), source of `store`, `movie`, `console`, `ragdoll`, the viewer `crash`, `display`, and `setup` modules, and the `viewer_fx` `saber_marks` and `body_marks` modules
 
 ```
 MIT License

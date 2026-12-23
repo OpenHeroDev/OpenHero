@@ -380,7 +380,7 @@ fn keep_inside(polygon: &[Vec3], way: Vec3, distance: f32) -> Vec<Vec3> {
 }
 
 /// The glow's colour `age` seconds after it was laid. Values above 1 bloom.
-fn glow_colour(age: f32) -> Vec3 {
+pub(crate) fn glow_colour(age: f32) -> Vec3 {
     const KEYS: [(f32, Vec3); 5] = [
         (0.0, Vec3::new(3.0, 2.2, 1.2)),
         (0.15, Vec3::new(2.4, 1.0, 0.2)),
@@ -621,7 +621,7 @@ fn spawn(
 const TEXTURE_SIZE: (u32, u32) = (128, 32);
 
 /// Smooth noise from 0 to 1 that repeats every `cells` along `x`.
-fn noise(x: f32, y: f32, cells: u32, seed: u32) -> f32 {
+pub(crate) fn noise(x: f32, y: f32, cells: u32, seed: u32) -> f32 {
     let value = |i: i32, j: i32| {
         let i = i.rem_euclid(cells as i32) as u32;
         let mut h = i
@@ -644,16 +644,25 @@ fn noise(x: f32, y: f32, cells: u32, seed: u32) -> f32 {
 /// A texture that repeats along the drag. `texel` is given how far across the
 /// strip a point is (0 in the middle, 1 at either edge) and its two noises.
 fn texture(texel: impl Fn(f32, f32, f32) -> [f32; 4]) -> Image {
-    let (width, height) = TEXTURE_SIZE;
+    paint(TEXTURE_SIZE, ImageAddressMode::Repeat, |u, v| {
+        let coarse = noise(u * 10.0, v * 3.0, 10, 1);
+        let fine = noise(u * 40.0, v * 10.0, 40, 2);
+        texel((v * 2.0 - 1.0).abs(), coarse, fine)
+    })
+}
+
+/// An image made by asking `texel` for the colour at each `(u, v)`.
+pub(crate) fn paint(
+    (width, height): (u32, u32),
+    along: ImageAddressMode,
+    texel: impl Fn(f32, f32) -> [f32; 4],
+) -> Image {
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
             let u = (x as f32 + 0.5) / width as f32;
             let v = (y as f32 + 0.5) / height as f32;
-            let coarse = noise(u * 10.0, v * 3.0, 10, 1);
-            let fine = noise(u * 40.0, v * 10.0, 40, 2);
-            let colour = texel((v * 2.0 - 1.0).abs(), coarse, fine);
-            data.extend(colour.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+            data.extend(texel(u, v).map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
         }
     }
     let mut image = Image::new(
@@ -668,7 +677,7 @@ fn texture(texel: impl Fn(f32, f32, f32) -> [f32; 4]) -> Image {
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_u: along,
         address_mode_v: ImageAddressMode::ClampToEdge,
         ..ImageSamplerDescriptor::linear()
     });
@@ -677,7 +686,7 @@ fn texture(texel: impl Fn(f32, f32, f32) -> [f32; 4]) -> Image {
 
 /// How strong a band is `across` the strip: whole in the middle, nothing from
 /// `edge` outwards.
-fn band(across: f32, edge: f32) -> f32 {
+pub(crate) fn band(across: f32, edge: f32) -> f32 {
     let t = (1.0 - across / edge).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

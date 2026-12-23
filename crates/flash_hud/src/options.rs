@@ -230,7 +230,7 @@ pub struct GraphicsOptions {
     pub ground_clutter: bool,
     pub grass_quality: String,
     pub grass_distance: f64,
-    /// Lightsaber blades burn marks into walls and floors.
+    /// Lightsaber blades burn marks into walls, floors and characters.
     pub saber_marks: bool,
     pub colorblind: String,
     /// The upscaler's name, such as "FSR 1.0".
@@ -545,7 +545,7 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
         record_bool(
             "openhero_saber_marks",
             "Lightsaber Marks",
-            "A lightsaber blade burns a mark into each wall and floor it touches. The mark glows for 1.5 seconds and disappears after 10 seconds. SWTOR does not have this effect.",
+            "A lightsaber blade burns a glowing mark into each wall and floor it touches, and into each character it touches during an attack. The marks disappear after 10 seconds. SWTOR does not have this effect.",
             true,
             g.saber_marks,
         ),

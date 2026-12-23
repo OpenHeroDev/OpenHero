@@ -138,7 +138,7 @@ pub struct Graphics {
     /// When true, draws the on-screen FPS, CPU, RAM, and GPU overlay.
     pub show_perf_overlay: bool,
     /// When true, a lightsaber blade burns glowing marks into the walls and
-    /// floors it touches.
+    /// floors it touches, and the characters it touches in an attack.
     pub saber_marks: bool,
 }
 
