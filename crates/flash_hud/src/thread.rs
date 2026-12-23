@@ -48,7 +48,6 @@ enum Command {
     ),
     Disciplines(Vec<crate::panels::DisciplineEntry>),
     Currencies(Vec<crate::panels::CurrencyEntry>),
-    AbilityTabs(Vec<crate::panels::AbilityTabEntry>),
     Collections(Arc<crate::collections::Collections>),
     Timer(u32, Option<crate::game::Timer>),
     Gcd(Option<crate::game::Timer>),
@@ -87,7 +86,6 @@ enum Command {
     UnregisterCustomMovie(String),
     RegisterCustomAsset(String, Arc<Vec<u8>>),
     UnregisterCustomAsset(String),
-    SetEscapeMenuButtons(Vec<(String, String)>),
     Stop,
 }
 
@@ -182,11 +180,6 @@ const TICK_GAP_MAX: Duration = Duration::from_millis(250);
 /// [`TICK_GAP_MIN`] and [`TICK_GAP_MAX`].
 fn next_tick_gap(movie: Duration) -> Duration {
     movie.clamp(TICK_GAP_MIN, TICK_GAP_MAX)
-}
-
-fn vendor_enabled_arg(args: &[Value]) -> bool {
-    matches!(args.first(), Some(Value::Bool(true)))
-        || matches!(args.first(), Some(Value::Number(n)) if *n != 0.0)
 }
 
 /// How long a press waits for the movie's own pick before it falls back to
@@ -760,11 +753,6 @@ impl HudThread {
         self.try_send_command(Command::Currencies(list));
     }
 
-    /// Update Ability window tabs for `getsAbilityTabNames` and `getsAbilityListByTab`.
-    pub fn set_ability_tabs(&self, tabs: Vec<crate::panels::AbilityTabEntry>) {
-        self.try_send_command(Command::AbilityTabs(tabs));
-    }
-
     /// Put the install's collection categories and items on the Collections
     /// window without cloning the shared `Arc`.
     pub fn set_collections_arc(&self, collections: Arc<crate::collections::Collections>) {
@@ -983,11 +971,6 @@ impl HudThread {
     /// Unregister a custom raw asset overlay (`FA-15`).
     pub fn unregister_custom_asset(&self, path: impl Into<String>) {
         self.try_send_command(Command::UnregisterCustomAsset(path.into()));
-    }
-
-    /// Configure the dynamic buttons injected into `GameOptionsWindow` (`FA-33` / `AV-01`).
-    pub fn set_escape_menu_buttons(&self, buttons: Vec<(String, String)>) {
-        self.try_send_command(Command::SetEscapeMenuButtons(buttons));
     }
 
     /// Drain pending custom menu events emitted via `cmdOpenHeroCustomEvent` (`BR-01`).
@@ -1374,16 +1357,10 @@ fn run(
             }
             match cmd {
                 Ok(Command::Invoke(name, args)) => {
-                    if name == "onChangedGuiVendorEnabled" {
-                        hud.game().set_vendor_open(vendor_enabled_arg(&args));
-                    }
                     hud.invoke(&name, args);
                     discrete_event = true;
                 }
                 Ok(Command::Function(name, args)) => {
-                    if name == "onChangedGuiVendorEnabled" {
-                        hud.game().set_vendor_open(vendor_enabled_arg(&args));
-                    }
                     hud.invoke_function(&name, args);
                     discrete_event = true;
                 }
@@ -1435,9 +1412,6 @@ fn run(
                 }
                 Ok(Command::Currencies(list)) => {
                     hud.set_currencies(list);
-                }
-                Ok(Command::AbilityTabs(tabs)) => {
-                    hud.set_ability_tabs(tabs);
                 }
                 Ok(Command::Collections(collections)) => {
                     hud.set_collections_arc(collections);
@@ -1615,9 +1589,6 @@ fn run(
                 }
                 Ok(Command::UnregisterCustomAsset(path)) => {
                     hud.unregister_custom_asset(&path);
-                }
-                Ok(Command::SetEscapeMenuButtons(buttons)) => {
-                    hud.set_escape_menu_buttons(buttons);
                 }
                 Ok(Command::ChangeRoot(root)) => {
                     crate::use_root(root);
@@ -1986,15 +1957,6 @@ fn push_custom_events_bounded(
 #[cfg(test)]
 mod vendor_tests {
     use super::*;
-
-    #[test]
-    fn vendor_enabled_arg_parses_bool_and_number_arguments() {
-        assert!(vendor_enabled_arg(&[Value::Bool(true)]));
-        assert!(!vendor_enabled_arg(&[Value::Bool(false)]));
-        assert!(vendor_enabled_arg(&[Value::Number(1.0)]));
-        assert!(!vendor_enabled_arg(&[Value::Number(0.0)]));
-        assert!(!vendor_enabled_arg(&[]));
-    }
 
     #[test]
     fn custom_events_outbox_drops_oldest_beyond_cap() {

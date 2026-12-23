@@ -10,11 +10,12 @@ use flash_hud::panels::ItemEntry;
 use super::super::char_stats::Inputs;
 use super::super::discipline::{self, StyleSheet};
 use super::super::inventory_ui::PlayerInventory;
+use super::super::kit::Tip;
 use super::super::ui_theme;
 use crate::taxi::credits_text;
 
 /// The colour SWTOR rings an item of this quality with.
-pub(super) fn quality_colour(quality: u32) -> Color {
+pub(in crate::flash) fn quality_colour(quality: u32) -> Color {
     match quality {
         1 => Color::srgb_u8(0x00, 0xBE, 0xFF),
         3 => Color::srgb_u8(0x02, 0xAF, 0x02),
@@ -249,31 +250,27 @@ pub(super) fn details(i: &Inputs, force: bool) -> Vec<Detail> {
     out
 }
 
-/// A tooltip: its title and the lines under it.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Tip {
-    pub title: String,
-    pub colour: Color,
-    pub lines: Vec<(String, Color)>,
+/// The tooltip of an item the player has.
+pub(in crate::flash) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, hint: &str) -> Tip {
+    let armour = inventory
+        .item_armor_types
+        .get(&item.id)
+        .map_or("", String::as_str);
+    let worth =
+        i64::from(inventory.sell_value_of(item)) * i64::from(item.stack_count.max(1));
+    let state = Some(inventory.durability_of(item.id));
+    item_tip_with(item, armour, state, ("Sell Price", worth), hint)
 }
 
-impl Tip {
-    pub(super) fn plain(title: impl Into<String>, text: impl Into<String>) -> Self {
-        let text = text.into();
-        Tip {
-            title: title.into(),
-            colour: ui_theme::TEXT_PRIMARY,
-            lines: if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![(text, ui_theme::TEXT_COUNT)]
-            },
-        }
-    }
-}
-
-/// An item's tooltip.
-pub(super) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, hint: &str) -> Tip {
+/// An item's tooltip: its armour type, its durability when it has one, and a
+/// price with its name.
+pub(in crate::flash) fn item_tip_with(
+    item: &ItemEntry,
+    armour: &str,
+    durability: Option<(u32, u32)>,
+    (price, credits): (&str, i64),
+    hint: &str,
+) -> Tip {
     use flash_hud::ext::gets_item::{item_description, slot_display_name};
     let mut lines = Vec::new();
     let mut say = |text: String, colour| {
@@ -282,10 +279,6 @@ pub(super) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, hint: &str
         }
     };
     if let Some(slot) = item.equip_slot {
-        let armour = inventory
-            .item_armor_types
-            .get(&item.id)
-            .map_or("", String::as_str);
         say(
             format!("{} {armour}", slot_display_name(slot))
                 .trim()
@@ -305,18 +298,12 @@ pub(super) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, hint: &str
             ui_theme::TEXT_PRIMARY,
         );
     }
-    if item.equip_slot.is_some() {
-        let (now, most) = inventory.durability_of(item.id);
+    if let (Some(_), Some((now, most))) = (item.equip_slot, durability) {
         say(format!("Durability: {now}/{most}"), ui_theme::TEXT_MUTED);
     }
     say(item_description(item), ui_theme::TEXT_SUCCESS);
     say(
-        format!(
-            "Sell Price: {} credits",
-            credits_text(
-                i64::from(inventory.sell_value_of(item)) * i64::from(item.stack_count.max(1))
-            )
-        ),
+        format!("{price}: {} credits", credits_text(credits)),
         ui_theme::TEXT_MUTED,
     );
     say(hint.to_string(), ui_theme::TEXT_HEADER_CYAN);
@@ -328,7 +315,7 @@ pub(super) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, hint: &str
 }
 
 /// An ability's tooltip.
-pub(super) fn ability_tip(
+pub(in crate::flash) fn ability_tip(
     name: &str,
     description: &str,
     passive: bool,

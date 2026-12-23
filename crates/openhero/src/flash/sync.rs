@@ -1407,7 +1407,8 @@ fn apply_hydra_gui_command(
                 }
                 s if s.contains("codex") => Some("onChangedCodexEnabled"),
                 s if s.contains("ability") || s.contains("abilities") => {
-                    Some("onChangedAbilitiesWindowEnabled")
+                    super::set_abilities_open(overlay, true);
+                    return;
                 }
                 s if s.contains("map") => Some("onChangedWorldMapEnabled"),
                 s if s.contains("guild") => Some("onChangedGuildWindowEnabled"),

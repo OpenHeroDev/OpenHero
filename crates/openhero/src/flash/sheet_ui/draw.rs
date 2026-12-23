@@ -11,9 +11,10 @@ use flash_hud::panels::ItemEntry;
 use super::super::Slot;
 use super::super::alignment::Standing;
 use super::super::inventory_ui::PlayerInventory;
+use super::super::kit::{Left, Middle, Paint, Parent, Right, Tip};
 use super::super::outfitter::{OUTFIT_TO_GEAR, Outfits};
 use super::super::ui_theme::{self, ButtonKind};
-use super::data::{self, Detail, Tip};
+use super::data::{self, Detail};
 use super::layout as at;
 use super::{
     Action, Edge, Floating, List, SheetRoot, SheetState, Side, Tab, Typing, Wheel,
@@ -29,17 +30,6 @@ const GREEN: Color = Color::srgb(0.28, 0.92, 0.36);
 const LIGHT_SIDE: Color = Color::srgb(0.15, 0.50, 0.95);
 const DARK_SIDE: Color = Color::srgb(0.88, 0.16, 0.18);
 const DIM: f32 = 0.45;
-
-type Parent<'a> = ChildSpawnerCommands<'a>;
-
-/// Where a text sits against the point it is given.
-#[derive(Clone, Copy, PartialEq)]
-enum Side3 {
-    Left,
-    Middle,
-    Right,
-}
-use Side3::{Left, Middle, Right};
 
 /// Everything one drawing of the window shows.
 pub(super) struct View<'a> {
@@ -66,13 +56,15 @@ pub(super) struct View<'a> {
     pub standing: Option<(Standing, i64, i64)>,
     pub loadouts: LoadoutState,
     pub companion: CompanionHudState,
-    pub scale: f32,
-    /// The design point at the window's left top corner, and the strip over
-    /// the body.
-    pub left: f32,
-    pub top: f32,
-    pub font: Option<Handle<Font>>,
-    pub bold: Option<Handle<Font>>,
+    pub paint: Paint,
+}
+
+impl std::ops::Deref for View<'_> {
+    type Target = Paint;
+
+    fn deref(&self) -> &Paint {
+        &self.paint
+    }
 }
 
 pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
@@ -92,22 +84,6 @@ pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
             Visibility::Hidden,
         ))
         .id()
-}
-
-/// Puts a tooltip beside the mouse, on the side with more room.
-pub(super) fn place_tip(node: &mut Node, mouse: Vec2, screen: Vec2) {
-    const GAP: f32 = 16.0;
-    let (left, right) = if mouse.x < screen.x * 0.5 {
-        (Val::Px(mouse.x + GAP), Val::Auto)
-    } else {
-        (Val::Auto, Val::Px(screen.x - mouse.x + GAP))
-    };
-    let (top, bottom) = if mouse.y < screen.y * 0.5 {
-        (Val::Px(mouse.y + GAP), Val::Auto)
-    } else {
-        (Val::Auto, Val::Px(screen.y - mouse.y + GAP))
-    };
-    (node.left, node.right, node.top, node.bottom) = (left, right, top, bottom);
 }
 
 pub(super) fn place_ghost(node: &mut Node, mouse: Vec2, scale: f32) {
@@ -254,68 +230,6 @@ impl View<'_> {
 
     // --- Pieces -------------------------------------------------------------
 
-    fn px(&self, n: f32) -> Val {
-        Val::Px(n * self.scale)
-    }
-
-    /// A node at a place of the body.
-    fn place(&self, x: f32, y: f32, w: f32, h: f32) -> Node {
-        Node {
-            position_type: PositionType::Absolute,
-            left: self.px(x - self.left),
-            top: self.px(y + self.top),
-            width: self.px(w),
-            height: self.px(h),
-            ..default()
-        }
-    }
-
-    /// Text with its middle at height `y`, no wider than `width`.
-    #[allow(clippy::too_many_arguments)]
-    fn write(
-        &self,
-        to: &mut Parent,
-        (x, y, width): (f32, f32, f32),
-        side: Side3,
-        text: impl Into<String>,
-        size: f32,
-        tone: Color,
-        bold: bool,
-    ) {
-        let (x, justify) = match side {
-            Left => (x, JustifyContent::FlexStart),
-            Middle => (x - width * 0.5, JustifyContent::Center),
-            Right => (x - width, JustifyContent::FlexEnd),
-        };
-        to.spawn(Node {
-            justify_content: justify,
-            align_items: AlignItems::Center,
-            overflow: Overflow::clip_x(),
-            ..self.place(x, y - 24.0, width, 48.0)
-        })
-        .with_children(|b| {
-            let font = if bold { &self.bold } else { &self.font };
-            b.spawn((
-                Text::new(text),
-                ui_theme::text_font(font.as_ref().or(self.font.as_ref()), size * self.scale),
-                TextColor(tone),
-                TextLayout::no_wrap(),
-            ));
-        });
-    }
-
-    fn text(
-        &self,
-        to: &mut Parent,
-        x: f32,
-        y: f32,
-        text: impl Into<String>,
-        size: f32,
-        tone: Color,
-    ) {
-        self.write(to, (x, y, 420.0), Left, text, size, tone, false);
-    }
-
     /// A heading in spaced capitals over its rule.
     fn heading(&self, to: &mut Parent, x: f32, y: f32, text: &str) {
         to.spawn(Node {
@@ -333,35 +247,6 @@ impl View<'_> {
             ));
         });
         self.rule(to, x, y + 20.0, 212.0);
-    }
-
-    /// A thin line that fades at both ends, with a ring in its middle.
-    fn rule(&self, to: &mut Parent, x: f32, y: f32, width: f32) {
-        self.line(to, x - width * 0.5, y, width);
-        to.spawn((
-            Node {
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::MAX,
-                ..self.place(x - 5.0, y - 5.0, 10.0, 10.0)
-            },
-            BackgroundColor(ui_theme::PANEL_BG),
-            BorderColor::all(ui_theme::TEXT_MUTED),
-        ));
-    }
-
-    fn line(&self, to: &mut Parent, x: f32, y: f32, width: f32) {
-        let clear = ui_theme::TEXT_MUTED.with_alpha(0.0);
-        to.spawn((
-            Node {
-                height: Val::Px(1.0),
-                ..self.place(x, y, width, 1.0)
-            },
-            BackgroundGradient::from(LinearGradient::to_right(vec![
-                ColorStop::percent(clear, 0.0),
-                ColorStop::percent(ui_theme::TEXT_MUTED.with_alpha(0.7), 50.0),
-                ColorStop::percent(clear, 100.0),
-            ])),
-        ));
     }
 
     /// One of SWTOR's small pictures, or nothing when the install lacks it.
@@ -2342,49 +2227,6 @@ impl View<'_> {
             Action::Missing(what) => Tip::plain(what, "OpenHero does not have this yet."),
             _ => return None,
         })
-    }
-
-    pub(super) fn spawn_tip(
-        &self,
-        commands: &mut Commands,
-        tip: &Tip,
-        mouse: Vec2,
-        screen: Vec2,
-    ) -> Entity {
-        let mut node = Node {
-            position_type: PositionType::Absolute,
-            max_width: self.px(330.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: self.px(4.0),
-            padding: UiRect::all(self.px(10.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-            ..default()
-        };
-        place_tip(&mut node, mouse, screen);
-        commands
-            .spawn((
-                Floating,
-                node,
-                BackgroundColor(ui_theme::INPUT_BG),
-                BorderColor::all(ui_theme::BORDER_ACCENT),
-                GlobalZIndex(31),
-            ))
-            .with_children(|t| {
-                t.spawn((
-                    Text::new(tip.title.as_str()),
-                    ui_theme::text_font(self.font.as_ref(), 15.0 * self.scale),
-                    TextColor(tip.colour),
-                ));
-                for (line, tone) in &tip.lines {
-                    t.spawn((
-                        Text::new(line.as_str()),
-                        ui_theme::text_font(self.font.as_ref(), 12.5 * self.scale),
-                        TextColor(*tone),
-                    ));
-                }
-            })
-            .id()
     }
 
     /// The icon a drag carries inside the window. Outside it, the HUD draws

@@ -1207,10 +1207,7 @@ fn poll_control(
                             true
                         }
                         "abilities" | "ability_page" => {
-                            o.thread.invoke(
-                                "onChangedAbilityPageEnabled",
-                                vec![flash_hud::Value::Bool(open)],
-                            );
+                            crate::flash::set_abilities_open(o, open);
                             true
                         }
                         "layout" | "layout_editor" => {

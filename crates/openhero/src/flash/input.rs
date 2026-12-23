@@ -144,9 +144,9 @@ pub(super) fn pointer(
         && picker.is_none()
         && enemy_list.is_none()
         && !overlay.typing()
-        // The character sheet and the bag leave the keys to the game, as
-        // SWTOR's own do.
-        && !overlay.windows.any_custom_open_besides(&super::sheet_ui::IDS);
+        // SWTOR's own windows, rebuilt, leave the keys to the game, as
+        // the movies do.
+        && !overlay.windows.any_custom_open_besides(&super::game_windows::GAME_KEY_IDS);
     // Keys a test script pressed while a field has the focus went to the
     // field, as typed ones do: none waits to run later.
     if overlay.typing()
@@ -205,12 +205,7 @@ pub(super) fn pointer(
             }
         }
         if keys.just_pressed(KeyCode::KeyP) {
-            overlay.abilities_open = !overlay.abilities_open;
-            let open = overlay.abilities_open;
-            overlay.open_panel("onChangedAbilityPageEnabled", vec![Value::Bool(open)]);
-            if overlay.abilities_open {
-                schedule_sync(&mut overlay);
-            }
+            super::game_windows::toggle(&mut overlay, super::game_windows::Win::Abilities);
         }
         if keys.just_pressed(KeyCode::F9) {
             overlay.layout_editor_open = !overlay.layout_editor_open;
@@ -314,8 +309,12 @@ pub(super) fn pointer(
         .into_iter()
         .any(|id| o.windows.is_open(id) && super::docks::modern_window_covers(o, id, nx, ny));
     let in_sheet_dock = !modal_open && super::sheet_ui::covers(o, nx, ny);
-    let in_dock =
-        in_menubar_dock || in_issue_dock || in_char_select_play_dock || in_modern_dock || in_sheet_dock;
+    let in_dock = in_menubar_dock
+        || in_issue_dock
+        || in_char_select_play_dock
+        || in_modern_dock
+        || in_sheet_dock
+        || super::game_windows::covers(o, nx, ny);
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -426,7 +425,7 @@ pub(super) fn pointer(
     }
     // The world gets the mouse back once every button is up.
     // Nor does it get a drag that began in the character sheet or the bag.
-    game.hud_pointer = over || o.sheet_drag;
+    game.hud_pointer = over || o.sheet_drag || o.panel_drag;
     if !mouse.pressed(MouseButton::Left)
         && !mouse.pressed(MouseButton::Right)
         && !mouse.pressed(MouseButton::Middle)
@@ -441,15 +440,10 @@ pub(super) fn reconcile_shipped_windows(
     g: &crate::Game,
     taxi_open: bool,
     elevator_open: bool,
-    vendor_open: bool,
     rewards_open: bool,
 ) {
     o.windows
-        .reconcile_shipped_escape("__shipped:game_options", o.game_options_open);
-    o.windows
         .reconcile_shipped_escape("__shipped:prefs", g.flash_prefs_open);
-    o.windows
-        .reconcile_shipped_escape("__shipped:abilities", o.abilities_open);
     o.windows
         .reconcile_shipped_escape("__shipped:mission_log", o.mission_log_open);
     o.windows
@@ -466,8 +460,6 @@ pub(super) fn reconcile_shipped_windows(
     o.windows
         .reconcile_shipped_escape("__shipped:elevator", elevator_open);
     o.windows
-        .reconcile_shipped_escape("__shipped:vendor", vendor_open);
-    o.windows
         .reconcile_shipped_escape("__shipped:pending_rewards", rewards_open);
 }
 
@@ -478,26 +470,22 @@ pub(super) fn window_open(
     mut game: ResMut<crate::Game>,
     taxi: Option<Res<crate::taxi::TaxiWindow>>,
     elevator: Option<Res<crate::elevators::ElevatorWindow>>,
-    vendor: Option<Res<super::vendor::VendorSession>>,
     rewards: Option<Res<super::mission_reward::PendingRewards>>,
 ) {
     let taxi_open = taxi.is_some();
     let elevator_open = elevator.is_some();
-    let vendor_open = vendor.is_some_and(|v| v.open);
     let rewards_open = rewards.is_some_and(|r| r.window_open);
     {
         let o = &mut *overlay;
         let g = &*game;
-        reconcile_shipped_windows(o, g, taxi_open, elevator_open, vendor_open, rewards_open);
+        reconcile_shipped_windows(o, g, taxi_open, elevator_open, rewards_open);
     }
     let o = &*overlay;
     let open = o.windows.any_frees_cursor()
-        || o.game_options_open
         || o.char_sheet_open
         || o.inventory_open
         || o.mission_log_open
         || o.death_window_open
-        || o.abilities_open
         || o.map_open
         || o.galaxy_map_open
         || o.layout_editor_open
@@ -506,7 +494,6 @@ pub(super) fn window_open(
         || o.loot_open
         || taxi_open
         || elevator_open
-        || vendor_open
         || rewards_open;
     if game.flash_window_open != open {
         game.flash_window_open = open;
@@ -523,7 +510,6 @@ pub(super) fn escape(
     mut game: ResMut<crate::Game>,
     taxi: Option<Res<crate::taxi::TaxiWindow>>,
     elevator: Option<Res<crate::elevators::ElevatorWindow>>,
-    mut vendor: Option<ResMut<super::vendor::VendorSession>>,
     mut pending_rewards: Option<ResMut<super::mission_reward::PendingRewards>>,
     mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
     picker: Option<Res<viewer::chooser::Picker>>,
@@ -547,9 +533,8 @@ pub(super) fn escape(
     let g = &mut *game;
     let taxi_open = taxi.is_some();
     let elevator_open = elevator.is_some();
-    let vendor_open = vendor.as_deref().is_some_and(|v| v.open);
     let rewards_open = pending_rewards.as_deref().is_some_and(|r| r.window_open);
-    reconcile_shipped_windows(o, g, taxi_open, elevator_open, vendor_open, rewards_open);
+    reconcile_shipped_windows(o, g, taxi_open, elevator_open, rewards_open);
 
     // A modal custom menu with `close_on_escape: false` blocks Escape fallthrough.
     if o.windows.has_blocking_modal() {
@@ -558,21 +543,11 @@ pub(super) fn escape(
 
     if let Some(top_id) = o.windows.pop_topmost_escape() {
         match top_id.as_str() {
-            "__shipped:game_options" => {
-                o.game_options_open = false;
-                o.thread
-                    .invoke("onChangedGameOptionsEnabled", vec![Value::Bool(false)]);
-            }
             "__shipped:prefs" => {
                 g.flash_prefs_open = false;
                 o.prefs_open = false;
                 o.thread
                     .invoke("onChangedPreferencesWindowEnabled", vec![Value::Bool(false)]);
-            }
-            "__shipped:abilities" => {
-                o.abilities_open = false;
-                o.thread
-                    .invoke("onChangedAbilityPageEnabled", vec![Value::Bool(false)]);
             }
             "__shipped:mission_log" => {
                 o.mission_log_open = false;
@@ -609,11 +584,6 @@ pub(super) fn escape(
             "__shipped:elevator" => {
                 crate::elevators::shut_window(o);
             }
-            "__shipped:vendor" => {
-                if let Some(ref mut v) = vendor {
-                    v.close(&o.thread);
-                }
-            }
             "__shipped:pending_rewards" => {
                 if let Some(ref mut pr) = pending_rewards {
                     pr.dismiss(&o.thread);
@@ -649,10 +619,10 @@ pub(super) fn escape(
         g.queued.push(play::Intent::SetTarget(None));
         return;
     }
-    o.game_options_open = true;
-    o.windows.push_escape("__shipped:game_options");
-    o.thread
-        .invoke("onChangedGameOptionsEnabled", vec![Value::Bool(true)]);
+    if crate::charselect::active() || g.creating {
+        return;
+    }
+    super::game_windows::set_open(o, super::game_windows::Win::Escape, true);
 }
 
 /// Forward keyboard, character (`CharEvent`), and clipboard (`Ctrl+V`/`C`/`X`/`A`)
@@ -753,7 +723,7 @@ pub(super) fn forward_keyboard(
         }
         let focus_active = overlay.typing()
             || game.flash_prefs_open
-            || overlay.windows.any_custom_open_besides(&super::sheet_ui::IDS);
+            || overlay.windows.any_custom_open_besides(&super::game_windows::GAME_KEY_IDS);
         let desc = bevy_key_to_ruffle(ev.key_code).filter(|_| {
             focus_active
                 || matches!(

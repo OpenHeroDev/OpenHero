@@ -1515,10 +1515,9 @@ pub(super) fn drain_hud_commands(
                     _ => String::new(),
                 };
                 match closed_window_toggle(&key) {
-                    // SWTOR's own movies for these two stay closed: the
-                    // windows are `sheet_ui`'s.
-                    Some("char_sheet" | "inventory") => {}
-                    Some("abilities") => o.abilities_open = false,
+                    // SWTOR's own movies for these stay closed: the windows
+                    // are `sheet_ui`'s and `game_windows`'.
+                    Some("char_sheet" | "inventory" | "abilities") => {}
                     Some("mission_log") => o.mission_log_open = false,
                     Some("ship") => o.ship_open = false,
                     Some("crew_skills") => o.crew_skills_open = false,
@@ -1582,14 +1581,7 @@ pub(super) fn drain_hud_commands(
                 inventory.sort_bag(order.max(0.0) as u32);
             }
             ("cmdToggleAbilitiesWindow", _) => {
-                o.abilities_open = !o.abilities_open;
-                o.open_panel(
-                    "onChangedAbilityPageEnabled",
-                    vec![Value::Bool(o.abilities_open)],
-                );
-                if o.abilities_open {
-                    o.schedule_panel_sync();
-                }
+                super::game_windows::toggle(o, super::game_windows::Win::Abilities);
             }
             ("cmdInventoryWindowOpened", _) => {
                 super::sheet_ui::set_open(o, super::sheet_ui::Which::Inventory, true);
@@ -1721,8 +1713,8 @@ pub(super) fn drain_hud_commands(
                     }
                 }
             }
-            // A window of the movie's own opened (1) or closed (2): the game
-            // options (5) and the preferences (2), so Escape knows them.
+            // A window of the movie's own opened (1) or closed (2): the
+            // preferences (2), so Escape knows it.
             ("cmdWindowStatusCallback", _) => {
                 let number = |i: usize| match args.get(i) {
                     Some(Value::Number(n)) => *n as i64,
@@ -1730,12 +1722,11 @@ pub(super) fn drain_hud_commands(
                 };
                 let open = number(1) == 1;
                 match number(0) {
-                    5 => o.game_options_open = open,
                     2 => {
                         o.prefs_open = open;
                         game.flash_prefs_open = open;
                         if open {
-                            o.game_options_open = false;
+                            super::close_escape_menu(o);
                         }
                     }
                     _ => {}
@@ -1854,14 +1845,7 @@ pub(super) fn drain_hud_commands(
                         super::sheet_ui::toggle(o, super::sheet_ui::Which::Inventory);
                     }
                     "abilities" => {
-                        o.abilities_open = !o.abilities_open;
-                        o.open_panel(
-                            "onChangedAbilityPageEnabled",
-                            vec![Value::Bool(o.abilities_open)],
-                        );
-                        if o.abilities_open {
-                            o.schedule_panel_sync();
-                        }
+                        super::game_windows::toggle(o, super::game_windows::Win::Abilities);
                     }
                     "mission_log" => {
                         o.mission_log_open = !o.mission_log_open;

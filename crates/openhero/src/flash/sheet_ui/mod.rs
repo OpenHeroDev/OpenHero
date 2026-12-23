@@ -6,7 +6,7 @@
 //! ([`Overlay::local_commands`]), so both kinds of window have one set of
 //! rules (`commands::drain_hud_commands`).
 
-mod data;
+pub(super) mod data;
 mod draw;
 mod layout;
 
@@ -26,9 +26,10 @@ use flash_hud::hsl_enums as con;
 use super::docks::{modern_window_covers, modern_window_dock_frac, modern_window_shell_spec_at};
 use super::inventory_ui::PlayerInventory;
 use super::outfitter::Outfits;
-use super::{Feed, Overlay, ui_theme};
+use super::{Feed, Overlay, game_windows, ui_theme};
 use crate::portrait::VirtualRoomState;
-use data::{Styles, StylesKey, Tip};
+use super::kit::{self, Paint, Tip};
+use data::{Styles, StylesKey};
 pub(crate) use layout::STRIP_INSETS;
 
 /// The frames' custom menu ids.
@@ -37,7 +38,7 @@ pub(crate) const INVENTORY_ID: &str = "openhero_inventory";
 pub(crate) const IDS: [&str; 2] = [CHARACTER_ID, INVENTORY_ID];
 
 /// The small pictures cut from SWTOR's atlases.
-const SPRITES: &str = include_str!("../../../../../data/ui/sheet_icons.txt");
+pub(super) const SPRITES: &str = include_str!("../../../../../data/ui/sheet_icons.txt");
 
 /// How far the mouse goes with the button held before an icon comes along,
 /// in physical pixels.
@@ -90,7 +91,7 @@ pub(crate) fn shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<M
 }
 
 /// The HUD stage's size in its own units.
-fn stage(o: &Overlay) -> Vec2 {
+pub(super) fn stage(o: &Overlay) -> Vec2 {
     let scale = o.scale_factor.max(0.1) as f32;
     Vec2::new(o.frame_size.0.max(1) as f32, o.frame_size.1.max(1) as f32) / scale
 }
@@ -312,6 +313,8 @@ pub(crate) struct SheetState {
     pressed: Option<(Drag, Vec2)>,
     drag: Option<Drag>,
     dropped_on_hud: Option<Instant>,
+    /// The bag slot under the mouse, for a drag that began in another window.
+    pub(super) bag_slot: Option<u32>,
     /// The preview has been asked for at this window's size.
     preview: bool,
     /// The loadout picked in the list.
@@ -332,6 +335,13 @@ impl SheetState {
 
     fn styles(&self) -> Option<&Styles> {
         self.styles.as_ref().map(|(_, s)| s)
+    }
+
+    /// Lets the HUD's own dragger drop its icon on what is under the mouse.
+    pub(super) fn drop_on_hud(&mut self, o: &Overlay) {
+        o.thread
+            .call("as.Dragger", "onConversionIconButtonReleaseOutside", vec![]);
+        self.dropped_on_hud = Some(Instant::now());
     }
 
     /// Lets go of what the mouse and the keyboard hold.
@@ -376,7 +386,11 @@ pub(crate) struct Nodes<'w, 's> {
     root: Query<
         'w,
         's,
-        (&'static mut Node, &'static mut Visibility),
+        (
+            &'static mut Node,
+            &'static mut Visibility,
+            &'static mut GlobalZIndex,
+        ),
         (With<SheetRoot>, Without<Floating>),
     >,
     floating: Query<'w, 's, &'static mut Node, (With<Floating>, Without<SheetRoot>)>,
@@ -493,6 +507,7 @@ pub(super) fn update(
         state.details = false;
         state.search.clear();
         state.first.clear();
+        state.bag_slot = None;
     }
     if !open {
         hands.typed.clear();
@@ -527,14 +542,14 @@ pub(super) fn update(
         .then(|| modern_window_dock_frac(o, which.id()))
         .flatten();
     let Some(place) = dock else {
-        if let Ok((_, mut shown)) = nodes.root.get_mut(root) {
+        if let Ok((_, mut shown, _)) = nodes.root.get_mut(root) {
             shown.set_if_neq(Visibility::Hidden);
         }
         state.let_go(&mut commands, o);
         hands.typed.clear();
         return;
     };
-    if let Ok((mut node, mut shown)) = nodes.root.get_mut(root) {
+    if let Ok((mut node, mut shown, mut z)) = nodes.root.get_mut(root) {
         let want = Node {
             left: Val::Percent(place[0] * 100.0),
             top: Val::Percent(place[1] * 100.0),
@@ -544,6 +559,7 @@ pub(super) fn update(
         };
         node.set_if_neq(want);
         shown.set_if_neq(Visibility::Visible);
+        z.set_if_neq(GlobalZIndex(game_windows::height(o, which.id())));
     }
 
     let ui = facts.ui_scale.0.max(0.1);
@@ -578,13 +594,19 @@ pub(super) fn update(
     let over = |node: &ComputedNode, at: &UiGlobalTransform| {
         cursor.is_some_and(|c| node.contains_point(*at, c))
     };
+    // The window on top there, of those that are not Flash.
+    let top = game_windows::cursor_part(window).and_then(|at| game_windows::on_top(o, at));
     let hovered = nodes
         .actions
         .iter()
-        .filter(|(_, node, at, _, _)| over(node, at))
+        .filter(|(_, node, at, _, _)| top == Some(which.id()) && over(node, at))
         .max_by_key(|(_, _, _, stack, _)| stack.0)
         .map(|(entity, _, _, _, action)| (entity, *action));
     let hot = hovered.map(|h| h.1);
+    state.bag_slot = match hot {
+        Some(Action::Bag(slot)) => Some(slot),
+        _ => None,
+    };
     for (entity, edge, mut border) in &mut nodes.edges {
         let lit = hovered.is_some_and(|h| h.0 == entity) && state.drag.is_none();
         border.set_if_neq(BorderColor::all(if lit {
@@ -609,6 +631,7 @@ pub(super) fn update(
             state.sort_menu = false;
         }
         if let (Some(action), Some(at)) = (hot, cursor) {
+            o.windows.set_focused(which.id(), true);
             state.pressed = draggable(action, o, &inventory, &facts.feed).map(|d| (d, at));
             match action {
                 Action::Preview => state.turning = Some(at),
@@ -673,7 +696,7 @@ pub(super) fn update(
         state.tracking = None;
         state.held = None;
         if let Some(drag) = state.drag.take() {
-            drop_icon(&drag, hot, state, o);
+            drop_icon(&drag, hot, top, state, o);
         }
     }
     o.sheet_drag = state.drag.is_some() || state.turning.is_some();
@@ -778,15 +801,17 @@ pub(super) fn update(
         standing,
         loadouts,
         companion,
-        scale,
-        left: if which == Which::Character {
-            0.0
-        } else {
-            layout::SIDE_LEFT
+        paint: Paint {
+            scale,
+            left: if which == Which::Character {
+                0.0
+            } else {
+                layout::SIDE_LEFT
+            },
+            top: strip / scale,
+            font: facts.font.as_deref().and_then(|f| f.0.clone()),
+            bold: facts.bold.as_deref().and_then(|f| f.0.clone()),
         },
-        top: strip / scale,
-        font: facts.font.as_deref().and_then(|f| f.0.clone()),
-        bold: facts.bold.as_deref().and_then(|f| f.0.clone()),
     };
     let now = view.fingerprint();
     let tip = (view.state.drag.is_none() && !hands.mouse.pressed(left))
@@ -817,13 +842,13 @@ pub(super) fn update(
             commands.entity(entity).despawn();
         }
         if let (Some(tip), Some(at)) = (tip, at) {
-            let entity = view.spawn_tip(&mut commands, &tip, at, logical);
+            let entity = view.spawn_tip(&mut commands, Floating, &tip, at, logical);
             view.state.tip = Some((tip, entity));
         }
     } else if let (Some((_, entity)), Some(at)) = (&view.state.tip, at)
         && let Ok(mut node) = nodes.floating.get_mut(*entity)
     {
-        draw::place_tip(&mut node, at, logical);
+        kit::place_tip(&mut node, at, logical);
     }
     match (&view.state.drag, view.state.ghost, at) {
         (Some(drag), None, Some(at)) => {
@@ -903,16 +928,27 @@ fn target(from: u32, hot: Option<Action>) -> Option<(u32, u32)> {
 }
 
 /// The button came up with an icon in hand.
-fn drop_icon(drag: &Drag, hot: Option<Action>, state: &mut SheetState, o: &mut Overlay) {
+fn drop_icon(
+    drag: &Drag,
+    hot: Option<Action>,
+    top: Option<&str>,
+    state: &mut SheetState,
+    o: &mut Overlay,
+) {
     if let Some((slot, panel)) = target(drag.from, hot) {
         send(o, "cmdDragIconEnd", vec![number(slot), number(panel)]);
-    } else if hot.is_some() {
+    } else if top == Some(game_windows::VENDOR_ID) && drag.from == con::CON_DRAGGER_INVENTORY {
+        // Sold, as by SWTOR's own vendor window.
+        send(
+            o,
+            "cmdDragIconEnd",
+            vec![number(-1.0), number(con::CON_DRAGGER_VENDOR_SALE)],
+        );
+    } else if hot.is_some() || top.is_some() {
         send(o, "cmdDragIconClear", vec![]);
     } else if o.thread.cursor_over() {
         // The HUD's own dragger drops it on what is under the mouse.
-        o.thread
-            .call("as.Dragger", "onConversionIconButtonReleaseOutside", vec![]);
-        state.dropped_on_hud = Some(Instant::now());
+        state.drop_on_hud(o);
     } else if drag.from == con::CON_DRAGGER_ABILITY_PANEL {
         send(o, "cmdDragIconClear", vec![]);
     } else {

@@ -94,68 +94,6 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         "getsAbilityOnEquip" => {
             Value::String(ab().map_or_else(String::new, |a| a.on_equip.clone()))
         }
-        // `AbilitiesList` (`ui_hud.swf` sprite 20769) tab and ability list queries.
-        "getsAbilityTabNames" => {
-            let tabs = game.ability_tabs();
-            let mut out = Vec::with_capacity(tabs.len() * 6);
-            for tab in tabs {
-                out.push(Value::Number(f64::from(tab.id)));
-                out.push(Value::String(tab.label));
-                out.push(Value::Number(0.0)); // abilityType
-                out.push(Value::Null); // favoriteCallback
-                out.push(Value::Null); // unfavoriteCallback
-                out.push(Value::Null); // isAllFavoritedCallback
-            }
-            Value::List(out)
-        }
-        "getsAbilityListByTab" => {
-            let want_tab = arg_u32(args, 0).unwrap_or(1);
-            let tabs = game.ability_tabs();
-            let tab = tabs
-                .iter()
-                .find(|t| t.id == want_tab)
-                .or_else(|| tabs.first());
-            let Some(tab) = tab else {
-                return Some(Value::List(Vec::new()));
-            };
-            let mut out = Vec::with_capacity(tab.ability_ids.len() * 14);
-            for (idx, &ab_id) in tab.ability_ids.iter().enumerate() {
-                let ab_info = game.ability_arc(ab_id);
-                let timer_id = if game.timer(ab_id).is_some()
-                    || ab_info
-                        .as_ref()
-                        .is_some_and(|a| a.cooldown > 0.0 || a.gcd > 0.0)
-                {
-                    f64::from(ab_id)
-                } else {
-                    0.0
-                };
-                let charge_timer_id = if ab_info
-                    .as_ref()
-                    .is_some_and(|a| a.cooldown_charge > 0.0)
-                {
-                    f64::from(ab_id)
-                } else {
-                    0.0
-                };
-                let is_auto_cast = ab_info.as_ref().is_some_and(|a| a.is_auto_cast);
-                out.push(Value::Number(idx as f64));
-                out.push(Value::Number(crate::hsl_enums::ICONBUTTONID_TYPE_ABILITY));
-                out.push(Value::Number(f64::from(ab_id)));
-                out.push(Value::Number(0.0)); // range state
-                out.push(Value::Bool(false)); // isInUse
-                out.push(Value::Number(timer_id)); // timer id
-                out.push(Value::Number(charge_timer_id)); // timerChargeID
-                out.push(Value::Number(0.0)); // quantity
-                out.push(Value::Number(0.0)); // maxQuantity
-                out.push(Value::Number(0.0)); // containerID
-                out.push(Value::Number(1.0)); // rank
-                out.push(Value::Bool(false)); // isQueued
-                out.push(Value::Bool(is_auto_cast)); // isAutoCastOn
-                out.push(Value::Number(1.0)); // owner id
-            }
-            Value::List(out)
-        }
         // `IconButtonIdBase.updateIBData` hands this to
         // `IconButtonIdAbility.parseData(data, 1)`, which reads from the
         // second value on: the ability's id, then a quick slot's range
@@ -204,11 +142,10 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::game::{Ability, GameData, Timer};
-    use crate::panels::AbilityTabEntry;
     use std::time::{Duration, Instant};
 
     #[test]
-    fn gets_ability_icon_data_and_list_by_tab_return_live_timer_and_charge_state() {
+    fn gets_ability_icon_data_returns_live_timer_and_charge_state() {
         let dir = std::env::temp_dir().join("openhero_gets_ability_live_test");
         let _ = std::fs::create_dir_all(dir.join("Assets"));
         let install = tor_vfs::Install::open(&dir).expect("empty test install");
@@ -245,11 +182,7 @@ mod tests {
                 duration: 15.0,
             }),
         );
-        game.set_ability_tabs(vec![AbilityTabEntry {
-            id: 1,
-            label: "Jedi Knight".into(),
-            ability_ids: vec![42],
-        }]);
+
 
         assert_eq!(
             handle(&game, "getsAbilityGlobalCooldownDuration", &[Value::Number(42.0)]),
@@ -277,15 +210,5 @@ mod tests {
         assert_eq!(icon_data[4], Value::Number(42.0)); // live timerID
         assert_eq!(icon_data[5], Value::Number(42.0)); // live timerChargeID
         assert_eq!(icon_data[11], Value::Bool(true)); // live isAutoCastOn
-
-        let Some(Value::List(tab_list)) =
-            handle(&game, "getsAbilityListByTab", &[Value::Number(1.0)])
-        else {
-            panic!("expected list from getsAbilityListByTab");
-        };
-        assert_eq!(tab_list.len(), 14);
-        assert_eq!(tab_list[5], Value::Number(42.0)); // timerID
-        assert_eq!(tab_list[6], Value::Number(42.0)); // timerChargeID
-        assert_eq!(tab_list[12], Value::Bool(true)); // isAutoCastOn
     }
 }

@@ -272,11 +272,12 @@ fn drawn(state: &mut SheetState, companion_active: bool) -> Vec<(Rect, Option<Ac
             active: companion_active,
             ..Default::default()
         },
-        scale: 1.0,
-        left: if character { 0.0 } else { layout::SIDE_LEFT },
-        top: if character { layout::STRIP } else { 0.0 },
-        font: None,
-        bold: None,
+        paint: Paint {
+            scale: 1.0,
+            left: if character { 0.0 } else { layout::SIDE_LEFT },
+            top: if character { layout::STRIP } else { 0.0 },
+            ..default()
+        },
     };
     let before = view.fingerprint();
     assert_eq!(before, view.fingerprint());

@@ -1,5 +1,5 @@
 //! Production custom Flash menus (`openhero_mod_manager`, `openhero_wardrobe`),
-//! dynamic Escape menu buttons, `ModUiBridge` integration, and `PreferencesWindow`
+//! `ModUiBridge` integration, and `PreferencesWindow`
 //! `OptionPageProvider` integration.
 
 use std::collections::BTreeMap;
@@ -20,6 +20,7 @@ use flash_hud::options::{
 
 use super::Overlay;
 use super::docks::modern_window_shell_spec_at;
+use super::game_windows::{ABILITIES_ID, ESCAPE_ID, VENDOR_ID};
 use super::wardrobe_ui::{WARDROBE_ID, shell_spec as wardrobe_shell_spec};
 
 pub(crate) const MOD_MANAGER_ID: &str = "openhero_mod_manager";
@@ -37,6 +38,13 @@ pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> O
         WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
         super::sheet_ui::CHARACTER_ID | super::sheet_ui::INVENTORY_ID => {
             super::sheet_ui::shell_spec(id, saved_position)
+        }
+        ESCAPE_ID | ABILITIES_ID | VENDOR_ID => {
+            let mut spec = super::game_windows::shell_spec(id)?;
+            if let Some([x, y]) = saved_position {
+                spec.anchor = MenuAnchor::top_left(x, y);
+            }
+            Some(spec)
         }
         SAVE_GAME_ID => Some(modern_window_shell_spec_at(
             SAVE_GAME_ID,
@@ -478,7 +486,7 @@ pub(crate) struct CustomMenusState {
     pub mod_bridge: ModUiBridge,
 }
 
-const BUILTIN_DOCKED_IDS: [&str; 7] = [
+const BUILTIN_DOCKED_IDS: [&str; 10] = [
     WARDROBE_ID,
     super::sheet_ui::CHARACTER_ID,
     super::sheet_ui::INVENTORY_ID,
@@ -486,6 +494,9 @@ const BUILTIN_DOCKED_IDS: [&str; 7] = [
     LOAD_GAME_ID,
     TRAVEL_ID,
     SPAWNER_ID,
+    ESCAPE_ID,
+    ABILITIES_ID,
+    VENDOR_ID,
 ];
 
 pub(crate) fn is_builtin_custom_menu(id: &str) -> bool {
@@ -517,20 +528,14 @@ fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
 /// Toggles a built-in custom menu from the menubar or Escape menu.
 pub(crate) fn toggle_builtin_menu(o: &mut Overlay, id: &str) {
     ensure_registered(o, None);
-    if o.game_options_open {
-        super::close_game_options(o);
-        o.windows.remove_escape("__shipped:game_options");
-    }
+    super::close_escape_menu(o);
     o.windows.toggle(id, &o.thread);
 }
 
 /// Opens a built-in custom menu if it is not already open.
 pub(crate) fn open_builtin_menu(o: &mut Overlay, id: &str) {
     ensure_registered(o, None);
-    if o.game_options_open {
-        super::close_game_options(o);
-        o.windows.remove_escape("__shipped:game_options");
-    }
+    super::close_escape_menu(o);
     if !o.windows.is_open(id) {
         o.windows.toggle(id, &o.thread);
     } else {
@@ -570,7 +575,7 @@ fn flush_mod_bridge_commands(o: &mut Overlay, bridge: &mut ModUiBridge) {
     }
 }
 
-/// Syncs dynamic Escape-menu buttons once and drains custom menu events every frame.
+/// Registers the built-in menus once and drains custom menu events every frame.
 pub(super) fn sync_and_drain(
     mut overlay: ResMut<Overlay>,
     mut state: ResMut<CustomMenusState>,
@@ -579,25 +584,11 @@ pub(super) fn sync_and_drain(
     if !state.initialized {
         state.initialized = true;
         ensure_registered(o, Some(&state));
-        o.thread.set_escape_menu_buttons(vec![
-            ("save".to_string(), "SAVE GAME".to_string()),
-            ("load".to_string(), "LOAD GAME".to_string()),
-            (MOD_MANAGER_ID.to_string(), "MOD MANAGER".to_string()),
-            // The movie's own Log Out, renamed.
-            ("logout".to_string(), "EXIT TO MAIN MENU".to_string()),
-        ]);
     }
 
     flush_mod_bridge_commands(o, &mut state.mod_bridge);
 
     for ev in o.thread.drain_custom_menu_events() {
-        if ev.menu_id == "game_options"
-            && ev.widget_id == MOD_MANAGER_ID
-            && ev.kind == CustomMenuEventKind::Click
-        {
-            toggle_builtin_menu(o, MOD_MANAGER_ID);
-            continue;
-        }
         if BUILTIN_DOCKED_IDS.contains(&ev.menu_id.as_str()) {
             if ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close" {
                 o.thread.set_custom_menu_visible(&ev.menu_id, false);

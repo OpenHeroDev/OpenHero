@@ -24,10 +24,12 @@ mod discipline;
 pub(crate) mod docks;
 mod flytext_ui;
 mod galaxy_map_ui;
+pub(crate) mod game_windows;
 mod graphics_opts;
 mod holocom;
 pub(crate) mod input;
 pub(crate) mod inventory_ui;
+mod kit;
 mod loot_ui;
 #[cfg(test)]
 mod live_trace_tests;
@@ -58,18 +60,14 @@ use maps::AreaMapCache;
 pub(crate) use maps::{redraw_maps, show_taxi_map};
 pub(crate) use render::{GameUiFont, change_root};
 
-/// Whether the Escape menu (`GameOptions`) is currently open.
-pub(crate) fn game_options_open(overlay: &Overlay) -> bool {
-    overlay.game_options_open
+/// Closes the Escape menu.
+pub(crate) fn close_escape_menu(overlay: &mut Overlay) {
+    game_windows::set_open(overlay, game_windows::Win::Escape, false);
 }
 
-/// Closes the Escape menu (`GameOptions`) and notifies the Flash HUD.
-pub(crate) fn close_game_options(overlay: &mut Overlay) {
-    if std::mem::take(&mut overlay.game_options_open) {
-        overlay
-            .thread
-            .invoke("onChangedGameOptionsEnabled", vec![flash_hud::Value::Bool(false)]);
-    }
+/// Opens or closes the Abilities window.
+pub(crate) fn set_abilities_open(overlay: &mut Overlay, open: bool) {
+    game_windows::set_open(overlay, game_windows::Win::Abilities, open);
 }
 use render::{
     FontLibrarySwf, SharedHudGpuBridge, SharedRenderGpu, apply_game_ui_font,
@@ -832,6 +830,10 @@ pub(crate) struct Overlay {
     pub(super) sheet_typing: bool,
     /// An icon is being dragged from the character sheet or the bag.
     pub(super) sheet_drag: bool,
+    /// The same for the Abilities and vendor windows: a text box takes the
+    /// keys, and an icon is being dragged.
+    pub(super) panel_typing: bool,
+    pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,
     /// Commands the docked Bevy windows send, in SWTOR's own form. They run
@@ -854,9 +856,6 @@ pub(crate) struct Overlay {
     /// The ids of the items the loot window shows: a `cmdUseItem` on one
     /// takes it rather than using a bag item.
     pub(super) loot_window_items: Vec<u32>,
-    /// SWTOR's game options (the Escape menu: Quit Game, Logout, ...).
-    pub(super) game_options_open: bool,
-    pub(super) abilities_open: bool,
     pub(super) map_open: bool,
     /// The whole HUD shows the galaxy map ([`galaxy_map_ui`]).
     pub(super) galaxy_map_open: bool,
@@ -939,15 +938,20 @@ impl Overlay {
         self.panel_sync_follow_up = Some(now + std::time::Duration::from_millis(350));
     }
 
-    /// Whether a Flash modal (game options, dialog, or defeat window) is open
-    /// above docked Bevy panels.
+    /// Whether the Escape menu, a conversation or the defeat window hides the
+    /// docked Bevy panels.
     pub(crate) fn modal_open(&self) -> bool {
-        self.game_options_open || self.last_dialog_active || self.death_window_open
+        self.windows.is_open(game_windows::ESCAPE_ID)
+            || self.last_dialog_active
+            || self.death_window_open
     }
 
     /// Whether a text field of the HUD or the wardrobe takes the keys.
     pub(crate) fn typing(&self) -> bool {
-        self.wardrobe_typing || self.sheet_typing || self.thread.text_focused()
+        self.wardrobe_typing
+            || self.sheet_typing
+            || self.panel_typing
+            || self.thread.text_focused()
     }
 
     /// Open or close a HUD panel once its data has been sent, so the window's
@@ -961,8 +965,8 @@ impl Overlay {
     fn close_panels_for_galaxy_map(&mut self) {
         sheet_ui::set_open(self, sheet_ui::Which::Character, false);
         sheet_ui::set_open(self, sheet_ui::Which::Inventory, false);
+        game_windows::set_open(self, game_windows::Win::Abilities, false);
         for (open, event) in [
-            (&mut self.abilities_open, "onChangedAbilityPageEnabled"),
             (&mut self.mission_log_open, "onChangedMissionLogEnabled"),
             (&mut self.map_open, "showWorldMap"),
             (&mut self.ship_open, "onChangedShipSheetEnabled"),
@@ -1029,6 +1033,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
             .init_resource::<sheet_ui::SheetState>()
+            .init_resource::<game_windows::WindowsState>()
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<galaxy_map_ui::GalaxyMapState>()
             .init_resource::<custom_menus::CustomMenusState>()
@@ -1091,6 +1096,7 @@ impl Plugin for FlashHudPlugin {
                     wardrobe::drive,
                     wardrobe_ui::update,
                     sheet_ui::update,
+                    game_windows::update,
                     outfitter::sync,
                     worn_look::redress,
                 )

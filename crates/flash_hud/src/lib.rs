@@ -789,11 +789,8 @@ const PANEL_FIXUP_PATIENCE: Duration = Duration::from_secs(4);
 
 /// SWTOR's HUD, playing.
 /// The panels that build a window of their own, and the event that opens each.
-static PANEL_EVENTS: [(&str, &str); 5] = [
-    ("onChangedCharacterSheetEnabled", "character sheet"),
-    ("onChangedGuiInventoryEnabled", "inventory"),
+static PANEL_EVENTS: [(&str, &str); 2] = [
     ("onChangedMissionLogEnabled", "mission log"),
-    ("onChangedAbilityPageEnabled", "abilities"),
     ("showWorldMap", "world map"),
 ];
 
@@ -879,9 +876,6 @@ pub struct FlashHud {
     /// First `Player` mutex poison error observed on this instance, surfaced to
     /// `HudThread::status().failed`.
     poison_error: Option<String>,
-    /// One-shot trigger to inject `GameOptions` save buttons after
-    /// `onChangedGameOptionsEnabled(true)` is dispatched.
-    inject_game_options_pending: bool,
     /// Dynamic stage quality tracking (RP-01): lowers MSAA during continuous
     /// motion when `OPENHERO_HUD_QUALITY` is not explicitly set.
     quality_overridden: bool,
@@ -892,8 +886,6 @@ pub struct FlashHud {
     custom_menu_host_preloaded: bool,
     /// Visible custom menu bounding rectangles for lock-free hit-testing (`IN-02`).
     custom_menu_rects: HashMap<String, WindowHitRect>,
-    /// Dynamic Escape-menu buttons (`(id, label)`) injected into `GameOptionsWindow`.
-    escape_menu_buttons: Vec<(String, String)>,
 }
 
 /// How long held mouse input waits for the host's `setDragger`.
@@ -1242,17 +1234,12 @@ impl FlashHud {
             custom_functions_ready,
             tracker_stale: false,
             poison_error: None,
-            inject_game_options_pending: false,
             quality_overridden,
             motion_frames: 0,
             last_motion_at: Instant::now(),
             low_quality_active: false,
             custom_menu_host_preloaded: false,
             custom_menu_rects: HashMap::new(),
-            escape_menu_buttons: vec![
-                ("save".to_string(), "SAVE GAME".to_string()),
-                ("load".to_string(), "LOAD GAME".to_string()),
-            ],
         })
     }
 }
@@ -1455,22 +1442,6 @@ impl FlashHud {
         self.game.unregister_custom_asset(path);
     }
 
-    /// Configure the dynamic buttons injected into `GameOptionsWindow` (`FA-33` / `AV-01`).
-    pub fn set_escape_menu_buttons(&mut self, buttons: Vec<(String, String)>) {
-        self.escape_menu_buttons = buttons;
-        if self.stage == Stage::Ready
-            && self
-                .get(
-                    "_global.as.UI.Window.GameOptionsWindow.GameOptions.m_gameOptions",
-                    "m_loaded",
-                )
-                .as_deref()
-                == Some("Bool(true)")
-        {
-            self.inject_game_options_pending = true;
-        }
-    }
-
     /// Drain pending custom menu events emitted via `cmdOpenHeroCustomEvent` (`BR-01`).
     pub fn drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent> {
         let events = self.bridge.borrow_mut().drain_custom_menu_events();
@@ -1656,25 +1627,6 @@ impl FlashHud {
                     player.mutate_with_update_context(ruffle_core::external::bind_holocom_buttons);
                 if bound > 0 {
                     eprintln!("SWTOR HUD holocom: {bound} call button(s) ready");
-                }
-            }
-            if self.inject_game_options_pending {
-                let buttons = self.escape_menu_buttons.clone();
-                let injected =
-                    if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
-                    {
-                        if !buttons.is_empty() {
-                            player.inject_game_options_buttons(&buttons)
-                        } else {
-                            player.mutate_with_update_context(
-                                ruffle_core::external::inject_game_options_save_buttons,
-                            )
-                        }
-                    } else {
-                        false
-                    };
-                if injected {
-                    self.inject_game_options_pending = false;
                 }
             }
             // For a stretch of time rather than for a number of ticks: the
@@ -2331,10 +2283,6 @@ impl FlashHud {
         self.game.set_currencies(list);
     }
 
-    pub fn set_ability_tabs(&self, tabs: Vec<panels::AbilityTabEntry>) {
-        self.game.set_ability_tabs(tabs);
-    }
-
     pub fn set_collections_arc(&self, collections: Arc<collections::Collections>) {
         self.game.set_collections_arc(collections);
     }
@@ -2743,10 +2691,6 @@ impl FlashHud {
         {
             self.start_panel_fixup();
         }
-        if name == "onChangedGameOptionsEnabled" && matches!(args.first(), Some(Value::Bool(true)))
-        {
-            self.inject_game_options_pending = true;
-        }
         let dragger = name == "setDragger";
         self.call_now(
             INVOKES,
@@ -2773,11 +2717,6 @@ impl FlashHud {
     }
 
     fn call_now(&mut self, path: &str, method: &str, args: Vec<Value>) -> Option<Value> {
-        if method == "onChangedGameOptionsEnabled"
-            && matches!(args.first(), Some(Value::Bool(true)))
-        {
-            self.inject_game_options_pending = true;
-        }
         if matches!(args.first(), Some(Value::Bool(true)))
             && let Some(label) = panel_label(method)
         {
@@ -2880,7 +2819,7 @@ impl FlashHud {
         }
     }
 
-    /// The four panels build their window and load their content movie the
+    /// These panels build their window and load their content movie the
     /// first time they open, which leaves an empty window for about a quarter
     /// of a second. Opening each one for a frame while the movie is still
     /// settling builds it while nothing is being drawn, so the first real open
