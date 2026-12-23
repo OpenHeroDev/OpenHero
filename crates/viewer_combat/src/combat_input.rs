@@ -4004,6 +4004,70 @@ impl sim::Sight for CollisionSight {
     }
 }
 
+/// How many squares of ground one route search may look at. The far side of
+/// a large building is about 300 away.
+const ROUTE_EXPANSIONS: usize = 600;
+/// Searches running at once.
+const ROUTE_SEARCHES: usize = 2;
+
+/// Finished route searches by unit, and how many are still running.
+#[derive(Default)]
+struct RouteResults {
+    running: std::sync::atomic::AtomicUsize,
+    done: std::sync::Mutex<std::collections::HashMap<EntityId, Option<Vec<[i32; 3]>>>>,
+}
+
+/// The area's collision as the sim's route finder. A search over a dense
+/// area takes longer than a frame (up to about a millisecond per square), so
+/// each runs in the background.
+struct CollisionRoutes {
+    collision: std::sync::Weak<viewer::collision::Collision>,
+    body: viewer::collision::Body,
+    results: std::sync::Arc<RouteResults>,
+}
+
+impl sim::route::Routes for CollisionRoutes {
+    fn request(&self, who: EntityId, from: [i32; 3], to: [i32; 3]) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.results.running.load(Ordering::Relaxed) >= ROUTE_SEARCHES {
+            return false;
+        }
+        if let Ok(mut done) = self.results.done.lock() {
+            done.remove(&who);
+        }
+        self.results.running.fetch_add(1, Ordering::Relaxed);
+        let (collision, body, results) =
+            (self.collision.clone(), self.body, self.results.clone());
+        bevy::tasks::AsyncComputeTaskPool::get()
+            .spawn(async move {
+                let way = collision.upgrade().and_then(|c| {
+                    c.find_path(
+                        &body,
+                        bevy_to_area(to_bevy(from)),
+                        bevy_to_area(to_bevy(to)),
+                        ROUTE_EXPANSIONS,
+                    )
+                });
+                let points = way.map(|points| {
+                    points
+                        .into_iter()
+                        .map(|p| viewer::from_bevy(area_to_bevy(p)).map(|x| x.round() as i32))
+                        .collect()
+                });
+                if let Ok(mut done) = results.done.lock() {
+                    done.insert(who, points);
+                }
+                results.running.fetch_sub(1, Ordering::Relaxed);
+            })
+            .detach();
+        true
+    }
+
+    fn take(&self, who: EntityId) -> Option<Option<Vec<[i32; 3]>>> {
+        self.results.done.lock().ok()?.remove(&who)
+    }
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
@@ -4250,6 +4314,14 @@ pub fn step(
         sim::SightHook::new(CollisionSight(std::sync::Arc::downgrade(
             &walk.collision,
         )))
+    });
+    static ROUTES: std::sync::OnceLock<std::sync::Arc<RouteResults>> = std::sync::OnceLock::new();
+    g.world.routes = (!walk.collision.is_empty()).then(|| {
+        sim::route::RouteHook::new(CollisionRoutes {
+            collision: std::sync::Arc::downgrade(&walk.collision),
+            body: walk.body,
+            results: ROUTES.get_or_init(Default::default).clone(),
+        })
     });
     g.world.step(&intents);
     let casting_or_channeling = g

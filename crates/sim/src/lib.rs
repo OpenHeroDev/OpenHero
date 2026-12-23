@@ -36,6 +36,7 @@ pub mod factions;
 pub mod pop;
 pub mod progression;
 pub mod quests;
+pub mod route;
 pub mod reaction;
 pub mod resolve;
 pub mod stealth;
@@ -1006,6 +1007,8 @@ pub struct Unit {
     pub off_balance_until: Ms,
     /// Off-Balance immunity expiry timestamp (15000ms window after Off-Balance).
     pub off_balance_immune_until: Ms,
+    /// Its way around what stands between it and where it is walking.
+    pub route: route::Route,
 }
 
 impl Unit {
@@ -1101,6 +1104,7 @@ impl Unit {
             heavy_charge_started_at: None,
             off_balance_until: 0,
             off_balance_immune_until: 0,
+            route: route::Route::default(),
         }
     }
     /// The damage the unit strikes `def` for: its own amount where it has
@@ -1532,6 +1536,8 @@ pub struct World {
     pub rules: Rules,
     /// The area's line-of-sight test, when one is installed.
     pub sight: Option<SightHook>,
+    /// The area's route finder, when one is installed.
+    pub routes: Option<route::RouteHook>,
     /// Deterministic faction attitude, opposition, and defense matrix.
     pub factions: FactionMatrix,
     /// Every roll comes from here, in a fixed order: same seed and same

@@ -5,7 +5,7 @@
 //! never pulls a fight the owner has not started, and fights according to its
 //! chosen [`CompanionRole`] and [`CompanionStance`].
 
-use crate::ai::{AggroGrid, LOS_CACHE_MS, facing_toward, pick_flank_deg, step_toward_or_flank, threshold_allows};
+use crate::ai::{AggroGrid, LOS_CACHE_MS, facing_toward, pick_flank_deg, step_toward, step_toward_or_flank, threshold_allows};
 use crate::companions::CompanionRole;
 use crate::{Alignment, World, dist2, isqrt};
 use play::{AbilityId, Aim, EntityId};
@@ -586,6 +586,11 @@ fn move_with_cached_path(
         (false, None, wp)
     };
 
+    let blocked = needs_replan.then_some(los_blocked);
+    if let Some(to) = crate::route::heading(w, id, position, goal, blocked, speed) {
+        step_toward(w, grid, id, position, to, speed);
+        return;
+    }
     step_toward_or_flank(w, grid, id, position, waypoint, speed, los_blocked, flank_deg);
 }
 

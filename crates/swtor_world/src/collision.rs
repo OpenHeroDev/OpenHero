@@ -1169,7 +1169,7 @@ impl Collision {
     }
 
     /// Whether `p` is below the terrain's surface, as inside a cave.
-    fn under_terrain(&self, p: V3) -> bool {
+    pub fn under_terrain(&self, p: V3) -> bool {
         self.terrain_height_at(p)
             .is_some_and(|(y, _)| p.y < y - UNDER_TERRAIN)
     }

@@ -743,7 +743,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                     .is_none()
             {
                 let speed = w.speed_of(id);
-                step_toward(w, grid, id, position, home, speed);
+                let to = crate::route::heading(w, id, position, home, None, speed).unwrap_or(home);
+                step_toward(w, grid, id, position, to, speed);
                 return;
             }
         } else {
@@ -811,7 +812,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
         if let Some((goal, step_speed)) = patrol_step {
             let speed = step_speed.unwrap_or_else(|| w.speed_of(id));
-            step_toward(w, grid, id, position, goal, speed);
+            let to = crate::route::heading(w, id, position, goal, None, speed).unwrap_or(goal);
+            step_toward(w, grid, id, position, to, speed);
         }
         return;
     };
@@ -1052,8 +1054,16 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     w.scratch.tier_candidates = tier_candidates;
     let speed = w.speed_of(id);
     let approach = (reach * 85 / 100).max(50);
-    if dist2(position, goal) > (approach as i64).pow(2) {
-        step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
+    // Inside its reach but with something in the way, it walks on until it
+    // sees its target.
+    if los_blocked || dist2(position, goal) > (approach as i64).pow(2) {
+        if let Some(to) =
+            crate::route::heading(w, id, position, goal, Some(los_blocked), speed)
+        {
+            step_toward(w, grid, id, position, to, speed);
+        } else {
+            step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
+        }
     } else {
         nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
     }
@@ -1320,7 +1330,7 @@ fn nudge_apart_in_melee(
     }
 }
 
-fn step_toward(
+pub(crate) fn step_toward(
     w: &mut World,
     grid: Option<&AggroGrid>,
     id: EntityId,
