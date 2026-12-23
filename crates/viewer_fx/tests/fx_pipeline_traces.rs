@@ -1912,3 +1912,117 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
     }
 }
 
+/// Uses every ability of the eight classes once, with its hit, ends its
+/// animation, and waits. No effect of a finished attack may stay in the air.
+///
+/// It takes one ability in eight. `OPENHERO_TRACE_SHARD=0` to `7` picks which,
+/// so eight runs side by side cover every ability.
+#[test]
+fn trace_10_no_finished_attack_leaves_an_effect() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let classes = [
+        "sith_inquisitor", "sith_warrior", "bounty_hunter", "agent", "jedi_knight",
+        "jedi_consular", "smuggler", "trooper", "flurry",
+    ];
+    let mut names: Vec<String> = Vec::new();
+    for class in classes {
+        names.extend(env.catalog.names_starting_with(&format!("abl.{class}.")));
+    }
+    names.sort();
+    names.dedup();
+    let shard: usize = std::env::var("OPENHERO_TRACE_SHARD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let names: Vec<String> = names.into_iter().skip(shard).step_by(8).collect();
+    let mut used = 0;
+    let mut left: Vec<String> = Vec::new();
+    for (batch, chunk) in names.chunks(60).enumerate() {
+        let mut app = build_fx_app(env.install.clone());
+        spawn_camera(&mut app, Vec3::new(4.0, 3.0, -4.0));
+        let mut casters = Vec::new();
+        for (i, name) in chunk.iter().enumerate() {
+            let plans = load_ability_plans(env, &env.humanoid_table, name, "Saber");
+            if plans.iter().all(|p| p.effects.iter().all(Option::is_none)) {
+                continue;
+            }
+            let id = ability_id(name);
+            set_ability_scripts(id, plans);
+            let base = 20_000 + (batch * 200 + i * 2) as u32;
+            let (caster, target) = (EntityId(base), EntityId(base + 1));
+            let x = (i % 10) as f32 * 2.0;
+            spawn_actor(&mut app, caster, Vec3::new(x, 1.0, 0.0));
+            spawn_actor(&mut app, target, Vec3::new(x, 1.0, 8.0));
+            casters.push((caster, target, id, name.clone()));
+        }
+        used += casters.len();
+        let cue = |app: &mut App, on_hit: bool| {
+            for &(caster, target, ability, _) in &casters {
+                app.world_mut().resource_mut::<FxCues>().0.push(FxCue {
+                    caster,
+                    target: Some(target),
+                    ability,
+                    on_hit,
+                    ground_pos: Some(Vec3::new(0.0, 0.0, 8.0)),
+                    result: None,
+                    part: HitPart::Whole,
+                });
+            }
+        };
+        let run = |app: &mut App, seconds: f32| {
+            for _ in 0..(seconds * 30.0) as usize {
+                step_app(app, 1.0 / 30.0);
+            }
+        };
+        for &(caster, _, ability, _) in &casters {
+            caster_action_started(caster, ability);
+        }
+        cue(&mut app, false);
+        run(&mut app, 0.3);
+        let notes: Vec<u32> = (1..=130).collect();
+        for &(caster, ..) in &casters {
+            push_body_notes(caster, &notes);
+        }
+        run(&mut app, 0.5);
+        cue(&mut app, true);
+        run(&mut app, 0.7);
+        for &(caster, ..) in &casters {
+            caster_action_finished(caster, false);
+        }
+        // The longest time limit these effects set for themselves is 30 seconds.
+        run(&mut app, 31.0);
+        let world = app.world_mut();
+        let mut q = world.query::<&FxInstance>();
+        for inst in q.iter(world) {
+            let name = casters
+                .iter()
+                .find(|(c, t, ..)| *c == inst.caster_id() || *t == inst.caster_id())
+                .map_or("?", |c| c.3.as_str());
+            left.push(format!("{name}: {} age {:.1}", inst.spec_name(), inst.age()));
+        }
+        let mut shown = world
+            .query_filtered::<(Entity, &GlobalTransform, &Visibility), (With<FxNode>, With<Mesh3d>)>();
+        let loose: Vec<(Entity, Vec3)> = shown
+            .iter(world)
+            .filter(|(_, _, v)| **v == Visibility::Visible)
+            .map(|(e, g, _)| (e, g.translation()))
+            .collect();
+        for (e, at) in loose {
+            let parts: Vec<String> = world
+                .inspect_entity(e)
+                .unwrap()
+                .map(|c| c.name().shortname().to_string())
+                .filter(|n| n.contains("Fx") || n.contains("Material") || n == "ChildOf")
+                .collect();
+            let near = &casters[((at.x / 2.0).round().clamp(0.0, 9.0) as usize).min(casters.len() - 1)].3;
+            left.push(format!("batch {batch} at {at:.1?} (column of {near}): {parts:?}"));
+        }
+    }
+    eprintln!("[trace 10] {used} abilities used, {} effects left", left.len());
+    for l in &left {
+        eprintln!("[trace 10]   {l}");
+    }
+    assert!(used > 100);
+    assert!(left.is_empty(), "{} effects never ended", left.len());
+}

@@ -1516,8 +1516,30 @@ struct EffectParts {
     ability: play::AbilityId,
 }
 
+/// Removes the meshes a particle system drew into when the system goes. An
+/// effect that is stopped at once removes its systems without letting them
+/// finish, and those meshes would otherwise stay in the air for good.
+fn remove_drawn_meshes(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    let Some(sys) = world.get::<FxParticleSystem>(ctx.entity) else {
+        return;
+    };
+    let drawn: Vec<Entity> = sys
+        .model
+        .iter()
+        .flat_map(|m| m.slots.iter().filter_map(|s| s.batch_entity))
+        .chain(sys.trail.as_ref().map(|t| t.entity))
+        .collect();
+    for e in drawn {
+        world.commands().entity(e).try_despawn();
+    }
+}
+
 /// An emitter node's particle system.
 #[derive(Component)]
+#[component(on_remove = remove_drawn_meshes)]
 pub struct FxParticleSystem {
     sim: EmitterSim,
     /// The emitter's scene node.
