@@ -3930,48 +3930,36 @@ pub fn dress_unit(
         (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
-    let (weapons, ranged_color) = if weapon_record == "staff:red" {
-        (
-            swtor_world::appearance::WeaponMeshes {
-                melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
-                melee_fx_spec: Some("all_lightsaber_dynamic".into()),
-                melee_hue: Some("RED".into()),
-                melee_weapon_color: Some("red".into()),
-                ..Default::default()
-            },
-            None,
-        )
-    } else if weapon_record == "staff:blue" {
-        (
-            swtor_world::appearance::WeaponMeshes {
-                melee: Some("/resources/art/dynamic/weapon/model/dualsaber_high01_a01_v01.gr2".into()),
-                melee_fx_spec: Some("all_lightsaber_dynamic".into()),
-                melee_hue: Some("BLUE".into()),
-                melee_weapon_color: Some("blue".into()),
-                ..Default::default()
-            },
-            None,
-        )
-    } else if weapon_record == "cannon" {
-        (
-            swtor_world::appearance::WeaponMeshes {
-                ranged: Some(
-                    "/resources/art/dynamic/weapon/model/assaultcannon_high01_a01_v01.gr2".into(),
-                ),
-                ..Default::default()
-            },
-            None,
-        )
-    } else if weapon_record == "sniper" {
-        (
-            swtor_world::appearance::WeaponMeshes {
-                ranged: Some(
-                    "/resources/art/dynamic/weapon/model/rifle_sniperhigh01_a01_v01.gr2".into(),
-                ),
-                ..Default::default()
-            },
-            None,
-        )
+    // A loadout without an item of its own holds a stand-in: a model, and the
+    // origin-story item of its kind, whose sound and holster it takes.
+    let stand_in = |model: &str, item: &str, hue: Option<&str>| {
+        let mut w = swtor_world::appearance::WeaponMeshes::default();
+        let item = catalog.id_by_name(install, &format!("itm.custom.vanity.origin_story.weapons.{item}"));
+        let sound = item.and_then(|i| {
+            swtor_world::appearance::weapon_sound_type_from_item(install, catalog, i)
+        });
+        let stow = item.and_then(|i| {
+            swtor_world::appearance::weapon_stow_from_item(install, catalog, i, false)
+        });
+        let path = Some(format!("/resources/art/dynamic/weapon/model/{model}.gr2"));
+        if let Some(hue) = hue {
+            w.melee = path;
+            w.melee_fx_spec = Some("all_lightsaber_dynamic".into());
+            w.melee_hue = Some(hue.to_ascii_uppercase());
+            w.melee_weapon_color = Some(hue.into());
+            w.melee_sound_type = sound;
+            w.melee_stow = stow;
+        } else {
+            w.ranged = path;
+            w.ranged_sound_type = sound;
+            w.ranged_stow = stow;
+        }
+        (w, None)
+    };
+    let (weapons, ranged_color) = if let Some((_, model, item, hue)) =
+        STAND_INS.iter().find(|s| s.0 == weapon_record)
+    {
+        stand_in(model, item, *hue)
     } else {
         let (dual, rec_name) = match weapon_record.strip_prefix("dual:") {
             Some(r) => (true, r),
@@ -8511,9 +8499,41 @@ pub fn load_gesture_clip(
     loaded
 }
 
+/// The weapons a loadout holds when the character has no item of the kind. Each
+/// has its loadout name, its model, the origin-story item whose sound and
+/// holster it takes, and its blade's colour.
+const STAND_INS: [(&str, &str, &str, Option<&str>); 4] = [
+    ("staff:red", "dualsaber_high01_a01_v01", "mainhand_polesaber_korriban", Some("red")),
+    ("staff:blue", "dualsaber_high01_a01_v01", "mainhand_polesaber_tython", Some("blue")),
+    ("cannon", "assaultcannon_high01_a01_v01", "mainhand_cannon_ord_tro", None),
+    ("sniper", "rifle_sniperhigh01_a01_v01", "mainhand_redblade_rifle_sniper", None),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_every_stand_in_weapon_has_a_sound_and_a_holster() {
+        use swtor_world::appearance::{weapon_sound_type_from_item, weapon_stow_from_item};
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).unwrap());
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        for (name, model, item, _) in STAND_INS {
+            let item = format!("itm.custom.vanity.origin_story.weapons.{item}");
+            let id = catalog
+                .id_by_name(&install, &item)
+                .unwrap_or_else(|| panic!("{name}: no {item}"));
+            assert!(weapon_sound_type_from_item(&install, &catalog, id).is_some(), "{name} is silent");
+            assert!(weapon_stow_from_item(&install, &catalog, id, false).is_some(), "{name} has no holster");
+            assert!(
+                install.read(&format!("/resources/art/dynamic/weapon/model/{model}.gr2")).is_some(),
+                "{name}: no model"
+            );
+        }
+    }
 
     #[test]
     fn only_a_moving_player_uses_the_walk_clip() {

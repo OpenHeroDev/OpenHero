@@ -28,6 +28,8 @@ This specification defines the observable dynamic character assembly, texture at
 - Combat appearance scripts (`epp`) gate outcome-specific sounds (such as lightsaber clashes and blaster deflections) using `IfEffResult` and `IfDeathBlow` step conditions so they play only on matching combat outcomes.
 - Active lightsaber blades trigger ignition, extinguishing, and distance-attenuated looping hum audio, while paired saberlocks trigger clash impact and looping saberlock audio that stops cleanly when the lock ends or either fighter is incapacitated or defeated.
 - Locomotion footsteps, landings, armor foley, bodyfalls, and weapon handling sounds trigger from each clip's discrete event tracks.
+- A dual saber swings with both hands and is only a main-hand weapon. The left-hand swing sounds therefore use the main-hand weapon's sound type when there is no off-hand weapon.
+
 ## Stowed Weapons
 
 - The table `itmAppearanceDatatable` says where each weapon hangs out of combat. `itmBoneName` names the socket, and `itmOffhandBoneName` names another one for the off hand.

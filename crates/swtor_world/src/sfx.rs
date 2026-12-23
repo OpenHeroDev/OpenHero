@@ -930,7 +930,9 @@ impl ItemSoundTypes {
         if let Some(st) = melee {
             out.extend(self.weapon_switches(st, false, false));
         }
-        if let Some(st) = melee_offhand {
+        // A dual saber swings with the left hand too, and it is the main-hand
+        // weapon.
+        if let Some(st) = melee_offhand.or(melee) {
             out.extend(self.weapon_switches(st, false, true));
         }
         if let Some(st) = ranged {
@@ -1375,6 +1377,43 @@ mod tests {
         assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_u), vec![vec![s_default]]);
         // Empty switches fall back to default_switch.
         assert_eq!(banks.event("play_weapon_melee_righthand_swing_normal"), vec![vec![s_default]]);
+    }
+
+    #[test]
+    fn live_dual_sabers_have_a_left_hand_swing() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("open install"));
+        let catalog = crate::catalog::PrototypeCatalog::new(&install);
+        let banks = SoundBanks::load_from_install(install.clone()).expect("load_from_install");
+        let sound_types = ItemSoundTypes::load(&install, &catalog);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut silent = 0;
+        for (_, _, fields) in catalog.records_starting_with(&install, "itm.") {
+            let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+            let Some(st) = rec.sound_type.filter(|_| {
+                rec.weapon_appearance_spec
+                    .is_some_and(|s| s.contains("dualsaber") || s.contains("polesaber"))
+            }) else {
+                continue;
+            };
+            if !seen.insert(st.clone()) {
+                continue;
+            }
+            let count = |event: &str, sw: &[(u32, u32)]| {
+                banks.event_with_switches(event, sw).into_iter().flatten().count()
+            };
+            let sw = sound_types.switches_for_weapons(Some(&st), None, None, None);
+            let right = count("play_weapon_melee_righthand_swing_normal", &sw);
+            let left = count("play_weapon_melee_lefthand_swing_normal", &sw);
+            let main_only = sound_types.weapon_switches(&st, false, false);
+            let before = count("play_weapon_melee_lefthand_swing_normal", &main_only);
+            println!("DUAL {st}: right {right}, left {left}, left without its switch {before}");
+            silent += usize::from(right == 0 || left == 0);
+        }
+        assert!(!seen.is_empty(), "no dual saber item was read");
+        assert_eq!(silent, 0, "a dual saber has no swing for one hand");
     }
 
     #[test]
