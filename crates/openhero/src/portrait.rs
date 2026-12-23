@@ -214,9 +214,8 @@ pub struct Portraits {
     pub companion_capture_gen: u64,
 }
 
-/// Shows the preview's picture on Bevy UI. A plain image node cannot: the
-/// character shaders keep their bloom amount in the picture's alpha, which
-/// would leave only the parts that glow.
+/// Shows the preview's picture on Bevy UI. A plain image node cannot: glows
+/// add light without adding to the picture's alpha, so they would be lost.
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct PreviewPicture {
     #[texture(0)]

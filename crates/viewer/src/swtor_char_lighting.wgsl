@@ -1937,7 +1937,9 @@ fn swtor_spec_bloom(
 ///  + (spec_bloom + bloomParams.x * emissive_bloom) * alphaAsBloomAmount.x`.
 ///
 /// For alpha-blended materials (`AlphaMode::Blend`, etc.), preserves `opacity`
-/// so hardware alpha blending remains intact.
+/// so hardware alpha blending remains intact. A character preview has no
+/// bloom pass, and the HUD draws its picture over a window: there the alpha of
+/// a solid surface is its coverage.
 fn swtor_output_bloom_alpha(
     material_flags: u32,
     opacity: f32,
@@ -1952,6 +1954,9 @@ fn swtor_output_bloom_alpha(
     let alpha_mode_bits = (material_flags >> 29u) & 7u;
     if alpha_mode_bits >= 2u {
         return opacity;
+    }
+    if swtor_preview_view() {
+        return 1.0;
     }
     let mask = alpha_as_bloom_amount.y * min(opacity, diffuse_alpha_max)
         + (spec_bloom + lighting.bloom_params.x * emissive_bloom) * alpha_as_bloom_amount.x;

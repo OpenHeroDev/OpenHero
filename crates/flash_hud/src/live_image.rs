@@ -3,8 +3,8 @@
 //! the movie's bitmap textures, as Scaleform shows a render target the game
 //! draws: no copy back to the CPU and no upload, every frame the HUD draws.
 //!
-//! The host's picture is an `Rgba8UnormSrgb` render target whose texels the
-//! character shaders leave with their own data in alpha. The pass reads its
+//! The host's picture is an `Rgba8UnormSrgb` render target whose alpha holds
+//! the character's coverage, but not that of its glows. The pass reads its
 //! encoded bytes through an `Rgba8Unorm` view (the host makes the texture
 //! with that view format), covers every texel that is not the clear colour
 //! (alpha 1, as the copy-back path did) and writes premultiplied bytes into
@@ -53,8 +53,9 @@ var src_sampler: sampler;
 @fragment
 fn fs_main(in: Out) -> @location(0) vec4<f32> {
     let c = textureSample(src_tex, src_sampler, in.uv);
-    // Any texel that is not the clear colour (black) is the character.
-    let covered = any(c.rgb > vec3<f32>(0.0));
+    // Any texel that is not the clear colour (black, alpha 0) is the
+    // character. A black surface has its coverage in alpha.
+    let covered = any(c > vec4<f32>(0.0));
     return select(vec4<f32>(0.0), vec4<f32>(c.rgb, 1.0), covered);
 }
 "#;

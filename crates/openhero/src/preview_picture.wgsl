@@ -1,7 +1,7 @@
-// The character preview on Bevy UI. The character shaders keep their bloom
-// amount in the picture's alpha, so its alpha is not coverage: every texel
-// that is not the clear colour (black) is drawn solid, as
-// `flash_hud::live_image` does for the HUD's own previews.
+// The character preview on Bevy UI. In a preview the character shaders write
+// their coverage into the picture's alpha (`swtor_output_bloom_alpha`), so
+// black hair and dark cloth are as solid as the rest. A glow adds light and no
+// coverage, so its brightness counts instead.
 #import bevy_ui::ui_vertex_output::UiVertexOutput
 
 @group(1) @binding(0) var picture: texture_2d<f32>;
@@ -11,6 +11,8 @@
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let c = textureSample(picture, picture_sampler, in.uv);
     let peak = max(c.r, max(c.g, c.b));
-    let alpha = smoothstep(0.002, 0.035, peak);
-    return vec4<f32>(c.rgb, alpha);
+    let alpha = max(c.a, smoothstep(0.002, 0.035, peak));
+    // The picture was drawn over black, so its colour already holds the
+    // coverage; the blend multiplies by it once more.
+    return vec4<f32>(c.rgb / max(alpha, 0.001), alpha);
 }
