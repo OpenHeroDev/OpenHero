@@ -16,11 +16,13 @@
 //! - Alt+Enter toggles between windowed and borderless fullscreen.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bevy::app::MainScheduleOrder;
-use bevy::ecs::schedule::ScheduleLabel;
+use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
+use bevy::render::pipelined_rendering::RenderExtractApp;
 use bevy::window::{
     MonitorSelection, PresentMode, PrimaryWindow, VideoModeSelection, WindowMode,
     WindowResizeConstraints,
@@ -217,9 +219,35 @@ impl Display {
     }
 }
 
-/// Schedule that sleeps at the end of a frame when `Display::frame_limit` is set.
+/// Schedule that works out when the next frame is due, at the end of a frame,
+/// when `Display::frame_limit` is set.
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct Pace;
+
+/// Schedule of `RenderExtractApp`. It runs after a frame has gone to the
+/// render thread and before the next frame's window events are read.
+#[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+struct BeforeInput;
+
+/// When the next frame may start. The main world and `RenderExtractApp` hold
+/// the same value.
+#[derive(Resource, Clone, Default)]
+struct NextFrame(Arc<Mutex<Option<Instant>>>);
+
+impl NextFrame {
+    fn set(&self, due: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = due;
+    }
+
+    fn take(&self) -> Option<Instant> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// Present when `BeforeInput` does the frame limit's wait. Without a render
+/// thread there is no such schedule, and `pace` waits itself.
+#[derive(Resource)]
+struct WaitsBeforeInput;
 
 #[derive(Resource)]
 struct Trial {
@@ -228,9 +256,6 @@ struct Trial {
     frames: u32,
     active: bool,
 }
-
-#[derive(Resource, Default)]
-struct LastFrame(Option<Instant>);
 
 /// Applies `Display` changes, toggles borderless with Alt+Enter, paces the
 /// frame rate, and clears `display.trial` once the window has settled.
@@ -252,7 +277,7 @@ impl Plugin for DisplayPlugin {
             frames: 0,
             active,
         })
-        .init_resource::<LastFrame>()
+        .init_resource::<NextFrame>()
         .add_systems(
             Update,
             (alt_enter, apply_display, settle_trial)
@@ -263,6 +288,24 @@ impl Plugin for DisplayPlugin {
 
         let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
         order.insert_after(Last, Pace);
+    }
+
+    fn finish(&self, app: &mut App) {
+        let next = app.world().resource::<NextFrame>().clone();
+        let Some(extract) = app.get_sub_app_mut(RenderExtractApp) else {
+            return;
+        };
+        extract.update_schedule = Some(BeforeInput.intern());
+        extract
+            .insert_resource(next)
+            .add_systems(BeforeInput, wait_before_input);
+        // The wait has to happen on the main thread. The multithreaded
+        // executor would run it as a pool task, which the render thread can
+        // pick up and sleep in, and that holds back the frame it is drawing.
+        extract.edit_schedule(BeforeInput, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        app.insert_resource(WaitsBeforeInput);
     }
 }
 
@@ -311,20 +354,49 @@ fn remove_trial(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-fn pace(display: Res<Display>, mut last: ResMut<LastFrame>) {
+/// Works out when the next frame is due under the frame limit. The wait
+/// itself happens in `wait_before_input`, so the finished frame goes to the
+/// render thread at once and the next frame reads fresh input.
+fn pace(
+    display: Res<Display>,
+    next: Res<NextFrame>,
+    waits_before_input: Option<Res<WaitsBeforeInput>>,
+    mut last_due: Local<Option<Instant>>,
+) {
     let Some(limit) = display.frame_limit.filter(|&v| v > 0) else {
-        last.0 = Some(Instant::now());
+        *last_due = None;
+        next.set(None);
         return;
     };
-    let budget = Duration::from_secs_f64(1.0 / f64::from(limit));
-    let now = Instant::now();
-    if let Some(prev) = last.0 {
-        let elapsed = now.saturating_duration_since(prev);
-        if let Some(remaining) = budget.checked_sub(elapsed) {
-            std::thread::sleep(remaining);
-        }
+    let period = Duration::from_secs_f64(1.0 / f64::from(limit));
+    let due = next_due(*last_due, Instant::now(), period);
+    *last_due = Some(due);
+    if waits_before_input.is_some() {
+        next.set(Some(due));
+    } else {
+        sleep_until(due);
     }
-    last.0 = Some(Instant::now());
+}
+
+/// When the next frame is due, one `period` after the last one was. A frame
+/// that is more than a whole period late starts the count again from `now`,
+/// so a long stall is not followed by a burst of unlimited frames.
+fn next_due(last: Option<Instant>, now: Instant, period: Duration) -> Instant {
+    let due = last.map_or(now, |last| last + period);
+    if due + period <= now { now } else { due }
+}
+
+fn wait_before_input(next: Res<NextFrame>) {
+    if let Some(due) = next.take() {
+        sleep_until(due);
+    }
+}
+
+fn sleep_until(due: Instant) {
+    let wait = due.saturating_duration_since(Instant::now());
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
+    }
 }
 
 #[cfg(test)]
@@ -348,5 +420,43 @@ mod tests {
         assert_eq!(size_named("1280x720"), Some(UVec2::new(1280, 720)));
         assert_eq!(size_named("0x720"), None);
         assert_eq!(size_named("wide"), None);
+    }
+
+    #[test]
+    fn next_due_keeps_the_rate_and_restarts_after_a_stall() {
+        let period = Duration::from_millis(10);
+        let start = Instant::now();
+        assert_eq!(next_due(None, start, period), start);
+        let early = start + Duration::from_millis(4);
+        assert_eq!(next_due(Some(start), early, period), start + period);
+        // A slightly late frame keeps the schedule, so the rate holds.
+        let late = start + Duration::from_millis(13);
+        assert_eq!(next_due(Some(start), late, period), start + period);
+        let stalled = start + Duration::from_millis(500);
+        assert_eq!(next_due(Some(start), stalled, period), stalled);
+    }
+
+    #[test]
+    fn limit_waits_in_the_extract_app_not_in_the_frame() {
+        let mut app = App::new();
+        app.insert_resource(Display {
+            frame_limit: Some(20),
+            ..Default::default()
+        })
+        .add_plugins(DisplayPlugin)
+        .init_resource::<ButtonInput<KeyCode>>();
+        app.insert_sub_app(RenderExtractApp, SubApp::new());
+        app.finish();
+        app.update();
+        // The second frame is due 50 ms after the first.
+        let started = Instant::now();
+        app.world_mut().run_schedule(Main);
+        assert!(started.elapsed() < Duration::from_millis(40));
+        assert!(app.world().resource::<NextFrame>().take().is_some());
+        app.update();
+        let started = Instant::now();
+        app.update();
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert!(app.world().resource::<NextFrame>().take().is_none());
     }
 }
