@@ -830,13 +830,6 @@ impl Player {
         })
     }
 
-    /// Injects dynamic `(id, label)` buttons into SWTOR's Escape (`GameOptions`) menu.
-    pub fn inject_game_options_buttons(&mut self, buttons: &[(String, String)]) -> bool {
-        self.mutate_with_update_context(|context| {
-            crate::external::inject_game_options_buttons(context, buttons)
-        })
-    }
-
     pub fn mouse_in_stage(&self) -> bool {
         self.mouse_in_stage
     }

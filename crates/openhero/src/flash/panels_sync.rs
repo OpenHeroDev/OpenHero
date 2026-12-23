@@ -8,7 +8,7 @@ use super::maps::{
     MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, SMALLMAP_SIZE, WORLDMAP_SIZE, cached_radar,
     load_area_map_cache, render_area_worldmap, render_minimap,
 };
-use super::{Feed, Overlay, PLAYER_ID, SLOT_ABILITY, inventory_ui, map_markers, panel_data};
+use super::{Overlay, PLAYER_ID, inventory_ui, map_markers, panel_data};
 
 pub(super) fn all_disciplines() -> Vec<String> {
     static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -784,7 +784,6 @@ pub(super) struct SyncPanelsLocals {
 
 pub(super) fn sync_panels(
     overlay: Option<ResMut<Overlay>>,
-    feed: Res<Feed>,
     mut game: ResMut<crate::Game>,
     walk: Res<crate::Walk>,
     area: Option<Res<viewer::AreaPlay>>,
@@ -863,7 +862,7 @@ pub(super) fn sync_panels(
                 Value::Number(credits as f64),
             ],
         );
-        overlay.thread.set_currencies(vec![
+        let currencies = vec![
             flash_hud::panels::CurrencyEntry {
                 id: 9501,
                 name: "Tech Fragments".to_string(),
@@ -886,7 +885,9 @@ pub(super) fn sync_panels(
                 current_weekly: 0,
                 order: 2,
             },
-        ]);
+        ];
+        overlay.currencies.clone_from(&currencies);
+        overlay.thread.set_currencies(currencies);
         overlay
             .thread
             .invoke("setMaxPermittedQuickslotIndex", vec![Value::Number(72.0)]);
@@ -1691,6 +1692,7 @@ pub(super) fn sync_panels(
                     armory.tables.at(Kind::Healing, key, at).map(|v| v as f64);
             }
             let rated = super::char_stats::numbers(&inputs);
+            overlay.sheet_inputs = Some(inputs);
             let [damage_tooltip, survivability_tooltip, support_tooltip, item_rating_tooltip] =
                 super::char_stats::tooltips(&inputs, avg_rating);
             let player_weight = crate::armory::player_armor_weight(
@@ -1821,39 +1823,6 @@ pub(super) fn sync_panels(
             );
             // Replay live map markers when panels finish lazy-loading.
             overlay.last_map_notes_hash = 0;
-            overlay.thread.invoke_function(
-                "setAbilityTabNames",
-                vec![
-                    Value::Number(1.0),
-                    Value::String(loadout.to_string()),
-                    Value::Number(0.0),
-                    Value::Null,
-                    Value::Null,
-                    Value::Null,
-                ],
-            );
-            let mut ability_args = Vec::with_capacity(feed.bar.len() * 14);
-            for (idx, slot) in feed.bar.iter().enumerate() {
-                ability_args.push(Value::Number(idx as f64));
-                ability_args.push(Value::Number(SLOT_ABILITY));
-                ability_args.push(Value::Number(f64::from(slot.id)));
-                ability_args.push(Value::Number(if slot.in_range { 0.0 } else { 1.0 }));
-                ability_args.push(Value::Bool(false));
-                ability_args.push(Value::Number(f64::from(slot.id)));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(1.0));
-                ability_args.push(Value::Bool(false));
-                ability_args.push(Value::Bool(false));
-                ability_args.push(Value::Number(PLAYER_ID));
-            }
-            if !ability_args.is_empty() {
-                overlay
-                    .thread
-                    .invoke_function("onChangedPlayerAbilities", ability_args);
-            }
             overlay.thread.replay_missions(PLAYER_ID);
         }
     }
@@ -1869,39 +1838,6 @@ pub(super) fn sync_panels(
         let list =
             panel_data::build_discipline_entries(roster, game.menu.gameplay.loadout_key());
         overlay.thread.set_disciplines(list);
-        let loadout_name = game.menu.gameplay.loadout_name().to_string();
-        let ability_ids: Vec<u32> = feed.bar.iter().map(|s| s.id).collect();
-        overlay
-            .thread
-            .set_ability_tabs(vec![flash_hud::panels::AbilityTabEntry {
-                id: 1,
-                label: loadout_name,
-                ability_ids,
-            }]);
-        if ability_book_dirty {
-            let mut ability_args = Vec::with_capacity(feed.bar.len() * 14);
-            for (idx, slot) in feed.bar.iter().enumerate() {
-                ability_args.push(Value::Number(idx as f64));
-                ability_args.push(Value::Number(SLOT_ABILITY));
-                ability_args.push(Value::Number(f64::from(slot.id)));
-                ability_args.push(Value::Number(if slot.in_range { 0.0 } else { 1.0 }));
-                ability_args.push(Value::Bool(false));
-                ability_args.push(Value::Number(f64::from(slot.id)));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(0.0));
-                ability_args.push(Value::Number(1.0));
-                ability_args.push(Value::Bool(false));
-                ability_args.push(Value::Bool(false));
-                ability_args.push(Value::Number(PLAYER_ID));
-            }
-            if !ability_args.is_empty() {
-                overlay
-                    .thread
-                    .invoke_function("onChangedPlayerAbilities", ability_args);
-            }
-        }
     }
     if let Some(cat) = catalog.as_deref()
         && let Some((cats, entries)) = step_codex_task(

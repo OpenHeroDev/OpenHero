@@ -42,6 +42,8 @@ pub enum WindowChrome {
     ModernWindow,
     /// `bwaui_lib_containers.swf` -> `window_small`.
     ModernSmallWindow,
+    /// `window_small` without its dark content box, for a panel drawn over it.
+    DockedPanel,
     /// `bwaui_dialog.swf` template shell.
     DialogShell(DialogKind),
     /// `bwaui_panel_small_window_blank.swf` -> `window`.
@@ -56,6 +58,7 @@ impl WindowChrome {
             Self::StandardFrame => "StandardFrame",
             Self::ModernWindow => "ModernWindow",
             Self::ModernSmallWindow => "ModernSmallWindow",
+            Self::DockedPanel => "DockedPanel",
             Self::DialogShell(_) => "DialogShell",
             Self::BlankPanel => "BlankPanel",
             Self::Borderless => "Borderless",

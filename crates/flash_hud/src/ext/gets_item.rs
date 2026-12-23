@@ -16,7 +16,8 @@ use crate::panels::ItemEntry;
 
 use super::arg_u32;
 
-fn slot_display_name(slot: u8) -> &'static str {
+/// An equipment slot's name, as an item's tooltip shows it.
+pub fn slot_display_name(slot: u8) -> &'static str {
     match slot {
         EQUIP_SLOT_EAR => "Ear",
         EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2 => "Implant",
@@ -50,6 +51,42 @@ fn is_armor_slot(slot: u8) -> bool {
 
 fn is_weapon_slot(slot: u8) -> bool {
     matches!(slot, EQUIP_SLOT_MAIN_HAND | EQUIP_SLOT_OFFHAND)
+}
+
+/// The line under an item's stats in its tooltip.
+pub fn item_description(item: &ItemEntry) -> String {
+    match item {
+        it if it.is_consumable => {
+            let lower = it.name.to_ascii_lowercase();
+            if lower.contains("stim") {
+                "Increases stats for 8 hours. Persists through defeat.".to_string()
+            } else if lower.contains("adrenal") {
+                "Increases combat stats for 15 seconds. Shares a 3-minute cooldown with other Adrenals (once per fight).".to_string()
+            } else if lower.contains("reusable") {
+                "Reusable. Restores health scaled to level (90s cooldown, once per fight)."
+                    .to_string()
+            } else {
+                "Restores health scaled to level (90s cooldown, once per fight).".to_string()
+            }
+        }
+        it if it.equip_slot == Some(EQUIP_SLOT_TACTICAL) => {
+            format!("Tactical (Item Rating {})", it.item_rating)
+        }
+        it if matches!(it.equip_slot, Some(EQUIP_SLOT_RELIC_1 | EQUIP_SLOT_RELIC_2)) => {
+            format!("Relic (Item Rating {})", it.item_rating)
+        }
+        it if matches!(
+            it.equip_slot,
+            Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2)
+        ) =>
+        {
+            format!("Implant (Item Rating {})", it.item_rating)
+        }
+        it if it.equip_slot.is_some() => {
+            format!("Item Rating {}", it.item_rating)
+        }
+        _ => String::new(),
+    }
 }
 
 /// Map SWTOR's `itmArmorSpec` enum ID and target equipment slot to the HUD's
@@ -195,33 +232,9 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             id().and_then(|i| game.item_armor_type(i))
                 .unwrap_or_else(|| default_armor_type(item().as_deref())),
         ),
-        "getsItemDescription" => Value::String(match item() {
-            Some(it) if it.is_consumable => {
-                let lower = it.name.to_ascii_lowercase();
-                if lower.contains("stim") {
-                    "Increases stats for 8 hours. Persists through defeat.".to_string()
-                } else if lower.contains("adrenal") {
-                    "Increases combat stats for 15 seconds. Shares a 3-minute cooldown with other Adrenals (once per fight).".to_string()
-                } else if lower.contains("reusable") {
-                    "Reusable. Restores health scaled to level (90s cooldown, once per fight).".to_string()
-                } else {
-                    "Restores health scaled to level (90s cooldown, once per fight).".to_string()
-                }
-            }
-            Some(it) if it.equip_slot == Some(EQUIP_SLOT_TACTICAL) => {
-                format!("Tactical (Item Rating {})", it.item_rating)
-            }
-            Some(it) if matches!(it.equip_slot, Some(EQUIP_SLOT_RELIC_1 | EQUIP_SLOT_RELIC_2)) => {
-                format!("Relic (Item Rating {})", it.item_rating)
-            }
-            Some(it) if matches!(it.equip_slot, Some(EQUIP_SLOT_IMPLANT_1 | EQUIP_SLOT_IMPLANT_2)) => {
-                format!("Implant (Item Rating {})", it.item_rating)
-            }
-            Some(it) if it.equip_slot.is_some() => {
-                format!("Item Rating {}", it.item_rating)
-            }
-            _ => String::new(),
-        }),
+        "getsItemDescription" => {
+            Value::String(item().map_or_else(String::new, |it| item_description(&it)))
+        }
         // `GetsItem.getsItemStats(item, tier, mods, owner, compared item, ..)`:
         // what the tooltip lists, the difference to the compared item beside it.
         "getsItemStats" => item().map_or(Value::List(Vec::new()), |it| {

@@ -28,7 +28,7 @@ use super::wardrobe::{Collection, Styles};
 use super::{GameUiFont, Overlay, inventory_ui::PlayerInventory};
 use crate::portrait::VirtualRoomState;
 
-/// Custom Flash menu ID for the SWTOR `ModernWindow` shell hosting the Wardrobe.
+/// Custom Flash menu ID for the SWTOR `DockedPanel` shell hosting the Wardrobe.
 pub(crate) const WARDROBE_ID: &str = "openhero_wardrobe";
 
 const SHELL_SIZE: [f32; 2] = [1360.0, 840.0];
@@ -46,14 +46,14 @@ const SLOT_NAMES: [&str; 9] = [
 /// The slots from the head down, as the list shows them.
 const SLOT_ORDER: [usize; 9] = [0, 6, 5, 1, 2, 3, 4, 7, 8];
 
-/// Builds the empty-interior custom Flash `ModernWindow` shell that hosts the
+/// Builds the empty-interior custom Flash `DockedPanel` shell that hosts the
 /// docked Bevy Wardrobe UI.
 pub(crate) fn shell_spec(saved_position: Option<[f32; 2]>) -> MenuSpec {
     modern_window_shell_spec_at(WARDROBE_ID, "WARDROBE", SHELL_SIZE, saved_position)
 }
 
 /// Whether the docked Bevy Wardrobe interior covers the point at these
-/// fractions of the screen. Returns `false` over the Flash `ModernWindow`
+/// fractions of the screen. Returns `false` over the Flash `DockedPanel`
 /// titlebar, close button, and outer border so Flash handles dragging and close.
 pub(super) fn covers(overlay: &Overlay, x: f32, y: f32) -> bool {
     modern_window_covers(overlay, WARDROBE_ID, x, y)
@@ -733,7 +733,7 @@ fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
 }
 
-fn load_icon(install: &tor_vfs::Install, icon: &str) -> Option<Image> {
+pub(super) fn load_icon(install: &tor_vfs::Install, icon: &str) -> Option<Image> {
     let path = format!("/resources/gfx/icons/{}.dds", icon.to_ascii_lowercase());
     let bytes = install.read(&path)?.ok()?;
     viewer::dds::image(&bytes).ok()

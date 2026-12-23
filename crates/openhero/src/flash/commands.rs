@@ -126,7 +126,10 @@ pub(super) fn drain_hud_commands(
     ctx: &mut CommandContext,
 ) {
     // Slot clicks and preference changes the HUD sent back.
-    for (name, args) in o.thread.take_commands() {
+    // The docked Bevy windows send the same commands (`sheet_ui`).
+    let mut sent = std::mem::take(&mut o.local_commands);
+    sent.extend(o.thread.take_commands());
+    for (name, args) in sent {
         // Character select's own (`cssSelect`, `login`, ...) and the
         // creator's go to them.
         if crate::charselect::take_command(&name, &args)
@@ -169,16 +172,10 @@ pub(super) fn drain_hud_commands(
                     Some(Value::String(s)) => s.as_str(),
                     _ => "rtt_csheet_pc",
                 };
-                // The HUD opens the character sheet for one frame while it
-                // settles, to build it before its first real opening; the
-                // sheet asks for its preview then and never puts it away,
-                // which kept the preview drawn and copied every frame from
-                // the start. That activation is refused: the sheet's preview
-                // shows once the player has opened the sheet. Later ones are
-                // taken as they come (a gear change puts the preview away
-                // and asks for it again while the sheet stays open).
-                let unopened_sheet = rtt.eq_ignore_ascii_case("rtt_csheet_pc") && !o.sheet_opened;
-                if unopened_sheet {
+                // SWTOR's own character sheet movie opens for one frame while
+                // the HUD settles, and asks for its preview then. OpenHero
+                // shows its own sheet (`sheet_ui`), so that one is refused.
+                if rtt.eq_ignore_ascii_case("rtt_csheet_pc") {
                     info!("virtual room: the closed character sheet's preview is not drawn");
                 } else if let Some(vr) = &mut ctx.virtual_room {
                     let size = match (args.get(1), args.get(2)) {
@@ -204,15 +201,13 @@ pub(super) fn drain_hud_commands(
                         .copied()
                         .reduce(f64::max)
                         .map_or(o.size.1 as f32 / 720.0, |s| s as f32);
-                    if rtt.eq_ignore_ascii_case("rtt_csheet_pc") {
-                        vr.activate(rtt, None, 1.0);
-                    } else {
-                        vr.activate(rtt, size, scale);
-                    }
+                    vr.activate(rtt, size, scale);
                 }
             }
+            // OpenHero's own character sheet and wardrobe keep the preview
+            // while they show it.
+            ("cmdDeactivateVirtualRoom", _) if o.char_sheet_open || o.wardrobe_open => {}
             ("cmdDeactivateVirtualRoom", _) => {
-                o.char_sheet_open = false;
                 if let Some(vr) = &mut ctx.virtual_room {
                     vr.deactivate();
                     // A weapon drawn for the preview is put away with it.
@@ -1520,9 +1515,9 @@ pub(super) fn drain_hud_commands(
                     _ => String::new(),
                 };
                 match closed_window_toggle(&key) {
-                    Some("char_sheet") => o.char_sheet_open = false,
-                    Some("inventory") => o.inventory_open = false,
-                    Some("abilities") => o.abilities_open = false,
+                    // SWTOR's own movies for these stay closed: the windows
+                    // are `sheet_ui`'s and `game_windows`'.
+                    Some("char_sheet" | "inventory" | "abilities") => {}
                     Some("mission_log") => o.mission_log_open = false,
                     Some("ship") => o.ship_open = false,
                     Some("crew_skills") => o.crew_skills_open = false,
@@ -1578,32 +1573,21 @@ pub(super) fn drain_hud_commands(
                     o.crew_skills_open = *b;
                 }
             }
-            ("cmdToggleCharacterSheetWindow" | "cmdToggleDisciplinesWindow", _) => {
-                o.char_sheet_open = !o.char_sheet_open;
-                o.sheet_opened |= o.char_sheet_open;
-                o.open_panel(
-                    "onChangedCharacterSheetEnabled",
-                    vec![Value::Bool(o.char_sheet_open)],
-                );
-                if o.char_sheet_open {
-                    o.schedule_panel_sync();
-                }
+            ("cmdToggleCharacterSheetWindow", _) => {
+                super::sheet_ui::toggle(o, super::sheet_ui::Which::Character);
+            }
+            ("cmdToggleDisciplinesWindow", _) => super::sheet_ui::toggle_styles(o),
+            ("cmdRequestInventorySort", Some(order)) => {
+                inventory.sort_bag(order.max(0.0) as u32);
             }
             ("cmdToggleAbilitiesWindow", _) => {
-                o.abilities_open = !o.abilities_open;
-                o.open_panel(
-                    "onChangedAbilityPageEnabled",
-                    vec![Value::Bool(o.abilities_open)],
-                );
-                if o.abilities_open {
-                    o.schedule_panel_sync();
-                }
+                super::game_windows::toggle(o, super::game_windows::Win::Abilities);
             }
             ("cmdInventoryWindowOpened", _) => {
-                o.inventory_open = true;
-                o.schedule_panel_sync();
+                super::sheet_ui::set_open(o, super::sheet_ui::Which::Inventory, true);
             }
-            ("cmdInventoryWindowClosed", _) => o.inventory_open = false,
+            // SWTOR's own bag movie says this as it unloads.
+            ("cmdInventoryWindowClosed", _) => {}
             ("cmdToggleShipSheet", _) => {
                 o.ship_open = !o.ship_open;
                 o.thread
@@ -1729,8 +1713,8 @@ pub(super) fn drain_hud_commands(
                     }
                 }
             }
-            // A window of the movie's own opened (1) or closed (2): the game
-            // options (5) and the preferences (2), so Escape knows them.
+            // A window of the movie's own opened (1) or closed (2): the
+            // preferences (2), so Escape knows it.
             ("cmdWindowStatusCallback", _) => {
                 let number = |i: usize| match args.get(i) {
                     Some(Value::Number(n)) => *n as i64,
@@ -1738,12 +1722,11 @@ pub(super) fn drain_hud_commands(
                 };
                 let open = number(1) == 1;
                 match number(0) {
-                    5 => o.game_options_open = open,
                     2 => {
                         o.prefs_open = open;
                         game.flash_prefs_open = open;
                         if open {
-                            o.game_options_open = false;
+                            super::close_escape_menu(o);
                         }
                     }
                     _ => {}
@@ -1807,10 +1790,11 @@ pub(super) fn drain_hud_commands(
                     "openhero_wardrobe" => {
                         let opening = !o.windows.is_open(super::wardrobe_ui::WARDROBE_ID);
                         // Both show the preview.
-                        if opening && std::mem::take(&mut o.char_sheet_open) {
-                            o.open_panel(
-                                "onChangedCharacterSheetEnabled",
-                                vec![Value::Bool(false)],
+                        if opening {
+                            super::sheet_ui::set_open(
+                                o,
+                                super::sheet_ui::Which::Character,
+                                false,
                             );
                         }
                         super::custom_menus::toggle_builtin_menu(
@@ -1853,36 +1837,15 @@ pub(super) fn drain_hud_commands(
                         println!("{msg}");
                         game.log.push(msg);
                     }
-                    "character_sheet" | "disciplines" => {
-                        o.char_sheet_open = !o.char_sheet_open;
-                        o.sheet_opened |= o.char_sheet_open;
-                        o.open_panel(
-                            "onChangedCharacterSheetEnabled",
-                            vec![Value::Bool(o.char_sheet_open)],
-                        );
-                        if o.char_sheet_open {
-                            o.schedule_panel_sync();
-                        }
+                    "character_sheet" => {
+                        super::sheet_ui::toggle(o, super::sheet_ui::Which::Character);
                     }
+                    "disciplines" => super::sheet_ui::toggle_styles(o),
                     "inventory" => {
-                        o.inventory_open = !o.inventory_open;
-                        o.open_panel(
-                            "onChangedGuiInventoryEnabled",
-                            vec![Value::Bool(o.inventory_open)],
-                        );
-                        if o.inventory_open {
-                            o.schedule_panel_sync();
-                        }
+                        super::sheet_ui::toggle(o, super::sheet_ui::Which::Inventory);
                     }
                     "abilities" => {
-                        o.abilities_open = !o.abilities_open;
-                        o.open_panel(
-                            "onChangedAbilityPageEnabled",
-                            vec![Value::Bool(o.abilities_open)],
-                        );
-                        if o.abilities_open {
-                            o.schedule_panel_sync();
-                        }
+                        super::game_windows::toggle(o, super::game_windows::Win::Abilities);
                     }
                     "mission_log" => {
                         o.mission_log_open = !o.mission_log_open;

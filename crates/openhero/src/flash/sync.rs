@@ -1394,14 +1394,21 @@ fn apply_hydra_gui_command(
         GuiCommand::OpenGui { gui } => {
             let lower = gui.trim().to_ascii_lowercase();
             let panel = match lower.as_str() {
-                s if s.contains("inventory") => Some("onChangedGuiInventoryEnabled"),
-                s if s.contains("character") => Some("onChangedCharacterSheetEnabled"),
+                s if s.contains("inventory") => {
+                    super::sheet_ui::set_open(overlay, super::sheet_ui::Which::Inventory, true);
+                    return;
+                }
+                s if s.contains("character") => {
+                    super::sheet_ui::set_open(overlay, super::sheet_ui::Which::Character, true);
+                    return;
+                }
                 s if s.contains("mission") || s.contains("quest") => {
                     Some("onChangedMissionLogEnabled")
                 }
                 s if s.contains("codex") => Some("onChangedCodexEnabled"),
                 s if s.contains("ability") || s.contains("abilities") => {
-                    Some("onChangedAbilitiesWindowEnabled")
+                    super::set_abilities_open(overlay, true);
+                    return;
                 }
                 s if s.contains("map") => Some("onChangedWorldMapEnabled"),
                 s if s.contains("guild") => Some("onChangedGuildWindowEnabled"),

@@ -1,5 +1,5 @@
 //! Docked Bevy UI for the map-selection (`Picker`) and NPC-spawner
-//! (`EnemyPicker`) testing menus inside custom Flash `ModernWindow` shells.
+//! (`EnemyPicker`) testing menus inside custom Flash `DockedPanel` shells.
 
 use std::hash::{Hash, Hasher};
 

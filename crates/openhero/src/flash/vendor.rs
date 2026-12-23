@@ -1,10 +1,11 @@
-//! SWTOR Vendor Window (`VendorWindow`) stock resolution, buying, selling,
+//! The vendor's stock, and the trade behind the vendor window
+//! (`super::game_windows`): stock resolution, buying, selling,
 //! sell-junk, and buyback state and AS2 synchronization.
 
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use flash_hud::panels::{ItemEntry, item_slot_tuple};
+use flash_hud::panels::ItemEntry;
 use flash_hud::{HudThread, Value};
 use viewer::tune::Tunable as _;
 
@@ -50,7 +51,6 @@ pub(crate) struct VendorOffer {
     pub buy_price: u32,
     pub sell_value: u32,
     pub armor_type: String,
-    pub stack_size: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +75,6 @@ pub(crate) struct VendorSession {
     /// Bag `item.id -> purchase_price` for full-price non-buyback refunds during
     /// the current open session.
     pub bought_this_session: HashMap<u32, u32>,
-    last_buyback_ids: Vec<u32>,
     stock_cache: HashMap<(Vec<String>, u8), Vec<VendorOffer>>,
     item_catalog: Option<swtor_world::item_catalog::ItemCatalog>,
 }
@@ -526,7 +525,6 @@ pub(crate) fn resolve_stock_for_packages_with_item_catalog(
             buy_price,
             sell_value,
             armor_type: res.armor_type,
-            stack_size: res.stack_size.max(1),
         });
         if offers.len() >= MAX_OFFERS {
             break;
@@ -535,38 +533,8 @@ pub(crate) fn resolve_stock_for_packages_with_item_catalog(
     offers
 }
 
-/// Builds the 21-arg-per-item `onChangedVendorItems` payload (17 base args + 1 currency * 4).
-pub(crate) fn build_vendor_items_args(offers: &[VendorOffer], credits: i64) -> Vec<Value> {
-    let mut out = Vec::with_capacity(offers.len() * 21);
-    for offer in offers {
-        let affordable = credits >= i64::from(offer.buy_price);
-        out.push(Value::Number(f64::from(offer.ui_id))); // 1. itemSpec
-        out.push(Value::Number(f64::from(offer.unique_id))); // 2. uniqueID
-        out.push(Value::String(offer.item.name.clone())); // 3. itemName
-        out.push(Value::String(offer.item.icon.clone())); // 4. itemIcon
-        out.push(Value::Number(f64::from(offer.item.quality))); // 5. itemQuality
-        out.push(Value::Number(f64::from(offer.stack_size.max(1)))); // 6. itemStackSize
-        out.push(Value::Bool(affordable)); // 7. itemAffordable
-        out.push(Value::Number(0.0)); // 8. disciplineOne
-        out.push(Value::Bool(false)); // 9. matchesDisciplineOne
-        out.push(Value::Number(0.0)); // 10. disciplineTwo
-        out.push(Value::Bool(false)); // 11. matchesDisciplineTwo
-        out.push(Value::Number(0.0)); // 12. disciplineThree
-        out.push(Value::Bool(false)); // 13. matchesDisciplineThree
-        out.push(Value::Bool(true)); // 14. itemUseable
-        out.push(Value::Bool(true)); // 15. meetsVendorItemConditional
-        out.push(Value::String(String::new())); // 16. vendorItemConditionalString
-        out.push(Value::Number(1.0)); // 17. numCurrencies
-        // Currency 0: [price, currencyName, iconName, meetsRequirements]
-        out.push(Value::Number(f64::from(offer.buy_price)));
-        out.push(Value::String("Credits".into()));
-        out.push(Value::String("credits".into()));
-        out.push(Value::Bool(affordable));
-    }
-    out
-}
-
-fn has_junk(inventory: &PlayerInventory) -> bool {
+/// Whether the bag holds an item Sell Junk would sell.
+pub(super) fn has_junk(inventory: &PlayerInventory) -> bool {
     inventory
         .bag
         .iter()
@@ -619,61 +587,26 @@ impl VendorSession {
         Some(item)
     }
 
-    fn sync_buyback_hud(&mut self, thread: Option<&HudThread>) {
+    /// Tells the HUD of the items to buy back, which it draws while one is
+    /// dragged.
+    fn sync_buyback_hud(&self, thread: Option<&HudThread>) {
         let Some(thread) = thread else {
             return;
         };
-        let prev_ids = std::mem::take(&mut self.last_buyback_ids);
-        for (slot, old_id) in prev_ids.into_iter().enumerate() {
-            thread.invoke(
-                "onChangedVendorBuybackSlot",
-                vec![
-                    Value::Number(slot as f64),
-                    Value::Number(0.0),
-                    Value::Number(f64::from(old_id)),
-                ],
-            );
-        }
         let mut new_ids = HashSet::new();
-        let mut ordered = Vec::with_capacity(self.buyback.len());
         for (idx, entry) in self.buyback.iter().enumerate() {
             let ui_id = VENDOR_BUYBACK_ID_BASE | (idx as u32);
             let mut ui_item = entry.item.clone();
             ui_item.id = ui_id;
-            thread.set_item(ui_item.clone());
+            thread.set_item(ui_item);
             thread.set_item_sell_value(ui_id, entry.price);
             thread.set_item_armor_type(ui_id, entry.armor_type.clone());
-            thread.invoke(
-                "onChangedVendorBuybackSlot",
-                item_slot_tuple(idx as u8, &ui_item).to_vec(),
-            );
             new_ids.insert(ui_id);
-            ordered.push(ui_id);
         }
         thread.set_buyback_items(new_ids);
-        self.last_buyback_ids = ordered;
     }
 
-    fn refresh_hud_after_trade(
-        &mut self,
-        inventory: &PlayerInventory,
-        credits: i64,
-        thread: Option<&HudThread>,
-    ) {
-        emit_money(thread, credits);
-        if let Some(t) = thread {
-            t.invoke(
-                "onChangedVendorItems",
-                build_vendor_items_args(&self.offers, credits),
-            );
-            t.invoke(
-                "setVendorCanSellJunk",
-                vec![Value::Bool(has_junk(inventory))],
-            );
-        }
-    }
-
-    /// Opens the vendor window for `npc`, resolving and caching stock if needed.
+    /// Opens the trade with `npc`, resolving and caching stock if needed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_npc(
         &mut self,
@@ -681,7 +614,6 @@ impl VendorSession {
         player_level: u8,
         install: &tor_vfs::Install,
         catalog: &swtor_world::catalog::PrototypeCatalog,
-        inventory: &PlayerInventory,
         credits: i64,
         thread: &HudThread,
     ) {
@@ -736,30 +668,11 @@ impl VendorSession {
             thread.set_item_armor_type(offer.ui_id, offer.armor_type.clone());
         }
 
-        thread.invoke(
-            "setVendorName",
-            vec![Value::String(self.vendor_name.clone())],
-        );
-        thread.invoke("setVendorCanRepair", vec![Value::Bool(self.can_repair)]);
-        self.sync_repair_hud(inventory, Some(thread));
-        thread.invoke(
-            "setVendorCanSellJunk",
-            vec![Value::Bool(has_junk(inventory))],
-        );
-        thread.invoke(
-            "setVendorNormalPricingPaidPermission",
-            vec![Value::Bool(true)],
-        );
-        thread.invoke(
-            "onChangedVendorItems",
-            build_vendor_items_args(&self.offers, credits),
-        );
         emit_money(Some(thread), credits);
-        thread.invoke("onChangedGuiVendorEnabled", vec![Value::Bool(true)]);
         thread.set_vendor_open(true);
     }
 
-    /// Closes the vendor window and clears session-scoped buyback/refund state.
+    /// Ends the trade and clears session-scoped buyback/refund state.
     pub(crate) fn close(&mut self, thread: &HudThread) {
         if !self.open {
             return;
@@ -768,7 +681,6 @@ impl VendorSession {
         self.buyback.clear();
         self.bought_this_session.clear();
         self.sync_buyback_hud(Some(thread));
-        thread.invoke("onChangedGuiVendorEnabled", vec![Value::Bool(false)]);
         thread.set_vendor_open(false);
     }
 
@@ -822,7 +734,7 @@ impl VendorSession {
         }
         let next_credits = taxis.credits() - i64::from(offer.buy_price);
         taxis.set_credits(next_credits);
-        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_money(thread, next_credits);
         emit_chat(
             thread,
             0x66CCFF,
@@ -888,7 +800,7 @@ impl VendorSession {
         let next_credits = taxis.credits().saturating_add(gained);
         taxis.set_credits(next_credits);
         self.sync_buyback_hud(thread);
-        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_money(thread, next_credits);
         emit_chat(
             thread,
             0x66CCFF,
@@ -955,7 +867,7 @@ impl VendorSession {
         let next_credits = taxis.credits().saturating_add(total_credits);
         taxis.set_credits(next_credits);
         self.sync_buyback_hud(thread);
-        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_money(thread, next_credits);
         emit_chat(
             thread,
             0x66CCFF,
@@ -1009,7 +921,7 @@ impl VendorSession {
         let next_credits = taxis.credits() - i64::from(price);
         taxis.set_credits(next_credits);
         self.sync_buyback_hud(thread);
-        self.refresh_hud_after_trade(inventory, next_credits, thread);
+        emit_money(thread, next_credits);
         emit_chat(
             thread,
             0x66CCFF,
@@ -1017,38 +929,6 @@ impl VendorSession {
         );
         crate::ui_sound::request("play_gui_interface_vendor_purchaseitem");
         true
-    }
-
-    /// Synchronizes damaged equipped items and total repair cost to `VendorWindow`.
-    pub(crate) fn sync_repair_hud(&self, inventory: &PlayerInventory, thread: Option<&HudThread>) {
-        let Some(thread) = thread else {
-            return;
-        };
-        if !self.can_repair {
-            thread.invoke("setPlayerTotalRepairCost", vec![Value::Number(0.0)]);
-            return;
-        }
-        let damaged = inventory.damaged_equipped_items();
-        let mut total_cost = 0u32;
-        for (item, cost, curr, max) in &damaged {
-            total_cost = total_cost.saturating_add(*cost);
-            thread.invoke(
-                "addVendorRepairItem",
-                vec![
-                    Value::Number(f64::from(item.id)),
-                    Value::String(item.name.clone()),
-                    Value::String(item.icon.clone()),
-                    Value::Number(f64::from(item.quality)),
-                    Value::Number(f64::from(*cost)),
-                    Value::Number(f64::from(*curr)),
-                    Value::Number(f64::from(*max)),
-                ],
-            );
-        }
-        thread.invoke(
-            "setPlayerTotalRepairCost",
-            vec![Value::Number(f64::from(total_cost))],
-        );
     }
 
     /// Repairs one equipped item matching `item_spec`, deducting credits and
@@ -1084,16 +964,6 @@ impl VendorSession {
         taxis.set_credits(next_credits);
         inventory.restore_durability(item_spec);
         inventory.dirty = true;
-        if let Some(t) = thread {
-            t.invoke(
-                "removeVendorRepairItem",
-                vec![Value::Number(f64::from(item_spec))],
-            );
-            t.invoke(
-                "setPlayerTotalRepairCost",
-                vec![Value::Number(f64::from(inventory.total_repair_cost()))],
-            );
-        }
         emit_money(thread, next_credits);
         emit_chat(
             thread,
@@ -1130,15 +1000,6 @@ impl VendorSession {
         taxis.set_credits(next_credits);
         inventory.restore_all_durability();
         inventory.dirty = true;
-        if let Some(t) = thread {
-            for (item, _, _, _) in &damaged {
-                t.invoke(
-                    "removeVendorRepairItem",
-                    vec![Value::Number(f64::from(item.id))],
-                );
-            }
-            t.invoke("setPlayerTotalRepairCost", vec![Value::Number(0.0)]);
-        }
         emit_money(thread, next_credits);
         emit_chat(
             thread,
@@ -1178,7 +1039,6 @@ pub(super) fn sync(
             game.player_level,
             &inst.0,
             &cat.0,
-            &inventory,
             credits,
             &overlay.thread,
         );
@@ -1229,7 +1089,6 @@ mod tests {
             buy_price,
             sell_value,
             armor_type: "Medium Armor".into(),
-            stack_size: 1,
         }
     }
 
@@ -1433,21 +1292,6 @@ mod tests {
             gear_id
         );
         assert_eq!(session.buyback.len(), 2);
-    }
-
-    #[test]
-    fn vendor_items_args_match_21_element_contract() {
-        let offers = vec![sample_offer(1, "Starter Vest", 250, 50)];
-        let args = build_vendor_items_args(&offers, 100);
-        assert_eq!(args.len(), 21);
-        assert_eq!(args[0], Value::Number(f64::from(VENDOR_OFFER_ID_BASE | 1)));
-        assert_eq!(args[1], Value::Number(1.0));
-        assert_eq!(args[6], Value::Bool(false));
-        assert_eq!(args[16], Value::Number(1.0));
-        assert_eq!(args[17], Value::Number(250.0));
-        assert_eq!(args[18], Value::String("Credits".into()));
-        assert_eq!(args[19], Value::String("credits".into()));
-        assert_eq!(args[20], Value::Bool(false));
     }
 
     #[test]

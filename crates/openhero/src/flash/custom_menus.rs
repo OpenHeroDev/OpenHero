@@ -1,5 +1,5 @@
 //! Production custom Flash menus (`openhero_mod_manager`, `openhero_wardrobe`),
-//! dynamic Escape menu buttons, `ModUiBridge` integration, and `PreferencesWindow`
+//! `ModUiBridge` integration, and `PreferencesWindow`
 //! `OptionPageProvider` integration.
 
 use std::collections::BTreeMap;
@@ -20,6 +20,7 @@ use flash_hud::options::{
 
 use super::Overlay;
 use super::docks::modern_window_shell_spec_at;
+use super::game_windows::{ABILITIES_ID, ESCAPE_ID, VENDOR_ID};
 use super::wardrobe_ui::{WARDROBE_ID, shell_spec as wardrobe_shell_spec};
 
 pub(crate) const MOD_MANAGER_ID: &str = "openhero_mod_manager";
@@ -35,6 +36,16 @@ pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
     match id {
         WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
+        super::sheet_ui::CHARACTER_ID | super::sheet_ui::INVENTORY_ID => {
+            super::sheet_ui::shell_spec(id, saved_position)
+        }
+        ESCAPE_ID | ABILITIES_ID | VENDOR_ID => {
+            let mut spec = super::game_windows::shell_spec(id)?;
+            if let Some([x, y]) = saved_position {
+                spec.anchor = MenuAnchor::top_left(x, y);
+            }
+            Some(spec)
+        }
         SAVE_GAME_ID => Some(modern_window_shell_spec_at(
             SAVE_GAME_ID,
             "SAVE GAME",
@@ -285,7 +296,7 @@ impl ModManagerState {
         MenuSpec {
             id: MOD_MANAGER_ID.to_string(),
             title: "MOD MANAGER".to_string(),
-            chrome: WindowChrome::ModernWindow,
+            chrome: WindowChrome::ModernSmallWindow,
             size: [680.0, 520.0],
             anchor,
             draggable: true,
@@ -475,16 +486,26 @@ pub(crate) struct CustomMenusState {
     pub mod_bridge: ModUiBridge,
 }
 
-const BUILTIN_DOCKED_IDS: [&str; 5] = [
+const BUILTIN_DOCKED_IDS: [&str; 10] = [
     WARDROBE_ID,
+    super::sheet_ui::CHARACTER_ID,
+    super::sheet_ui::INVENTORY_ID,
     SAVE_GAME_ID,
     LOAD_GAME_ID,
     TRAVEL_ID,
     SPAWNER_ID,
+    ESCAPE_ID,
+    ABILITIES_ID,
+    VENDOR_ID,
 ];
 
 pub(crate) fn is_builtin_custom_menu(id: &str) -> bool {
     id == MOD_MANAGER_ID || BUILTIN_DOCKED_IDS.contains(&id)
+}
+
+/// Registers the built-in custom menus that are not registered yet.
+pub(super) fn register_builtins(o: &mut Overlay) {
+    ensure_registered(o, None);
 }
 
 fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
@@ -507,20 +528,14 @@ fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
 /// Toggles a built-in custom menu from the menubar or Escape menu.
 pub(crate) fn toggle_builtin_menu(o: &mut Overlay, id: &str) {
     ensure_registered(o, None);
-    if o.game_options_open {
-        super::close_game_options(o);
-        o.windows.remove_escape("__shipped:game_options");
-    }
+    super::close_escape_menu(o);
     o.windows.toggle(id, &o.thread);
 }
 
 /// Opens a built-in custom menu if it is not already open.
 pub(crate) fn open_builtin_menu(o: &mut Overlay, id: &str) {
     ensure_registered(o, None);
-    if o.game_options_open {
-        super::close_game_options(o);
-        o.windows.remove_escape("__shipped:game_options");
-    }
+    super::close_escape_menu(o);
     if !o.windows.is_open(id) {
         o.windows.toggle(id, &o.thread);
     } else {
@@ -560,7 +575,7 @@ fn flush_mod_bridge_commands(o: &mut Overlay, bridge: &mut ModUiBridge) {
     }
 }
 
-/// Syncs dynamic Escape-menu buttons once and drains custom menu events every frame.
+/// Registers the built-in menus once and drains custom menu events every frame.
 pub(super) fn sync_and_drain(
     mut overlay: ResMut<Overlay>,
     mut state: ResMut<CustomMenusState>,
@@ -569,25 +584,11 @@ pub(super) fn sync_and_drain(
     if !state.initialized {
         state.initialized = true;
         ensure_registered(o, Some(&state));
-        o.thread.set_escape_menu_buttons(vec![
-            ("save".to_string(), "SAVE GAME".to_string()),
-            ("load".to_string(), "LOAD GAME".to_string()),
-            (MOD_MANAGER_ID.to_string(), "MOD MANAGER".to_string()),
-            // The movie's own Log Out, renamed.
-            ("logout".to_string(), "EXIT TO MAIN MENU".to_string()),
-        ]);
     }
 
     flush_mod_bridge_commands(o, &mut state.mod_bridge);
 
     for ev in o.thread.drain_custom_menu_events() {
-        if ev.menu_id == "game_options"
-            && ev.widget_id == MOD_MANAGER_ID
-            && ev.kind == CustomMenuEventKind::Click
-        {
-            toggle_builtin_menu(o, MOD_MANAGER_ID);
-            continue;
-        }
         if BUILTIN_DOCKED_IDS.contains(&ev.menu_id.as_str()) {
             if ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close" {
                 o.thread.set_custom_menu_visible(&ev.menu_id, false);
@@ -597,11 +598,10 @@ pub(super) fn sync_and_drain(
                 && let Some(pos) = parse_moved_payload(&ev.payload)
             {
                 state.docked_positions.insert(ev.menu_id.clone(), pos);
-                if let (Some(spec), Some(updated)) = (
-                    o.windows.custom_spec_mut(&ev.menu_id),
-                    docked_shell_spec(&ev.menu_id, Some(pos)),
-                ) {
-                    *spec = updated;
+                // Its size stays: the sheet and the bag are fitted to the
+                // screen as they open.
+                if let Some(spec) = o.windows.custom_spec_mut(&ev.menu_id) {
+                    spec.anchor = MenuAnchor::top_left(pos[0], pos[1]);
                 }
                 if o.windows.is_open(&ev.menu_id) {
                     o.windows.set_focused(&ev.menu_id, true);

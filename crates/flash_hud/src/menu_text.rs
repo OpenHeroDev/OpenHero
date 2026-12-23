@@ -653,6 +653,7 @@ fn parse_chrome(val: &str, line: usize) -> Result<WindowChrome, MenuTextError> {
         "StandardFrame" => Ok(WindowChrome::StandardFrame),
         "ModernWindow" => Ok(WindowChrome::ModernWindow),
         "ModernSmallWindow" => Ok(WindowChrome::ModernSmallWindow),
+        "DockedPanel" => Ok(WindowChrome::DockedPanel),
         "DialogShell" => Ok(WindowChrome::DialogShell(DialogKind::DefaultDialog)),
         "BlankPanel" => Ok(WindowChrome::BlankPanel),
         "Borderless" => Ok(WindowChrome::Borderless),

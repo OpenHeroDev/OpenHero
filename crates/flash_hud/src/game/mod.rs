@@ -254,8 +254,6 @@ pub struct GameData {
     disciplines: Mutex<Vec<crate::panels::DisciplineEntry>>,
     /// Currency tab entries for `getsGuiCurrency`.
     currencies: Mutex<Vec<crate::panels::CurrencyEntry>>,
-    /// Ability window tabs for `getsAbilityTabNames` and `getsAbilityListByTab`.
-    ability_tabs: Mutex<Vec<crate::panels::AbilityTabEntry>>,
     /// Companion HUD state (scoped per `GameData` instead of process-wide static).
     companion_state: RwLock<crate::ext::companion::CompanionHudState>,
     /// Alliance / Contact HUD state (scoped per `GameData` instead of process-wide static).
@@ -503,7 +501,6 @@ impl GameData {
             codex: Mutex::default(),
             disciplines: Mutex::default(),
             currencies: Mutex::default(),
-            ability_tabs: Mutex::default(),
             companion_state: RwLock::default(),
             alliance_state: RwLock::default(),
             collections: Mutex::default(),
@@ -1216,19 +1213,6 @@ impl GameData {
 
     pub fn currencies(&self) -> Vec<crate::panels::CurrencyEntry> {
         self.currencies
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn set_ability_tabs(&self, tabs: Vec<crate::panels::AbilityTabEntry>) {
-        if let Ok(mut guard) = self.ability_tabs.lock() {
-            *guard = tabs;
-        }
-    }
-
-    pub fn ability_tabs(&self) -> Vec<crate::panels::AbilityTabEntry> {
-        self.ability_tabs
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()

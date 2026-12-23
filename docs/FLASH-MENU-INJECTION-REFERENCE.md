@@ -338,12 +338,12 @@ Custom menus integrate with six host systems in `crates/openhero/src/flash/` and
 
 ### Ordered Escape stack in `WindowRegistry`
 
-`WindowRegistry` in `crates/openhero/src/flash/mod.rs` maintains `escape_stack: Vec<String>` with the oldest open window at index 0 and the topmost window at the end. Every frame, `reconcile_shipped_windows` synchronizes all 15 shipped game window booleans (`__shipped:game_options`, `__shipped:prefs`, `__shipped:char_sheet`, `__shipped:inventory`, `__shipped:abilities`, `__shipped:mission_log`, `__shipped:map`, `__shipped:ship`, `__shipped:crew_skills`, `__shipped:layout`, `__shipped:wardrobe`, `__shipped:taxi`, `__shipped:elevator`, `__shipped:vendor`, and `__shipped:pending_rewards`) onto the same stack alongside custom menus whose `close_on_escape` is `true`.
+`WindowRegistry` in `crates/openhero/src/flash/mod.rs` maintains `escape_stack: Vec<String>` with the oldest open window at index 0 and the topmost window at the end. Every frame, `reconcile_shipped_windows` synchronizes the open flags of the windows that are still SWTOR's own (`__shipped:prefs`, `__shipped:mission_log`, `__shipped:map`, `__shipped:galaxy_map`, `__shipped:ship`, `__shipped:crew_skills`, `__shipped:layout`, `__shipped:taxi`, `__shipped:elevator`, and `__shipped:pending_rewards`) onto the same stack alongside custom menus whose `close_on_escape` is `true`.
 
 - Opening or focusing a custom menu calls `push_escape(id)`, moving it to the top of the stack.
 - `WindowRegistry::set_focused` only sets `entry.focused = true` when `entry.open` is `true`, and `sync_and_drain` skips `set_focused` and `patch_custom_menu` whenever `!o.windows.is_open(&ev.menu_id)` so a queued event from a just-closed menu cannot leave `any_custom_open_or_focused()` trapped as `true`.
 - Pressing Escape calls `pop_topmost_escape()`, closing only the topmost window (hiding a custom menu via `set_custom_menu_visible(id, false)` or invoking the shipped window's close event).
-- Only when the Escape stack is empty does Escape clear the player's target, and only when nothing is targeted does it open `GameOptionsWindow`.
+- Only when the Escape stack is empty does Escape clear the player's target, and only when nothing is targeted does it open the Escape menu (`openhero_escape`).
 
 ### Keyboard routing and `free_keys` gating
 
@@ -359,9 +359,9 @@ In `crates/openhero/src/flash/input.rs`, two gates coordinate keyboard input bet
 
 The movie fills the dropdowns with its own items each time the menubar comes back after a conversation, the galaxy map or another screen that hides it. `apply_avm1_menubar` therefore marks the item lists it makes. `HudThread` looks for the mark every 100 ms and applies the player's menubar again when the movie has replaced the lists.
 
-### Event-driven `GameOptionsWindow` buttons
+### Escape menu buttons
 
-Escape menu buttons are configured once via `HudThread::set_escape_menu_buttons(Vec<(String, String)>)` (for example `save`, `load`, and `openhero_mod_manager`). Instead of polling every tick, `FlashHud` sets `inject_game_options_pending = true` only when `onChangedGameOptionsEnabled(true)` is dispatched, and then calls `Player::inject_game_options_buttons` once. Inside `third_party/ruffle/core/src/external.rs`, `inject_game_options_buttons` hides Cancel, because the corner X and the Escape key close the window the same way. It attaches `as.UI.Component.ButtonWithText` instances copied from the hidden `mc_cancelBtn`. It then lays out every shown button from the top, with Exit to Main Menu and Quit Game last, and removes or hides obsolete `mc_oh_*Btn` clips if the button list changes later. Clicking `"save"` (`game_options_save_on_release`) or `"load"` (`game_options_load_on_release`) emits `cmdOpenHeroSaveMenu(mode)`, which opens the docked `openhero_save_game` or `openhero_load_game` `ModernWindow` shell; clicking any other injected button emits `cmdOpenHeroCustomEvent("game_options", id, "click", null)`.
+The Escape menu is a docked Bevy window (`openhero_escape`), so nothing is injected into SWTOR's `GameOptionsWindow` any more. Its buttons are the `MENU` list in `crates/openhero/src/flash/game_windows/mod.rs`, and `choose` in the same file does what each one says. See [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md).
 
 ### `OptionPageProvider` in `PreferencesWindow`
 
@@ -454,7 +454,7 @@ Create a state struct (following `ModManagerState` in `crates/openhero/src/flash
 
 ### Step 2 Register menubar and Escape menu triggers
 
-Register a menubar item in `register_builtin_custom_menus()` using `flash_hud::menubar::register_custom_item(id, label, category_key)`. If the menu should also appear in the Escape menu, add `(id.to_string(), "LABEL".to_string())` to the vector passed to `o.thread.set_escape_menu_buttons(...)` in `custom_menus::sync_and_drain`.
+Register a menubar item in `register_builtin_custom_menus()` using `flash_hud::menubar::register_custom_item(id, label, category_key)`. If the menu should also appear in the Escape menu, add an entry to the `MENU` list and to `choose` in `crates/openhero/src/flash/game_windows/mod.rs`.
 
 ### Step 3 Register the menu in `WindowRegistry`
 

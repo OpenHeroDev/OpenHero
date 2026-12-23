@@ -148,9 +148,6 @@ pub fn load_with_install(install: Option<&tor_vfs::Install>, images: &mut Assets
     let Ok(names) = swtor_world::ui::read_names(TABLE) else {
         return art;
     };
-    let Ok(sprites) = read_sprites(SPRITES) else {
-        return art;
-    };
     let Some(install) = install else {
         return art;
     };
@@ -180,28 +177,7 @@ pub fn load_with_install(install: Option<&tor_vfs::Install>, images: &mut Assets
         art.pictures.insert(name, texture(images, &picture));
     }
     let whole = art.pictures.len();
-    let read = |file: &str| install.read(&format!("{MOVIES}/{file}"))?.ok();
-    let mut movies: HashMap<&str, Option<fmt_swtor::gfx::Movie>> = HashMap::new();
-    let mut sheets: HashMap<String, Option<fmt_swtor::dds::Decoded>> = HashMap::new();
-    for (name, movie, part) in sprites {
-        let source = movies
-            .entry(movie)
-            .or_insert_with(|| fmt_swtor::gfx::read(&read(&format!("{movie}.gfx"))?).ok())
-            .as_ref()
-            .and_then(|movie| find_part(movie, &part));
-        let Some((file, rect)) = source else {
-            warn!("ui art: {movie} has no {part:?} for `{name}`");
-            continue;
-        };
-        let picture = sheets
-            .entry(file)
-            .or_insert_with_key(|file| fmt_swtor::dds::read(&read(file)?).ok());
-        let Some(picture) = picture.as_ref() else {
-            continue;
-        };
-        let Some(cut) = crop(picture, rect) else {
-            continue;
-        };
+    for (name, cut) in cut_sprites(install, SPRITES) {
         sizes.insert(name, (cut.width, cut.height));
         art.pictures.insert(name, texture(images, &cut));
     }
@@ -230,6 +206,55 @@ pub fn load_with_install(install: Option<&tor_vfs::Install>, images: &mut Assets
     art
 }
 
+/// Reads the pieces a sprite table names, for a window that keeps its own
+/// table. A piece the install does not have is left out.
+pub fn load_sprites(
+    install: &tor_vfs::Install,
+    table: &'static str,
+    images: &mut Assets<Image>,
+) -> HashMap<&'static str, Handle<Image>> {
+    cut_sprites(install, table)
+        .into_iter()
+        .map(|(name, cut)| (name, texture(images, &cut)))
+        .collect()
+}
+
+/// The pixels of each piece a sprite table names.
+pub fn cut_sprites(
+    install: &tor_vfs::Install,
+    table: &'static str,
+) -> Vec<(&'static str, fmt_swtor::dds::Decoded)> {
+    let sprites = match read_sprites(table) {
+        Ok(sprites) => sprites,
+        Err(error) => {
+            warn!("ui art: {error}");
+            return Vec::new();
+        }
+    };
+    let read = |file: &str| install.read(&format!("{MOVIES}/{file}"))?.ok();
+    let mut movies: HashMap<&str, Option<fmt_swtor::gfx::Movie>> = HashMap::new();
+    let mut sheets: HashMap<String, Option<fmt_swtor::dds::Decoded>> = HashMap::new();
+    let mut out = Vec::new();
+    for (name, movie, part) in sprites {
+        let source = movies
+            .entry(movie)
+            .or_insert_with(|| fmt_swtor::gfx::read(&read(&format!("{movie}.gfx"))?).ok())
+            .as_ref()
+            .and_then(|movie| find_part(movie, &part));
+        let Some((file, rect)) = source else {
+            warn!("ui art: {movie} has no {part:?} for `{name}`");
+            continue;
+        };
+        let picture = sheets
+            .entry(file)
+            .or_insert_with_key(|file| fmt_swtor::dds::read(&read(file)?).ok());
+        if let Some(cut) = picture.as_ref().and_then(|picture| crop(picture, rect)) {
+            out.push((name, cut));
+        }
+    }
+    out
+}
+
 /// Where the install keeps the movies and the atlases they cut.
 const MOVIES: &str = "/resources/gfx/gfx_production";
 
@@ -240,6 +265,10 @@ pub enum Piece<'a> {
     Symbol(&'a str),
     /// The size of a cut it places, in texels.
     Size(f32, f32),
+    /// The n-th region of a size, counted from 0 in the movie's own order.
+    /// A library movie exports its art and places none of it, so its pieces
+    /// are found this way.
+    Region(f32, f32, usize),
 }
 
 /// The atlas `movie` has a piece in and the piece's rectangle there; `None`
@@ -259,6 +288,17 @@ pub fn find_part(movie: &fmt_swtor::gfx::Movie, piece: &Piece) -> Option<(String
                 (source.width, source.height) == (width, height)
             })?;
             (movie.image_of(cut)?, cut.source)
+        }
+        Piece::Region(width, height, nth) => {
+            let region = movie
+                .regions
+                .iter()
+                .filter(|region| {
+                    let source = region.source.rounded();
+                    (source.width, source.height) == (width, height)
+                })
+                .nth(nth)?;
+            (movie.image_of_region(region)?, region.source)
         }
     };
     Some((image.file.clone(), rect.rounded()))
@@ -292,14 +332,21 @@ pub fn read_sprites(text: &str) -> Result<Vec<(&str, &str, Piece<'_>)>, String> 
         if sprites.iter().any(|sprite| sprite.0 == name) {
             return Err(format!("line {line_number}: `{name}` is named twice"));
         }
-        let size = words[2]
+        let (size_word, nth) = match words[2].split_once('@') {
+            Some((size, nth)) => (size, nth.parse::<usize>().ok()),
+            None => (words[2], None),
+        };
+        let size = size_word
             .split_once('x')
             .and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)));
         let piece = match size {
             Some((0, _) | (_, 0)) => {
                 return Err(format!("line {line_number}: `{name}` has no area"));
             }
-            Some((width, height)) => Piece::Size(width.into(), height.into()),
+            Some((width, height)) => match nth {
+                Some(nth) => Piece::Region(width.into(), height.into(), nth),
+                None => Piece::Size(width.into(), height.into()),
+            },
             None => Piece::Symbol(words[2]),
         };
         sprites.push((name, words[1], piece));
@@ -397,7 +444,8 @@ pub fn crop(picture: &fmt_swtor::dds::Decoded, rect: Rect) -> Option<fmt_swtor::
     Some(fmt_swtor::dds::Decoded::new(width, height, rgba))
 }
 
-fn texture(images: &mut Assets<Image>, picture: &fmt_swtor::dds::Decoded) -> Handle<Image> {
+/// A picture's pixels as an image a node can show.
+pub fn texture(images: &mut Assets<Image>, picture: &fmt_swtor::dds::Decoded) -> Handle<Image> {
     images.add(Image::new(
         Extent3d {
             width: picture.width,

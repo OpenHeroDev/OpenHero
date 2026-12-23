@@ -403,15 +403,6 @@ impl CurrencyEntry {
     }
 }
 
-/// One Ability Window tab and its ordered ability IDs for `getsAbilityTabNames`
-/// and `getsAbilityListByTab` (`AbilitiesList`, sprite 20769).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AbilityTabEntry {
-    pub id: u32,
-    pub label: String,
-    pub ability_ids: Vec<u32>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

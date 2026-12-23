@@ -259,7 +259,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
 
     // 1. Open 3 real Tython vendor NPCs, decode Npc::from_fields, resolve stock,
-    //    decode every item icon from .tor, and verify 21-arg vendor tuples & getsItemCost.
+    //    decode every item icon from .tor, and verify getsItemCost.
     let vendor_fqns = [
         "npc.location.tython.vendor.the_gnarls.vendor_medium_armor",
         "npc.location.tython.vendor.the_gnarls.vendor_weapons",
@@ -287,21 +287,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
             npc.vendor_packages
         );
 
-        let args = vendor::build_vendor_items_args(&offers, 10_000);
-        assert_eq!(
-            args.len(),
-            offers.len() * 21,
-            "onChangedVendorItems payload for {fqn} must be 21 args per item (17 + 1*4)"
-        );
-        for (idx, chunk) in args.chunks_exact(21).enumerate() {
-            let offer = &offers[idx];
-            assert_eq!(chunk[0], Value::Number(f64::from(offer.ui_id)));
-            assert_eq!(chunk[1], Value::Number(f64::from(offer.unique_id)));
-            assert_eq!(chunk[16], Value::Number(1.0));
-            assert_eq!(chunk[17], Value::Number(f64::from(offer.buy_price)));
-            assert_eq!(chunk[18], Value::String("Credits".into()));
-            assert_eq!(chunk[19], Value::String("credits".into()));
-
+        for offer in &offers {
             let icon_url = format!("img://gfx/icons/{}.dds:62,62", offer.item.icon);
             let img = game.image(&icon_url).unwrap_or_else(|| {
                 panic!(
@@ -1223,7 +1209,6 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
         buy_price: 400,
         sell_value: 75,
         armor_type: "Medium Armor".into(),
-        stack_size: 1,
     }];
 
     // Buy an item in this session (tracked in bought_this_session), plus sell 13 pre-existing items.
@@ -1299,7 +1284,6 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
             1,
             &install,
             &catalog,
-            &inv,
             taxis.credits(),
             &thread,
         );

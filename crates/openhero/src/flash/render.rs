@@ -41,7 +41,7 @@ impl UiMaterial for PremultipliedHudMaterial {
 }
 
 use super::maps::{MINIMAP_SIZE, MINIMAP_ZOOM_DEFAULT, SMALLMAP_SIZE, WORLDMAP_SIZE};
-use super::{Feed, Overlay, SavedProfiles, bevy_char_sheet, menubar_ui};
+use super::{Feed, Overlay, SavedProfiles, menubar_ui};
 
 #[derive(Component)]
 pub(super) struct OverlayNode;
@@ -567,7 +567,6 @@ pub(super) fn start(
     commands.insert_resource(SavedProfiles(saved.0));
     menubar_ui::setup_dock(&mut commands);
     super::docks::setup_char_select_dock(&mut commands, None);
-    bevy_char_sheet::setup_dock(&mut commands);
     commands.insert_resource(Overlay::fresh(
         thread,
         image,
@@ -953,15 +952,21 @@ impl Overlay {
             alliance_contacts: Vec::new(),
             alliance_open: false,
             char_sheet_open: false,
-            sheet_opened: false,
             inventory_open: false,
+            sheet_typing: false,
+            sheet_drag: false,
+            sheet_styles_wanted: false,
+            local_commands: Vec::new(),
+            sheet_inputs: None,
+            currencies: Vec::new(),
+            mission_items: Vec::new(),
             mission_log_open: false,
             death_window_open: false,
             answer_call: None,
             loot_commands: Vec::new(),
             loot_window_items: Vec::new(),
-            game_options_open: false,
-            abilities_open: false,
+            panel_typing: false,
+            panel_drag: false,
             map_open: false,
             galaxy_map_open: false,
             layout_editor_open: false,

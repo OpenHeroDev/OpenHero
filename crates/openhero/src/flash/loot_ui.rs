@@ -401,6 +401,7 @@ pub(super) fn sync(
         state.resend_at = None;
     }
     let before = state.tab.as_ref().map_or(0, Vec::len);
+    let mut shown = Vec::with_capacity(held_items.len());
     for (i, h) in held_items.iter().enumerate() {
         let slot = (i + 1) as u8;
         let entry = mission_entry(mission_item_id(h.item), &info(h.item), h.count as u32);
@@ -411,7 +412,9 @@ pub(super) fn sync(
             "onChangedInventoryQuestSlot",
             item_slot_tuple(slot, &entry).to_vec(),
         );
+        shown.push(entry);
     }
+    o.mission_items = shown;
     for slot in held.len()..before {
         o.thread.invoke(
             "onChangedInventoryQuestSlot",

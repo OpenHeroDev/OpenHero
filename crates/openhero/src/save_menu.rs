@@ -1,8 +1,7 @@
 //! Escape menu Save Game and Load Game UI with multi-slot persistence.
 //!
-//! `SAVE GAME` and `LOAD GAME` buttons are injected directly into SWTOR's
-//! `GameOptions` menu (`bwaui_options.swf`). Clicking either button triggers
-//! `cmdOpenHeroSaveMenu` and opens a modal listing the character's manual save
+//! The Escape menu (`flash::game_windows`) has a `SAVE GAME` and a `LOAD GAME`
+//! button. Clicking either sends `cmdOpenHeroSaveMenu`, which opens a modal listing the character's manual save
 //! slots under `saves/<char_id>/slots/<slot_id>/`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -459,7 +458,7 @@ pub(crate) fn update_ui(
         overlay
             .windows
             .set_custom_state(menu_id, CustomMenuState::Hidden);
-        crate::flash::close_game_options(&mut overlay);
+        crate::flash::close_escape_menu(&mut overlay);
         return;
     }
 
