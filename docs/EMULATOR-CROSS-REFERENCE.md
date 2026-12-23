@@ -491,7 +491,7 @@ The pull radius is the largest distance at which an NPC engaged the player first
 | `pkg.aggro.npc.interior_no_baf` | 0.888 | 0.888 | 8 | 34 | 16 | 28 | 1.851 |
 | `pkg.aggro.npc.standard` | 1.571 | 2.658 | 26 | 113 | 73 | 132 | 2.944 |
 
-All distances are in world units. The samples are small. The `exterior_no_baf` package pulls from farther away than `exterior`, which is unexpected. These values should be treated as rough guides.
+All distances are in world units. The samples are small. The `exterior_no_baf` package pulls from farther away than `exterior`, which is unexpected. OpenHero therefore gives `exterior_no_baf` the `exterior` radius of 13.04 m. That replacement is an inference. These values should be treated as rough guides.
 
 ### 10.2 Loot and NPC health
 

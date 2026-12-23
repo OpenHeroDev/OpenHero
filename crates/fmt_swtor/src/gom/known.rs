@@ -4424,9 +4424,12 @@ pub fn aggro_package_spec(aggro_package: &str) -> Option<AggroPackageSpec> {
                 friend_radius_metres: Some(81.57),
             });
         }
+        // The emulator measured 51.19 m here, from 19 pulls. That is four
+        // times the plain exterior package and it pulled whole camps at once,
+        // so this uses the plain package's radius instead (inferred).
         "npc.exterior_no_baf" => {
             return Some(AggroPackageSpec {
-                radius_metres: 51.19,
+                radius_metres: 13.04,
                 friend_radius_metres: None,
             });
         }
@@ -4638,7 +4641,7 @@ mod combat_movement_tests {
         assert_eq!(
             aggro_package_spec("pkg.aggro.npc.exterior_no_baf"),
             Some(AggroPackageSpec {
-                radius_metres: 51.19,
+                radius_metres: 13.04,
                 friend_radius_metres: None,
             })
         );
