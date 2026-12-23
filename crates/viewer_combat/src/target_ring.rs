@@ -22,7 +22,7 @@ const ACROSS: f32 = 2.0;
 /// How far above the feet it lies, so the floor does not cut it.
 const LIFT: f32 = 0.03;
 /// The effects' colours (`_fxProjectionColor`).
-const FRIEND: LinearRgba = LinearRgba::rgb(0.0, 1.0, 0.0);
+const FRIEND: LinearRgba = LinearRgba::rgb(0.05, 0.22, 1.0);
 const NEUTRAL: LinearRgba = LinearRgba::rgb(1.0, 0.85, 0.15);
 const ENEMY: LinearRgba = LinearRgba::rgb(1.0, 0.0, 0.0);
 const FOCUS: LinearRgba = LinearRgba::rgb(0.25, 0.78, 1.0);

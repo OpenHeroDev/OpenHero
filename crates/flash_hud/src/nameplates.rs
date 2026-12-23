@@ -94,6 +94,8 @@ pub struct NameplateEntry {
     /// Hostile but fights only when attacked: SWTOR names these in yellow
     /// rather than red.
     pub neutral: bool,
+    /// A friendly NPC that is not the player's companion: named in blue.
+    pub friend: bool,
     pub selected: bool,
     pub visible: bool,
     pub show_health_bar: bool,
@@ -430,6 +432,7 @@ impl NameplateMovie {
             let hostility = match (entry.hostile, entry.neutral) {
                 (true, false) => 2,
                 (true, true) => 1,
+                (false, _) if entry.friend => 3,
                 _ => 0,
             };
             let stage_x = entry.screen_x.to_logical(scale_factor).get();

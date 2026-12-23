@@ -1106,6 +1106,7 @@ pub(super) fn sync_nameplates(
             PlateLook {
                 hostile: u.hostile,
                 neutral: u.hostile && u.brain.as_ref().is_some_and(|b| b.aggro <= 0),
+                friend: !u.hostile && !is_self && !is_companion,
                 selected,
                 visible,
                 show_health_bar: show_health_for(u.hostile, health_ratio),
@@ -1176,6 +1177,7 @@ pub(super) fn sync_nameplates(
             PlateLook {
                 hostile,
                 neutral: hostile && !aggressive,
+                friend: !hostile,
                 selected,
                 visible,
                 show_health_bar: show_health_for(hostile, 1.0),
@@ -1215,6 +1217,7 @@ fn metres(v: f32) -> f32 {
 struct PlateLook {
     hostile: bool,
     neutral: bool,
+    friend: bool,
     selected: bool,
     visible: bool,
     show_health_bar: bool,
@@ -1238,6 +1241,7 @@ fn set_plate(
     let PlateLook {
         hostile,
         neutral,
+        friend,
         selected,
         visible,
         show_health_bar,
@@ -1256,6 +1260,7 @@ fn set_plate(
             distance,
             hostile,
             neutral,
+            friend,
             selected,
             visible,
             show_health_bar,
@@ -1296,6 +1301,10 @@ fn set_plate(
     }
     if plate.neutral != neutral {
         plate.neutral = neutral;
+        changed = true;
+    }
+    if plate.friend != friend {
+        plate.friend = friend;
         changed = true;
     }
     if plate.selected != selected {

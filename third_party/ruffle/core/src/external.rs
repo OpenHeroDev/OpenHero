@@ -2296,7 +2296,8 @@ pub fn sync_nameplate(
     name: &str,
     title: &str,
     health_ratio: f64,
-    // 0 friendly (green), 1 neutral (yellow), 2 hostile (red).
+    // 0 the player and companion (green), 1 neutral (yellow), 2 hostile
+    // (red), 3 any other friend (blue).
     attitude: u8,
     selected: bool,
 ) -> bool {
@@ -2409,7 +2410,8 @@ pub fn sync_nameplate(
     // again whenever they change. `setIsSelected` takes the movie's
     // `NP_SELECTEDSTATE_*` (1 none, 2 the target) and shows the arrow only
     // over the target; `setTextColor` (0..1 a channel) colours the name and
-    // bars: red for an enemy, green for anyone else.
+    // bars: red for an enemy, blue for a friendly NPC, green for the player
+    // and the companion.
     let applied_k = AvmString::new_utf8(activation.gc(), "__oh_applied");
     let applied = avm1_get_bool(&mut activation, np, "__oh_applied");
     let loaded = avm1_get_bool(&mut activation, np, "m_loaded");
@@ -2427,6 +2429,7 @@ pub fn sync_nameplate(
         let (r, g, b) = match attitude {
             2 => (1.0, 0.15, 0.15),
             1 => (1.0, 0.85, 0.15),
+            3 => (0.25, 0.5, 1.0),
             _ => (0.15, 1.0, 0.2),
         };
         let colour_k = AvmString::new_utf8(activation.gc(), "setTextColor");

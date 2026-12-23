@@ -45,7 +45,7 @@ pub(crate) fn rim_color(kind: HoverKind) -> LinearRgba {
     match kind {
         HoverKind::Hostile => LinearRgba::new(0.88, 0.012, 0.012, 0.95),
         HoverKind::Neutral => LinearRgba::new(1.0, 0.84, 0.18, 0.95),
-        HoverKind::Friendly => LinearRgba::new(0.24, 0.96, 0.36, 0.95),
+        HoverKind::Friendly => LinearRgba::new(0.05, 0.22, 1.0, 0.95),
         HoverKind::Focus => LinearRgba::new(0.22, 0.80, 1.0, 0.95),
         HoverKind::TargetFocus => LinearRgba::new(1.0, 1.0, 1.0, 1.0),
         HoverKind::LootCorpse => LinearRgba::new(1.0, 0.86, 0.28, 0.95),
@@ -489,10 +489,12 @@ mod tests {
 
         assert!(hostile.red > hostile.green && hostile.red > hostile.blue);
         assert!(neutral.red > 0.8 && neutral.green > 0.7 && neutral.blue < 0.3);
-        assert!(friendly.green > friendly.red && friendly.green > friendly.blue);
+        assert!(friendly.blue > 2.0 * friendly.green && friendly.blue > 2.0 * friendly.red);
         assert!(focus.blue > focus.red && focus.green > 0.5);
         assert_ne!(loot, interactable);
         assert_ne!(hostile, friendly);
+        // The focus target's blue is far paler.
+        assert!(focus.green > 2.0 * friendly.green);
     }
 
     #[test]
