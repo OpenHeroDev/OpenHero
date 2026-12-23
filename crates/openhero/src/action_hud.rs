@@ -113,8 +113,13 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
             Pick::Corpse(_) | Pick::Interactable(_) => {
                 allegiance = ReticleAllegiance::Interactable;
             }
-            Pick::Npc(_) => {
-                allegiance = ReticleAllegiance::Friendly;
+            Pick::Npc(i) => {
+                let foe = g.npcs.get(i).is_some_and(|n| crate::combat_input::is_unarmed_foe(g, n));
+                allegiance = if foe {
+                    ReticleAllegiance::HostileOutOfRange
+                } else {
+                    ReticleAllegiance::Friendly
+                };
             }
             _ => {}
         }
@@ -202,7 +207,10 @@ pub(crate) fn compute_interact_prompt(g: &Game) -> Option<InteractPromptState> {
 
     let (verb, target_name, restricted) = match pick {
         Pick::Npc(i) => {
-            let npc = g.npcs.get(i)?;
+            let npc = g
+                .npcs
+                .get(i)
+                .filter(|n| !crate::combat_input::is_unarmed_foe(g, n))?;
             let name = npc.screen_name.as_deref().unwrap_or(&npc.name);
             let verb = if crate::combat_input::is_taxi_droid(npc) {
                 "Travel"
@@ -1329,7 +1337,12 @@ fn update_compass(
     }
     let me_pos = g.world.unit(PLAYER).map_or([0, 0, 0], |u| u.position);
     let mut pts: Vec<(f32, &'static str, Color)> = Vec::new();
-    for npc in g.npcs.iter().filter(|n| !n.phased_out) {
+    let posts = crate::combat_input::fought_posts(&g);
+    for npc in g.npcs.iter().filter(|n| {
+        !n.phased_out
+            && !crate::combat_input::is_fought(&posts, n)
+            && !crate::combat_input::is_unarmed_foe(&g, n)
+    }) {
         let dx = (npc.position[0] - me_pos[0]) as f32;
         let dy = (npc.position[1] - me_pos[1]) as f32;
         let dist_m = (dx * dx + dy * dy).sqrt() / 100.0;

@@ -253,7 +253,10 @@ fn mark(
                 .map(|(e, _, t)| (e, t.translation().distance(at)))
                 .filter(|(_, d)| *d <= 2.0)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(e, _)| (e, HoverKind::Friendly))
+                .map(|(e, _)| {
+                    let foe = crate::combat_input::is_unarmed_foe(&game, npc);
+                    (e, if foe { HoverKind::Hostile } else { HoverKind::Friendly })
+                })
         }),
         _ => None,
     }

@@ -787,6 +787,37 @@ fn near_taxi_droid(g: &Game) -> Option<&Npc> {
         .min_by_key(|n| d2(n))
 }
 
+/// The posts whose NPC is up as an enemy or lies dead, by spawner record.
+/// `Game::npcs` lists every creature's spawner, and one that fights is
+/// picked by its unit instead, wherever it has gone.
+pub fn fought_posts(g: &Game) -> std::collections::HashMap<&str, Vec<[i32; 3]>> {
+    let mut posts = std::collections::HashMap::<&str, Vec<[i32; 3]>>::new();
+    for u in g.world.units.iter().chain(&g.phased_units) {
+        if (u.hostile || !u.alive())
+            && let Some((spawner, _)) = g.foe_spawners.get(&u.id)
+            && let Some(brain) = &u.brain
+        {
+            posts.entry(spawner).or_default().push(brain.home);
+        }
+    }
+    posts
+}
+
+/// Whether `n` stands at one of the [`fought_posts`].
+pub fn is_fought(posts: &std::collections::HashMap<&str, Vec<[i32; 3]>>, n: &Npc) -> bool {
+    posts
+        .get(n.record.as_str())
+        .is_some_and(|homes| homes.contains(&n.position))
+}
+
+/// Whether `n` is an enemy that is not fighting yet: it answers the pointer
+/// as one, not as somebody to talk to.
+pub fn is_unarmed_foe(g: &Game, n: &Npc) -> bool {
+    n.conversation.is_none()
+        && n.vendor_packages.is_empty()
+        && g.npc_attitudes.get(&n.record).is_some_and(|(hostile, _)| *hostile)
+}
+
 /// The nearest conversational spawner anchor within interaction reach.
 /// A destroyable object's model, by its spawner's place (metres): hidden
 /// once the player has destroyed it ([`hide_destroyed`]).
@@ -1213,8 +1244,12 @@ pub fn near_npc(g: &Game) -> Option<&Npc> {
             .sum();
         d2 <= reach * reach
     };
-    let interactive =
-        |n: &Npc| (n.conversation.is_some() || !n.vendor_packages.is_empty()) && !n.phased_out;
+    let posts = fought_posts(g);
+    let interactive = |n: &Npc| {
+        (n.conversation.is_some() || !n.vendor_packages.is_empty())
+            && !n.phased_out
+            && !is_fought(&posts, n)
+    };
     // The one the player clicked goes first, when it is in reach.
     // One a mission's step has phased out isn't there to talk to.
     if let Some(n) = g.picked_npc.and_then(|i| g.npcs.get(i))
@@ -1374,8 +1409,9 @@ pub fn click_target(
             offer_capsule(p, p + Vec3::Y * 0.05, 0.65, Pick::Corpse(u.id));
         }
     }
+    let posts = fought_posts(g);
     for (i, n) in g.npcs.iter().enumerate() {
-        if n.phased_out {
+        if n.phased_out || is_fought(&posts, n) {
             continue;
         }
         let feet = to_bevy(n.position);
@@ -1463,7 +1499,9 @@ pub fn click_target(
             let vendor = npc.is_some_and(|n| !n.vendor_packages.is_empty() && !is_taxi_droid(n));
             play::interact::HoverResult {
                 id: i as u64,
-                action: if taxi {
+                action: if npc.is_some_and(|n| is_unarmed_foe(g, n)) {
+                    play::interact::CursorAction::Attack
+                } else if taxi {
                     play::interact::CursorAction::Taxi
                 } else if vendor {
                     play::interact::CursorAction::Vendor
@@ -6904,6 +6942,48 @@ mod respawn_tests {
         assert_eq!(corpse_fade(Some(back), back), 1.0);
         // A mission's foe never comes back, and its body stays.
         assert_eq!(corpse_fade(None, u64::MAX), 0.0);
+    }
+
+    #[test]
+    fn a_fighter_takes_its_post_out_of_the_talkers() {
+        let mut g = crate::new_game(false);
+        let me = g.world.unit(PLAYER).expect("player").position;
+        let at = |x: i32| [me[0] + x, me[1], me[2]];
+        let npc = |record: &str, x: i32| Npc {
+            name: record.into(),
+            record: record.into(),
+            position: at(x),
+            conversation: Some("cnv.a".into()),
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec![],
+            vendor_repair: false,
+        };
+        g.npcs = vec![npc("spn.thug", 100), npc("spn.thug", 5_000), npc("spn.guard", 200)];
+        let mut post = |id: u32, record: &str, x: i32, hostile: bool| {
+            let mut u = sim::Unit::new(EntityId(id), 100, at(x), hostile);
+            u.brain = Some(sim::ai::Brain::swtor(at(x), vec![], 300, 1_000, None));
+            // It has walked away from its post.
+            u.position = at(x + 1_500);
+            g.world.units.push(u);
+            g.foe_spawners.insert(EntityId(id), (record.into(), None));
+        };
+        post(900, "spn.thug", 100, true);
+        post(901, "spn.guard", 200, false);
+        let talks = |g: &Game| -> Vec<bool> {
+            let posts = fought_posts(g);
+            g.npcs.iter().map(|n| !is_fought(&posts, n)).collect()
+        };
+        // The enemy's own post is taken; its namesake's elsewhere and the
+        // friendly guard's are not.
+        assert_eq!(talks(&g), [false, true, true]);
+        assert_eq!(near_npc(&g).map(|n| n.record.as_str()), Some("spn.guard"));
+        // Nothing changes when the enemy dies, and a dead guard stops talking.
+        for u in g.world.units.iter_mut().filter(|u| u.id != PLAYER) {
+            u.hp = 0;
+        }
+        assert_eq!(talks(&g), [false, true, false]);
+        assert!(near_npc(&g).is_none());
     }
 
     #[test]
