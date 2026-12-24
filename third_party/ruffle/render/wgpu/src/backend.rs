@@ -34,6 +34,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use swf::Color;
 use tracing::instrument;
 use wgpu::SubmissionIndex;
@@ -71,6 +72,9 @@ pub fn create_wgpu_instance(
 /// OpenHero patch: the texture memory cached and filtered pictures may take up
 /// within one frame, in bytes.
 const OFFSCREEN_POOL_BUDGET: u64 = 256 * 1024 * 1024;
+
+/// OpenHero patch: the longest a frame waits for that memory to come free.
+const OFFSCREEN_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct WgpuRenderBackend<T: RenderTarget> {
     pub(crate) descriptors: Arc<Descriptors>,
@@ -335,13 +339,39 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         if held <= self.offscreen_pool_budget {
             return;
         }
-        let index = self.active_frame.submit_direct(&self.descriptors);
+        self.active_frame.submit_direct(&self.descriptors);
         self.offscreen_texture_pool = TexturePool::new();
-        if let Err(e) = self.descriptors.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(index),
-            timeout: None,
-        }) {
-            tracing::warn!("Could not wait for the offscreen pictures: {e}");
+        self.wait_for_submitted_work();
+    }
+
+    /// OpenHero patch: waits until the GPU has done the work submitted so far,
+    /// for at most `OFFSCREEN_WAIT_LIMIT`. It asks again and again instead of
+    /// using `PollType::Wait`, which keeps every other thread from submitting
+    /// until it returns: the game draws on the same device.
+    fn wait_for_submitted_work(&self) {
+        let done = Arc::new(AtomicBool::new(false));
+        let told = done.clone();
+        self.descriptors
+            .queue
+            .on_submitted_work_done(move || told.store(true, Ordering::Release));
+        // A browser only runs the callback once this thread is idle.
+        if cfg!(target_family = "wasm") {
+            return;
+        }
+        let started = std::time::Instant::now();
+        loop {
+            if let Err(e) = self.descriptors.device.poll(wgpu::PollType::Poll) {
+                tracing::warn!("Could not wait for the offscreen pictures: {e}");
+                return;
+            }
+            if done.load(Ordering::Acquire) {
+                return;
+            }
+            if started.elapsed() > OFFSCREEN_WAIT_LIMIT {
+                tracing::warn!("The offscreen pictures are taking too long, going on");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(500));
         }
     }
 
