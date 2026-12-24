@@ -87,6 +87,9 @@ pub(crate) struct CreatorScreen {
     pub(crate) library: viewer::materials::Library,
     /// What the looks made so far gave `library`.
     made: viewer_bodies::LookCache,
+    /// The meshes of the parts worn so far, so a change only builds its own.
+    /// `made` knows what is in it: the two start over together.
+    part_meshes: viewer_bodies::OutfitMeshCache,
     /// The look a worker is making, with the preview still in the last one.
     building: Option<Building>,
     /// What the preview wears.
@@ -337,6 +340,7 @@ pub(crate) fn update(
             screen.changed_at = None;
             screen.building = None;
             screen.made = Default::default();
+            screen.part_meshes = Default::default();
             if let Some((record, appearance)) = wanted(screen) {
                 dress(
                     &mut commands,
@@ -487,6 +491,7 @@ fn open(
         changed_at: Some(if swtor_screen() { now } else { now - SETTLE }),
         library: viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET),
         made: Default::default(),
+        part_meshes: Default::default(),
         building: None,
         worn: None,
         head_height: 1.65,
@@ -685,6 +690,7 @@ fn dress(
         "character creator",
         &appearance,
         made,
+        &mut screen.part_meshes,
     ) else {
         screen.model.note =
             "This look could not be dressed; the log says why. The last one stays.".into();
@@ -704,6 +710,7 @@ fn dress(
     {
         screen.library = viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET);
         screen.made = Default::default();
+        screen.part_meshes = Default::default();
     }
     // Every other body that was the player's is hidden, as the options
     // screen's model switch does. The new body is spawned as the player's.
