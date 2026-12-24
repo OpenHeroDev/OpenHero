@@ -195,6 +195,9 @@ pub struct SkinPalette {
     pub map: Arc<Decoded>,
     pub mask: Arc<Decoded>,
     pub palettes: [SurfacePalette; 2],
+    /// The map's average under each palette ([`palette::mean_texels`]), kept
+    /// so painting another colour does not go over the whole map again.
+    means: [Option<[f32; 4]>; 2],
 }
 
 impl SkinPalette {
@@ -205,7 +208,7 @@ impl SkinPalette {
     /// What the mask leaves out (teeth, gums, the inside of the mouth)
     /// keeps the colours it was painted in.
     pub fn painted(&self, diffuse: &Decoded, colour: [u8; 3]) -> Decoded {
-        let means = palette::mean_texels(&self.map, &self.mask);
+        let means = self.means;
         let fallback = means[0].or(means[1]).unwrap_or([1.0, 0.55, 0.45, 0.6]);
         let mut palettes = self.palettes;
         for (palette, mean) in palettes.iter_mut().zip(means) {
@@ -1949,11 +1952,13 @@ impl Library {
         let map = self.raw_mip(files, &palette_path, 1, max_side)?;
         let mask = self.raw(files, &mask_path, max_side)?;
         // A mask that leaves everything out paints nothing.
-        palette::mean_texels(&map, &mask)[0].as_ref()?;
+        let means = palette::mean_texels(&map, &mask);
+        means[0]?;
         Some(SkinPalette {
             map,
             mask,
             palettes: settings.palettes,
+            means,
         })
     }
 
