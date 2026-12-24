@@ -235,6 +235,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     g.menu.gameplay.autoplay.hash(&mut h);
     g.menu.gameplay.unlock_all_appearances.hash(&mut h);
     g.menu.gameplay.cloth_physics.hash(&mut h);
+    g.menu.gameplay.holster_physics.hash(&mut h);
     g.menu.gameplay.sim_pop.hash(&mut h);
     g.menu.gameplay.prop_detail_name().hash(&mut h);
     g.menu.gameplay.shadow_quality_name().hash(&mut h);
@@ -359,6 +360,7 @@ pub(super) fn build_options(
         autoplay: g.menu.gameplay.autoplay,
         unlock_all_appearances: g.menu.gameplay.unlock_all_appearances,
         cloth_physics: g.menu.gameplay.cloth_physics,
+        holster_physics: g.menu.gameplay.holster_physics,
         sim_pop: g.menu.gameplay.sim_pop > 0,
         show_perf_overlay: g.menu.gameplay.graphics.show_perf_overlay,
         prop_detail: g.menu.gameplay.prop_detail_name().to_string(),

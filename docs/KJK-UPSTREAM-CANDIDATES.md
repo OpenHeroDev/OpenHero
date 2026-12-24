@@ -44,7 +44,7 @@ Review of [`kjk-engine/kjk`](https://github.com/kjk-engine/kjk) commits from **2
 ## 3. Character & Animation Polish (Lower Priority)
 
 - **`ec52deb` (PR #935):** Slope foot-planting, natural head turns, and smoother animation transitions.
-- **`d19536f` (PR #997) & `6dd767a` (PR #917):** `hilt_stow` pelvis-tilt fix and dangling holstered lightsabers.
+- **`d19536f` (PR #997) & `6dd767a` (PR #917):** `hilt_stow` pelvis-tilt fix and dangling holstered lightsabers. The swing is adapted in `viewer_bodies::holster_sway`, about SWTOR's own socket poses.
 - **`0344676` (PR #736):** Robe and cape physics tuning.
 
 ---

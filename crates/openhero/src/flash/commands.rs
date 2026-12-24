@@ -1158,6 +1158,10 @@ pub(super) fn drain_hud_commands(
                     "openhero_cloth_physics" => {
                         game.menu.gameplay.cloth_physics = val == "true" || val == "1";
                     }
+                    "openhero_holster_physics" => {
+                        game.menu.gameplay.holster_physics = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_np_show_self" => {
                         game.menu.gameplay.nameplate_show_self = val == "true" || val == "1";
                         crate::config::save_gameplay(game);

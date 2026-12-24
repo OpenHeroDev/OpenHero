@@ -32,6 +32,7 @@ pub enum Row {
     HudScale,
     /// Whether hair, skirts and robes move with physics or hold the pose.
     ClothPhysics,
+    HolsterPhysics,
     /// Simulated population density (`Off`, `Low`, `Medium`, `High`).
     SimPop,
     /// How many placed props an area draws at once ([`PROP_DETAIL`]).
@@ -123,6 +124,7 @@ pub const ROWS: &[Row] = &[
     Row::HudLayout,
     Row::HudScale,
     Row::ClothPhysics,
+    Row::HolsterPhysics,
     Row::SimPop,
     Row::PropDetail,
     Row::ShadowQuality,
@@ -768,6 +770,9 @@ pub struct Gameplay {
     pub utilities: [u8; 8],
     /// Hair, skirts and robes move with physics when this is on.
     pub cloth_physics: bool,
+    /// A lightsaber on the hip swings as the body moves when this is on.
+    /// SWTOR holds it still, so it is off by default.
+    pub holster_physics: bool,
     /// Simulated population density index into [`SIM_POP`] (`0` = Off).
     pub sim_pop: usize,
     /// Index into [`PROP_DETAIL`].
@@ -854,6 +859,7 @@ impl Default for Gameplay {
             discipline: 0,
             utilities: [UTILITY_DEFAULT; 8],
             cloth_physics: true,
+            holster_physics: false,
             sim_pop: 0,
             prop_detail: DEFAULT_PROP_DETAIL,
             shadow_quality: DEFAULT_SHADOW_QUALITY,
@@ -1064,11 +1070,12 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nholster_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
             u8::from(self.cloth_physics),
+            u8::from(self.holster_physics),
             self.sim_pop_key(),
             self.prop_detail_key(),
             self.shadow_quality_key(),
@@ -1146,6 +1153,7 @@ impl Gameplay {
                     }
                 }
                 "cloth_physics" => out.cloth_physics = value == "1" || value == "true",
+                "holster_physics" => out.holster_physics = value == "1" || value == "true",
                 "sim_pop" => {
                     out.sim_pop = match value.to_ascii_lowercase().as_str() {
                         "0" | "off" | "false" => 0,
@@ -1493,7 +1501,8 @@ pub enum Outcome {
     /// The class loadout changed: the viewer gives the player that class's
     /// weapon and abilities.
     LoadoutChanged,
-    /// Hair and cloth physics was turned on or off.
+    /// Hair and cloth physics, or holstered weapon physics, was turned on or
+    /// off.
     ClothChanged,
     /// Simulated population density changed.
     SimPopChanged,
@@ -1618,6 +1627,16 @@ impl Menu {
                     "Hair and cloth move with physics.".into()
                 } else {
                     "Hair and cloth hold the pose, without physics.".into()
+                };
+                return Outcome::ClothChanged;
+            }
+            Nav::Left | Nav::Right if ROWS[self.cursor] == Row::HolsterPhysics => {
+                self.gameplay.holster_physics = !self.gameplay.holster_physics;
+                self.dirty = true;
+                self.note = if self.gameplay.holster_physics {
+                    "Lightsabers on the hip swing as the body moves.".into()
+                } else {
+                    "Lightsabers on the hip hold still.".into()
                 };
                 return Outcome::ClothChanged;
             }
@@ -1971,6 +1990,7 @@ impl Menu {
                 | Row::SpeakerColour
                 | Row::Loadout
                 | Row::ClothPhysics
+                | Row::HolsterPhysics
                 | Row::PropDetail
                 | Row::ShadowQuality
                 | Row::FxQuality
@@ -2092,6 +2112,10 @@ impl Menu {
             Row::ClothPhysics => (
                 "Hair and cloth physics".into(),
                 on_off(self.gameplay.cloth_physics).into(),
+            ),
+            Row::HolsterPhysics => (
+                "Holstered weapon physics".into(),
+                on_off(self.gameplay.holster_physics).into(),
             ),
             Row::SimPop => (
                 "Simulated population".into(),
@@ -2391,6 +2415,7 @@ mod tests {
             loadout: 1,
             discipline: 2,
             cloth_physics: false,
+            holster_physics: true,
             sim_pop: 2,
             prop_detail: 0,
             shadow_distance: 180,
@@ -2456,6 +2481,9 @@ mod tests {
         menu.cursor = ROWS.iter().position(|r| *r == Row::ClothPhysics).unwrap();
         assert_eq!(menu.nav(Nav::Select, &mut p), Outcome::ClothChanged);
         assert!(!menu.gameplay.cloth_physics);
+        menu.cursor = ROWS.iter().position(|r| *r == Row::HolsterPhysics).unwrap();
+        assert_eq!(menu.nav(Nav::Select, &mut p), Outcome::ClothChanged);
+        assert!(menu.gameplay.holster_physics);
         menu.cursor = ROWS.iter().position(|r| *r == Row::GodMode).unwrap();
         assert_eq!(menu.nav(Nav::Select, &mut p), Outcome::GodModeChanged);
         assert!(menu.gameplay.god_mode);

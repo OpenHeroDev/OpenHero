@@ -130,6 +130,7 @@ pub struct OpenHeroOptions {
     pub autoplay: bool,
     pub unlock_all_appearances: bool,
     pub cloth_physics: bool,
+    pub holster_physics: bool,
     pub sim_pop: bool,
     pub show_perf_overlay: bool,
     /// The prop detail level's name, such as "High".
@@ -178,6 +179,7 @@ impl Default for OpenHeroOptions {
             autoplay: false,
             unlock_all_appearances: false,
             cloth_physics: true,
+            holster_physics: false,
             sim_pop: false,
             show_perf_overlay: false,
             prop_detail: "High".to_string(),
@@ -806,6 +808,16 @@ pub(crate) fn option_description_data_with_root(
         "Move hair, skirts, and robes with physics.",
         true,
         opts.cloth_physics,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
+        "openhero_holster_physics",
+        "Holstered Weapon Physics",
+        "Swing lightsabers on the hip as their wearer moves.",
+        false,
+        opts.holster_physics,
     );
     push_bool(
         &mut out,

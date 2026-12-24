@@ -487,8 +487,8 @@ Menu and Quit Game. Esc or the X in the corner closes it. OpenHero adds these
 pages to the Preferences window:
 
 - **Testing** holds the combat style, the class loadout, the discipline, the
-  player model, god mode, hair and cloth physics, the simulated population,
-  the performance overlay, the enemy spawner, the map picker and the row that
+  player model, god mode, hair and cloth physics, holstered weapon physics,
+  the simulated population, the performance overlay, the enemy spawner, the map picker and the row that
   puts the controls back to their defaults.
 - **Camera & Controls** holds the mouse sensitivity, the stick look speed and
   dead zone, and the inverted look.
@@ -827,6 +827,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_FOES` | Set it to `0` to load an area without the practice foes. |
 | `OPENHERO_FOES_AT_START` | Set it to `1` and the practice foes wait beside the player rather than in the middle of a warzone. |
 | `OPENHERO_CLOTH_PHYSICS` | `0` turns hair and cloth physics off, and `1` turns them on, in place of the saved setting. |
+| `OPENHERO_HOLSTER_PHYSICS` | `1` makes lightsabers on the hip swing as their wearer moves, and `0` holds them still, in place of the saved setting. |
 | `OPENHERO_PLAYER` | An `npc.…` or `npp.…` record the player wears in an area, skinned to its body type and playing that body type's idle, walk, run and backward clips. The options screen's Player model row switches to Kira Carsen, Vette, Doc or Scourge after the area loads. |
 | `OPENHERO_CLIP`, `OPENHERO_IDLE_CLIP`, `OPENHERO_WALK_CLIP` | A `.jba` clip, or a `find:` name to search for, to play on the mannequin and the placeholder player. Without the idle and walk ones, `OPENHERO_CLIP` is used for both. A dressed player uses its own body type's clips instead. |
 | `OPENHERO_SKELETON` | The skeleton the clips are played on, instead of the built-in one. |

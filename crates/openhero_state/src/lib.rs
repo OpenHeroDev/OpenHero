@@ -710,6 +710,9 @@ pub fn new_game(scripted: bool) -> Game {
     if let Ok(v) = std::env::var("OPENHERO_CLOTH_PHYSICS") {
         gameplay.cloth_physics = v != "0" && !v.eq_ignore_ascii_case("false");
     }
+    if let Ok(v) = std::env::var("OPENHERO_HOLSTER_PHYSICS") {
+        gameplay.holster_physics = v != "0" && !v.eq_ignore_ascii_case("false");
+    }
     if let Ok(v) = std::env::var("OPENHERO_SIM_POP") {
         gameplay.sim_pop = match v.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" => 0,

@@ -15,6 +15,7 @@ pub mod action_anim;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
+pub mod holster_sway;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -65,7 +66,12 @@ impl Plugin for BodiesPlugin {
                         .before(animate_skinned_bodies),
                     attach_drivers.before(animate_skinned_bodies),
                     animate_skinned_bodies,
-                    (saber_blades, stow_weapons, holster_weapons)
+                    (
+                        saber_blades,
+                        stow_weapons,
+                        holster_weapons,
+                        holster_sway::sway_holsters,
+                    )
                         .chain()
                         .after(animate_skinned_bodies),
                 )
@@ -232,6 +238,8 @@ pub struct OutfitPart {
     pub on_back: bool,
     /// Where the weapon's own data stows it.
     pub stow: Option<swtor_world::appearance::WeaponStow>,
+    /// For a lightsaber: its hilt's shape, which swings on the belt.
+    pub hilt: Option<holster_sway::HiltShape>,
     /// For a gun: its `fx_muzzle` point under the hand bone, in metres.
     pub muzzle: Option<Vec3>,
     /// Named weapon attachment points (`fx_saber`, `fx_clash`, `fx_muzzle`, etc.).
@@ -372,6 +380,7 @@ pub struct PreparedOutfitPart {
     pub weapon: Option<swtor_world::clipset::Weapon>,
     pub on_back: bool,
     pub stow: Option<swtor_world::appearance::WeaponStow>,
+    pub hilt: Option<holster_sway::HiltShape>,
     pub muzzle: Option<Vec3>,
     pub weapon_material_path: Option<String>,
     pub weapon_model_name: Option<String>,
@@ -1020,6 +1029,7 @@ fn dress_part_shapes(
         weapon: None,
         on_back: false,
         stow: None,
+        hilt: None,
         muzzle: None,
         weapon_attachments: Vec::new(),
         weapon_color: None,
@@ -1079,6 +1089,25 @@ fn weapon_turn_for_slot(slot: &str) -> Quat {
     }
 }
 
+/// The hilt of a lightsaber model, and `None` for any other weapon.
+fn lightsaber_hilt(
+    path: &str,
+    slot: &str,
+    model: &fmt_swtor::gr2::Model,
+    built: &[(String, Mesh)],
+    turn: Quat,
+) -> Option<holster_sway::HiltShape> {
+    use swtor_world::clipset::Weapon;
+    let saber = matches!(
+        driven::weapon_from_model(path, slot),
+        Weapon::Saber | Weapon::DualSaber | Weapon::Staff
+    ) && !driven::holstered_on_back(path, slot);
+    if !saber {
+        return None;
+    }
+    holster_sway::HiltShape::of_weapon(model, built.iter().map(|(_, mesh)| mesh), turn)
+}
+
 fn prepare_weapon_part(
     path: &str,
     slot: &str,
@@ -1090,7 +1119,9 @@ fn prepare_weapon_part(
         .first()
         .and_then(|name| fmt_swtor::mat::install_path(name));
     let turn = weapon_turn_for_slot(slot);
-    let mut pieces: Vec<PreparedPiece> = viewer::model::meshes(model)
+    let built = viewer::model::meshes(model);
+    let hilt = lightsaber_hilt(path, slot, model, &built, turn);
+    let mut pieces: Vec<PreparedPiece> = built
         .into_iter()
         .map(|(_, mesh)| PreparedPiece::Weapon {
             mesh: Some(mesh),
@@ -1155,6 +1186,7 @@ fn prepare_weapon_part(
         weapon: Some(driven::weapon_from_model(path, slot)),
         on_back: driven::holstered_on_back(path, slot),
         stow: None,
+        hilt,
         muzzle,
         weapon_material_path,
         weapon_model_name: Some(file_name(path).to_string()),
@@ -1209,7 +1241,9 @@ fn weapon_assets_with_model(
     // grip against the game.
     let shader = library.character_shader(&material);
     let turn = weapon_turn_for_slot(slot);
-    let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(model)
+    let built = viewer::model::meshes(model);
+    let hilt = lightsaber_hilt(path, slot, model, &built, turn);
+    let mut pieces: Vec<OutfitPiece> = built
         .into_iter()
         .map(|(_, mesh)| OutfitPiece {
             weapon_fx: None,
@@ -1334,6 +1368,7 @@ fn weapon_assets_with_model(
         weapon: Some(driven::weapon_from_model(path, slot)),
         on_back: driven::holstered_on_back(path, slot),
         stow: None,
+        hilt,
         muzzle,
         weapon_attachments,
         weapon_color: weapon_fx.map(|(_, hue, wc)| hue.unwrap_or(wc).to_string()),
@@ -1643,6 +1678,7 @@ pub fn prepare_npc_geometry_with_set(
             weapon: None,
             on_back: false,
             stow: None,
+            hilt: None,
             muzzle: None,
             weapon_material_path: None,
             weapon_model_name: None,
@@ -1772,6 +1808,11 @@ fn attach_outfit_inner(
             }
         }
     }
+    if parts.iter().any(|part| part.hilt.is_some()) {
+        for bone in holster_sway::leg_bones(set) {
+            needed[bone] = true;
+        }
+    }
     // One entity per needed skeleton joint, under the root. Unreferenced
     // non-deforming helper slots share a single static child entity with
     // `GlobalTransform` so `SkinnedMesh.joints` stays valid and full length.
@@ -1868,17 +1909,30 @@ fn attach_outfit_inner(
                 )
             })
             .map(|(joint, at, shown)| {
-                commands
-                    .spawn((
+                let mut point = commands.spawn((
+                    at,
+                    if shown {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                    ChildOf(joints[joint]),
+                ));
+                if shown
+                    && let Some(hilt) = &part.hilt
+                    && holster_sway::hangs(&set.skeleton.skeleton[joint].name)
+                    && let Some(sway) = holster_sway::HolsterSway::new(
+                        set,
+                        (root, &joints),
+                        joint,
                         at,
-                        if shown {
-                            Visibility::Inherited
-                        } else {
-                            Visibility::Hidden
-                        },
-                        ChildOf(joints[joint]),
-                    ))
-                    .id()
+                        hilt,
+                        part.slot == "offhand",
+                    )
+                {
+                    point.insert(sway);
+                }
+                point.id()
             });
         // Spawn tracked attachment entities (`fx_saber`, `fx_clash`, `fx_muzzle`,
         // `fx_muzzle_offhand`, etc.) under the weapon's hand bone and register
@@ -3318,6 +3372,7 @@ pub fn dress_area_npc_prepared(
                 weapon: prep_part.weapon,
                 on_back: prep_part.on_back,
                 stow: prep_part.stow,
+                hilt: prep_part.hilt,
                 muzzle: prep_part.muzzle,
                 weapon_attachments: Vec::new(),
                 weapon_color: None,
@@ -9776,6 +9831,113 @@ mod m3_tests {
         })
     }
 
+    /// A dressed body's stowed lightsaber hangs where the game holds it with
+    /// the option off, trails a start with it on, and is let go once drawn.
+    #[test]
+    fn a_stowed_lightsaber_swings_only_with_the_option_on() {
+        let mut skeleton = make_skeleton_20();
+        for (name, parent) in [("LeftHip", 1), ("LeftKnee", 20), ("LeftAnkle", 21)] {
+            skeleton.skeleton.push(Bone {
+                name: name.into(),
+                parent: Some(parent),
+                local: ID,
+                inverse_bind: ID,
+            });
+        }
+        let mut set = make_animation_set(skeleton);
+        let rest = &mut std::sync::Arc::get_mut(&mut set)
+            .unwrap()
+            .rest_joint_transforms;
+        for (bone, at) in [
+            (9, Vec3::new(0.20, 0.95, 0.0)),
+            (20, Vec3::new(0.09, 0.90, 0.0)),
+            (21, Vec3::new(0.09, 0.50, 0.0)),
+            (22, Vec3::new(0.09, 0.08, 0.0)),
+        ] {
+            rest[bone] = Transform::from_translation(at);
+        }
+        // A socket turned a quarter, as the game's are not upright.
+        rest[9].rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+
+        let mut world = World::new();
+        let hilt = holster_sway::HiltShape {
+            ends: [Vec3::new(0.0, 0.0, -0.13), Vec3::new(0.0, 0.0, 0.13)],
+            radius: 0.02,
+        };
+        let outfit = OutfitAssets {
+            parts: vec![OutfitPart {
+                slot: "mainhand".into(),
+                pieces: vec![OutfitPiece {
+                    weapon_fx: None,
+                    mesh: None,
+                    has_skin: false,
+                    used_bones: vec![],
+                    material: Handle::default(),
+                    is_eye: false,
+                    shader: None,
+                    transform: Transform::IDENTITY,
+                }],
+                weapon: Some(swtor_world::clipset::Weapon::Saber),
+                on_back: false,
+                stow: None,
+                hilt: Some(hilt),
+                muzzle: None,
+                weapon_attachments: Vec::new(),
+                weapon_color: None,
+            }],
+            notes: vec![],
+            cloth: vec![],
+            cloth_inverse_binds: vec![],
+        };
+        let root = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        attach_outfit(
+            &mut world.commands(),
+            &set,
+            root,
+            outfit,
+            false,
+            ("bmn", None),
+        );
+        world.flush();
+        world.spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        world.insert_resource(m1_tests::make_test_game());
+        world.init_resource::<CutsceneState>();
+        world.init_resource::<Time>();
+        let point = world.get::<SkinnedBody>(root).unwrap().weapon_homes[0].2;
+        assert!(world.get::<holster_sway::HolsterSway>(point).is_some());
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(holster_sway::sway_holsters);
+        // Starts the body forward from rest and gives the farthest the hilt
+        // turned from where the game holds it.
+        let mut run = |world: &mut World, on: bool, stowed: bool| {
+            world.resource_mut::<Game>().menu.gameplay.holster_physics = on;
+            world.get_mut::<SkinnedBody>(root).unwrap().stowed = stowed;
+            let dt = 1.0 / 60.0;
+            let mut most = 0.0_f32;
+            for i in 0..60 {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs_f32(dt));
+                if i > 10 {
+                    world.get_mut::<Transform>(root).unwrap().translation.z += 6.0 * dt;
+                }
+                schedule.run(world);
+                let at = world.get::<Transform>(point).unwrap();
+                // The hilt's upper end is the socket's -Z here.
+                let bottom = at.transform_point(Vec3::new(0.0, 0.0, 0.13));
+                most = most.max(bottom.distance(Vec3::new(0.0, 0.0, 0.13)));
+            }
+            most
+        };
+        assert_eq!(run(&mut world, false, true), 0.0, "off: held still");
+        let swung = run(&mut world, true, true);
+        assert!((0.01..0.12).contains(&swung), "on: it swings, {swung} m");
+        assert_eq!(run(&mut world, true, false), 0.0, "drawn: let go");
+    }
+
     /// A garment built from its attachments draws them: only the speck that
     /// stands for its model is left out.
     #[test]
@@ -9878,6 +10040,7 @@ mod m3_tests {
                 weapon: None,
                 on_back: false,
                 stow: None,
+                hilt: None,
                 muzzle: None,
                 weapon_attachments: Vec::new(),
                 weapon_color: None,
@@ -10316,7 +10479,7 @@ mod m1_tests {
         assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
     }
 
-    fn make_test_game() -> Game {
+    pub(super) fn make_test_game() -> Game {
         Game {
             world: sim::World::default(),
             rotation: play::rotation::Priority::default(),
