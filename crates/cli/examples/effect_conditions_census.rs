@@ -26,7 +26,7 @@ const COND_KIND: u64 = 0x4000_0004_e251_d1cd;
 const TRIGGERS: u64 = 0x4000_0004_e251_d1c3;
 const TRIGGER_NAME: u64 = 0x4000_0004_e251_d1ce;
 
-fn get<'a>(o: &'a [Field], id: u64) -> Option<&'a Value> {
+fn get(o: &[Field], id: u64) -> Option<&Value> {
     o.iter().find(|f| f.id == id).map(|f| &f.value)
 }
 
@@ -156,12 +156,12 @@ fn main() {
     );
     println!("sub-effects that play a script, by trigger list:");
     let mut t: Vec<_> = trig_count.into_iter().collect();
-    t.sort_by(|a, b| b.1.cmp(&a.1));
+    t.sort_by_key(|x| std::cmp::Reverse(x.1));
     for (k, v) in &t {
         println!("  {v:7}  {k}");
     }
     let mut by: Vec<_> = count.into_iter().collect();
-    by.sort_by(|a, b| b.1.cmp(&a.1));
+    by.sort_by_key(|x| std::cmp::Reverse(x.1));
     for (n, c) in by {
         println!("{c:7}  {n}  params {:?}", params.get(&n).unwrap());
         if examples {

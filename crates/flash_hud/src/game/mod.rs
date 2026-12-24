@@ -111,7 +111,7 @@ fn spawn_image_prefetch(
                 {
                     state.done.insert(path, Arc::new(image));
                     decoded_count += 1;
-                    if decoded_count % 32 == 0 {
+                    if decoded_count.is_multiple_of(32) {
                         eprintln!(
                             "SWTOR HUD decoded {decoded_count} pictures ahead of the movie asking for them"
                         );

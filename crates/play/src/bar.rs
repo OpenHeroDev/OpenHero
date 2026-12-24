@@ -228,11 +228,11 @@ pub fn starter_template(discipline: &str, pool: &[AbilityMeta]) -> ActionBars {
 
     // Fill any remaining empty Front/Back slots from unused pool abilities.
     for slot in &mut bars.slots {
-        if *slot == BarSlot::Empty {
-            if let Some(next) = pool.iter().find(|m| !used.contains(&m.id)) {
-                used.push(next.id);
-                *slot = BarSlot::Ability(next.id);
-            }
+        if *slot == BarSlot::Empty
+            && let Some(next) = pool.iter().find(|m| !used.contains(&m.id))
+        {
+            used.push(next.id);
+            *slot = BarSlot::Ability(next.id);
         }
     }
 

@@ -74,6 +74,7 @@ pub(crate) const TEXT_SUCCESS: Color = Color::srgb(0.42, 0.88, 0.58);
 
 pub(crate) const RADIUS_SM: f32 = 3.0;
 pub(crate) const RADIUS_MD: f32 = 5.0;
+#[allow(dead_code)]
 pub(crate) const RADIUS_LG: f32 = 7.0;
 
 /// Builds a uniform [`BorderRadius`] in logical pixels.

@@ -21,3 +21,6 @@ tuning.workspace = true
 viewer.workspace = true
 viewer_bodies.workspace = true
 viewer_music.workspace = true
+
+[lints]
+workspace = true

@@ -886,29 +886,28 @@ pub(super) fn drain_hud_commands(
                     && crate::charselect::origin_key().is_none_or(|o_key| {
                         super::discipline::style_matches_origin(o_key, style_key)
                     })
+                    && game.menu.gameplay.chosen().advanced != style_key
                 {
-                    if game.menu.gameplay.chosen().advanced != style_key {
-                        let lstate = crate::charselect::current_loadout_state(
-                            game.menu.gameplay.loadout,
-                            game.menu.gameplay.discipline,
-                            game.menu.gameplay.utilities,
-                        );
-                        if lstate.second_style.is_none() && lstate.second_style_unlocked {
-                            crate::charselect::set_second_style(style_key);
-                        }
-                        game.menu.gameplay.loadout = li;
-                        game.menu.gameplay.discipline = di;
-                        game.menu.gameplay.reset_utilities();
-                        crate::charselect::sync_active_loadout_kit(
-                            li,
-                            di,
-                            game.menu.gameplay.utilities,
-                        );
-                        o.last_discipline = None;
-                        o.last_ability_tree = None;
-                        inventory.dirty = true;
-                        commands.insert_resource(crate::LoadoutRequest);
+                    let lstate = crate::charselect::current_loadout_state(
+                        game.menu.gameplay.loadout,
+                        game.menu.gameplay.discipline,
+                        game.menu.gameplay.utilities,
+                    );
+                    if lstate.second_style.is_none() && lstate.second_style_unlocked {
+                        crate::charselect::set_second_style(style_key);
                     }
+                    game.menu.gameplay.loadout = li;
+                    game.menu.gameplay.discipline = di;
+                    game.menu.gameplay.reset_utilities();
+                    crate::charselect::sync_active_loadout_kit(
+                        li,
+                        di,
+                        game.menu.gameplay.utilities,
+                    );
+                    o.last_discipline = None;
+                    o.last_ability_tree = None;
+                    inventory.dirty = true;
+                    commands.insert_resource(crate::LoadoutRequest);
                 }
             }
             ("cmdToggleCombatStylesIconsWindow", _) => {}
@@ -1723,15 +1722,12 @@ pub(super) fn drain_hud_commands(
                     _ => 0,
                 };
                 let open = number(1) == 1;
-                match number(0) {
-                    2 => {
-                        o.prefs_open = open;
-                        game.flash_prefs_open = open;
-                        if open {
-                            super::close_escape_menu(o);
-                        }
+                if number(0) == 2 {
+                    o.prefs_open = open;
+                    game.flash_prefs_open = open;
+                    if open {
+                        super::close_escape_menu(o);
                     }
-                    _ => {}
                 }
             }
             // The game options' Quit Game.

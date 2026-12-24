@@ -394,7 +394,7 @@ impl SoundBanks {
                                         continue;
                                     }
                                     let id = u32::from_le_bytes(head[12..16].try_into().unwrap());
-                                    media_ids.push((id, e.clone()));
+                                    media_ids.push((id, *e));
                                     if is_logic && let Ok(data) = tor_vfs::myp::read(bytes, e) {
                                         local.add_logic_bank(&data);
                                     }
@@ -660,7 +660,7 @@ impl SoundBanks {
         self.stops.get(&fnv1_32(name)).cloned().unwrap_or_default()
     }
 
-    fn switch_children<'a>(sc: &'a wwise::SwitchContainer, switches: &[(u32, u32)]) -> Vec<u32> {
+    fn switch_children(sc: &wwise::SwitchContainer, switches: &[(u32, u32)]) -> Vec<u32> {
         let cands: Vec<u32> = switches
             .iter()
             .filter_map(|&(g, sw)| (g == sc.group_id).then_some(sw))

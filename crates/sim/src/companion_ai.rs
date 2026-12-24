@@ -313,11 +313,12 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             for i in 0..ability_count {
                 let a = w.units[idx].companion_brain.as_ref().unwrap().abilities[i];
                 let is_taunt = w.ability(a).is_some_and(|d| d.taunt);
-                if is_taunt && w.check_with_los(id, a, Some(t), Some(los_blocked)).is_ok() {
-                    if w.use_ability(id, a, Aim::Target(t)).is_ok() {
-                        add_tank_threat(w, t, id, TANK_EXTRA_THREAT);
-                        return;
-                    }
+                if is_taunt
+                    && w.check_with_los(id, a, Some(t), Some(los_blocked)).is_ok()
+                    && w.use_ability(id, a, Aim::Target(t)).is_ok()
+                {
+                    add_tank_threat(w, t, id, TANK_EXTRA_THREAT);
+                    return;
                 }
             }
         }

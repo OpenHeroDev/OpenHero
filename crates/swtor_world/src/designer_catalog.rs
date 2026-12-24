@@ -744,7 +744,7 @@ impl DesignerCatalog {
         if let Some((_, stem)) = colours.names.iter().find(|(id, _)| *id == hue_id) {
             let key = format!("dynamic.garmenthue.{stem}");
             if let Some(pal) = self.dynamic_palettes.get(&key) {
-                return Some(pal.clone());
+                return Some(*pal);
             }
         }
         None

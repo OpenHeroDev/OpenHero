@@ -145,7 +145,7 @@ fn main() {
         println!("{n:>6} {k}");
     }
     let mut v: Vec<_> = counts.into_iter().collect();
-    v.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    v.sort_by_key(|x| std::cmp::Reverse(x.1.0));
     for (k, (n, ex)) in v {
         println!("{n:>6} {k}");
         for e in ex {

@@ -31,3 +31,6 @@ swtor_physics.workspace = true
 # Dev probes that open compressed blobs inside area files.
 [dev-dependencies]
 miniz_oxide.workspace = true
+
+[lints]
+workspace = true

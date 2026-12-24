@@ -839,7 +839,7 @@ fn class_for(
 }
 
 /// A map field's entries, or nothing when the field is absent or not a map.
-fn entries<'a>(fields: &'a Fields, id: u64) -> &'a [(Value, Value)] {
+fn entries(fields: &Fields, id: u64) -> &[(Value, Value)] {
     match fields.fields.iter().find(|f| f.id == id).map(|f| &f.value) {
         Some(Value::Map(map)) => map.as_slice(),
         _ => &[],
@@ -1065,7 +1065,7 @@ pub fn read_affection_rank_map(
             min_affection,
         });
     }
-    out.sort_by(|a, b| a.rank.cmp(&b.rank));
+    out.sort_by_key(|a| a.rank);
     Ok(out)
 }
 

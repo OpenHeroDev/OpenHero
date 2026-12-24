@@ -1357,7 +1357,8 @@ mod tests {
                 traced += 1;
             }
         }
-        for fx in ["abilities/sith_inquisitor/si_electrocute_target_01"] {
+        {
+            let fx = "abilities/sith_inquisitor/si_electrocute_target_01";
             let resolved = swtor_combat_data::fx::resolve(&install, fx, true)
                 .expect("resolve the Electrocute hit effect");
             let n = trace_nodes(&install, "electrocute hit effect", fx, &resolved);

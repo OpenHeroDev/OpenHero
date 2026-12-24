@@ -1597,13 +1597,13 @@ mod tests {
         let pmap = Decoded {
             width: 2,
             height: 2,
-            rgba: vec![255, 138, 105, 135].repeat(4),
+            rgba: [255, 138, 105, 135].repeat(4),
             mips: Vec::new(),
         };
         let m = Decoded {
             width: 2,
             height: 2,
-            rgba: vec![255, 0, 0, 255].repeat(4),
+            rgba: [255, 0, 0, 255].repeat(4),
             mips: Vec::new(),
         };
         let rec = Recolour {

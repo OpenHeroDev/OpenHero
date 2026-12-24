@@ -58,6 +58,7 @@ impl SaveMenuState {
         self.dirty = true;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn close_modal(&mut self) -> bool {
         if self.modal.take().is_some() {
             self.modal_rect = None;
@@ -70,6 +71,7 @@ impl SaveMenuState {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn pointer_over(&self, x: f32, y: f32) -> bool {
         self.modal.is_some()
             && self

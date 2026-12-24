@@ -979,11 +979,7 @@ impl Gameplay {
     /// The utility choice picked at unlock tier `tier`, or `None` for the
     /// game's default.
     pub fn utility_slot(&self, tier: usize) -> Option<u8> {
-        self.utilities
-            .get(tier)
-            .copied()
-            .filter(|s| *s < 3)
-            .map(|s| s)
+        self.utilities.get(tier).copied().filter(|s| *s < 3)
     }
 
     /// Picks utility choice `slot` (`0` to `2`) at unlock tier `tier`.

@@ -51,7 +51,8 @@ pub fn compressed_image(tex: &fmt_swtor::dds::GpuTexture, linear: bool) -> Image
         (fmt_swtor::dds::GpuFormat::Bc7, false) => TextureFormat::Bc7RgbaUnormSrgb,
         (fmt_swtor::dds::GpuFormat::Bc7, true) => TextureFormat::Bc7RgbaUnorm,
     };
-    let mut image = crate::mips::image(
+
+    crate::mips::image(
         Extent3d {
             width: tex.width,
             height: tex.height,
@@ -62,8 +63,7 @@ pub fn compressed_image(tex: &fmt_swtor::dds::GpuTexture, linear: bool) -> Image
         format,
         RenderAssetUsages::RENDER_WORLD,
         tex.mip_count,
-    );
-    image
+    )
 }
 
 #[cfg(test)]

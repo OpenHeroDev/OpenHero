@@ -119,7 +119,7 @@ fn vec3_field(fields: &[Field], id: u64) -> [f32; 3] {
     }
 }
 
-fn find_field<'a>(fields: &'a [Field], id: u64) -> Option<&'a Value> {
+fn find_field(fields: &[Field], id: u64) -> Option<&Value> {
     fields.iter().find(|f| f.id == id).map(|f| &f.value)
 }
 

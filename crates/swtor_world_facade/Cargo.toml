@@ -10,3 +10,6 @@ publish.workspace = true
 swtor_world.workspace = true
 swtor_combat_data.workspace = true
 swtor_story.workspace = true
+
+[lints]
+workspace = true

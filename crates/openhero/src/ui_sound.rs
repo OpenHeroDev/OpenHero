@@ -68,6 +68,7 @@ pub(crate) use openhero_state::{ActionSoundCue, action_cue_events};
 
 /// Dispatches an [`ActionSoundCue`] to the UI sound queue and optional 3D
 /// combat sound queue at `pos`.
+#[allow(dead_code)]
 pub(crate) fn play_action_cue(
     cue: ActionSoundCue,
     pos: Vec3,

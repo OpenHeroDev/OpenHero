@@ -10,6 +10,20 @@ rust-version = "1.98"
 license = "MIT"
 publish = false
 
+# CI turns every remaining warning into an error.
+[workspace.lints.clippy]
+# Bevy systems take a parameter per resource and long query types, and the
+# file readers mirror the game's own records.
+too_many_arguments = "allow"
+type_complexity = "allow"
+# Taste, not mistakes.
+chunks_exact_to_as_chunks = "allow"
+field_reassign_with_default = "allow"
+items_after_test_module = "allow"
+large_enum_variant = "allow"
+needless_range_loop = "allow"
+should_implement_trait = "allow"
+
 [workspace.dependencies]
 tor_vfs = { path = "crates/tor_vfs" }
 fmt_swtor = { path = "crates/fmt_swtor" }

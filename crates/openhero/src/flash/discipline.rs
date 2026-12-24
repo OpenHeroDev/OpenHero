@@ -105,7 +105,7 @@ fn build_options_roster(
     let mut entries = Vec::new();
     let mut seen_keys = Vec::new();
     let mut push_base = |key: &str, default_name: &str| {
-        if seen_keys.iter().any(|k: &&str| *k == key) {
+        if seen_keys.contains(&key) {
             return;
         }
         let story = story_class_key(key);

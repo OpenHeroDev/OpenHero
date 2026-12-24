@@ -4478,7 +4478,7 @@ fn spawner_has_combat_hydra(
         };
         let Some(script_id) = fields.fields.iter().find_map(|f| {
             (f.id == field_id)
-                .then(|| match f.value {
+                .then_some(match f.value {
                     fmt_swtor::gom::fields::Value::Ref(id) => Some(id),
                     _ => None,
                 })
@@ -4858,11 +4858,11 @@ static EQUIPPED_MAINHAND_RECORD: std::sync::Mutex<Option<String>> = std::sync::M
 /// reads weapon damage from the equipped item when available. Returns `true`
 /// when the equipped mainhand record changed.
 pub fn set_equipped_mainhand_record(record: Option<String>) -> bool {
-    if let Ok(mut guard) = EQUIPPED_MAINHAND_RECORD.lock() {
-        if *guard != record {
-            *guard = record;
-            return true;
-        }
+    if let Ok(mut guard) = EQUIPPED_MAINHAND_RECORD.lock()
+        && *guard != record
+    {
+        *guard = record;
+        return true;
     }
     false
 }

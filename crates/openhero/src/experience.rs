@@ -99,7 +99,7 @@ pub(crate) fn train_pending_abilities(
         return Vec::new();
     };
     state.pending_training.sort_by_key(|(_, _, lvl)| *lvl);
-    let pending: Vec<_> = state.pending_training.drain(..).collect();
+    let pending = std::mem::take(&mut state.pending_training);
     let mut trained = Vec::new();
     let mut remaining = Vec::new();
     for (id, name, lvl) in pending {

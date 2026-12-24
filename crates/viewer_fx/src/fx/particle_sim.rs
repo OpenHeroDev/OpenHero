@@ -78,9 +78,7 @@ impl ParticleKind {
         if tree.spec.do_child_emitter && child.particle_type == ParticleType::BasicEmitter {
             return Self::of(child_tree).map(|_| Self::ChildEmitter);
         }
-        if child.life_span.is_none() {
-            return None;
-        }
+        child.life_span.as_ref()?;
         match child.particle_type {
             ParticleType::BillboardPoint => Some(Self::Billboard),
             ParticleType::Granny => Some(Self::Model),
@@ -3717,7 +3715,7 @@ mod tests {
             "expected >= 25 particles spawned over 2.5s, got {total_born}"
         );
         assert!(
-            peak_live >= 2 && peak_live <= 6,
+            (2..=6).contains(&peak_live),
             "unexpected peak_live={peak_live}"
         );
         assert_eq!(

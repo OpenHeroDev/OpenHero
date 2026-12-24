@@ -608,13 +608,13 @@ impl MenubarConfig {
                         }
                     }
                 }
-                (Some("item"), Some(key), Some(id)) => {
-                    if reg.find_category(key).is_some() && reg.find_item(id).is_some() {
-                        out.move_item_in(reg, id, key, None);
-                        saw_any = true;
-                        if key == MenubarCategory::Debug.key() {
-                            saw_debug = true;
-                        }
+                (Some("item"), Some(key), Some(id))
+                    if reg.find_category(key).is_some() && reg.find_item(id).is_some() =>
+                {
+                    out.move_item_in(reg, id, key, None);
+                    saw_any = true;
+                    if key == MenubarCategory::Debug.key() {
+                        saw_debug = true;
                     }
                 }
                 _ => {}

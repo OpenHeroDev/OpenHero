@@ -13,3 +13,6 @@ fmt_swtor.workspace = true
 # dependency of the crate itself.
 [dev-dependencies]
 tor_vfs.workspace = true
+
+[lints]
+workspace = true

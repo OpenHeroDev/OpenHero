@@ -13,3 +13,6 @@ swtor_combat_data.workspace = true
 play.workspace = true
 tuning.workspace = true
 viewer.workspace = true
+
+[lints]
+workspace = true

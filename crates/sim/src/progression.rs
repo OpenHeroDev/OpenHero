@@ -46,17 +46,12 @@ pub fn recalculate_stats_and_restore(
 }
 
 /// Player-selectable XP rate multiplier (`1x`, `2x`, or `12x Class Story`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum XpRateMultiplier {
+    #[default]
     OneX,
     TwoX,
     TwelveXClassStory,
-}
-
-impl Default for XpRateMultiplier {
-    fn default() -> Self {
-        Self::OneX
-    }
 }
 
 impl XpRateMultiplier {

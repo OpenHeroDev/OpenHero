@@ -486,12 +486,10 @@ impl ModUiHost for ModUiBridge {
                         ));
                     }
                 }
-                MenuPatch::SetValue { value, .. } => {
-                    if !value.is_finite() {
-                        return Err(ModScriptError::InvalidMenuSpec(
-                            "SetValue value must be finite".to_string(),
-                        ));
-                    }
+                MenuPatch::SetValue { value, .. } if !value.is_finite() => {
+                    return Err(ModScriptError::InvalidMenuSpec(
+                        "SetValue value must be finite".to_string(),
+                    ));
                 }
                 _ => {}
             }

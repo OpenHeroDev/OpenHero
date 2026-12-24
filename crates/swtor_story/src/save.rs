@@ -1492,7 +1492,7 @@ mod tests {
         let taxis_file = chars.join("3.taxis");
         let quests_file = chars.join("3.quests");
         let look_file = chars.join("3.look");
-        std::fs::write(&chars.join("last_id.txt"), "3").unwrap();
+        std::fs::write(chars.join("last_id.txt"), "3").unwrap();
         std::fs::write(
             &toon_file,
             "name Kira\nclass jedi_knight\nlevel 5\nxp 120\nplanet Tython\nplayed 1765100000\n",

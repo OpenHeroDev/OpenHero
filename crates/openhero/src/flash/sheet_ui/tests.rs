@@ -159,11 +159,9 @@ fn every_discipline_has_a_whole_tree() {
                     }
                     a.name
                 };
-                if !row.choices.is_empty() {
-                    if row.choices.len() != 3 {
-                        bad.borrow_mut()
-                            .push(format!("{who} {} {:x?}", row.level, row.choices));
-                    }
+                if !row.choices.is_empty() && row.choices.len() != 3 {
+                    bad.borrow_mut()
+                        .push(format!("{who} {} {:x?}", row.level, row.choices));
                 }
                 let of = |ids: &[u64]| -> Vec<String> {
                     let all = ids.iter().filter_map(|id| styles.abilities.get(id));

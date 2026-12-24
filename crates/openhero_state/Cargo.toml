@@ -19,3 +19,6 @@ swtor_combat_data.workspace = true
 tor_vfs.workspace = true
 tuning.workspace = true
 viewer.workspace = true
+
+[lints]
+workspace = true

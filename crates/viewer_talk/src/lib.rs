@@ -218,29 +218,25 @@ pub fn node_lines(
             }
             Some(map)
         });
-        match parsed.as_ref() {
-            Some(map) => match map.get(id) {
-                Some((spoken, paraphrase)) => {
-                    let shown = if show_text {
-                        spoken.clone()
-                    } else {
-                        format!("(line {id}, {} characters)", spoken.chars().count())
-                    };
-                    if !spoken.trim().is_empty() {
-                        spoken_out.insert(n.id, shown);
-                    }
-                    if let Some(short) = paraphrase.as_deref() {
-                        let shown_short = if show_text {
-                            short.to_string()
-                        } else {
-                            format!("(reply {id}, {} characters)", short.chars().count())
-                        };
-                        wheel_out.insert(n.id, shown_short);
-                    }
-                }
-                None => {}
-            },
-            _ => {}
+        if let Some(map) = parsed.as_ref()
+            && let Some((spoken, paraphrase)) = map.get(id)
+        {
+            let shown = if show_text {
+                spoken.clone()
+            } else {
+                format!("(line {id}, {} characters)", spoken.chars().count())
+            };
+            if !spoken.trim().is_empty() {
+                spoken_out.insert(n.id, shown);
+            }
+            if let Some(short) = paraphrase.as_deref() {
+                let shown_short = if show_text {
+                    short.to_string()
+                } else {
+                    format!("(reply {id}, {} characters)", short.chars().count())
+                };
+                wheel_out.insert(n.id, shown_short);
+            }
         }
     }
     (spoken_out, wheel_out)

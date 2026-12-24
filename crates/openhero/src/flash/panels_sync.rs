@@ -610,22 +610,12 @@ fn player_class(g: &crate::Game) -> String {
     })
 }
 
+#[derive(Default)]
 pub(super) struct CachedMapMarkers {
     last_input_key: Option<u64>,
     world: Vec<panel_data::MapMarker>,
     mini: Vec<panel_data::MapMarker>,
     notes_hash: u64,
-}
-
-impl Default for CachedMapMarkers {
-    fn default() -> Self {
-        Self {
-            last_input_key: None,
-            world: Vec::new(),
-            mini: Vec::new(),
-            notes_hash: 0,
-        }
-    }
 }
 
 type CodexTask = Option<(

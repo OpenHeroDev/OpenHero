@@ -629,10 +629,12 @@ impl Toon {
         toon
     }
 
+    #[allow(dead_code)]
     fn write(&self) -> String {
         self.to_profile(None).to_text()
     }
 
+    #[allow(dead_code)]
     fn read(id: u32, text: &str) -> Option<Toon> {
         let profile = swtor_world::save::SaveProfile::from_text(&id.to_string(), text).ok()?;
         Some(Self::from_profile(id, profile))

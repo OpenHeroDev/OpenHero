@@ -565,7 +565,7 @@ mod tests {
             ((0x2f638u64 << 32) | 5452, "Karagga's Palace"),
             ((0x2f638u64 << 32) | 7, ""),
             ((0x2f638u64 << 32) | 8, "   \t\n "),
-            ((0x2f638u64 << 32) | 0, "Zero Entry"),
+            (0x2f638u64 << 32, "Zero Entry"),
         ]);
         let titles_stb = build_stb(&[
             ((0x361bdu64 << 32) | 1, "Elevator"),

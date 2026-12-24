@@ -411,25 +411,25 @@ fn find_drops(
     let g = &mut *game;
     expire_abandoned_corpses(g, &mut loot);
     let _expired_rolls = expire_loot_rolls(&mut loot, g.world.now);
-    let outcomes: Vec<LootRollOutcome> = loot.pending_roll_outcomes.drain(..).collect();
+    let outcomes: Vec<LootRollOutcome> = std::mem::take(&mut loot.pending_roll_outcomes);
     if let Some(missions) = index.loaded() {
         for outcome in outcomes {
-            if let Some((winner_id, winner_name, choice, roll_val)) = outcome.winner {
-                if take(
+            if let Some((winner_id, winner_name, choice, roll_val)) = outcome.winner
+                && take(
                     g,
                     missions,
                     &mut loot,
                     outcome.corpse,
                     &outcome.held,
                     &format!("{:?}", outcome.held),
-                ) {
-                    let line = format!(
-                        "group loot: {winner_name} (#{}) won {:?} ({choice:?} {roll_val})",
-                        winner_id.0, outcome.held
-                    );
-                    info!("{line}");
-                    g.log.push(line);
-                }
+                )
+            {
+                let line = format!(
+                    "group loot: {winner_name} (#{}) won {:?} ({choice:?} {roll_val})",
+                    winner_id.0, outcome.held
+                );
+                info!("{line}");
+                g.log.push(line);
             }
         }
     }
@@ -1093,7 +1093,10 @@ mod tests {
         let item = |r: &str| Held::Item(r.to_string());
         let junk = item("itm.loot.global.junk.beast.level_004");
         assert_eq!(effect_for(Some(&tables), &[]), COMMON_LOOT_FX);
-        assert_eq!(effect_for(Some(&tables), &[junk.clone()]), COMMON_LOOT_FX);
+        assert_eq!(
+            effect_for(Some(&tables), std::slice::from_ref(&junk)),
+            COMMON_LOOT_FX
+        );
         let green = item("itm.eq.random.chest.light.premium.level_004");
         assert_eq!(
             effect_for(Some(&tables), &[junk.clone(), green.clone()]),

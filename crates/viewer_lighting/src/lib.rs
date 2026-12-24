@@ -1825,7 +1825,7 @@ pub fn shadow_near_lamps(
                 *cached_reachable_rooms = swtor_world::lighting::visible_rooms_through_portals(
                     active,
                     active_is_outdoor_fallback,
-                    &cached_outdoor_rooms,
+                    cached_outdoor_rooms,
                     cam_pos.to_array(),
                     view_proj,
                     &al.portal_quads,
@@ -1931,7 +1931,7 @@ pub fn shadow_near_lamps(
                 }
             }
             casters.extend(select_spot_shadow_casters(
-                &spot_candidates_scratch,
+                spot_candidates_scratch,
                 count,
                 reach,
             ));

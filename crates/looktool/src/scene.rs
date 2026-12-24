@@ -926,7 +926,7 @@ impl DesignerScene {
             let socket = self
                 .rig
                 .bone_transform(&weapon.attachment.active_bone)
-                .unwrap_or_else(|| match weapon.slot {
+                .unwrap_or(match weapon.slot {
                     UrlSlot::Offhand => self.rig.left_hand,
                     _ => self.rig.right_hand,
                 });
@@ -1028,10 +1028,11 @@ pub fn assembly_request_from_state_with_catalog(
             slots.insert(asm_slot, Some(0));
         }
 
-        if url_slot.is_armor() && !eff_slot.unified_to_chest {
-            if let Some(dye_id) = eff_slot.dye_id {
-                dyes.insert(asm_slot, dye_id);
-            }
+        if url_slot.is_armor()
+            && !eff_slot.unified_to_chest
+            && let Some(dye_id) = eff_slot.dye_id
+        {
+            dyes.insert(asm_slot, dye_id);
         }
     }
 

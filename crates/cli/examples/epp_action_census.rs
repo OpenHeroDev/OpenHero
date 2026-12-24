@@ -85,7 +85,7 @@ fn main() {
             }
         }
         if hit {
-            let mut lines = vec![format!("{name}")];
+            let mut lines = vec![name.to_string()];
             for a in &s.actions {
                 let gate = conds
                     .get(&a.step)

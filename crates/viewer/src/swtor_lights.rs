@@ -505,7 +505,8 @@ impl SwtorLocalLightSource {
             map_and_shadow: Vec4::new(
                 self.falloff_v,
                 self.ramp_v,
-                self.shadow_angle.clamp(0.785_398_2, 1.570_796_4),
+                self.shadow_angle
+                    .clamp(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2),
                 self.shadow_dead_zone.max(0.01),
             ),
             extents_rear: Vec4::new(half_extents.x, half_extents.y, half_extents.z, inv_rear),

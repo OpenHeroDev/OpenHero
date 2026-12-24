@@ -16,3 +16,6 @@ ww2ogg.workspace = true
 # format. It is a build-time check only: nothing shipped depends on it.
 [dev-dependencies]
 swf = { path = "../../third_party/ruffle/swf", default-features = false }
+
+[lints]
+workspace = true

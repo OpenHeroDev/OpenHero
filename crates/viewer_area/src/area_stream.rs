@@ -127,7 +127,7 @@ impl NpcPatrol {
         } else {
             1
         };
-        let seed = ((start_pos[0].to_bits() ^ start_pos[2].to_bits()) | 1) as u32;
+        let seed = (start_pos[0].to_bits() ^ start_pos[2].to_bits()) | 1;
         Self {
             spawner_fqn: route.spawner_fqn.clone(),
             path_fqn: route.path_fqn.clone(),
@@ -2795,9 +2795,6 @@ pub fn saved_spot(at: &str) -> Option<swtor_world::areas::TaxiPoint> {
     })
 }
 
-/// Starts a new character of `class` at their story's intro: where it
-/// starts is read on a worker behind a loading screen
-
 /// Puts up the loading screen and asks for `choice` to be loaded once the
 /// screen has been drawn. The title names the area when its name is known,
 /// and its id otherwise.
@@ -3422,7 +3419,7 @@ pub fn eval_spawner_client_visibility(
             let fields = catalog.fields_by_name(install, spawner_fqn).ok()?;
             fields.fields.iter().find_map(|f| {
                 (f.id == 0x4000_0042_9b5d_2c09)
-                    .then(|| match f.value {
+                    .then_some(match f.value {
                         fmt_swtor::gom::fields::Value::Ref(id) => Some(id),
                         _ => None,
                     })
@@ -4682,10 +4679,10 @@ fn spawn_area_ground(
                 (mat, hms, layers.map(|l| finish_terrain_layers(l, images)))
             }
             None => {
-                let (mat, hms) = build_terrain_material(&install, &id, materials, images);
+                let (mat, hms) = build_terrain_material(&install, id, materials, images);
                 // The game's own painting: the area's palette, and
                 // each tile's layers and weights (`terrain_splat`).
-                (mat, hms, build_terrain_layers(&install, &id, images))
+                (mat, hms, build_terrain_layers(&install, id, images))
             }
         };
         let splat_base = materials
@@ -4812,11 +4809,8 @@ fn spawn_area_ground(
         let line = spawn_area_water(
             commands,
             &install,
-            parsed_area
-                .as_deref()
-                .map(|p| &*p.0)
-                .filter(|p| p.area_id == id),
-            &id,
+            parsed_area.map(|p| &*p.0).filter(|p| p.area_id == id),
+            id,
             room_ramps.outdoor.clone(),
             meshes,
             materials,
@@ -5975,7 +5969,7 @@ pub fn occlude(
 ) {
     let _slow = SlowSystem::new("occlude");
     let started = std::time::Instant::now();
-    let cache: &mut PropOcclusionCache = &mut *cache;
+    let cache: &mut PropOcclusionCache = &mut cache;
     if removed_props.read().next().is_some() {
         cache.pending_rebuild = true;
     }
@@ -7020,7 +7014,7 @@ pub fn track_npc_rooms(
             // Record the child's current upgraded handle for its previous room
             // so future crossings back into that room swap in place.
             let old_key = (source_id, old_lighting_id);
-            if !cache.entries.contains_key(&old_key) {
+            if let std::collections::hash_map::Entry::Vacant(e) = cache.entries.entry(old_key) {
                 let current_handle = if let Some(m) = uber.as_deref() {
                     Some(CachedNpcMaterial::Uber(m.0.clone()))
                 } else if let Some(m) = hue.as_deref() {
@@ -7037,13 +7031,13 @@ pub fn track_npc_rooms(
                     Some(CachedNpcMaterial::GarmentScrolling(m.0.clone()))
                 } else if let Some(m) = creature.as_deref() {
                     Some(CachedNpcMaterial::Creature(m.0.clone()))
-                } else if let Some(m) = atlas.as_deref() {
-                    Some(CachedNpcMaterial::AtlasChar(m.0.clone()))
                 } else {
-                    None
+                    atlas
+                        .as_deref()
+                        .map(|m| CachedNpcMaterial::AtlasChar(m.0.clone()))
                 };
                 if let Some(h) = current_handle {
-                    cache.entries.insert(old_key, h);
+                    e.insert(h);
                 }
             }
             // Swap MeshMaterial3d directly in place when (SourceMaterial, RoomLighting)
@@ -9313,7 +9307,7 @@ mod m4_tests {
             while !task.is_finished() {
                 std::thread::yield_now();
             }
-            reading.insert(spawner_look_key(&spn), task);
+            reading.insert(spawner_look_key(spn), task);
         }
 
         app.insert_resource(PendingAreaNpcs {
@@ -9467,17 +9461,16 @@ pub fn collect_med_centers(
         }
         let name = path.name.to_ascii_lowercase();
         let fqn = path.fqn.to_ascii_lowercase();
-        if name.contains("respawn")
+        if (name.contains("respawn")
             || fqn.contains("respawn")
             || name.contains("medcenter")
             || fqn.contains("medcenter")
             || name.contains("med_center")
-            || fqn.contains("med_center")
+            || fqn.contains("med_center"))
+            && let Some(pt) = path.points.first()
         {
-            if let Some(pt) = path.points.first() {
-                let bevy = Vec3::from(pt.position) * viewer::model::GR2_TO_METRES;
-                push_unique(viewer::from_bevy(bevy).map(|x| x.round() as i32));
-            }
+            let bevy = Vec3::from(pt.position) * viewer::model::GR2_TO_METRES;
+            push_unique(viewer::from_bevy(bevy).map(|x| x.round() as i32));
         }
     }
     centers

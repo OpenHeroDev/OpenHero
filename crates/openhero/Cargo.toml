@@ -66,3 +66,6 @@ naga = "29.0.4"
 # OPENHERO_FLASH_HUD is set.
 default = ["flash_hud"]
 flash_hud = ["dep:flash_hud"]
+
+[lints]
+workspace = true

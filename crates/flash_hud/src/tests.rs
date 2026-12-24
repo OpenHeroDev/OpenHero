@@ -510,7 +510,7 @@ fn dump_clik_button_layout() {
         ) {
             let name = d.name().map(|n| n.to_string()).unwrap_or_default();
             let path = format!("{path}.{name}");
-            if names.iter().any(|n| *n == name) && hits.len() < 12 {
+            if names.contains(&name) && hits.len() < 12 {
                 println!("== {path} ({})", d.path());
                 hits.push(d.path().to_string());
                 show(d, 0);

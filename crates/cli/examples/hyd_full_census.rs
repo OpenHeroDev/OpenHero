@@ -396,16 +396,16 @@ fn main() {
                     let ts = short_val(tv);
                     *toolbox_tags.entry(ts).or_default() += 1;
                 }
-                if let Some(Value::List(list)) = get(vf, COMPILED_ID_LIST) {
-                    if !list.is_empty() {
-                        toolbox_compiled_ids_nonempty += 1;
-                        if toolbox_compiled_ids_samples.len() < 10 {
-                            toolbox_compiled_ids_samples.push(format!(
-                                "{rec_name} ({fqn}): len={} first={:?}",
-                                list.len(),
-                                list.first()
-                            ));
-                        }
+                if let Some(Value::List(list)) = get(vf, COMPILED_ID_LIST)
+                    && !list.is_empty()
+                {
+                    toolbox_compiled_ids_nonempty += 1;
+                    if toolbox_compiled_ids_samples.len() < 10 {
+                        toolbox_compiled_ids_samples.push(format!(
+                            "{rec_name} ({fqn}): len={} first={:?}",
+                            list.len(),
+                            list.first()
+                        ));
                     }
                 }
                 tb.insert(*key, (fqn, otype));
@@ -537,31 +537,31 @@ fn main() {
                                     st.ignored_count += 1;
                                 }
                             }
-                            if let Some(Value::Int(subj)) = get(term, SUBJECT) {
-                                if *subj != NO_SUBJECT {
-                                    st.has_subject += 1;
-                                    match tb.get(subj) {
-                                        Some((_, Some(ot))) => {
-                                            *st.subject_types
-                                                .entry(format!("type_{ot}"))
-                                                .or_default() += 1;
-                                        }
-                                        Some((_, None)) => {
-                                            *st.subject_types
-                                                .entry("tb_no_type".into())
-                                                .or_default() += 1;
-                                        }
-                                        None => {
-                                            *st.subject_types
-                                                .entry(format!("raw_key:0x{:016x}", *subj as u64))
-                                                .or_default() += 1;
-                                            let sk = toolbox_special_keys
-                                                .entry(*subj)
-                                                .or_insert_with(|| (0, vec![]));
-                                            sk.0 += 1;
-                                            if sk.1.len() < 3 {
-                                                sk.1.push(format!("cond:{op}"));
-                                            }
+                            if let Some(Value::Int(subj)) = get(term, SUBJECT)
+                                && *subj != NO_SUBJECT
+                            {
+                                st.has_subject += 1;
+                                match tb.get(subj) {
+                                    Some((_, Some(ot))) => {
+                                        *st.subject_types
+                                            .entry(format!("type_{ot}"))
+                                            .or_default() += 1;
+                                    }
+                                    Some((_, None)) => {
+                                        *st.subject_types
+                                            .entry("tb_no_type".into())
+                                            .or_default() += 1;
+                                    }
+                                    None => {
+                                        *st.subject_types
+                                            .entry(format!("raw_key:0x{:016x}", *subj as u64))
+                                            .or_default() += 1;
+                                        let sk = toolbox_special_keys
+                                            .entry(*subj)
+                                            .or_insert_with(|| (0, vec![]));
+                                        sk.0 += 1;
+                                        if sk.1.len() < 3 {
+                                            sk.1.push(format!("cond:{op}"));
                                         }
                                     }
                                 }
@@ -675,31 +675,27 @@ fn main() {
                                 st.ignored_count += 1;
                             }
                         }
-                        if let Some(Value::Int(subj)) = get(act, SUBJECT) {
-                            if *subj != NO_SUBJECT {
-                                st.has_subject += 1;
-                                match tb.get(subj) {
-                                    Some((_, Some(ot))) => {
-                                        *st.subject_types
-                                            .entry(format!("type_{ot}"))
-                                            .or_default() += 1;
-                                    }
-                                    Some((_, None)) => {
-                                        *st.subject_types
-                                            .entry("tb_no_type".into())
-                                            .or_default() += 1;
-                                    }
-                                    None => {
-                                        *st.subject_types
-                                            .entry(format!("raw_key:0x{:016x}", *subj as u64))
-                                            .or_default() += 1;
-                                        let sk = toolbox_special_keys
-                                            .entry(*subj)
-                                            .or_insert_with(|| (0, vec![]));
-                                        sk.0 += 1;
-                                        if sk.1.len() < 3 {
-                                            sk.1.push(format!("act:{name}"));
-                                        }
+                        if let Some(Value::Int(subj)) = get(act, SUBJECT)
+                            && *subj != NO_SUBJECT
+                        {
+                            st.has_subject += 1;
+                            match tb.get(subj) {
+                                Some((_, Some(ot))) => {
+                                    *st.subject_types.entry(format!("type_{ot}")).or_default() += 1;
+                                }
+                                Some((_, None)) => {
+                                    *st.subject_types.entry("tb_no_type".into()).or_default() += 1;
+                                }
+                                None => {
+                                    *st.subject_types
+                                        .entry(format!("raw_key:0x{:016x}", *subj as u64))
+                                        .or_default() += 1;
+                                    let sk = toolbox_special_keys
+                                        .entry(*subj)
+                                        .or_insert_with(|| (0, vec![]));
+                                    sk.0 += 1;
+                                    if sk.1.len() < 3 {
+                                        sk.1.push(format!("act:{name}"));
                                     }
                                 }
                             }
@@ -882,7 +878,7 @@ fn main() {
     )
     .unwrap();
     let mut sk_list: Vec<_> = toolbox_special_keys.iter().collect();
-    sk_list.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    sk_list.sort_by_key(|x| std::cmp::Reverse(x.1.0));
     for (k, (n, samples)) in &sk_list {
         writeln!(
             out,

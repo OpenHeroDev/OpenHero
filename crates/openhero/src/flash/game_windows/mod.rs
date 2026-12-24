@@ -520,10 +520,9 @@ pub(super) fn update(
             send(o, "cmdDragIconClear", vec![]);
         }
         (state.pressed, state.tracking, state.typing) = (None, None, false);
-        for loose in [state.ghost.take(), state.tip.take().map(|t| t.1)] {
-            if let Some(entity) = loose {
-                commands.entity(entity).despawn();
-            }
+        let loose = [state.ghost.take(), state.tip.take().map(|t| t.1)];
+        for entity in loose.into_iter().flatten() {
+            commands.entity(entity).despawn();
         }
         if !Win::ALL.into_iter().any(|w| is_open(o, w)) {
             state.icons.clear();

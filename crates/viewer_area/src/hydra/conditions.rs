@@ -206,8 +206,8 @@ impl EvalContext {
             }
             for aura in &game.world.auras {
                 if aura.target == sim::demo::PLAYER {
-                    ctx.active_effect_ids.push(u64::from(aura.def.id.0));
-                    ctx.active_effect_ids.push(u64::from(aura.def.from.0));
+                    ctx.active_effect_ids.push(aura.def.id.0);
+                    ctx.active_effect_ids.push(aura.def.from.0);
                 }
             }
             for npc in &game.npcs {

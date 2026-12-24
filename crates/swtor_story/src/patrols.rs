@@ -329,7 +329,7 @@ fn build_wander_route(
                 let dy = (peer.position[1] - spawner.position[1]).abs();
                 let dz = peer.position[2] - spawner.position[2];
                 let horiz = (dx * dx + dz * dz).sqrt();
-                (horiz >= 3.0 && horiz <= 18.0 && dy <= 2.5).then_some((peer.position, horiz))
+                ((3.0..=18.0).contains(&horiz) && dy <= 2.5).then_some((peer.position, horiz))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(peer_pos, _)| {

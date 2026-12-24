@@ -158,10 +158,10 @@ fn main() {
         }
         if let Some(Value::Map(vars)) = get(&fields.fields, TOOLBOX) {
             for (_, v) in vars {
-                if let Value::Object(vf) = v {
-                    if let Some(Value::Enum(t)) = get(vf, OBJECT_TYPE) {
-                        add(&mut sv.object_types, format!("{t:02}"));
-                    }
+                if let Value::Object(vf) = v
+                    && let Some(Value::Enum(t)) = get(vf, OBJECT_TYPE)
+                {
+                    add(&mut sv.object_types, format!("{t:02}"));
                 }
             }
         }

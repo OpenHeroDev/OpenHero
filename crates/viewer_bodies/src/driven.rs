@@ -3046,7 +3046,7 @@ impl Driven {
     pub fn apply_blend_tree(
         &mut self,
         eval: &fmt_swtor::mph::BlendTreeEval,
-        local: &mut Vec<viewer::model::LocalBone>,
+        local: &mut [viewer::model::LocalBone],
         phase: f32,
         bank: &mut ClipBank,
         install: &tor_vfs::Install,

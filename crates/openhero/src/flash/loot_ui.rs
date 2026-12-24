@@ -376,15 +376,15 @@ pub(super) fn sync(
     }
 
     // Walking away closes it.
-    if let Some(corpse) = window.corpse {
-        if is_loot_target_far(g, &loot, corpse) {
-            o.thread.invoke(
-                "showLootWindow",
-                vec![Value::Bool(false), Value::Bool(false)],
-            );
-            *window = Window::default();
-            o.loot_window_items.clear();
-        }
+    if let Some(corpse) = window.corpse
+        && is_loot_target_far(g, &loot, corpse)
+    {
+        o.thread.invoke(
+            "showLootWindow",
+            vec![Value::Bool(false), Value::Bool(false)],
+        );
+        *window = Window::default();
+        o.loot_window_items.clear();
     }
 
     // The MISSION ITEMS tab.

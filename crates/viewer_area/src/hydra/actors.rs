@@ -492,12 +492,12 @@ pub fn remove_quest_item(item: &str, count: i32) {
     if key.is_empty() || count <= 0 {
         return;
     }
-    if let Ok(mut s) = state().lock() {
-        if let Some(cur) = s.quest_items.get_mut(&key) {
-            *cur -= count;
-            if *cur <= 0 {
-                s.quest_items.remove(&key);
-            }
+    if let Ok(mut s) = state().lock()
+        && let Some(cur) = s.quest_items.get_mut(&key)
+    {
+        *cur -= count;
+        if *cur <= 0 {
+            s.quest_items.remove(&key);
         }
     }
 }

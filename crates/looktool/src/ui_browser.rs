@@ -156,8 +156,8 @@ impl ThumbnailManager {
     }
 
     fn insert_texture(&mut self, key: String, handle: egui::TextureHandle) {
-        if self.textures.contains_key(&key) {
-            self.textures.insert(key, handle);
+        if let Some(held) = self.textures.get_mut(&key) {
+            *held = handle;
             return;
         }
         while self.lru.len() >= MAX_TEXTURE_CACHE {
@@ -238,17 +238,18 @@ impl ThumbnailManager {
             self.insert_texture(key, handle.clone());
             return Some(handle);
         }
-        if !self.pending.contains(&key) && self.pending.len() < MAX_PENDING_THUMBS {
-            if let Some(tx) = &self.job_tx {
-                let job = ThumbJob {
-                    key: key.clone(),
-                    mesh,
-                    material,
-                    overrides,
-                };
-                if tx.send(job).is_ok() {
-                    self.pending.insert(key);
-                }
+        if !self.pending.contains(&key)
+            && self.pending.len() < MAX_PENDING_THUMBS
+            && let Some(tx) = &self.job_tx
+        {
+            let job = ThumbJob {
+                key: key.clone(),
+                mesh,
+                material,
+                overrides,
+            };
+            if tx.send(job).is_ok() {
+                self.pending.insert(key);
             }
         }
         None
@@ -280,27 +281,27 @@ fn resolve_item_thumb_spec(
         return Some((mesh, material, overrides));
     }
 
-    if let Some(spec) = &item.weapon_appearance_spec {
-        if let Some(dt) = catalog.weapon_datatable.get(spec).or_else(|| {
+    if let Some(spec) = &item.weapon_appearance_spec
+        && let Some(dt) = catalog.weapon_datatable.get(spec).or_else(|| {
             catalog
                 .weapon_datatable
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(spec))
                 .map(|(_, v)| v)
-        }) && let Some(raw_model) = &dt.model
-        {
-            let clean = raw_model.trim().replace('\\', "/").to_ascii_lowercase();
-            let path = if clean.starts_with("/resources/") {
-                clean
-            } else if clean.starts_with("resources/") {
-                format!("/{clean}")
-            } else if clean.starts_with('/') {
-                format!("/resources{clean}")
-            } else {
-                format!("/resources/{clean}")
-            };
-            return Some((path, None, Vec::new()));
-        }
+        })
+        && let Some(raw_model) = &dt.model
+    {
+        let clean = raw_model.trim().replace('\\', "/").to_ascii_lowercase();
+        let path = if clean.starts_with("/resources/") {
+            clean
+        } else if clean.starts_with("resources/") {
+            format!("/{clean}")
+        } else if clean.starts_with('/') {
+            format!("/resources{clean}")
+        } else {
+            format!("/resources/{clean}")
+        };
+        return Some((path, None, Vec::new()));
     }
 
     None
@@ -381,6 +382,7 @@ struct FilterKey {
 }
 
 /// Pre-sorted catalog lists and cached filter output for the browser column.
+#[derive(Default)]
 pub struct BrowserIndex {
     pub sets: Vec<BrowserSet>,
     pub categories: Vec<(u64, String)>,
@@ -397,28 +399,6 @@ pub struct BrowserIndex {
     filter_key: Option<FilterKey>,
     filtered_indices: Vec<usize>,
     hover_set_by_browser: bool,
-}
-
-impl Default for BrowserIndex {
-    fn default() -> Self {
-        Self {
-            sets: Vec::new(),
-            categories: Vec::new(),
-            items_by_slot: BTreeMap::new(),
-            dyes: Vec::new(),
-            crystals: Vec::new(),
-            tunings: Vec::new(),
-            npcs: Vec::new(),
-            weapon_type: None,
-            tint: None,
-            group: None,
-            variant_ids: Vec::new(),
-            similar_ids: Vec::new(),
-            filter_key: None,
-            filtered_indices: Vec::new(),
-            hover_set_by_browser: false,
-        }
-    }
 }
 
 impl BrowserIndex {

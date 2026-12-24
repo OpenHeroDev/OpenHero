@@ -14,6 +14,7 @@ pub(crate) struct Allocator;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SMALL: AtomicI64 = AtomicI64::new(0);
+#[cfg_attr(not(windows), allow(dead_code))]
 const BIG: usize = 64 * 1024;
 
 unsafe impl GlobalAlloc for Allocator {

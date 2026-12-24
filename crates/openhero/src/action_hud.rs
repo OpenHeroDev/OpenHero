@@ -1343,11 +1343,11 @@ fn update_compass(
     }
     let me_pos = g.world.unit(PLAYER).map_or([0, 0, 0], |u| u.position);
     let mut pts: Vec<(f32, &'static str, Color)> = Vec::new();
-    let posts = crate::combat_input::fought_posts(&g);
+    let posts = crate::combat_input::fought_posts(g);
     for npc in g.npcs.iter().filter(|n| {
         !n.phased_out
             && !crate::combat_input::is_fought(&posts, n)
-            && !crate::combat_input::is_unarmed_foe(&g, n)
+            && !crate::combat_input::is_unarmed_foe(g, n)
     }) {
         let dx = (npc.position[0] - me_pos[0]) as f32;
         let dy = (npc.position[1] - me_pos[1]) as f32;

@@ -2846,7 +2846,7 @@ pub fn dress_area_npc_cached(
             game.log.push(format!(
                 "look {}: {slot} weapon {}",
                 spawner.name,
-                file_name(&path)
+                file_name(path)
             ));
             part.stow = stow.clone();
             assets.parts.push(part);
@@ -4275,7 +4275,7 @@ fn dress_unit_with(
             part.stow = stow.clone();
             say(
                 game,
-                format!("{who} {name}: {slot} weapon {}", file_name(&path)),
+                format!("{who} {name}: {slot} weapon {}", file_name(path)),
             );
             assets.parts.push(part);
         }
@@ -6824,7 +6824,7 @@ pub fn animate_skinned_bodies(
             if !d.flurry_bolts.is_empty()
                 && let Some(me) = id.and_then(|id| game.world.unit(id))
             {
-                let flurry_abilities: Vec<_> = d.flurry_bolts.drain(..).collect();
+                let flurry_abilities: Vec<_> = std::mem::take(&mut d.flurry_bolts);
                 let feet = |u: &sim::Unit| {
                     if u.id == PLAYER && !walk.collision.is_empty() {
                         area_to_bevy(walk.motion.feet)
@@ -11989,7 +11989,7 @@ mod m1_tests {
             ..Default::default()
         };
 
-        let mut dress_bytes = |part: &viewer::appearance::Part| -> Vec<u8> {
+        let dress_bytes = |part: &viewer::appearance::Part| -> Vec<u8> {
             let mut lib = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
             let mut materials = Assets::<StandardMaterial>::default();
             let mut images = Assets::<Image>::default();

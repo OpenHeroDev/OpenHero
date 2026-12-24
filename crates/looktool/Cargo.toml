@@ -29,3 +29,6 @@ egui_glow = "0.37"
 [[bin]]
 name = "openhero-look"
 path = "src/main.rs"
+
+[lints]
+workspace = true

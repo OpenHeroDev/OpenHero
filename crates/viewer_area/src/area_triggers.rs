@@ -425,7 +425,7 @@ pub fn walk_into_triggers(
 ) {
     state.area_clock += time.delta_secs().clamp(0.0, 0.25);
     *frame = frame.wrapping_add(1);
-    if *frame % 6 != 0 || game.talk.is_some() || game.menu.open {
+    if !(*frame).is_multiple_of(6) || game.talk.is_some() || game.menu.open {
         return;
     }
     let (Some(parsed), Some(install), Some(catalog)) = (parsed, install, catalog) else {
@@ -1167,7 +1167,7 @@ fn discover_area_phase_scripts(
         }
     }
     let mut ranked: Vec<(String, usize)> = prefix_counts.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    ranked.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     for (p, _) in ranked.into_iter().take(2) {
         if !prefixes.contains(&p) {
             prefixes.push(p);

@@ -456,6 +456,7 @@ pub(crate) fn prefilter_vendor_fqns(
 }
 
 /// Resolves deterministic vendor stock from `.tor` records for `packages`.
+#[allow(dead_code)]
 pub(crate) fn resolve_stock_for_packages(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,

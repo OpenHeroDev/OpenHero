@@ -16,7 +16,7 @@ use crate::designer_catalog::{CatalogItem, CatalogSlot, DesignerCatalog};
 use crate::pcs::{Draft, SLIDER_ORDER};
 
 /// Outfit equipment slot keys supported by [`OutfitAssemblyRequest`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum OutfitSlot {
     Head,
     Chest,
@@ -25,6 +25,7 @@ pub enum OutfitSlot {
     Legs,
     Feet,
     Wrists,
+    #[default]
     MainHand,
     OffHand,
 }
@@ -188,12 +189,6 @@ pub struct ResolvedWeapon {
     pub tuning_item_id: Option<u64>,
     pub tuning_epp_id: Option<u64>,
     pub tuning_fx_spec: Option<String>,
-}
-
-impl Default for OutfitSlot {
-    fn default() -> Self {
-        Self::MainHand
-    }
 }
 
 /// Slider pick metadata after clamping `look` against `pcs::Draft::sliders()`.
@@ -904,12 +899,12 @@ fn resolve_weapon(
             } else if let Some(rep) = crystal.primary_rep {
                 crystal_rgb = Some(rep.as_rgb());
             }
-        } else if let Some(def) = catalog.color_def_for_item_or_id(cid) {
-            if let Some(name) = &def.weapon_color {
-                crystal_color_name = Some(name.clone());
-                crystal_rgb =
-                    saber_colour_from_name(name).or_else(|| def.primary_rep.map(|c| c.as_rgb()));
-            }
+        } else if let Some(def) = catalog.color_def_for_item_or_id(cid)
+            && let Some(name) = &def.weapon_color
+        {
+            crystal_color_name = Some(name.clone());
+            crystal_rgb =
+                saber_colour_from_name(name).or_else(|| def.primary_rep.map(|c| c.as_rgb()));
         }
     }
     let crystal_bucket = crystal_color_name

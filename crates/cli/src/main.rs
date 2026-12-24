@@ -3169,7 +3169,8 @@ fn main() {
             } else if let Some(spec) = flag("--outfit") {
                 let equip: Vec<String> = args
                     .windows(2)
-                    .filter_map(|w| (w[0] == "--equip").then(|| w[1].clone()))
+                    .filter(|&w| w[0] == "--equip")
+                    .map(|w| w[1].clone())
                     .collect();
                 companion_outfit::run_outfit(
                     &open(flag("--names")),

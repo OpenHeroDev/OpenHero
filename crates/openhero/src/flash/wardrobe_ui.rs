@@ -61,6 +61,7 @@ pub(crate) fn shell_spec(saved_position: Option<[f32; 2]>) -> MenuSpec {
 /// Whether the docked Bevy Wardrobe interior covers the point at these
 /// fractions of the screen. Returns `false` over the Flash `DockedPanel`
 /// titlebar, close button, and outer border so Flash handles dragging and close.
+#[allow(dead_code)]
 pub(super) fn covers(overlay: &Overlay, x: f32, y: f32) -> bool {
     modern_window_covers(overlay, WARDROBE_ID, x, y)
 }
@@ -708,10 +709,10 @@ pub(super) fn update(
     }
     let icons = view.page_icons();
     for icon in icons {
-        if !state.icons.contains_key(&icon) {
-            let picture = load_icon(&install.0, &icon).map(|image| images.add(image));
-            state.icons.insert(icon, picture);
-        }
+        state
+            .icons
+            .entry(icon)
+            .or_insert_with_key(|icon| load_icon(&install.0, icon).map(|image| images.add(image)));
     }
     state.drawn = now;
     let view = View {

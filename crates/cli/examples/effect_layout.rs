@@ -23,11 +23,11 @@ const COND_KIND: u64 = 0x4000_0004_e251_d1cd;
 const TRIGGERS: u64 = 0x4000_0004_e251_d1c3;
 const TRIGGER_NAME: u64 = 0x4000_0004_e251_d1ce;
 
-fn get<'a>(o: &'a [Field], id: u64) -> Option<&'a Value> {
+fn get(o: &[Field], id: u64) -> Option<&Value> {
     o.iter().find(|f| f.id == id).map(|f| &f.value)
 }
 
-fn param<'a>(o: &'a [Field], id: u64, key: i64) -> Option<&'a Value> {
+fn param(o: &[Field], id: u64, key: i64) -> Option<&Value> {
     match get(o, id) {
         Some(Value::Map(m)) => m.iter().find_map(|(k, v)| match k {
             Value::Enum(x) | Value::Int(x) if *x == key => Some(v),

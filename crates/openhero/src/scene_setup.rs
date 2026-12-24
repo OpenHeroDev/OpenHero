@@ -637,18 +637,19 @@ pub(crate) fn setup(
 /// changed while the viewer runs.
 use viewer::tune::{Lighting, Tuned};
 
-pub(crate) use openhero_state::CharacterUpscalePairs;
-
 /// Texture swaps for the current upscale mode, keyed by the texture to
 /// replace.
+#[allow(dead_code)]
 pub(crate) type TextureSwaps = std::collections::HashMap<AssetId<Image>, Handle<Image>>;
 
+#[allow(dead_code)]
 pub(crate) fn wants_swap(mat: &StandardMaterial, swaps: &TextureSwaps) -> bool {
     [&mat.base_color_texture, &mat.normal_map_texture]
         .into_iter()
         .any(|tex| tex.as_ref().is_some_and(|h| swaps.contains_key(&h.id())))
 }
 
+#[allow(dead_code)]
 pub(crate) fn swap_textures(mat: &mut StandardMaterial, swaps: &TextureSwaps) {
     for tex in [&mut mat.base_color_texture, &mut mat.normal_map_texture] {
         if let Some(h) = tex
@@ -663,6 +664,7 @@ pub(crate) fn swap_textures(mat: &mut StandardMaterial, swaps: &TextureSwaps) {
 /// `Assets::iter_mut` would flag every asset as modified, so the render
 /// world re-prepares all of them and the collection reads as changed again
 /// next frame.
+#[allow(dead_code)]
 pub(crate) fn set_where<A: Asset>(
     assets: &mut ResMut<Assets<A>>,
     differs: impl Fn(&A) -> bool,

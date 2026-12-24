@@ -1080,12 +1080,10 @@ fn trace_live_elevator_floor_names_end_to_end() {
                 .map(str::to_string)
                 .collect();
             let stb_title = pkg.title_string.and_then(|id| strings.title(id));
-            if !stb_floors.is_empty() && stb_title.is_some() {
-                stb_panel_info = Some((
-                    panel.record.clone(),
-                    stb_title.unwrap().to_string(),
-                    stb_floors,
-                ));
+            if !stb_floors.is_empty()
+                && let Some(title) = stb_title
+            {
+                stb_panel_info = Some((panel.record.clone(), title.to_string(), stb_floors));
                 break;
             }
         }

@@ -245,7 +245,7 @@ fn steps_for<K: PartialEq>(list: &[(K, Vec<usize>)], key: &K) -> Vec<usize> {
         .collect()
 }
 
-fn named<'a>(list: &'a [(String, Vec<usize>)], name: &str) -> Vec<usize> {
+fn named(list: &[(String, Vec<usize>)], name: &str) -> Vec<usize> {
     list.iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case(name))
         .flat_map(|(_, s)| s.iter().copied())
@@ -309,10 +309,9 @@ impl Run {
             if let Some(var_key) = trimmed
                 .strip_prefix('$')
                 .or_else(|| trimmed.strip_prefix('@'))
+                && let Some(v) = self.var(var_key)
             {
-                if let Some(v) = self.var(var_key) {
-                    return v.trim().to_string();
-                }
+                return v.trim().to_string();
             }
             if let Some(v) = self.var(trimmed) {
                 return v.trim().to_string();
@@ -360,10 +359,8 @@ impl Run {
                         | epp::ImplicitVar::PrimaryRangedData
                         | epp::ImplicitVar::SecondaryRangedData
                 );
-            if is_hue_key {
-                if let Some(h) = implicit_hue(*var) {
-                    return Some(h.to_string());
-                }
+            if is_hue_key && let Some(h) = implicit_hue(*var) {
+                return Some(h.to_string());
             }
         }
 
@@ -421,13 +418,12 @@ impl Run {
                 out.push((name.clone(), c.to_ascii_uppercase()));
             }
         }
-        if let Some(h) = self.resolve_play_fx_hue(cmd, ctx) {
-            if !out
+        if let Some(h) = self.resolve_play_fx_hue(cmd, ctx)
+            && !out
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("fxHueOverride"))
-            {
-                out.push(("fxHueOverride".to_string(), h));
-            }
+        {
+            out.push(("fxHueOverride".to_string(), h));
         }
         out
     }
@@ -787,10 +783,10 @@ impl Run {
             match op {
                 // Get and skip both move the script to the next result
                 // (inferred from their names and the client's result list).
-                epp::GET_NEXT_RESULT | epp::SKIP_NEXT_RESULT => {
-                    if self.cursor + 1 < self.results.len() {
-                        self.cursor += 1;
-                    }
+                epp::GET_NEXT_RESULT | epp::SKIP_NEXT_RESULT
+                    if self.cursor + 1 < self.results.len() =>
+                {
+                    self.cursor += 1;
                 }
                 _ => {}
             }

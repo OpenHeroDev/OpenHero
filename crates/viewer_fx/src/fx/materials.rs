@@ -35,7 +35,7 @@ pub struct FxTextureCache {
 }
 
 const KEY_REPEAT: u64 = 0x5245_5045_4154u64;
-const KEY_CLAMP: u64 = 0x434c_414d_50u64;
+const KEY_CLAMP: u64 = 0x43_4c41_4d50u64;
 const KEY_REPEAT_LINEAR: u64 = 0x5245_5045_4154_4c4eu64;
 const KEY_CLAMP_LINEAR: u64 = 0x434c_414d_504c_4e00u64;
 

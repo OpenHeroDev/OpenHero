@@ -396,19 +396,18 @@ pub(super) fn spawn_model_node(
                     });
                     return Some((BuiltSlotMaterial::AnimUv(handle), is_opaque, additive));
                 }
-            } else if let Some(fb) = &slot.anim_flipbook {
-                if let Some(fb_assets) = custom_shaders.flipbook.as_deref_mut() {
-                    let seed = (CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                        % 1000) as f32
-                        * 0.001;
-                    let ext = build_anim_flipbook_ext(fb, slot.hue_stops, seed);
-                    let handle =
-                        fb_assets.add(viewer::animated_flipbook::AnimatedFlipbookMaterial {
-                            base: std_mat,
-                            extension: ext,
-                        });
-                    return Some((BuiltSlotMaterial::AnimFlipbook(handle), is_opaque, additive));
-                }
+            } else if let Some(fb) = &slot.anim_flipbook
+                && let Some(fb_assets) = custom_shaders.flipbook.as_deref_mut()
+            {
+                let seed = (CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 1000)
+                    as f32
+                    * 0.001;
+                let ext = build_anim_flipbook_ext(fb, slot.hue_stops, seed);
+                let handle = fb_assets.add(viewer::animated_flipbook::AnimatedFlipbookMaterial {
+                    base: std_mat,
+                    extension: ext,
+                });
+                return Some((BuiltSlotMaterial::AnimFlipbook(handle), is_opaque, additive));
             }
         }
         let handle = materials.add(std_mat);

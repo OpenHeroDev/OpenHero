@@ -3394,7 +3394,7 @@ mod tests {
                     // Combine diagonal edges, banding steps, and fine grain.
                     let edge = if x * 3 + y * 2 < (w * 2) { 240 } else { 20 };
                     rgba[idx] = ((edge + (x * 7 + y * 13) % 41) & 0xff) as u8;
-                    rgba[idx + 1] = ((x * 5 ^ y * 11) & 0xff) as u8;
+                    rgba[idx + 1] = (((x * 5) ^ (y * 11)) & 0xff) as u8;
                     rgba[idx + 2] = ((255 - edge / 2 + (x + y) % 19) & 0xff) as u8;
                     rgba[idx + 3] = if (x + y) % 17 == 0 { 128 } else { 255 };
                 }

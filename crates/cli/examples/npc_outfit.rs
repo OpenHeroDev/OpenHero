@@ -29,7 +29,7 @@ fn main() {
                 continue;
             };
             let model: fmt_swtor::gr2::Model = match fmt_swtor::gr2::read(&bytes) {
-                Ok(m) => m.into(),
+                Ok(m) => m,
                 Err(e) => {
                     println!("   {path}: unreadable {e:?}");
                     continue;

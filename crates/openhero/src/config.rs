@@ -86,11 +86,6 @@ pub(crate) fn preset_path() -> std::path::PathBuf {
     ))
 }
 
-pub(crate) use openhero_state::{
-    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, foe_label, group_spots,
-    place_foes, probe_walk, walkable_spots, weapon_record,
-};
-
 /// Where a combat style's control schemes are saved: keyboard first, pad
 /// second. Each style keeps its own.
 pub(crate) fn profile_paths(action: bool) -> Option<[std::path::PathBuf; 2]> {
@@ -106,6 +101,7 @@ pub(crate) fn profile_paths(action: bool) -> Option<[std::path::PathBuf; 2]> {
 }
 
 /// The saved combat style: SWTOR's own unless the player chose otherwise.
+#[allow(dead_code)]
 pub(crate) fn load_style() -> bool {
     input::settings_dir()
         .and_then(|d| std::fs::read_to_string(d.join("style.txt")).ok())
@@ -138,6 +134,7 @@ pub(crate) fn subtitle_path() -> Option<std::path::PathBuf> {
 }
 
 /// The saved subtitle placement and look, or the defaults.
+#[allow(dead_code)]
 pub(crate) fn load_subtitles() -> SubtitleStyle {
     subtitle_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -183,6 +180,7 @@ pub(crate) fn hud_scale_path() -> Option<std::path::PathBuf> {
     Some(input::settings_dir()?.join("hud_scale.txt"))
 }
 
+#[allow(dead_code)]
 pub(crate) fn load_hud_scale() -> f32 {
     if let Ok(v) = std::env::var("OPENHERO_HUD_SCALE")
         && let Ok(s) = v.trim().parse::<f32>()
@@ -287,6 +285,7 @@ pub(crate) fn require_class_trainer() -> bool {
 }
 
 /// Persists the opt-in Require Class Trainer option toggle.
+#[allow(dead_code)]
 pub(crate) fn set_require_class_trainer(enabled: bool) {
     let Some(dir) = input::settings_dir() else {
         return;
@@ -310,6 +309,7 @@ pub(crate) fn xp_rate_multiplier() -> sim::progression::XpRateMultiplier {
 }
 
 /// Persists the active XP rate multiplier option.
+#[allow(dead_code)]
 pub(crate) fn set_xp_rate_multiplier(rate: sim::progression::XpRateMultiplier) {
     let Some(dir) = input::settings_dir() else {
         return;
@@ -357,10 +357,12 @@ pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn alt_companions_enabled() -> bool {
     std::env::var("OPENHERO_ALT_COMPANIONS").is_ok_and(|v| v == "1")
 }
 
+#[allow(dead_code)]
 pub(crate) fn open_combat_log_if_enabled() -> Option<std::fs::File> {
     if !std::env::var("OPENHERO_COMBAT_LOG").is_ok_and(|v| v == "1") {
         return None;

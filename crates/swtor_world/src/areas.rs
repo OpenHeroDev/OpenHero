@@ -942,6 +942,7 @@ fn settle_with_collision(
 /// 3. exact `arrival`
 /// 4. `data/travel/arrivals.txt` (`table`)
 /// 5. first `arrival_*` path in `area.dat`
+///
 /// and settling the position onto the floor via `Collision::spawn_feet` when
 /// `collision` is provided.
 pub fn resolve_arrival_point_with_table(

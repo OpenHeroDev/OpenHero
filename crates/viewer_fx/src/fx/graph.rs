@@ -1542,7 +1542,7 @@ pub fn step_fx_instances(
             }
             !res.finished
         });
-        inst.events.extend(scratch.tr_events.drain(..));
+        inst.events.append(&mut scratch.tr_events);
         for name in scratch.tr_ended.drain(..) {
             inst.events.push(FxEvent::TransformStop(name.clone()));
             inst.events.push(FxEvent::TimedOut(name.clone()));
@@ -1676,7 +1676,7 @@ pub fn step_fx_instances(
             }
             !res.finished
         });
-        inst.events.extend(scratch.fader_events.drain(..));
+        inst.events.append(&mut scratch.fader_events);
 
         // Drain events and schedule matching actions (bounded passes to handle chained starts).
         for _pass in 0..MOST_START_PASSES {

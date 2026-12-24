@@ -636,7 +636,7 @@ impl Layout {
                 compressed(Kind::Bc5Unorm, data, width, height)
             }
             Format::FourCC(f) if f == *b"BC5S" => compressed(Kind::Bc5Snorm, data, width, height),
-            Format::FourCC(f) if f == [0, 0, 0, 0] => match self.bits {
+            Format::FourCC([0, 0, 0, 0]) => match self.bits {
                 8 => uncompressed_8(data, width, height, self.pf_flags, self.masks),
                 16 => uncompressed_16(data, width, height, self.pf_flags, self.masks),
                 24 => uncompressed_24(data, width, height, self.masks),
@@ -1745,12 +1745,12 @@ mod tests {
     fn bc2_dxt3_decodes_explicit_4bit_alpha_and_color() {
         let mut file = header(4, 4, b"DXT3", 0, [0; 4]);
         // Pixel 0 alpha = 0x0 (0), pixel 1 alpha = 0x8 (136), pixel 2 alpha = 0xf (255).
-        let alpha_bits: u64 = 0x0 | (0x8 << 4) | (0xf << 8);
+        let alpha_bits: u64 = (0x8 << 4) | (0xf << 8);
         file.extend_from_slice(&alpha_bits.to_le_bytes());
         // c0 = green (0x07e0), c1 = blue (0x001f); pixel 0 = c0, pixel 1 = c1, pixel 2 = 2/3 c0 + 1/3 c1
         file.extend_from_slice(&0x07e0u16.to_le_bytes());
         file.extend_from_slice(&0x001fu16.to_le_bytes());
-        let color_bits: u32 = 0 | (1 << 2) | (2 << 4);
+        let color_bits: u32 = (1 << 2) | (2 << 4);
         file.extend_from_slice(&color_bits.to_le_bytes());
 
         let out = read(&file).unwrap();
@@ -1764,7 +1764,7 @@ mod tests {
         let mut file = header(4, 4, b"ATI1", 0, [0; 4]);
         // a0 = 200, a1 = 60 -> index 0 = 200, index 1 = 60, index 2 = (6*200 + 60)/7 = 180
         file.extend_from_slice(&[200, 60]);
-        let bits: u64 = 0 | (1 << 3) | (2 << 6);
+        let bits: u64 = (1 << 3) | (2 << 6);
         file.extend_from_slice(&bits.to_le_bytes()[..6]);
         let out = read(&file).unwrap();
         assert_eq!(&out.rgba[0..4], &[200, 200, 200, 255]);
@@ -1774,7 +1774,7 @@ mod tests {
         // Signed BC4S: s0 = 127 (+1.0 -> 255), s1 = -127 (-1.0 -> 0)
         let mut signed = header(4, 4, b"BC4S", 0, [0; 4]);
         signed.extend_from_slice(&[127u8, (-127i8) as u8]);
-        let sbits: u64 = 0 | (1 << 3);
+        let sbits: u64 = 1 << 3;
         signed.extend_from_slice(&sbits.to_le_bytes()[..6]);
         let sout = read(&signed).unwrap();
         assert_eq!(&sout.rgba[0..4], &[255, 255, 255, 255]);
@@ -1786,11 +1786,11 @@ mod tests {
         let mut file = header(4, 4, b"ATI2", 0, [0; 4]);
         // Red channel: 240 for pixel 0, 30 for pixel 1
         file.extend_from_slice(&[240, 30]);
-        let rbits: u64 = 0 | (1 << 3);
+        let rbits: u64 = 1 << 3;
         file.extend_from_slice(&rbits.to_le_bytes()[..6]);
         // Green channel: 128 for pixel 0, 255 for pixel 1
         file.extend_from_slice(&[128, 255]);
-        let gbits: u64 = 0 | (1 << 3);
+        let gbits: u64 = 1 << 3;
         file.extend_from_slice(&gbits.to_le_bytes()[..6]);
 
         let out = read(&file).unwrap();
@@ -1799,6 +1799,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::vec_init_then_push)]
     fn bc7_decodes_mode6_and_mode4_blocks() {
         // Mode 6: 7-bit mode prefix (0b1000000), 1 subset, 7-bit RGBA, 2 endpoint P-bits, 4-bit indices.
         // Endpoints: e0 = (200, 100, 50, 255) -> (100, 50, 25, 127) with p0=0/1;

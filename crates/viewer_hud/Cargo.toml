@@ -12,3 +12,6 @@ fmt_swtor.workspace = true
 swtor_world.workspace = true
 tor_vfs.workspace = true
 viewer.workspace = true
+
+[lints]
+workspace = true

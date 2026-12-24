@@ -226,13 +226,13 @@ pub(crate) fn run_channel(
     let forbidden = crate::hydra_runner::actors::is_quick_travel_forbidden();
     let now_secs = now_unix_secs();
 
-    if let Some(bind_id) = SELECTED_BIND.lock().ok().and_then(|mut s| s.take()) {
-        if start_quick_travel(&mut qt, &mut game.log, walk, bind_id, now_secs, forbidden) {
-            #[cfg(feature = "flash_hud")]
-            if let Some(o) = overlay.as_deref() {
-                o.thread
-                    .invoke("showQuickTravelMap", vec![flash_hud::Value::Bool(false)]);
-            }
+    if let Some(bind_id) = SELECTED_BIND.lock().ok().and_then(|mut s| s.take())
+        && start_quick_travel(&mut qt, &mut game.log, walk, bind_id, now_secs, forbidden)
+    {
+        #[cfg(feature = "flash_hud")]
+        if let Some(o) = overlay.as_deref() {
+            o.thread
+                .invoke("showQuickTravelMap", vec![flash_hud::Value::Bool(false)]);
         }
     }
 

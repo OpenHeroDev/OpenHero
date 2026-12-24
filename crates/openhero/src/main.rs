@@ -76,23 +76,18 @@ use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::input::mouse::AccumulatedMouseMotion;
-use bevy::input::{ButtonState, keyboard::KeyboardInput};
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode, ClusterZConfig, GlobalClusterSettings};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use input::{Action, Device, Frame, Mapper, Modifiers, PadAxis, Profile, Source};
-use play::camera::{Mode, Rig};
-use play::queue::{Press, Queue};
-use play::repeat::Repeater;
-use play::rotation::ability;
-use play::targeting::{self, Candidate, Soft};
-use play::{AbilityId, Aim, EntityId, Intent};
+use input::{Action, Device, Frame, Profile};
+use play::camera::Mode;
+use play::{AbilityId, EntityId, Intent};
 use sim::{Defence, Event, Refusal, World};
 
 pub(crate) use viewer_area::{
-    area_exits, area_prefetch, area_stream, area_switch, area_triggers, grass, hydra_runner,
-    loading_screen, pop, uploads,
+    area_exits, area_stream, area_switch, area_triggers, grass, hydra_runner, loading_screen, pop,
+    uploads,
 };
 
 mod elevators {
@@ -130,28 +125,27 @@ mod elevators {
             overlay.is_some(),
             window.is_some(),
             run.is_some(),
-        ) {
-            if let Some(overlay) = overlay {
-                use flash_hud::Value;
-                let mut args = vec![
-                    Value::String(opened.title),
-                    Value::Number(opened.current as f64),
-                ];
-                for r in &opened.rows {
-                    args.extend([
-                        Value::Number(r.number as f64),
-                        Value::String(r.name.clone()),
-                        Value::String(String::new()),
-                        Value::String(r.mission.clone()),
-                        Value::Bool(r.available),
-                    ]);
-                }
-                overlay.thread.invoke("onChangedElevatorBoardData", args);
-                overlay
-                    .thread
-                    .invoke("onChangedGuiElevatorBoardEnabled", vec![Value::Bool(true)]);
-                commands.insert_resource(opened.window);
+        ) && let Some(overlay) = overlay
+        {
+            use flash_hud::Value;
+            let mut args = vec![
+                Value::String(opened.title),
+                Value::Number(opened.current as f64),
+            ];
+            for r in &opened.rows {
+                args.extend([
+                    Value::Number(r.number as f64),
+                    Value::String(r.name.clone()),
+                    Value::String(String::new()),
+                    Value::String(r.mission.clone()),
+                    Value::Bool(r.available),
+                ]);
             }
+            overlay.thread.invoke("onChangedElevatorBoardData", args);
+            overlay
+                .thread
+                .invoke("onChangedGuiElevatorBoardEnabled", vec![Value::Bool(true)]);
+            commands.insert_resource(opened.window);
         }
     }
 
@@ -174,7 +168,7 @@ mod combat_input {
 
 mod loot {
     #[cfg(feature = "flash_hud")]
-    pub(crate) use crate::combat_flash::{put_in_bag, stack_onto};
+    pub(crate) use crate::combat_flash::put_in_bag;
     pub(crate) use viewer_combat::loot::*;
 }
 
@@ -193,11 +187,9 @@ mod portrait;
 mod spawner;
 mod story;
 use swtor_prep::combat::Refused;
-use swtor_world::occlusion::{Box3, Occluder, Occlusion, PropBudget, Sight, View};
-use viewer::options::{KEYBOARD, Menu, Nav, Outcome, PAD, SubtitleStyle, bound};
+use viewer::options::{KEYBOARD, Nav, PAD, SubtitleStyle, bound};
 use viewer::tune::Tunable;
 use viewer::*;
-use viewer_bodies::driven;
 use viewer_bodies::*;
 use viewer_hud as hud;
 use viewer_hud::{HudPlugin, HudSet, TalkScene};

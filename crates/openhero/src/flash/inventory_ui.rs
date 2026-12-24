@@ -438,6 +438,7 @@ pub(crate) struct ResolvedItem {
     pub sell_value: u32,
     pub armor_type: String,
     pub base_level: u32,
+    #[allow(dead_code)]
     pub stack_size: u32,
 }
 

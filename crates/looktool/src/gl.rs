@@ -1077,7 +1077,7 @@ impl Inner {
                 .as_deref()
                 .unwrap_or(att.drawn_bone.as_str())
         };
-        self.rig.bone_transform(bone).unwrap_or_else(|| match slot {
+        self.rig.bone_transform(bone).unwrap_or(match slot {
             OutfitSlot::Offhand => self.rig.left_hand,
             _ => self.rig.right_hand,
         })
@@ -3000,8 +3000,8 @@ mod tests {
             resolved,
         };
 
-        let mut preview = Preview::new();
-        Preview::set_designer_scene(&mut preview, &scene);
+        let preview = Preview::new();
+        Preview::set_designer_scene(&preview, &scene);
         assert_eq!(preview.diagnostics(), vec!["diag-1".to_string()]);
 
         for preset in ScenePreset::ALL {

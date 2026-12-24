@@ -11,3 +11,6 @@ miniz_oxide.workspace = true
 memmap2.workspace = true
 zstd.workspace = true
 store.workspace = true
+
+[lints]
+workspace = true

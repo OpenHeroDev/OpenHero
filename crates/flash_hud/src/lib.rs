@@ -1624,7 +1624,7 @@ impl FlashHud {
             // The holocom's buttons arrive with `bwaui_holocall` whenever the
             // game wakes it; bound to its own click handler once each.
             self.holocom_cadence = self.holocom_cadence.wrapping_add(1);
-            if self.holocom_cadence % 15 == 0
+            if self.holocom_cadence.is_multiple_of(15)
                 && let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
             {
                 let bound =
@@ -2056,7 +2056,7 @@ impl FlashHud {
         };
         let specs: Vec<ruffle_core::external::MenubarCategorySpec> = reg
             .categories()
-            .into_iter()
+            .iter()
             .map(|cat| {
                 let entries = config
                     .category_items(&cat.key)
@@ -2862,9 +2862,7 @@ impl FlashHud {
     /// straight-alpha `Rgba8UnormSrgb` texture ready for the host UI.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
-        if self.gpu_blitter.is_none() {
-            return None;
-        }
+        self.gpu_blitter.as_ref()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() {
             return None;
@@ -2891,9 +2889,7 @@ impl FlashHud {
         &mut self,
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
-        if self.gpu_blitter.is_none() {
-            return None;
-        }
+        self.gpu_blitter.as_ref()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() {
             return None;
@@ -2923,9 +2919,7 @@ impl FlashHud {
     /// answer the size drawn. There is nothing to copy afterwards.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu_into(&mut self, target: &wgpu::TextureView) -> Option<(u32, u32)> {
-        if self.gpu_blitter.is_none() {
-            return None;
-        }
+        self.gpu_blitter.as_ref()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() {
             return None;

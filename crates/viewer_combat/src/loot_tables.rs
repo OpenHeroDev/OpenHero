@@ -692,7 +692,7 @@ pub struct LootTables {
 
 /// The entries at the level nearest `level` from below (or the lowest there
 /// is): SWTOR's "level adjusted" step. Gear is made every other level.
-fn at_level<'a, T>(entries: Vec<&'a T>, level: u32, of: impl Fn(&T) -> u32) -> Vec<&'a T> {
+fn at_level<T>(entries: Vec<&T>, level: u32, of: impl Fn(&T) -> u32) -> Vec<&T> {
     let below = entries.iter().map(|e| of(e)).filter(|l| *l <= level).max();
     let pick = below.or_else(|| entries.iter().map(|e| of(e)).min());
     entries

@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 swtor_prep.workspace = true
 play.workspace = true
+
+[lints]
+workspace = true

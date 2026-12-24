@@ -246,7 +246,7 @@ impl RewardPlayer {
             class,
             advanced: game.menu.gameplay.advanced_key(),
             discipline: game.menu.gameplay.discipline_key(),
-            level: game.player_level.min(255) as u8,
+            level: game.player_level,
             ..Default::default()
         }
     }

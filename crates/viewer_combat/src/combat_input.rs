@@ -2180,72 +2180,72 @@ pub fn interact(
     // Action Mode reticle-first interact execution: prioritize the entity
     // currently highlighted by the center-screen reticle before falling back
     // to nearest-in-reach proximity interaction.
-    if game.rig.mode == Mode::Action && !game.rig.cursor_free {
-        if let Some(pick) = hovered() {
-            let player_pos = walk.feet(&game.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-            match pick {
-                Pick::Corpse(id) => {
-                    let reach = play::interact::DEFAULT_INTERACT_REACH_M;
-                    if game.hover.is_some_and(|h| h.distance_m <= reach) {
-                        game.loot_request = Some(id);
+    if game.rig.mode == Mode::Action
+        && !game.rig.cursor_free
+        && let Some(pick) = hovered()
+    {
+        let player_pos = walk.feet(&game.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
+        match pick {
+            Pick::Corpse(id) => {
+                let reach = play::interact::DEFAULT_INTERACT_REACH_M;
+                if game.hover.is_some_and(|h| h.distance_m <= reach) {
+                    game.loot_request = Some(id);
+                    return;
+                }
+            }
+            Pick::Npc(i) => {
+                let reach = viewer::tune::Talk::current().interact_reach;
+                if game.hover.is_some_and(|h| h.distance_m <= reach) {
+                    game.picked_npc = Some(i);
+                }
+            }
+            Pick::Interactable(i) => {
+                if let Some(item) = game.interactables.get(i) {
+                    let hover = play::interact::resolve_hover(player_pos, item);
+                    if hover.state == play::interact::CursorState::Valid {
+                        let (id, name, record, pos, channel_ms, kind) = (
+                            item.id,
+                            item.name.clone(),
+                            item.record.clone(),
+                            item.position,
+                            item.channel_ms,
+                            item.kind,
+                        );
+                        if let (Some(install), Some(catalog)) =
+                            (shared_install.as_deref(), shared_catalog.as_deref())
+                        {
+                            let area_id = current_area_id();
+                            (openhero_state::hooks().run_on_interact)(
+                                &record,
+                                &area_id,
+                                &install.0,
+                                &catalog.0,
+                                Some(pos),
+                            );
+                        }
+                        if channel_ms > 0 {
+                            game.interact_channel = Some(play::interact::InteractChannel::start(
+                                id,
+                                game.world.now,
+                                channel_ms,
+                                player_pos,
+                            ));
+                            game.log.push(format!("activating {name}..."));
+                            info!("interact: using {name} for {channel_ms} ms");
+                        } else if kind == play::interact::InteractableKind::Door {
+                            toggle_door_at(&mut game, &mut walk, i, door_colliders.as_deref());
+                            game.used_object = Some(id);
+                        } else if kind == play::interact::InteractableKind::Taxi {
+                            (openhero_state::hooks().use_taxi_pad)(pos);
+                            game.log.push(format!("used {name}"));
+                        } else {
+                            game.used_object = Some(id);
+                        }
                         return;
                     }
                 }
-                Pick::Npc(i) => {
-                    let reach = viewer::tune::Talk::current().interact_reach;
-                    if game.hover.is_some_and(|h| h.distance_m <= reach) {
-                        game.picked_npc = Some(i);
-                    }
-                }
-                Pick::Interactable(i) => {
-                    if let Some(item) = game.interactables.get(i) {
-                        let hover = play::interact::resolve_hover(player_pos, item);
-                        if hover.state == play::interact::CursorState::Valid {
-                            let (id, name, record, pos, channel_ms, kind) = (
-                                item.id,
-                                item.name.clone(),
-                                item.record.clone(),
-                                item.position,
-                                item.channel_ms,
-                                item.kind,
-                            );
-                            if let (Some(install), Some(catalog)) =
-                                (shared_install.as_deref(), shared_catalog.as_deref())
-                            {
-                                let area_id = current_area_id();
-                                (openhero_state::hooks().run_on_interact)(
-                                    &record,
-                                    &area_id,
-                                    &install.0,
-                                    &catalog.0,
-                                    Some(pos),
-                                );
-                            }
-                            if channel_ms > 0 {
-                                game.interact_channel =
-                                    Some(play::interact::InteractChannel::start(
-                                        id,
-                                        game.world.now,
-                                        channel_ms,
-                                        player_pos,
-                                    ));
-                                game.log.push(format!("activating {name}..."));
-                                info!("interact: using {name} for {channel_ms} ms");
-                            } else if kind == play::interact::InteractableKind::Door {
-                                toggle_door_at(&mut game, &mut walk, i, door_colliders.as_deref());
-                                game.used_object = Some(id);
-                            } else if kind == play::interact::InteractableKind::Taxi {
-                                (openhero_state::hooks().use_taxi_pad)(pos);
-                                game.log.push(format!("used {name}"));
-                            } else {
-                                game.used_object = Some(id);
-                            }
-                            return;
-                        }
-                    }
-                }
-                Pick::Unit(_) => {}
             }
+            Pick::Unit(_) => {}
         }
     }
     // A taxi's droid opens the taxi window, as using its pad does: the
@@ -2417,7 +2417,7 @@ fn player_is_cced(g: &Game) -> bool {
 /// Classifies the player's loaded abilities into `play::bar::UmbrellaRole`s and
 /// builds a starter Dual 5+1 layout whenever the bar pool is empty or stale.
 pub fn ensure_action_bars_populated(g: &mut Game) {
-    let want_ids: Vec<AbilityId> = g.bar.iter().copied().collect();
+    let want_ids: Vec<AbilityId> = g.bar.to_vec();
     if !g.action_bar_pool.is_empty()
         && g.action_bar_pool.len() == want_ids.len()
         && g.action_bar_pool
@@ -6025,10 +6025,10 @@ pub fn consume_hydra_commands(
     // 2. Audio commands (looping Wwise start/stop, music, barks, ambient).
     let is_actor_phased_or_hidden =
         |game: &Game, target: Option<&str>, ent_id: Option<EntityId>| -> bool {
-            if let Some(id) = ent_id {
-                if game.phased_units.iter().any(|u| u.id == id) {
-                    return true;
-                }
+            if let Some(id) = ent_id
+                && game.phased_units.iter().any(|u| u.id == id)
+            {
+                return true;
             }
             let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
                 return false;

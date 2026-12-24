@@ -27,3 +27,6 @@ viewer_hud.workspace = true
 viewer_lighting.workspace = true
 viewer_music.workspace = true
 viewer_talk.workspace = true
+
+[lints]
+workspace = true

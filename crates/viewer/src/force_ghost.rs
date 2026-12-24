@@ -848,15 +848,14 @@ fn sync_force_ghost_capture_camera(
         && vp.x > 0
         && vp.y > 0
         && vp != target.size
+        && let Some(mut img) = images.get_mut(&target.image)
     {
-        if let Some(mut img) = images.get_mut(&target.image) {
-            img.resize(Extent3d {
-                width: vp.x,
-                height: vp.y,
-                depth_or_array_layers: 1,
-            });
-            target.size = vp;
-        }
+        img.resize(Extent3d {
+            width: vp.x,
+            height: vp.y,
+            depth_or_array_layers: 1,
+        });
+        target.size = vp;
     }
 
     if let Ok((mut cam, mut tf, mut proj)) = capture_cam.single_mut() {
@@ -1104,7 +1103,7 @@ fn precompute_gaussian_weights(sigma: f32, radius: usize) -> (f32, usize, [Vec4;
     let mut i = 1usize;
     while i <= radius {
         let wa = raw[i] * inv_sum;
-        let (w_pair, off_pair) = if i + 1 <= radius {
+        let (w_pair, off_pair) = if i < radius {
             let wb = raw[i + 1] * inv_sum;
             let wt = wa + wb;
             let off = if wt > 1e-7 {
@@ -1117,7 +1116,7 @@ fn precompute_gaussian_weights(sigma: f32, radius: usize) -> (f32, usize, [Vec4;
             (wa, i as f32)
         };
         let slot = pair_count / 2;
-        if pair_count % 2 == 0 {
+        if pair_count.is_multiple_of(2) {
             pairs[slot].x = w_pair;
             pairs[slot].y = off_pair;
         } else {

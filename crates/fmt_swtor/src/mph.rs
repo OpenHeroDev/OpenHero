@@ -1257,7 +1257,7 @@ mod tests {
         let mut buf = vec![0u8; 0x100];
         let mut node_offsets = Vec::new();
         let push_words = |b: &mut Vec<u8>, words: &[u32]| -> usize {
-            while b.len() % 8 != 0 {
+            while !b.len().is_multiple_of(8) {
                 b.push(0);
             }
             let at = b.len();
@@ -1293,7 +1293,7 @@ mod tests {
         // Node 5: Additive (0x6b), id 5, layer=3, base=4
         node_offsets.push(push_words(&mut buf, &[0x6b, 5, 3, 4]));
 
-        while buf.len() % 8 != 0 {
+        while !buf.len().is_multiple_of(8) {
             buf.push(0);
         }
         let table_off = buf.len();

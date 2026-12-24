@@ -1936,7 +1936,7 @@ fn a_half_seen_stealthed_player_makes_an_enemy_suspicious() {
     let mut events = vec![];
     for _ in 0..20 {
         w.step(&[]);
-        events.extend(w.events.drain(..));
+        events.append(&mut w.events);
     }
     let foe = w.unit(FOE).unwrap();
     assert_eq!(

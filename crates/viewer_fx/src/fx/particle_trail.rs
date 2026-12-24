@@ -217,7 +217,6 @@ impl Trail {
             && (clock - t > DETACH_FADE || self.segs.len() < 2)
         {
             self.dead = true;
-            return;
         }
     }
 

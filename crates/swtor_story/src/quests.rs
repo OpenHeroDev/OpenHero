@@ -2435,7 +2435,7 @@ fn extract_phase_state_objects(
     fields: &fmt_swtor::gom::fields::Fields,
 ) -> Vec<(i64, Vec<(u64, String)>)> {
     use fmt_swtor::gom::fields::{Field, Value};
-    fn get_field<'a>(list: &'a [Field], id: u64) -> Option<&'a Value> {
+    fn get_field(list: &[Field], id: u64) -> Option<&Value> {
         list.iter().find(|f| f.id == id).map(|f| &f.value)
     }
     let as_int = |v: Option<&Value>| match v {
@@ -2582,7 +2582,7 @@ pub fn phase_at(
     let flag = |s: &MissionStep| s.phases.iter().find(|(id, _)| *id == record).map(|p| p.1);
     let path = walked_steps(m, progress?, walked)?;
     if let Some(Progress::At(at)) = progress
-        && let Some(shown) = m.step(at).and_then(|s| flag(s))
+        && let Some(shown) = m.step(at).and_then(&flag)
     {
         return Some(StepPhase::Current(shown));
     }

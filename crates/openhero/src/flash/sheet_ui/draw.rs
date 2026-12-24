@@ -1001,7 +1001,7 @@ impl View<'_> {
         let look = self.outfits.shown_look();
         for (slot, x, y) in at::OUTFIT {
             let place = usize::from(slot) - 1;
-            let gear = OUTFIT_TO_GEAR[place] as u8;
+            let gear = OUTFIT_TO_GEAR[place];
             let action = Action::OutfitSlot(slot);
             let stamp = look.as_ref().and_then(|l| l.stamps[place].as_ref());
             let worn = self.inventory.equipped[usize::from(gear) - 1].as_ref();
@@ -2141,7 +2141,7 @@ impl View<'_> {
             }
             Action::OutfitSlot(slot) => {
                 let place = usize::from(slot) - 1;
-                let gear = OUTFIT_TO_GEAR[place] as u8;
+                let gear = OUTFIT_TO_GEAR[place];
                 let name = flash_hud::ext::gets_item::slot_display_name(gear);
                 match self
                     .outfits

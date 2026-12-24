@@ -7,6 +7,7 @@ pub(super) fn rot_deg_yxz(deg: [f32; 3]) -> Quat {
 
 pub use viewer_bodies::fx::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 
+#[allow(dead_code)]
 pub(super) fn fx_hash_f32(seed: u32, salt: u32) -> f32 {
     let mut x = seed ^ salt.wrapping_mul(0x9e37_79b9);
     x ^= x >> 16;
@@ -18,6 +19,7 @@ pub(super) fn fx_hash_f32(seed: u32, salt: u32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(super) fn shape_offset_and_vel(
     shape: EmitterShape,
     radius: [f32; 3],

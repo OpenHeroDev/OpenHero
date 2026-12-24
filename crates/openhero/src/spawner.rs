@@ -15,9 +15,7 @@ use viewer::Game;
 use viewer::chooser::Picker;
 use viewer_bodies::Body;
 
-pub use openhero_state::{
-    EnemyList, OpenRequest, RemoveRequest, SpawnRequest, enemy_records, free_id,
-};
+pub use openhero_state::{EnemyList, OpenRequest, RemoveRequest, SpawnRequest, free_id};
 
 /// The spawner's list while it is open.
 #[derive(Resource)]
@@ -175,9 +173,6 @@ Up/Down move, PageUp/PageDown jump 16, Enter spawns it in front of you, Esc clea
     }
 }
 
-/// The first id no unit uses, from 100 up, so spawned enemies never take
-/// the player's or a stand-in's id.
-
 /// Takes every enemy out: their units, their capsules and their bodies.
 pub fn remove_enemies(
     mut commands: Commands,
@@ -222,6 +217,7 @@ pub fn remove_enemies(
 
 /// Read-only alt character spawned as a level-scaled companion.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
 pub struct AltCompanionSpawn {
     pub unit: sim::Unit,
     pub alt_char_id: String,
@@ -234,6 +230,7 @@ pub struct AltCompanionSpawn {
 
 /// Spawns `alt_char_id` read-only as a companion scaled to `host_level` when
 /// `OPENHERO_ALT_COMPANIONS=1` is enabled.
+#[allow(dead_code)]
 pub fn spawn_alt_companion(
     settings_dir: &std::path::Path,
     host_char_id: &str,
@@ -253,6 +250,7 @@ pub fn spawn_alt_companion(
     )
 }
 
+#[allow(dead_code)]
 fn spawn_alt_companion_if_enabled(
     enabled: bool,
     settings_dir: &std::path::Path,

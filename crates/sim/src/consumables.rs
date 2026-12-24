@@ -562,7 +562,7 @@ mod tests {
     }
 
     fn run(w: &mut World, ms: Ms) {
-        let steps = (ms + TICK - 1) / TICK;
+        let steps = ms.div_ceil(TICK);
         for _ in 0..steps {
             w.step(&[]);
         }

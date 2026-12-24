@@ -869,10 +869,8 @@ pub fn scan_schematic_node(node: &Node<'_>, items: &ItemCatalog) -> Option<Schem
                     training_cost = v;
                 }
             }
-            PRF_SCHEMATIC_DEPRECATED => {
-                if field.kind == 3 {
-                    deprecated = field.raw.first().copied().unwrap_or(0) != 0;
-                }
+            PRF_SCHEMATIC_DEPRECATED if field.kind == 3 => {
+                deprecated = field.raw.first().copied().unwrap_or(0) != 0;
             }
             _ => {}
         }
@@ -1325,16 +1323,16 @@ impl CraftingState {
         let mut unlocked_id = None;
         let mut unlocked_fqn = None;
 
-        if chance > 0.0 && roll < chance {
-            if let Some(next) = catalog
+        if chance > 0.0
+            && roll < chance
+            && let Some(next) = catalog
                 .reverse_engineer_upgrades(schematic_id)
                 .into_iter()
                 .find(|cand| !self.knows_schematic(&cand.fqn))
-            {
-                self.learn_schematic(next.fqn.clone());
-                unlocked_id = Some(next.id);
-                unlocked_fqn = Some(next.fqn.clone());
-            }
+        {
+            self.learn_schematic(next.fqn.clone());
+            unlocked_id = Some(next.id);
+            unlocked_fqn = Some(next.fqn.clone());
         }
 
         Some(ReverseEngineerOutcome {

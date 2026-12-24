@@ -260,16 +260,15 @@ impl Soft {
 
         // Target Focus priority: if the focused enemy is visible, in range, and inside
         // the 25-degree priority cone, select it immediately.
-        if let Some(fid) = self.focus {
-            if let Some(fc) = cands.iter().find(|c| c.id == fid && c.hostile && c.visible) {
-                if let Some((angle, dist)) = angle_to(eye, forward, fc.position) {
-                    if dist <= self.range && angle <= self.focus_cone {
-                        self.current = Some(fid);
-                        self.grace_until_ms = None;
-                        return self.current;
-                    }
-                }
-            }
+        if let Some(fid) = self.focus
+            && let Some(fc) = cands.iter().find(|c| c.id == fid && c.hostile && c.visible)
+            && let Some((angle, dist)) = angle_to(eye, forward, fc.position)
+            && dist <= self.range
+            && angle <= self.focus_cone
+        {
+            self.current = Some(fid);
+            self.grace_until_ms = None;
+            return self.current;
         }
 
         // Stage 1: exact capsule raycast.

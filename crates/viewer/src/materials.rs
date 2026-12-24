@@ -2002,7 +2002,8 @@ fn build_image_with_usages(
     } else {
         (rgba_data, TextureFormat::Rgba8UnormSrgb)
     };
-    let mut image = crate::mips::image(
+
+    crate::mips::image(
         Extent3d {
             width: decoded.width,
             height: decoded.height,
@@ -2013,8 +2014,7 @@ fn build_image_with_usages(
         format,
         usages,
         levels,
-    );
-    image
+    )
 }
 
 #[cfg(test)]

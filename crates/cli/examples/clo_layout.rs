@@ -96,7 +96,7 @@ fn main() {
                 .min()
                 .unwrap_or(payload_end);
             let span = next - offs[t];
-            let exact = span % count_of[t] == 0;
+            let exact = span.is_multiple_of(count_of[t]);
             let key = if exact {
                 format!("{} exact", span / count_of[t])
             } else {

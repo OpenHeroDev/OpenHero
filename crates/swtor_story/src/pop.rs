@@ -252,10 +252,10 @@ pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
         let rest = line[key.len()..].trim();
 
         if key == "area" {
-            if let Some(zone) = current_zone.take() {
-                if let Some(area) = current_area.as_mut() {
-                    area.zones.push(zone);
-                }
+            if let Some(zone) = current_zone.take()
+                && let Some(area) = current_area.as_mut()
+            {
+                area.zones.push(zone);
             }
             if let Some(area) = current_area.take() {
                 areas.push(area);
@@ -454,10 +454,10 @@ pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
         }
     }
 
-    if let Some(zone) = current_zone.take() {
-        if let Some(area) = current_area.as_mut() {
-            area.zones.push(zone);
-        }
+    if let Some(zone) = current_zone.take()
+        && let Some(area) = current_area.as_mut()
+    {
+        area.zones.push(zone);
     }
     if let Some(area) = current_area.take() {
         areas.push(area);

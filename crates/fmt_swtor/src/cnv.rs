@@ -640,7 +640,7 @@ pub fn hologram_role_scale(role: &str) -> f32 {
     if let Some(at) = role.find(" scale") {
         let head = role[..at].trim_end_matches('x');
         if let Some(n) = head
-            .rsplit(|c: char| c == '(' || c == ' ')
+            .rsplit(['(', ' '])
             .next()
             .and_then(|n| n.trim_end_matches('x').parse::<f32>().ok())
         {
@@ -1377,7 +1377,7 @@ pub fn eval_condition(tokens: &[u64], value: &dyn Fn(u64) -> Option<i64>) -> Tru
     for &t in tokens {
         match t {
             0..=2 => stack.push(Some(t as i64)),
-            8 | 9 | 11 | 3..=7 | 10 | 12..=0xfff => {
+            3..=0xfff => {
                 let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
                     return Truth::Unknown;
                 };

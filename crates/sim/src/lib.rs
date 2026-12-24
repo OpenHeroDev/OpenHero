@@ -3810,11 +3810,9 @@ impl World {
             let change = i64::from(self.meta(who, ability, aura::MetaStat::ChannelTime));
             if change != 0 {
                 let ms = (ms as i64 + change).max(0) as Ms;
-                let ticks = if interval > 0 {
-                    (ms / interval) as u32 + u32::from(at_once)
-                } else {
-                    ticks
-                };
+                let ticks = ms
+                    .checked_div(interval)
+                    .map_or(ticks, |n| n as u32 + u32::from(at_once));
                 def.activation = Some(Activation::Channel {
                     interval,
                     ticks: ticks.max(1),

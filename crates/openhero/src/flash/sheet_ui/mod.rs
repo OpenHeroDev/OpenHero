@@ -104,7 +104,7 @@ fn fit(o: &mut Overlay, which: Which) {
     let Some(spec) = o.windows.custom_spec_mut(which.id()) else {
         return;
     };
-    let mut anchor = spec.anchor.clone();
+    let mut anchor = spec.anchor;
     if anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment {
         let room = (stage - size).max(Vec2::ZERO);
         anchor = MenuAnchor::top_left(anchor.x.clamp(0.0, room.x), anchor.y.clamp(0.0, room.y));

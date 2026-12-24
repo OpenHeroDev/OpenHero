@@ -20,7 +20,7 @@ use flash_hud::HudThread;
 /// `(One, OneMinusSrcAlpha)` so additive glow lines stay bright without
 /// dimming the 3D scene and no un-premultiply render pass is needed.
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
-pub(super) struct PremultipliedHudMaterial {
+pub(crate) struct PremultipliedHudMaterial {
     #[texture(0)]
     #[sampler(1)]
     pub(super) texture: Handle<Image>,

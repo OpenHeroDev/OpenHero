@@ -68,11 +68,11 @@ pub const INTERVAL_MAX_MS: Ms = 500;
 /// one: a spread between the two limits that depends only on the unit and
 /// the time, so it draws nothing from the world's random numbers.
 pub fn detect_interval(who: EntityId, now: Ms) -> Ms {
-    let mut x = u64::from(who.0) ^ (now as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut x = u64::from(who.0) ^ now.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 31;
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x ^= x >> 29;
-    let span = (INTERVAL_MAX_MS - INTERVAL_MIN_MS) as u64 + 1;
+    let span = (INTERVAL_MAX_MS - INTERVAL_MIN_MS) + 1;
     INTERVAL_MIN_MS + (x % span) as Ms
 }
 

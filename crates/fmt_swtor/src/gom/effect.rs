@@ -407,7 +407,7 @@ fn int_of(v: &Value) -> Option<i64> {
     }
 }
 
-fn param<'a>(fields: &'a [Field], map: u64, key: i64) -> Option<&'a Value> {
+fn param(fields: &[Field], map: u64, key: i64) -> Option<&Value> {
     match field(fields, map) {
         Some(Value::Map(entries)) => entries
             .iter()

@@ -327,7 +327,7 @@ fn enum_key(v: &Value) -> Option<i64> {
     }
 }
 
-fn get<'a>(fields: &'a [Field], id: u64) -> Option<&'a Value> {
+fn get(fields: &[Field], id: u64) -> Option<&Value> {
     fields.iter().find(|f| f.id == id).map(|f| &f.value)
 }
 
@@ -341,7 +341,7 @@ fn params(fields: &[Field], id: u64) -> Vec<(i64, &Value)> {
     }
 }
 
-fn param<'a>(fields: &'a [Field], id: u64, key: i64) -> Option<&'a Value> {
+fn param(fields: &[Field], id: u64, key: i64) -> Option<&Value> {
     params(fields, id)
         .into_iter()
         .find(|(k, _)| *k == key)
@@ -781,7 +781,7 @@ pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
                         matches!(a, Action::Play(s) if s.to_ascii_lowercase().ends_with("_reaction"))
                     })
             })
-            .and_then(|prev| strike(prev))
+            .and_then(&strike)
             .filter(|o| blows_of(o) == 1 && no_standard_health(&o.damage) && no_standard_health(&main.damage))
             .map(|o| o.damage);
         return Some(FlurryDamage {

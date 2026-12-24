@@ -198,6 +198,7 @@ fn all_trips(script: &Script, name_to_id: &dyn Fn(&str) -> Option<String>) -> Ve
 /// whose trip is `usable` is the trip. A shuttle's script has one event
 /// per stop ("On Custom:Floor_1", "On Custom:Floor_2"). The stop in the
 /// player's own area, and a stop the install lacks, are not usable.
+#[allow(dead_code)]
 fn trip_from(
     script: &Script,
     usable: &dyn Fn(&Trip) -> bool,
@@ -388,6 +389,7 @@ fn resolve_script_destinations(
     stops
 }
 
+#[allow(dead_code)]
 fn resolve_script_destination(
     script: &Script,
     record: &str,

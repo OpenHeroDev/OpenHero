@@ -78,6 +78,7 @@ fn set_icon(
     window: Query<Entity, With<PrimaryWindow>>,
     _main_thread: bevy::ecs::system::NonSendMarker,
 ) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let Some((small, large)) = pending.0.as_ref() else {
         return;
     };

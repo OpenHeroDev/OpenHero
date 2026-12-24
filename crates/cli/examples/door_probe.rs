@@ -74,10 +74,10 @@ fn main() {
         if !near {
             continue;
         }
-        if let Some(f) = &filter {
-            if !pl.path.to_ascii_lowercase().contains(f) {
-                continue;
-            }
+        if let Some(f) = &filter
+            && !pl.path.to_ascii_lowercase().contains(f)
+        {
+            continue;
         }
         let lower = pl.path.to_ascii_lowercase();
         let why = if !blocks_walking(pl) {

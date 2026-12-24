@@ -55,8 +55,11 @@ const EMPIRE: u32 = 3;
 /// difficulties. The Boosted Start is 80, and needs a token only SWTOR's
 /// store sells.
 const CAMPAIGN: u32 = 1;
+#[allow(dead_code)]
 const CLASSIC: u32 = 2;
+#[allow(dead_code)]
 const EXPERT: u32 = 3;
+#[allow(dead_code)]
 const BOOSTED: u32 = 80;
 
 /// Whether this run is the creator.
@@ -2481,8 +2484,8 @@ mod tests {
             .find(|e| e.path.ends_with("btnZoom"))
             .expect("the zoom button");
         let (x, y) = (
-            f64::from(button.x) + f64::from(button.width) / 2.0,
-            f64::from(button.y) + f64::from(button.height) / 2.0,
+            button.x + button.width / 2.0,
+            button.y + button.height / 2.0,
         );
         for asked in ["ccsZoomIn", "ccsZoomOut"] {
             hud.mouse(flash_hud::Mouse::Move { x, y });

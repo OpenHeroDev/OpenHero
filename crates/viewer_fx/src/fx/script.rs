@@ -942,6 +942,6 @@ mod tests {
         assert_eq!(scripts.runs[0].plan.name, "epp.look_hit");
         let app_key = scripts.runs[0].appearance;
         appearances.end_look_hold(EntityId(1), EntityId(2), AbilityId(100));
-        assert!(appearances.map.get(&app_key).is_some());
+        assert!(appearances.map.contains_key(&app_key));
     }
 }

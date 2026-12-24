@@ -140,10 +140,10 @@ fn main() {
                         s(get(t, VALUE))
                     );
                 }
-                if let Some(Value::List(x)) = get(c, EXTRA) {
-                    if !x.is_empty() {
-                        println!("   extra {x:?}");
-                    }
+                if let Some(Value::List(x)) = get(c, EXTRA)
+                    && !x.is_empty()
+                {
+                    println!("   extra {x:?}");
                 }
                 if let Some(Value::List(p)) = get(c, COMPILED) {
                     let toks: Vec<String> = p.iter().map(|t| token(t, &hints)).collect();

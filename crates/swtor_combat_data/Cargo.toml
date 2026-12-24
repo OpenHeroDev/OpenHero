@@ -16,3 +16,6 @@ tor_vfs.workspace = true
 
 [dev-dependencies]
 miniz_oxide.workspace = true
+
+[lints]
+workspace = true

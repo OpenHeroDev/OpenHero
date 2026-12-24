@@ -839,10 +839,10 @@ impl OutfitSpec {
                 }
                 continue;
             }
-            if let Some(rest) = token.strip_prefix(['n', 'N']) {
-                if let Ok(id) = rest.trim().parse::<u64>() {
-                    spec.base = Some(OutfitBase::Npc(id));
-                }
+            if let Some(rest) = token.strip_prefix(['n', 'N'])
+                && let Ok(id) = rest.trim().parse::<u64>()
+            {
+                spec.base = Some(OutfitBase::Npc(id));
             }
         }
         spec
@@ -1040,10 +1040,8 @@ impl DesignerQuery {
                         query.model = Some(val);
                     }
                 }
-                "match" => {
-                    if !val.is_empty() {
-                        query.match_mode = Some(val);
-                    }
+                "match" if !val.is_empty() => {
+                    query.match_mode = Some(val);
                 }
                 _ => {}
             }

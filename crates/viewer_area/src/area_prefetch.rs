@@ -570,9 +570,9 @@ fn build_area_geometry(
     let walk = models.as_mut().ok().map(|(_, all, _)| {
         let own = all.len();
         all.append(&mut placeables.0);
-        let parts = viewer::model::placed_parts(install, &all);
+        let parts = viewer::model::placed_parts(install, all);
         let (mut collision, collider_map) =
-            crate::area_stream::walk_collision(install, &all, &parts, &|room| {
+            crate::area_stream::walk_collision(install, all, &parts, &|room| {
                 sky.iter().any(|s| s.as_str() == room)
             });
         let mut with_terrain = false;

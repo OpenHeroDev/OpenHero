@@ -60,12 +60,14 @@ fn register_render_thread(_here: bevy::ecs::system::NonSendMarker, mut done: Loc
 
 /// The function holding `pc`, as `module!name` (a measuring aid shared with
 /// the allocation probe).
+#[allow(dead_code)]
 pub(crate) fn symbol(pc: u64) -> String {
     imp::symbol(pc)
 }
 
 #[cfg(not(windows))]
 mod imp {
+    #[allow(dead_code)]
     pub fn symbol(pc: u64) -> String {
         format!("{pc:#x}")
     }

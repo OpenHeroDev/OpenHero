@@ -48,9 +48,8 @@ fn main() {
                         })
                         .collect();
                     println!(
-                        "    group {i} if [{}]{}",
-                        conds.join(if g.any { " or " } else { " and " }),
-                        ""
+                        "    group {i} if [{}]",
+                        conds.join(if g.any { " or " } else { " and " })
                     );
                     for a in &g.actions {
                         println!(

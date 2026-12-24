@@ -2820,7 +2820,7 @@ mod tests {
     fn terrain_tile(height: impl Fn(f32, f32) -> f32) -> crate::terrain::PlacedTile {
         use fmt_swtor::hms::{GRID_SIDE, SAMPLE_SPACING, Sample, Tile};
         let step = SAMPLE_SPACING * GR2_TO_METRES;
-        let side = u16::from(GRID_SIDE);
+        let side = GRID_SIDE;
         let half = f32::from(side - 1) * 0.5;
         let mut samples = Vec::new();
         for j in 0..side {

@@ -1066,8 +1066,7 @@ pub fn effective_aggro_cm(base_aggro: i32, npc_level: u8, target_level: u8) -> i
     }
     let diff = i32::from(npc_level) - i32::from(target_level);
     let pct = (100 + diff * 5).clamp(25, 150);
-    ((i64::from(base_aggro) * i64::from(pct)) / 100).max(i64::from(crate::stealth::AUTO_RADIUS_CM))
-        as i32
+    ((i64::from(base_aggro) * i64::from(pct)) / 100).max(crate::stealth::AUTO_RADIUS_CM) as i32
 }
 
 /// Scales an NPC's aggro radius by its visual perception cone (`[inferred]`:
@@ -1084,7 +1083,7 @@ pub fn perception_aggro_cm(base_aggro: i32, facing_deg: i32, from: [i32; 3], to:
         crate::ImpactQuadrant::LeftFlank | crate::ImpactQuadrant::RightFlank => 75,
         crate::ImpactQuadrant::Rear => 50,
     };
-    ((i64::from(base_aggro) * pct) / 100).max(i64::from(crate::stealth::AUTO_RADIUS_CM)) as i32
+    ((i64::from(base_aggro) * pct) / 100).max(crate::stealth::AUTO_RADIUS_CM) as i32
 }
 
 /// Whether an ability's health threshold lets an enemy use it now: a
@@ -1551,10 +1550,7 @@ mod tests {
             w.step(&[]);
         }
         let pos_at_pause = w.unit(foe).unwrap().position[0];
-        assert!(
-            pos_at_pause >= 120 && pos_at_pause <= 200,
-            "pos={pos_at_pause}"
-        );
+        assert!((120..=200).contains(&pos_at_pause), "pos={pos_at_pause}");
         assert_eq!(
             w.unit(foe)
                 .unwrap()

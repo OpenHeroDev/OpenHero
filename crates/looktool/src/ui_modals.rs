@@ -172,19 +172,17 @@ pub fn show_designer_toolbar(
             .add_enabled(state.can_undo(), egui::Button::new("Undo"))
             .on_hover_text("Undo last outfit or look change (Ctrl+Z).")
             .clicked()
+            && state.undo()
         {
-            if state.undo() {
-                state_changed = true;
-            }
+            state_changed = true;
         }
         if ui
             .add_enabled(state.can_redo(), egui::Button::new("Redo"))
             .on_hover_text("Redo undone change (Ctrl+Y).")
             .clicked()
+            && state.redo()
         {
-            if state.redo() {
-                state_changed = true;
-            }
+            state_changed = true;
         }
 
         // Compare Original toggle.

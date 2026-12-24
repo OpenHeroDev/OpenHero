@@ -554,7 +554,7 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
         "expected ~450 cm roll, got {moved_y}"
     );
     assert!(w.now >= w.unit(ME).unwrap().dodge_iframes_until);
-    assert!(DODGE_IFRAMES_MS < DODGE_DURATION_MS);
+    const { assert!(DODGE_IFRAMES_MS < DODGE_DURATION_MS) };
 
     // Second roll within 4000ms costs +33% (2800 * 133 / 100 = 3724).
     let res_before = w.unit(ME).unwrap().resource.current;

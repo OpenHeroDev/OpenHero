@@ -14,3 +14,6 @@ viewer.workspace = true
 
 [dev-dependencies]
 tor_vfs.workspace = true
+
+[lints]
+workspace = true

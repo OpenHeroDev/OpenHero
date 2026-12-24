@@ -37,8 +37,10 @@ pub(crate) enum CursorContext {
     /// Player is aiming a ground-targeted AoE reticle.
     GroundAoE { in_range: bool },
     /// Player is dragging an ability or inventory icon.
+    #[allow(dead_code)]
     AbilityDrag { valid_target: bool },
     /// Hovered hostile target is outside active attack range.
+    #[allow(dead_code)]
     AttackOutOfRange,
 }
 

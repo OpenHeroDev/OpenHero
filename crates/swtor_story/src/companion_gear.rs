@@ -498,7 +498,7 @@ pub fn reclaim_companion_gear(
     block_gear_reclaim: bool,
     equipped: &mut Vec<(usize, u64)>,
 ) -> Vec<u64> {
-    let drained: Vec<(usize, u64)> = equipped.drain(..).collect();
+    let drained: Vec<(usize, u64)> = std::mem::take(equipped);
     if block_gear_reclaim {
         Vec::new()
     } else {

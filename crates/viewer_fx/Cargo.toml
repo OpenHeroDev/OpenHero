@@ -21,3 +21,6 @@ viewer_bodies.workspace = true
 
 [dev-dependencies]
 swtor_physics.workspace = true
+
+[lints]
+workspace = true

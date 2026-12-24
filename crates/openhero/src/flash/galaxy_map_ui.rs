@@ -171,7 +171,7 @@ fn grouped(n: i64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -761,8 +761,8 @@ mod tests {
                 .into_iter()
                 .find(|e| e.clickable && e.path.ends_with(path))
                 .unwrap_or_else(|| panic!("no button {path}"));
-            let x = f64::from(e.x + e.width / 2.0);
-            let y = f64::from(e.y + e.height / 2.0);
+            let x = e.x + e.width / 2.0;
+            let y = e.y + e.height / 2.0;
             hud.mouse(flash_hud::Mouse::Move { x, y });
             run(hud, 0.3);
             hud.mouse(flash_hud::Mouse::Down { x, y, right: false });

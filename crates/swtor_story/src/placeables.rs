@@ -179,13 +179,13 @@ pub fn gathering_skill_of(
 
 /// Selects `count` grade-matched crafting material items from `items` for
 /// `skill` and `grade` (`1..=11`) using a deterministic `seed`.
-pub fn harvest_materials_for_grade<'a>(
-    items: &'a crate::item_catalog::ItemCatalog,
+pub fn harvest_materials_for_grade(
+    items: &crate::item_catalog::ItemCatalog,
     skill: crate::crafting::CrewSkill,
     grade: u8,
     count: u32,
     seed: u64,
-) -> Vec<&'a crate::item_catalog::ItemCatalogEntry> {
+) -> Vec<&crate::item_catalog::ItemCatalogEntry> {
     let (min_lvl, max_lvl) = crate::crafting::item_level_range_for_grade(grade);
     let skill_tag = skill.as_str();
     let mut matched = Vec::new();

@@ -17,7 +17,7 @@ fn main() {
     };
     let roster = swtor_combat_data::classes::ClassRoster::load(&install, &catalog, "en-us");
     for d in &roster.disciplines {
-        if !filter.is_empty() && !filter.iter().any(|f| d.fqn == *f) {
+        if !filter.is_empty() && !filter.contains(&d.fqn) {
             continue;
         }
         println!("== {} ({}) role {:?}", d.fqn, d.display_name, d.role);

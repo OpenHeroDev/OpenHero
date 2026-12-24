@@ -1202,15 +1202,15 @@ impl World {
                     .filter(|(s, _)| *s == Stat::MaxHealth)
                     .map(|(_, v)| *v)
                     .sum::<i32>();
-                if let Some(u) = self.unit_mut(on) {
-                    if share != 0 {
-                        health_added = u.max_hp * i64::from(share) / 1_000;
-                        u.max_hp += health_added;
-                        if health_added > 0 {
-                            u.hp += health_added;
-                        }
-                        u.hp = u.hp.clamp(1, u.max_hp);
+                if let Some(u) = self.unit_mut(on)
+                    && share != 0
+                {
+                    health_added = u.max_hp * i64::from(share) / 1_000;
+                    u.max_hp += health_added;
+                    if health_added > 0 {
+                        u.hp += health_added;
                     }
+                    u.hp = u.hp.clamp(1, u.max_hp);
                 }
                 self.auras.push(Aura {
                     def: def.clone(),
