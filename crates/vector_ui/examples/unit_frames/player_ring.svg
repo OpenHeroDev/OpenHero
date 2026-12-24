@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="736" height="215" viewBox="225 115 736 215">
+  <defs>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fdcff"/>
+      <stop offset="1" stop-color="#35aef0"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#1fa2ff"/>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="2" flood-color="#1fa2ff" flood-opacity=".8"/>
+    </filter>
+  </defs>
+  <g id="ring">
+    <g fill="#0f629f" fill-opacity=".85" stroke="#3ab4f2" stroke-width="1.4" filter="url(#soft)">
+      <path d="M251.7 168.6 A92 92 0 0 1 290.6 136.0 L291.6 145.4 A83 83 0 0 0 260.9 171.2Z"/>
+      <path d="M292.4 131.9 A95 95 0 0 1 366.6 133.2 L359.1 143.0 A83 83 0 0 0 299.6 142.0Z"/>
+      <path d="M367.5 139.1 A90 90 0 0 1 396.9 162.1 L389.7 164.5 A83 83 0 0 0 367.0 146.7Z"/>
+      <path d="M412.6 189.2 A90 90 0 0 1 408.9 259.5 L403.8 253.8 A83 83 0 0 0 406.9 194.4Z"/>
+      <path d="M403.4 270.9 A91 91 0 0 1 359.1 305.5 L359.1 297.0 A83 83 0 0 0 395.1 268.8Z"/>
+      <path d="M356.7 308.4 A93 93 0 0 1 290.2 305.0 L296.9 297.0 A83 83 0 0 0 350.9 299.8Z"/>
+      <path d="M288.1 301.8 A91 91 0 0 1 242.5 251.1 L251.0 251.1 A83 83 0 0 0 289.0 293.3Z"/>
+      <path d="M238.6 249.0 A94 94 0 0 1 239.7 187.9 L249.1 194.4 A83 83 0 0 0 248.2 242.9Z"/>
+    </g>
+    <circle cx="328" cy="220" r="82" fill="none" stroke="#1583cc" stroke-width="9.5" filter="url(#glow)"/>
+    <circle cx="328" cy="220" r="82" fill="none" stroke="url(#edge)" stroke-width="5"/>
+  </g>
+</svg>

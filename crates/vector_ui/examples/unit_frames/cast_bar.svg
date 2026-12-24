@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="558" height="92" viewBox="312 42 558 92">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f5f9e" stop-opacity=".95"/>
+      <stop offset=".45" stop-color="#093560" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#0d4d84" stop-opacity=".95"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fdcff"/>
+      <stop offset="1" stop-color="#35aef0"/>
+    </linearGradient>
+    <linearGradient id="cast-paint" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2ba4f4"/><stop offset=".6" stop-color="#2fb4fb"/>
+      <stop offset="1" stop-color="#4fe6ff"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".5"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#1fa2ff"/>
+    </filter>
+  </defs>
+  <g id="frame">
+    <path d="M338 58 H823 L853 83 V107 Q853 117 843 117 H356 L328 91 V68 Q328 58 338 58Z" fill="url(#glass)"/>
+    <path d="M338 58 H823 L853 83 V107 Q853 117 843 117 H356 L328 91 V68 Q328 58 338 58Z" fill="none" stroke="url(#edge)" stroke-width="3.4" filter="url(#glow)"/>
+    <g fill="none" stroke="#3fa9e6" stroke-opacity=".55"><circle cx="836" cy="101" r="5"/><circle cx="836" cy="101" r="1.6"/></g>
+  </g>
+  <rect x="336" y="67" width="437" height="16" rx="8" fill="#020a1c"/>
+  <g id="cast">
+    <rect x="338" y="69" width="433" height="12" rx="6" fill="url(#cast-paint)"/>
+    <rect x="341" y="70" width="427" height="6" rx="3" fill="url(#shine)"/>
+  </g>
+</svg>

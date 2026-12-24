@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="406" height="162" viewBox="14 252 406 162">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f5f9e" stop-opacity=".95"/>
+      <stop offset=".45" stop-color="#093560" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#0d4d84" stop-opacity=".95"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fdcff"/>
+      <stop offset="1" stop-color="#35aef0"/>
+    </linearGradient>
+    <linearGradient id="health-paint" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5a50"/><stop offset=".3" stop-color="#d00808"/>
+      <stop offset=".7" stop-color="#c00000"/><stop offset="1" stop-color="#f2463c"/>
+    </linearGradient>
+    <radialGradient id="well">
+      <stop offset="0" stop-color="#123f68"/><stop offset=".7" stop-color="#0a2443"/>
+      <stop offset="1" stop-color="#05152c"/>
+    </radialGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#1fa2ff"/>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="2" flood-color="#1fa2ff" flood-opacity=".8"/>
+    </filter>
+  </defs>
+  <path d="M99 279 L111 265 Q115 261 120 264 L135 272 Q139 274 138 279 L132 306Z" fill="#05203c" fill-opacity=".95"/>
+  <path d="M99 279 L111 265 Q115 261 120 264 L135 272 Q139 274 138 279 L132 306" fill="none" stroke="#3db5f2" stroke-width="2.4" filter="url(#soft)"/>
+  <path id="plus" d="M121 272 V284 M115 278 H127" fill="none" stroke="#c9f1ff" stroke-width="3.4"/>
+  <g id="body">
+    <path d="M128 344 L147 362 H397 L404 369 V387 L395 396 H112Z" fill="url(#glass)"/>
+    <path d="M128 344 L147 362 H397 L404 369 V387 L395 396 H112" fill="none" stroke="url(#edge)" stroke-width="2.4" filter="url(#glow)"/>
+    <path d="M150 361.4 H252 L256 363" fill="none" stroke="#a5e9ff" stroke-width="1.8"/>
+  </g>
+  <rect x="144" y="367.5" width="37" height="24.5" rx="5" fill="#020b1a" fill-opacity=".92" stroke="#1c6fae" stroke-width=".8"/>
+  <rect x="187" y="371" width="208" height="11" rx="5.5" fill="#0a0203"/>
+  <g id="health">
+    <rect x="189" y="373" width="204" height="7" rx="3.5" fill="url(#health-paint)"/>
+  </g>
+  <circle cx="81" cy="337" r="52" fill="url(#well)"/>
+</svg>

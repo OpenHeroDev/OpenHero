@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="736" height="215" viewBox="225 115 736 215">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f5f9e" stop-opacity=".95"/>
+      <stop offset=".45" stop-color="#093560" stop-opacity=".94"/>
+      <stop offset="1" stop-color="#0d4d84" stop-opacity=".95"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7fdcff"/>
+      <stop offset="1" stop-color="#35aef0"/>
+    </linearGradient>
+    <linearGradient id="health-paint" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff5a50"/><stop offset=".3" stop-color="#d00808"/>
+      <stop offset=".7" stop-color="#c00000"/><stop offset="1" stop-color="#f2463c"/>
+    </linearGradient>
+    <linearGradient id="power-paint" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd878"/><stop offset=".3" stop-color="#d39222"/>
+      <stop offset=".7" stop-color="#c98514"/><stop offset="1" stop-color="#f7c75c"/>
+    </linearGradient>
+    <radialGradient id="well">
+      <stop offset="0" stop-color="#123f68"/><stop offset=".7" stop-color="#0a2443"/>
+      <stop offset="1" stop-color="#05152c"/>
+    </radialGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#1fa2ff"/>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="0" stdDeviation="2" flood-color="#1fa2ff" flood-opacity=".8"/>
+    </filter>
+  </defs>
+  <g id="body">
+    <path d="M392 153 H480 L528 199 H935 Q945 199 945 209 V245 Q945 255 935 255 H807 L788 273 H392Z" fill="url(#glass)"/>
+    <path d="M400 258.5 H683 L688 255 H801 L786 270 H400Z" fill="#041a33" fill-opacity=".85"/>
+    <path d="M392 153 H480 L528 199 H935 Q945 199 945 209 V245 Q945 255 935 255 H807 L788 273 H392" fill="none" stroke="url(#edge)" stroke-width="3" filter="url(#glow)"/>
+    <path d="M392 257 H683 L688 254 H935" fill="none" stroke="#49bdf5" stroke-width="2.4" filter="url(#soft)"/>
+    <path d="M532 197.5 H684 L690 200" fill="none" stroke="#a5e9ff" stroke-width="2.4"/>
+    <path d="M419 163 H474 L520 203" fill="none" stroke="#2f93d6" stroke-opacity=".5" stroke-width="1"/>
+  </g>
+  <rect x="428" y="160" width="50" height="35" rx="6" fill="#020b1a" fill-opacity=".92" stroke="#1c6fae" stroke-width="1"/>
+  <rect x="435" y="206" width="502" height="17" rx="8.5" fill="#0a0203"/>
+  <g id="health">
+    <rect x="438" y="208.5" width="496" height="12" rx="6" fill="url(#health-paint)"/>
+  </g>
+  <rect x="435" y="230.5" width="502" height="17" rx="8.5" fill="#0a0602"/>
+  <g id="power">
+    <rect x="438" y="233" width="496" height="12" rx="6" fill="url(#power-paint)"/>
+  </g>
+  <circle cx="328" cy="220" r="82" fill="url(#well)"/>
+  <g fill="none" stroke="#2d7fb8" stroke-opacity=".4" stroke-width="1.2">
+    <circle cx="328" cy="220" r="66"/>
+    <circle cx="328" cy="220" r="46"/>
+    <path d="M258 220 H282 M374 220 H398 M328 150 V174"/>
+  </g>
+</svg>
