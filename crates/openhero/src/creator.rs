@@ -85,6 +85,12 @@ pub(crate) struct CreatorScreen {
     /// The creator's own texture library, so stepping back to a face
     /// already seen decodes nothing, and the area's budget is untouched.
     pub(crate) library: viewer::materials::Library,
+    /// What the looks made so far gave `library`.
+    made: viewer_bodies::LookCache,
+    /// The look a worker is making, with the preview still in the last one.
+    building: Option<Building>,
+    /// What the preview wears.
+    worn: Option<Dressing>,
     /// The height of the preview's head above its feet, in metres.
     head_height: f32,
     /// Which way the camera looks from, fixed when the screen opens. The
@@ -108,6 +114,22 @@ pub(crate) struct CreatorScreen {
     /// Where the character stands, when not in the studio (SWTOR's creator
     /// stands them on its stage marks in the front-end area).
     pub(crate) stand: Option<Vec3>,
+}
+
+/// Everything a preview is dressed from: nothing changes on screen while it
+/// stays the same.
+#[derive(Clone, PartialEq)]
+struct Dressing {
+    record: fmt_swtor::appearance::Record,
+    /// The record whose weapons the preview carries (`Game::player_weapons`).
+    weapons: Option<String>,
+}
+
+/// A look being made on a worker.
+struct Building {
+    record: fmt_swtor::appearance::Record,
+    appearance: fmt_swtor::appearance::Appearance,
+    task: bevy::tasks::Task<(viewer_bodies::PlayerPrefetch, viewer_bodies::LookCache)>,
 }
 
 /// Whether the creator is SWTOR's own screen ([`crate::ccs`]), which
@@ -158,6 +180,18 @@ impl CreatorScreen {
         self.changed_at = Some(now);
     }
 
+    /// The look the choices ask for now.
+    fn record(&self) -> fmt_swtor::appearance::Record {
+        self.record_override
+            .clone()
+            .unwrap_or_else(|| self.model.record())
+    }
+
+    /// Whether the preview has yet to catch up with the choices.
+    fn waiting(&self) -> bool {
+        self.changed_at.is_some() || self.building.is_some()
+    }
+
     /// Where the camera stands: in front of the character, at its face or
     /// far enough back for the whole body. It looks a little to the left of
     /// the character, so the character stands right of centre, clear of the
@@ -191,7 +225,7 @@ impl CreatorScreen {
 
     /// The panel the HUD draws.
     pub(crate) fn panel(&self) -> hud::CreatorPanel {
-        let waiting = if self.changed_at.is_some() {
+        let waiting = if self.waiting() {
             "Dressing the preview..."
         } else {
             ""
@@ -274,7 +308,7 @@ pub(crate) fn update(
     };
     // A scripted move waits for the preview to catch up with the last one,
     // so a screenshot shows each step.
-    if !screen.script.is_empty() && screen.changed_at.is_none() && now - screen.scripted_at >= 0.6 {
+    if !screen.script.is_empty() && !screen.waiting() && now - screen.scripted_at >= 0.6 {
         pressed.push(screen.script.remove(0));
         screen.scripted_at = now;
     }
@@ -297,19 +331,55 @@ pub(crate) fn update(
 
     let settled = screen.changed_at.is_some_and(|at| now - at >= SETTLE);
     let saving = outcome == Outcome::Save;
-    if (settled || (saving && screen.changed_at.is_some()))
-        && let (Some(builder), Some(area)) = (builder.as_deref_mut(), area.as_deref())
-    {
-        screen.changed_at = None;
-        dress(
-            &mut commands,
-            g,
-            screen,
-            builder,
-            area,
-            &mut stores,
-            &bodies,
-        );
+    if let (Some(builder), Some(area)) = (builder.as_deref_mut(), area.as_deref()) {
+        if saving && screen.waiting() {
+            // The saved character is the preview, so it is dressed at once.
+            screen.changed_at = None;
+            screen.building = None;
+            screen.made = Default::default();
+            if let Some((record, appearance)) = wanted(screen) {
+                dress(
+                    &mut commands,
+                    g,
+                    screen,
+                    builder,
+                    area,
+                    &mut stores,
+                    &bodies,
+                    (record, appearance),
+                    None,
+                );
+            }
+        } else if let Some(building) = screen.building.as_mut() {
+            // One look at a time: a change made meanwhile is next.
+            if let Some((made, cache)) =
+                bevy::tasks::block_on(bevy::tasks::poll_once(&mut building.task))
+                && let Some(built) = screen.building.take()
+            {
+                screen.made = cache;
+                dress(
+                    &mut commands,
+                    g,
+                    screen,
+                    builder,
+                    area,
+                    &mut stores,
+                    &bodies,
+                    (built.record, built.appearance),
+                    Some(made),
+                );
+            }
+        } else if settled {
+            screen.changed_at = None;
+            let worn = Dressing {
+                record: screen.record(),
+                weapons: g.player_weapons.clone(),
+            };
+            // Turning a page in SWTOR's creator asks again for the same look.
+            if screen.worn.as_ref() != Some(&worn) {
+                start_look(screen, builder, area);
+            }
+        }
     }
     match outcome {
         Outcome::Save => {
@@ -412,9 +482,13 @@ fn open(
         model: creator,
         body: None,
         before,
-        // Dress the first preview straight away.
-        changed_at: Some(now - SETTLE),
+        // Dress the first preview straight away, unless SWTOR's screen is
+        // about to choose its own face for it.
+        changed_at: Some(if swtor_screen() { now } else { now - SETTLE }),
         library: viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET),
+        made: Default::default(),
+        building: None,
+        worn: None,
         head_height: 1.65,
         yaw: g.facing,
         zoom: 1.0,
@@ -527,6 +601,51 @@ fn turn_and_zoom(g: &mut Game, screen: &mut CreatorScreen, controls: &Controls, 
     screen.zoom = (screen.zoom + zoom).clamp(0.5, 2.5);
 }
 
+/// The look the choices ask for and what it is made of; a note on the screen
+/// when it cannot be built.
+fn wanted(
+    screen: &mut CreatorScreen,
+) -> Option<(
+    fmt_swtor::appearance::Record,
+    fmt_swtor::appearance::Appearance,
+)> {
+    let record = screen.record();
+    match record.appearance() {
+        Ok(appearance) => Some((record, appearance)),
+        Err(e) => {
+            screen.model.note = format!("This look cannot be built: {e}.");
+            None
+        }
+    }
+}
+
+/// Has a worker read, decode and build the look the choices ask for, so the
+/// frame that dresses the preview only takes it. The preview keeps its last
+/// look until then.
+fn start_look(screen: &mut CreatorScreen, builder: &TestBodyBuilder, area: &AreaMaterials) {
+    let Some((record, appearance)) = wanted(screen) else {
+        return;
+    };
+    let mut cache = std::mem::take(&mut screen.made);
+    let (install, catalog) = (area.install.clone(), builder.catalog.clone());
+    let wears = appearance.clone();
+    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+        let started = std::time::Instant::now();
+        let mut look = viewer_bodies::player_look(&install, &catalog, &wears);
+        let made = viewer_bodies::prefetch_player_beyond(&install, &mut look, &mut cache);
+        info!(
+            "perf: character creator look made in {:.0} ms on a worker",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        (made, cache)
+    });
+    screen.building = Some(Building {
+        record,
+        appearance,
+        task,
+    });
+}
+
 /// Dresses a new preview from the draft and shows it as the player's body.
 /// A look that cannot be built leaves the last preview standing, and the
 /// panel says why.
@@ -538,18 +657,12 @@ fn dress(
     area: &AreaMaterials,
     stores: &mut Stores,
     bodies: &Query<(Entity, &Body)>,
+    (record, appearance): (
+        fmt_swtor::appearance::Record,
+        fmt_swtor::appearance::Appearance,
+    ),
+    made: Option<viewer_bodies::PlayerPrefetch>,
 ) {
-    let record = screen
-        .record_override
-        .clone()
-        .unwrap_or_else(|| screen.model.record());
-    let appearance = match record.appearance() {
-        Ok(appearance) => appearance,
-        Err(e) => {
-            screen.model.note = format!("This look cannot be built: {e}.");
-            return;
-        }
-    };
     let TestBodyBuilder {
         catalog,
         sets,
@@ -571,11 +684,16 @@ fn dress(
         &mut stores.images,
         "character creator",
         &appearance,
+        made,
     ) else {
         screen.model.note =
             "This look could not be dressed; the log says why. The last one stays.".into();
         return;
     };
+    screen.worn = Some(Dressing {
+        record,
+        weapons: g.player_weapons.clone(),
+    });
     let old = screen.body.replace(entity);
     if let Some(old) = old {
         commands.entity(old).despawn();
@@ -585,6 +703,7 @@ fn dress(
         || screen.library.texels() >= CREATOR_TEXEL_BUDGET / 2
     {
         screen.library = viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET);
+        screen.made = Default::default();
     }
     // Every other body that was the player's is hidden, as the options
     // screen's model switch does. The new body is spawned as the player's.

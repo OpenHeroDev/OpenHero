@@ -2388,6 +2388,16 @@ pub fn prepare_look_skins(
     install: &tor_vfs::Install,
     look: &AreaLook,
 ) -> Vec<viewer::materials::PreparedSkin> {
+    prepare_look_skins_beyond(install, look, &mut Default::default())
+}
+
+/// [`prepare_look_skins`] without the skins `painted` names (by
+/// [`viewer::materials::dressed_key`]). The ones looked at here join it.
+fn prepare_look_skins_beyond(
+    install: &tor_vfs::Install,
+    look: &AreaLook,
+    painted: &mut std::collections::HashSet<String>,
+) -> Vec<viewer::materials::PreparedSkin> {
     if look.skin.is_none() && look.skin_palette.is_none() {
         return vec![];
     }
@@ -2441,6 +2451,9 @@ pub fn prepare_look_skins(
                 face,
                 skin_by_shader,
             };
+            if !painted.insert(viewer::materials::dressed_key(path, &dress)) {
+                continue;
+            }
             if let Some(prepared) =
                 viewer::materials::prepare_skin(&mut inner, install, path, dress)
             {
@@ -3433,20 +3446,29 @@ pub fn arriving_player_look(
     catalog: &viewer::talk::PrototypeCatalog,
 ) -> Option<AreaLook> {
     let appearance = player_appearance(install, catalog, &env_player()?).ok()?;
-    let mut outfit = viewer::appearance::outfit_for_appearance(install, &appearance);
+    Some(player_look(install, catalog, &appearance))
+}
+
+/// The look [`dress_unit`] would dress the player's `appearance` in.
+pub fn player_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    appearance: &fmt_swtor::appearance::Appearance,
+) -> AreaLook {
+    let mut outfit = viewer::appearance::outfit_for_appearance(install, appearance);
     outfit.player = true;
-    Some(AreaLook {
-        skin: viewer::appearance::skin_colour(install, &appearance),
-        skin_palette: viewer::appearance::skin_palette_with_catalog(install, catalog, &appearance),
-        dyes: viewer::appearance::look_dyes_with_catalog(install, catalog, &appearance),
-        face: viewer::appearance::face_layers(install, &appearance),
+    AreaLook {
+        skin: viewer::appearance::skin_colour(install, appearance),
+        skin_palette: viewer::appearance::skin_palette_with_catalog(install, catalog, appearance),
+        dyes: viewer::appearance::look_dyes_with_catalog(install, catalog, appearance),
+        face: viewer::appearance::face_layers(install, appearance),
         weapon_materials: vec![],
         weapons: Default::default(),
         prefetched_models: Default::default(),
         outfit,
         scale: 1.0,
         placement: ([0.0; 3], [0.0; 3]),
-    })
+    }
 }
 
 /// A look's materials decoded, skins painted and images built on a worker:
@@ -3580,21 +3602,91 @@ impl PreparedModels {
     }
 }
 
-/// [`PlayerPrefetch`] for the look [`arriving_player_look`] read, on the
-/// calling (worker) thread.
+/// What looks made one after another for one [`viewer::materials::Library`]
+/// share, so the next look only reads what the last ones did not. It goes
+/// with that library: start a new one when the library is replaced.
+#[derive(Default)]
+pub struct LookCache {
+    models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
+    /// The materials the library was given decoded.
+    materials: Vec<MaterialJob>,
+    /// The skins it was given painted, by [`viewer::materials::dressed_key`].
+    skins: std::collections::HashSet<String>,
+}
+
+/// How many models a [`LookCache`] keeps before it starts over.
+const LOOK_CACHE_MODELS: usize = 64;
+
+/// [`PlayerPrefetch`] for a player's look, on the calling (worker) thread.
 pub fn prefetch_player(install: &tor_vfs::Install, look: &mut AreaLook) -> PlayerPrefetch {
-    let libraries: Vec<_> = decode_look_materials(install, &look.material_jobs())
+    prefetch_player_beyond(install, look, &mut LookCache::default())
+}
+
+/// [`prefetch_player`] without the materials and skins `cache` says the
+/// library already has. What is made here joins it.
+pub fn prefetch_player_beyond(
+    install: &tor_vfs::Install,
+    look: &mut AreaLook,
+    cache: &mut LookCache,
+) -> PlayerPrefetch {
+    let jobs = cache.new_materials(look.material_jobs());
+    let libraries: Vec<_> = decode_look_materials(install, &jobs)
         .into_iter()
         .map(|(lib, _)| lib)
         .collect();
     let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
+    if cache.models.len() > LOOK_CACHE_MODELS {
+        cache.models.clear();
+    }
+    look.prefetched_models
+        .extend(cache.models.iter().map(|(k, m)| (k.clone(), m.clone())));
+    let models = cached_body_set(install, &look.outfit.body_type)
+        .map(|set| PreparedModels::build(install, look, &set))
+        .unwrap_or_default();
+    cache.models.clone_from(&look.prefetched_models);
     PlayerPrefetch {
         images: viewer::materials::prebuild_images(&maps),
-        skins: prepare_look_skins(install, look),
-        models: cached_body_set(install, &look.outfit.body_type)
-            .map(|set| PreparedModels::build(install, look, &set))
-            .unwrap_or_default(),
+        skins: prepare_look_skins_beyond(install, look, &mut cache.skins),
+        models,
         libraries,
+    }
+}
+
+impl LookCache {
+    /// The materials among `jobs` not asked for before, which join the cache.
+    fn new_materials(&mut self, jobs: Vec<MaterialJob>) -> Vec<MaterialJob> {
+        let new: Vec<_> = jobs
+            .into_iter()
+            .filter(|job| !self.materials.contains(job))
+            .collect();
+        self.materials.extend(new.iter().cloned());
+        new
+    }
+}
+
+#[cfg(test)]
+mod look_cache_tests {
+    #[test]
+    fn a_later_look_only_reads_what_the_last_ones_did_not() {
+        let job = |path: &str| (path.to_string(), None, None);
+        let mut cache = super::LookCache::default();
+        let first = vec![job("head"), job("chest")];
+        assert_eq!(cache.new_materials(first.clone()), first);
+        assert_eq!(
+            cache.new_materials(vec![job("head"), job("boots")]),
+            [job("boots")]
+        );
+        assert!(cache.new_materials(first).is_empty());
+    }
+}
+
+impl PlayerPrefetch {
+    /// Gives `library` the decoded maps, images and skins, and answers the
+    /// models, for the dressing that follows.
+    fn give(self, library: &mut viewer::materials::Library) -> PreparedModels {
+        library.absorb_with_images(self.libraries, self.images);
+        library.add_prepared(self.skins);
+        self.models
     }
 }
 
@@ -3937,7 +4029,8 @@ pub fn companion_appearance(
 
 /// As [`dress_player`], from an appearance already read: the creator's
 /// draft, or a record or saved look. `name` is only for the log, and names
-/// the record whose weapons the body carries when it is one.
+/// the record whose weapons the body carries when it is one. `made` is what a
+/// worker made of the same appearance ([`prefetch_player_beyond`]).
 #[allow(clippy::too_many_arguments)]
 pub fn dress_player_as(
     commands: &mut Commands,
@@ -3952,10 +4045,12 @@ pub fn dress_player_as(
     images: &mut Assets<Image>,
     name: &str,
     appearance: &fmt_swtor::appearance::Appearance,
+    made: Option<PlayerPrefetch>,
 ) -> Option<Entity> {
-    dress_unit(
+    let prepared = made.map(|made| made.give(library)).unwrap_or_default();
+    dress_unit_with(
         commands, game, install, catalog, sets, clip_names, library, meshes, materials, images,
-        name, appearance, PLAYER,
+        name, appearance, PLAYER, prepared,
     )
 }
 
@@ -4422,12 +4517,9 @@ pub fn dress_env_player(
     // The player's maps, skins, images and meshes, made on the loading
     // screen's worker: dressing the player took about a second of the
     // arrival's frame otherwise.
-    let mut prepared = PreparedModels::default();
-    if let Some(prefetched) = prefetched {
-        library.absorb_with_images(prefetched.libraries, prefetched.images);
-        library.add_prepared(prefetched.skins);
-        prepared = prefetched.models;
-    }
+    let prepared = prefetched
+        .map(|made| made.give(&mut library))
+        .unwrap_or_default();
     let mut active = None;
     if let Some(name) = &from_env
         && let Some(entity) = dress_player_with(

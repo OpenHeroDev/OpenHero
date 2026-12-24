@@ -1298,7 +1298,8 @@ pub(crate) fn prepare(_ship: &str) -> bool {
     // SWTOR's own front end: the backdrops and stages the creator
     // films are placed in it (`char_create_backdrop`, `faction_select`).
     viewer::run_env::set("OPENHERO_AREA", FRONT_END_AREA);
-    viewer::run_env::remove("OPENHERO_PLAYER");
+    // The creator dresses its own character; the area need not bring one.
+    viewer::run_env::set("OPENHERO_PLAYER", "none");
     viewer::run_env::remove("OPENHERO_STORY");
     activate();
     flash_hud::use_root(flash_hud::CHARACTER_CREATE_ROOT);

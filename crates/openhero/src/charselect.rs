@@ -1051,8 +1051,9 @@ pub(crate) fn creator_to_select(world: &mut World) {
 fn select_to_creator(world: &mut World) {
     leave_select();
     viewer::run_env::set("OPENHERO_AREA", crate::ccs::FRONT_END_AREA);
+    // The creator dresses its own character; the area need not bring one.
+    viewer::run_env::set("OPENHERO_PLAYER", "none");
     for key in [
-        "OPENHERO_PLAYER",
         "OPENHERO_CLASS",
         "OPENHERO_STORY",
         "OPENHERO_SPAWN_AT",

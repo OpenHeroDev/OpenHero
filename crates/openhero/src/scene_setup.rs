@@ -569,11 +569,13 @@ pub(crate) fn setup(
     let nose = meshes.add(Cuboid::new(0.2, 0.2, 0.4));
     // `show_area` builds the player's dressed body (defaulting to Vette) once
     // the install is open; the placeholder would otherwise stand in the same place.
+    // SWTOR's creator dresses its own.
     let dressed_player = area_mode
-        && !viewer::run_env::var("OPENHERO_PLAYER").is_ok_and(|value| {
-            let v = value.trim();
-            v.is_empty() || v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("off")
-        });
+        && (creator::swtor_screen()
+            || !viewer::run_env::var("OPENHERO_PLAYER").is_ok_and(|value| {
+                let v = value.trim();
+                v.is_empty() || v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("off")
+            }));
     for u in &game.world.units {
         if area_mode && u.id != PLAYER {
             continue;

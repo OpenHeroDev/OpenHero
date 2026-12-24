@@ -1544,6 +1544,12 @@ pub struct PreparedSkin {
     gloss: Option<Image>,
 }
 
+/// What a [`Library`] keeps the material `path` under when it is worn in
+/// `dress` ([`Library::at_dressed`]).
+pub fn dressed_key(path: &str, dress: &Dress<'_>) -> String {
+    material_key(path, HEAD_MAX_SIDE, dress)
+}
+
 /// What [`Library::at_dressed`] paints for `path` in `dress`, done with a
 /// worker's own library: `None` when the material wears no skin.
 pub fn prepare_skin(
