@@ -511,8 +511,10 @@ impl Group {
     ///   term is `None`; otherwise any `None` yields `None`; otherwise `Some(true)`.
     /// - In `"or"`, any `Some(true)` yields `Some(true)` even if another
     ///   term is `None`; otherwise any `None` yields `None`; otherwise `Some(false)`.
-    /// - In `"not"`, evaluates as `"and"` and inverts `Some(b)` while leaving
-    ///   `None` as `None`.
+    /// - In `"not"`, none of the conditions may hold: evaluates as `"or"` and
+    ///   inverts `Some(b)` while leaving `None` as `None` (any `Some(true)`
+    ///   yields `Some(false)` even if another term is `None`; all `Some(false)`
+    ///   yields `Some(true)`; otherwise `None`).
     pub fn eval_three_valued(
         &self,
         test: &mut dyn FnMut(&Condition) -> Option<bool>,
@@ -522,32 +524,27 @@ impl Group {
             return Some(true);
         }
         let op = self.condition_op.trim();
-        if self.any || op.eq_ignore_ascii_case("or") {
+        let is_not = op.eq_ignore_ascii_case("not");
+        if is_not || self.any || op.eq_ignore_ascii_case("or") {
             let mut saw_unknown = false;
             for c in active {
                 match test(c) {
-                    Some(true) => return Some(true),
+                    Some(true) => return Some(!is_not),
                     Some(false) => {}
                     None => saw_unknown = true,
                 }
             }
-            if saw_unknown { None } else { Some(false) }
+            if saw_unknown { None } else { Some(is_not) }
         } else {
             let mut saw_unknown = false;
             for c in active {
                 match test(c) {
-                    Some(false) => {
-                        return Some(op.eq_ignore_ascii_case("not"));
-                    }
+                    Some(false) => return Some(false),
                     Some(true) => {}
                     None => saw_unknown = true,
                 }
             }
-            if saw_unknown {
-                None
-            } else {
-                Some(!op.eq_ignore_ascii_case("not"))
-            }
+            if saw_unknown { None } else { Some(true) }
         }
     }
 
@@ -1749,6 +1746,68 @@ mod tests {
             _ => None,
         });
         assert_eq!(res, Some(true));
+    }
+
+    #[test]
+    fn three_valued_not_group_requires_none_of_its_conditions_to_hold() {
+        let cond = |op: &str| Condition {
+            op: op.into(),
+            ..Default::default()
+        };
+        let eval = |g: &Group| {
+            g.eval_three_valued(&mut |c| match c.op.as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            })
+        };
+
+        // One true and one false condition must fail (none of its conditions may hold).
+        let g_mixed = Group {
+            condition_op: "not".into(),
+            conditions: vec![cond("false"), cond("true")],
+            ..Default::default()
+        };
+        assert_eq!(eval(&g_mixed), Some(false));
+
+        // All false conditions pass.
+        let g_all_false = Group {
+            condition_op: "not".into(),
+            conditions: vec![cond("false"), cond("false")],
+            ..Default::default()
+        };
+        assert_eq!(eval(&g_all_false), Some(true));
+
+        // True short-circuits NOT to false even with unknown present.
+        let g_true_unknown = Group {
+            condition_op: "not".into(),
+            conditions: vec![cond("unknown"), cond("true")],
+            ..Default::default()
+        };
+        assert_eq!(eval(&g_true_unknown), Some(false));
+
+        // False + unknown cannot be decided.
+        let g_false_unknown = Group {
+            condition_op: "not".into(),
+            conditions: vec![cond("false"), cond("unknown")],
+            ..Default::default()
+        };
+        assert_eq!(eval(&g_false_unknown), None);
+
+        // Ignored true conditions are skipped.
+        let g_ignored_true = Group {
+            condition_op: "not".into(),
+            conditions: vec![
+                Condition {
+                    op: "true".into(),
+                    ignored: true,
+                    ..Default::default()
+                },
+                cond("false"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(eval(&g_ignored_true), Some(true));
     }
 
     #[test]
