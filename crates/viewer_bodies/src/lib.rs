@@ -487,7 +487,7 @@ fn take_cloth_with(
     read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
     prefetched_cloth: Option<&fmt_swtor::clo::Cloth>,
     skeleton: &fmt_swtor::gr2::Model,
-    folder: &str,
+    rig: &str,
     cloth_cache: Option<
         &mut std::collections::HashMap<
             (String, String),
@@ -510,7 +510,7 @@ fn take_cloth_with(
         notes.push(format!("{path}: a cloth model with no .clo path"));
         return;
     };
-    let cache_key = (folder.to_string(), clo_path.to_ascii_lowercase());
+    let cache_key = (rig.to_string(), clo_path.to_ascii_lowercase());
     let bound = if let Some(cached) = cloth_cache.as_ref().and_then(|cache| cache.get(&cache_key)) {
         (**cached).clone()
     } else {
@@ -729,7 +729,7 @@ fn outfit_assets_cached_with_models(
             vec![]
         } else {
             let npc_head = outfit.player && is_npc_head(&part.slot, &part.mesh);
-            let mut cache_key = (set.folder.clone(), part.mesh.to_ascii_lowercase());
+            let mut cache_key = (set.rig.clone(), part.mesh.to_ascii_lowercase());
             if npc_head {
                 cache_key.1.push_str("#player");
             }
@@ -772,7 +772,7 @@ fn outfit_assets_cached_with_models(
                     &read,
                     prefetched_cloth,
                     &set.skeleton,
-                    &set.folder,
+                    &set.rig,
                     Some(&mut mesh_cache.cloth),
                     &mut cloth_at,
                     &mut assets.cloth_inverse_binds,
@@ -791,7 +791,7 @@ fn outfit_assets_cached_with_models(
             }
         };
         for attachment in &part.attachments {
-            let cache_key = (set.folder.clone(), attachment.to_ascii_lowercase());
+            let cache_key = (set.rig.clone(), attachment.to_ascii_lowercase());
             if let Some(cached) = mesh_cache.pieces.get(&cache_key) {
                 shapes.extend(cached.clone());
                 continue;
@@ -821,7 +821,7 @@ fn outfit_assets_cached_with_models(
                 &read,
                 prefetched_cloth,
                 &set.skeleton,
-                &set.folder,
+                &set.rig,
                 Some(&mut mesh_cache.cloth),
                 &mut cloth_at,
                 &mut assets.cloth_inverse_binds,
@@ -1505,7 +1505,7 @@ pub fn prepare_npc_geometry_with_set(
         let mut part_read_failed = false;
         if !part.mesh.is_empty() {
             let npc_head = look.outfit.player && is_npc_head(&part.slot, &part.mesh);
-            let mut cache_key = (set.folder.clone(), part.mesh.to_ascii_lowercase());
+            let mut cache_key = (set.rig.clone(), part.mesh.to_ascii_lowercase());
             if npc_head {
                 cache_key.1.push_str("#player");
             }
@@ -1553,7 +1553,7 @@ pub fn prepare_npc_geometry_with_set(
                             &read,
                             prefetched_cloth,
                             &set.skeleton,
-                            &set.folder,
+                            &set.rig,
                             Some(&mut cloth_cache),
                             &mut cloth_at,
                             &mut cloth_inverse_binds,
@@ -1577,7 +1577,7 @@ pub fn prepare_npc_geometry_with_set(
             continue;
         }
         for attachment in &part.attachments {
-            let cache_key = (set.folder.clone(), attachment.to_ascii_lowercase());
+            let cache_key = (set.rig.clone(), attachment.to_ascii_lowercase());
             if cached_mesh_keys.contains(&cache_key) {
                 pieces.push(PreparedPiece::Cached {
                     cache_key,
@@ -1611,7 +1611,7 @@ pub fn prepare_npc_geometry_with_set(
                 &read,
                 prefetched_cloth,
                 &set.skeleton,
-                &set.folder,
+                &set.rig,
                 Some(&mut cloth_cache),
                 &mut cloth_at,
                 &mut cloth_inverse_binds,
@@ -2502,6 +2502,14 @@ impl<'a> LookSkins<'a> {
         self.0.is_empty()
     }
 
+    /// Their materials' install paths, in lower case.
+    fn paths(&self) -> std::collections::HashSet<String> {
+        self.0
+            .iter()
+            .map(|(path, _)| path.to_ascii_lowercase())
+            .collect()
+    }
+
     /// Paints them on the calling (worker) thread, without reading the
     /// textures `decoded` holds again.
     pub fn paint<'l>(
@@ -3187,7 +3195,7 @@ pub fn dress_area_npc_prepared(
                                         &fallback_read,
                                         prefetched_cloth,
                                         &set.skeleton,
-                                        &set.folder,
+                                        &set.rig,
                                         Some(&mut mesh_cache.cloth),
                                         &mut fallback_cloth_at,
                                         &mut fallback_cloth_inv,
@@ -3640,7 +3648,7 @@ impl PreparedModels {
                         &read,
                         prefetched.cloth.as_ref(),
                         &set.skeleton,
-                        &set.folder,
+                        &set.rig,
                         Some(&mut made.cloth),
                         &mut cloth_at,
                         &mut binds,
@@ -3650,7 +3658,7 @@ impl PreparedModels {
                 }
                 let npc_head =
                     !attached && look.outfit.player && is_npc_head(&part.slot, &part.mesh);
-                let mut key = (set.folder.clone(), lower);
+                let mut key = (set.rig.clone(), lower);
                 let mut model = std::borrow::Cow::Borrowed(&prefetched.model);
                 if npc_head {
                     key.1.push_str("#player");
@@ -3714,8 +3722,9 @@ type ReadModels = std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2
 
 /// What looks made one after another for one [`viewer::materials::Library`]
 /// and one [`OutfitMeshCache`] share, so the next look only reads and builds
-/// what the last ones did not. It goes with those two: start a new one when
-/// either is replaced, or when a look made with it is not dressed.
+/// what the last ones did not. It goes with those two: call
+/// [`LookCache::library_replaced`] when the library alone is replaced, and
+/// start a new one, and new meshes, when a look made with it is not dressed.
 #[derive(Default)]
 pub struct LookCache {
     models: ReadModels,
@@ -3733,9 +3742,9 @@ pub struct LookCache {
 /// their meshes.
 const LOOK_CACHE_MODELS: usize = 64;
 
-/// How many texels a [`LookCache`] reads for skins alone before it starts
-/// over (96 MB).
-const LOOK_CACHE_SKIN_TEXELS: usize = 24 * 1024 * 1024;
+/// How many bytes of pixels a [`LookCache`] keeps to paint skins from before
+/// it drops all but those of the look at hand.
+const LOOK_CACHE_SKIN_BYTES: usize = 96 * 1024 * 1024;
 
 /// [`PlayerPrefetch`] for a player's look, on the calling (worker) thread.
 pub fn prefetch_player(install: &tor_vfs::Install, look: &mut AreaLook) -> PlayerPrefetch {
@@ -3767,16 +3776,17 @@ pub fn prefetch_player_beyond(
         .unwrap_or_default();
     models.start_over = start_over;
     cache.models.clone_from(&look.prefetched_models);
-    let mut textures = cache
-        .skin_textures
-        .take()
-        .filter(|held| held.texels <= LOOK_CACHE_SKIN_TEXELS)
-        .unwrap_or_else(skin_textures);
-    for library in &libraries {
-        textures.share(library);
-    }
-    let skins = LookSkins::of(look, &mut cache.skins).paint_with(install, &mut textures);
-    cache.skin_textures = Some(textures);
+    let painted = LookSkins::of(look, &mut cache.skins);
+    let skins = if painted.is_empty() {
+        vec![]
+    } else {
+        let textures = cache.skin_textures(&painted.paths(), LOOK_CACHE_SKIN_BYTES);
+        // The skins' own materials alone: the clothes' are the larger part.
+        for library in &libraries {
+            textures.share_materials(library, &painted.paths());
+        }
+        painted.paint_with(install, textures)
+    };
     PlayerPrefetch {
         images: viewer::materials::prebuild_images(&maps),
         skins,
@@ -3786,6 +3796,29 @@ pub fn prefetch_player_beyond(
 }
 
 impl LookCache {
+    /// Forgets what the library was given: it was replaced by a new one. The
+    /// models, meshes and skins' textures do not live there and are kept.
+    pub fn library_replaced(&mut self) {
+        self.materials.clear();
+        self.skins.clear();
+    }
+
+    /// The textures skins are painted from. Past `most` bytes of them, only
+    /// those of the materials at `paths` stay.
+    fn skin_textures(
+        &mut self,
+        paths: &std::collections::HashSet<String>,
+        most: usize,
+    ) -> &mut swtor_world::materials::Library {
+        let held = self.skin_textures.get_or_insert_with(skin_textures);
+        if held.held_bytes() > most {
+            let mut kept = skin_textures();
+            kept.share_materials(held, paths);
+            *held = kept;
+        }
+        held
+    }
+
     /// The materials among `jobs` not asked for before, which join the cache.
     fn new_materials(&mut self, jobs: Vec<MaterialJob>) -> Vec<MaterialJob> {
         let new: Vec<_> = jobs
@@ -3810,6 +3843,22 @@ mod look_cache_tests {
             [job("boots")]
         );
         assert!(cache.new_materials(first).is_empty());
+    }
+
+    #[test]
+    fn a_new_library_is_given_the_materials_again_but_not_the_meshes() {
+        let jobs = vec![("head".to_string(), None, None)];
+        let mut cache = super::LookCache::default();
+        cache.new_materials(jobs.clone());
+        cache.skins.insert("head".into());
+        let mesh = ("rig".to_string(), "head".to_string());
+        cache.meshes.pieces.insert(mesh.clone(), vec![]);
+        cache.skin_textures(&Default::default(), 0);
+        cache.library_replaced();
+        assert_eq!(cache.new_materials(jobs.clone()), jobs);
+        assert!(cache.skins.is_empty());
+        assert!(cache.meshes.pieces.contains_key(&mesh));
+        assert!(cache.skin_textures.is_some());
     }
 }
 
@@ -4814,6 +4863,7 @@ pub fn body_type_set(
     };
     let mut skeleton = None;
     let mut folder = body_type.to_string();
+    let mut rig = String::new();
     let gender_fallback = if body_type.starts_with("bm") {
         Some("bmnnew")
     } else if body_type.starts_with("bf") {
@@ -4832,6 +4882,7 @@ pub fn body_type_set(
         if let Some(bytes) = read(&path) {
             skeleton = Some(fmt_swtor::gr2::read(&bytes).map_err(|e| format!("{path}: {e}"))?);
             folder = stem.clone();
+            rig = format!("{stem}_skeleton");
             break;
         }
     }
@@ -4921,6 +4972,7 @@ pub fn body_type_set(
     let actions = swtor_combat_data::actions::cached_table_for_body(install, body_type);
     Ok(AnimationSet {
         folder,
+        rig,
         anim_path: library.clone(),
         actions,
         skeleton: std::sync::Arc::new(skeleton),
@@ -5017,6 +5069,10 @@ pub struct AnimationSet {
     /// Animation folder name under `/resources/anim/` (`bfnnew`, `bmnnew`,
     /// `protocol`, ...), used to resolve cutscene gesture clips lazily.
     pub folder: String,
+    /// The file name of the body's skeleton without its ending
+    /// (`bmnnew_skeleton`). Meshes and cloth are kept under it, as they fit
+    /// one skeleton: two body types can share a clip folder and not that.
+    pub rig: String,
     /// The full install path of the folder that holds the body's clips and
     /// animation networks (`/resources/anim/humanoid/bmanew`), when known.
     pub anim_path: Option<String>,
@@ -8189,6 +8245,7 @@ pub fn load_animations(
     let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
     let set = std::sync::Arc::new(AnimationSet {
         folder: String::new(),
+        rig: String::new(),
         anim_path: None,
         actions: None,
         skeleton,
@@ -9699,6 +9756,7 @@ mod m3_tests {
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
             folder: "test_rig".into(),
+            rig: "test_rig".into(),
             anim_path: None,
             actions: None,
             skeleton: std::sync::Arc::new(skeleton),
@@ -10226,6 +10284,7 @@ mod m1_tests {
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
             folder: "bmnnew".into(),
+            rig: "bmnnew".into(),
             anim_path: None,
             actions: None,
             skeleton: std::sync::Arc::new(skeleton),
@@ -11107,7 +11166,7 @@ mod m1_tests {
         let meshes_after_a = world_prep.resource::<Assets<Mesh>>().len();
 
         // Verify `#player` cache key was registered for NPC head on player outfit.
-        let expected_head_key = (set.folder.clone(), format!("{head_path}#player"));
+        let expected_head_key = (set.rig.clone(), format!("{head_path}#player"));
         assert!(
             cache_prep.mesh_keys().contains(&expected_head_key),
             "expected #player suffix cache key for NPC head"
@@ -11311,6 +11370,11 @@ mod m1_tests {
         let again = PreparedModels::build(&install, &mut look.clone(), &set, &mut before);
         assert!(again.pieces.is_empty());
         assert_eq!(again.cloth.len(), 1);
+        // Another skeleton gets its own, though the clip folder is the same.
+        let mut other = (*set).clone();
+        other.rig.push_str("_b");
+        let other = PreparedModels::build(&install, &mut look.clone(), &other, &mut before);
+        assert_eq!(other.pieces.len(), 3);
         let (moved, joints) = before
             .pieces
             .iter_mut()

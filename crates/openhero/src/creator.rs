@@ -88,7 +88,7 @@ pub(crate) struct CreatorScreen {
     /// What the looks made so far gave `library`.
     made: viewer_bodies::LookCache,
     /// The meshes of the parts worn so far, so a change only builds its own.
-    /// `made` knows what is in it: the two start over together.
+    /// `made` knows what is in it, so neither is emptied without the other.
     part_meshes: viewer_bodies::OutfitMeshCache,
     /// The look a worker is making, with the preview still in the last one.
     building: Option<Building>,
@@ -709,8 +709,7 @@ fn dress(
         || screen.library.texels() >= CREATOR_TEXEL_BUDGET / 2
     {
         screen.library = viewer::materials::Library::with_budget(CREATOR_TEXEL_BUDGET);
-        screen.made = Default::default();
-        screen.part_meshes = Default::default();
+        screen.made.library_replaced();
     }
     // Every other body that was the player's is hidden, as the options
     // screen's model switch does. The new body is spawned as the player's.
