@@ -575,6 +575,18 @@ fn maps_of<'a>(made: impl Iterator<Item = &'a Option<Arc<Resolved>>>) -> Vec<(Ar
     out
 }
 
+/// Every map `resolved` holds, for drawing or for painting its skin from.
+fn held_by(resolved: &Option<Arc<Resolved>>) -> impl Iterator<Item = Arc<Decoded>> {
+    let paint = resolved.iter().flat_map(|made| {
+        let palette = made.skin_palette.iter().flat_map(|p| [&p.map, &p.mask]);
+        made.skin_raw_gloss.iter().chain(palette).cloned()
+    });
+    maps_of(std::iter::once(resolved))
+        .into_iter()
+        .map(|(map, _)| map)
+        .chain(paint.collect::<Vec<_>>())
+}
+
 /// A map's four channels at `u`/`v` (0 to 1) as raw byte values, blended
 /// from the four nearest texels. This is for maps that hold numbers, such as
 /// a normal map, which must not be turned into linear light. A map with no
@@ -2116,6 +2128,25 @@ impl Library {
         !self.materials.is_empty() || !self.textures.is_empty() || !self.gpu_textures.is_empty()
     }
 
+    /// How many bytes of pixels the library holds, the shared ones
+    /// ([`Library::share_materials`]) too. Each texture is counted once,
+    /// however many materials share it.
+    pub fn held_bytes(&self) -> usize {
+        let mut seen: HashSet<usize> = HashSet::new();
+        let held = self
+            .textures
+            .values()
+            .flatten()
+            .cloned()
+            .chain(self.materials.values().flat_map(held_by));
+        let decoded: usize = held
+            .filter(|map| seen.insert(Arc::as_ptr(map) as usize))
+            .map(|map| map.rgba.len() + map.mips.iter().map(Vec::len).sum::<usize>())
+            .sum();
+        let gpu = self.gpu_textures.values().flatten();
+        decoded + gpu.map(|tex| tex.data.len()).sum::<usize>()
+    }
+
     /// Drops every resolved material and every decoded texture the library
     /// holds, and returns how many bytes of pixels they held. Each texture
     /// is counted once, however many materials share it. The texel count
@@ -2124,24 +2155,7 @@ impl Library {
     /// problems are kept for the report. A material asked for again is read
     /// and decoded again.
     pub fn release_decoded(&mut self) -> usize {
-        let mut seen: HashSet<usize> = HashSet::new();
-        let mut bytes = 0;
-        let held = self.textures.values().flatten().cloned().chain(
-            maps_of(self.materials.values())
-                .into_iter()
-                .map(|(map, _)| map),
-        );
-        for map in held {
-            if seen.insert(Arc::as_ptr(&map) as usize) {
-                bytes += map.rgba.len() + map.mips.iter().map(Vec::len).sum::<usize>();
-            }
-        }
-        bytes += self
-            .gpu_textures
-            .values()
-            .flatten()
-            .map(|tex| tex.data.len())
-            .sum::<usize>();
+        let bytes = self.held_bytes();
         self.materials.clear();
         self.materials.shrink_to_fit();
         self.textures.clear();
@@ -2228,6 +2242,36 @@ impl Library {
             if !self.samplers.contains_key(key) {
                 self.samplers.insert(key.clone(), *made);
             }
+        }
+    }
+
+    /// [`Library::share`] for the materials at `paths` (lower-case) alone and
+    /// the textures they are made of.
+    pub fn share_materials(&mut self, other: &Library, paths: &HashSet<String>) {
+        if other.shrunk > 0 {
+            return;
+        }
+        let mut used: HashSet<usize> = HashSet::new();
+        for (key, made) in &other.materials {
+            if paths.contains(&key.path) {
+                used.extend(held_by(made).map(|map| Arc::as_ptr(&map) as usize));
+                self.materials
+                    .entry(key.clone())
+                    .or_insert_with(|| made.clone());
+            }
+        }
+        for (key, made) in &other.textures {
+            if made
+                .as_ref()
+                .is_some_and(|map| used.contains(&(Arc::as_ptr(map) as usize)))
+            {
+                self.textures
+                    .entry(key.clone())
+                    .or_insert_with(|| made.clone());
+            }
+        }
+        for (key, made) in &other.samplers {
+            self.samplers.entry(key.clone()).or_insert(*made);
         }
     }
 
@@ -3679,6 +3723,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sharing_some_materials_leaves_the_rest_and_counts_what_it_holds() {
+        let files = Map::new()
+            .file(
+                "resources/head.mat",
+                mat("None", &[("DiffuseMap", r"\art\head_d")]),
+            )
+            .file(
+                "resources/robe.mat",
+                mat("None", &[("DiffuseMap", r"\art\robe_d")]),
+            )
+            .file("resources/art/head_d.dds", dds(4, 4, [10, 20, 30, 255]))
+            .file("resources/art/robe_d.dds", dds(8, 8, [10, 20, 30, 255]));
+        let mut worker = Library::default();
+        assert!(worker.at(&files, "resources/head.mat").is_some());
+        assert!(worker.at(&files, "resources/robe.mat").is_some());
+        let mut skins = Library::default();
+        skins.share_materials(&worker, &HashSet::from(["resources/head.mat".to_string()]));
+        assert_eq!(skins.held_bytes(), 4 * 4 * 4, "the head's and no more");
+        assert!(worker.held_bytes() > skins.held_bytes());
+        assert_eq!(skins.texels, 0, "none of it is on the budget");
+        assert!(skins.at(&files, "resources/head.mat").is_some());
+        assert_eq!(skins.textures_read, 0, "the head is not read again");
+        assert!(skins.at(&files, "resources/robe.mat").is_some());
+        assert_eq!(skins.textures_read, 1);
     }
 
     #[test]

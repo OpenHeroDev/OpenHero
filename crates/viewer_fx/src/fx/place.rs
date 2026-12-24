@@ -892,6 +892,7 @@ mod tests {
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         Arc::new(viewer_bodies::AnimationSet {
             folder: "test".into(),
+            rig: "test".into(),
             anim_path: None,
             actions: None,
             skeleton: Arc::new(skeleton),

@@ -3112,6 +3112,7 @@ fn build_set(
     let base_inverse_binds = base.base_inverse_binds.clone();
     Some(AnimationSet {
         folder: base.folder.clone(),
+        rig: base.rig.clone(),
         anim_path: base.anim_path.clone(),
         actions: base.actions.clone(),
         skeleton: base.skeleton.clone(),
