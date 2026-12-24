@@ -64,13 +64,13 @@ jobs:
           echo "DLSS_SDK=$RUNNER_TEMP/DLSS" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --release --locked -p openhero -p cli
+        run: cargo build --profile dist --locked -p openhero -p cli
       - name: Package
         shell: bash
         run: |
           dir="openhero-${{ needs.name.outputs.tag }}-${{ matrix.target }}"
           mkdir -p "$dir"
-          cp "target/release/openhero${{ matrix.exe }}" "target/release/tor${{ matrix.exe }}" "$dir/"
+          cp "target/dist/openhero${{ matrix.exe }}" "target/dist/tor${{ matrix.exe }}" "$dir/"
           # Every data file the binaries read at run time: the control
           # schemes and rotation template, and the demo presets
           # (`data/demo/ship.txt` is what `--demo-ship` reads from the

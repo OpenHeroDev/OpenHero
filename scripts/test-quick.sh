@@ -24,8 +24,6 @@ cd "$(dirname "$0")/.."
 
 quick=(
     cargo test --release
-    --config profile.release.lto=false
-    --config profile.release.codegen-units=16
     --config profile.release.package.openhero.incremental=true
     --config profile.release.package.openhero_state.incremental=true
     --config profile.release.package.viewer_area.incremental=true
