@@ -2236,6 +2236,8 @@ mod r4_tests {
         assert_ne!(taxi_bumped, spawner_dead);
     }
 
+    // In the two tests below each task waits until its sender is dropped, so
+    // it cannot finish before the test has looked at it.
     #[test]
     fn async_codex_drops_stale_area_task_without_setting_last_area() {
         bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
@@ -2247,7 +2249,7 @@ mod r4_tests {
         let out = step_codex_task(&mut task, &mut last_area, "Tython", |area| {
             let area = area.to_string();
             bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let _ = rx_a.recv_timeout(std::time::Duration::from_millis(200));
+                let _ = rx_a.recv();
                 panel_data::build_codex_from_names(&["cdx.locations.tython.gnarls".into()], &area)
             })
         });
@@ -2256,9 +2258,11 @@ mod r4_tests {
         assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("Tython"));
 
         // Area changes to Korriban before Tython completes: Tython task is dropped.
+        let (tx_b, rx_b) = std::sync::mpsc::channel::<()>();
         let out_b = step_codex_task(&mut task, &mut last_area, "Korriban", |area| {
             let area = area.to_string();
             bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let _ = rx_b.recv();
                 panel_data::build_codex_from_names(
                     &["cdx.locations.korriban.academy".into()],
                     &area,
@@ -2266,7 +2270,7 @@ mod r4_tests {
             })
         });
         assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("Korriban"));
-        drop(tx_a);
+        drop((tx_a, tx_b));
 
         // Poll until Korriban finishes; only Korriban sets last_codex_area.
         let mut result = out_b;
@@ -2295,7 +2299,7 @@ mod r4_tests {
             step_codex_task(&mut task, &mut last_area, "AreaA", |area| {
                 let area = area.to_string();
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let _ = rx_a1.recv_timeout(std::time::Duration::from_millis(200));
+                    let _ = rx_a1.recv();
                     panel_data::build_codex_from_names(&["cdx.locations.a.one".into()], &area)
                 })
             })
@@ -2306,21 +2310,23 @@ mod r4_tests {
             step_codex_task(&mut task, &mut last_area, "AreaB", |area| {
                 let area = area.to_string();
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let _ = rx_b.recv_timeout(std::time::Duration::from_millis(200));
+                    let _ = rx_b.recv();
                     panel_data::build_codex_from_names(&["cdx.locations.b.one".into()], &area)
                 })
             })
             .is_none()
         );
         assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaB"));
+        let (tx_a2, rx_a2) = std::sync::mpsc::channel::<()>();
         let out_a2 = step_codex_task(&mut task, &mut last_area, "AreaA", |area| {
             let area = area.to_string();
             bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let _ = rx_a2.recv();
                 panel_data::build_codex_from_names(&["cdx.locations.a.two".into()], &area)
             })
         });
         assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaA"));
-        drop((tx_a1, tx_b));
+        drop((tx_a1, tx_b, tx_a2));
 
         let mut res = out_a2;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -2340,7 +2346,7 @@ mod r4_tests {
             step_codex_task(&mut task, &mut last_area, "AreaB", |area| {
                 let area = area.to_string();
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let _ = rx_b2.recv_timeout(std::time::Duration::from_millis(200));
+                    let _ = rx_b2.recv();
                     panel_data::build_codex_from_names(&["cdx.locations.b.two".into()], &area)
                 })
             })
