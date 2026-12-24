@@ -407,7 +407,10 @@ mod tests {
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {
-            cache.set_shader(test_asset_id((idx + 1) as u128), Shader::from_wgsl(*src, *name));
+            cache.set_shader(
+                test_asset_id((idx + 1) as u128),
+                Shader::from_wgsl(*src, *name),
+            );
         }
 
         let id = test_asset_id(200);

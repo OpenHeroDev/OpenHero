@@ -118,11 +118,23 @@ impl SurfaceMaterial {
     /// Parses a material or terrain surface name into a [`SurfaceMaterial`].
     pub fn from_tag(tag: &str) -> Self {
         let low = tag.to_ascii_lowercase();
-        if low.contains("metal") || low.contains("steel") || low.contains("grate") || low.contains("ship") {
+        if low.contains("metal")
+            || low.contains("steel")
+            || low.contains("grate")
+            || low.contains("ship")
+        {
             Self::Metal
-        } else if low.contains("water") || low.contains("puddle") || low.contains("river") || low.contains("swamp") {
+        } else if low.contains("water")
+            || low.contains("puddle")
+            || low.contains("river")
+            || low.contains("swamp")
+        {
             Self::Water
-        } else if low.contains("dirt") || low.contains("mud") || low.contains("soil") || low.contains("earth") {
+        } else if low.contains("dirt")
+            || low.contains("mud")
+            || low.contains("soil")
+            || low.contains("earth")
+        {
             Self::Dirt
         } else if low.contains("snow") || low.contains("ice") {
             Self::Snow
@@ -160,7 +172,10 @@ impl SurfaceMaterial {
 /// Resolves the Wwise footstep event, gain scale, and pitch scale for a surface
 /// material switch. Uses verified stone footstep banks with material-tailored
 /// gain and pitch offsets until per-material banks are present.
-pub fn footstep_event_for_surface(running: bool, surface: SurfaceMaterial) -> (&'static str, f32, f32) {
+pub fn footstep_event_for_surface(
+    running: bool,
+    surface: SurfaceMaterial,
+) -> (&'static str, f32, f32) {
     let base_event = if running { FOOTSTEP_RUN } else { FOOTSTEP_WALK };
     let base_gain = if running { 0.25 } else { 0.16 };
     match surface {
@@ -426,10 +441,22 @@ mod tests {
         assert!((gain - 10.0f32.powf(-4.5 / 20.0)).abs() < 1e-3);
 
         // Surface switch lookup.
-        assert_eq!(SurfaceMaterial::from_tag("ship_metal_grate"), SurfaceMaterial::Metal);
-        assert_eq!(SurfaceMaterial::from_tag("korriban_dirt_road"), SurfaceMaterial::Dirt);
-        assert_eq!(SurfaceMaterial::from_tag("swamp_water"), SurfaceMaterial::Water);
-        assert_eq!(bodyfall_event_for_surface(SurfaceMaterial::Metal), BODYFALL_METAL);
+        assert_eq!(
+            SurfaceMaterial::from_tag("ship_metal_grate"),
+            SurfaceMaterial::Metal
+        );
+        assert_eq!(
+            SurfaceMaterial::from_tag("korriban_dirt_road"),
+            SurfaceMaterial::Dirt
+        );
+        assert_eq!(
+            SurfaceMaterial::from_tag("swamp_water"),
+            SurfaceMaterial::Water
+        );
+        assert_eq!(
+            bodyfall_event_for_surface(SurfaceMaterial::Metal),
+            BODYFALL_METAL
+        );
         let (_, metal_gain, metal_pitch) = footstep_event_for_surface(true, SurfaceMaterial::Metal);
         let (_, dirt_gain, dirt_pitch) = footstep_event_for_surface(true, SurfaceMaterial::Dirt);
         assert!(metal_gain > dirt_gain);
@@ -448,8 +475,16 @@ mod tests {
     #[test]
     fn combat_bark_paths_and_fallbacks_resolve() {
         let paths = acb_paths_for_voice_set("en-us", "sith_warrior_m");
-        assert!(paths.iter().any(|p| p == "/resources/en-us/bnk2/sith_warrior_m.acb"));
-        assert!(paths.iter().any(|p| p == "/resources/en-us/bnk2/voc_sith_warrior_m.acb"));
+        assert!(
+            paths
+                .iter()
+                .any(|p| p == "/resources/en-us/bnk2/sith_warrior_m.acb")
+        );
+        assert!(
+            paths
+                .iter()
+                .any(|p| p == "/resources/en-us/bnk2/voc_sith_warrior_m.acb")
+        );
         assert_eq!(
             fallback_combat_bark_event(CombatBarkKind::Aggro),
             "Play_voc_grunt_attack_aggro"

@@ -8,8 +8,8 @@ pub mod appearance;
 pub mod atlas_char;
 pub mod bindless;
 pub mod blend;
-pub mod chooser;
 pub mod blit_warmup;
+pub mod chooser;
 pub mod colorcube;
 pub mod crash;
 pub mod creature;
@@ -44,8 +44,8 @@ pub mod terrain_hms;
 pub mod terrain_splat;
 pub mod tune;
 pub mod uber;
-pub mod ui_sound;
 pub mod uber_hueable;
+pub mod ui_sound;
 pub mod upgrades;
 pub mod vegetation;
 pub mod water;
@@ -630,9 +630,13 @@ mod tests {
             ..Rig::default()
         };
         // Open space: full shoulder offset (x == 0.6).
-        let (eye_open, _, head_open) = camera_view(&rig, Vec3::ZERO, &collision::Collision::default());
+        let (eye_open, _, head_open) =
+            camera_view(&rig, Vec3::ZERO, &collision::Collision::default());
         assert!(!head_open);
-        assert!((eye_open.x - 0.6).abs() < 1e-4, "open shoulder: {eye_open:?}");
+        assert!(
+            (eye_open.x - 0.6).abs() < 1e-4,
+            "open shoulder: {eye_open:?}"
+        );
         // Wall at z = 1.5 m -> boom stops around 1.25 m (< 2.0 m), compressing shoulder.
         let close = collision::Collision::from_triangles(wall(1.5));
         let (eye_close, _, head_close) = camera_view(&rig, Vec3::ZERO, &close);

@@ -185,10 +185,7 @@ impl UiSounds {
 }
 
 /// Starts reading the sound banks on a worker.
-pub(crate) fn start_ui_banks(
-    mut commands: Commands,
-    shared: Option<Res<viewer::SharedInstall>>,
-) {
+pub(crate) fn start_ui_banks(mut commands: Commands, shared: Option<Res<viewer::SharedInstall>>) {
     let install = crate::armory::open_or_shared_install(&mut commands, shared.as_deref());
     let task = AsyncComputeTaskPool::get().spawn(async move {
         let install = install.ok_or_else(|| "no game install found".to_string())?;
@@ -380,7 +377,9 @@ fn start_decode(
             })
             .collect::<Vec<Decoded>>()
     });
-    sounds.pending.insert(key.to_string(), (task, plan, play_at));
+    sounds
+        .pending
+        .insert(key.to_string(), (task, plan, play_at));
     true
 }
 
@@ -432,7 +431,15 @@ pub(crate) fn play_ui_sounds(
         .clamp(0.0, 2.0);
     let mut count = playing.iter().count();
 
-    finish_decodes(&mut sounds, &mut audio, &mut commands, volume, now, app_now, &mut count);
+    finish_decodes(
+        &mut sounds,
+        &mut audio,
+        &mut commands,
+        volume,
+        now,
+        app_now,
+        &mut count,
+    );
 
     if !loading.is_empty() {
         let _ = viewer::ui_sound::take();
@@ -569,7 +576,13 @@ pub(crate) fn drive_ui_layers(
                 ended_now = true;
             }
         }
-        if ended_now && let Gap::AfterEnd { base_ms, min_ms, max_ms } = d.gap {
+        if ended_now
+            && let Gap::AfterEnd {
+                base_ms,
+                min_ms,
+                max_ms,
+            } = d.gap
+        {
             d.next_at = now + gap_seconds(base_ms, min_ms, max_ms);
         }
         if d.remaining == Some(0) {
@@ -603,7 +616,12 @@ pub(crate) fn drive_ui_layers(
         // Only the first play fades in.
         d.fade_in = 0.0;
         d.current = Some((sound, false, now));
-        if let Gap::StartToStart { base_ms, min_ms, max_ms } = d.gap {
+        if let Gap::StartToStart {
+            base_ms,
+            min_ms,
+            max_ms,
+        } = d.gap
+        {
             d.next_at = now + gap_seconds(base_ms, min_ms, max_ms);
         }
         if let Some(n) = d.remaining.as_mut() {
@@ -691,8 +709,20 @@ mod tests {
     #[test]
     fn a_stop_names_a_voice_by_any_object_on_its_path() {
         let path = [10, 20, 30];
-        assert!(stopped_by(&path, &StopTarget { target: 20, fade_ms: 0 }));
-        assert!(!stopped_by(&path, &StopTarget { target: 40, fade_ms: 0 }));
+        assert!(stopped_by(
+            &path,
+            &StopTarget {
+                target: 20,
+                fade_ms: 0
+            }
+        ));
+        assert!(!stopped_by(
+            &path,
+            &StopTarget {
+                target: 40,
+                fade_ms: 0
+            }
+        ));
     }
 
     #[test]

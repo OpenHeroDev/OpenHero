@@ -125,17 +125,15 @@ pub fn step_fx(
                 )
             }
         });
-        let next_uv = (tm.u_scroll != 0.0
-            || tm.v_scroll != 0.0
-            || tm.u_tile != 1.0
-            || tm.v_tile != 1.0)
-            .then(|| {
-                bevy::math::Affine2::from_scale_angle_translation(
-                    Vec2::new(tm.u_tile, tm.v_tile),
-                    0.0,
-                    Vec2::new(tm.u_scroll * elapsed, tm.v_scroll * elapsed),
-                )
-            });
+        let next_uv =
+            (tm.u_scroll != 0.0 || tm.v_scroll != 0.0 || tm.u_tile != 1.0 || tm.v_tile != 1.0)
+                .then(|| {
+                    bevy::math::Affine2::from_scale_angle_translation(
+                        Vec2::new(tm.u_tile, tm.v_tile),
+                        0.0,
+                        Vec2::new(tm.u_scroll * elapsed, tm.v_scroll * elapsed),
+                    )
+                });
         let next_l1_uv = l1_scroll.map(|s| {
             Vec4::new(
                 s.u_tile,

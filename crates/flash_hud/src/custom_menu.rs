@@ -609,21 +609,13 @@ impl WidgetSpec {
                     "rows".into(),
                     Value::List(rows.iter().map(ListRow::to_external_value).collect()),
                 );
-                map.insert(
-                    "item_renderer".into(),
-                    Value::String(item_renderer.clone()),
-                );
+                map.insert("item_renderer".into(), Value::String(item_renderer.clone()));
             }
             Self::GridView { columns, rows, .. } => {
                 map.insert("kind".into(), Value::String("GridView".into()));
                 map.insert(
                     "columns".into(),
-                    Value::List(
-                        columns
-                            .iter()
-                            .map(GridColumn::to_external_value)
-                            .collect(),
-                    ),
+                    Value::List(columns.iter().map(GridColumn::to_external_value).collect()),
                 );
                 map.insert(
                     "rows".into(),
@@ -872,10 +864,7 @@ impl MenuPatch {
             Self::SetColor { rgb, selected, .. } => {
                 map.insert("kind".into(), Value::String("SetColor".into()));
                 map.insert("rgb".into(), Value::Number(f64::from(*rgb)));
-                map.insert(
-                    "selected".into(),
-                    selected.map_or(Value::Null, Value::Bool),
-                );
+                map.insert("selected".into(), selected.map_or(Value::Null, Value::Bool));
             }
             Self::SetColors {
                 colors, selected, ..
@@ -1278,14 +1267,10 @@ mod serde_value {
             serde_json::Value::Bool(b) => Value::Bool(b),
             serde_json::Value::Number(n) => Value::Number(n.as_f64().unwrap_or(0.0)),
             serde_json::Value::String(s) => Value::String(s),
-            serde_json::Value::Array(arr) => {
-                Value::List(arr.into_iter().map(from_json).collect())
+            serde_json::Value::Array(arr) => Value::List(arr.into_iter().map(from_json).collect()),
+            serde_json::Value::Object(map) => {
+                Value::Object(map.into_iter().map(|(k, v)| (k, from_json(v))).collect())
             }
-            serde_json::Value::Object(map) => Value::Object(
-                map.into_iter()
-                    .map(|(k, v)| (k, from_json(v)))
-                    .collect(),
-            ),
         }
     }
 }

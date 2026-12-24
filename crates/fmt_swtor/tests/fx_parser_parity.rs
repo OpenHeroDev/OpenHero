@@ -102,9 +102,18 @@ fn fxspec_parses_fade_out_on_fx_stop_multi_target_and_ignores_retired_lists() {
     assert!((l1.falloff_angle_stop.sample(0.0) - 70.0).abs() < 1e-5);
 
     assert_eq!(spec.groups.len(), 3);
-    assert_eq!(spec.groups[0].multi_target_mode(), MultiTargetBehavior::Sequence);
-    assert_eq!(spec.groups[1].multi_target_mode(), MultiTargetBehavior::Spread);
-    assert_eq!(spec.groups[2].multi_target_mode(), MultiTargetBehavior::Normal);
+    assert_eq!(
+        spec.groups[0].multi_target_mode(),
+        MultiTargetBehavior::Sequence
+    );
+    assert_eq!(
+        spec.groups[1].multi_target_mode(),
+        MultiTargetBehavior::Spread
+    );
+    assert_eq!(
+        spec.groups[2].multi_target_mode(),
+        MultiTargetBehavior::Normal
+    );
 
     assert!(spec.animation_cmds.is_empty());
     assert!(spec.flares.is_empty());
@@ -114,10 +123,12 @@ fn fxspec_parses_fade_out_on_fx_stop_multi_target_and_ignores_retired_lists() {
 
 #[test]
 fn color_curves_retain_all_2d_outer_slices_and_angle_bracket_colors() {
-    assert_eq!(parse_color("<0.25, 0.5, 0.75, 1.0>"), Some([0.25, 0.5, 0.75, 1.0]));
+    assert_eq!(
+        parse_color("<0.25, 0.5, 0.75, 1.0>"),
+        Some([0.25, 0.5, 0.75, 1.0])
+    );
 
-    let raw_3_slices =
-        "2[0:[0:#1,0,0,1:L][1:#1,1,0,1:L]O:L][0.5:[0:#0,1,0,1:L][1:#0,1,1,1:L]O:L][1:[0:#0,0,1,1:L][1:#1,1,1,1:L]O:L]O";
+    let raw_3_slices = "2[0:[0:#1,0,0,1:L][1:#1,1,0,1:L]O:L][0.5:[0:#0,1,0,1:L][1:#0,1,1,1:L]O:L][1:[0:#0,0,1,1:L][1:#1,1,1,1:L]O:L]O";
 
     let c2d = parse_color_curve_2d(raw_3_slices).expect("parse 2D color curve");
     assert_eq!(c2d.slices.len(), 3);
@@ -151,7 +162,13 @@ fn materials_parse_anim_flipbook_anim_uv_variants_and_clock_random_offset() {
         ("AnimatedFlipbook", "Add", false, false, true),
         ("AnimatedFlipbookHueable", "Test", false, true, true),
         ("AnimatedFlipbookAlphaBlend", "Add", true, false, false),
-        ("AnimatedFlipbookAlphaBlendHueable", "Add", true, true, false),
+        (
+            "AnimatedFlipbookAlphaBlendHueable",
+            "Add",
+            true,
+            true,
+            false,
+        ),
     ];
 
     for (derived, alpha_mode, expect_blend, expect_hue, expect_add) in flipbook_variants {
@@ -185,7 +202,10 @@ fn materials_parse_anim_flipbook_anim_uv_variants_and_clock_random_offset() {
         let fb = mat.anim_flipbook().expect("anim_flipbook");
         assert_eq!(fb.is_alpha_blend, expect_blend);
         assert_eq!(fb.is_hueable, expect_hue);
-        assert_eq!(fb.diffuse_map.as_deref(), Some("resources/art/fx/tex/fb_atlas.dds"));
+        assert_eq!(
+            fb.diffuse_map.as_deref(),
+            Some("resources/art/fx/tex/fb_atlas.dds")
+        );
         assert_eq!(fb.params, [4.0, 8.0, 1.0, 24.0]);
         assert!(fb.cross_fade_blend);
         assert_eq!(fb.start_frame, 3.0);
@@ -232,8 +252,10 @@ fn materials_parse_anim_flipbook_anim_uv_variants_and_clock_random_offset() {
         assert!(mat.anim_uv().is_some());
     }
 
-    let uv_none = Material::read("<Material><Derived>AnimatedUV</Derived><AlphaMode>None</AlphaMode></Material>")
-        .expect("parse AnimatedUV AlphaMode=None");
+    let uv_none = Material::read(
+        "<Material><Derived>AnimatedUV</Derived><AlphaMode>None</AlphaMode></Material>",
+    )
+    .expect("parse AnimatedUV AlphaMode=None");
     assert!(!uv_none.additive());
 
     let vfx_src = r#"<Material>
@@ -264,7 +286,10 @@ fn particle_spec_defaults_and_extended_prt_properties_match_client() {
     assert_eq!(defs.light_multiplier, 1.0);
     assert_eq!(defs.normal_curvature, 0.0);
     assert_eq!(defs.color_influence, 1.0);
-    assert_eq!(defs.particle_hues, [[0.0; 4], [0.25; 4], [0.5; 4], [0.75; 4]]);
+    assert_eq!(
+        defs.particle_hues,
+        [[0.0; 4], [0.25; 4], [0.5; 4], [0.75; 4]]
+    );
 
     let prt_text = "\
 ! Particle spec test
@@ -353,7 +378,10 @@ fn particle_spec_defaults_and_extended_prt_properties_match_client() {
             ("purple".into(), "sabers\\purple.dds".into()),
         ]
     );
-    assert_eq!(p.weapon_texture_numbers, vec![("red".into(), 3), ("purple".into(), 7)]);
+    assert_eq!(
+        p.weapon_texture_numbers,
+        vec![("red".into(), 3), ("purple".into(), 7)]
+    );
     assert_eq!(p.texture2.as_deref(), Some("\\art\\fx\\tex\\mask2.dds"));
     assert!(p.texture2_atlassed && p.texture2_anim_blend);
     assert!(p.alpha_test_reference.is_some());
@@ -387,7 +415,10 @@ fn particle_spec_defaults_and_extended_prt_properties_match_client() {
 fn lightning_spec_parses_perlin_axes_shapes_bounds_and_hue_flags() {
     let mut m = BTreeMap::new();
     m.insert("_fxEnvelopeShape", "[0:0.2:L][1:1.0:L]O");
-    m.insert("_fxLightningShape", "P(3)<0.1,0.9,T(1.5),Z(0.4),X(0.2),0.0>");
+    m.insert(
+        "_fxLightningShape",
+        "P(3)<0.1,0.9,T(1.5),Z(0.4),X(0.2),0.0>",
+    );
     m.insert("_fxAdditionalLightLength", "2.0");
     m.insert("_fxAdditionalLightWidth", "1.25");
     m.insert("_fxAdditionalLightHeight", "0.75");

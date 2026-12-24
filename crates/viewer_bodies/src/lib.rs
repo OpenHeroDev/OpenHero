@@ -474,10 +474,7 @@ fn take_cloth_with(
         return;
     };
     let cache_key = (folder.to_string(), clo_path.to_ascii_lowercase());
-    let bound = if let Some(cached) = cloth_cache
-        .as_ref()
-        .and_then(|cache| cache.get(&cache_key))
-    {
+    let bound = if let Some(cached) = cloth_cache.as_ref().and_then(|cache| cache.get(&cache_key)) {
         (**cached).clone()
     } else {
         let parsed;
@@ -703,32 +700,34 @@ fn outfit_assets_cached_with_models(
                 cached.clone()
             } else {
                 let mut owned_model;
-                let (model_ref, prefetched_cloth): (&fmt_swtor::gr2::Model, Option<&fmt_swtor::clo::Cloth>) =
-                    if let Some(prefetched) = prefetched_models
-                        .and_then(|map| map.get(&part.mesh.to_ascii_lowercase()))
-                    {
-                        if npc_head {
-                            owned_model = prefetched.model.clone();
-                            tails_follow_the_neck(&mut owned_model);
-                            (&owned_model, prefetched.cloth.as_ref())
-                        } else {
-                            (&prefetched.model, prefetched.cloth.as_ref())
-                        }
+                let (model_ref, prefetched_cloth): (
+                    &fmt_swtor::gr2::Model,
+                    Option<&fmt_swtor::clo::Cloth>,
+                ) = if let Some(prefetched) =
+                    prefetched_models.and_then(|map| map.get(&part.mesh.to_ascii_lowercase()))
+                {
+                    if npc_head {
+                        owned_model = prefetched.model.clone();
+                        tails_follow_the_neck(&mut owned_model);
+                        (&owned_model, prefetched.cloth.as_ref())
                     } else {
-                        owned_model = match read(&part.mesh)
-                            .and_then(|bytes| fmt_swtor::gr2::read(&bytes).map_err(|e| e.to_string()))
-                        {
-                            Ok(model) => model,
-                            Err(e) => {
-                                assets.notes.push(format!("{}: {e}", part.slot));
-                                continue;
-                            }
-                        };
-                        if npc_head {
-                            tails_follow_the_neck(&mut owned_model);
+                        (&prefetched.model, prefetched.cloth.as_ref())
+                    }
+                } else {
+                    owned_model = match read(&part.mesh)
+                        .and_then(|bytes| fmt_swtor::gr2::read(&bytes).map_err(|e| e.to_string()))
+                    {
+                        Ok(model) => model,
+                        Err(e) => {
+                            assets.notes.push(format!("{}: {e}", part.slot));
+                            continue;
                         }
-                        (&owned_model, None)
                     };
+                    if npc_head {
+                        tails_follow_the_neck(&mut owned_model);
+                    }
+                    (&owned_model, None)
+                };
                 let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
                 take_cloth_with(
                     model_ref,
@@ -759,21 +758,23 @@ fn outfit_assets_cached_with_models(
                 continue;
             }
             let parsed_model;
-            let (model_ref, prefetched_cloth): (&fmt_swtor::gr2::Model, Option<&fmt_swtor::clo::Cloth>) =
-                if let Some(prefetched) = prefetched_models
-                    .and_then(|map| map.get(&attachment.to_ascii_lowercase()))
-                {
-                    (&prefetched.model, prefetched.cloth.as_ref())
-                } else {
-                    let Ok(bytes) = read(attachment) else {
-                        continue;
-                    };
-                    let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
-                        continue;
-                    };
-                    parsed_model = model;
-                    (&parsed_model, None)
+            let (model_ref, prefetched_cloth): (
+                &fmt_swtor::gr2::Model,
+                Option<&fmt_swtor::clo::Cloth>,
+            ) = if let Some(prefetched) =
+                prefetched_models.and_then(|map| map.get(&attachment.to_ascii_lowercase()))
+            {
+                (&prefetched.model, prefetched.cloth.as_ref())
+            } else {
+                let Ok(bytes) = read(attachment) else {
+                    continue;
                 };
+                let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+                    continue;
+                };
+                parsed_model = model;
+                (&parsed_model, None)
+            };
             let is_cloth = model_ref.kind == fmt_swtor::gr2::Kind::Cloth;
             take_cloth_with(
                 model_ref,
@@ -1251,10 +1252,7 @@ fn weapon_assets_with_model(
                 || a.name.to_ascii_lowercase().starts_with("fx_saber_")
             {
                 let from = Vec3::new(m[12], m[13], m[14]);
-                let suffix = a
-                    .name
-                    .get("fx_saber".len()..)
-                    .unwrap_or("");
+                let suffix = a.name.get("fx_saber".len()..).unwrap_or("");
                 let clash = format!("fx_clash{suffix}");
                 let axis = model
                     .attachments
@@ -1277,11 +1275,7 @@ fn weapon_assets_with_model(
                     Vec3::new(m[8], m[9], m[10]).normalize_or(Vec3::Z),
                 );
                 let q = Quat::from_mat3(&basis);
-                if q.is_finite() {
-                    turn * q
-                } else {
-                    turn
-                }
+                if q.is_finite() { turn * q } else { turn }
             };
             (
                 a.name.trim().to_ascii_lowercase(),
@@ -1370,14 +1364,19 @@ fn ranged_color_from_record(
         let fmt_swtor::gom::fields::Value::Object(inner) = entry else {
             continue;
         };
-        let has_ranged = inner.iter().any(|f| f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND);
+        let has_ranged = inner
+            .iter()
+            .any(|f| f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND);
         if !has_ranged {
             continue;
         }
-        let body = inner.iter().find(|f| f.id == EQUIP_BODY).and_then(|f| match &f.value {
-            fmt_swtor::gom::fields::Value::Str(s) => Some(s.as_str()),
-            _ => None,
-        });
+        let body = inner
+            .iter()
+            .find(|f| f.id == EQUIP_BODY)
+            .and_then(|f| match &f.value {
+                fmt_swtor::gom::fields::Value::Str(s) => Some(s.as_str()),
+                _ => None,
+            });
         if body.is_some_and(|n| n.eq_ignore_ascii_case(body_type)) {
             chosen = Some(inner);
             break;
@@ -1480,9 +1479,8 @@ pub fn prepare_npc_geometry_with_set(
                 let model_and_cloth: Result<
                     (&fmt_swtor::gr2::Model, Option<&fmt_swtor::clo::Cloth>),
                     String,
-                > = if let Some(prefetched) = look
-                    .prefetched_models
-                    .get(&part.mesh.to_ascii_lowercase())
+                > = if let Some(prefetched) =
+                    look.prefetched_models.get(&part.mesh.to_ascii_lowercase())
                 {
                     if npc_head {
                         owned_model = prefetched.model.clone();
@@ -1551,9 +1549,8 @@ pub fn prepare_npc_geometry_with_set(
             let (model_ref, prefetched_cloth): (
                 &fmt_swtor::gr2::Model,
                 Option<&fmt_swtor::clo::Cloth>,
-            ) = if let Some(prefetched) = look
-                .prefetched_models
-                .get(&attachment.to_ascii_lowercase())
+            ) = if let Some(prefetched) =
+                look.prefetched_models.get(&attachment.to_ascii_lowercase())
             {
                 (&prefetched.model, prefetched.cloth.as_ref())
             } else {
@@ -1616,10 +1613,7 @@ pub fn prepare_npc_geometry_with_set(
         (
             spec,
             look.weapons.melee_hue.as_deref(),
-            look.weapons
-                .melee_weapon_color
-                .as_deref()
-                .unwrap_or("blue"),
+            look.weapons.melee_weapon_color.as_deref().unwrap_or("blue"),
         )
     });
     for (slot, path, wfx, stow) in [
@@ -1767,7 +1761,11 @@ fn attach_outfit_inner(
         .map(|inv| {
             let m = bevy::math::Mat4::from_cols_array_2d(inv).inverse();
             commands
-                .spawn((Transform::from_matrix(m), Visibility::Inherited, ChildOf(root)))
+                .spawn((
+                    Transform::from_matrix(m),
+                    Visibility::Inherited,
+                    ChildOf(root),
+                ))
                 .id()
         })
         .collect();
@@ -1820,9 +1818,13 @@ fn attach_outfit_inner(
             .weapon
             .filter(|_| weapon)
             .and_then(|kind| {
-                driven::stow_place(part.stow.as_ref(), kind, part.on_back, part.slot == "offhand", |s| {
-                    set.compiled.index_of(s)
-                })
+                driven::stow_place(
+                    part.stow.as_ref(),
+                    kind,
+                    part.on_back,
+                    part.slot == "offhand",
+                    |s| set.compiled.index_of(s),
+                )
             })
             .map(|(joint, at, shown)| {
                 commands
@@ -2599,9 +2601,8 @@ pub fn decode_look_materials_capped(
         for _ in 0..workers {
             handles.push(scope.spawn(|| {
                 tor_vfs::priority::inherit(prio);
-                let mut mine = swtor_world::materials::Library::with_budget(
-                    viewer::materials::TEXEL_BUDGET,
-                );
+                let mut mine =
+                    swtor_world::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
                 let mut read = 0;
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2818,7 +2819,12 @@ pub fn dress_area_npc_cached(
             main_wfx,
             &weapons.melee_stow,
         ),
-        ("ranged", weapons.ranged.as_deref(), None, &weapons.ranged_stow),
+        (
+            "ranged",
+            weapons.ranged.as_deref(),
+            None,
+            &weapons.ranged_stow,
+        ),
     ] {
         let Some(path) = path else {
             continue;
@@ -3064,9 +3070,8 @@ pub fn dress_area_npc_prepared(
                             let model_and_cloth: Option<(
                                 &fmt_swtor::gr2::Model,
                                 Option<&fmt_swtor::clo::Cloth>,
-                            )> = if let Some(prefetched) = read
-                                .prefetched_models
-                                .get(&raw_path.to_ascii_lowercase())
+                            )> = if let Some(prefetched) =
+                                read.prefetched_models.get(&raw_path.to_ascii_lowercase())
                             {
                                 if npc_head {
                                     owned_model = prefetched.model.clone();
@@ -3103,12 +3108,8 @@ pub fn dress_area_npc_prepared(
                                         &mut fallback_notes,
                                     );
                                 }
-                                let pieces = skinned_pieces(
-                                    model_ref,
-                                    &set,
-                                    meshes,
-                                    &fallback_cloth_at,
-                                );
+                                let pieces =
+                                    skinned_pieces(model_ref, &set, meshes, &fallback_cloth_at);
                                 if !is_cloth {
                                     mesh_cache.pieces.insert(cache_key, pieces.clone());
                                 }
@@ -4206,7 +4207,8 @@ fn dress_unit_with(
                 .fields_by_name(install, &weapon_record)
                 .ok()
                 .map(|record| {
-                    r_color = ranged_color_from_record(install, catalog, &record, &outfit.body_type);
+                    r_color =
+                        ranged_color_from_record(install, catalog, &record, &outfit.body_type);
                     viewer::appearance::weapon_meshes_for_record(
                         install,
                         catalog,
@@ -4248,7 +4250,12 @@ fn dress_unit_with(
             off_wfx,
             &weapons.melee_offhand_stow,
         ),
-        ("ranged", weapons.ranged.as_deref(), None, &weapons.ranged_stow),
+        (
+            "ranged",
+            weapons.ranged.as_deref(),
+            None,
+            &weapons.ranged_stow,
+        ),
         (
             "offhand",
             weapons.ranged_offhand.as_deref(),
@@ -4669,10 +4676,7 @@ pub fn body_type_set(
     let run_back_bone = viewer::model::match_bones(&skeleton, &run_back);
     let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
     let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
-        &skeleton,
-        &idle,
-        &idle_bone,
-        0.0,
+        &skeleton, &idle, &idle_bone, 0.0,
     ));
     let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
     let actions = swtor_combat_data::actions::cached_table_for_body(install, body_type);
@@ -5386,12 +5390,12 @@ pub fn bind_skins(
             // One shared `Aabb` per `SkinnedBody` is computed in
             // `animate_skinned_bodies` from posed joint transforms instead of
             // attaching `DynamicSkinnedMeshBounds` to every individual armor piece.
-            commands.entity(*piece).insert(
-                bevy::mesh::skinning::SkinnedMesh {
+            commands
+                .entity(*piece)
+                .insert(bevy::mesh::skinning::SkinnedMesh {
                     inverse_bindposes: handle.clone(),
                     joints: body.joints.clone(),
-                },
-            );
+                });
         }
     }
 }
@@ -6151,10 +6155,7 @@ pub fn attach_drivers(
     mut commands: Commands,
     area: Option<Res<AreaMaterials>>,
     mut bank: ResMut<driven::ClipBank>,
-    bodies: Query<
-        (Entity, &SkinnedBody, &Body),
-        (Without<driven::Driven>, Without<NoDriver>),
-    >,
+    bodies: Query<(Entity, &SkinnedBody, &Body), (Without<driven::Driven>, Without<NoDriver>)>,
 ) {
     let Some(area) = area else {
         return;
@@ -6764,21 +6765,22 @@ pub fn animate_skinned_bodies(
                             d.fires.clone()
                         };
                         for &fire_at in &fire_times {
-                            let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
-                                let key = if body.next_offhand_muzzle {
-                                    "fx_muzzle_offhand"
+                            let muzzle =
+                                if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
+                                    let key = if body.next_offhand_muzzle {
+                                        "fx_muzzle_offhand"
+                                    } else {
+                                        "fx_muzzle"
+                                    };
+                                    body.next_offhand_muzzle = !body.next_offhand_muzzle;
+                                    body.weapon_attachments
+                                        .iter()
+                                        .find(|(n, _)| n.eq_ignore_ascii_case(key))
+                                        .map(|(_, e)| *e)
+                                        .or(body.muzzle)
                                 } else {
-                                    "fx_muzzle"
+                                    body.muzzle
                                 };
-                                body.next_offhand_muzzle = !body.next_offhand_muzzle;
-                                body.weapon_attachments
-                                    .iter()
-                                    .find(|(n, _)| n.eq_ignore_ascii_case(key))
-                                    .map(|(_, e)| *e)
-                                    .or(body.muzzle)
-                            } else {
-                                body.muzzle
-                            };
                             bolts.0.push(driven::BoltRequest {
                                 muzzle,
                                 fallback_from: start,
@@ -6937,26 +6939,27 @@ pub fn animate_skinned_bodies(
             } else {
                 0.0
             };
-            d.driver.set_combat_params(swtor_physics::driver::CombatParameters {
-                move_speed,
-                strafe: if player { game.movement.0 } else { 0.0 },
-                target_bearing_deg: d.target_bearing.unwrap_or(0.0),
-                target_pitch_deg,
-                has_target: target_unit.is_some(),
-                in_combat: matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_)),
-                in_cover: d.driver.in_cover(),
-                stealthed: d.driver.stealthed(),
-                stunned: d.driver.stunned(),
-                impact_direction: d
-                    .target_bearing
-                    .map(driven::impact_direction)
-                    .unwrap_or(180.0),
-                hit_flinch_weight: d.driver.combat_params().hit_flinch_weight,
-                ground_slope_pitch: 0.0,
-                ground_slope_roll: 0.0,
-                left_foot_offset_y: 0.0,
-                right_foot_offset_y: 0.0,
-            });
+            d.driver
+                .set_combat_params(swtor_physics::driver::CombatParameters {
+                    move_speed,
+                    strafe: if player { game.movement.0 } else { 0.0 },
+                    target_bearing_deg: d.target_bearing.unwrap_or(0.0),
+                    target_pitch_deg,
+                    has_target: target_unit.is_some(),
+                    in_combat: matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_)),
+                    in_cover: d.driver.in_cover(),
+                    stealthed: d.driver.stealthed(),
+                    stunned: d.driver.stunned(),
+                    impact_direction: d
+                        .target_bearing
+                        .map(driven::impact_direction)
+                        .unwrap_or(180.0),
+                    hit_flinch_weight: d.driver.combat_params().hit_flinch_weight,
+                    ground_slope_pitch: 0.0,
+                    ground_slope_roll: 0.0,
+                    left_foot_offset_y: 0.0,
+                    right_foot_offset_y: 0.0,
+                });
             if game.world.rules.action
                 && let Some(u) = id.and_then(|i| game.world.unit(i))
             {
@@ -7040,18 +7043,14 @@ pub fn animate_skinned_bodies(
                 && !d.driver.dead()
                 && d.pose.as_ref().is_none_or(|p| p.full.is_none())
             {
-                let backing =
-                    target[Gait::WalkBack.index()] + target[Gait::RunBack.index()] > 0.5;
+                let backing = target[Gait::WalkBack.index()] + target[Gait::RunBack.index()] > 0.5;
                 let (role, fallback) = match (backing, motion.running) {
                     (false, true) => (swtor_world::clipset::Role::RunForward, "mv_run_forward"),
                     (false, false) => (swtor_world::clipset::Role::WalkForward, "mv_walk_forward"),
                     (true, true) => (swtor_world::clipset::Role::RunBack, "mv_run_back"),
                     (true, false) => (swtor_world::clipset::Role::WalkBack, "mv_walk_back"),
                 };
-                let clip_name = d
-                    .sets()
-                    .clip(d.driver.stance(), role)
-                    .unwrap_or(fallback);
+                let clip_name = d.sets().clip(d.driver.stance(), role).unwrap_or(fallback);
                 let loaded = bank.clip(install, &body.set.folder, &body.set.skeleton, clip_name);
                 let clip_len = loaded.as_ref().map_or(0.8, |l| l.clip.length.max(0.1));
                 let cur_t = body.phase * clip_len;
@@ -7132,7 +7131,9 @@ pub fn animate_skinned_bodies(
                     if played {
                         eprintln!("reaction: #{me} plays {clip}");
                     } else {
-                        eprintln!("reaction: #{me} is busy with its own ability and lets {clip} go");
+                        eprintln!(
+                            "reaction: #{me} is busy with its own ability and lets {clip} go"
+                        );
                     }
                 }
             }
@@ -7162,7 +7163,8 @@ pub fn animate_skinned_bodies(
                 // `data/tuning/movement.txt` gives, so the feet keep up.
                 let pace = game.world.unit(PLAYER).map_or(1.0, |u| {
                     let ratio = u.speed as f32 / sim::BASE_RUN_SPEED as f32;
-                    1.0 + (ratio - 1.0).max(0.0) * viewer::tune::Movement::current().sprint_clip_speedup
+                    1.0 + (ratio - 1.0).max(0.0)
+                        * viewer::tune::Movement::current().sprint_clip_speedup
                 });
                 body.phase = (body.phase + dt * pace / length) % 1.0;
             } else if sim.is_some() || driven.is_some() || npc_loco.is_some() {
@@ -7273,8 +7275,8 @@ pub fn animate_skinned_bodies(
         let keys_ref = keys.as_ref();
         let eased = viewer::tune::Animation::current().gesture_ease > 0.5;
         static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let pose_log = *POSE_LOG
-            .get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
+        let pose_log =
+            *POSE_LOG.get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
         bodies.par_iter_mut().for_each(
             |(entity, mut body, _sim, _vis, _transform, _global, mut driven, _npc_loco)| {
                 let Some(job) = own_jobs_ref.get(&entity) else {
@@ -7295,31 +7297,32 @@ pub fn animate_skinned_bodies(
                         w
                     }
                 };
-                let layer = |scratch: &mut viewer::model::PoseScratch, g: &ActiveGesture, w: f32| {
-                    let t = g.time.min(g.clip.length.max(0.0));
-                    viewer::model::sample_local_into(
-                        &set.compiled,
-                        &g.clip,
-                        &g.bone_map,
-                        t,
-                        &mut scratch.layer_local,
-                    );
-                    if viewer::blend::is_additive(&g.clip) {
-                        viewer::blend::add_local(
-                            &mut scratch.local,
-                            &scratch.layer_local,
+                let layer =
+                    |scratch: &mut viewer::model::PoseScratch, g: &ActiveGesture, w: f32| {
+                        let t = g.time.min(g.clip.length.max(0.0));
+                        viewer::model::sample_local_into(
+                            &set.compiled,
+                            &g.clip,
                             &g.bone_map,
-                            w,
+                            t,
+                            &mut scratch.layer_local,
                         );
-                    } else {
-                        viewer::blend::blend_local_masked(
-                            &mut scratch.local,
-                            &scratch.layer_local,
-                            w,
-                            None,
-                        );
-                    }
-                };
+                        if viewer::blend::is_additive(&g.clip) {
+                            viewer::blend::add_local(
+                                &mut scratch.local,
+                                &scratch.layer_local,
+                                &g.bone_map,
+                                w,
+                            );
+                        } else {
+                            viewer::blend::blend_local_masked(
+                                &mut scratch.local,
+                                &scratch.layer_local,
+                                w,
+                                None,
+                            );
+                        }
+                    };
                 if let Some(posture) = &body.cutscene_anim.posture {
                     layer(&mut body.scratch, posture, ease(posture.weight));
                 }
@@ -7456,7 +7459,9 @@ pub fn animate_skinned_bodies(
                         body.cutscene_anim.turn.to_degrees()
                     );
                 }
-                let look = job.has_look_at.then_some((body.look_at_yaw, body.look_at_pitch));
+                let look = job
+                    .has_look_at
+                    .then_some((body.look_at_yaw, body.look_at_pitch));
                 finish_local_pose_into(
                     &set.compiled,
                     &set.skeleton,
@@ -7537,13 +7542,7 @@ pub fn animate_skinned_bodies(
             world.extend_from_slice(&shared_scratch.world);
         }
         posed.push((
-            job.key.0,
-            job.key.1,
-            job.key.2,
-            job.key.3,
-            job.key.4,
-            places,
-            world,
+            job.key.0, job.key.1, job.key.2, job.key.3, job.key.4, places, world,
         ));
     } else if shared_jobs.len() > 1 {
         for job in shared_jobs.iter() {
@@ -7551,13 +7550,7 @@ pub fn animate_skinned_bodies(
             places.clear();
             world.clear();
             posed.push((
-                job.key.0,
-                job.key.1,
-                job.key.2,
-                job.key.3,
-                job.key.4,
-                places,
-                world,
+                job.key.0, job.key.1, job.key.2, job.key.3, job.key.4, places, world,
             ));
         }
         let jobs_ref = shared_jobs.as_slice();
@@ -7952,10 +7945,7 @@ pub fn load_animations(
     ));
     let compiled = std::sync::Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
     let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
-        &skeleton,
-        &idle,
-        &idle_bone,
-        0.0,
+        &skeleton, &idle, &idle_bone, 0.0,
     ));
     let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
     let set = std::sync::Arc::new(AnimationSet {
@@ -8687,12 +8677,18 @@ mod tests {
     #[test]
     fn a_new_player_s_default_model_is_chosen_ahead() {
         // No setting and no saved character: a new player's first run.
-        assert_eq!(chosen_player(None, None).as_deref(), Some(DEFAULT_PLAYER_MODEL));
+        assert_eq!(
+            chosen_player(None, None).as_deref(),
+            Some(DEFAULT_PLAYER_MODEL)
+        );
         assert_eq!(
             chosen_player(Some("character"), None).as_deref(),
             Some(DEFAULT_PLAYER_MODEL)
         );
-        assert_eq!(chosen_player(Some(" npc.a "), None).as_deref(), Some("npc.a"));
+        assert_eq!(
+            chosen_player(Some(" npc.a "), None).as_deref(),
+            Some("npc.a")
+        );
         for off in ["", "  ", "none", "OFF"] {
             assert_eq!(chosen_player(Some(off), None), None, "{off:?}");
         }
@@ -9040,11 +9036,7 @@ fn drive_weapon_fx(
 ///
 /// Outside a conversation, `DrawnForShow` (such as on the character creator's
 /// Origin page) keeps the blades lit alongside the combat stance.
-fn driven_saber_lit(
-    stance: swtor_world::clipset::Stance,
-    dead: bool,
-    for_show: bool,
-) -> bool {
+fn driven_saber_lit(stance: swtor_world::clipset::Stance, dead: bool, for_show: bool) -> bool {
     for_show || (matches!(stance, swtor_world::clipset::Stance::Combat(_)) && !dead)
 }
 
@@ -9463,10 +9455,7 @@ mod m3_tests {
         let idle_bone = viewer::model::match_bones(&skeleton, &idle);
         let walk_bone = viewer::model::match_bones(&skeleton, &walk);
         let rest_joint_transforms = viewer::model::joint_transforms(&viewer::model::pose_world(
-            &skeleton,
-            &idle,
-            &idle_bone,
-            0.0,
+            &skeleton, &idle, &idle_bone, 0.0,
         ));
         let base_inverse_binds = viewer::model::inverse_bindposes(&skeleton);
         std::sync::Arc::new(AnimationSet {
@@ -9854,10 +9843,7 @@ mod m3_tests {
                 set.walk.length
             );
             let matched = set.walk_bone.iter().flatten().count();
-            assert!(
-                matched > 50,
-                "{bt}: too few walk bones matched ({matched})"
-            );
+            assert!(matched > 50, "{bt}: too few walk bones matched ({matched})");
 
             pose_blended_local_into(&set, &weights, 0.0, &mut scratch);
             finish_local_pose_into(
@@ -10257,7 +10243,13 @@ mod m1_tests {
         (model, clo)
     }
 
-    fn make_grid_mesh(name: &str, bone_names: Vec<String>, cols: usize, rows: usize, unweighted_mod: usize) -> Model {
+    fn make_grid_mesh(
+        name: &str,
+        bone_names: Vec<String>,
+        cols: usize,
+        rows: usize,
+        unweighted_mod: usize,
+    ) -> Model {
         let mut vertices = Vec::with_capacity(cols * rows);
         for r in 0..rows {
             for c in 0..cols {
@@ -10324,16 +10316,23 @@ mod m1_tests {
     fn assert_meshes_bit_identical(a: &Mesh, b: &Mesh) {
         assert_eq!(a.indices(), b.indices(), "indices mismatch");
         assert_eq!(
-            a.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()),
-            b.attribute(Mesh::ATTRIBUTE_POSITION).and_then(|v| v.as_float3()),
+            a.attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|v| v.as_float3()),
+            b.attribute(Mesh::ATTRIBUTE_POSITION)
+                .and_then(|v| v.as_float3()),
             "positions mismatch"
         );
         assert_eq!(
-            a.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|v| v.as_float3()),
-            b.attribute(Mesh::ATTRIBUTE_NORMAL).and_then(|v| v.as_float3()),
+            a.attribute(Mesh::ATTRIBUTE_NORMAL)
+                .and_then(|v| v.as_float3()),
+            b.attribute(Mesh::ATTRIBUTE_NORMAL)
+                .and_then(|v| v.as_float3()),
             "normals mismatch"
         );
-        match (a.attribute(Mesh::ATTRIBUTE_UV_0), b.attribute(Mesh::ATTRIBUTE_UV_0)) {
+        match (
+            a.attribute(Mesh::ATTRIBUTE_UV_0),
+            b.attribute(Mesh::ATTRIBUTE_UV_0),
+        ) {
             (
                 Some(bevy::mesh::VertexAttributeValues::Float32x2(va)),
                 Some(bevy::mesh::VertexAttributeValues::Float32x2(vb)),
@@ -10376,11 +10375,19 @@ mod m1_tests {
         }
         let ba: Vec<_> = a
             .skinned_mesh_bounds()
-            .map(|sb| sb.iter().map(|(&j, &box3)| (j, box3.center, box3.half_size)).collect())
+            .map(|sb| {
+                sb.iter()
+                    .map(|(&j, &box3)| (j, box3.center, box3.half_size))
+                    .collect()
+            })
             .unwrap_or_default();
         let bb: Vec<_> = b
             .skinned_mesh_bounds()
-            .map(|sb| sb.iter().map(|(&j, &box3)| (j, box3.center, box3.half_size)).collect())
+            .map(|sb| {
+                sb.iter()
+                    .map(|(&j, &box3)| (j, box3.center, box3.half_size))
+                    .collect()
+            })
             .unwrap_or_default();
         assert_eq!(ba, bb, "skinned_mesh_bounds mismatch");
     }
@@ -10426,9 +10433,7 @@ mod m1_tests {
                 let mut expected_bones: Vec<u16> = ji
                     .iter()
                     .zip(jw)
-                    .flat_map(|(j, w)| {
-                        (0..4).filter_map(move |s| (w[s] > 0.0).then_some(j[s]))
-                    })
+                    .flat_map(|(j, w)| (0..4).filter_map(move |s| (w[s] > 0.0).then_some(j[s])))
                     .collect();
                 expected_bones.sort_unstable();
                 expected_bones.dedup();
@@ -10465,59 +10470,72 @@ mod m1_tests {
         let set_a = make_test_animation_set(make_test_skeleton());
         let set_b = make_test_animation_set(make_test_skeleton());
 
-        let spawn_non_cloth_body = |world: &mut World, set: &std::sync::Arc<AnimationSet>| -> Entity {
-            let piece = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
-            let joints: Vec<Entity> = (0..set.skeleton.skeleton.len())
-                .map(|_| world.spawn((Transform::IDENTITY, Visibility::Inherited, GlobalTransform::IDENTITY)).id())
-                .collect();
-            let root = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
-            world.entity_mut(root).insert(SkinnedBody {
-                set: set.clone(),
-                joints: joints.clone(),
-                active_joints: joints.into_iter().enumerate().collect(),
-                helper_joint: None,
-                pieces: vec![piece],
-                speaks: false,
-                body_type: "bmn".into(),
-                spawner: None,
-                weights: idle_weights(),
-                phase: 0.0,
-                aim: 0.0,
-                cutscene_anim: Default::default(),
-                weapon: None,
-                weapon_color: None,
-                muzzle: None,
-                next_offhand_muzzle: false,
-                weapon_attachments: vec![],
-                weapon_homes: vec![],
-                stowed: false,
-                stow_wait: 0.0,
-                melee_pieces: vec![],
-                ranged_pieces: vec![],
-                weapon_drawn: false,
-                melee_sound_type: None,
-                melee_offhand_sound_type: None,
-                ranged_sound_type: None,
-                ranged_offhand_sound_type: None,
-                placement: Transform::IDENTITY,
-                head_pieces: vec![],
-                helmet_pieces: vec![],
-                helmet_hidden: false,
-                look_at_target: None,
-                look_at_yaw: 0.0,
-                look_at_pitch: 0.0,
-                inverse_bind: set.base_inverse_binds.clone(),
-                cloth: vec![],
-                snap_cloth_only: false,
-                cloth_skipped_secs: 0.0,
-                scratch: Default::default(),
-                posed_once: false,
-                shadow_culled: false,
-                last_reported_weapon: None,
-                last_aabb: None,
-            });
-            piece
-        };
+        let spawn_non_cloth_body =
+            |world: &mut World, set: &std::sync::Arc<AnimationSet>| -> Entity {
+                let piece = world
+                    .spawn((Transform::IDENTITY, Visibility::Inherited))
+                    .id();
+                let joints: Vec<Entity> = (0..set.skeleton.skeleton.len())
+                    .map(|_| {
+                        world
+                            .spawn((
+                                Transform::IDENTITY,
+                                Visibility::Inherited,
+                                GlobalTransform::IDENTITY,
+                            ))
+                            .id()
+                    })
+                    .collect();
+                let root = world
+                    .spawn((Transform::IDENTITY, Visibility::Inherited))
+                    .id();
+                world.entity_mut(root).insert(SkinnedBody {
+                    set: set.clone(),
+                    joints: joints.clone(),
+                    active_joints: joints.into_iter().enumerate().collect(),
+                    helper_joint: None,
+                    pieces: vec![piece],
+                    speaks: false,
+                    body_type: "bmn".into(),
+                    spawner: None,
+                    weights: idle_weights(),
+                    phase: 0.0,
+                    aim: 0.0,
+                    cutscene_anim: Default::default(),
+                    weapon: None,
+                    weapon_color: None,
+                    muzzle: None,
+                    next_offhand_muzzle: false,
+                    weapon_attachments: vec![],
+                    weapon_homes: vec![],
+                    stowed: false,
+                    stow_wait: 0.0,
+                    melee_pieces: vec![],
+                    ranged_pieces: vec![],
+                    weapon_drawn: false,
+                    melee_sound_type: None,
+                    melee_offhand_sound_type: None,
+                    ranged_sound_type: None,
+                    ranged_offhand_sound_type: None,
+                    placement: Transform::IDENTITY,
+                    head_pieces: vec![],
+                    helmet_pieces: vec![],
+                    helmet_hidden: false,
+                    look_at_target: None,
+                    look_at_yaw: 0.0,
+                    look_at_pitch: 0.0,
+                    inverse_bind: set.base_inverse_binds.clone(),
+                    cloth: vec![],
+                    snap_cloth_only: false,
+                    cloth_skipped_secs: 0.0,
+                    scratch: Default::default(),
+                    posed_once: false,
+                    shadow_culled: false,
+                    last_reported_weapon: None,
+                    last_aabb: None,
+                });
+                piece
+            };
 
         let mut world1 = World::new();
         world1.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
@@ -10539,7 +10557,11 @@ mod m1_tests {
             .unwrap()
             .inverse_bindposes
             .clone();
-        assert_eq!(h1.id(), h2.id(), "non-cloth bodies in same World must share handle");
+        assert_eq!(
+            h1.id(),
+            h2.id(),
+            "non-cloth bodies in same World must share handle"
+        );
         assert_eq!(
             world1
                 .resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
@@ -10585,7 +10607,8 @@ mod m1_tests {
             .inverse_bindposes
             .clone();
         assert_ne!(h3.id(), h1.id());
-        let assets1 = world1.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        let assets1 =
+            world1.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
         assert!(assets1.contains(h3.id()));
         assert!(assets1.contains(h4.id()));
 
@@ -10625,7 +10648,8 @@ mod m1_tests {
             6,
             0,
         );
-        let mut saber_model = make_grid_mesh("lightsaber_hilt", vec!["RightWeapon".into()], 4, 4, 0);
+        let mut saber_model =
+            make_grid_mesh("lightsaber_hilt", vec!["RightWeapon".into()], 4, 4, 0);
         saber_model.meshes[0].bones.clear();
         for v in &mut saber_model.meshes[0].vertices {
             v.weights = [0.0; 4];
@@ -10912,11 +10936,17 @@ mod m1_tests {
         let leg_meshes = world_legacy.resource::<Assets<Mesh>>();
         let prep_meshes = world_prep.resource::<Assets<Mesh>>();
         for (idx, (&el, &ep)) in body_leg.pieces.iter().zip(&body_prep.pieces).enumerate() {
-            let ml = leg_meshes.get(world_legacy.get::<Mesh3d>(el).unwrap().0.id()).unwrap();
-            let mp = prep_meshes.get(world_prep.get::<Mesh3d>(ep).unwrap().0.id()).unwrap();
+            let ml = leg_meshes
+                .get(world_legacy.get::<Mesh3d>(el).unwrap().0.id())
+                .unwrap();
+            let mp = prep_meshes
+                .get(world_prep.get::<Mesh3d>(ep).unwrap().0.id())
+                .unwrap();
             assert_meshes_bit_identical(ml, mp);
             assert!(
-                world_prep.get::<bevy::mesh::skinning::SkinnedMesh>(ep).is_some(),
+                world_prep
+                    .get::<bevy::mesh::skinning::SkinnedMesh>(ep)
+                    .is_some(),
                 "piece {idx} missing SkinnedMesh"
             );
             assert!(
@@ -10942,12 +10972,25 @@ mod m1_tests {
             panic!();
         };
         assert!(head_joints.iter().flatten().any(|&j| j == neck1_idx));
-        assert!(!head_joints.iter().flatten().any(|&j| j == chest_idx || j == collar_idx));
+        assert!(
+            !head_joints
+                .iter()
+                .flatten()
+                .any(|&j| j == chest_idx || j == collar_idx)
+        );
 
         // Verify spawner A and B share non-cloth Mesh handles.
         assert_eq!(
-            world_prep.get::<Mesh3d>(body_prep.pieces[0]).unwrap().0.id(),
-            world_prep.get::<Mesh3d>(body_prep_b.pieces[0]).unwrap().0.id(),
+            world_prep
+                .get::<Mesh3d>(body_prep.pieces[0])
+                .unwrap()
+                .0
+                .id(),
+            world_prep
+                .get::<Mesh3d>(body_prep_b.pieces[0])
+                .unwrap()
+                .0
+                .id(),
         );
 
         // 3. Verify worker skips non-cloth meshes when cached_mesh_keys is populated.
@@ -10960,7 +11003,10 @@ mod m1_tests {
         ));
         assert!(matches!(
             prepared_cached.parts[0].pieces[1],
-            PreparedPiece::Built { cache_key: None, .. }
+            PreparedPiece::Built {
+                cache_key: None,
+                ..
+            }
         ));
         assert!(matches!(
             prepared_cached.parts[1].pieces[0],
@@ -10969,8 +11015,7 @@ mod m1_tests {
 
         // 4. Verify OutfitMeshCache caches BoundCloth on synchronous calls.
         let mut sync_cache = OutfitMeshCache::default();
-        let mut sync_lib =
-            viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        let mut sync_lib = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
         let cloth_assets_1 = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
                 world.resource_scope(|_world, mut images: Mut<Assets<Image>>| {
@@ -11015,10 +11060,7 @@ mod m1_tests {
             })
         });
         assert_eq!(sync_cache.cloth_len(), 1);
-        assert_eq!(
-            cloth_assets_1.cloth[0].cloth,
-            cloth_assets_2.cloth[0].cloth
-        );
+        assert_eq!(cloth_assets_1.cloth[0].cloth, cloth_assets_2.cloth[0].cloth);
 
         // The player's models made on a worker dress into the same meshes and
         // cloth as ones built here, and only the cloth mesh is built here.
@@ -11042,7 +11084,11 @@ mod m1_tests {
                 look.skin_palette,
                 &look.dyes,
                 &look.face,
-                Some(if made_models.is_empty() { models } else { &made_models }),
+                Some(if made_models.is_empty() {
+                    models
+                } else {
+                    &made_models
+                }),
                 &mut sync_lib,
                 &mut cache,
                 &mut meshes,
@@ -11054,7 +11100,11 @@ mod m1_tests {
         let (here, _, here_meshes) = dress(PreparedModels::default(), &look.prefetched_models);
         let (ahead, handed, ahead_meshes) = dress(made, &Default::default());
         assert_eq!(ahead_meshes.len(), here_meshes.len());
-        assert_eq!(ahead_meshes.len() - handed, 1, "only the cloth mesh is left");
+        assert_eq!(
+            ahead_meshes.len() - handed,
+            1,
+            "only the cloth mesh is left"
+        );
         assert_eq!(ahead.cloth_inverse_binds, here.cloth_inverse_binds);
         assert_eq!(ahead.cloth.len(), 1);
         assert_eq!(ahead.cloth[0].joints, here.cloth[0].joints);
@@ -11128,7 +11178,12 @@ mod m1_tests {
         let (cloth_model, clo) = make_cloth_84_fixture(48);
         let chest_model = make_grid_mesh(
             "chest_heavy",
-            vec!["Root".into(), "Chest".into(), "Pelvis".into(), "Neck".into()],
+            vec![
+                "Root".into(),
+                "Chest".into(),
+                "Pelvis".into(),
+                "Neck".into(),
+            ],
             36,
             36,
             0,
@@ -11140,13 +11195,8 @@ mod m1_tests {
             24,
             0,
         );
-        let head_model = make_grid_mesh(
-            "head_heavy",
-            vec!["Head".into(), "Neck1".into()],
-            24,
-            24,
-            5,
-        );
+        let head_model =
+            make_grid_mesh("head_heavy", vec!["Head".into(), "Neck1".into()], 24, 24, 5);
 
         let chest_path = "/resources/art/dynamic/chest/heavy_a01.gr2".to_string();
         let legs_path = "/resources/art/dynamic/leg/heavy_a01.gr2".to_string();
@@ -11252,7 +11302,8 @@ mod m1_tests {
         let mut game_leg = make_test_game();
         let mut lib_leg = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
         let mut cache_leg = OutfitMeshCache::default();
-        let mut sets_leg = std::collections::HashMap::from([("bmn".to_string(), Some(set.clone()))]);
+        let mut sets_leg =
+            std::collections::HashMap::from([("bmn".to_string(), Some(set.clone()))]);
         let mut clip_names = None;
         let mut placed_leg = vec![];
         let mut aliases_leg = std::collections::HashMap::new();
@@ -11346,7 +11397,8 @@ mod m1_tests {
 
         // Measure cache-hit repeat NPC.
         let cached_keys = cache_prep.mesh_keys();
-        let prepared_warm = prepare_npc_geometry_with_set(&install, &look, set.clone(), &cached_keys);
+        let prepared_warm =
+            prepare_npc_geometry_with_set(&install, &look, set.clone(), &cached_keys);
         let spawner_warm = Spawner {
             name: "spn_bench_2".into(),
             position: [20.0, 0.0, 0.0],
@@ -11636,17 +11688,18 @@ mod m1_tests {
                 .iter()
                 .map(|(p, d, z)| (tor_vfs::hash::file_hash(p), *d, *z))
                 .collect();
-            std::fs::write(dir.join("Assets/main_test_1.tor"), tor_vfs::myp::build(&built))
-                .unwrap();
+            std::fs::write(
+                dir.join("Assets/main_test_1.tor"),
+                tor_vfs::myp::build(&built),
+            )
+            .unwrap();
             let mut install = tor_vfs::Install::open(dir).unwrap();
             install.set_override_dir(None);
             install
         }
 
-        let base_tmp = std::env::temp_dir().join(format!(
-            "openhero-hair-skinb-{}",
-            std::process::id()
-        ));
+        let base_tmp =
+            std::env::temp_dir().join(format!("openhero-hair-skinb-{}", std::process::id()));
         let worker_dir = base_tmp.join("worker");
         let main_dir = base_tmp.join("main");
         let _ = std::fs::remove_dir_all(&base_tmp);
@@ -11733,8 +11786,7 @@ mod m1_tests {
                                      part: &Part,
                                      prepared: Vec<viewer::materials::PreparedSkin>|
          -> Vec<u8> {
-            let mut lib =
-                viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+            let mut lib = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
             lib.add_prepared(prepared);
             let mut materials = Assets::<StandardMaterial>::default();
             let mut images = Assets::<Image>::default();
@@ -11865,7 +11917,8 @@ mod m1_tests {
             out
         }
 
-        let dir = std::env::temp_dir().join(format!("openhero-twilek-lekku-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("openhero-twilek-lekku-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("resources/art")).unwrap();
         let twilek_mat = b"<Material><Derived>Garment</Derived><AlphaMode>None</AlphaMode>\
@@ -11874,7 +11927,11 @@ mod m1_tests {
             <input><semantic>PaletteMap</semantic><type>texture</type><value>\\art\\twilek_pal</value></input>\
             <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\\art\\twilek_pm</value></input>\
             </Material>";
-        std::fs::write(dir.join("resources/art/hair_twilek_non_a03.mat"), twilek_mat).unwrap();
+        std::fs::write(
+            dir.join("resources/art/hair_twilek_non_a03.mat"),
+            twilek_mat,
+        )
+        .unwrap();
         std::fs::write(dir.join("resources/art/band_plain.mat"), twilek_mat).unwrap();
         std::fs::write(
             dir.join("resources/art/twilek_d.dds"),
@@ -11993,15 +12050,27 @@ mod m1_tests {
             skeleton: vec![],
             attachments: vec![],
         };
-        assert!(viewer::model::skinned_gpu_with_compiled(&empty_model, &compiled, &Default::default()).is_empty());
+        assert!(
+            viewer::model::skinned_gpu_with_compiled(&empty_model, &compiled, &Default::default())
+                .is_empty()
+        );
 
         // All-unweighted mesh must be skipped by both skinned_with and skinned_gpu_with_compiled
         let mut all_unweighted = make_grid_mesh("unweighted", vec!["Root".into()], 4, 4, 0);
         for v in &mut all_unweighted.meshes[0].vertices {
             v.weights = [0.0; 4];
         }
-        assert!(viewer::model::skinned_with(&all_unweighted, &skeleton, &Default::default()).is_empty());
-        assert!(viewer::model::skinned_gpu_with_compiled(&all_unweighted, &compiled, &Default::default()).is_empty());
+        assert!(
+            viewer::model::skinned_with(&all_unweighted, &skeleton, &Default::default()).is_empty()
+        );
+        assert!(
+            viewer::model::skinned_gpu_with_compiled(
+                &all_unweighted,
+                &compiled,
+                &Default::default()
+            )
+            .is_empty()
+        );
 
         // >= 1024 bone indices (overflow path beyond [u64; 16]) + partial unweighted vertices + UV_1 / UV_2
         let bone_names = vec![
@@ -12039,7 +12108,11 @@ mod m1_tests {
         for (c, g) in cpu.iter().zip(&gpu) {
             assert_meshes_bit_identical(&c.mesh, &g.mesh);
             assert!(g.mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
-            assert!(g.mesh.attribute(viewer::animated_uv::ATTRIBUTE_UV_2).is_some());
+            assert!(
+                g.mesh
+                    .attribute(viewer::animated_uv::ATTRIBUTE_UV_2)
+                    .is_some()
+            );
             let Some(bevy::mesh::VertexAttributeValues::Uint16x4(ji)) =
                 g.mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
             else {
@@ -12081,61 +12154,77 @@ mod m1_tests {
         let mut sched_b = Schedule::default();
         sched_b.add_systems(bind_skins);
 
-        let spawn_body = |world: &mut World, set: &std::sync::Arc<AnimationSet>, extra_cloth: usize| -> Entity {
-            let piece = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
-            let joints: Vec<Entity> = (0..set.skeleton.skeleton.len() + extra_cloth)
-                .map(|_| world.spawn((Transform::IDENTITY, Visibility::Inherited, GlobalTransform::IDENTITY)).id())
-                .collect();
-            let mut inverse_bind = set.base_inverse_binds.clone();
-            inverse_bind.resize(set.base_inverse_binds.len() + extra_cloth, bevy::math::Mat4::IDENTITY);
-            let root = world.spawn((Transform::IDENTITY, Visibility::Inherited)).id();
-            world.entity_mut(root).insert(SkinnedBody {
-                set: set.clone(),
-                joints: joints.clone(),
-                active_joints: joints.into_iter().enumerate().collect(),
-                helper_joint: None,
-                pieces: vec![piece],
-                speaks: false,
-                body_type: "bmn".into(),
-                spawner: None,
-                weights: idle_weights(),
-                phase: 0.0,
-                aim: 0.0,
-                cutscene_anim: Default::default(),
-                weapon: None,
-                weapon_color: None,
-                muzzle: None,
-                next_offhand_muzzle: false,
-                weapon_attachments: vec![],
-                weapon_homes: vec![],
-                stowed: false,
-                stow_wait: 0.0,
-                melee_pieces: vec![],
-                ranged_pieces: vec![],
-                weapon_drawn: false,
-                melee_sound_type: None,
-                melee_offhand_sound_type: None,
-                ranged_sound_type: None,
-                ranged_offhand_sound_type: None,
-                placement: Transform::IDENTITY,
-                head_pieces: vec![],
-                helmet_pieces: vec![],
-                helmet_hidden: false,
-                look_at_target: None,
-                look_at_yaw: 0.0,
-                look_at_pitch: 0.0,
-                inverse_bind,
-                cloth: vec![],
-                snap_cloth_only: false,
-                cloth_skipped_secs: 0.0,
-                scratch: Default::default(),
-                posed_once: false,
-                shadow_culled: false,
-                last_reported_weapon: None,
-                last_aabb: None,
-            });
-            piece
-        };
+        let spawn_body =
+            |world: &mut World, set: &std::sync::Arc<AnimationSet>, extra_cloth: usize| -> Entity {
+                let piece = world
+                    .spawn((Transform::IDENTITY, Visibility::Inherited))
+                    .id();
+                let joints: Vec<Entity> = (0..set.skeleton.skeleton.len() + extra_cloth)
+                    .map(|_| {
+                        world
+                            .spawn((
+                                Transform::IDENTITY,
+                                Visibility::Inherited,
+                                GlobalTransform::IDENTITY,
+                            ))
+                            .id()
+                    })
+                    .collect();
+                let mut inverse_bind = set.base_inverse_binds.clone();
+                inverse_bind.resize(
+                    set.base_inverse_binds.len() + extra_cloth,
+                    bevy::math::Mat4::IDENTITY,
+                );
+                let root = world
+                    .spawn((Transform::IDENTITY, Visibility::Inherited))
+                    .id();
+                world.entity_mut(root).insert(SkinnedBody {
+                    set: set.clone(),
+                    joints: joints.clone(),
+                    active_joints: joints.into_iter().enumerate().collect(),
+                    helper_joint: None,
+                    pieces: vec![piece],
+                    speaks: false,
+                    body_type: "bmn".into(),
+                    spawner: None,
+                    weights: idle_weights(),
+                    phase: 0.0,
+                    aim: 0.0,
+                    cutscene_anim: Default::default(),
+                    weapon: None,
+                    weapon_color: None,
+                    muzzle: None,
+                    next_offhand_muzzle: false,
+                    weapon_attachments: vec![],
+                    weapon_homes: vec![],
+                    stowed: false,
+                    stow_wait: 0.0,
+                    melee_pieces: vec![],
+                    ranged_pieces: vec![],
+                    weapon_drawn: false,
+                    melee_sound_type: None,
+                    melee_offhand_sound_type: None,
+                    ranged_sound_type: None,
+                    ranged_offhand_sound_type: None,
+                    placement: Transform::IDENTITY,
+                    head_pieces: vec![],
+                    helmet_pieces: vec![],
+                    helmet_hidden: false,
+                    look_at_target: None,
+                    look_at_yaw: 0.0,
+                    look_at_pitch: 0.0,
+                    inverse_bind,
+                    cloth: vec![],
+                    snap_cloth_only: false,
+                    cloth_skipped_secs: 0.0,
+                    scratch: Default::default(),
+                    posed_once: false,
+                    shadow_culled: false,
+                    last_reported_weapon: None,
+                    last_aabb: None,
+                });
+                piece
+            };
 
         for cycle in 0..32 {
             let set = make_test_animation_set(make_test_skeleton());
@@ -12148,19 +12237,54 @@ mod m1_tests {
             sched_b.run(&mut world_b);
             world_b.flush();
 
-            let h_a1 = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_a1).unwrap().inverse_bindposes.clone();
-            let h_a2 = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_a2).unwrap().inverse_bindposes.clone();
-            let h_ac = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_ac).unwrap().inverse_bindposes.clone();
-            let h_b1 = world_b.get::<bevy::mesh::skinning::SkinnedMesh>(p_b1).unwrap().inverse_bindposes.clone();
+            let h_a1 = world_a
+                .get::<bevy::mesh::skinning::SkinnedMesh>(p_a1)
+                .unwrap()
+                .inverse_bindposes
+                .clone();
+            let h_a2 = world_a
+                .get::<bevy::mesh::skinning::SkinnedMesh>(p_a2)
+                .unwrap()
+                .inverse_bindposes
+                .clone();
+            let h_ac = world_a
+                .get::<bevy::mesh::skinning::SkinnedMesh>(p_ac)
+                .unwrap()
+                .inverse_bindposes
+                .clone();
+            let h_b1 = world_b
+                .get::<bevy::mesh::skinning::SkinnedMesh>(p_b1)
+                .unwrap()
+                .inverse_bindposes
+                .clone();
 
-            assert_eq!(h_a1.id(), h_a2.id(), "cycle {cycle}: non-cloth handles must match in world_a");
-            assert_ne!(h_a1.id(), h_ac.id(), "cycle {cycle}: cloth body must not share non-cloth bindposes");
+            assert_eq!(
+                h_a1.id(),
+                h_a2.id(),
+                "cycle {cycle}: non-cloth handles must match in world_a"
+            );
+            assert_ne!(
+                h_a1.id(),
+                h_ac.id(),
+                "cycle {cycle}: cloth body must not share non-cloth bindposes"
+            );
             {
-                let assets_a = world_a.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
-                let assets_b = world_b.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
-                assert_eq!(assets_a.get(h_a1.id()).unwrap().len(), set.base_inverse_binds.len());
-                assert_eq!(assets_a.get(h_ac.id()).unwrap().len(), set.base_inverse_binds.len() + 84);
-                assert_eq!(assets_b.get(h_b1.id()).unwrap().len(), set.base_inverse_binds.len());
+                let assets_a =
+                    world_a.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+                let assets_b =
+                    world_b.resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+                assert_eq!(
+                    assets_a.get(h_a1.id()).unwrap().len(),
+                    set.base_inverse_binds.len()
+                );
+                assert_eq!(
+                    assets_a.get(h_ac.id()).unwrap().len(),
+                    set.base_inverse_binds.len() + 84
+                );
+                assert_eq!(
+                    assets_b.get(h_b1.id()).unwrap().len(),
+                    set.base_inverse_binds.len()
+                );
             }
 
             if cycle % 2 == 0 {
@@ -12170,7 +12294,11 @@ mod m1_tests {
                 let p_a3 = spawn_body(&mut world_a, &set, 0);
                 sched_a.run(&mut world_a);
                 world_a.flush();
-                let h_a3 = world_a.get::<bevy::mesh::skinning::SkinnedMesh>(p_a3).unwrap().inverse_bindposes.clone();
+                let h_a3 = world_a
+                    .get::<bevy::mesh::skinning::SkinnedMesh>(p_a3)
+                    .unwrap()
+                    .inverse_bindposes
+                    .clone();
                 assert_ne!(h_a3.id(), h_a1.id());
                 assert!(
                     world_a
@@ -12261,17 +12389,18 @@ mod m1_tests {
                 .iter()
                 .map(|(p, d, z)| (tor_vfs::hash::file_hash(p), *d, *z))
                 .collect();
-            std::fs::write(dir.join("Assets/main_test_1.tor"), tor_vfs::myp::build(&built))
-                .unwrap();
+            std::fs::write(
+                dir.join("Assets/main_test_1.tor"),
+                tor_vfs::myp::build(&built),
+            )
+            .unwrap();
             let mut install = tor_vfs::Install::open(dir).unwrap();
             install.set_override_dir(None);
             install
         }
 
-        let base_tmp = std::env::temp_dir().join(format!(
-            "openhero-look-skins-all-{}",
-            std::process::id()
-        ));
+        let base_tmp =
+            std::env::temp_dir().join(format!("openhero-look-skins-all-{}", std::process::id()));
         let worker_dir = base_tmp.join("worker");
         let main_dir = base_tmp.join("main");
         let _ = std::fs::remove_dir_all(&base_tmp);
@@ -12373,7 +12502,11 @@ mod m1_tests {
         };
 
         let skins = prepare_look_skins(&install_worker, &look);
-        assert_eq!(skins.len(), 3, "expected head, hand, and chest bare-skin PreparedSkins");
+        assert_eq!(
+            skins.len(),
+            3,
+            "expected head, hand, and chest bare-skin PreparedSkins"
+        );
 
         let mut lib_worker_ref =
             viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
@@ -12456,8 +12589,13 @@ mod m1_tests {
                     .data
                     .as_ref()
                     .unwrap();
-                assert_eq!(b_ref, b_prep, "part {part_idx} group {group:?} diffuse must hit PreparedSkin");
-                if let (Some(n_ref), Some(n_prep)) = (&mat_ref.normal_map_texture, &mat_prep.normal_map_texture) {
+                assert_eq!(
+                    b_ref, b_prep,
+                    "part {part_idx} group {group:?} diffuse must hit PreparedSkin"
+                );
+                if let (Some(n_ref), Some(n_prep)) =
+                    (&mat_ref.normal_map_texture, &mat_prep.normal_map_texture)
+                {
                     assert_eq!(
                         imgs_ref.get(n_ref).unwrap().data,
                         imgs_prep.get(n_prep).unwrap().data,
@@ -12483,7 +12621,11 @@ mod m1_tests {
 
         // Driven without DrawnForShow outside conversation and not in combat: saber_blades extinguishes, holster_weapons skips.
         assert!(!driven_saber_lit(Stance::Normal, false, false));
-        assert!(driven_saber_lit(Stance::Combat(Weapon::Saber), false, false));
+        assert!(driven_saber_lit(
+            Stance::Combat(Weapon::Saber),
+            false,
+            false
+        ));
         assert!(!holster_owns_body(true, false));
 
         // Driven during conversation: holster_weapons owns it (saber_blades returns early on game.talk.is_some()).
@@ -12876,8 +13018,8 @@ mod m1_tests {
 
     #[test]
     fn combat_head_turning_converges_in_two_seconds() {
-        use swtor_world::clipset::Weapon;
         use swtor_physics::driver::{CombatParameters, Driver, Motion, Sets};
+        use swtor_world::clipset::Weapon;
 
         let skel = make_test_skeleton();
         let set = make_test_animation_set(skel);
@@ -12977,13 +13119,10 @@ mod m1_tests {
 
     #[test]
     fn stance_change_after_idle_blends_from_last_idle_pose() {
-        use swtor_world::clipset::Weapon;
         use swtor_physics::driver::Motion;
+        use swtor_world::clipset::Weapon;
 
-        let tmp = std::env::temp_dir().join(format!(
-            "openhero_oh05_test_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("openhero_oh05_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(tmp.join("Assets"));
         let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
 
@@ -13050,13 +13189,11 @@ mod m1_tests {
 
     #[test]
     fn death_without_clip_activates_driven_layers() {
-        use swtor_world::clipset::Weapon;
         use swtor_physics::driver::{Motion, Request, Sets};
+        use swtor_world::clipset::Weapon;
 
-        let tmp = std::env::temp_dir().join(format!(
-            "openhero_oh12_death_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("openhero_oh12_death_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(tmp.join("Assets"));
         let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
 
@@ -13075,7 +13212,14 @@ mod m1_tests {
             &empty_sets,
             &none,
         );
-        let _ = drv.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set);
+        let _ = drv.step(
+            1.0 / 60.0,
+            Motion::default(),
+            None,
+            &mut bank,
+            &install,
+            &set,
+        );
         assert!(
             drv.has_active_layers(),
             "body with no death clip must still activate driven pose path for ragdoll"
@@ -13086,13 +13230,11 @@ mod m1_tests {
 
     #[test]
     fn idle_fighter_with_facial_expression_activates_driven_layers() {
-        use swtor_world::clipset::Weapon;
         use swtor_physics::driver::Motion;
+        use swtor_world::clipset::Weapon;
 
-        let tmp = std::env::temp_dir().join(format!(
-            "openhero_oh12_facial_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("openhero_oh12_facial_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(tmp.join("Assets"));
         let install = tor_vfs::Install::open(&tmp).expect("empty temp install must open");
 
@@ -13102,7 +13244,14 @@ mod m1_tests {
         let mut drv = driven::Driven::new_for_test(&set, Weapon::Rifle, 2);
 
         drv.driver.trigger_hit_flinch(0.5);
-        let _ = drv.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set);
+        let _ = drv.step(
+            1.0 / 60.0,
+            Motion::default(),
+            None,
+            &mut bank,
+            &install,
+            &set,
+        );
         assert!(
             drv.has_active_layers(),
             "idle fighter with facial expression must activate driven pose path"
@@ -13114,8 +13263,8 @@ mod m1_tests {
     #[test]
     fn two_skeletons_with_same_folder_keep_own_stance_sets_and_clips() {
         use fmt_swtor::gr2::{Bone, Bounds, Kind, Model};
-        use swtor_world::clipset::Weapon;
         use swtor_physics::driver::Motion;
+        use swtor_world::clipset::Weapon;
 
         let tmp = std::env::temp_dir().join(format!(
             "openhero_oh13_skel_key_test_{}",
@@ -13199,8 +13348,22 @@ mod m1_tests {
         drv_a.ask(driven::Ask::Fight, &mut bank, &install, &set_a);
         drv_b.ask(driven::Ask::Fight, &mut bank, &install, &set_b);
 
-        let out_a = drv_a.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set_a);
-        let out_b = drv_b.step(1.0 / 60.0, Motion::default(), None, &mut bank, &install, &set_b);
+        let out_a = drv_a.step(
+            1.0 / 60.0,
+            Motion::default(),
+            None,
+            &mut bank,
+            &install,
+            &set_a,
+        );
+        let out_b = drv_b.step(
+            1.0 / 60.0,
+            Motion::default(),
+            None,
+            &mut bank,
+            &install,
+            &set_b,
+        );
         assert_eq!(out_a.skeleton.skeleton.len(), skel_a.skeleton.len());
         assert_eq!(out_b.skeleton.skeleton.len(), skel_b.skeleton.len());
 
@@ -13274,8 +13437,15 @@ mod m1_tests {
         };
         let amb_look = dedup_look(&mut game, &ambient_a, &outfit, true, &placed, &mut aliases)
             .expect("first ambient spawner spawns");
-        placed.push((amb_look, Vec3::from(ambient_a.position), ambient_a.name.clone()));
+        placed.push((
+            amb_look,
+            Vec3::from(ambient_a.position),
+            ambient_a.name.clone(),
+        ));
         assert!(dedup_look(&mut game, &ambient_b, &outfit, true, &placed, &mut aliases).is_none());
-        assert_eq!(aliases.get("ambient_2").map(String::as_str), Some("ambient_1"));
+        assert_eq!(
+            aliases.get("ambient_2").map(String::as_str),
+            Some("ambient_1")
+        );
     }
 }

@@ -150,7 +150,12 @@ impl Default for CreatureMesh {
 #[derive(Resource, Default)]
 struct UpgradedCreatures(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            u32,
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<CreatureMaterial>,
     >,
 );
@@ -176,7 +181,10 @@ impl Plugin for CreaturePlugin {
 
 fn upgrade_creature_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &CreatureMesh), crate::upgrades::Rebuild<CreatureMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &CreatureMesh),
+        crate::upgrades::Rebuild<CreatureMesh>,
+    >,
     room_lights: Query<&RoomLighting>,
     disable_self: Query<&DisableSelfShadowing>,
     shadow_ids: Query<&ShadowId>,

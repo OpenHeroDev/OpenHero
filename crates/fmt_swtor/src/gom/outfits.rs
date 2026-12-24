@@ -290,7 +290,10 @@ pub fn parse_collections(items_proto: &Fields, categories_proto: &Fields) -> Col
     let mut set_categories: HashMap<u64, Vec<u64>> = HashMap::new();
     for cat in &categories {
         for &set_id in &cat.set_ids {
-            set_categories.entry(set_id).or_default().push(cat.category_id);
+            set_categories
+                .entry(set_id)
+                .or_default()
+                .push(cat.category_id);
         }
     }
     CollectionData {
@@ -777,10 +780,7 @@ mod tests {
                     Value::Object(vec![
                         f(ITM_APP_COLOR_ID, Value::Int(100)),
                         f(ITM_APP_COLOR_BIT_INDEX, Value::Int(1)),
-                        f(
-                            ITM_APP_COLOR_DEF_WEAPON_COLOR,
-                            Value::Str("RED".into()),
-                        ),
+                        f(ITM_APP_COLOR_DEF_WEAPON_COLOR, Value::Str("RED".into())),
                     ]),
                     Value::Object(vec![
                         f(ITM_APP_COLOR_ID, Value::Int(200)),
@@ -841,13 +841,11 @@ mod tests {
 
         let rows = parse_background_table(&proto);
         assert_eq!(
-            find_background(&rows, "jedi_knight", "zabrak")
-                .and_then(|r| r.female_pcs),
+            find_background(&rows, "jedi_knight", "zabrak").and_then(|r| r.female_pcs),
             Some(11)
         );
         assert_eq!(
-            find_background(&rows, "sith_warrior", "zabrak")
-                .and_then(|r| r.male_pcs),
+            find_background(&rows, "sith_warrior", "zabrak").and_then(|r| r.male_pcs),
             Some(20)
         );
     }

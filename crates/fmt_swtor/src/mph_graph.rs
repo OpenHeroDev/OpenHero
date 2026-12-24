@@ -58,7 +58,10 @@ pub enum Node {
         weights: Vec<f32>,
     },
     /// A blend over children placed at values of `input`.
-    Value { input: u32, children: Vec<(u32, f32)> },
+    Value {
+        input: u32,
+        children: Vec<(u32, f32)>,
+    },
     /// A clip, by its record index in the clip chunk.
     Clip { record: u32 },
     /// A two-way blend weighted by `weight`.
@@ -224,10 +227,12 @@ impl Graph {
     /// The id of the control parameter called `name` (`input_EnemyQuadrant`,
     /// `ImpactDirection`).
     pub fn control(&self, name: &str) -> Option<u32> {
-        self.nodes.iter().position(|n| {
-            matches!(n, Node::Control { name: own, .. } if own.eq_ignore_ascii_case(name))
-        })
-        .map(|i| i as u32)
+        self.nodes
+            .iter()
+            .position(
+                |n| matches!(n, Node::Control { name: own, .. } if own.eq_ignore_ascii_case(name)),
+            )
+            .map(|i| i as u32)
     }
 
     /// The value a node gives: a control parameter's input or default, or
@@ -299,7 +304,9 @@ impl Graph {
                     }
                     let index = match input {
                         Some(input) => {
-                            let v = self.value(*input, inputs).ok_or(WalkError::Broken(*input))?;
+                            let v = self
+                                .value(*input, inputs)
+                                .ok_or(WalkError::Broken(*input))?;
                             (v.round() as i64 - 1).clamp(0, children.len() as i64 - 1) as usize
                         }
                         None => {
@@ -312,7 +319,9 @@ impl Graph {
                     children[index]
                 }
                 Node::Value { input, children } => {
-                    let v = self.value(*input, inputs).ok_or(WalkError::Broken(*input))?;
+                    let v = self
+                        .value(*input, inputs)
+                        .ok_or(WalkError::Broken(*input))?;
                     children
                         .iter()
                         .min_by(|a, b| (a.1 - v).abs().total_cmp(&(b.1 - v).abs()))
@@ -337,7 +346,12 @@ impl Graph {
                 Node::Control { .. } | Node::Operator { .. } => {
                     return Err(WalkError::Broken(id));
                 }
-                Node::Other(kind) => return Err(WalkError::Unread { node: id, kind: *kind }),
+                Node::Other(kind) => {
+                    return Err(WalkError::Unread {
+                        node: id,
+                        kind: *kind,
+                    });
+                }
             };
         }
         Err(WalkError::Broken(id))

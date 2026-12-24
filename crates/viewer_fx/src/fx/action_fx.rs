@@ -8,10 +8,10 @@
 use bevy::prelude::*;
 use play::EntityId;
 
-use viewer_bodies::{Body, SkinnedBody};
 pub use viewer_bodies::fx::{
     ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events,
 };
+use viewer_bodies::{Body, SkinnedBody};
 
 #[derive(Component)]
 pub struct ActionTelegraphEmitter {
@@ -58,10 +58,7 @@ pub struct ActionFxAssets {
 }
 
 impl ActionFxAssets {
-    fn new(
-        meshes: &mut Assets<Mesh>,
-        materials: &mut Assets<StandardMaterial>,
-    ) -> Self {
+    fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> Self {
         let spark_mesh = meshes.add(Cuboid::new(0.025, 0.025, 0.22));
         let ring_mesh = meshes.add(Torus::new(0.04, 0.42));
         let mk_mat = |materials: &mut Assets<StandardMaterial>, color: Color| {
@@ -136,7 +133,9 @@ fn spawn_spark(
     scale: Vec3,
 ) {
     let rot = if vel.length_squared() > 1e-5 {
-        Transform::IDENTITY.looking_to(vel.normalize(), Vec3::Y).rotation
+        Transform::IDENTITY
+            .looking_to(vel.normalize(), Vec3::Y)
+            .rotation
     } else {
         Quat::IDENTITY
     };
@@ -190,7 +189,8 @@ pub fn step_action_fx(
         }
     }
 
-    let assets = assets_cache.get_or_insert_with(|| ActionFxAssets::new(&mut meshes, &mut materials));
+    let assets =
+        assets_cache.get_or_insert_with(|| ActionFxAssets::new(&mut meshes, &mut materials));
 
     // 1. Process queued triggers when Action Mode is active.
     if action_enabled && let Some(game) = game.as_ref() {
@@ -210,18 +210,12 @@ pub fn step_action_fx(
                     ) else {
                         continue;
                     };
-                    let atk_pos = actor_anchor_pos(
-                        attacker,
-                        &bodies,
-                        &places,
-                        &["vfx_chest", "Chest"],
-                        1.25,
-                    )
-                    .map(|(_, p)| p)
-                    .unwrap_or(def_pos + Vec3::Z);
+                    let atk_pos =
+                        actor_anchor_pos(attacker, &bodies, &places, &["vfx_chest", "Chest"], 1.25)
+                            .map(|(_, p)| p)
+                            .unwrap_or(def_pos + Vec3::Z);
                     let toward_atk = (atk_pos - def_pos).xz().normalize_or_zero();
-                    let clash_pos =
-                        def_pos + Vec3::new(toward_atk.x, 0.0, toward_atk.y) * 0.35;
+                    let clash_pos = def_pos + Vec3::new(toward_atk.x, 0.0, toward_atk.y) * 0.35;
 
                     let count = if perfect { 20 } else { 10 };
                     let mat = if perfect {
@@ -296,9 +290,7 @@ pub fn step_action_fx(
                     kind,
                     until_ms,
                 } => {
-                    if let Some((_, mut em)) =
-                        emitters.iter_mut().find(|(_, e)| e.who == who)
-                    {
+                    if let Some((_, mut em)) = emitters.iter_mut().find(|(_, e)| e.who == who) {
                         em.kind = kind;
                         em.until_ms = until_ms;
                     } else {
@@ -319,13 +311,9 @@ pub fn step_action_fx(
                     }
                 }
                 ActionFxTrigger::BreakFreeBurst { who } => {
-                    let Some((_, pos)) = actor_anchor_pos(
-                        who,
-                        &bodies,
-                        &places,
-                        &["vfx_chest", "Chest"],
-                        1.15,
-                    ) else {
+                    let Some((_, pos)) =
+                        actor_anchor_pos(who, &bodies, &places, &["vfx_chest", "Chest"], 1.15)
+                    else {
                         continue;
                     };
                     for _ in 0..24 {
@@ -391,8 +379,7 @@ pub fn step_action_fx(
                 }
                 ActionTelegraphKind::RedSparks => &["vfx_chest", "Chest", "Head"],
             };
-            let Some((_, anchor)) =
-                actor_anchor_pos(em.who, &bodies, &places, bone_names, 1.35)
+            let Some((_, anchor)) = actor_anchor_pos(em.who, &bodies, &places, bone_names, 1.35)
             else {
                 continue;
             };

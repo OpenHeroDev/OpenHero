@@ -157,7 +157,11 @@ fn script_has_trigger_actions(script: &Script) -> bool {
         "On Phase Needs Continue",
     ]
     .iter()
-    .any(|ev| script.event_named(ev).is_some_and(|e| !e.actions.is_empty()))
+    .any(|ev| {
+        script
+            .event_named(ev)
+            .is_some_and(|e| !e.actions.is_empty())
+    })
 }
 
 /// Checks and records `hydTriggerBlock` cooldown for `(volume_idx, event_name, actor)`.
@@ -178,7 +182,9 @@ fn trigger_ready_and_arm(
     let scope_key = match tb.deactivate_for {
         hydra::DeactivateFor::Instigator => actor.to_ascii_lowercase(),
         hydra::DeactivateFor::Group => "group".to_string(),
-        hydra::DeactivateFor::Everyone | hydra::DeactivateFor::Uninitialized | hydra::DeactivateFor::Other(_) => {
+        hydra::DeactivateFor::Everyone
+        | hydra::DeactivateFor::Uninitialized
+        | hydra::DeactivateFor::Other(_) => {
             if tb.deactivate_for_instigator_only {
                 actor.to_ascii_lowercase()
             } else {
@@ -310,28 +316,23 @@ fn build_phase_gateways(
                 || p.implicitly_phased_area_id == Some(dest)
                 || p.exit_map_note_id == Some(note.id)
         });
-        let (
-            always_enter,
-            required_level,
-            class_requirements,
-            access_quest_ids,
-            hydra_lock_pass,
-        ) = match matched_phs {
-            Some(p) => {
-                let mut quests = p.access_quests.clone();
-                quests.extend(&p.normal_mode_access_quests);
-                quests.extend(&p.solo_mode_access_quests);
-                quests.extend(&p.only_solo_mode_access_quests);
-                (
-                    p.always_enter,
-                    p.required_level.and_then(|l| u8::try_from(l).ok()),
-                    p.required_classes.clone(),
-                    quests,
-                    p.hydra_lock_pass,
-                )
-            }
-            None => (true, None, Vec::new(), Vec::new(), false),
-        };
+        let (always_enter, required_level, class_requirements, access_quest_ids, hydra_lock_pass) =
+            match matched_phs {
+                Some(p) => {
+                    let mut quests = p.access_quests.clone();
+                    quests.extend(&p.normal_mode_access_quests);
+                    quests.extend(&p.solo_mode_access_quests);
+                    quests.extend(&p.only_solo_mode_access_quests);
+                    (
+                        p.always_enter,
+                        p.required_level.and_then(|l| u8::try_from(l).ok()),
+                        p.required_classes.clone(),
+                        quests,
+                        p.hydra_lock_pass,
+                    )
+                }
+                None => (true, None, Vec::new(), Vec::new(), false),
+            };
         out.push(PhaseGateway {
             name,
             dest_area,
@@ -571,10 +572,7 @@ pub fn walk_into_triggers(
                 &game.world.quests,
                 &|cid| {
                     swtor_combat_data::conditions::evaluate_by_id(
-                        &install.0,
-                        &catalog.0,
-                        cid,
-                        &pctx,
+                        &install.0, &catalog.0, cid, &pctx,
                     )
                 },
             );
@@ -615,7 +613,10 @@ pub fn walk_into_triggers(
     ) {
         let gw = &triggers.gateways[idx];
         if gw.eligible {
-            info!("area triggers: phase gateway {} -> {}", gw.name, gw.dest_area);
+            info!(
+                "area triggers: phase gateway {} -> {}",
+                gw.name, gw.dest_area
+            );
             crate::area_exits::ask_trip(crate::area_exits::Trip {
                 area: gw.dest_area.clone(),
                 path: None,
@@ -626,7 +627,10 @@ pub fn walk_into_triggers(
                 .ineligible_reason
                 .as_deref()
                 .unwrap_or("Phase requirements not met");
-            info!("area triggers: blocked phase gateway {} ({reason})", gw.name);
+            info!(
+                "area triggers: blocked phase gateway {} ({reason})",
+                gw.name
+            );
             crate::hydra_runner::push_system_message(reason.to_string());
             game.log.push(reason.to_string());
         }
@@ -644,7 +648,9 @@ pub fn walk_into_triggers(
                         .get(quest_id)
                         .map_or_else(|| format!("{quest_id:016x}"), |m| m.label().to_string());
                     let task = (openhero_state::hooks().task_line)(missions, quest_id, step);
-                    info!("area triggers: granted flashpoint mission {title} at step {step}: {task}");
+                    info!(
+                        "area triggers: granted flashpoint mission {title} at step {step}: {task}"
+                    );
                     game.log.push(format!("New mission: {title}: {task}"));
                 }
                 (openhero_state::hooks().save_quests)(&mut game);
@@ -983,13 +989,7 @@ pub fn walk_into_triggers(
                             self_pos: Some(volume.centre),
                             ..Default::default()
                         };
-                        crate::hydra_runner::enqueue_event(
-                            &script.name,
-                            ev_name,
-                            area,
-                            false,
-                            ctx,
-                        );
+                        crate::hydra_runner::enqueue_event(&script.name, ev_name, area, false, ctx);
                     }
                 }
             }
@@ -1115,10 +1115,7 @@ fn discover_area_phase_scripts(
     let area_u64 = area_id.parse::<u64>().ok();
     let mut prefixes: Vec<String> = Vec::new();
     let mut add_prefix_from = |record: &str| {
-        let rest = record
-            .split_once('.')
-            .map(|(_, r)| r)
-            .unwrap_or(record);
+        let rest = record.split_once('.').map(|(_, r)| r).unwrap_or(record);
         let parts: Vec<&str> = rest.split('.').collect();
         if parts.len() >= 4 {
             let folder = parts[..parts.len() - 1].join(".");
@@ -1220,8 +1217,7 @@ fn discover_area_phase_scripts(
             }
             let lower = name.to_ascii_lowercase();
             let script = hydra::read(&name, &fields.fields);
-            let is_phase_ctrl =
-                lower.contains(".phase.") || lower.ends_with("phase_controller");
+            let is_phase_ctrl = lower.contains(".phase.") || lower.ends_with("phase_controller");
             if (is_phase_ctrl || script.event_named("On Spinup").is_some())
                 && seen.insert(script.name.clone())
             {
@@ -1290,8 +1286,7 @@ fn spin_up_phases(
         state.area_spinups = Some(discovered);
     }
 
-    let volume_names: HashSet<String> =
-        state.volumes.iter().map(|(_, s)| s.name.clone()).collect();
+    let volume_names: HashSet<String> = state.volumes.iter().map(|(_, s)| s.name.clone()).collect();
     let mut play: Option<(String, String, String)> = None;
     let mut queued_phase: Vec<(String, Vec<(String, String)>, Vec<hydra::Action>)> = Vec::new();
     let mut holding = HashSet::new();
@@ -1588,13 +1583,23 @@ mod tests {
             );
         }
         assert_eq!(log.step(quest), Some(8));
-        play("cnv.location.korriban.class.sith_sorcerer.spindrall", &mut log);
+        play(
+            "cnv.location.korriban.class.sith_sorcerer.spindrall",
+            &mut log,
+        );
         assert_eq!(log.step(quest), Some(9));
         assert_eq!(open(HARKUN, &log).1, None, "Harkun waits for the walk in");
 
         let area = swtor_world::areas::ParsedArea::read(&install, KORRIBAN).unwrap();
-        assert!(hydra::area_triggers(&area).iter().any(|t| t.script == SCRIPT));
-        let script = hydra::read(SCRIPT, &catalog.fields_by_name(&install, SCRIPT).unwrap().fields);
+        assert!(
+            hydra::area_triggers(&area)
+                .iter()
+                .any(|t| t.script == SCRIPT)
+        );
+        let script = hydra::read(
+            SCRIPT,
+            &catalog.fields_by_name(&install, SCRIPT).unwrap().fields,
+        );
         let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(false));
         let entered = evaluate_volume_event(&script, "On Enter", &ctx, &missions, false);
         assert_eq!(entered.conversations, [HARKUN]);
@@ -1605,7 +1610,10 @@ mod tests {
 
         assert_eq!(play(HARKUN, &mut log), 477);
         assert_eq!(log.progress(quest), Some(sim::quests::Progress::Done));
-        assert!(log.step(next).is_some(), "The Plight Of The Acolyte is given");
+        assert!(
+            log.step(next).is_some(),
+            "The Plight Of The Acolyte is given"
+        );
         // Walking in again does nothing.
         let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(false));
         let again = evaluate_volume_event(&script, "On Enter", &ctx, &missions, false);
@@ -1669,7 +1677,10 @@ mod tests {
                 groups: vec![
                     Group {
                         conditions: vec![cond_eq("3")],
-                        actions: vec![act("Area Cast", "abl.flashpoint.bolster.buff_for_support_droid")],
+                        actions: vec![act(
+                            "Area Cast",
+                            "abl.flashpoint.bolster.buff_for_support_droid",
+                        )],
                         any: false,
                         ..Default::default()
                     },
@@ -1689,8 +1700,7 @@ mod tests {
             ..Default::default()
         };
         let log = sim::quests::Log::default();
-        let (sets, actions) =
-            collect_phase_actions(&script, "On Enter", &log, Some(true)).unwrap();
+        let (sets, actions) = collect_phase_actions(&script, "On Enter", &log, Some(true)).unwrap();
         assert!(sets.is_empty());
         assert_eq!(actions.len(), 1);
         assert_eq!(
@@ -1727,13 +1737,10 @@ mod tests {
             half: [2.2, 2.0, 2.2],
             yaw_rad: std::f32::consts::PI,
         };
-        let gateways = build_phase_gateways(
-            "4611686198204660000",
-            &[note],
-            &[trigger],
-            &[],
-            &|id| id == "4611686033507370314",
-        );
+        let gateways =
+            build_phase_gateways("4611686198204660000", &[note], &[trigger], &[], &|id| {
+                id == "4611686033507370314"
+            });
         assert_eq!(gateways.len(), 1);
         assert_eq!(gateways[0].dest_area, "4611686033507370314");
 
@@ -1752,7 +1759,8 @@ mod tests {
             step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2660.0]),
             None
         );
-        let fired = step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]);
+        let fired =
+            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]);
         assert_eq!(fired, Some(0));
         // Staying inside does not re-trigger.
         assert_eq!(
@@ -1789,24 +1797,29 @@ mod tests {
             metadata_int: None,
             metadata_id: None,
         };
-        let mut gateways = build_phase_gateways(
-            "1",
-            &[note],
-            &[],
-            &[phs],
-            &|id| id == "4611686033507370314",
-        );
+        let mut gateways =
+            build_phase_gateways("1", &[note], &[], &[phs], &|id| id == "4611686033507370314");
         let mut log = sim::quests::Log::default();
-        assert!(evaluate_gateway_eligibility(&gateways[0], 5, Some(0x1111), &log, &|_| None).is_err());
-        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x9999), &log, &|_| None).is_err());
-        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err());
+        assert!(
+            evaluate_gateway_eligibility(&gateways[0], 5, Some(0x1111), &log, &|_| None).is_err()
+        );
+        assert!(
+            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x9999), &log, &|_| None).is_err()
+        );
+        assert!(
+            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err()
+        );
 
         log.take(0x2222);
         log.set_step(0x2222, 1);
-        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_ok());
+        assert!(
+            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_ok()
+        );
 
         gateways[0].hydra_lock_pass = true;
-        assert!(evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err());
+        assert!(
+            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err()
+        );
     }
 
     #[test]
@@ -1822,12 +1835,36 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "player", 1.0));
-        assert!(!trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "player", 5.0));
+        assert!(trigger_ready_and_arm(
+            &mut cooldowns,
+            0,
+            &ev_inst,
+            "player",
+            1.0
+        ));
+        assert!(!trigger_ready_and_arm(
+            &mut cooldowns,
+            0,
+            &ev_inst,
+            "player",
+            5.0
+        ));
         // A different instigator is not blocked under Instigator scope.
-        assert!(trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "spn.npc_a", 5.0));
+        assert!(trigger_ready_and_arm(
+            &mut cooldowns,
+            0,
+            &ev_inst,
+            "spn.npc_a",
+            5.0
+        ));
         // After cooldown expires, player can trigger again.
-        assert!(trigger_ready_and_arm(&mut cooldowns, 0, &ev_inst, "player", 11.5));
+        assert!(trigger_ready_and_arm(
+            &mut cooldowns,
+            0,
+            &ev_inst,
+            "player",
+            11.5
+        ));
 
         let ev_all = Event {
             name: "On Enter".into(),
@@ -1839,8 +1876,26 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(trigger_ready_and_arm(&mut cooldowns, 1, &ev_all, "player", 1.0));
-        assert!(!trigger_ready_and_arm(&mut cooldowns, 1, &ev_all, "spn.npc_a", 3.0));
-        assert!(trigger_ready_and_arm(&mut cooldowns, 1, &ev_all, "spn.npc_a", 6.5));
+        assert!(trigger_ready_and_arm(
+            &mut cooldowns,
+            1,
+            &ev_all,
+            "player",
+            1.0
+        ));
+        assert!(!trigger_ready_and_arm(
+            &mut cooldowns,
+            1,
+            &ev_all,
+            "spn.npc_a",
+            3.0
+        ));
+        assert!(trigger_ready_and_arm(
+            &mut cooldowns,
+            1,
+            &ev_all,
+            "spn.npc_a",
+            6.5
+        ));
     }
 }

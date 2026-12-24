@@ -103,7 +103,8 @@ pub struct PrototypeCatalog {
     bucket_cache: std::sync::Mutex<BucketCache>,
     /// `itmAppearanceDatatable` by lower-case weapon appearance name, read at
     /// its first use.
-    weapon_rows: std::sync::OnceLock<HashMap<String, fmt_swtor::gom::outfits::WeaponAppearanceEntry>>,
+    weapon_rows:
+        std::sync::OnceLock<HashMap<String, fmt_swtor::gom::outfits::WeaponAppearanceEntry>>,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
@@ -947,9 +948,9 @@ impl PrototypeCatalog {
             // Only the stages are searched (the names sorted, from `stg.`):
             // walking every name of the install took ~0.2 s a stage when a
             // conversation opened.
-            let start = self
-                .sorted_names
-                .partition_point(|(name, _)| cmp_ascii_ci(name, "stg.") == std::cmp::Ordering::Less);
+            let start = self.sorted_names.partition_point(|(name, _)| {
+                cmp_ascii_ci(name, "stg.") == std::cmp::Ordering::Less
+            });
             self.sorted_names[start..]
                 .iter()
                 .take_while(|(name, _)| starts_with_ascii_ci(name, "stg."))
@@ -1155,11 +1156,8 @@ fn spawner_rows_fields_from(
     let Some(encounter) = &spawner.encounter else {
         return find_fields_by_spawner_name(source, &spawner.fqn, &[SPAWNER_ROWS]);
     };
-    let encounter_fields = find_fields_by_spawner_name(
-        source,
-        &encounter.fqn,
-        &[ENCOUNTER_SPAWNERS, SPAWNER_ROWS],
-    )?;
+    let encounter_fields =
+        find_fields_by_spawner_name(source, &encounter.fqn, &[ENCOUNTER_SPAWNERS, SPAWNER_ROWS])?;
     let Some(map) = field_in(&encounter_fields, ENCOUNTER_SPAWNERS) else {
         if field_in(&encounter_fields, SPAWNER_ROWS).is_some() {
             return Ok(encounter_fields);
@@ -1430,9 +1428,7 @@ pub fn conversation_spec_for_spawner_from(
         match record {
             Ok(record) => {
                 let spec = match spawner.kind {
-                    SpawnerKind::Creature => {
-                        conversation_specs_in(&record).into_iter().next()
-                    }
+                    SpawnerKind::Creature => conversation_specs_in(&record).into_iter().next(),
                     SpawnerKind::Placeable => {
                         match placeable_conversation_from_fields(source, &record) {
                             PlaceableConversation::Single(spec) => Some(spec),

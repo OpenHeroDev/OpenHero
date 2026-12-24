@@ -342,7 +342,10 @@ fn params(fields: &[Field], id: u64) -> Vec<(i64, &Value)> {
 }
 
 fn param<'a>(fields: &'a [Field], id: u64, key: i64) -> Option<&'a Value> {
-    params(fields, id).into_iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    params(fields, id)
+        .into_iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v)
 }
 
 fn read_condition(key: u64, c: &[Field]) -> Condition {
@@ -404,8 +407,14 @@ fn read_action(a: &[Field]) -> Action {
             let max = int(PARAM_FLURRY_BLOWS_MAX).unwrap_or(1);
             // The emulator reads the pair the same way: a pair out of
             // order or out of range counts as one blow.
-            let blows = if (1..=255).contains(&min) && (min..=255).contains(&max) { max } else { 1 };
-            Action::Damage { blows: blows as u32 }
+            let blows = if (1..=255).contains(&min) && (min..=255).contains(&max) {
+                max
+            } else {
+                1
+            };
+            Action::Damage {
+                blows: blows as u32,
+            }
         }
         _ => Action::Other(kind),
     }
@@ -459,7 +468,12 @@ fn read_sub_effect(s: &[Field]) -> SubEffect {
             .collect(),
         _ => Vec::new(),
     };
-    SubEffect { triggers, conditions, logic, actions }
+    SubEffect {
+        triggers,
+        conditions,
+        logic,
+        actions,
+    }
 }
 
 impl Effect {
@@ -509,7 +523,15 @@ impl EffectProgram {
         let mut applied = Vec::new();
         for start in self.roots() {
             let mut check = |_: &SubEffect, _: bool, _: bool, _: &[i64]| true;
-            self.walk(start, None, Vec::new(), &mut check, &mut out, &mut applied, &mut Vec::new());
+            self.walk(
+                start,
+                None,
+                Vec::new(),
+                &mut check,
+                &mut out,
+                &mut applied,
+                &mut Vec::new(),
+            );
         }
         dedup(out)
     }
@@ -523,7 +545,15 @@ impl EffectProgram {
             let mut check = |sub: &SubEffect, called: bool, else_ok: bool, applied: &[i64]| {
                 passes(sub, state, called, else_ok, applied)
             };
-            self.walk(start, None, Vec::new(), &mut check, &mut out, &mut applied, &mut Vec::new());
+            self.walk(
+                start,
+                None,
+                Vec::new(),
+                &mut check,
+                &mut out,
+                &mut applied,
+                &mut Vec::new(),
+            );
         }
         dedup(out)
     }
@@ -547,7 +577,9 @@ impl EffectProgram {
         applied: &mut Vec<i64>,
         path: &mut Vec<usize>,
     ) {
-        let Some(effect) = self.effects.get(e) else { return };
+        let Some(effect) = self.effects.get(e) else {
+            return;
+        };
         if path.len() > CALL_DEPTH || path.contains(&e) {
             return;
         }
@@ -572,7 +604,9 @@ impl EffectProgram {
                 }
                 continue;
             }
-            let Some(own) = Phase::of(&sub.triggers) else { continue };
+            let Some(own) = Phase::of(&sub.triggers) else {
+                continue;
+            };
             // A called effect's sub-effect that runs on apply runs when its
             // caller's sub-effect does.
             let phase = match (own, caller_phase) {
@@ -583,12 +617,23 @@ impl EffectProgram {
                 match action {
                     Action::Play(script) => out.push(Play {
                         script: script.clone(),
-                        site: Site { effect: e, sub: si, action: ai },
+                        site: Site {
+                            effect: e,
+                            sub: si,
+                            action: ai,
+                        },
                         phase,
                         results: results.clone(),
                     }),
-                    Action::Call { effect: callee, results: need } => {
-                        let need = if need.is_empty() { results.clone() } else { need.clone() };
+                    Action::Call {
+                        effect: callee,
+                        results: need,
+                    } => {
+                        let need = if need.is_empty() {
+                            results.clone()
+                        } else {
+                            need.clone()
+                        };
                         self.walk(*callee, Some(phase), need, check, out, applied, path);
                     }
                     Action::Damage { .. } | Action::Other(_) => {}
@@ -702,7 +747,11 @@ pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
     let blows_of = |a: &known::Action| {
         let min = int(a, PARAM_FLURRY_BLOWS_MIN).unwrap_or(1);
         let max = int(a, PARAM_FLURRY_BLOWS_MAX).unwrap_or(1);
-        if (1..=255).contains(&min) && (min..=255).contains(&max) { max as u32 } else { 1 }
+        if (1..=255).contains(&min) && (min..=255).contains(&max) {
+            max as u32
+        } else {
+            1
+        }
     };
     // The only damage action of a sub-effect, when it is a weapon strike.
     let strike = |sub: &[Field]| {
@@ -735,7 +784,11 @@ pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
             .and_then(|prev| strike(prev))
             .filter(|o| blows_of(o) == 1 && no_standard_health(&o.damage) && no_standard_health(&main.damage))
             .map(|o| o.damage);
-        return Some(FlurryDamage { opening, main: main.damage, blows: blows.min(10) });
+        return Some(FlurryDamage {
+            opening,
+            main: main.damage,
+            blows: blows.min(10),
+        });
     }
     None
 }
@@ -753,7 +806,10 @@ pub fn flurry_spacing_ms(blows: u32) -> u32 {
 fn dedup(plays: Vec<Play>) -> Vec<Play> {
     let mut out: Vec<Play> = Vec::new();
     for p in plays {
-        if !out.iter().any(|o| o.site == p.site && o.phase == p.phase && o.results == p.results) {
+        if !out
+            .iter()
+            .any(|o| o.site == p.site && o.phase == p.phase && o.results == p.results)
+        {
             out.push(p);
         }
     }
@@ -764,7 +820,13 @@ fn dedup(plays: Vec<Play>) -> Vec<Play> {
 ///
 /// `applied` holds the tags of the effects of the same ability applied so
 /// far, which a has-effect condition looks in.
-pub fn passes(sub: &SubEffect, state: &State, called: bool, else_ok: bool, applied: &[i64]) -> bool {
+pub fn passes(
+    sub: &SubEffect,
+    state: &State,
+    called: bool,
+    else_ok: bool,
+    applied: &[i64],
+) -> bool {
     let value = |c: &Condition| check(c, state, called, else_ok, applied) != c.negated;
     if sub.logic.is_empty() {
         return sub.conditions.iter().all(value);
@@ -785,7 +847,11 @@ pub fn passes(sub: &SubEffect, state: &State, called: bool, else_ok: bool, appli
                 let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
                     return sub.conditions.iter().all(value);
                 };
-                stack.push(if matches!(entry, Logic::And) { a && b } else { a || b });
+                stack.push(if matches!(entry, Logic::And) {
+                    a && b
+                } else {
+                    a || b
+                });
             }
         }
     }
@@ -797,8 +863,16 @@ pub fn passes(sub: &SubEffect, state: &State, called: bool, else_ok: bool, appli
 fn check(c: &Condition, s: &State, called: bool, else_ok: bool, applied: &[i64]) -> bool {
     use kind::*;
     let on_caster = c.actor == Some(2);
-    let alive = if on_caster { s.caster_alive } else { s.target_alive && s.target_exists };
-    let player = if on_caster { s.caster_is_player } else { s.target_is_player };
+    let alive = if on_caster {
+        s.caster_alive
+    } else {
+        s.target_alive && s.target_exists
+    };
+    let player = if on_caster {
+        s.caster_is_player
+    } else {
+        s.target_is_player
+    };
     match c.kind {
         IF_CALLED_BY_EFFECT => called,
         IS_ALIVE => alive,
@@ -828,13 +902,19 @@ fn check(c: &Condition, s: &State, called: bool, else_ok: bool, applied: &[i64])
                 .caster_weapons
                 .iter()
                 .any(|(sl, ty)| slot.is_none_or(|x| x == *sl) && (want == 1 || *ty == want));
-            if c.kind == IF_WEAPON_TYPE { held } else { !held }
+            if c.kind == IF_WEAPON_TYPE {
+                held
+            } else {
+                !held
+            }
         }
         HAS_MELEE_WEAPON => {
-            s.caster_weapons.is_empty() || s.caster_weapons.iter().any(|(sl, _)| matches!(sl, 3 | 5))
+            s.caster_weapons.is_empty()
+                || s.caster_weapons.iter().any(|(sl, _)| matches!(sl, 3 | 5))
         }
         HAS_RANGED_WEAPON => {
-            s.caster_weapons.is_empty() || s.caster_weapons.iter().any(|(sl, _)| matches!(sl, 2 | 4))
+            s.caster_weapons.is_empty()
+                || s.caster_weapons.iter().any(|(sl, _)| matches!(sl, 2 | 4))
         }
         IN_RANGE => {
             // The bounds are in tens of metres, as every distance in the
@@ -856,16 +936,18 @@ fn check(c: &Condition, s: &State, called: bool, else_ok: bool, applied: &[i64])
         HAS_ABILITY => c
             .int(PARAM_ABILITY_SPEC)
             .is_some_and(|id| s.caster_abilities.contains(&(id as u64))),
-        HAS_SPECIFIED_RESOURCE_AMOUNT => match (s.caster_resource, c.float(PARAM_RESOURCE_AMOUNT)) {
-            (Some(cur), Some(req)) => match c.int(PARAM_COMPARISON) {
-                Some(2) => cur < req,
-                Some(3) => cur > req,
-                Some(4) => (cur - req).abs() < 1e-4,
-                Some(5) => cur <= req,
-                _ => cur >= req,
-            },
-            _ => true,
-        },
+        HAS_SPECIFIED_RESOURCE_AMOUNT => {
+            match (s.caster_resource, c.float(PARAM_RESOURCE_AMOUNT)) {
+                (Some(cur), Some(req)) => match c.int(PARAM_COMPARISON) {
+                    Some(2) => cur < req,
+                    Some(3) => cur > req,
+                    Some(4) => (cur - req).abs() < 1e-4,
+                    Some(5) => cur <= req,
+                    _ => cur >= req,
+                },
+                _ => true,
+            }
+        }
         IMMUNE_BY_RESOLVE => s.target_immune_by_resolve,
         IS_PARTY_MEMBER => s.target_is_party_member,
         IS_COMPANION | IS_OBJECT => false,
@@ -886,7 +968,10 @@ mod tests {
     /// Strike's shape: a one-blow `_reaction` in sub-effect 1, then a
     /// two-blow swing in sub-effect 2 of the same effect.
     fn strike_program() -> EffectProgram {
-        let sub = |actions| SubEffect { actions, ..SubEffect::default() };
+        let sub = |actions| SubEffect {
+            actions,
+            ..SubEffect::default()
+        };
         EffectProgram {
             effects: vec![Effect {
                 subs: vec![
@@ -901,7 +986,11 @@ mod tests {
     }
 
     fn site(sub: usize) -> Site {
-        Site { effect: 0, sub, action: 1 }
+        Site {
+            effect: 0,
+            sub,
+            action: 1,
+        }
     }
 
     #[test]
@@ -909,12 +998,18 @@ mod tests {
         let p = strike_program();
         assert_eq!(p.blows_at(site(2)), 2);
         assert_eq!(p.blows_at(site(0)), 0);
-        let both = [(site(1), "epp.strike_reaction"), (site(2), "epp.strike_real")];
+        let both = [
+            (site(1), "epp.strike_reaction"),
+            (site(2), "epp.strike_real"),
+        ];
         assert_eq!(flurry_blows(&p, &both), 3);
         // Without its reaction the swing is two blows.
         assert_eq!(flurry_blows(&p, &both[1..]), 2);
         // A script that is not a reaction does not open the flurry.
-        assert_eq!(flurry_blows(&p, &[(site(1), "epp.strike_other"), both[1]]), 2);
+        assert_eq!(
+            flurry_blows(&p, &[(site(1), "epp.strike_other"), both[1]]),
+            2
+        );
     }
 
     #[test]
@@ -959,7 +1054,11 @@ mod tests {
     }
 
     fn sub(conditions: Vec<Condition>, actions: Vec<Action>) -> SubEffect {
-        SubEffect { conditions, actions, ..Default::default() }
+        SubEffect {
+            conditions,
+            actions,
+            ..Default::default()
+        }
     }
 
     fn names(p: &[Play]) -> Vec<&str> {
@@ -974,7 +1073,10 @@ mod tests {
             tags: vec![],
             subs: vec![SubEffect {
                 triggers: vec![trigger::ON_TICK],
-                actions: vec![Action::Call { effect: 1, results: vec![] }],
+                actions: vec![Action::Call {
+                    effect: 1,
+                    results: vec![],
+                }],
                 ..Default::default()
             }],
         };
@@ -984,23 +1086,37 @@ mod tests {
             subs: vec![
                 sub(vec![cond(1, kind::IF_CALLED_BY_EFFECT, false)], vec![]),
                 sub(vec![range(2, 10.0, 2.0)], vec![play("long")]),
-                sub(vec![range(3, 2.0, 1.0), cond(4, kind::ELSE, false)], vec![play("mid")]),
-                sub(vec![range(5, 1.0, 0.0), cond(6, kind::ELSE, false)], vec![play("short")]),
+                sub(
+                    vec![range(3, 2.0, 1.0), cond(4, kind::ELSE, false)],
+                    vec![play("mid")],
+                ),
+                sub(
+                    vec![range(5, 1.0, 0.0), cond(6, kind::ELSE, false)],
+                    vec![play("short")],
+                ),
             ],
         };
-        EffectProgram { effects: vec![caller, tick] }
+        EffectProgram {
+            effects: vec![caller, tick],
+        }
     }
 
     #[test]
     fn distance_bands_pick_one_variant() {
         let p = mortar();
         for (d, want) in [(50.0, "long"), (15.0, "mid"), (5.0, "short")] {
-            let s = State { distance: Some(d), ..Default::default() };
+            let s = State {
+                distance: Some(d),
+                ..Default::default()
+            };
             assert_eq!(names(&p.plays(&s)), vec![want], "at {d} m");
         }
         // Run uncalled, the tick effect stops at its guard; only the call
         // reaches it.
-        let s = State { distance: Some(5.0), ..Default::default() };
+        let s = State {
+            distance: Some(5.0),
+            ..Default::default()
+        };
         assert!(p.plays(&s).iter().all(|x| x.phase == Phase::Hit));
         assert_eq!(p.every_play().len(), 3);
     }
@@ -1039,13 +1155,22 @@ mod tests {
             name: "main".into(),
             tags: vec![],
             subs: vec![
-                sub(vec![cond(1, kind::HAS_EFFECT, false)], vec![play("instant")]),
+                sub(
+                    vec![cond(1, kind::HAS_EFFECT, false)],
+                    vec![play("instant")],
+                ),
                 sub(
                     vec![cond(2, kind::ELSE, false)],
                     vec![
                         play("leap"),
-                        Action::Call { effect: 1, results: vec![63, 32, 1] },
-                        Action::Call { effect: 2, results: vec![63, 32, 1] },
+                        Action::Call {
+                            effect: 1,
+                            results: vec![63, 32, 1],
+                        },
+                        Action::Call {
+                            effect: 2,
+                            results: vec![63, 32, 1],
+                        },
                     ],
                 ),
             ],
@@ -1069,7 +1194,9 @@ mod tests {
             tags: vec![],
             subs: vec![guard(false), sub(vec![], vec![play("debuff")])],
         };
-        let p = EffectProgram { effects: vec![main, root, slow] };
+        let p = EffectProgram {
+            effects: vec![main, root, slow],
+        };
         let got = p.plays(&State::default());
         assert_eq!(names(&got), vec!["leap", "debuff"]);
         assert_eq!(got[1].site.effect, 1);

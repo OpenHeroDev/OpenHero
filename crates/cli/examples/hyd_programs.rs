@@ -75,7 +75,9 @@ fn main() {
         let mut hints: BTreeMap<u64, String> = BTreeMap::new();
         if let Some(Value::Map(m)) = get(&fields.fields, TOOLBOX) {
             for (k, v) in m {
-                let (Value::Int(k), Value::Object(vf)) = (k, v) else { continue };
+                let (Value::Int(k), Value::Object(vf)) = (k, v) else {
+                    continue;
+                };
                 let fqn = s(get(vf, FQN));
                 let hint = match get(vf, HINT) {
                     Some(Value::Ref(h)) | Some(Value::Ref2(h)) => Some(*h),
@@ -91,11 +93,15 @@ fn main() {
                 vars.insert(*k, (fqn, hint, t));
             }
         }
-        let Some(Value::Map(events)) = get(&fields.fields, SCRIPT_MAP) else { continue };
+        let Some(Value::Map(events)) = get(&fields.fields, SCRIPT_MAP) else {
+            continue;
+        };
         for (ek, ev) in events {
             let Value::Object(ev) = ev else { continue };
             for g in objects(get(ev, GROUPS)) {
-                let Some(Value::Object(c)) = get(g, CONDITION) else { continue };
+                let Some(Value::Object(c)) = get(g, CONDITION) else {
+                    continue;
+                };
                 let terms = objects(get(c, TERMS));
                 if terms.is_empty() {
                     continue;
@@ -123,8 +129,16 @@ fn main() {
                         },
                         _ => "-".into(),
                     };
-                    let ignore = if get(t, IGNORE).is_some() { " IGNORED" } else { "" };
-                    println!("   term {:?} {:?} on {actor}{ignore}", s(get(t, ACTION)), s(get(t, VALUE)));
+                    let ignore = if get(t, IGNORE).is_some() {
+                        " IGNORED"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "   term {:?} {:?} on {actor}{ignore}",
+                        s(get(t, ACTION)),
+                        s(get(t, VALUE))
+                    );
                 }
                 if let Some(Value::List(x)) = get(c, EXTRA) {
                     if !x.is_empty() {

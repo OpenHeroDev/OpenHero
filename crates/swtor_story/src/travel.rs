@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use swtor_world::map_notes::AreaNote;
 use crate::save::{SCHEMA_VERSION, atomic_write_str, travel_path};
+use swtor_world::map_notes::AreaNote;
 
 /// Proximity radius in metres within which a bind terminal is discovered.
 pub const BIND_DISCOVERY_RADIUS_M: f32 = 15.0;
@@ -277,11 +277,7 @@ pub fn save_travel_state(
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let key = line
-                .split(['=', ' '])
-                .next()
-                .unwrap_or("")
-                .trim();
+            let key = line.split(['=', ' ']).next().unwrap_or("").trim();
             if !matches!(
                 key,
                 "schema_version" | "bind" | "qt_cooldown_until" | "docked_area" | "docked_path"
@@ -405,10 +401,7 @@ mod tests {
 
     #[test]
     fn persists_travel_txt_while_preserving_taxi_records() {
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_travel_test_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("openhero_travel_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         crate::save::save_discovered_taxis(
             &dir,
@@ -434,13 +427,15 @@ mod tests {
 
     #[test]
     fn persists_the_docked_planet() {
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_docked_test_{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("openhero_docked_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        set_docked_destination(&dir, "char_2", "4611686018427650020", Some("arrival_republic"))
-            .unwrap();
+        set_docked_destination(
+            &dir,
+            "char_2",
+            "4611686018427650020",
+            Some("arrival_republic"),
+        )
+        .unwrap();
         assert_eq!(
             docked_destination(&dir, "char_2"),
             Some((

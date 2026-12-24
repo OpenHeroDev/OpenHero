@@ -88,10 +88,7 @@ pub fn schedule_callback_timer(
         actor
     });
     // Per Hydra spec: callback fires with instigator = owner.self.
-    ctx.instigator = ctx
-        .self_actor
-        .clone()
-        .or_else(|| Some(actor_key.clone()));
+    ctx.instigator = ctx.self_actor.clone().or_else(|| Some(actor_key.clone()));
     ctx.current = None;
     if let Ok(mut s) = store().lock() {
         let fire_at = s.clock + delay_s.max(0.0);
@@ -242,7 +239,8 @@ pub fn set_trigger_cooldown(script: &str, scope_key: &str, duration_s: f32) {
     }
     if let Ok(mut s) = store().lock() {
         let ready_at = s.clock + duration_s;
-        s.cooldowns.insert((norm(script), norm(scope_key)), ready_at);
+        s.cooldowns
+            .insert((norm(script), norm(scope_key)), ready_at);
     }
 }
 

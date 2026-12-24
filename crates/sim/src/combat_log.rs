@@ -147,17 +147,16 @@ pub fn format_event(
             unit_name(on),
             if interrupted { "interrupted" } else { "hit" }
         ),
-        Event::BrokeFree { who, .. } => format!(
-            "[{ts}] [{}] [] [] [Event: BreakFree] ()",
-            unit_name(who)
-        ),
+        Event::BrokeFree { who, .. } => {
+            format!("[{ts}] [{}] [] [] [Event: BreakFree] ()", unit_name(who))
+        }
         Event::OffBalance { who, by, .. } => format!(
             "[{ts}] [{}] [{}] [] [ApplyEffect: Off-Balance] ()",
             unit_name(by),
             unit_name(who)
         ),
         Event::Dodged { .. } | Event::ActionStaminaLow { .. } | Event::HeavyImpact { .. } => {
-            return None
+            return None;
         }
         Event::Interrupted { who, ability, by } => format!(
             "[{ts}] [{}] [{}] [{}] [Event: Interrupt] ()",
@@ -182,10 +181,7 @@ pub fn format_event(
             ability_name(ability)
         ),
         Event::KnockedDown {
-            who,
-            by,
-            ability,
-            ..
+            who, by, ability, ..
         } => format!(
             "[{ts}] [{}] [{}] [{}] [ApplyEffect: Knockdown] ()",
             unit_name(by),
@@ -497,7 +493,11 @@ pub fn format_ui_event(
             format!(
                 "{} {} {} from {}'s [{}].",
                 unit_name(on),
-                if perfect { "perfectly blocks" } else { "blocks" },
+                if perfect {
+                    "perfectly blocks"
+                } else {
+                    "blocks"
+                },
                 amount / 100,
                 unit_name(by),
                 ability_name(ability)
@@ -555,7 +555,7 @@ pub fn format_ui_event(
             format!("{} sets {} Off-Balance!", unit_name(by), unit_name(who)),
         ),
         Event::Dodged { .. } | Event::ActionStaminaLow { .. } | Event::HeavyImpact { .. } => {
-            return None
+            return None;
         }
         Event::Interrupted { who, ability, by } => mk(
             "66CCFF",

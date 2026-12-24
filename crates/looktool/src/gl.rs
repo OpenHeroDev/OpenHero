@@ -771,8 +771,7 @@ impl Inner {
             self.tex_cache.begin_frame();
 
             for piece in scene.pieces {
-                let uploaded_mesh =
-                    UploadedMesh::new(gl, &piece.mesh, &scene.rig.bone_matrices)?;
+                let uploaded_mesh = UploadedMesh::new(gl, &piece.mesh, &scene.rig.bone_matrices)?;
                 let mat = UploadedMaterial::new(gl, &piece.material, &mut self.tex_cache)?;
                 self.designer_parts.push(DesignerPart {
                     mesh: uploaded_mesh,
@@ -783,8 +782,7 @@ impl Inner {
             }
 
             for weapon in scene.weapons {
-                let uploaded_mesh =
-                    UploadedMesh::new(gl, &weapon.mesh, &scene.rig.bone_matrices)?;
+                let uploaded_mesh = UploadedMesh::new(gl, &weapon.mesh, &scene.rig.bone_matrices)?;
                 let mat = UploadedMaterial::new(gl, &weapon.material, &mut self.tex_cache)?;
                 self.weapon_parts.push(WeaponRenderPart {
                     slot: weapon.slot,
@@ -996,7 +994,11 @@ impl Inner {
             }
 
             // Bind BonePalette UBO at binding 0.
-            gl.bind_buffer_base(glow::UNIFORM_BUFFER, BONE_UBO_BINDING, Some(programs.bone_ubo));
+            gl.bind_buffer_base(
+                glow::UNIFORM_BUFFER,
+                BONE_UBO_BINDING,
+                Some(programs.bone_ubo),
+            );
 
             // 3. Character & armor meshes (opaque first, then blended).
             for blended in [false, true] {
@@ -1029,7 +1031,8 @@ impl Inner {
                     .iter()
                     .filter(|w| w.material.blended == blended)
                 {
-                    let socket = self.resolve_weapon_socket(&weapon.attachment, weapon.slot, drawn_weapons);
+                    let socket =
+                        self.resolve_weapon_socket(&weapon.attachment, weapon.slot, drawn_weapons);
                     let model_arr = socket.to_cols_array();
                     self.draw_designer_mesh(
                         gl,
@@ -1269,11 +1272,7 @@ impl Inner {
 
 /// Computes the world-space model matrix for a lightsaber blade capsule of
 /// `radius` in metres from its hilt `socket` and [`SaberBladeSpec`].
-pub fn saber_blade_model_matrix(
-    socket: GlamMat4,
-    blade: &SaberBladeSpec,
-    radius: f32,
-) -> GlamMat4 {
+pub fn saber_blade_model_matrix(socket: GlamMat4, blade: &SaberBladeSpec, radius: f32) -> GlamMat4 {
     let origin = Vec3::from_array(blade.origin);
     let dir = Vec3::from_array(blade.direction).normalize_or(Vec3::Y);
     let rot = Quat::from_rotation_arc(Vec3::Y, dir);
@@ -1458,8 +1457,9 @@ impl UploadedMesh {
         rig_bones: &[GlamMat4],
     ) -> Result<Self, String> {
         let vertices = mesh.positions.len();
-        let gpu_skinned =
-            mesh.has_skin && !mesh.used_bones.is_empty() && mesh.used_bones.len() <= MAX_BONE_PALETTE;
+        let gpu_skinned = mesh.has_skin
+            && !mesh.used_bones.is_empty()
+            && mesh.used_bones.len() <= MAX_BONE_PALETTE;
         let cpu_fallback =
             mesh.has_skin && mesh.used_bones.len() > MAX_BONE_PALETTE && !rig_bones.is_empty();
 
@@ -1474,7 +1474,11 @@ impl UploadedMesh {
         for i in 0..vertices {
             let p = positions[i];
             let n = normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-            let t = mesh.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+            let t = mesh
+                .tangents
+                .get(i)
+                .copied()
+                .unwrap_or([1.0, 0.0, 0.0, 1.0]);
             let uv0 = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
             let uv1 = mesh.uvs1.get(i).copied().unwrap_or(uv0);
             let bi = if gpu_skinned {
@@ -1591,7 +1595,10 @@ impl UploadedMaterial {
         mat: &DesignerMaterial,
         cache: &mut TextureCache,
     ) -> Result<Self, String> {
-        let upload_opt = |tex: &Option<Arc<Texture>>, linear: bool, cache: &mut TextureCache| -> Result<Option<glow::Texture>, String> {
+        let upload_opt = |tex: &Option<Arc<Texture>>,
+                          linear: bool,
+                          cache: &mut TextureCache|
+         -> Result<Option<glow::Texture>, String> {
             match tex {
                 Some(t) => unsafe { cache.get_or_upload(gl, t, linear).map(Some) },
                 None => Ok(None),
@@ -1678,7 +1685,11 @@ unsafe fn upload_texture(
             && texture.height > 0
             && texture.rgba.len() >= (texture.width as usize) * (texture.height as usize) * 4
         {
-            (texture.width as i32, texture.height as i32, texture.rgba.as_slice())
+            (
+                texture.width as i32,
+                texture.height as i32,
+                texture.rgba.as_slice(),
+            )
         } else {
             (1, 1, &[255u8, 255, 255, 255][..])
         };
@@ -2401,12 +2412,7 @@ fn build_capsule_geometry(segments: usize) -> (Vec<f32>, Vec<u32>) {
 
     let mut verts = Vec::with_capacity(ring_ys.len() * (segs + 1) * 8);
     let mut indices = Vec::new();
-    for (r_idx, ((&y, &rad), &ny)) in ring_ys
-        .iter()
-        .zip(&ring_radii)
-        .zip(&ring_ny)
-        .enumerate()
-    {
+    for (r_idx, ((&y, &rad), &ny)) in ring_ys.iter().zip(&ring_radii).zip(&ring_ny).enumerate() {
         let nr = (1.0 - ny * ny).max(0.0).sqrt();
         for s in 0..=segs {
             let theta = (s as f32 / segs as f32) * std::f32::consts::TAU;
@@ -2919,11 +2925,7 @@ mod tests {
         let degenerate_cases = [
             ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
             ([1.0, 2.0, 1.0], [-1.0, 0.0, -1.0], [f32::NAN, 0.0, 0.0]),
-            (
-                [f32::INFINITY; 3],
-                [f32::NEG_INFINITY; 3],
-                [f32::NAN; 3],
-            ),
+            ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], [f32::NAN; 3]),
         ];
 
         let extreme_coords = [
@@ -3104,7 +3106,10 @@ mod tests {
         preview.set_designer_scene(&scene);
         preview.pan(-120.0, 0.0);
         let after_pan = preview.camera_coords();
-        assert!(after_pan.x > 0.1, "expected positive horizontal pan, got {after_pan:?}");
+        assert!(
+            after_pan.x > 0.1,
+            "expected positive horizontal pan, got {after_pan:?}"
+        );
 
         preview.turn(60.0, -15.0);
         let after_turn = preview.camera_coords();

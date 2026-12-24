@@ -470,7 +470,10 @@ fn raw_walk(fields: &[Field], report: &mut Report, c: &Conversation, name: &str)
                     }
                     if RARE_ACTIONS.contains(&a.kind) {
                         let key = format!("{} | {}", a.arg, a.params);
-                        *report.rare_args.entry((a.kind.to_string(), key)).or_default() += 1;
+                        *report
+                            .rare_args
+                            .entry((a.kind.to_string(), key))
+                            .or_default() += 1;
                     }
                     match a.kind {
                         "Set Look At" => *report.look_at.entry(a.arg.to_string()).or_default() += 1,

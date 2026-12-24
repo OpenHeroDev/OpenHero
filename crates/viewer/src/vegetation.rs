@@ -214,7 +214,12 @@ fn upgrade_vegetation_materials(
             .map(|r| r.0.ramp.clone())
             .unwrap_or_else(|| ramp.handle.clone());
         let (fade_start, fade_end) = fade.map(|f| (f.start, f.end)).unwrap_or((0.0, 0.0));
-        let key = (id, ramp_handle.id(), fade_start.to_bits(), fade_end.to_bits());
+        let key = (
+            id,
+            ramp_handle.id(),
+            fade_start.to_bits(),
+            fade_end.to_bits(),
+        );
         let veg_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {

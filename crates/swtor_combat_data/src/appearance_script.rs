@@ -57,7 +57,9 @@ pub struct Gate {
 impl Gate {
     /// Whether the plays of a run of the program include this one.
     pub fn open(&self, plays: &[crate::effect_program::Play], result: Option<i64>) -> bool {
-        plays.iter().any(|p| p.site == self.site && p.results == self.results)
+        plays
+            .iter()
+            .any(|p| p.site == self.site && p.results == self.results)
             && (self.results.is_empty()
                 || result.is_none_or(|r| self.results.iter().any(|w| EffResult(r).matches(*w))))
     }
@@ -150,9 +152,7 @@ impl EffResult {
     /// both a critical hit and a glancing hit, in either direction.
     pub fn matches(self, want: i64) -> bool {
         let (x, v) = (self.0, want);
-        x == v
-            || (x == 111 && (v == 32 || v == 63))
-            || (v == 111 && (x == 32 || x == 63))
+        x == v || (x == 111 && (v == 32 || v == 63)) || (v == 111 && (x == 32 || x == 63))
     }
 }
 
@@ -306,7 +306,10 @@ impl Run {
     pub fn resolve_play_fx_hue(&self, cmd: &epp::PlayFx, ctx: &Context) -> Option<String> {
         let expand_var = |raw: &str| -> String {
             let trimmed = raw.trim();
-            if let Some(var_key) = trimmed.strip_prefix('$').or_else(|| trimmed.strip_prefix('@')) {
+            if let Some(var_key) = trimmed
+                .strip_prefix('$')
+                .or_else(|| trimmed.strip_prefix('@'))
+            {
                 if let Some(v) = self.var(var_key) {
                     return v.trim().to_string();
                 }
@@ -324,11 +327,7 @@ impl Run {
             "HueColor",
             "WEAPONCOLOR",
         ] {
-            if let Some((_, raw)) = cmd
-                .params
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            {
+            if let Some((_, raw)) = cmd.params.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
                 let val = expand_var(raw);
                 if !val.is_empty() {
                     return Some(val);
@@ -390,7 +389,11 @@ impl Run {
 
     /// Resolves `PlayFx.params` and weapon crystal `implicit_bindings` into concrete
     /// dynamic-data `(key, value)` pairs for `ResolvedFx::apply_params`.
-    pub fn resolve_play_fx_params(&self, cmd: &epp::PlayFx, ctx: &Context) -> Vec<(String, String)> {
+    pub fn resolve_play_fx_params(
+        &self,
+        cmd: &epp::PlayFx,
+        ctx: &Context,
+    ) -> Vec<(String, String)> {
         let mut out = Vec::with_capacity(cmd.params.len() + cmd.implicit_bindings.len() + 1);
         for (k, v) in &cmd.params {
             let trimmed = v.trim();
@@ -512,7 +515,12 @@ impl Run {
     }
 
     /// The projectile named `name` collided with its target.
-    pub fn projectile_collide(&mut self, script: &Script, ctx: &Context, name: &str) -> Vec<Output> {
+    pub fn projectile_collide(
+        &mut self,
+        script: &Script,
+        ctx: &Context,
+        name: &str,
+    ) -> Vec<Output> {
         let steps = named(&script.projectile_collide_by_name, name);
         self.run_note_steps(script, ctx, steps)
     }
@@ -524,7 +532,12 @@ impl Run {
     }
 
     /// The projectile named `name` timed out.
-    pub fn projectile_timeout(&mut self, script: &Script, ctx: &Context, name: &str) -> Vec<Output> {
+    pub fn projectile_timeout(
+        &mut self,
+        script: &Script,
+        ctx: &Context,
+        name: &str,
+    ) -> Vec<Output> {
         let steps = named(&script.projectile_timeout_by_name, name);
         self.run_note_steps(script, ctx, steps)
     }
@@ -570,7 +583,13 @@ impl Run {
         }
     }
 
-    fn run_steps(&mut self, script: &Script, ctx: &Context, steps: &[usize], pass: Pass) -> Vec<Output> {
+    fn run_steps(
+        &mut self,
+        script: &Script,
+        ctx: &Context,
+        steps: &[usize],
+        pass: Pass,
+    ) -> Vec<Output> {
         let mut out = Vec::new();
         for &step in steps {
             if step == 0 || step > script.steps || self.executed(step) {
@@ -638,7 +657,9 @@ impl Run {
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str());
             match have {
-                Some(v) => c.values.is_empty() || c.values.iter().any(|x| x.eq_ignore_ascii_case(v)),
+                Some(v) => {
+                    c.values.is_empty() || c.values.iter().any(|x| x.eq_ignore_ascii_case(v))
+                }
                 None => false,
             }
         };
@@ -851,7 +872,11 @@ mod tests {
         Script {
             steps: 4,
             effects: vec![fx(1), fx(2), fx(4)],
-            hit_notes: vec![HitNote { note: 12, step: 1, trigger: None }],
+            hit_notes: vec![HitNote {
+                note: 12,
+                step: 1,
+                trigger: None,
+            }],
             triggers_oneshot: vec![(1, vec![3]), (12, vec![2]), (48, vec![4])],
             guaranteed_steps: vec![2, 3],
             ..Default::default()
@@ -958,7 +983,10 @@ mod tests {
         };
         let mut run = Run::new(&s);
         assert_eq!(effects(&run.start(&s, &Context::default())), vec![0]);
-        assert!(run.projectile_collide(&s, &Context::default(), "other").is_empty());
+        assert!(
+            run.projectile_collide(&s, &Context::default(), "other")
+                .is_empty()
+        );
         assert_eq!(
             effects(&run.projectile_collide(&s, &Context::default(), "BOLT")),
             vec![1]
@@ -977,7 +1005,10 @@ mod tests {
         let mut run = Run::new(&s);
         run.add_result(EffResult::OK);
         run.start(&s, &Context::default());
-        assert_eq!(effects(&run.caster_note(&s, &Context::default(), 7)), vec![1]);
+        assert_eq!(
+            effects(&run.caster_note(&s, &Context::default(), 7)),
+            vec![1]
+        );
         run.add_result(EffResult::MISS);
         run.replay(&s);
         // The miss fails the step's result check.
@@ -1009,7 +1040,11 @@ mod tests {
                 value: "AMETHYST".into(),
                 step: 1,
             }],
-            effects: vec![fx_override.clone(), fx_ranged.clone(), fx_ctx_fallback.clone()],
+            effects: vec![
+                fx_override.clone(),
+                fx_ranged.clone(),
+                fx_ctx_fallback.clone(),
+            ],
             ..Default::default()
         };
         let mut run = Run::new(&s);
@@ -1030,9 +1065,11 @@ mod tests {
             Some("red")
         );
         let ranged_params = run.resolve_play_fx_params(&fx_ranged, &ctx);
-        assert!(ranged_params
-            .iter()
-            .any(|(k, v)| k == "WEAPONCOLOR" && v == "RED"));
+        assert!(
+            ranged_params
+                .iter()
+                .any(|(k, v)| k == "WEAPONCOLOR" && v == "RED")
+        );
 
         // Context.fx_hue_override takes precedence over generic slot fallback.
         assert_eq!(

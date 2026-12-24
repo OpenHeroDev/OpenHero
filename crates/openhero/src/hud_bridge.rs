@@ -348,9 +348,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             // Out of the guardian's reach, Guard shows the game's own
             // out-of-range icon and description (`guard_desat`).
             if let Some(alt) = a.def.out_of_range
-                && a.def
-                    .redirect
-                    .is_some_and(|r| !w.aura_in_range(a, r.range))
+                && a.def.redirect.is_some_and(|r| !w.aura_in_range(a, r.range))
             {
                 let alt = crate::armory::effect_text(alt);
                 text.icon = alt.icon;
@@ -657,7 +655,12 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         let needs_rebuild = cache.as_ref().is_none_or(|c| {
             c.bar.as_slice() != g.bar.as_slice()
                 || (c.loadout, c.discipline, c.epoch, c.pace)
-                    != (g.menu.gameplay.loadout, g.menu.gameplay.discipline, meta_epoch, pace)
+                    != (
+                        g.menu.gameplay.loadout,
+                        g.menu.gameplay.discipline,
+                        meta_epoch,
+                        pace,
+                    )
         });
         if needs_rebuild {
             let slots = g
@@ -692,9 +695,9 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                                 Some(swtor_prep::combat::Activation::Cast { ms }) => {
                                     (ms as f64 * scale / 1000.0, 0.0)
                                 }
-                                Some(swtor_prep::combat::Activation::Channel {
-                                    ms, ..
-                                }) => (0.0, ms as f64 * scale / 1000.0),
+                                Some(swtor_prep::combat::Activation::Channel { ms, .. }) => {
+                                    (0.0, ms as f64 * scale / 1000.0)
+                                }
                                 None => (0.0, 0.0),
                             };
                             let dtype = match d.damage_type {
@@ -858,20 +861,17 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 let los_and_arc_ok = ab_id.is_none_or(|id| {
                     !matches!(
                         w.check(PLAYER, id, me.target),
-                        Err(
-                            Refusal::OutOfRange
-                                | Refusal::TooClose
-                                | Refusal::OutOfArc
-                                | Refusal::NoLineOfSight
-                        )
+                        Err(Refusal::OutOfRange
+                            | Refusal::TooClose
+                            | Refusal::OutOfArc
+                            | Refusal::NoLineOfSight)
                     )
                 });
                 let in_range = dist_ok && los_and_arc_ok;
                 let is_queued = queued_ability.is_some_and(|qa| ab_id == Some(qa));
                 let is_in_use = ab_id.is_some_and(|id| {
                     active_cast_id == Some(id)
-                        || (slot.ability.is_modal
-                            && w.auras_on(PLAYER).any(|a| a.def.id == id))
+                        || (slot.ability.is_modal && w.auras_on(PLAYER).any(|a| a.def.id == id))
                 });
                 let has_proc_visuals = slot.ability.has_effect_proc_visuals
                     || active_procs.iter().any(|&(_, pid)| pid == slot.id);
@@ -885,7 +885,8 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 let (timer_charge_id, quantity, max_quantity) = ab_id
                     .and_then(|id| {
                         let ab_idx = w.abilities.iter().position(|a| a.id == id)? as u32;
-                        let (start_charges, max_charges, _) = w.abilities[ab_idx as usize].charges?;
+                        let (start_charges, max_charges, _) =
+                            w.abilities[ab_idx as usize].charges?;
                         let cur = me
                             .charges
                             .iter()
@@ -1404,9 +1405,7 @@ pub(crate) fn hud(
             model.hide_combat |= overlay.as_deref().is_some_and(|o| o.shown);
         }
         portrait::faces(&portraits, &mut model);
-        if !flash_docks_pickers
-            && let Some(enemies) = enemy_picker.as_deref()
-        {
+        if !flash_docks_pickers && let Some(enemies) = enemy_picker.as_deref() {
             model.picker = Some(spawner::pick_list(enemies));
         }
         model.creator = creating
@@ -1604,21 +1603,30 @@ mod tests {
 
     #[test]
     fn resource_regen_tier_and_rate_for_normal_and_heat_pools() {
-        let energy_high = swtor_prep::combat::Pool::new(8_000, 10_000, 200, 0)
-            .with_steps([(60, 500), (40, 350), (20, 250)]);
+        let energy_high = swtor_prep::combat::Pool::new(8_000, 10_000, 200, 0).with_steps([
+            (60, 500),
+            (40, 350),
+            (20, 250),
+        ]);
         let (tier, rate) = resource_regen_telemetry(&energy_high, 110);
         assert_eq!(tier, ENERGY_REGEN_FAST);
         assert!((rate - 5.5).abs() < 1e-6);
 
-        let energy_mid = swtor_prep::combat::Pool::new(4_500, 10_000, 200, 0)
-            .with_steps([(60, 500), (40, 350), (20, 250)]);
+        let energy_mid = swtor_prep::combat::Pool::new(4_500, 10_000, 200, 0).with_steps([
+            (60, 500),
+            (40, 350),
+            (20, 250),
+        ]);
         assert_eq!(
             resource_regen_telemetry(&energy_mid, 100).0,
             ENERGY_REGEN_MODERATE
         );
 
-        let energy_low = swtor_prep::combat::Pool::new(1_000, 10_000, 200, 0)
-            .with_steps([(60, 500), (40, 350), (20, 250)]);
+        let energy_low = swtor_prep::combat::Pool::new(1_000, 10_000, 200, 0).with_steps([
+            (60, 500),
+            (40, 350),
+            (20, 250),
+        ]);
         assert_eq!(
             resource_regen_telemetry(&energy_low, 100).0,
             ENERGY_REGEN_VERY_SLOW

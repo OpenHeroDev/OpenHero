@@ -119,7 +119,15 @@ pub(crate) fn run_on_use(
     let Some(script) = program_of(catalog, install, record) else {
         return false;
     };
-    run_script_on_use(g, record, area_id, &script, missions, Some(install), Some(catalog))
+    run_script_on_use(
+        g,
+        record,
+        area_id,
+        &script,
+        missions,
+        Some(install),
+        Some(catalog),
+    )
 }
 
 fn run_script_on_use(
@@ -188,9 +196,7 @@ fn run_script_on_use(
 
     let talk_was_open = g.talk.is_some();
     let mut opened_now = false;
-    if !talk_was_open
-        && let (Some(install), Some(catalog)) = (install, catalog)
-    {
+    if !talk_was_open && let (Some(install), Some(catalog)) = (install, catalog) {
         for a in &group.actions {
             let lower = a.name.trim().to_ascii_lowercase();
             if matches!(
@@ -255,16 +261,8 @@ fn run_script_on_use(
     }
     // In solo play the player is the full party: if the script authored both
     // `On Use` and `On Party Gathered`, fire `On Party Gathered` right after.
-    if script.event_named("On Use").is_some()
-        && script.event_named("On Party Gathered").is_some()
-    {
-        crate::hydra_runner::enqueue_event(
-            &script.name,
-            "On Party Gathered",
-            area_id,
-            false,
-            ctx,
-        );
+    if script.event_named("On Use").is_some() && script.event_named("On Party Gathered").is_some() {
+        crate::hydra_runner::enqueue_event(&script.name, "On Party Gathered", area_id, false, ctx);
     }
     opened_now || enqueued_cnv
 }
@@ -294,7 +292,11 @@ mod tests {
             act("Set Quest State", "qst.x.hook_use", None),
             act("Play Conversation", "cnv.x.council", None),
             act("Broadcast String", "Console unlocked", None),
-            act("Set Dynamic Placeable State", "Open", Some(("plc.x.door", None))),
+            act(
+                "Set Dynamic Placeable State",
+                "Open",
+                Some(("plc.x.door", None)),
+            ),
         ];
         let (remaining, enqueued_cnv, hold_player) = filter_enqueued_actions(&actions, false);
         assert!(!enqueued_cnv);
@@ -318,8 +320,7 @@ mod tests {
         assert_eq!(remaining.len(), 4);
 
         // When a conversation is already open, delayed conversation is not enqueued.
-        let (remaining_busy, enqueued_busy, hold_busy) =
-            filter_enqueued_actions(&actions, true);
+        let (remaining_busy, enqueued_busy, hold_busy) = filter_enqueued_actions(&actions, true);
         assert!(!enqueued_busy);
         assert!(hold_busy);
         assert_eq!(remaining_busy.len(), 3);

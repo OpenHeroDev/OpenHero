@@ -322,7 +322,8 @@ impl ProjectileOracle {
 
     /// Drains all lifecycle events produced since the last call.
     pub fn drain_events(&mut self) -> Vec<ProjectileTriggerEvent> {
-        self.script_events.extend(self.pending_events.iter().cloned());
+        self.script_events
+            .extend(self.pending_events.iter().cloned());
         std::mem::take(&mut self.pending_events)
     }
 

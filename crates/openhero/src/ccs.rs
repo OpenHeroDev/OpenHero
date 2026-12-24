@@ -2054,8 +2054,8 @@ pub(crate) fn film(
             shot.fov_degrees,
         ));
         if let Some(facing) = g.to.facing {
-            game.facing = (facing_angle(facing) + style_turn(&p) + *turned)
-                .rem_euclid(std::f32::consts::TAU);
+            game.facing =
+                (facing_angle(facing) + style_turn(&p) + *turned).rem_euclid(std::f32::consts::TAU);
             if std::env::var_os("OPENHERO_CCS_DEBUG").is_some() && *logged_facing != Some(p.style) {
                 *logged_facing = Some(p.style);
                 let to_camera = g.to.stand.map(|at| Vec3::from(g.to.shot.eye) - at);
@@ -2455,7 +2455,9 @@ mod tests {
             said
         }
         let zooms = |said: Vec<String>| -> Vec<String> {
-            said.into_iter().filter(|n| n.starts_with("ccsZoom")).collect()
+            said.into_iter()
+                .filter(|n| n.starts_with("ccsZoom"))
+                .collect()
         };
         for _ in 0..20 {
             if run(&mut hud, 15).iter().any(|n| n == "ccsGuiOnIsReady") {
@@ -2499,11 +2501,13 @@ mod tests {
                 let seen = |zoomed: bool| {
                     let at = page_shot(&p, zoomed).expect("a camera");
                     let away = Vec3::from(at.shot.eye) - at.stand.unwrap();
-                    2.0 * away.with_y(0.0).length()
-                        * (at.shot.fov_degrees.to_radians() / 2.0).tan()
+                    2.0 * away.with_y(0.0).length() * (at.shot.fov_degrees.to_radians() / 2.0).tan()
                 };
                 let (near, far) = (seen(true), seen(false));
-                assert!(near < 1.2 && far > 1.5, "{faction} {gender}: {near} m, {far} m");
+                assert!(
+                    near < 1.2 && far > 1.5,
+                    "{faction} {gender}: {near} m, {far} m"
+                );
             }
         }
     }
@@ -2700,7 +2704,9 @@ pub(crate) struct Showing {
 
 fn stop_preview_fx(commands: &mut Commands, spawned: &mut Vec<Entity>) {
     for ent in spawned.drain(..) {
-        commands.entity(ent).try_insert(viewer_bodies::fx::FxStopNow);
+        commands
+            .entity(ent)
+            .try_insert(viewer_bodies::fx::FxStopNow);
     }
 }
 

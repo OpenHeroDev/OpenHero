@@ -244,7 +244,9 @@ pub(super) fn pointer(
         &mut inventory,
         &mut cmd_ctx,
     );
-    if o.world_drop_due.is_some_and(|t| std::time::Instant::now() >= t) {
+    if o.world_drop_due
+        .is_some_and(|t| std::time::Instant::now() >= t)
+    {
         o.world_drop_due = None;
         // Still carrying: nobody answered the drop.
         if let Some((src, src_target)) = o.drag_source.take() {
@@ -372,7 +374,13 @@ pub(super) fn pointer(
         } else if o.panel_sync_due.is_some() || (using_shared_gpu && solid && cursor_moved) {
             over = o.thread.hits_stage();
         }
-    } else if wheel.delta.y != 0.0 && !o.held && !world_drag && using_shared_gpu && solid && cursor_moved {
+    } else if wheel.delta.y != 0.0
+        && !o.held
+        && !world_drag
+        && using_shared_gpu
+        && solid
+        && cursor_moved
+    {
         let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
         let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
         if !o.thread.hit_test_rects(lx, ly) {
@@ -408,7 +416,8 @@ pub(super) fn pointer(
                 && !solid
                 && (x - px).hypot(y - py) > 4.0
             {
-                o.world_drop_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
+                o.world_drop_due =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
             }
         }
     }
@@ -456,7 +465,8 @@ pub(super) fn reconcile_shipped_windows(
         .reconcile_shipped_escape("__shipped:crew_skills", o.crew_skills_open);
     o.windows
         .reconcile_shipped_escape("__shipped:layout", o.layout_editor_open);
-    o.windows.reconcile_shipped_escape("__shipped:taxi", taxi_open);
+    o.windows
+        .reconcile_shipped_escape("__shipped:taxi", taxi_open);
     o.windows
         .reconcile_shipped_escape("__shipped:elevator", elevator_open);
     o.windows
@@ -546,8 +556,10 @@ pub(super) fn escape(
             "__shipped:prefs" => {
                 g.flash_prefs_open = false;
                 o.prefs_open = false;
-                o.thread
-                    .invoke("onChangedPreferencesWindowEnabled", vec![Value::Bool(false)]);
+                o.thread.invoke(
+                    "onChangedPreferencesWindowEnabled",
+                    vec![Value::Bool(false)],
+                );
             }
             "__shipped:mission_log" => {
                 o.mission_log_open = false;
@@ -597,7 +609,8 @@ pub(super) fn escape(
                     .map(|w| (w.is_custom, w.toggle_event.clone()));
                 if let Some((is_custom, toggle_event)) = entry_info {
                     if is_custom {
-                        o.thread.set_custom_menu_visible(custom_or_registered, false);
+                        o.thread
+                            .set_custom_menu_visible(custom_or_registered, false);
                     } else if let Some(ev) = toggle_event {
                         o.thread.invoke(&ev, vec![Value::Bool(false)]);
                     }
@@ -723,7 +736,9 @@ pub(super) fn forward_keyboard(
         }
         let focus_active = overlay.typing()
             || game.flash_prefs_open
-            || overlay.windows.any_custom_open_besides(&super::game_windows::GAME_KEY_IDS);
+            || overlay
+                .windows
+                .any_custom_open_besides(&super::game_windows::GAME_KEY_IDS);
         let desc = bevy_key_to_ruffle(ev.key_code).filter(|_| {
             focus_active
                 || matches!(
@@ -750,45 +765,95 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
         logical_key,
         key_location,
     };
-    let named = |physical_key, name, key_location| {
-        kd(physical_key, LogicalKey::Named(name), key_location)
-    };
-    let ch = |physical_key, c, key_location| {
-        kd(physical_key, LogicalKey::Character(c), key_location)
-    };
+    let named =
+        |physical_key, name, key_location| kd(physical_key, LogicalKey::Named(name), key_location);
+    let ch =
+        |physical_key, c, key_location| kd(physical_key, LogicalKey::Character(c), key_location);
 
     Some(match key {
         KeyCode::Enter => named(PhysicalKey::Enter, NamedKey::Enter, KeyLocation::Standard),
-        KeyCode::NumpadEnter => named(PhysicalKey::NumpadEnter, NamedKey::Enter, KeyLocation::Numpad),
+        KeyCode::NumpadEnter => named(
+            PhysicalKey::NumpadEnter,
+            NamedKey::Enter,
+            KeyLocation::Numpad,
+        ),
         KeyCode::Escape => named(PhysicalKey::Escape, NamedKey::Escape, KeyLocation::Standard),
         KeyCode::Tab => named(PhysicalKey::Tab, NamedKey::Tab, KeyLocation::Standard),
-        KeyCode::Backspace => named(PhysicalKey::Backspace, NamedKey::Backspace, KeyLocation::Standard),
+        KeyCode::Backspace => named(
+            PhysicalKey::Backspace,
+            NamedKey::Backspace,
+            KeyLocation::Standard,
+        ),
         KeyCode::Delete => named(PhysicalKey::Delete, NamedKey::Delete, KeyLocation::Standard),
         KeyCode::Insert => named(PhysicalKey::Insert, NamedKey::Insert, KeyLocation::Standard),
         KeyCode::Home => named(PhysicalKey::Home, NamedKey::Home, KeyLocation::Standard),
         KeyCode::End => named(PhysicalKey::End, NamedKey::End, KeyLocation::Standard),
         KeyCode::PageUp => named(PhysicalKey::PageUp, NamedKey::PageUp, KeyLocation::Standard),
-        KeyCode::PageDown => named(PhysicalKey::PageDown, NamedKey::PageDown, KeyLocation::Standard),
-        KeyCode::ArrowUp => named(PhysicalKey::ArrowUp, NamedKey::ArrowUp, KeyLocation::Standard),
-        KeyCode::ArrowDown => named(PhysicalKey::ArrowDown, NamedKey::ArrowDown, KeyLocation::Standard),
-        KeyCode::ArrowLeft => named(PhysicalKey::ArrowLeft, NamedKey::ArrowLeft, KeyLocation::Standard),
-        KeyCode::ArrowRight => named(PhysicalKey::ArrowRight, NamedKey::ArrowRight, KeyLocation::Standard),
+        KeyCode::PageDown => named(
+            PhysicalKey::PageDown,
+            NamedKey::PageDown,
+            KeyLocation::Standard,
+        ),
+        KeyCode::ArrowUp => named(
+            PhysicalKey::ArrowUp,
+            NamedKey::ArrowUp,
+            KeyLocation::Standard,
+        ),
+        KeyCode::ArrowDown => named(
+            PhysicalKey::ArrowDown,
+            NamedKey::ArrowDown,
+            KeyLocation::Standard,
+        ),
+        KeyCode::ArrowLeft => named(
+            PhysicalKey::ArrowLeft,
+            NamedKey::ArrowLeft,
+            KeyLocation::Standard,
+        ),
+        KeyCode::ArrowRight => named(
+            PhysicalKey::ArrowRight,
+            NamedKey::ArrowRight,
+            KeyLocation::Standard,
+        ),
         KeyCode::Space => ch(PhysicalKey::Space, ' ', KeyLocation::Standard),
 
         KeyCode::ShiftLeft => named(PhysicalKey::ShiftLeft, NamedKey::Shift, KeyLocation::Left),
         KeyCode::ShiftRight => named(PhysicalKey::ShiftRight, NamedKey::Shift, KeyLocation::Right),
-        KeyCode::ControlLeft => named(PhysicalKey::ControlLeft, NamedKey::Control, KeyLocation::Left),
-        KeyCode::ControlRight => named(PhysicalKey::ControlRight, NamedKey::Control, KeyLocation::Right),
+        KeyCode::ControlLeft => named(
+            PhysicalKey::ControlLeft,
+            NamedKey::Control,
+            KeyLocation::Left,
+        ),
+        KeyCode::ControlRight => named(
+            PhysicalKey::ControlRight,
+            NamedKey::Control,
+            KeyLocation::Right,
+        ),
         KeyCode::AltLeft => named(PhysicalKey::AltLeft, NamedKey::Alt, KeyLocation::Left),
         KeyCode::AltRight => named(PhysicalKey::AltRight, NamedKey::Alt, KeyLocation::Right),
         KeyCode::SuperLeft => named(PhysicalKey::SuperLeft, NamedKey::Super, KeyLocation::Left),
         KeyCode::SuperRight => named(PhysicalKey::SuperRight, NamedKey::Super, KeyLocation::Right),
-        KeyCode::CapsLock => named(PhysicalKey::CapsLock, NamedKey::CapsLock, KeyLocation::Standard),
+        KeyCode::CapsLock => named(
+            PhysicalKey::CapsLock,
+            NamedKey::CapsLock,
+            KeyLocation::Standard,
+        ),
         KeyCode::NumLock => named(PhysicalKey::NumLock, NamedKey::NumLock, KeyLocation::Numpad),
-        KeyCode::ScrollLock => named(PhysicalKey::ScrollLock, NamedKey::ScrollLock, KeyLocation::Standard),
-        KeyCode::PrintScreen => named(PhysicalKey::PrintScreen, NamedKey::PrintScreen, KeyLocation::Standard),
+        KeyCode::ScrollLock => named(
+            PhysicalKey::ScrollLock,
+            NamedKey::ScrollLock,
+            KeyLocation::Standard,
+        ),
+        KeyCode::PrintScreen => named(
+            PhysicalKey::PrintScreen,
+            NamedKey::PrintScreen,
+            KeyLocation::Standard,
+        ),
         KeyCode::Pause => named(PhysicalKey::Pause, NamedKey::Pause, KeyLocation::Standard),
-        KeyCode::ContextMenu => named(PhysicalKey::ContextMenu, NamedKey::ContextMenu, KeyLocation::Standard),
+        KeyCode::ContextMenu => named(
+            PhysicalKey::ContextMenu,
+            NamedKey::ContextMenu,
+            KeyLocation::Standard,
+        ),
 
         KeyCode::F1 => named(PhysicalKey::F1, NamedKey::F1, KeyLocation::Standard),
         KeyCode::F2 => named(PhysicalKey::F2, NamedKey::F2, KeyLocation::Standard),

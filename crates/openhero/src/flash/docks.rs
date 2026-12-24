@@ -183,10 +183,7 @@ pub(super) fn char_select_play_dock(
             if let Some(save_menu) = save_menu.as_deref_mut() {
                 save_menu.open_load_for_char(toon.id.to_string(), true);
             }
-            super::custom_menus::open_builtin_menu(
-                &mut overlay,
-                super::custom_menus::LOAD_GAME_ID,
-            );
+            super::custom_menus::open_builtin_menu(&mut overlay, super::custom_menus::LOAD_GAME_ID);
         }
     }
 }

@@ -64,8 +64,6 @@ fn loot_test() -> bool {
 /// Grey junk's records (`itm.loot.global.junk.<category>.level_NNN`).
 pub const JUNK_PREFIX: &str = "itm.loot.global.junk.";
 
-
-
 /// One thing a body holds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Held {
@@ -417,7 +415,14 @@ fn find_drops(
     if let Some(missions) = index.loaded() {
         for outcome in outcomes {
             if let Some((winner_id, winner_name, choice, roll_val)) = outcome.winner {
-                if take(g, missions, &mut loot, outcome.corpse, &outcome.held, &format!("{:?}", outcome.held)) {
+                if take(
+                    g,
+                    missions,
+                    &mut loot,
+                    outcome.corpse,
+                    &outcome.held,
+                    &format!("{:?}", outcome.held),
+                ) {
                     let line = format!(
                         "group loot: {winner_name} (#{}) won {:?} ({choice:?} {roll_val})",
                         winner_id.0, outcome.held
@@ -469,8 +474,7 @@ fn find_drops(
             let config = LootConfig::load();
             let boss_loot = BossLootTable::load();
             let t = match swtor_story::item_catalog::ItemCatalog::load_or_build_default(
-                &install.0,
-                "default",
+                &install.0, "default",
             ) {
                 Ok(item_cat) => LootTables::from_item_catalog(&item_cat, config, boss_loot),
                 Err(_) => {
@@ -706,9 +710,9 @@ pub fn area_loot_targets(
         .copied()
         .filter(|&id| id != primary && !loot.chests.contains_key(&id) && holds_anything(loot, id))
         .filter(|&id| {
-            g.world
-                .unit(id)
-                .is_some_and(|u| crate::to_bevy(u.position).distance_squared(primary_pos) <= radius_sq)
+            g.world.unit(id).is_some_and(|u| {
+                crate::to_bevy(u.position).distance_squared(primary_pos) <= radius_sq
+            })
         })
         .collect();
     nearby.sort_by_key(|id| id.0);
@@ -795,9 +799,13 @@ pub fn submit_loot_roll(
     participant: EntityId,
     choice: RollChoice,
 ) -> Option<LootRollOutcome> {
-    let idx = loot.active_rolls.iter().position(|r| r.roll_id == roll_id)?;
+    let idx = loot
+        .active_rolls
+        .iter()
+        .position(|r| r.roll_id == roll_id)?;
     let seed = if loot.seed == 0 { 1 } else { loot.seed };
-    let mut rng = Rng::new(seed ^ u64::from(roll_id).wrapping_mul(0x9e37_79b9) ^ u64::from(participant.0));
+    let mut rng =
+        Rng::new(seed ^ u64::from(roll_id).wrapping_mul(0x9e37_79b9) ^ u64::from(participant.0));
     let rolled = if choice == RollChoice::Pass {
         0
     } else {
@@ -854,7 +862,10 @@ pub fn award_master_loot(
     if !take(g, missions, loot, corpse, held, item_name) {
         return false;
     }
-    let line = format!("master loot: {recipient_name} (#{}) receives {item_name}", recipient.0);
+    let line = format!(
+        "master loot: {recipient_name} (#{}) receives {item_name}",
+        recipient.0
+    );
     info!("{line}");
     g.log.push(line);
     true
@@ -879,8 +890,6 @@ pub fn collect_area_loot(
     }
     (targets, items, total_credits)
 }
-
-
 
 /// Puts the loot effect on each body holding loot, and takes it off once
 /// the body is emptied (or comes back).
@@ -1141,7 +1150,10 @@ mod tests {
         let cid = chest_entity_id(1_000_005);
         assert!(holds_anything(&loot, cid));
         assert_eq!(loot.chests.get(&cid), Some(&1_000_005));
-        assert_eq!(loot.chest_positions.get(&cid), Some(&Vec3::new(4.0, 0.0, -2.0)));
+        assert_eq!(
+            loot.chest_positions.get(&cid),
+            Some(&Vec3::new(4.0, 0.0, -2.0))
+        );
 
         let initial_credits = *loot.credits.get(&cid).unwrap_or(&0);
         let initial_items = loot.corpses.get(&cid).cloned().unwrap_or_default();
@@ -1150,8 +1162,14 @@ mod tests {
 
         // Rolling again does not duplicate or re-roll chest contents.
         roll_chest_drops(&g, &missions, &mut loot, &tables, &player);
-        assert_eq!(loot.credits.get(&cid).copied().unwrap_or(0), initial_credits);
-        assert_eq!(loot.corpses.get(&cid).cloned().unwrap_or_default(), initial_items);
+        assert_eq!(
+            loot.credits.get(&cid).copied().unwrap_or(0),
+            initial_credits
+        );
+        assert_eq!(
+            loot.corpses.get(&cid).cloned().unwrap_or_default(),
+            initial_items
+        );
 
         // Taking credits and all items consumes and restricts the chest.
         assert_eq!(take_credits(&mut g, &mut loot, cid), initial_credits);
@@ -1215,7 +1233,8 @@ mod tests {
         loot.credits.insert(primary, 10);
         loot.credits.insert(near, 15);
         loot.credits.insert(far, 99);
-        loot.corpses.insert(primary, vec![Held::Item("itm.a".into())]);
+        loot.corpses
+            .insert(primary, vec![Held::Item("itm.a".into())]);
         loot.corpses.insert(near, vec![Held::Item("itm.b".into())]);
         loot.corpses.insert(far, vec![Held::Item("itm.c".into())]);
 

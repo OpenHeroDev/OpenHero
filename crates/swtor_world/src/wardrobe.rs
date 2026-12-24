@@ -114,12 +114,7 @@ fn record_hash(record: &str) -> u64 {
 
 /// The key of an armour piece's look.
 fn armour_key(slot: &Slot) -> String {
-    let list = |ids: &[u32]| {
-        ids.iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(".")
-    };
+    let list = |ids: &[u32]| ids.iter().map(u32::to_string).collect::<Vec<_>>().join(".");
     format!(
         "{}:{}:{}:{}:{}",
         slot.slot,
@@ -208,9 +203,9 @@ impl Wardrobe {
         }
         let mut meshes: HashMap<String, bool> = HashMap::new();
         let mut has_mesh = |spec: &str| {
-            *meshes.entry(spec.to_string()).or_insert_with(|| {
-                crate::appearance::weapon_mesh_of_spec(install, spec).is_some()
-            })
+            *meshes
+                .entry(spec.to_string())
+                .or_insert_with(|| crate::appearance::weapon_mesh_of_spec(install, spec).is_some())
         };
         Self::merge(items, &looks, &mut has_mesh, left_out)
     }
@@ -291,9 +286,7 @@ impl Wardrobe {
                 .sources
                 .sort_by_key(|s| (!s.only.is_empty(), s.except.len(), s.rank()));
         }
-        styles.sort_by(|a, b| {
-            (&a.sources[0].name, &a.key).cmp(&(&b.sources[0].name, &b.key))
-        });
+        styles.sort_by(|a, b| (&a.sources[0].name, &a.key).cmp(&(&b.sources[0].name, &b.key)));
         let at: HashMap<&str, u32> = styles
             .iter()
             .enumerate()
@@ -485,7 +478,11 @@ mod tests {
 
     #[test]
     fn items_that_look_the_same_are_one_style() {
-        let looks = HashMap::from([(1, slot("chest", 10)), (2, slot("chest", 10)), (3, slot("leg", 5))]);
+        let looks = HashMap::from([
+            (1, slot("chest", 10)),
+            (2, slot("chest", 10)),
+            (3, slot("leg", 5)),
+        ]);
         let w = Wardrobe::merge(
             vec![
                 item(8, CHEST, Some(2), vec![]),

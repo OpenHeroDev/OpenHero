@@ -16,9 +16,7 @@ use super::super::outfitter::{OUTFIT_TO_GEAR, Outfits};
 use super::super::ui_theme::{self, ButtonKind};
 use super::data::{self, Detail};
 use super::layout as at;
-use super::{
-    Action, Edge, Floating, List, SheetRoot, SheetState, Side, Tab, Typing, Wheel,
-};
+use super::{Action, Edge, Floating, List, SheetRoot, SheetState, Side, Tab, Typing, Wheel};
 use crate::charselect::{LoadoutState, MAX_LOADOUT_SLOTS, OPEN_LOADOUT_SLOTS};
 use crate::portrait::VirtualRoomState;
 use crate::taxi::credits_text;
@@ -170,10 +168,7 @@ impl View<'_> {
         let _ = write!(
             h,
             "{:?}{:?}{:?}{:?}",
-            self.sheet,
-            self.inputs,
-            self.money,
-            self.mission_items
+            self.sheet, self.inputs, self.money, self.mission_items
         );
         if s.tab == Tab::Styles {
             for slot in self.bar {

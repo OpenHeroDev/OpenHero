@@ -49,9 +49,13 @@ fn main() {
         let ab = fmt_swtor::gom::known::Ability::from_fields(&fields);
         println!("== {name}");
         for (n, id) in ab.effect_ids.iter().enumerate() {
-            let Ok((ename, ef)) = catalog.fields_and_name_by_id(&install, *id) else { continue };
+            let Ok((ename, ef)) = catalog.fields_and_name_by_id(&install, *id) else {
+                continue;
+            };
             println!(" effect {n} {ename}");
-            let Some(Value::List(subs)) = get(&ef.fields, SUB_EFFECTS) else { continue };
+            let Some(Value::List(subs)) = get(&ef.fields, SUB_EFFECTS) else {
+                continue;
+            };
             for (i, sub) in subs.iter().enumerate() {
                 let Value::Object(sub) = sub else { continue };
                 let triggers: Vec<String> = match get(sub, TRIGGERS) {
@@ -75,7 +79,9 @@ fn main() {
                                     _ => String::new(),
                                 };
                                 let fl: Vec<String> = match get(c, FLOATS) {
-                                    Some(Value::Map(m)) => m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect(),
+                                    Some(Value::Map(m)) => {
+                                        m.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect()
+                                    }
                                     _ => vec![],
                                 };
                                 Some(format!(
@@ -90,7 +96,11 @@ fn main() {
                         .collect(),
                     _ => vec![],
                 };
-                println!("  sub {i} triggers [{}] conds [{}]", triggers.join(","), conds.join("; "));
+                println!(
+                    "  sub {i} triggers [{}] conds [{}]",
+                    triggers.join(","),
+                    conds.join("; ")
+                );
                 if let Some(Value::List(actions)) = get(sub, ACTIONS) {
                     for a in actions {
                         let Value::Object(a) = a else { continue };

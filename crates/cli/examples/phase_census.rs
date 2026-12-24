@@ -27,7 +27,10 @@ fn main() {
     let names = catalog.names_by_ids(&install, uses.keys().copied());
     let (mut shown_any, mut only_hidden, mut first_only) = (0, 0, 0);
     for (id, list) in &uses {
-        let name = names.get(id).cloned().unwrap_or_else(|| format!("{id:016x}"));
+        let name = names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| format!("{id:016x}"));
         let shows: Vec<_> = list.iter().filter(|u| u.3).collect();
         if shows.is_empty() {
             only_hidden += 1;
@@ -38,9 +41,16 @@ fn main() {
         if first {
             first_only += 1;
         }
-        let service = ["vendor", "trainer", "taxi", "mailbox", "medcenter", "hearth"]
-            .iter()
-            .any(|w| name.contains(w));
+        let service = [
+            "vendor",
+            "trainer",
+            "taxi",
+            "mailbox",
+            "medcenter",
+            "hearth",
+        ]
+        .iter()
+        .any(|w| name.contains(w));
         if (!want.is_empty() && name.contains(&want)) || (want.is_empty() && (first || service)) {
             println!(
                 "{name}: {}{}",

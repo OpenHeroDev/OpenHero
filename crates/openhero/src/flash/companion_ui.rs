@@ -5,8 +5,8 @@ use flash_hud::ext::alliance::{AllianceAlertEntry, AllianceContactEntry, Allianc
 use flash_hud::ext::companion::{CompanionHudState, normalize_portrait_address};
 use sim::companions::CompanionRole;
 use swtor_world::companions::{
-    CompanionScaling, KitRole, check_reactivation, contact_category_label,
-    follower_category_label, rank_for_affection, read_contacts,
+    CompanionScaling, KitRole, check_reactivation, contact_category_label, follower_category_label,
+    rank_for_affection, read_contacts,
 };
 
 use super::Overlay;
@@ -155,8 +155,14 @@ pub(super) fn sync_companion(
         .and_then(|a| a.scaling.as_ref())
         .cloned()
         .unwrap_or_default();
-    let (damage_stat, damage_tooltip, survivability_stat, survivability_tooltip, support_stat, support_tooltip) =
-        compute_companion_stats(state.role, level, rank, &scaling);
+    let (
+        damage_stat,
+        damage_tooltip,
+        survivability_stat,
+        survivability_tooltip,
+        support_stat,
+        support_tooltip,
+    ) = compute_companion_stats(state.role, level, rank, &scaling);
 
     let unit = active
         .and_then(|a| a.unit_id)
@@ -278,7 +284,10 @@ pub(super) fn sync_companion(
     if changed_comp || prev.is_some_and(|p| p.hp != snap.hp) {
         o.thread.invoke(
             "onChangedCompanionHealth",
-            vec![Value::Number(COMPANION_HUD_ID), Value::Number(snap.hp as f64)],
+            vec![
+                Value::Number(COMPANION_HUD_ID),
+                Value::Number(snap.hp as f64),
+            ],
         );
     }
     if changed_comp || prev.is_some_and(|p| p.dead != snap.dead) {
@@ -294,9 +303,8 @@ pub(super) fn sync_companion(
         );
     }
     if changed_comp
-        || prev.is_some_and(|p| {
-            p.influence != snap.influence || p.influence_max != snap.influence_max
-        })
+        || prev
+            .is_some_and(|p| p.influence != snap.influence || p.influence_max != snap.influence_max)
     {
         o.thread.invoke_function(
             "onChangedCompanionInfluence",
@@ -315,28 +323,27 @@ pub(super) fn sync_companion(
                 let def = game.world.ability(play_id);
                 let ab_name = crate::armory::name_of(play_id);
                 let ab_icon = crate::armory::icon_of(play_id).unwrap_or_default();
-                let (cooldown, gcd, range_min, range_max, cast_time, channel_time) =
-                    match def {
-                        Some(d) => (
-                            d.cooldown as f64 / 1000.0,
-                            if d.on_gcd { 1.5 } else { 0.0 },
-                            d.min_range as f64 / 1000.0,
-                            d.range as f64 / 1000.0,
-                            match d.activation {
-                                Some(swtor_prep::combat::Activation::Cast { ms, .. }) => {
-                                    ms as f64 / 1000.0
-                                }
-                                _ => 0.0,
-                            },
-                            match d.activation {
-                                Some(swtor_prep::combat::Activation::Channel { ms, .. }) => {
-                                    ms as f64 / 1000.0
-                                }
-                                _ => 0.0,
-                            },
-                        ),
-                        None => (0.0, 1.5, 0.0, 30.0, 0.0, 0.0),
-                    };
+                let (cooldown, gcd, range_min, range_max, cast_time, channel_time) = match def {
+                    Some(d) => (
+                        d.cooldown as f64 / 1000.0,
+                        if d.on_gcd { 1.5 } else { 0.0 },
+                        d.min_range as f64 / 1000.0,
+                        d.range as f64 / 1000.0,
+                        match d.activation {
+                            Some(swtor_prep::combat::Activation::Cast { ms, .. }) => {
+                                ms as f64 / 1000.0
+                            }
+                            _ => 0.0,
+                        },
+                        match d.activation {
+                            Some(swtor_prep::combat::Activation::Channel { ms, .. }) => {
+                                ms as f64 / 1000.0
+                            }
+                            _ => 0.0,
+                        },
+                    ),
+                    None => (0.0, 1.5, 0.0, 30.0, 0.0, 0.0),
+                };
                 o.thread.set_ability(
                     ab_id,
                     flash_hud::game::Ability {
@@ -435,10 +442,7 @@ pub(super) fn sync_alliance(
             .area_id
             .map(|id| format!("Area {id:#x}"))
             .unwrap_or_default();
-        let map_note_label = c
-            .map_note_id
-            .map(|_| c.name.clone())
-            .unwrap_or_default();
+        let map_note_label = c.map_note_id.map(|_| c.name.clone()).unwrap_or_default();
 
         contacts_out.push(AllianceContactEntry {
             id: c.id,
@@ -476,9 +480,12 @@ pub(super) fn sync_alliance(
         });
 
         for al in &c.alerts {
-            let done = al
-                .quest_id
-                .is_some_and(|q| matches!(game.world.quests.progress(q), Some(sim::quests::Progress::Done)));
+            let done = al.quest_id.is_some_and(|q| {
+                matches!(
+                    game.world.quests.progress(q),
+                    Some(sim::quests::Progress::Done)
+                )
+            });
             if done {
                 continue;
             }

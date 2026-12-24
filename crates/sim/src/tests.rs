@@ -1111,8 +1111,7 @@ fn cover_blocks_leap_and_pull() {
 fn target_rule_hostility_enforcement() {
     let mut w = world();
     let ally = EntityId(3);
-    w.units
-        .push(Unit::new(ally, 50_000, [0, 200, 0], false));
+    w.units.push(Unit::new(ally, 50_000, [0, 200, 0], false));
     // An enemy ability refuses a friendly target.
     w.unit_mut(ME).unwrap().target = Some(ally);
     let ev = use_(&mut w, "t.builder");
@@ -1498,7 +1497,10 @@ fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
     assert!(me.in_cover);
     assert_eq!(me.cover_point, Some(0));
     assert_eq!(me.cover_facing_deg, Some(90));
-    assert!(me.leaping.is_some(), "rolling to natural cover starts a leap");
+    assert!(
+        me.leaping.is_some(),
+        "rolling to natural cover starts a leap"
+    );
 
     // Step until the roll finishes at the cover point.
     for _ in 0..40 {
@@ -1535,7 +1537,10 @@ fn cover_conditions_gate_requires_cover_and_requires_not_in_cover() {
     w.abilities.push(snipe);
     w.abilities.push(roll);
 
-    assert_eq!(w.check(ME, ability("t.snipe"), Some(FOE)), Err(Refusal::Locked));
+    assert_eq!(
+        w.check(ME, ability("t.snipe"), Some(FOE)),
+        Err(Refusal::Locked)
+    );
     assert_eq!(w.check(ME, ability("t.roll"), None), Ok(()));
 
     w.toggle_cover(ME);
@@ -1595,7 +1600,10 @@ fn pushback_respects_flag_and_cover() {
     // A cast whose ability does not use pushback never moves.
     assert_eq!(pushed_back(false, |_| {}, 3), 0);
     // Cover stops pushback.
-    assert_eq!(pushed_back(true, |w| w.unit_mut(ME).unwrap().in_cover = true, 3), 0);
+    assert_eq!(
+        pushed_back(true, |w| w.unit_mut(ME).unwrap().in_cover = true, 3),
+        0
+    );
     // So does the pushback stat at 1.0 (Psychic Barrier); at 0.5 each push
     // is halved.
     for (resist, one) in [(1_000, 0), (500, CAST_PUSHBACK_MS / 2)] {
@@ -1630,10 +1638,16 @@ fn shared_cooldown_group_locks_members() {
     w.abilities.extend([shiv, veiled, other]);
     use_(&mut w, "t.shiv");
     // Using Shiv cools Veiled Strike for Shiv's 6 s, and nothing else.
-    assert_eq!(w.check_ready(ME, ability("t.veiled")), Err(Refusal::Cooling));
+    assert_eq!(
+        w.check_ready(ME, ability("t.veiled")),
+        Err(Refusal::Cooling)
+    );
     let (ready, whole) = w.cooldown_of(ME, ability("t.veiled")).unwrap();
     assert_eq!(ready, w.cooldown_of(ME, ability("t.shiv")).unwrap().0);
-    assert_eq!(whole, 9_000, "the bar shows the longer of its own and the hold");
+    assert_eq!(
+        whole, 9_000,
+        "the bar shows the longer of its own and the hold"
+    );
     assert_eq!(w.cooldown_of(ME, ability("t.other")), None);
     run(&mut w, 6_000);
     assert_eq!(w.check_ready(ME, ability("t.veiled")), Ok(()));
@@ -2022,7 +2036,9 @@ fn cast_while_moving_flag() {
     for _ in 0..20 {
         w.step(&[(ME, Intent::Move { x: 1.0, y: 0.0 })]);
         assert!(
-            !w.events.iter().any(|e| matches!(e, Event::CastBroken { .. })),
+            !w.events
+                .iter()
+                .any(|e| matches!(e, Event::CastBroken { .. })),
             "the channel goes on while its user moves"
         );
     }
@@ -2041,7 +2057,10 @@ fn a_block_comes_down_when_the_action_style_is_switched_off() {
     w.step(&[(ME, Intent::Block(false))]);
     assert!(!w.unit(ME).unwrap().blocking, "the block comes down");
     w.step(&[(ME, Intent::Block(true))]);
-    assert!(!w.unit(ME).unwrap().blocking, "SWTOR's own combat raises none");
+    assert!(
+        !w.unit(ME).unwrap().blocking,
+        "SWTOR's own combat raises none"
+    );
 }
 
 #[test]
@@ -2063,7 +2082,11 @@ fn an_immunity_or_a_refused_tag_stops_an_interrupt() {
     for case in 0..3 {
         let mut w = arena();
         {
-            let k = w.abilities.iter_mut().find(|a| a.id == ability("t.kick")).unwrap();
+            let k = w
+                .abilities
+                .iter_mut()
+                .find(|a| a.id == ability("t.kick"))
+                .unwrap();
             k.interrupt_tags = vec![7];
             k.interrupt_unless = vec![9];
         }
@@ -2209,10 +2232,18 @@ fn taunt_damage_cut_pvp_and_dots() {
     w.use_ability(ME, ability("t.pvp_dot"), Aim::Target(EntityId(3)))
         .unwrap();
     let after_hit = w.unit(EntityId(3)).unwrap().hp;
-    assert_eq!(before - after_hit, 700, "direct hit cut by 30% on PvP taunted player");
+    assert_eq!(
+        before - after_hit,
+        700,
+        "direct hit cut by 30% on PvP taunted player"
+    );
     run(&mut w, 500);
     let after_dot = w.unit(EntityId(3)).unwrap().hp;
-    assert_eq!(after_hit - after_dot, 700, "DoT tick cut by 30% while taunted");
+    assert_eq!(
+        after_hit - after_dot,
+        700,
+        "DoT tick cut by 30% while taunted"
+    );
 }
 
 #[test]
@@ -2224,10 +2255,16 @@ fn threat_drop_reduces_and_wipes_threat() {
 
     let mut drop = AbilityDef::instant(ability("t.drop"), 0, 0);
     drop.target_rule = TargetRule::SelfOrNone;
-    drop.threat_change = Some(ThreatChange { flat: 0, share: -250 });
+    drop.threat_change = Some(ThreatChange {
+        flat: 0,
+        share: -250,
+    });
     let mut wipe = AbilityDef::instant(ability("t.wipe"), 0, 0);
     wipe.target_rule = TargetRule::SelfOrNone;
-    wipe.threat_change = Some(ThreatChange { flat: 0, share: -1_000 });
+    wipe.threat_change = Some(ThreatChange {
+        flat: 0,
+        share: -1_000,
+    });
     w.abilities.push(drop);
     w.abilities.push(wipe);
 

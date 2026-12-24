@@ -353,18 +353,16 @@ fn record_gate_checks(
     ability: Option<&Ability>,
 ) -> Option<Vec<Check>> {
     match r.subs.first() {
-        Some(s) if s.actions.is_empty() => match gates_with(
-            std::slice::from_ref(s),
-            known,
-            ability,
-        )
-        .into_iter()
-        .next()
-        {
-            Some(Gate::Never) => None,
-            Some(Gate::When(check)) => Some(vec![check]),
-            _ => Some(vec![]),
-        },
+        Some(s) if s.actions.is_empty() => {
+            match gates_with(std::slice::from_ref(s), known, ability)
+                .into_iter()
+                .next()
+            {
+                Some(Gate::Never) => None,
+                Some(Gate::When(check)) => Some(vec![check]),
+                _ => Some(vec![]),
+            }
+        }
         _ => Some(vec![]),
     }
 }
@@ -1310,9 +1308,8 @@ impl Build<'_> {
                 known::ACTION_DAMAGE | known::ACTION_WEAPON_DAMAGE => {
                     let share = match self.caster.attacker {
                         crate::combat::Attacker::Player => crate::combat::PLAYER_WEAPON_SHARE,
-                        crate::combat::Attacker::Rank(_) | crate::combat::Attacker::Toughness(_) => {
-                            crate::combat::NPC_WEAPON_SHARE
-                        }
+                        crate::combat::Attacker::Rank(_)
+                        | crate::combat::Attacker::Toughness(_) => crate::combat::NPC_WEAPON_SHARE,
                     };
                     if let Ok(w) = crate::combat::worked_action(
                         self.a,
@@ -1550,8 +1547,8 @@ impl Build<'_> {
         let share = match caster.attacker {
             crate::combat::Attacker::Player => crate::combat::PLAYER_WEAPON_SHARE,
             crate::combat::Attacker::Rank(_) | crate::combat::Attacker::Toughness(_) => {
-                            crate::combat::NPC_WEAPON_SHARE
-                        }
+                crate::combat::NPC_WEAPON_SHARE
+            }
         };
         let standard_healing = tables.at(Kind::Healing, key, level).unwrap_or(0) as f32;
         let sub_gates = gates_with(&r.subs, &a.known_abilities, Some(a));
@@ -1633,9 +1630,7 @@ impl Build<'_> {
                     }
                     effect::ACTION_IMMOBILIZE if immediate(&s.triggers) => def.root = true,
                     effect::ACTION_SILENCE if immediate(&s.triggers) => def.silence = true,
-                    known::ACTION_BECOME_STEALTHED if immediate(&s.triggers) => {
-                        def.stealth = true
-                    }
+                    known::ACTION_BECOME_STEALTHED if immediate(&s.triggers) => def.stealth = true,
                     known::ACTION_HEAL if immediate(&s.triggers) => {
                         if let Some(p) = action.float(known::PARAM_MULTIPLIER)
                             && p > 0.0
@@ -1677,9 +1672,8 @@ impl Build<'_> {
                         let amount = (share * standard_healing * 100.0).round() as i64;
                         // `AmountPercent` heals a share of the wearer's
                         // maximum health (Force Barrier: 1% a tick).
-                        let max_health_share = per_mille(
-                            action.float(effect::P_HEALTH_PERCENT).unwrap_or(0.0),
-                        );
+                        let max_health_share =
+                            per_mille(action.float(effect::P_HEALTH_PERCENT).unwrap_or(0.0));
                         if amount > 0 || max_health_share > 0 {
                             def.tick = Some(AuraTick {
                                 every: r.tick_ms.unwrap_or(1_000).max(100) as u64,
@@ -1702,12 +1696,12 @@ impl Build<'_> {
                         // would: its healing-power coefficient times the
                         // caster's bonus healing, plus its share of the
                         // standard healing at the caster's level.
-                        let coefficient =
-                            action.float(effect::P_HEALING_POWER_COEFFICIENT).unwrap_or(0.0);
-                        let pool = (coefficient * caster.bonus_damage
-                            + share * standard_healing
-                            + fixed)
-                            .max(0.0);
+                        let coefficient = action
+                            .float(effect::P_HEALING_POWER_COEFFICIENT)
+                            .unwrap_or(0.0);
+                        let pool =
+                            (coefficient * caster.bonus_damage + share * standard_healing + fixed)
+                                .max(0.0);
                         // It takes only Force and tech attacks when every
                         // trigger that wakes it names one of those spell
                         // types (Saber Ward, Diversion). Spell type 1 on a
@@ -1819,7 +1813,9 @@ fn out_of_range_record(a: &Ability, r: &EffectRecord, range_cm: i32) -> Option<p
         if action.kind != known::ACTION_CALL_EFFECT {
             continue;
         }
-        let Some(c) = Call::of(s, action) else { continue };
+        let Some(c) = Call::of(s, action) else {
+            continue;
+        };
         let Some((_, name, cr)) = a.effect_records.iter().find(|(n, _, _)| *n == c.effect) else {
             continue;
         };
@@ -1856,7 +1852,9 @@ fn look_records(a: &Ability, r: &EffectRecord) -> Vec<sim::aura::AuraLook> {
         if action.kind != known::ACTION_CALL_EFFECT {
             continue;
         }
-        let Some(c) = Call::of(s, action) else { continue };
+        let Some(c) = Call::of(s, action) else {
+            continue;
+        };
         let Some((_, name, cr)) = a.effect_records.iter().find(|(n, _, _)| *n == c.effect) else {
             continue;
         };
@@ -2200,7 +2198,9 @@ pub fn cover_aura(a: &Ability) -> Option<AuraDef> {
         .iter()
         .flat_map(|(_, _, r)| r.subs.iter())
         .find(|s| {
-            s.actions.iter().any(|x| x.kind == effect::ACTION_TAKE_COVER)
+            s.actions
+                .iter()
+                .any(|x| x.kind == effect::ACTION_TAKE_COVER)
                 && s.conditions.contains(&effect::COND_IS_NOT_IN_COVER)
         })?;
     let called: Vec<i64> = take
@@ -2218,7 +2218,11 @@ pub fn cover_aura(a: &Ability) -> Option<AuraDef> {
     def.from = a.id;
     def.cover = true;
     def.positive = true;
-    for (s, gate) in r.subs.iter().zip(gates_with(&r.subs, &a.known_abilities, Some(a))) {
+    for (s, gate) in r
+        .subs
+        .iter()
+        .zip(gates_with(&r.subs, &a.known_abilities, Some(a)))
+    {
         if gate != Gate::Always {
             continue;
         }
@@ -2242,7 +2246,11 @@ pub fn cover_aura(a: &Ability) -> Option<AuraDef> {
     // the record's pushback sub-effect calls through that tag. Leaving cover
     // removes Unshakable by its tag (`6180055464194443893`), so both live on
     // the cover aura and come off with it.
-    if !def.stats.iter().any(|(s, _)| *s == sim::aura::Stat::PushbackResist) {
+    if !def
+        .stats
+        .iter()
+        .any(|(s, _)| *s == sim::aura::Stat::PushbackResist)
+    {
         def.stats.push((sim::aura::Stat::PushbackResist, 1_000));
     }
     if let Some((_, _, unshakable)) = records.iter().find(|(_, _, r)| {
@@ -3332,14 +3340,20 @@ mod tests {
             ..EffectRecord::default()
         };
         let hit = EffectRecord {
-            subs: vec![SubEffect::default(), sub(vec![], vec![call(2, effect::ACTOR_TARGET)])],
+            subs: vec![
+                SubEffect::default(),
+                sub(vec![], vec![call(2, effect::ACTOR_TARGET)]),
+            ],
             ..EffectRecord::default()
         };
         let lock = EffectRecord {
             tags: vec![7],
             subs: vec![
                 SubEffect::default(),
-                sub(vec![], vec![action(known::ACTION_ABILITY_INTERRUPT, vec![], vec![])]),
+                sub(
+                    vec![],
+                    vec![action(known::ACTION_ABILITY_INTERRUPT, vec![], vec![])],
+                ),
             ],
             ..EffectRecord::default()
         };
@@ -3357,7 +3371,13 @@ mod tests {
     /// A tick's damage type is the record's own, else the weapon's.
     #[test]
     fn over_time_damage_takes_its_records_damage_type() {
-        let typed = |t| action(known::ACTION_DAMAGE, vec![(known::PARAM_DAMAGE_TYPE, t)], vec![]);
+        let typed = |t| {
+            action(
+                known::ACTION_DAMAGE,
+                vec![(known::PARAM_DAMAGE_TYPE, t)],
+                vec![],
+            )
+        };
         let c = caster();
         for (t, want) in [
             (known::DAMAGE_KINETIC, DamageType::Kinetic),
@@ -3368,8 +3388,14 @@ mod tests {
             assert_eq!(tick_damage_type(&typed(t), Attack::Tech, c), want);
         }
         let plain = action(known::ACTION_WEAPON_DAMAGE, vec![], vec![]);
-        assert_eq!(tick_damage_type(&plain, Attack::Melee, c), DamageType::Kinetic);
-        assert_eq!(tick_damage_type(&plain, Attack::Force, c), DamageType::Internal);
+        assert_eq!(
+            tick_damage_type(&plain, Attack::Melee, c),
+            DamageType::Kinetic
+        );
+        assert_eq!(
+            tick_damage_type(&plain, Attack::Force, c),
+            DamageType::Internal
+        );
     }
 
     /// An absorb takes only Force and tech attacks when every trigger that
@@ -3414,7 +3440,10 @@ mod tests {
         assert!(saber_ward.force_tech);
         let armor = build(&[1], 2.0);
         assert!(!armor.force_tech);
-        assert_eq!(armor.amount, 200_000, "2 x 1,000 bonus healing, in hundredths");
+        assert_eq!(
+            armor.amount, 200_000,
+            "2 x 1,000 bonus healing, in hundredths"
+        );
     }
 
     /// A channel's state record (Force Barrier): its record 1 is a passive
@@ -3544,7 +3573,10 @@ mod tests {
             ],
             ..EffectRecord::default()
         };
-        let mut call_tick = sub(vec![], vec![call(5, effect::ACTOR_TARGET), call(6, effect::ACTOR_TARGET)]);
+        let mut call_tick = sub(
+            vec![],
+            vec![call(5, effect::ACTOR_TARGET), call(6, effect::ACTOR_TARGET)],
+        );
         call_tick.triggers = vec![effect::TRIGGER_ON_TICK, effect::TRIGGER_ON_APPLY];
         let protect = EffectRecord {
             passive: true,
@@ -3776,5 +3808,4 @@ mod tests {
         assert_eq!(upgraded.speed, Some(165));
         assert!(upgraded.out_of_combat_only);
     }
-
 }

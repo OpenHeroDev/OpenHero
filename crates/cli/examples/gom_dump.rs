@@ -46,7 +46,10 @@ fn main() {
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
     // A name, or a record id in hex (`0x…`).
-    let fields = match name.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok()) {
+    let fields = match name
+        .strip_prefix("0x")
+        .and_then(|h| u64::from_str_radix(h, 16).ok())
+    {
         Some(id) => {
             let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
             {

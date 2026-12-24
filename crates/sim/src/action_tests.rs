@@ -191,10 +191,26 @@ fn action_mode_melee_cleave_hits_up_to_3_with_50_percent_splash() {
         },
     )]);
 
-    assert_eq!(w.unit(FOE).unwrap().hp, 100_000 - 1_000, "primary takes 100%");
-    assert_eq!(w.unit(FOE2).unwrap().hp, 100_000 - 500, "secondary 1 takes 50%");
-    assert_eq!(w.unit(FOE3).unwrap().hp, 100_000 - 500, "secondary 2 takes 50%");
-    assert_eq!(w.unit(FOE4).unwrap().hp, 100_000, "4th enemy capped out at 3");
+    assert_eq!(
+        w.unit(FOE).unwrap().hp,
+        100_000 - 1_000,
+        "primary takes 100%"
+    );
+    assert_eq!(
+        w.unit(FOE2).unwrap().hp,
+        100_000 - 500,
+        "secondary 1 takes 50%"
+    );
+    assert_eq!(
+        w.unit(FOE3).unwrap().hp,
+        100_000 - 500,
+        "secondary 2 takes 50%"
+    );
+    assert_eq!(
+        w.unit(FOE4).unwrap().hp,
+        100_000,
+        "4th enemy capped out at 3"
+    );
 }
 
 // --- Phase 3: Unified Class-Resource Rules (Pool, Force, Heat, Focus/Rage)
@@ -504,7 +520,11 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
         }
     )));
     assert_eq!(w.unit(ME).unwrap().resource.current, 10_000 - 2_800);
-    assert_eq!(w.aura_slow(ME), None, "dodge breaks slow and grants immunity");
+    assert_eq!(
+        w.aura_slow(ME),
+        None,
+        "dodge breaks slow and grants immunity"
+    );
     assert_eq!(w.unit(ME).unwrap().dodge_fatigue_stacks, 1);
 
     // During 400ms i-frames, enemy attack is avoided with Avoided::Dodge.
@@ -581,11 +601,14 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
             interrupted: true
         }
     )));
-    assert!(
-        w.events
-            .iter()
-            .any(|e| matches!(e, Event::OffBalance { who: FOE, by: ME, .. }))
-    );
+    assert!(w.events.iter().any(|e| matches!(
+        e,
+        Event::OffBalance {
+            who: FOE,
+            by: ME,
+            ..
+        }
+    )));
     assert_eq!(
         w.unit(FOE).unwrap().off_balance_until,
         w.now + OFF_BALANCE_DURATION_MS
@@ -768,7 +791,10 @@ fn full_heavy_attack_restores_class_resources_and_exploits_off_balance() {
             full: true,
         },
     )]);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 5_000 - HEAVY_HEAT_VENT);
+    assert_eq!(
+        w.unit(ME).unwrap().resource.current,
+        5_000 - HEAVY_HEAT_VENT
+    );
 }
 
 #[test]

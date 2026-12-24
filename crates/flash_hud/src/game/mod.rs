@@ -278,7 +278,11 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 /// Disk cache path for a converted `.swf`, keyed by converter version (`v1`),
 /// movie stem, raw `.gfx` byte length, 64-bit FNV-1a hash of the raw `.gfx`,
 /// and a fingerprint of any referenced `.dds` atlases.
-fn swf_cache_path(stem: &str, raw_gfx: &[u8], atlas_fingerprint: u64) -> Option<std::path::PathBuf> {
+fn swf_cache_path(
+    stem: &str,
+    raw_gfx: &[u8],
+    atlas_fingerprint: u64,
+) -> Option<std::path::PathBuf> {
     if std::env::var("OPENHERO_NO_SWF_CACHE")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
@@ -289,11 +293,10 @@ fn swf_cache_path(stem: &str, raw_gfx: &[u8], atlas_fingerprint: u64) -> Option<
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     let hash = fnv1a_64(raw_gfx);
-    Some(
-        base.join("openhero")
-            .join("swf-v1")
-            .join(format!("{stem}_{}_{hash:016x}_{atlas_fingerprint:016x}.swf", raw_gfx.len())),
-    )
+    Some(base.join("openhero").join("swf-v1").join(format!(
+        "{stem}_{}_{hash:016x}_{atlas_fingerprint:016x}.swf",
+        raw_gfx.len()
+    )))
 }
 
 /// Scan tag `1009` entries in a Scaleform `.gfx` movie to collect referenced
@@ -308,7 +311,8 @@ fn collect_gfx_atlas_names(raw_gfx: &[u8]) -> Vec<String> {
     let owned;
     let body: &[u8] = match magic {
         b"CFX" | b"CWS" => {
-            let Ok(v) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(rest, 64 << 20) else {
+            let Ok(v) = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(rest, 64 << 20)
+            else {
                 return Vec::new();
             };
             owned = v;
@@ -346,7 +350,8 @@ fn collect_gfx_atlas_names(raw_gfx: &[u8]) -> Vec<String> {
             if let Some(&orig_len) = tag.get(10) {
                 let name_at = 11 + usize::from(orig_len);
                 if let Some(&name_len) = tag.get(name_at)
-                    && let Some(name_bytes) = tag.get(name_at + 1..name_at + 1 + usize::from(name_len))
+                    && let Some(name_bytes) =
+                        tag.get(name_at + 1..name_at + 1 + usize::from(name_len))
                 {
                     let name = String::from_utf8_lossy(name_bytes).to_ascii_lowercase();
                     if !names.contains(&name) {
@@ -1415,7 +1420,8 @@ impl GameData {
     /// The colour table as the HUD wants it: name, hex, name, hex.
     /// Cached once in `OnceLock` on `GameData` so PBUK bucket scanning never repeats.
     pub fn colour_table_slice(&self) -> &[String] {
-        self.colour_table_cache.get_or_init(|| self.compute_colour_table())
+        self.colour_table_cache
+            .get_or_init(|| self.compute_colour_table())
     }
 
     /// The colour table as the HUD wants it: name, hex, name, hex.

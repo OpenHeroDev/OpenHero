@@ -53,10 +53,7 @@ fn dyn_piece_visibility_map(
     let mut map = BTreeMap::new();
     let active_state = dyn_state.unwrap_or("");
     for (i, piece) in meta.piece_states.iter().enumerate() {
-        let piece_key = piece
-            .visual
-            .clone()
-            .unwrap_or_else(|| format!("piece_{i}"));
+        let piece_key = piece.visual.clone().unwrap_or_else(|| format!("piece_{i}"));
         let mut shown = piece.shows_in_state(active_state);
         if let Some(&ov) = overlay
             .hydra_dyn_piece
@@ -135,11 +132,7 @@ fn gateway_eligible_summary(
     (true, "eligible".to_string())
 }
 
-fn trace_1_world_events(
-    install: &Install,
-    catalog: &PrototypeCatalog,
-    rules: &PhaseRuleTable,
-) {
+fn trace_1_world_events(install: &Install, catalog: &PrototypeCatalog, rules: &PhaseRuleTable) {
     println!("=== Trace 1: World-event NPC and placeable (Hutta / Rakghoul) ===");
     let droid = "spn.dynamic_events.hutta.jiguuna_cleanup.droid_console";
     let shady = "enc.event.bounty_hunting.investigation.hutta.enc_hutta_shady_characters";
@@ -237,11 +230,7 @@ fn trace_1_world_events(
     assert!(d_droid_c.visible);
 }
 
-fn trace_2_jedi_knight_ship(
-    install: &Install,
-    catalog: &PrototypeCatalog,
-    rules: &PhaseRuleTable,
-) {
+fn trace_2_jedi_knight_ship(install: &Install, catalog: &PrototypeCatalog, rules: &PhaseRuleTable) {
     println!("=== Trace 2: Unlocked vs locked companion (spc_ps_jedi_knight) ===");
     let alliance_kira = "spn.companion.alliance.kira_carsen_ship";
     let story_kira = "spn.location.ship.jedi_knight.kira_carsen";
@@ -302,9 +291,7 @@ fn trace_2_jedi_knight_ship(
     );
 
     let mut pctx_kotfe = pctx;
-    pctx_kotfe
-        .quest_variables
-        .insert(0x000c_9bfe_0000_0002, 1);
+    pctx_kotfe.quest_variables.insert(0x000c_9bfe_0000_0002, 1);
     let cond_result_b = alliance_meta
         .client_visibility_conditional_id
         .and_then(|cid| evaluate_by_id(install, catalog, cid, &pctx_kotfe));
@@ -321,7 +308,9 @@ fn trace_2_jedi_knight_ship(
         &overlay,
         rules,
     );
-    println!("  Phase B (Kira unlocked): story_kira={d_story_b:?} alliance_kira(KOTFE ch1)={d_alliance_b:?}");
+    println!(
+        "  Phase B (Kira unlocked): story_kira={d_story_b:?} alliance_kira(KOTFE ch1)={d_alliance_b:?}"
+    );
     assert!(d_story_b.visible);
     assert!(d_alliance_b.visible);
 }

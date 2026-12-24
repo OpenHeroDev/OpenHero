@@ -482,12 +482,8 @@ pub struct OpenHeroHooks {
         &swtor_world::catalog::PrototypeCatalog,
     ) -> bool,
     pub use_taxi_pad: fn([f32; 3]),
-    pub complete_mission_reward: fn(
-        &mut Game,
-        &swtor_story::quests::Mission,
-        &swtor_story::quests::Missions,
-        (i64, i64),
-    ),
+    pub complete_mission_reward:
+        fn(&mut Game, &swtor_story::quests::Mission, &swtor_story::quests::Missions, (i64, i64)),
     pub grant_for_kill: fn(&mut Game, &mut QuestIndex, play::EntityId),
     pub set_player_first_person: fn(bool),
     pub charselect_lens: fn() -> f32,
@@ -564,11 +560,7 @@ pub fn register_hooks(hooks: OpenHeroHooks) {
 
 /// Returns the registered `openhero` callbacks, or no-op defaults in unit tests.
 pub fn hooks() -> OpenHeroHooks {
-    HOOKS
-        .read()
-        .ok()
-        .and_then(|slot| *slot)
-        .unwrap_or_default()
+    HOOKS.read().ok().and_then(|slot| *slot).unwrap_or_default()
 }
 
 /// The record catalog being built on a worker (`start_catalog_build`). While
@@ -616,9 +608,7 @@ pub fn build_or_shared_catalog(
 
 /// The UI sound banks being read on a background worker at start-up.
 #[derive(Resource)]
-pub struct UiBanksLoad(
-    pub bevy::tasks::Task<Result<swtor_world::sfx::SoundBanks, String>>,
-);
+pub struct UiBanksLoad(pub bevy::tasks::Task<Result<swtor_world::sfx::SoundBanks, String>>);
 
 /// Every enemy record, read once when the abilities are read.
 #[derive(Resource, Default)]
@@ -708,17 +698,15 @@ pub fn new_game(scripted: bool) -> Game {
     let subtitle = input::settings_dir()
         .map(|d| d.join("subtitles.txt"))
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map_or_else(
-            viewer::options::SubtitleStyle::default,
-            |s| viewer::options::SubtitleStyle::from_text(&s),
-        );
+        .map_or_else(viewer::options::SubtitleStyle::default, |s| {
+            viewer::options::SubtitleStyle::from_text(&s)
+        });
     let mut gameplay = input::settings_dir()
         .map(|d| d.join("gameplay.txt"))
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map_or_else(
-            input::options::Gameplay::default,
-            |s| input::options::Gameplay::from_text(&s),
-        );
+        .map_or_else(input::options::Gameplay::default, |s| {
+            input::options::Gameplay::from_text(&s)
+        });
     if let Ok(v) = std::env::var("OPENHERO_CLOTH_PHYSICS") {
         gameplay.cloth_physics = v != "0" && !v.eq_ignore_ascii_case("false");
     }
@@ -1126,4 +1114,3 @@ pub fn place_foes(game: &mut Game, walk: &mut Walk, centre: Vec3) -> Vec<play::E
     }
     placed
 }
-

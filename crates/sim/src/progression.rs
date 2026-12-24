@@ -261,11 +261,7 @@ mod tests {
         assert_eq!(updated.hp, updated.max_hp);
         assert_eq!(updated.resource.current, updated.resource.max);
         assert!(updated.stats.bonus_damage > 0);
-        assert!(
-            world
-                .events
-                .contains(&Event::LevelUp { who: id, level: 2 })
-        );
+        assert!(world.events.contains(&Event::LevelUp { who: id, level: 2 }));
     }
 
     #[test]
@@ -283,7 +279,13 @@ mod tests {
         };
         let ev = recalculate_stats_and_restore(&mut unit, 11, &ratings, &curves);
 
-        assert_eq!(ev, Event::LevelUp { who: EntityId(7), level: 11 });
+        assert_eq!(
+            ev,
+            Event::LevelUp {
+                who: EntityId(7),
+                level: 11
+            }
+        );
         assert_eq!(unit.level, 11);
         assert_eq!(unit.hp, unit.max_hp);
         assert_eq!(unit.resource.current, 0);

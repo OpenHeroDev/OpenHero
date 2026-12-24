@@ -1161,8 +1161,15 @@ impl NodePlacement {
     /// Reads the placement fields of one node's field map.
     pub fn read(m: &BTreeMap<&str, &str>) -> Self {
         let v3 = |k: &str, d: [f32; 3]| m.get(k).and_then(|s| parse_vec3(s)).unwrap_or(d);
-        let f = |k: &str| m.get(k).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(0.0);
-        let b = |k: &str| m.get(k).is_some_and(|s| s.trim().eq_ignore_ascii_case("true"));
+        let f = |k: &str| {
+            m.get(k)
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(0.0)
+        };
+        let b = |k: &str| {
+            m.get(k)
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+        };
         Self {
             attach_to: str_field(m, "_fxAttachTo"),
             attach_bone: str_field(m, "_fxAttachBone"),
@@ -1999,14 +2006,21 @@ pub fn apply_bindings(root: &mut crate::mat::Element, params: &[(String, String)
 
 /// Reads a HeroEngine `_FxSpec` XML file, with play-time `@` bindings
 /// written into the nodes that list them (see [`apply_bindings`]).
-pub fn read_fxspec_xml_with(bytes: &[u8], params: &[(String, String)]) -> Result<FxSpecXml, String> {
+pub fn read_fxspec_xml_with(
+    bytes: &[u8],
+    params: &[(String, String)],
+) -> Result<FxSpecXml, String> {
     let text = decode_utf16_or_utf8(bytes)?;
     let mut root = crate::mat::read_xml(&text).map_err(|e| e.0)?;
     if let Some(node) = root
         .children
         .iter_mut()
         .find(|c| c.name.eq_ignore_ascii_case("marshalData"))
-        .and_then(|m| m.children.iter_mut().find(|c| c.name.eq_ignore_ascii_case("node")))
+        .and_then(|m| {
+            m.children
+                .iter_mut()
+                .find(|c| c.name.eq_ignore_ascii_case("node"))
+        })
     {
         apply_bindings(node, params);
     }
@@ -3359,22 +3373,42 @@ mod tests {
                 ("WEAPONHAND".to_string(), "RIGHT".to_string()),
             ]
         );
-        assert_eq!(g.bindings, vec![("@Color".to_string(), "_fxDiffuseColor".to_string())]);
+        assert_eq!(
+            g.bindings,
+            vec![("@Color".to_string(), "_fxDiffuseColor".to_string())]
+        );
         let v = |p: &[(&str, &str)]| -> Vec<(String, String)> {
-            p.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+            p.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
         };
         // Weapon active, right hand: every condition matches.
-        assert!(g.passes(&v(&[("ON", "TRUE"), ("TRAILS", "TRUE"), ("WEAPONHAND", "RIGHT")])));
+        assert!(g.passes(&v(&[
+            ("ON", "TRUE"),
+            ("TRAILS", "TRUE"),
+            ("WEAPONHAND", "RIGHT")
+        ])));
         // Inactive weapon: `ON` is missing.
         assert!(!g.passes(&v(&[("OFF", "TRUE"), ("WEAPONHAND", "RIGHT")])));
         // Offhand weapon.
-        assert!(!g.passes(&v(&[("ON", "TRUE"), ("TRAILS", "TRUE"), ("WEAPONHAND", "LEFT")])));
+        assert!(!g.passes(&v(&[
+            ("ON", "TRUE"),
+            ("TRAILS", "TRUE"),
+            ("WEAPONHAND", "LEFT")
+        ])));
         // Letter case must match.
-        assert!(!g.passes(&v(&[("ON", "true"), ("TRAILS", "TRUE"), ("WEAPONHAND", "RIGHT")])));
+        assert!(!g.passes(&v(&[
+            ("ON", "true"),
+            ("TRAILS", "TRUE"),
+            ("WEAPONHAND", "RIGHT")
+        ])));
         // No values at all.
         assert!(!g.passes(&[]));
         // Without `_fxCheckDynData` the node ignores its conditions.
-        let off = StartGate { check_dyn_data: false, ..g };
+        let off = StartGate {
+            check_dyn_data: false,
+            ..g
+        };
         assert!(off.passes(&[]));
     }
 
@@ -3433,8 +3467,7 @@ EmitSpec=fx_smoke.prt
         assert!((cc_multi.sample(0.5)[1] - 1.0).abs() < 1e-5);
         assert!((cc_multi.sample(1.0)[2] - 1.0).abs() < 1e-5);
 
-        let cc_single_slice =
-            parse_color_curve("2[0:[0:#1,0,0,1:L][1:#0,0,0,0:L]O:L]O").unwrap();
+        let cc_single_slice = parse_color_curve("2[0:[0:#1,0,0,1:L][1:#0,0,0,0:L]O:L]O").unwrap();
         assert_eq!(cc_single_slice.keys.len(), 2);
         assert!((cc_single_slice.sample(0.5)[0] - 0.5).abs() < 1e-5);
 
@@ -3617,8 +3650,14 @@ EmitSpec=fx_smoke.prt
         assert_eq!(p.layer1.as_ref().unwrap().blend_mode, "MULT");
 
         assert_eq!(parsed.groups.len(), 2);
-        assert_eq!(parsed.groups[0].multi_target_mode(), MultiTargetBehavior::Sequence);
-        assert_eq!(parsed.groups[1].multi_target_mode(), MultiTargetBehavior::Spread);
+        assert_eq!(
+            parsed.groups[0].multi_target_mode(),
+            MultiTargetBehavior::Sequence
+        );
+        assert_eq!(
+            parsed.groups[1].multi_target_mode(),
+            MultiTargetBehavior::Spread
+        );
 
         assert!(parsed.animation_cmds.is_empty());
         assert!(parsed.flares.is_empty());

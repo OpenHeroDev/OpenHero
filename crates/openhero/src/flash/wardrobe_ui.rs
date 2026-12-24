@@ -19,9 +19,7 @@ use bevy::window::PrimaryWindow;
 use flash_hud::custom_menu::{CustomMenuState, MenuSpec};
 use swtor_world::wardrobe::{FIRST_WEAPON, Source, Style};
 
-use super::docks::{
-    modern_window_covers, modern_window_dock_frac, modern_window_shell_spec_at,
-};
+use super::docks::{modern_window_covers, modern_window_dock_frac, modern_window_shell_spec_at};
 use super::outfitter::{OUTFIT_TO_GEAR, Outfits, Stamp, Tint, WeaponClass};
 use super::ui_theme::{self, ButtonKind};
 use super::wardrobe::{Collection, Styles};
@@ -41,7 +39,15 @@ const HUES_PER_PAGE: usize = 66;
 const LONGEST_TEXT: usize = 32;
 
 const SLOT_NAMES: [&str; 9] = [
-    "Head", "Hands", "Waist", "Legs", "Feet", "Wrists", "Chest", "Main Hand", "Off Hand",
+    "Head",
+    "Hands",
+    "Waist",
+    "Legs",
+    "Feet",
+    "Wrists",
+    "Chest",
+    "Main Hand",
+    "Off Hand",
 ];
 /// The slots from the head down, as the list shows them.
 const SLOT_ORDER: [usize; 9] = [0, 6, 5, 1, 2, 3, 4, 7, 8];
@@ -268,8 +274,7 @@ fn turned(page: usize, by: i32, len: usize, per_page: usize) -> usize {
     page.saturating_add_signed(by as isize).min(last)
 }
 
-type Buttons<'w, 's> =
-    Query<'w, 's, (&'static Interaction, &'static Action), Changed<Interaction>>;
+type Buttons<'w, 's> = Query<'w, 's, (&'static Interaction, &'static Action), Changed<Interaction>>;
 type Marks<'w, 's> = Query<'w, 's, (&'static Mark, &'static mut Node), Without<Slider>>;
 
 /// The window's own nodes, for the mouse and the sliders.
@@ -527,17 +532,18 @@ pub(super) fn update(
                 state.style_page = 0;
             }
             Action::StylePage(by) => {
-                state.style_page =
-                    turned(state.style_page, by, state.list.len(), STYLES_PER_PAGE);
+                state.style_page = turned(state.style_page, by, state.list.len(), STYLES_PER_PAGE);
             }
             Action::Style(i) => {
-                let Some(styles) = styles.as_deref() else { continue };
+                let Some(styles) = styles.as_deref() else {
+                    continue;
+                };
                 let class = state.listed.as_ref().and_then(|l| l.class);
                 if let Some(style) = styles.wardrobe.styles.get(i as usize)
                     && let Some(source) = style.source_for(class)
                 {
-                    let locked = !game.menu.gameplay.unlock_all_appearances
-                        && !facts.collection.has(style);
+                    let locked =
+                        !game.menu.gameplay.unlock_all_appearances && !facts.collection.has(style);
                     outfits.set_style(state.slot, Some(stamp_of(source)), locked);
                     state.dressed = true;
                 }
@@ -647,7 +653,11 @@ pub(super) fn update(
     if let Some(styles) = styles.as_deref()
         && state.listed.as_ref() != Some(&want)
     {
-        if state.listed.as_ref().is_some_and(|l| l.search != want.search) {
+        if state
+            .listed
+            .as_ref()
+            .is_some_and(|l| l.search != want.search)
+        {
             state.style_page = 0;
         }
         (state.list, state.counts) = listed(styles, &want, |s| facts.collection.has(s));
@@ -681,7 +691,10 @@ pub(super) fn update(
         collection: &facts.collection,
         outfits: &outfits,
         inventory: &inventory,
-        credits: facts.taxis.as_deref().map_or(0, crate::taxi::Taxis::credits),
+        credits: facts
+            .taxis
+            .as_deref()
+            .map_or(0, crate::taxi::Taxis::credits),
         cost: outfits.pending_cost(level),
         all: game.menu.gameplay.unlock_all_appearances,
         room: room.as_deref(),
@@ -707,7 +720,10 @@ pub(super) fn update(
         collection: &facts.collection,
         outfits: &outfits,
         inventory: &inventory,
-        credits: facts.taxis.as_deref().map_or(0, crate::taxi::Taxis::credits),
+        credits: facts
+            .taxis
+            .as_deref()
+            .map_or(0, crate::taxi::Taxis::credits),
         cost: outfits.pending_cost(level),
         all: game.menu.gameplay.unlock_all_appearances,
         room: room.as_deref(),
@@ -961,8 +977,10 @@ impl View<'_> {
             ..default()
         })
         .with_children(|body| {
-            body.spawn(self.panel(25.0)).with_children(|c| self.slots(c));
-            body.spawn(self.panel(33.0)).with_children(|c| self.preview(c));
+            body.spawn(self.panel(25.0))
+                .with_children(|c| self.slots(c));
+            body.spawn(self.panel(33.0))
+                .with_children(|c| self.preview(c));
             body.spawn(self.panel(42.0)).with_children(|c| {
                 self.looks(c);
                 self.colours(c);
@@ -1016,7 +1034,12 @@ impl View<'_> {
                     ..default()
                 })
                 .with_children(|n| {
-                    self.text(n, outfit_name(self.outfits), 14.0, ui_theme::TEXT_HEADER_GOLD)
+                    self.text(
+                        n,
+                        outfit_name(self.outfits),
+                        14.0,
+                        ui_theme::TEXT_HEADER_GOLD,
+                    )
                 });
             }
             self.button_styled(r, ">", Action::Outfit(1), ButtonKind::Ghost, true);
@@ -1158,7 +1181,12 @@ impl View<'_> {
         .with_children(|r| {
             self.button_styled(r, "<", Action::Turn(-0.35), ButtonKind::Ghost, true);
             self.pill(r, "Draw Weapon", Action::Weapon, drawn);
-            self.pill(r, "Hide Head Slot", Action::Helmet, self.inventory.hide_helmet);
+            self.pill(
+                r,
+                "Hide Head Slot",
+                Action::Helmet,
+                self.inventory.hide_helmet,
+            );
             self.button_styled(r, ">", Action::Turn(0.35), ButtonKind::Ghost, true);
         });
     }
@@ -1201,7 +1229,13 @@ impl View<'_> {
         to.spawn(self.row(6.0)).with_children(|r| {
             self.text_box(r, Typing::Search, &s.search, "Search by name");
             self.pill(r, "Collected Only", Action::CollectedOnly, s.collected_only);
-            self.pages(r, s.style_page, s.list.len(), STYLES_PER_PAGE, Action::StylePage);
+            self.pages(
+                r,
+                s.style_page,
+                s.list.len(),
+                STYLES_PER_PAGE,
+                Action::StylePage,
+            );
         });
         let shown = self.outfits.shown_stamps().and_then(|l| l[s.slot].clone());
         let shown_key = shown.as_ref().and_then(|stamp| {
@@ -1209,7 +1243,11 @@ impl View<'_> {
             let class = s.listed.as_ref().and_then(|l| l.class);
             slot_styles
                 .into_iter()
-                .find(|style| style.source_for(class).is_some_and(|f| f.record == stamp.record))
+                .find(|style| {
+                    style
+                        .source_for(class)
+                        .is_some_and(|f| f.record == stamp.record)
+                })
                 .map(|style| style.key.as_str())
         });
         to.spawn((
@@ -1297,40 +1335,37 @@ impl View<'_> {
                                 height: Val::Percent(100.0),
                                 ..default()
                             },
-                            ImageNode::new(image.clone())
-                                .with_color(Color::WHITE.with_alpha(fade)),
+                            ImageNode::new(image.clone()).with_color(Color::WHITE.with_alpha(fade)),
                         ));
                     }
-                    tile.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Percent(100.0),
-                            padding: UiRect::axes(self.px(5.0), self.px(3.0)),
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|hdr| {
-                        hdr.spawn((
-                            Text::new(source.name.to_uppercase()),
-                            ui_theme::text_font(self.font.as_ref(), 9.5 * self.scale),
-                            TextLayout::justify(Justify::Left),
-                            TextColor(Color::srgba(0.86, 0.94, 1.0, fade)),
-                            TextShadow {
-                                offset: Vec2::new(1.0, 1.0),
-                                color: Color::srgba(0.0, 0.0, 0.0, 0.95),
-                            },
-                            BoxShadow::new(
-                                Color::srgba(0.0, 0.0, 0.0, 0.45),
-                                Val::Px(0.0),
-                                Val::Px(0.0),
-                                Val::Px(0.0),
-                                Val::Px(8.0),
-                            ),
-                        ));
-                    });
+                    tile.spawn((Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(self.px(5.0), self.px(3.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },))
+                        .with_children(|hdr| {
+                            hdr.spawn((
+                                Text::new(source.name.to_uppercase()),
+                                ui_theme::text_font(self.font.as_ref(), 9.5 * self.scale),
+                                TextLayout::justify(Justify::Left),
+                                TextColor(Color::srgba(0.86, 0.94, 1.0, fade)),
+                                TextShadow {
+                                    offset: Vec2::new(1.0, 1.0),
+                                    color: Color::srgba(0.0, 0.0, 0.0, 0.95),
+                                },
+                                BoxShadow::new(
+                                    Color::srgba(0.0, 0.0, 0.0, 0.45),
+                                    Val::Px(0.0),
+                                    Val::Px(0.0),
+                                    Val::Px(0.0),
+                                    Val::Px(8.0),
+                                ),
+                            ));
+                        });
                 });
             }
         });
@@ -1379,7 +1414,11 @@ impl View<'_> {
             ..default()
         })
         .with_children(|grid| {
-            for hue in hues.iter().skip(s.hue_page * HUES_PER_PAGE).take(HUES_PER_PAGE) {
+            for hue in hues
+                .iter()
+                .skip(s.hue_page * HUES_PER_PAGE)
+                .take(HUES_PER_PAGE)
+            {
                 let on = tint == Tint::Palette(hue.id);
                 grid.spawn((
                     Button,
@@ -1544,10 +1583,21 @@ impl View<'_> {
         ))
         .with_children(|foot| {
             let credits = crate::taxi::credits_text(self.credits);
-            self.text(foot, format!("You have {credits}"), 13.0, ui_theme::TEXT_HEADER_GOLD);
+            self.text(
+                foot,
+                format!("You have {credits}"),
+                13.0,
+                ui_theme::TEXT_HEADER_GOLD,
+            );
             foot.spawn(self.row(8.0)).with_children(|r| {
                 self.text(r, line, 13.0, tone);
-                self.button_styled(r, "Discard", Action::Discard, ButtonKind::Secondary, changed);
+                self.button_styled(
+                    r,
+                    "Discard",
+                    Action::Discard,
+                    ButtonKind::Secondary,
+                    changed,
+                );
                 self.button_styled(
                     r,
                     "Apply",

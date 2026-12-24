@@ -171,8 +171,11 @@ pub fn packages_from(fields: &Fields) -> HashMap<i64, Package> {
             continue;
         };
         let list = |f: u64| -> Vec<&Value> { object_field(entry, f).map(rows).unwrap_or_default() };
-        let (names, descriptions, panels) =
-            (list(FLOOR_NAMES), list(FLOOR_DESCRIPTIONS), list(FLOOR_PANELS));
+        let (names, descriptions, panels) = (
+            list(FLOOR_NAMES),
+            list(FLOOR_DESCRIPTIONS),
+            list(FLOOR_PANELS),
+        );
         let count = names.len().max(descriptions.len()).max(panels.len());
         let floors = (0..count)
             .map(|i| Floor {
@@ -259,7 +262,11 @@ pub fn markers(parsed: &crate::areas::ParsedArea) -> HashMap<String, Marker> {
                 key,
                 Marker {
                     name: name.to_string(),
-                    at: [at.x * GR2_TO_METRES, at.y * GR2_TO_METRES, at.z * GR2_TO_METRES],
+                    at: [
+                        at.x * GR2_TO_METRES,
+                        at.y * GR2_TO_METRES,
+                        at.z * GR2_TO_METRES,
+                    ],
                     facing: ground_facing(turn),
                 },
             );
@@ -295,7 +302,11 @@ pub fn instance_markers(
                     Marker {
                         name: instance_name(inst)
                             .map_or_else(|| format!("wb.{}", inst.id), str::to_string),
-                        at: [at.x * GR2_TO_METRES, at.y * GR2_TO_METRES, at.z * GR2_TO_METRES],
+                        at: [
+                            at.x * GR2_TO_METRES,
+                            at.y * GR2_TO_METRES,
+                            at.z * GR2_TO_METRES,
+                        ],
                         facing: ground_facing(turn),
                     },
                 );
@@ -334,7 +345,10 @@ pub fn target_of(arg: &str) -> Option<Target> {
         return None;
     }
     let lower = arg.to_ascii_lowercase();
-    if let Some(id) = lower.strip_prefix("wb.").and_then(|n| n.parse::<u64>().ok()) {
+    if let Some(id) = lower
+        .strip_prefix("wb.")
+        .and_then(|n| n.parse::<u64>().ok())
+    {
         return Some(Target::Instance(id));
     }
     if lower.starts_with("mpn.") {
@@ -368,7 +382,10 @@ pub fn resolve_targets<'a>(
             }
             Some(Target::Instance(id)) => by_id.push((key, id)),
             Some(Target::MapNote(record)) => {
-                if let Some(note) = notes.iter().find(|n| n.record.eq_ignore_ascii_case(&record)) {
+                if let Some(note) = notes
+                    .iter()
+                    .find(|n| n.record.eq_ignore_ascii_case(&record))
+                {
                     out.insert(
                         key,
                         Marker {

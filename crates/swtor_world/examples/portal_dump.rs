@@ -13,7 +13,10 @@ fn main() {
         if p.from.contains(&want) || p.to.contains(&want) {
             let [x, y, z] = p.center;
             let [u, v] = p.half_extents_xz.map(|h| h * 2.0);
-            println!("{} -> {} at [{x:.1} {y:.1} {z:.1}], {u:.1} by {v:.1}", p.from, p.to);
+            println!(
+                "{} -> {} at [{x:.1} {y:.1} {z:.1}], {u:.1} by {v:.1}",
+                p.from, p.to
+            );
         }
     }
 }

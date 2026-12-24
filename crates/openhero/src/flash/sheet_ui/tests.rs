@@ -266,7 +266,11 @@ fn drawn(state: &mut SheetState, companion_active: bool) -> Vec<(Rect, Option<Ac
         class: "Jedi Knight",
         force: true,
         empire: false,
-        standing: Some((super::super::alignment::Tiers::swtor().standing(50, 0), 50, 0)),
+        standing: Some((
+            super::super::alignment::Tiers::swtor().standing(50, 0),
+            50,
+            0,
+        )),
         loadouts: Default::default(),
         companion: flash_hud::ext::companion::CompanionHudState {
             active: companion_active,
@@ -347,7 +351,13 @@ fn every_page_draws_inside_the_window() {
             Vec2::ZERO,
             layout::design(character) + Vec2::new(0.0, strip),
         );
-        for tab in [Tab::Gear, Tab::Outfitter, Tab::Styles, Tab::Loadouts, Tab::Companion] {
+        for tab in [
+            Tab::Gear,
+            Tab::Outfitter,
+            Tab::Styles,
+            Tab::Loadouts,
+            Tab::Companion,
+        ] {
             for side in [Side::Bag, Side::Missions, Side::Currency] {
                 for open in [false, true] {
                     let mut state = SheetState {
@@ -357,7 +367,11 @@ fn every_page_draws_inside_the_window() {
                         ability_list: open,
                         sort_menu: open,
                         details: open,
-                        typing: if open { Typing::Search } else { Typing::Outfit(1) },
+                        typing: if open {
+                            Typing::Search
+                        } else {
+                            Typing::Outfit(1)
+                        },
                         styles: Some(styles()),
                         ..Default::default()
                     };
@@ -376,7 +390,12 @@ fn every_page_draws_inside_the_window() {
                     // No two slots share a place.
                     let slots: Vec<&Rect> = parts
                         .iter()
-                        .filter(|p| matches!(p.1, Some(Action::Bag(_) | Action::Gear(_) | Action::OutfitSlot(_))))
+                        .filter(|p| {
+                            matches!(
+                                p.1,
+                                Some(Action::Bag(_) | Action::Gear(_) | Action::OutfitSlot(_))
+                            )
+                        })
                         .map(|p| &p.0)
                         .collect();
                     for (n, a) in slots.iter().enumerate() {

@@ -126,7 +126,12 @@ pub struct GarmentMesh {
 #[derive(Resource, Default)]
 struct UpgradedGarments(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            u32,
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<GarmentMaterial>,
     >,
 );
@@ -153,7 +158,10 @@ impl Plugin for GarmentPlugin {
 
 fn upgrade_garment_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &GarmentMesh), crate::upgrades::Rebuild<GarmentMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &GarmentMesh),
+        crate::upgrades::Rebuild<GarmentMesh>,
+    >,
     room_lights: Query<&RoomLighting>,
     disable_self: Query<&DisableSelfShadowing>,
     shadow_ids: Query<&ShadowId>,

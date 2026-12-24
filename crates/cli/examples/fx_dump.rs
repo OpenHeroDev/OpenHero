@@ -43,17 +43,25 @@ fn main() {
         .collect();
     tors.sort();
     for tor in &tors {
-        let Ok(data) = std::fs::read(tor) else { continue };
-        let Ok(entries) = tor_vfs::myp::entries(&data) else { continue };
+        let Ok(data) = std::fs::read(tor) else {
+            continue;
+        };
+        let Ok(entries) = tor_vfs::myp::entries(&data) else {
+            continue;
+        };
         for entry in &entries {
             if entry.size > 8_000_000 {
                 continue;
             }
-            let Ok(raw) = tor_vfs::myp::read(&data, entry) else { continue };
+            let Ok(raw) = tor_vfs::myp::read(&data, entry) else {
+                continue;
+            };
             if raw.len() < 8 || &raw[..4] == b"DDS " {
                 continue;
             }
-            let Some(text) = decode_text(&raw) else { continue };
+            let Some(text) = decode_text(&raw) else {
+                continue;
+            };
             let t = text.trim_start_matches('\u{feff}').trim_start();
             let sub = if t.starts_with("<nodeWClasses>") && t.contains("_FxSpec") {
                 fxspec += 1;
@@ -68,8 +76,11 @@ fn main() {
                 continue;
             };
             let ext = if sub == "prt" { "prt" } else { "fxspec" };
-            std::fs::write(out_dir.join(sub).join(format!("{:016x}.{ext}", entry.hash)), t)
-                .expect("write");
+            std::fs::write(
+                out_dir.join(sub).join(format!("{:016x}.{ext}", entry.hash)),
+                t,
+            )
+            .expect("write");
         }
     }
     let _ = Install::find;

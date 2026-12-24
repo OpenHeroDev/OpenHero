@@ -36,11 +36,7 @@ pub fn should_forward_command(name: &str) -> bool {
 pub(crate) fn arg_f64(args: &[Value], idx: usize) -> Option<f64> {
     match args.get(idx) {
         Some(Value::Number(n)) if n.is_finite() => Some(*n),
-        Some(Value::String(s)) => s
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite()),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
         _ => None,
     }
 }
@@ -49,9 +45,7 @@ pub(crate) fn arg_f64(args: &[Value], idx: usize) -> Option<f64> {
 /// `[0.0, u32::MAX]` and parsing numeric strings cleanly.
 pub(crate) fn arg_u32(args: &[Value], idx: usize) -> Option<u32> {
     match args.get(idx) {
-        Some(Value::Number(n))
-            if n.is_finite() && *n >= 0.0 && *n <= f64::from(u32::MAX) =>
-        {
+        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && *n <= f64::from(u32::MAX) => {
             Some(n.trunc() as u32)
         }
         Some(Value::String(s)) => {

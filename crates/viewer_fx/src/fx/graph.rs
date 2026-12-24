@@ -10,11 +10,11 @@ use swtor_combat_data::fx::{
 use viewer::state::{Game, SharedInstall, Walk};
 
 use super::*;
-use viewer_bodies::{Body, SkinnedBody};
 pub use viewer_bodies::fx::{
     FxId, FxStopNow, actor_fx_id, spawn_actor_fx, spawn_actor_fx_at, spawn_room_fx,
     spawn_weapon_fx, spawn_world_fx, stop_world_fx,
 };
+use viewer_bodies::{Body, SkinnedBody};
 
 pub(super) enum FxEvent {
     FxStart,
@@ -2165,7 +2165,10 @@ pub fn step_fx_instances(
                     && let Some(needed) = action.needs(&spec)
                     && !inst.nodes.contains_key(&needed.to_ascii_lowercase())
                 {
-                    inst.pending.push(PendingAction { fire_at: now, kind: action });
+                    inst.pending.push(PendingAction {
+                        fire_at: now,
+                        kind: action,
+                    });
                     continue;
                 }
                 // A node whose `_fxStartIF` conditions fail does not start,
@@ -2219,7 +2222,10 @@ pub fn step_fx_instances(
                         let model_pos =
                             super::place::rough_position(&inst, &m.place, &bodies, &places);
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        if spec.master_critical || m.critical || budget.passes(model_pos, est_radius) {
+                        if spec.master_critical
+                            || m.critical
+                            || budget.passes(model_pos, est_radius)
+                        {
                             let mut custom_shaders = super::spawn_nodes::FxCustomShaderMaterials {
                                 vfx: anim_vfx_mats.as_deref_mut(),
                                 uv: anim_uv_mats.as_deref_mut(),
@@ -2416,8 +2422,11 @@ pub fn step_fx_instances(
                                 Some(if att.attach_relative {
                                     child_world.reparented_to(&pw)
                                 } else {
-                                    let parent_scale =
-                                        pw.to_scale_rotation_translation().0.abs().max(Vec3::splat(1e-4));
+                                    let parent_scale = pw
+                                        .to_scale_rotation_translation()
+                                        .0
+                                        .abs()
+                                        .max(Vec3::splat(1e-4));
                                     let child_scale = child_world.to_scale_rotation_translation().0;
                                     let on_bip01 = matches!(r, NodeRef::Caster | NodeRef::Target)
                                         && matches!(
@@ -2428,8 +2437,7 @@ pub fn step_fx_instances(
                                     let mut pos = Vec3::from_array(att.attach_position);
                                     let mut rot = rot_deg_yxz(att.attach_rotation);
                                     if on_bip01 {
-                                        let half_turn =
-                                            Quat::from_rotation_y(std::f32::consts::PI);
+                                        let half_turn = Quat::from_rotation_y(std::f32::consts::PI);
                                         pos = half_turn * pos;
                                         rot = half_turn * rot;
                                     }
@@ -2638,7 +2646,9 @@ pub fn step_fx_instances(
                                             if let Some(mut tm) = em.get_mut::<FxTimedMesh>()
                                                 && !tm.stopping
                                                 && (tm.fade_out_on_fx_stop
-                                                    || tm.how_to_stop.eq_ignore_ascii_case("FADEOUT"))
+                                                    || tm
+                                                        .how_to_stop
+                                                        .eq_ignore_ascii_case("FADEOUT"))
                                                 && tm.fade_out_secs > 0.005
                                             {
                                                 tm.stopping = true;
@@ -2690,7 +2700,9 @@ pub fn step_fx_instances(
                                             let mut fades = false;
                                             if let Some(mut tm) = em.get_mut::<FxTimedMesh>()
                                                 && (tm.fade_out_on_fx_stop
-                                                    || tm.how_to_stop.eq_ignore_ascii_case("FADEOUT"))
+                                                    || tm
+                                                        .how_to_stop
+                                                        .eq_ignore_ascii_case("FADEOUT"))
                                                 && tm.fade_out_secs > 0.005
                                             {
                                                 tm.stopping = true;
@@ -3134,7 +3146,7 @@ mod timer_tests {
                 implicit_applied: false,
                 lost_target_fired: false,
                 max_age: f32::INFINITY,
-            effect_scale: Vec3::ONE,
+                effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: None,
                 caster_bone_override: None,
@@ -3334,9 +3346,7 @@ mod timer_tests {
         world.insert_resource(Assets::<Image>::default());
 
         // Populate texture & model caches with synthetic assets so no SWTOR install is required.
-        let tex = world
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
+        let tex = world.resource_mut::<Assets<Image>>().add(Image::default());
         let mesh = world
             .resource_mut::<Assets<Mesh>>()
             .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
@@ -3601,10 +3611,7 @@ mod timer_tests {
         );
 
         // Move caster to (10, 0, 0) and step past 0.05s so late_model spawns too.
-        world
-            .get_mut::<Transform>(caster_ent)
-            .unwrap()
-            .translation = Vec3::new(10.0, 0.0, 0.0);
+        world.get_mut::<Transform>(caster_ent).unwrap().translation = Vec3::new(10.0, 0.0, 0.0);
         for _ in 0..5 {
             world
                 .resource_mut::<Time>()
@@ -3618,7 +3625,11 @@ mod timer_tests {
             "expected late_model spawned after StartProjector to receive an overlay too"
         );
 
-        let mat_handle = world.get::<FxDecalShell>(proj_ent).unwrap().material.clone();
+        let mat_handle = world
+            .get::<FxDecalShell>(proj_ent)
+            .unwrap()
+            .material
+            .clone();
         let mat = world
             .resource::<Assets<ProjectorDecalMaterial>>()
             .get(&mat_handle)
@@ -3687,14 +3698,12 @@ mod timer_tests {
             .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
         {
             let mut cache = world.resource_mut::<FxTextureCache>();
-            cache.by_key.insert(
-                ("/resources/art/fx/test_l0.dds".to_string(), 0),
-                Some(tex0),
-            );
-            cache.by_key.insert(
-                ("/resources/art/fx/test_l1.dds".to_string(), 0),
-                Some(tex1),
-            );
+            cache
+                .by_key
+                .insert(("/resources/art/fx/test_l0.dds".to_string(), 0), Some(tex0));
+            cache
+                .by_key
+                .insert(("/resources/art/fx/test_l1.dds".to_string(), 0), Some(tex1));
             cache.models.insert(
                 "/resources/art/fx/test_sphere.gr2".to_string(),
                 Some(vec![("mat0".to_string(), mesh)]),
@@ -3955,7 +3964,11 @@ mod timer_tests {
             .nodes
             .get("proj_barrier")
             .unwrap();
-        let mat_handle = world.get::<FxDecalShell>(proj_ent).unwrap().material.clone();
+        let mat_handle = world
+            .get::<FxDecalShell>(proj_ent)
+            .unwrap()
+            .material
+            .clone();
         let mat = world
             .resource::<Assets<ProjectorDecalMaterial>>()
             .get(&mat_handle)

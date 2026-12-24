@@ -113,13 +113,14 @@ fn area_names(
 ) -> &'static HashMap<String, String> {
     static NAMES: OnceLock<HashMap<String, String>> = OnceLock::new();
     NAMES.get_or_init(|| {
-        let mut map: HashMap<String, String> = swtor_world::arealist::discover_from_gom(install, catalog)
-            .into_iter()
-            .map(|a| {
-                let label = a.label();
-                (a.id, label)
-            })
-            .collect();
+        let mut map: HashMap<String, String> =
+            swtor_world::arealist::discover_from_gom(install, catalog)
+                .into_iter()
+                .map(|a| {
+                    let label = a.label();
+                    (a.id, label)
+                })
+                .collect();
         if let Ok(listed) = swtor_world::arealist::listed(&swtor_world::arealist::path()) {
             for a in listed {
                 let label = a.label();
@@ -340,7 +341,11 @@ fn resolve_script_destinations(
             continue;
         };
         let mut chosen_trip: Option<Trip> = None;
-        for action in group.actions.iter().filter(|a| !a.ignored && is_travel(&a.name)) {
+        for action in group
+            .actions
+            .iter()
+            .filter(|a| !a.ignored && is_travel(&a.name))
+        {
             let Some(raw_trip) = parse_trip(&action.arg, name_to_id) else {
                 continue;
             };
@@ -348,12 +353,8 @@ fn resolve_script_destinations(
                 chosen_trip = Some(raw_trip);
                 break;
             }
-            let remapped = apply_esseles_fallback(
-                raw_trip,
-                lobby_exists,
-                esseles_exists,
-                path_in_esseles,
-            );
+            let remapped =
+                apply_esseles_fallback(raw_trip, lobby_exists, esseles_exists, path_in_esseles);
             if remapped.area != here && exists(&remapped.area) {
                 chosen_trip = Some(remapped);
                 break;
@@ -433,7 +434,9 @@ pub fn ask_trip(trip: Trip) {
 fn class_of_record(record: &str) -> Option<&'static str> {
     CLASS_FOLDERS
         .iter()
-        .find(|c| record.contains(&format!(".ship.{c}.")) || record.contains(&format!(".class.{c}.")))
+        .find(|c| {
+            record.contains(&format!(".ship.{c}.")) || record.contains(&format!(".class.{c}."))
+        })
         .copied()
 }
 
@@ -651,7 +654,11 @@ fn off_ship_destination(
     }
     let class = class.ok_or("no character is being played")?;
     let republic = openhero_state::class_info(class).republic;
-    let fleet = if republic { REPUBLIC_FLEET } else { IMPERIAL_FLEET };
+    let fleet = if republic {
+        REPUBLIC_FLEET
+    } else {
+        IMPERIAL_FLEET
+    };
     let spawn = class_arrival_point(install, fleet, Some(class));
     Ok((fleet.to_string(), spawn))
 }
@@ -686,8 +693,9 @@ fn resolve_exit(world: &World, exit: &Exit, here: &str) -> Result<ResolvedExit, 
                 ..Default::default()
             };
             let eval_ctx = crate::hydra_runner::EvalContext::from_world(world, actor_ctx);
-            let mut test =
-                |c: &hydra::Condition| crate::hydra_runner::test_condition_with_ctx(script, c, &eval_ctx);
+            let mut test = |c: &hydra::Condition| {
+                crate::hydra_runner::test_condition_with_ctx(script, c, &eval_ctx)
+            };
             let name_to_id = |name: &str| area_ids(install, catalog).get(name).cloned();
             let id_to_name = |id: &str| area_names(install, catalog).get(id).cloned();
             let stops = resolve_script_destinations(
@@ -947,9 +955,12 @@ fn poll_shuttle_picker(world: &mut World, here: &str) {
         return;
     }
     if let Some(idx) = picked {
-        let chosen = world
-            .get_resource::<ShuttlePicker>()
-            .and_then(|p| p.stops.get(idx).cloned().map(|s| (p.exit_record.clone(), s)));
+        let chosen = world.get_resource::<ShuttlePicker>().and_then(|p| {
+            p.stops
+                .get(idx)
+                .cloned()
+                .map(|s| (p.exit_record.clone(), s))
+        });
         if let Some((record, stop)) = chosen {
             close_shuttle_picker(world);
             execute_stop(world, &record, here, stop);
@@ -1152,9 +1163,10 @@ pub fn travel_when_asked(world: &mut World) {
         info!(
             "area exit: a script travels to {}, arriving at {}",
             trip.area,
-            spawn
-                .as_ref()
-                .map_or_else(|| "the area's arrival point".to_string(), |p| p.name.clone())
+            spawn.as_ref().map_or_else(
+                || "the area's arrival point".to_string(),
+                |p| p.name.clone()
+            )
         );
         crate::area_switch::switch_area(
             world,
@@ -1166,7 +1178,10 @@ pub fn travel_when_asked(world: &mut World) {
         );
         return;
     }
-    if let Some(here) = world.get_resource::<viewer::AreaPlay>().map(|a| a.id.clone()) {
+    if let Some(here) = world
+        .get_resource::<viewer::AreaPlay>()
+        .map(|a| a.id.clone())
+    {
         poll_shuttle_picker(world, &here);
         run_arrival_script(&here);
         if let Some(trip) = GALAXY_TRIP.lock().ok().and_then(|mut t| t.take()) {
@@ -1180,7 +1195,10 @@ pub fn travel_when_asked(world: &mut World) {
     let Some((exit, from)) = ASKED.lock().ok().and_then(|mut a| a.take()) else {
         return;
     };
-    let Some(here) = world.get_resource::<viewer::AreaPlay>().map(|a| a.id.clone()) else {
+    let Some(here) = world
+        .get_resource::<viewer::AreaPlay>()
+        .map(|a| a.id.clone())
+    else {
         return;
     };
     let resolved = match resolve_exit(world, &exit, &here) {
@@ -1347,10 +1365,15 @@ mod tests {
             Some("sith_sorcerer")
         );
         assert_eq!(
-            class_of_record("plc.location.coruscant.class.smuggler.race_the_devil.ship_hangar_visible"),
+            class_of_record(
+                "plc.location.coruscant.class.smuggler.race_the_devil.ship_hangar_visible"
+            ),
             Some("smuggler")
         );
-        assert_eq!(class_of_record("plc.daily_area.ziost.shuttle.ship_door"), None);
+        assert_eq!(
+            class_of_record("plc.daily_area.ziost.shuttle.ship_door"),
+            None
+        );
     }
 
     fn info(record: &str, ability: Option<&str>) -> swtor_story::placeables::PlaceableInfo {
@@ -1407,16 +1430,31 @@ mod tests {
     #[test]
     fn only_the_players_own_hangar_door_boards_a_ship() {
         let tatooine = "4611686018427650020";
-        let knight = info("plc.location.ship.jedi_knight.ship_door_exterior", Some(BOARD_SHIP));
-        assert_eq!(classify(&knight, None, Some("jedi_knight"), tatooine), Some(Leads::Ship));
+        let knight = info(
+            "plc.location.ship.jedi_knight.ship_door_exterior",
+            Some(BOARD_SHIP),
+        );
+        assert_eq!(
+            classify(&knight, None, Some("jedi_knight"), tatooine),
+            Some(Leads::Ship)
+        );
         assert_eq!(classify(&knight, None, Some("trooper"), tatooine), None);
         // Aboard the Jedi Knight's ship, its own model boards nothing.
         let aboard = openhero_state::class_info("jedi_knight").ship;
         assert_eq!(classify(&knight, None, Some("jedi_knight"), aboard), None);
         let ziost = info("plc.daily_area.ziost.shuttle.ship_door", Some(BOARD_SHIP));
-        assert_eq!(classify(&ziost, None, Some("trooper"), tatooine), Some(Leads::Ship));
-        let door = info("plc.location.ship.trooper.ship_door_interior", Some(LEAVE_SHIP));
-        assert_eq!(classify(&door, None, Some("trooper"), aboard), Some(Leads::OffShip));
+        assert_eq!(
+            classify(&ziost, None, Some("trooper"), tatooine),
+            Some(Leads::Ship)
+        );
+        let door = info(
+            "plc.location.ship.trooper.ship_door_interior",
+            Some(LEAVE_SHIP),
+        );
+        assert_eq!(
+            classify(&door, None, Some("trooper"), aboard),
+            Some(Leads::OffShip)
+        );
         let crate_ = info("plc.x.crate", Some("abl.placeables.open.medium"));
         assert_eq!(classify(&crate_, None, Some("trooper"), tatooine), None);
         // A hangar door's ability wins over the script it runs; a placeable
@@ -1477,7 +1515,10 @@ mod tests {
                     name: "On Custom:Floor_2".into(),
                     actions: vec![],
                     groups: vec![Group {
-                        actions: vec![travel("Travel to via Path", &format!("{ESSELES_LOBBY};lobby_path"))],
+                        actions: vec![travel(
+                            "Travel to via Path",
+                            &format!("{ESSELES_LOBBY};lobby_path"),
+                        )],
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -1568,21 +1609,32 @@ mod tests {
                 let at = infos[*index].position;
                 let line = match &exit.leads {
                     Leads::Script(script) => {
-                        let mut test = |c: &hydra::Condition| hydra::test_condition(script, c, &value_of);
+                        let mut test =
+                            |c: &hydra::Condition| hydra::test_condition(script, c, &value_of);
                         let usable = |t: &Trip| t.area != area && area_exists(&install, &t.area);
                         match trip_from(script, &usable, &mut test, &name_to_id) {
                             Some(trip) => {
-                                let exists = swtor_world::arealist::read_area(&install, &trip.area).is_some();
+                                let exists = swtor_world::arealist::read_area(&install, &trip.area)
+                                    .is_some();
                                 let arrive = trip.path.as_deref().map(|p| {
                                     path_point(&install, &trip.area, p)
-                                        .map_or(format!("path {p} MISSING"), |pt| format!("path {p} at {:?}", pt.position))
+                                        .map_or(format!("path {p} MISSING"), |pt| {
+                                            format!("path {p} at {:?}", pt.position)
+                                        })
                                 });
-                                format!("to {} (in install {exists}) {}", trip.area, arrive.unwrap_or_else(|| "at its arrival".into()))
+                                format!(
+                                    "to {} (in install {exists}) {}",
+                                    trip.area,
+                                    arrive.unwrap_or_else(|| "at its arrival".into())
+                                )
                             }
                             None => "leads nowhere now".to_string(),
                         }
                     }
-                    Leads::Ship => format!("boards the {class} ship {}", openhero_state::class_info(class).ship),
+                    Leads::Ship => format!(
+                        "boards the {class} ship {}",
+                        openhero_state::class_info(class).ship
+                    ),
                     Leads::OffShip => "leaves the ship".to_string(),
                     Leads::GalaxyMap => "opens the galaxy map".to_string(),
                 };
@@ -1594,17 +1646,25 @@ mod tests {
         }
         let has = |needle: &str| found.iter().any(|l| l.contains(needle));
         // The fleet's shuttle to Coruscant, and Coruscant's back.
-        assert!(has("4611686198204660000 jedi_knight: plc.location.ship.planet_transition.shuttle_door_coruscant"));
+        assert!(has(
+            "4611686198204660000 jedi_knight: plc.location.ship.planet_transition.shuttle_door_coruscant"
+        ));
         assert!(has("path arrival_shuttle_coruscant at"));
         assert!(!has("MISSING"));
         assert!(!has("in install false"));
         assert!(!has("leads nowhere"));
         // The Tython shuttle passes over the Esseles lobby the install lacks.
-        assert!(has("shuttle_door_tython at [-6720.5186, 9.098, -4687.1133] to 4611686019869492753"));
+        assert!(has(
+            "shuttle_door_tython at [-6720.5186, 9.098, -4687.1133] to 4611686019869492753"
+        ));
         // The Jedi Knight's own ship door, and no other class's hangar.
         assert!(has("leaves the ship"));
         assert!(found.iter().filter(|l| l.contains("boards the")).all(|l| {
-            let class = l.split_whitespace().nth(1).unwrap_or("").trim_end_matches(':');
+            let class = l
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .trim_end_matches(':');
             crate::area_exits::class_of_record(l.split_whitespace().nth(2).unwrap_or(""))
                 .is_none_or(|owner| owner == class)
         }));
@@ -1653,7 +1713,10 @@ mod tests {
                 Event {
                     name: "On Custom:Floor_4".into(),
                     groups: vec![Group {
-                        actions: vec![travel("Travel to via Path", &format!("{coruscant};arrival_dock"))],
+                        actions: vec![travel(
+                            "Travel to via Path",
+                            &format!("{coruscant};arrival_dock"),
+                        )],
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -1747,7 +1810,8 @@ mod tests {
         };
         let exists = |id: &str| matches!(id, "200" | "300");
         {
-            let mut test = |c: &Condition| crate::hydra_runner::test_condition_with_ctx(&script, c, &ctx);
+            let mut test =
+                |c: &Condition| crate::hydra_runner::test_condition_with_ctx(&script, c, &ctx);
             let stops = resolve_script_destinations(
                 &script,
                 "plc.exit.gated",
@@ -1763,7 +1827,8 @@ mod tests {
         }
         // Changing planet or phase ownership blocks Floor_2.
         ctx.area_name = "coruscant".into();
-        let mut test = |c: &Condition| crate::hydra_runner::test_condition_with_ctx(&script, c, &ctx);
+        let mut test =
+            |c: &Condition| crate::hydra_runner::test_condition_with_ctx(&script, c, &ctx);
         let stops = resolve_script_destinations(
             &script,
             "plc.exit.gated",
@@ -1786,10 +1851,8 @@ mod tests {
             Some(Leads::GalaxyMap)
         );
 
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_galaxymap_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openhero_galaxymap_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         swtor_story::travel::set_docked_destination(&dir, "char_gm", "4611686019047870293", None)
             .unwrap();

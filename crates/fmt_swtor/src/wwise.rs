@@ -728,7 +728,9 @@ pub fn parse_hirc_switch_container(payload: &[u8]) -> Option<SwitchContainer> {
     at += 1 + 9 * num_ranged;
 
     let u32_at = |pos: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(payload.get(pos..pos + 4)?.try_into().ok()?))
+        Some(u32::from_le_bytes(
+            payload.get(pos..pos + 4)?.try_into().ok()?,
+        ))
     };
 
     let scan_end = payload.len().min(at + 128);
@@ -1153,7 +1155,12 @@ mod tests {
 
         // Distance-adjusted voice priority.
         let near = effective_priority(AudioPriorityClass::NpcFoley.base_priority(), 0.0, 40.0, -25);
-        let far = effective_priority(AudioPriorityClass::NpcFoley.base_priority(), 40.0, 40.0, -25);
+        let far = effective_priority(
+            AudioPriorityClass::NpcFoley.base_priority(),
+            40.0,
+            40.0,
+            -25,
+        );
         assert_eq!(near, 35);
         assert_eq!(far, 10);
         assert!(AudioPriorityClass::PlayerAbility.base_priority() > near);

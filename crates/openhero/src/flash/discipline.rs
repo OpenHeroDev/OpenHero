@@ -148,11 +148,12 @@ fn build_options_roster(
             });
             for d in list {
                 let d_key = options_discipline_key(adv_key, &d.key);
-                let d_name = if adv_key == "shadow" && d_key == "combat" && d.display_name == "Combat" {
-                    "Kinetic Combat"
-                } else {
-                    d.display_name.as_str()
-                };
+                let d_name =
+                    if adv_key == "shadow" && d_key == "combat" && d.display_name == "Combat" {
+                        "Kinetic Combat"
+                    } else {
+                        d.display_name.as_str()
+                    };
                 disciplines.push(input::options::Discipline {
                     advanced: leak(adv_key.to_string()),
                     advanced_name: adv_name,
@@ -232,7 +233,12 @@ pub(super) fn advanced_for_style<'a>(
 pub(crate) fn is_force_origin(class: &str) -> bool {
     matches!(
         class,
-        "jedi_knight" | "jedi_consular" | "jedi_wizard" | "sith_warrior" | "sith_inquisitor" | "sith_sorcerer"
+        "jedi_knight"
+            | "jedi_consular"
+            | "jedi_wizard"
+            | "sith_warrior"
+            | "sith_inquisitor"
+            | "sith_sorcerer"
     )
 }
 
@@ -377,10 +383,7 @@ pub(super) fn combat_styles(
     } else {
         SECOND_STYLE_UNMET
     };
-    let mut styles = vec![
-        Value::Number(unlock_state),
-        Value::String(String::new()),
-    ];
+    let mut styles = vec![Value::Number(unlock_state), Value::String(String::new())];
     let mut disciplines = Vec::new();
     let mut active = 0.0;
     let mut all_keys: Vec<&str> = styles_of(&data.roster, class);
@@ -388,9 +391,9 @@ pub(super) fn combat_styles(
         all_keys.push(chosen.advanced);
     }
     for key in all_keys {
-        let Some(style) = advanced_for_style(&data.roster, key).filter(|a| {
-            a.fqn == format!("class.pc.advanced.{}", record_key(key))
-        }) else {
+        let Some(style) = advanced_for_style(&data.roster, key)
+            .filter(|a| a.fqn == format!("class.pc.advanced.{}", record_key(key)))
+        else {
             continue;
         };
         let Some(number) = style_number(key) else {
@@ -841,16 +844,12 @@ pub(super) fn discipline_index_in_roster(
     loadout: usize,
     id: u64,
 ) -> Option<usize> {
-    let d = roster
-        .disciplines
-        .iter()
-        .find(|d| d.id == id)
-        .or_else(|| {
-            roster
-                .disciplines
-                .iter()
-                .find(|d| (d.id as f64) as u64 == id)
-        })?;
+    let d = roster.disciplines.iter().find(|d| d.id == id).or_else(|| {
+        roster
+            .disciplines
+            .iter()
+            .find(|d| (d.id as f64) as u64 == id)
+    })?;
     let class = input::options::loadouts().get(loadout)?.0;
     input::options::disciplines_of(class)
         .iter()
@@ -1161,7 +1160,11 @@ mod tests {
             (0xe000_8006_1598_aefb_u64, "dis.guardian.focus", 1_usize),
             (0xe000_e356_f0de_87e4_u64, "dis.guardian.vigilance", 2_usize),
             (0xe000_bcce_d729_186c_u64, "dis.sentinel.combat", 3_usize),
-            (0xe000_d017_df5c_81fb_u64, "dis.sentinel.concentration", 4_usize),
+            (
+                0xe000_d017_df5c_81fb_u64,
+                "dis.sentinel.concentration",
+                4_usize,
+            ),
             (0xe000_bc90_d858_98fa_u64, "dis.sentinel.watchman", 5_usize),
         ];
         let roster = swtor_world::classes::ClassRoster {
@@ -1179,7 +1182,10 @@ mod tests {
                 panic!("expected number");
             };
             assert!(n.is_finite() && n >= 1.0);
-            assert_eq!(discipline_index_in_roster(&roster, 0, id), Some(expected_idx));
+            assert_eq!(
+                discipline_index_in_roster(&roster, 0, id),
+                Some(expected_idx)
+            );
             assert_eq!(
                 discipline_index_in_roster(&roster, 0, n as u64),
                 Some(expected_idx)
@@ -1189,10 +1195,16 @@ mod tests {
         let mut util_disc = discipline_stub(0xe000_1269_e21e_3999, "dis.guardian.defense");
         let asset_id = 0xe000_009b_ed15_bfe7_u64;
         assert_ne!((asset_id as f64) as u64, asset_id);
-        util_disc.unlock_level_to_utility_choices.insert(23, vec![10, 11, 12]);
-        util_disc.utility_bit_to_unlocked_asset.insert(10, 0xe000_0137_17e9_08e8);
+        util_disc
+            .unlock_level_to_utility_choices
+            .insert(23, vec![10, 11, 12]);
+        util_disc
+            .utility_bit_to_unlocked_asset
+            .insert(10, 0xe000_0137_17e9_08e8);
         util_disc.utility_bit_to_unlocked_asset.insert(11, asset_id);
-        util_disc.utility_bit_to_unlocked_asset.insert(12, 0xe000_0a57_ffb3_7de2);
+        util_disc
+            .utility_bit_to_unlocked_asset
+            .insert(12, 0xe000_0a57_ffb3_7de2);
         let Value::Number(asset_n) = Value::Number(asset_id as f64) else {
             panic!("expected number");
         };

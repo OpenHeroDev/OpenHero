@@ -1248,12 +1248,9 @@ pub fn build_designer(
                     }
 
                     let counter_clockwise = swtor_world::models::winds(mesh, &sub.indices);
-                    if let Some(skinned_mesh) = build_skinned_submesh(
-                        mesh,
-                        &sub.indices,
-                        counter_clockwise,
-                        rig.skeleton(),
-                    ) {
+                    if let Some(skinned_mesh) =
+                        build_skinned_submesh(mesh, &sub.indices, counter_clockwise, rig.skeleton())
+                    {
                         pieces.push(SkinnedPiece {
                             slot: part.app_slot.clone(),
                             mesh_name: mesh.name.clone(),
@@ -1363,18 +1360,15 @@ fn resolve_skin_palette(
     }
     let id = appearance.slot("skincolor")?.model;
     let table = colour_table(install, "skincolor")?;
-    let stem = table
-        .art_name(id)
-        .map(str::to_string)
-        .or_else(|| {
-            let file = table.file(id)?;
-            let name = file.rsplit(['/', '\\']).next()?;
-            Some(
-                name.strip_suffix(".xml")
-                    .unwrap_or(name)
-                    .to_ascii_lowercase(),
-            )
-        })?;
+    let stem = table.art_name(id).map(str::to_string).or_else(|| {
+        let file = table.file(id)?;
+        let name = file.rsplit(['/', '\\']).next()?;
+        Some(
+            name.strip_suffix(".xml")
+                .unwrap_or(name)
+                .to_ascii_lowercase(),
+        )
+    })?;
     let fqn = format!("dynamic.skincolor.{stem}");
     catalog.dynamic_palettes.get(&fqn).copied()
 }
@@ -1413,10 +1407,17 @@ fn resolve_look_dyes(
             if key == "eyes" {
                 dyes.insert(
                     key.to_string(),
-                    Dye::with_palettes(rgb, [235, 232, 228], Some([pal, SurfacePalette::default()])),
+                    Dye::with_palettes(
+                        rgb,
+                        [235, 232, 228],
+                        Some([pal, SurfacePalette::default()]),
+                    ),
                 );
             } else {
-                dyes.insert(key.to_string(), Dye::with_palettes(rgb, rgb, Some([pal, pal])));
+                dyes.insert(
+                    key.to_string(),
+                    Dye::with_palettes(rgb, rgb, Some([pal, pal])),
+                );
             }
         }
     }
@@ -1453,12 +1454,7 @@ fn dye_from_slot_color(
             table
                 .as_ref()
                 .and_then(|t| t.get(id))
-                .or_else(|| {
-                    catalog
-                        .garment_colours
-                        .as_ref()
-                        .and_then(|c| c.get(id))
-                })
+                .or_else(|| catalog.garment_colours.as_ref().and_then(|c| c.get(id)))
         })
         .or_else(|| color.primary_rep.map(to_u8))
         .unwrap_or([128, 128, 128]);
@@ -1469,12 +1465,7 @@ fn dye_from_slot_color(
             table
                 .as_ref()
                 .and_then(|t| t.get(id))
-                .or_else(|| {
-                    catalog
-                        .garment_colours
-                        .as_ref()
-                        .and_then(|c| c.get(id))
-                })
+                .or_else(|| catalog.garment_colours.as_ref().and_then(|c| c.get(id)))
         })
         .or_else(|| color.secondary_rep.map(to_u8))
         .unwrap_or(pri_rgb);
@@ -1880,8 +1871,9 @@ fn fill_fallback_tangents(
     }
 
     for i in 0..n_verts {
-        let len_sq =
-            tangents[i][0] * tangents[i][0] + tangents[i][1] * tangents[i][1] + tangents[i][2] * tangents[i][2];
+        let len_sq = tangents[i][0] * tangents[i][0]
+            + tangents[i][1] * tangents[i][1]
+            + tangents[i][2] * tangents[i][2];
         if len_sq > 1e-6 {
             continue;
         }
@@ -1919,7 +1911,10 @@ fn build_weapon_pieces(
     diagnostics: &mut Vec<String>,
 ) {
     let Some(mesh_path) = weapon.mesh_path.as_deref() else {
-        diagnostics.push(format!("{}: weapon '{}' has no mesh path", slot, weapon.name));
+        diagnostics.push(format!(
+            "{}: weapon '{}' has no mesh path",
+            slot, weapon.name
+        ));
         return;
     };
     let model = match read_model(install, mesh_path) {
@@ -1991,7 +1986,8 @@ fn build_weapon_pieces(
                 false,
             );
             let counter_clockwise = swtor_world::models::winds(mesh, &sub.indices);
-            if let Some(submesh) = build_skinned_submesh(mesh, &sub.indices, counter_clockwise, None)
+            if let Some(submesh) =
+                build_skinned_submesh(mesh, &sub.indices, counter_clockwise, None)
             {
                 out.push(WeaponPiece {
                     slot,
@@ -2015,11 +2011,7 @@ fn weapon_stowed_socket(weapon: &ResolvedWeapon, offhand: bool) -> Option<String
         .as_deref()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let spec = weapon
-        .fx_spec
-        .as_deref()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let spec = weapon.fx_spec.as_deref().unwrap_or("").to_ascii_lowercase();
     let mesh = weapon
         .mesh_path
         .as_deref()
@@ -2130,25 +2122,20 @@ fn is_lightsaber_weapon(weapon: &ResolvedWeapon) -> bool {
         .fx_spec
         .as_deref()
         .is_some_and(|s| s.to_ascii_lowercase().contains("saber"))
-        || weapon
-            .combat_stance
-            .as_deref()
-            .is_some_and(|s| {
-                let l = s.to_ascii_lowercase();
-                l.contains("saber") || l.contains("pole")
-            })
+        || weapon.combat_stance.as_deref().is_some_and(|s| {
+            let l = s.to_ascii_lowercase();
+            l.contains("saber") || l.contains("pole")
+        })
         || weapon
             .mesh_path
             .as_deref()
             .is_some_and(|s| s.to_ascii_lowercase().contains("saber"))
-        || weapon
-            .crystal_color_name
+        || weapon.crystal_color_name.as_deref().is_some_and(|_| {
+            weapon_color_bucket(weapon.crystal_color_name.as_deref().unwrap_or("")) != "white"
+        }) && weapon
+            .mesh_path
             .as_deref()
-            .is_some_and(|_| weapon_color_bucket(weapon.crystal_color_name.as_deref().unwrap_or("")) != "white")
-            && weapon
-                .mesh_path
-                .as_deref()
-                .is_some_and(|s| s.to_ascii_lowercase().contains("saber"))
+            .is_some_and(|s| s.to_ascii_lowercase().contains("saber"))
 }
 
 fn is_npc_head(slot: &str, mesh: &str) -> bool {
@@ -2234,14 +2221,8 @@ mod tests {
             rgba: vec![],
             mips: Vec::new(),
         };
-        let out = swtor_world::materials::painted_face(
-            &map,
-            None,
-            None,
-            None,
-            None,
-            [0.85, 0.35, 0.25],
-        );
+        let out =
+            swtor_world::materials::painted_face(&map, None, None, None, None, [0.85, 0.35, 0.25]);
         assert_eq!(out.rgba, Vec::<u8>::new());
     }
 

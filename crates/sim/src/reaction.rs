@@ -599,10 +599,7 @@ impl World {
                                 && x.ends > now
                                 && !x.def.positive
                                 && (kinds.is_empty()
-                                    || x
-                                        .def
-                                        .cleanse_kind
-                                        .is_some_and(|k| kinds.contains(&k)))
+                                    || x.def.cleanse_kind.is_some_and(|k| kinds.contains(&k)))
                         })
                         .map(|x| x.def.id)
                         .collect();
@@ -623,9 +620,7 @@ impl World {
                     let ids: Vec<AbilityId> = self
                         .auras
                         .iter()
-                        .filter(|x| {
-                            x.target == to && x.ends > now && (x.def.stun || x.def.root)
-                        })
+                        .filter(|x| x.target == to && x.ends > now && (x.def.stun || x.def.root))
                         .map(|x| x.def.id)
                         .collect();
                     for id in ids {

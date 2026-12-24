@@ -671,7 +671,11 @@ mod tests {
             .map(|(k, v)| (k, v.to_string()))
             .collect();
         let mut c = Collections::parse(&cats, &items, &|id| names.get(&id).cloned());
-        for (r, n) in [(7u64, "Plated Chest"), (8, "Plated Legs"), (9, "Blue Saber")] {
+        for (r, n) in [
+            (7u64, "Plated Chest"),
+            (8, "Plated Legs"),
+            (9, "Blue Saber"),
+        ] {
             c.looks.insert(
                 r,
                 Look {
@@ -737,7 +741,11 @@ mod tests {
         assert_eq!(c.filtered(1, "", STATUS_ALL).len(), 3);
         assert_eq!(c.filtered(1, "", STATUS_UNCOLLECTED).len(), 0);
         let page2 = c.category_items(1, "", STATUS_ALL, 3, 12);
-        assert_eq!(page2.len(), 1 + 18 + 20, "the third by name is the two-piece chest");
+        assert_eq!(
+            page2.len(),
+            1 + 18 + 20,
+            "the third by name is the two-piece chest"
+        );
     }
 
     #[test]

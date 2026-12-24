@@ -5,7 +5,10 @@
 //! never pulls a fight the owner has not started, and fights according to its
 //! chosen [`CompanionRole`] and [`CompanionStance`].
 
-use crate::ai::{AggroGrid, LOS_CACHE_MS, facing_toward, pick_flank_deg, step_toward, step_toward_or_flank, threshold_allows};
+use crate::ai::{
+    AggroGrid, LOS_CACHE_MS, facing_toward, pick_flank_deg, step_toward, step_toward_or_flank,
+    threshold_allows,
+};
 use crate::companions::CompanionRole;
 use crate::{Alignment, World, dist2, isqrt};
 use play::{AbilityId, Aim, EntityId};
@@ -77,7 +80,12 @@ pub struct CompanionBrain {
 }
 
 impl CompanionBrain {
-    pub fn new(owner: EntityId, role: CompanionRole, abilities: Vec<AbilityId>, reach: i32) -> Self {
+    pub fn new(
+        owner: EntityId,
+        role: CompanionRole,
+        abilities: Vec<AbilityId>,
+        reach: i32,
+    ) -> Self {
         Self {
             owner,
             follow_distance: DEFAULT_FOLLOW_DISTANCE_CM,
@@ -111,8 +119,10 @@ pub fn trailing_spot(owner_pos: [i32; 3], owner_facing_deg: i32, follow_distance
     let fwd_y = rad.cos();
     let right_x = fwd_y;
     let right_y = -fwd_x;
-    let dx = (-fwd_x * follow_distance as f32 + right_x * DEFAULT_SIDE_OFFSET_CM as f32).round() as i32;
-    let dy = (-fwd_y * follow_distance as f32 + right_y * DEFAULT_SIDE_OFFSET_CM as f32).round() as i32;
+    let dx =
+        (-fwd_x * follow_distance as f32 + right_x * DEFAULT_SIDE_OFFSET_CM as f32).round() as i32;
+    let dy =
+        (-fwd_y * follow_distance as f32 + right_y * DEFAULT_SIDE_OFFSET_CM as f32).round() as i32;
     [owner_pos[0] + dx, owner_pos[1] + dy, owner_pos[2]]
 }
 
@@ -185,7 +195,10 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     }
 
     let mut follow_spot = trailing_spot(owner_pos, owner_facing, follow_distance);
-    if w.sight.as_ref().is_some_and(|s| s.0.blocked(owner_pos, follow_spot)) {
+    if w.sight
+        .as_ref()
+        .is_some_and(|s| s.0.blocked(owner_pos, follow_spot))
+    {
         follow_spot = owner_pos;
     }
 
@@ -211,7 +224,17 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         if let Some(u) = w.unit_mut(id) {
             u.target = None;
         }
-        move_with_cached_path(w, grid, idx, id, position, follow_spot, speed, path_replan_cm, 100);
+        move_with_cached_path(
+            w,
+            grid,
+            idx,
+            id,
+            position,
+            follow_spot,
+            speed,
+            path_replan_cm,
+            100,
+        );
         return;
     }
 
@@ -251,7 +274,17 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         if let Some(u) = w.unit_mut(id) {
             u.target = None;
         }
-        move_with_cached_path(w, grid, idx, id, position, follow_spot, speed, path_replan_cm, 100);
+        move_with_cached_path(
+            w,
+            grid,
+            idx,
+            id,
+            position,
+            follow_spot,
+            speed,
+            path_replan_cm,
+            100,
+        );
         return;
     };
 
@@ -368,7 +401,17 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
 
     // Close to attack reach using cached pathing.
     let approach = (reach * 85 / 100).max(50);
-    move_with_cached_path(w, grid, idx, id, position, goal, speed, path_replan_cm, approach);
+    move_with_cached_path(
+        w,
+        grid,
+        idx,
+        id,
+        position,
+        goal,
+        speed,
+        path_replan_cm,
+        approach,
+    );
 }
 
 fn pick_combat_target(
@@ -389,7 +432,9 @@ fn pick_combat_target(
     let attacker_on_owner = w
         .units
         .iter()
-        .find(|u| u.alive() && alignment.opposes(u.alignment) && !u.evading && u.target == Some(owner_id))
+        .find(|u| {
+            u.alive() && alignment.opposes(u.alignment) && !u.evading && u.target == Some(owner_id)
+        })
         .map(|u| u.id);
     if stance == CompanionStance::Active
         && let Some(att) = attacker_on_owner
@@ -414,7 +459,9 @@ fn pick_combat_target(
 
     w.units
         .iter()
-        .find(|u| u.alive() && alignment.opposes(u.alignment) && !u.evading && u.target == Some(my_id))
+        .find(|u| {
+            u.alive() && alignment.opposes(u.alignment) && !u.evading && u.target == Some(my_id)
+        })
         .map(|u| u.id)
 }
 
@@ -553,15 +600,23 @@ fn move_with_cached_path(
     };
 
     let (los_blocked, flank_deg, waypoint) = if needs_replan {
-        let blocked = w.sight.as_ref().is_some_and(|s| s.0.blocked(position, goal));
+        let blocked = w
+            .sight
+            .as_ref()
+            .is_some_and(|s| s.0.blocked(position, goal));
         let flank = if blocked {
             pick_flank_deg(w, position, goal)
         } else {
             None
         };
         let wp = if blocked && let Some(deg) = flank {
-            let (dx, dy) = ((goal[0] - position[0]) as f32, (goal[1] - position[1]) as f32);
-            let len = isqrt(i64::from(goal[0] - position[0]).pow(2) + i64::from(goal[1] - position[1]).pow(2)) as f32;
+            let (dx, dy) = (
+                (goal[0] - position[0]) as f32,
+                (goal[1] - position[1]) as f32,
+            );
+            let len = isqrt(
+                i64::from(goal[0] - position[0]).pow(2) + i64::from(goal[1] - position[1]).pow(2),
+            ) as f32;
             if len > 1.0 {
                 let rad = dy.atan2(dx) + (deg as f32).to_radians();
                 let step = 300.0f32.min(len);
@@ -591,7 +646,16 @@ fn move_with_cached_path(
         step_toward(w, grid, id, position, to, speed);
         return;
     }
-    step_toward_or_flank(w, grid, id, position, waypoint, speed, los_blocked, flank_deg);
+    step_toward_or_flank(
+        w,
+        grid,
+        id,
+        position,
+        waypoint,
+        speed,
+        los_blocked,
+        flank_deg,
+    );
 }
 
 #[cfg(test)]
@@ -637,14 +701,22 @@ mod tests {
         w.sight = Some(SightHook::new(DoorWall { wall_x: 300 }));
         let owner = Unit::new(OWNER, 10_000, [500, 0, 0], false);
         let mut comp = Unit::new(COMP, 8_000, [100, 200, 0], false);
-        comp.companion_brain = Some(CompanionBrain::new(OWNER, CompanionRole::Damage, vec![], 400));
+        comp.companion_brain = Some(CompanionBrain::new(
+            OWNER,
+            CompanionRole::Damage,
+            vec![],
+            400,
+        ));
         w.units = vec![owner, comp];
 
         for _ in 0..80 {
             w.step(&[]);
         }
         let pos = w.unit(COMP).unwrap().position;
-        assert!(pos[0] > 300, "companion should cross doorway at x=300, got {pos:?}");
+        assert!(
+            pos[0] > 300,
+            "companion should cross doorway at x=300, got {pos:?}"
+        );
         assert!(dist2(pos, [500, 0, 0]) <= 350 * 350);
     }
 
@@ -655,7 +727,12 @@ mod tests {
         let mut comp = Unit::new(COMP, 8_000, [0, 0, 0], false);
         comp.hp = 4_000;
         comp.left_combat_at = 0;
-        comp.companion_brain = Some(CompanionBrain::new(OWNER, CompanionRole::Damage, vec![], 400));
+        comp.companion_brain = Some(CompanionBrain::new(
+            OWNER,
+            CompanionRole::Damage,
+            vec![],
+            400,
+        ));
         w.units = vec![owner, comp];
 
         w.step(&[]);
@@ -693,7 +770,11 @@ mod tests {
         for _ in 0..20 {
             w.step(&[]);
         }
-        assert_eq!(w.unit(FOE).unwrap().hp, 10_000, "passive companion must not attack");
+        assert_eq!(
+            w.unit(FOE).unwrap().hp,
+            10_000,
+            "passive companion must not attack"
+        );
         assert_eq!(w.unit(COMP).unwrap().target, None);
     }
 
@@ -706,14 +787,23 @@ mod tests {
         let mut owner = Unit::new(OWNER, 10_000, [0, 0, 0], false);
         owner.target = Some(FOE); // Targeted only, not in combat yet.
         let mut comp = Unit::new(COMP, 8_000, [-200, 0, 0], false);
-        comp.companion_brain = Some(CompanionBrain::new(OWNER, CompanionRole::Damage, vec![hit.id], 3_000));
+        comp.companion_brain = Some(CompanionBrain::new(
+            OWNER,
+            CompanionRole::Damage,
+            vec![hit.id],
+            3_000,
+        ));
         let foe = Unit::new(FOE, 10_000, [300, 0, 0], true);
         w.units = vec![owner, comp, foe];
 
         for _ in 0..10 {
             w.step(&[]);
         }
-        assert_eq!(w.unit(FOE).unwrap().hp, 10_000, "companion must not pull unstarted fight");
+        assert_eq!(
+            w.unit(FOE).unwrap().hp,
+            10_000,
+            "companion must not pull unstarted fight"
+        );
     }
 
     #[test]
@@ -749,8 +839,15 @@ mod tests {
         foe.target = Some(OWNER);
         w.units = vec![owner, comp, foe];
         w.step(&[]);
-        assert!(w.unit(OWNER).unwrap().hp > 5_000, "healer should heal wounded owner first");
-        assert_eq!(w.unit(FOE).unwrap().hp, 10_000, "healer should heal before attacking");
+        assert!(
+            w.unit(OWNER).unwrap().hp > 5_000,
+            "healer should heal wounded owner first"
+        );
+        assert_eq!(
+            w.unit(FOE).unwrap().hp,
+            10_000,
+            "healer should heal before attacking"
+        );
 
         // 2. Tank uses taunt and builds threat via Brain::add_threat.
         let mut taunt = AbilityDef::instant(AbilityId(20), 0, 3_000);
@@ -779,7 +876,10 @@ mod tests {
             "tank should taunt foe onto itself"
         );
         assert!(
-            foe_brain.threat.iter().any(|(who, amt)| *who == COMP && *amt >= TANK_EXTRA_THREAT),
+            foe_brain
+                .threat
+                .iter()
+                .any(|(who, amt)| *who == COMP && *amt >= TANK_EXTRA_THREAT),
             "tank should add threat via Brain::add_threat"
         );
 
@@ -805,6 +905,10 @@ mod tests {
         foe.target = Some(OWNER);
         w_dps.units = vec![owner, comp, foe];
         w_dps.step(&[]);
-        assert_eq!(w_dps.unit(FOE).unwrap().hp, 8_000, "DPS should use burst ability first");
+        assert_eq!(
+            w_dps.unit(FOE).unwrap().hp,
+            8_000,
+            "DPS should use burst ability first"
+        );
     }
 }

@@ -103,10 +103,7 @@ impl EffectiveOutfit {
                         slot: preview_slot,
                         dye_id,
                     } if *preview_slot == slot => Some((*dye_id != 0).then_some(*dye_id)),
-                    _ => spec
-                        .dyes
-                        .get(&slot)
-                        .map(|&id| (id != 0).then_some(id)),
+                    _ => spec.dyes.get(&slot).map(|&id| (id != 0).then_some(id)),
                 };
                 if let Some(val) = explicit {
                     explicit_dyes.insert(slot, val);
@@ -158,8 +155,7 @@ impl EffectiveOutfit {
         for slot in OutfitSlot::ALL {
             let item_id = items.get(&slot).copied().flatten();
             let (dye_id, unified_to_chest) = if slot.is_armor() {
-                let has_explicit_non_zero =
-                    matches!(explicit_dyes.get(&slot), Some(Some(_)));
+                let has_explicit_non_zero = matches!(explicit_dyes.get(&slot), Some(Some(_)));
                 if slot != OutfitSlot::Chest
                     && spec.unify_colors
                     && item_id.is_some()
@@ -818,9 +814,7 @@ impl DesignerState {
                 });
                 let hues = entry
                     .dye_id
-                    .map(|dye| {
-                        vec![u32::try_from(dye).unwrap_or((dye & 0xFFFF_FFFF) as u32)]
-                    })
+                    .map(|dye| vec![u32::try_from(dye).unwrap_or((dye & 0xFFFF_FFFF) as u32)])
                     .unwrap_or_default();
                 slots.push(LookSlot {
                     slot: slot.app_slot_name().to_string(),

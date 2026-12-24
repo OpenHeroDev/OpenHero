@@ -228,7 +228,15 @@ impl NameplateMovie {
         font_swf: Option<&[u8]>,
         shared_gpu: Option<SharedGpu>,
     ) -> Result<Self, String> {
-        Self::new_with_font_cache(game, width, height, scale_factor, None, font_swf, shared_gpu)
+        Self::new_with_font_cache(
+            game,
+            width,
+            height,
+            scale_factor,
+            None,
+            font_swf,
+            shared_gpu,
+        )
     }
 
     /// Load `bwaui_nameplates.gfx` using an optional pre-parsed `Arc<SwfFontCache>`.
@@ -425,9 +433,8 @@ impl NameplateMovie {
             } else {
                 f64::from((config.scale_modifier * screen_scale).clamp(0.15, 2.5)) * 100.0
             };
-            let in_range = entry.visible
-                && entry.distance >= 0.0
-                && entry.distance <= config.maximum_distance;
+            let in_range =
+                entry.visible && entry.distance >= 0.0 && entry.distance <= config.maximum_distance;
             let depth_order = base_depth.saturating_add(rank as i32);
             let hostility = match (entry.hostile, entry.neutral) {
                 (true, false) => 2,
@@ -583,8 +590,13 @@ impl NameplateMovie {
         res
     }
 
-    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
-        let res = self.host.render_to_gpu_into_target_with_force(target, self.dirty);
+    pub fn render_to_gpu_into_target(
+        &mut self,
+        target: &gpu_blit::DrawTarget,
+    ) -> Option<(u32, u32)> {
+        let res = self
+            .host
+            .render_to_gpu_into_target_with_force(target, self.dirty);
         if res.is_some() {
             self.dirty = false;
         }

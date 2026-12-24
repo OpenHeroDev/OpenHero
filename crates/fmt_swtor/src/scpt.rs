@@ -319,7 +319,12 @@ pub enum Symbol {
     /// Kind 1, a place in a section.
     Local { section: u64, offset: u64 },
     /// Kinds 2 and 3, a named place in a section.
-    Named { kind: u8, name: u64, section: u64, offset: u64 },
+    Named {
+        kind: u8,
+        name: u64,
+        section: u64,
+        offset: u64,
+    },
     /// Kind 4, a string from the string table.
     String { index: u64 },
     /// Kind 5, a named import.
@@ -415,7 +420,10 @@ struct Body<'a> {
 
 impl<'a> Body<'a> {
     fn err(&self, what: &str) -> Error {
-        Error::Value { at: self.p, what: what.into() }
+        Error::Value {
+            at: self.p,
+            what: what.into(),
+        }
     }
     fn byte(&mut self) -> Result<u8, Error> {
         let v = *self.b.get(self.p).ok_or(Error::Short { at: self.p })?;
@@ -495,7 +503,11 @@ impl<'a> Body<'a> {
                     let d = self.i()?;
                     params.push((d, self.type_desc(depth + 1)?));
                 }
-                TypeDesc::Function { direction, ret, params }
+                TypeDesc::Function {
+                    direction,
+                    ret,
+                    params,
+                }
             }
             24 | 25 => {
                 let n = self.count()?;
@@ -580,10 +592,18 @@ impl<'a> Body<'a> {
             }
             if has {
                 let d = self.blob()?.to_vec();
-                v.push(Section { alignment, size: d.len(), data: Some(d) });
+                v.push(Section {
+                    alignment,
+                    size: d.len(),
+                    data: Some(d),
+                });
             } else {
                 let size = self.u()? as usize;
-                v.push(Section { alignment, size, data: None });
+                v.push(Section {
+                    alignment,
+                    size,
+                    data: None,
+                });
             }
         }
         Ok(v)
@@ -681,11 +701,25 @@ pub fn parse(file: &[u8]) -> Result<Module, Error> {
         let k = r.u()?;
         let s = match k {
             0 => break,
-            1 => Symbol::Local { section: r.u()?, offset: r.u()? },
-            2 | 3 => Symbol::Named { kind: k as u8, name: r.u()?, section: r.u()?, offset: r.u()? },
+            1 => Symbol::Local {
+                section: r.u()?,
+                offset: r.u()?,
+            },
+            2 | 3 => Symbol::Named {
+                kind: k as u8,
+                name: r.u()?,
+                section: r.u()?,
+                offset: r.u()?,
+            },
             4 => Symbol::String { index: r.u()? },
-            5 => Symbol::Import { name: r.u()?, import: r.u()? },
-            6 | 7 => Symbol::Name { kind: k as u8, name: r.u()? },
+            5 => Symbol::Import {
+                name: r.u()?,
+                import: r.u()?,
+            },
+            6 | 7 => Symbol::Name {
+                kind: k as u8,
+                name: r.u()?,
+            },
             _ => return Err(r.err(&format!("symbol kind {k}"))),
         };
         if symbols.len() as u64 >= MAX_COUNT {
@@ -713,7 +747,12 @@ pub fn parse(file: &[u8]) -> Result<Module, Error> {
     let n = r.count()?;
     let mut functions = Vec::with_capacity(n as usize);
     for _ in 0..n {
-        functions.push(Function { name: r.u()?, signature: r.u()?, line: r.u()?, flags: r.u()? });
+        functions.push(Function {
+            name: r.u()?,
+            signature: r.u()?,
+            line: r.u()?,
+            flags: r.u()?,
+        });
     }
     let n = r.count()?;
     let lines = (0..n).map(|_| r.u()).collect::<Result<Vec<_>, _>>()?;
@@ -781,7 +820,9 @@ mod tests {
 
     #[test]
     fn packed_integers_use_every_width() {
-        let b = [0x05, 0xc8, 0xff, 0xc9, 0x01, 0x02, 0xcf, 0, 0, 0, 0, 0, 0, 0, 7];
+        let b = [
+            0x05, 0xc8, 0xff, 0xc9, 0x01, 0x02, 0xcf, 0, 0, 0, 0, 0, 0, 0, 7,
+        ];
         let mut p = 0;
         assert_eq!(read_jvarint(&b, &mut p), Some(5));
         assert_eq!(read_jvarint(&b, &mut p), Some(0xff));

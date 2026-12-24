@@ -1,9 +1,9 @@
 //! `tor story <class>`: a class story's missions in order, where each is
 //! given and ended, and how the class's intro starts.
 
-use swtor_world::catalog::PrototypeCatalog;
 use swtor_story::quests::Missions;
 use swtor_story::story::{self, Story};
+use swtor_world::catalog::PrototypeCatalog;
 use tor_vfs::Install;
 
 /// The planet part of a mission name: `qst.location.tython.class.…` is

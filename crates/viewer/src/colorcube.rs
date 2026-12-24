@@ -156,4 +156,3 @@ fn sync_colorblind_params(
         }
     }
 }
-

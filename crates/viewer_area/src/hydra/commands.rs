@@ -123,7 +123,9 @@ pub fn parse_camera_shake_arg(raw: &str) -> (f32, f32) {
 /// Parses an overlay fade argument (`"<overlay_name>[, <seconds>]"` or `"<overlay_name>"`).
 pub fn parse_overlay_arg(raw: &str) -> (String, f32) {
     let trimmed = raw.trim();
-    if let Some((name, dur)) = trimmed.rsplit_once(',').or_else(|| trimmed.rsplit_once(';'))
+    if let Some((name, dur)) = trimmed
+        .rsplit_once(',')
+        .or_else(|| trimmed.rsplit_once(';'))
         && let Ok(sec) = dur.trim().parse::<f32>()
     {
         return (name.trim().to_string(), sec.max(0.0));
@@ -159,7 +161,8 @@ pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
         match op {
             "set quest granted" => {
                 game.world.quests.take(mission.id);
-                game.log.push(format!("mission {}: granted", mission.label()));
+                game.log
+                    .push(format!("mission {}: granted", mission.label()));
                 (openhero_state::hooks().save_quests)(&mut game);
             }
             "set quest failed" | "set quest removed" => {
@@ -169,7 +172,8 @@ pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
                 } else {
                     "removed"
                 };
-                game.log.push(format!("mission {}: {verb}", mission.label()));
+                game.log
+                    .push(format!("mission {}: {verb}", mission.label()));
                 (openhero_state::hooks().save_quests)(&mut game);
             }
             _ => {}
@@ -233,12 +237,7 @@ pub fn apply_active_state(world: &mut World, target: &str, active: bool) {
 
 /// Like [`apply_active_state`], also storing an optional owner `EntityId` on
 /// the resulting [`swtor_story::phases::HydraOverride`].
-pub fn apply_active_state_owned(
-    world: &mut World,
-    target: &str,
-    active: bool,
-    owner: Option<u64>,
-) {
+pub fn apply_active_state_owned(world: &mut World, target: &str, active: bool, owner: Option<u64>) {
     let mut records: Vec<String> = Vec::new();
     if let Some(game) = world.get_resource::<Game>() {
         for npc in &game.npcs {
@@ -265,7 +264,8 @@ pub fn apply_active_state_owned(
         records.push(target.to_string());
     }
     let count = records.len();
-    let mut phase_state = world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+    let mut phase_state =
+        world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
     for rec in records {
         phase_state.set_hydra_active(rec, active, owner);
     }
@@ -304,7 +304,11 @@ pub fn dispatch_command(
     let raw_subj = action.subject.as_ref().map(|t| t.name.as_str());
     let resolved_subj = resolve_actor_with_key(raw_subj, action.subject_key, ctx, thread_target);
     let arg = action.arg.trim();
-    let opt_str = action.options_str.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let opt_str = action
+        .options_str
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     match name_lower {
         // --- Counters ---
@@ -471,8 +475,8 @@ pub fn dispatch_command(
         "set facing" => {
             // Per spec: `CURRENT` preserves heading without turning.
             if !arg.eq_ignore_ascii_case("current") && !arg.is_empty() {
-                let resolved_facing = resolve_actor(Some(arg), ctx, thread_target)
-                    .unwrap_or_else(|| arg.to_string());
+                let resolved_facing =
+                    resolve_actor(Some(arg), ctx, thread_target).unwrap_or_else(|| arg.to_string());
                 queues::push_movement(MovementCommand::SetFacing {
                     target: resolved_subj,
                     facing: resolved_facing,
@@ -576,10 +580,7 @@ pub fn dispatch_command(
             true
         }
         "set active and owned" => {
-            let target = resolved_subj
-                .as_deref()
-                .or(raw_subj)
-                .unwrap_or("");
+            let target = resolved_subj.as_deref().or(raw_subj).unwrap_or("");
             if !target.is_empty() {
                 let owner = resolve_actor(Some(arg), ctx, thread_target);
                 let owner_id = match owner.as_deref() {
@@ -944,10 +945,7 @@ pub fn dispatch_command(
             true
         }
         "contact transition" => {
-            let target = resolved_subj
-                .as_deref()
-                .or(raw_subj)
-                .unwrap_or("");
+            let target = resolved_subj.as_deref().or(raw_subj).unwrap_or("");
             let status = if arg.is_empty() {
                 opt_str.unwrap_or("")
             } else {
@@ -1136,7 +1134,9 @@ fn parse_gom_id(raw: &str) -> Option<u64> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
         && let Ok(id) = u64::from_str_radix(hex, 16)
     {
         return Some(id);
@@ -1229,8 +1229,7 @@ fn apply_companion_command(
             }
         }
         "contact set role" => {
-            if let (Some(id), Some(role)) = (spec_id, sim::companions::CompanionRole::parse(arg))
-            {
+            if let (Some(id), Some(role)) = (spec_id, sim::companions::CompanionRole::parse(arg)) {
                 changed = game.world.companions_mut().set_role(id, role);
             }
         }
@@ -1279,7 +1278,13 @@ mod tests {
             None,
             ""
         ));
-        assert!(world.resource::<Game>().world.companions().is_unlocked(KIRA));
+        assert!(
+            world
+                .resource::<Game>()
+                .world
+                .companions()
+                .is_unlocked(KIRA)
+        );
 
         // Summon Kira.
         let summon_kira = make_action("Summon Companion", Some(KIRA), "");
@@ -1299,9 +1304,25 @@ mod tests {
 
         // Grant and summon T7 -> Kira is dismissed.
         let grant_t7 = make_action("Grant Companion", Some(T7), "");
-        dispatch_command(&mut world, &grant_t7, "grant companion", &ctx, None, None, "");
+        dispatch_command(
+            &mut world,
+            &grant_t7,
+            "grant companion",
+            &ctx,
+            None,
+            None,
+            "",
+        );
         let summon_t7 = make_action("Summon Companion", Some(T7), "");
-        dispatch_command(&mut world, &summon_t7, "summon companion", &ctx, None, None, "");
+        dispatch_command(
+            &mut world,
+            &summon_t7,
+            "summon companion",
+            &ctx,
+            None,
+            None,
+            "",
+        );
         assert_eq!(
             world.resource::<Game>().world.companions().summoned_id(),
             Some(T7)

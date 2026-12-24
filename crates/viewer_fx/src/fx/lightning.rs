@@ -1304,7 +1304,8 @@ mod tests {
             install: &install,
             catalog: &catalog,
         };
-        let table = swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+        let table =
+            swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut abilities: Vec<String> = [
             "abl.sith_inquisitor.force_lightning",
             "abl.sith_inquisitor.shock",
@@ -1337,9 +1338,12 @@ mod tests {
             let mut nodes = 0;
             for sc in &scripts {
                 for cmd in &sc.effects {
-                    let Some(resolved) =
-                        swtor_combat_data::fx::resolve_with_params(&install, &cmd.fx, false, &cmd.params)
-                    else {
+                    let Some(resolved) = swtor_combat_data::fx::resolve_with_params(
+                        &install,
+                        &cmd.fx,
+                        false,
+                        &cmd.params,
+                    ) else {
                         continue;
                     };
                     nodes += trace_nodes(&install, abl_name, &cmd.fx, &resolved);
@@ -1454,7 +1458,11 @@ mod tests {
             // Trailing vertices rest on the first real one, so they do not
             // move the middle the ribbon is sorted by. Trailing triangles are
             // degenerate (0, 0, 0).
-            let rest = pos.first().copied().filter(|_| count > 0).unwrap_or_default();
+            let rest = pos
+                .first()
+                .copied()
+                .filter(|_| count > 0)
+                .unwrap_or_default();
             assert!(pos[count..].iter().all(|&p| p == rest));
             assert!(col[count..].iter().all(|&c| c == [0.0, 0.0, 0.0, 0.0]));
             assert!(idx[ribbon.indices.len()..].iter().all(|&i| i == 0));

@@ -822,7 +822,13 @@ fn sync_force_ghost_capture_camera(
     settings: Res<ForceGhostSettings>,
     ghost_actors: Query<(), With<ForceGhostActor>>,
     main_cam: Query<
-        (Entity, &Camera, &Transform, &Projection, Has<ForceGhostPostComposite>),
+        (
+            Entity,
+            &Camera,
+            &Transform,
+            &Projection,
+            Has<ForceGhostPostComposite>,
+        ),
         With<MainCamera>,
     >,
     mut capture_cam: Query<
@@ -894,7 +900,9 @@ fn sync_force_ghost_capture_camera(
             });
         }
     } else if has_comp {
-        commands.entity(main_ent).remove::<ForceGhostPostComposite>();
+        commands
+            .entity(main_ent)
+            .remove::<ForceGhostPostComposite>();
     }
 }
 
@@ -1053,13 +1061,11 @@ fn prepare_force_ghost_post_pipelines(
                 target_format: view.target_format,
             },
         );
-        commands
-            .entity(entity)
-            .insert(ViewForceGhostPostPipelines {
-                blur_h,
-                blur_v,
-                composite,
-            });
+        commands.entity(entity).insert(ViewForceGhostPostPipelines {
+            blur_h,
+            blur_v,
+            composite,
+        });
     }
 }
 
@@ -1070,7 +1076,10 @@ struct ForceGhostPostCache {
     blur_bgs: HashMap<(TextureViewId, Option<BufferId>), BindGroup>,
     last_blur_buf: Option<BufferId>,
     last_size: (u32, u32),
-    comp_bgs: [(Option<(TextureViewId, TextureViewId, Option<BufferId>)>, Option<BindGroup>); 2],
+    comp_bgs: [(
+        Option<(TextureViewId, TextureViewId, Option<BufferId>)>,
+        Option<BindGroup>,
+    ); 2],
     comp_next: usize,
 }
 
@@ -1240,24 +1249,26 @@ fn apply_force_ghost_composite(
                 )),
             )
         });
-        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-            label: Some("openhero_force_ghost_blur_h_pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &blur_temp.default_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
-                    // `LoadOp::Clear` still avoids reading prior tile memory.
-                    load: LoadOp::Clear(Default::default()),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("openhero_force_ghost_blur_h_pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &blur_temp.default_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
+                        // `LoadOp::Clear` still avoids reading prior tile memory.
+                        load: LoadOp::Clear(Default::default()),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         pass.set_pipeline(p_blur_h);
         pass.set_bind_group(0, bg_h, &[off_h]);
         pass.draw(0..3, 0..1);
@@ -1277,24 +1288,26 @@ fn apply_force_ghost_composite(
                 )),
             )
         });
-        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-            label: Some("openhero_force_ghost_blur_v_pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &blur_final.default_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
-                    // `LoadOp::Clear` still avoids reading prior tile memory.
-                    load: LoadOp::Clear(Default::default()),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("openhero_force_ghost_blur_v_pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &blur_final.default_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        // Bevy 0.19.1 does not re-export `wgpu::LoadOpDontCare`;
+                        // `LoadOp::Clear` still avoids reading prior tile memory.
+                        load: LoadOp::Clear(Default::default()),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         pass.set_pipeline(p_blur_v);
         pass.set_bind_group(0, bg_v, &[off_v]);
         pass.draw(0..3, 0..1);
@@ -1326,22 +1339,24 @@ fn apply_force_ghost_composite(
             idx
         };
         let bg_c = cache.comp_bgs[slot].1.as_ref().unwrap();
-        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-            label: Some("openhero_force_ghost_composite_pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: target.main_texture_view(),
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Load,
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("openhero_force_ghost_composite_pass"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: target.main_texture_view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         pass.set_pipeline(p_comp);
         pass.set_bind_group(0, bg_c, &[off_c]);
         pass.draw(0..3, 0..1);

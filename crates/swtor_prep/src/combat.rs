@@ -1049,16 +1049,30 @@ mod tests {
 
         // Forcequake: 3 s, ticks only, so the first falls one second in.
         let mut c = Caster::new(1);
-        c.start(0, 2, None, Activation::channel(3000, 1000, false), true, 100)
-            .unwrap();
+        c.start(
+            0,
+            2,
+            None,
+            Activation::channel(3000, 1000, false),
+            true,
+            100,
+        )
+        .unwrap();
         assert_eq!(tick_times(&mut c, 3000), vec![1000, 2000, 3000]);
         assert!(c.activating.is_none());
 
         // A 1.5 s channel at 1 s ticks hits at 0 and 1 s and still runs
         // to 1.5 s.
         let mut c = Caster::new(1);
-        c.start(0, 3, Some(5), Activation::channel(1500, 1000, true), true, 100)
-            .unwrap();
+        c.start(
+            0,
+            3,
+            Some(5),
+            Activation::channel(1500, 1000, true),
+            true,
+            100,
+        )
+        .unwrap();
         assert_eq!(tick_times(&mut c, 1475), vec![0, 1000]);
         assert!(c.activating.is_some());
         assert!(c.advance(1500).is_empty());

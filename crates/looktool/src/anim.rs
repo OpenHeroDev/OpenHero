@@ -99,10 +99,7 @@ impl CharacterRigPlayer {
 
     /// Returns the base skeleton's rest joint positions in metres (`swtor_world::models::rest_joints`).
     pub fn rest_joints_metres(&self) -> Vec<[f32; 3]> {
-        self.skeleton
-            .as_ref()
-            .map(rest_joints)
-            .unwrap_or_default()
+        self.skeleton.as_ref().map(rest_joints).unwrap_or_default()
     }
 
     /// Looks up a bone index by case-insensitive name (`RightWeapon`,
@@ -214,7 +211,10 @@ mod tests {
     fn bind_pose_produces_identity_skinning_and_finite_sockets() {
         let skel = test_skeleton();
         let mut rig = CharacterRigPlayer::from_skeleton(skel);
-        assert_eq!(rig.bone_names, ["Root", "Head", "RightWeapon", "LeftWeapon"]);
+        assert_eq!(
+            rig.bone_names,
+            ["Root", "Head", "RightWeapon", "LeftWeapon"]
+        );
         assert_eq!(rig.bone_matrices.len(), 4);
         assert_eq!(rig.bone_count(), 4);
 
@@ -231,7 +231,10 @@ mod tests {
                 .iter()
                 .map(|v| v.abs())
                 .fold(0.0f32, f32::max);
-            assert!(diff < 1e-5, "expected identity skinning at bind pose, diff={diff}");
+            assert!(
+                diff < 1e-5,
+                "expected identity skinning at bind pose, diff={diff}"
+            );
         }
 
         // Sockets are in model space (half-turn Y from skeleton space, scaled by 10).

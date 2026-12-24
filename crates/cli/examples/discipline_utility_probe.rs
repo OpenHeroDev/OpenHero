@@ -29,7 +29,10 @@ fn main() {
                 .collect::<Vec<_>>()
         );
         for (level, bits) in &d.unlock_level_to_utility_choices {
-            println!("  level {level}: bits {bits:?} default {:?}", d.unlock_level_to_default_utility_bit.get(level));
+            println!(
+                "  level {level}: bits {bits:?} default {:?}",
+                d.unlock_level_to_default_utility_bit.get(level)
+            );
             for bit in bits {
                 let asset = d.utility_bit_to_unlocked_asset.get(bit).copied();
                 let name = asset.and_then(|a| source.fields_and_name_by_id(a).ok().map(|(n, _)| n));

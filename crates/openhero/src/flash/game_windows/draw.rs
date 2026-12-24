@@ -67,10 +67,7 @@ pub(super) fn spawn_root(commands: &mut Commands, win: Win) -> Entity {
 }
 
 pub(super) fn place_ghost(node: &mut Node, mouse: Vec2) {
-    (node.left, node.top) = (
-        Val::Px(mouse.x - ICON * 0.5),
-        Val::Px(mouse.y - ICON * 0.5),
-    );
+    (node.left, node.top) = (Val::Px(mouse.x - ICON * 0.5), Val::Px(mouse.y - ICON * 0.5));
 }
 
 /// The icon a drag carries over the Bevy windows. Elsewhere the HUD draws its
@@ -129,9 +126,18 @@ pub(super) fn tip(
         Act::Repair(id) => {
             let damaged = inventory.damaged_equipped_items();
             let (item, cost, now, most) = damaged.iter().find(|x| x.0.id == id)?;
-            let armour = inventory.item_armor_types.get(&id).map_or("", String::as_str);
+            let armour = inventory
+                .item_armor_types
+                .get(&id)
+                .map_or("", String::as_str);
             let price = ("Repair Cost", i64::from(*cost));
-            item_tip_with(item, armour, Some((*now, *most)), price, "Right-click to repair")
+            item_tip_with(
+                item,
+                armour,
+                Some((*now, *most)),
+                price,
+                "Right-click to repair",
+            )
         }
         Act::RepairAll => Tip::plain(
             "Repair All",
@@ -285,7 +291,15 @@ impl View<'_> {
         }
         let tone = ui_theme::TEXT_HEADER_CYAN.with_alpha(if on { 1.0 } else { DIM });
         let mid = y + 14.0;
-        self.write(to, (x + 10.0, mid, w - 34.0), Left, label, 14.0, tone, false);
+        self.write(
+            to,
+            (x + 10.0, mid, w - 34.0),
+            Left,
+            label,
+            14.0,
+            tone,
+            false,
+        );
         // The arrow: three lines, each shorter than the one over it.
         for n in 0..3 {
             let wide = 10.0 - 4.0 * n as f32;
@@ -321,7 +335,15 @@ impl View<'_> {
                 BorderColor::all(ui_theme::BORDER_PANEL),
             ));
             let tone = ui_theme::TEXT_PRIMARY.with_alpha(if on { 1.0 } else { DIM });
-            self.write(to, (x + 10.0, y + 13.0, w - 14.0), Left, label, 14.0, tone, false);
+            self.write(
+                to,
+                (x + 10.0, y + 13.0, w - 14.0),
+                Left,
+                label,
+                14.0,
+                tone,
+                false,
+            );
         }
     }
 
@@ -347,8 +369,7 @@ impl View<'_> {
         .with_children(|s| {
             if let Some(Some(picture)) = self.state.icons.get(icon) {
                 s.spawn((
-                    ImageNode::new(picture.clone())
-                        .with_color(Color::srgb(light, light, light)),
+                    ImageNode::new(picture.clone()).with_color(Color::srgb(light, light, light)),
                     Node {
                         width: Val::Percent(100.0),
                         height: Val::Percent(100.0),
@@ -481,10 +502,23 @@ impl View<'_> {
         let len = self.abilities.len();
         let first = self.state.first(WIN, len, at::ABILITY_ROWS);
         let tall = at::ABILITY_PITCH * at::ABILITY_ROWS as f32;
-        self.scroll(to, WIN, (484.0, at::ABILITY_TOP, tall), len, at::ABILITY_ROWS);
+        self.scroll(
+            to,
+            WIN,
+            (484.0, at::ABILITY_TOP, tall),
+            len,
+            at::ABILITY_ROWS,
+        );
         if len == 0 {
             let none = "No ability has this name.";
-            self.text(to, 30.0, at::ABILITY_TOP + 20.0, none, 14.0, ui_theme::TEXT_MUTED);
+            self.text(
+                to,
+                30.0,
+                at::ABILITY_TOP + 20.0,
+                none,
+                14.0,
+                ui_theme::TEXT_MUTED,
+            );
         }
         let shown = self.abilities.iter().skip(first).take(at::ABILITY_ROWS);
         for (n, slot) in shown.enumerate() {
@@ -493,7 +527,11 @@ impl View<'_> {
             let part = Part(WIN, Act::Ability(slot.id));
             to.spawn((part, self.place(12.0, y, 466.0, 56.0)));
             let wait = self.waits.get(&slot.id);
-            let light = if wait.is_some() || !slot.in_range { DIM } else { 1.0 };
+            let light = if wait.is_some() || !slot.in_range {
+                DIM
+            } else {
+                1.0
+            };
             let ring = if slot.is_in_use {
                 ui_theme::BORDER_GOLD
             } else {
@@ -520,7 +558,15 @@ impl View<'_> {
             self.text(to, 76.0, y + 39.0, kind, 12.0, ui_theme::TEXT_COUNT);
             if a.level > 0 {
                 let level = a.level.to_string();
-                self.write(to, (470.0, y + 28.0, 60.0), Right, level, 20.0, white, false);
+                self.write(
+                    to,
+                    (470.0, y + 28.0, 60.0),
+                    Right,
+                    level,
+                    20.0,
+                    white,
+                    false,
+                );
             }
             self.line(to, 76.0, y + 58.0, 394.0);
         }
@@ -551,7 +597,12 @@ impl View<'_> {
         } else {
             ((4.0, 6.0, 265.0), (271.0, 6.0, 265.0))
         };
-        self.pulldown(to, filter, FILTERS[s.filter], Part(WIN, Act::Open(Pull::Filter)));
+        self.pulldown(
+            to,
+            filter,
+            FILTERS[s.filter],
+            Part(WIN, Act::Open(Pull::Filter)),
+        );
         self.pulldown(to, sort, SORTS[s.sort], Part(WIN, Act::Open(Pull::Sort)));
 
         let len = self.rows.len();

@@ -178,7 +178,6 @@ Up/Down move, PageUp/PageDown jump 16, Enter spawns it in front of you, Esc clea
 /// The first id no unit uses, from 100 up, so spawned enemies never take
 /// the player's or a stand-in's id.
 
-
 /// Takes every enemy out: their units, their capsules and their bodies.
 pub fn remove_enemies(
     mut commands: Commands,
@@ -266,7 +265,8 @@ fn spawn_alt_companion_if_enabled(
     if !enabled {
         return None;
     }
-    let alt = swtor_world::save::SaveProfile::load_alt_companion_readonly(settings_dir, alt_char_id)?;
+    let alt =
+        swtor_world::save::SaveProfile::load_alt_companion_readonly(settings_dir, alt_char_id)?;
     let target_level = host_level.max(1);
     let ratings = swtor_prep::stats::Ratings {
         level: target_level,
@@ -298,12 +298,16 @@ mod tests {
     fn an_id_is_never_given_twice_even_after_its_unit_leaves() {
         let mut world = sim::World::default();
         let first = free_id(&world);
-        world.units.push(sim::Unit::new(first, 100, [0, 0, 0], true));
+        world
+            .units
+            .push(sim::Unit::new(first, 100, [0, 0, 0], true));
         let second = free_id(&world);
         assert!(second.0 > first.0);
         // The newest foe is parked (taken out of the world): its id stays
         // its own.
-        world.units.push(sim::Unit::new(second, 100, [0, 0, 0], true));
+        world
+            .units
+            .push(sim::Unit::new(second, 100, [0, 0, 0], true));
         world.units.retain(|u| u.id != second);
         assert!(free_id(&world).0 > second.0);
     }

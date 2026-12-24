@@ -32,7 +32,12 @@ fn main() {
             .filter(|s| words.iter().any(|w| s.contains(w.as_str())))
             .collect();
         if !hits.is_empty() {
-            println!("0x{:016x} ({} strings): {:?}", dec.script_id, dec.strings.len(), hits);
+            println!(
+                "0x{:016x} ({} strings): {:?}",
+                dec.script_id,
+                dec.strings.len(),
+                hits
+            );
         }
     }
     eprintln!("{scripts} scripts decoded");

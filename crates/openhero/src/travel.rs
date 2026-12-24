@@ -132,12 +132,7 @@ pub(crate) fn track(
     if sync_hash != qt.last_sync_hash {
         qt.last_sync_hash = sync_hash;
         #[cfg(feature = "flash_hud")]
-        push_quick_travel_answers(
-            &qt.points,
-            &qt.state,
-            now_unix_secs(),
-            forbidden,
-        );
+        push_quick_travel_answers(&qt.points, &qt.state, now_unix_secs(), forbidden);
     }
 }
 
@@ -235,10 +230,8 @@ pub(crate) fn run_channel(
         if start_quick_travel(&mut qt, &mut game.log, walk, bind_id, now_secs, forbidden) {
             #[cfg(feature = "flash_hud")]
             if let Some(o) = overlay.as_deref() {
-                o.thread.invoke(
-                    "showQuickTravelMap",
-                    vec![flash_hud::Value::Bool(false)],
-                );
+                o.thread
+                    .invoke("showQuickTravelMap", vec![flash_hud::Value::Bool(false)]);
             }
         }
     }
@@ -252,8 +245,8 @@ pub(crate) fn run_channel(
         return;
     }
     let current_feet = viewer::area_to_bevy(walk.motion.feet).to_array();
-    let moved_sq = (current_feet[0] - ch.start_feet[0]).powi(2)
-        + (current_feet[2] - ch.start_feet[2]).powi(2);
+    let moved_sq =
+        (current_feet[0] - ch.start_feet[0]).powi(2) + (current_feet[2] - ch.start_feet[2]).powi(2);
     if moved_sq > 0.25 {
         game.log
             .push("Quick Travel interrupted by movement.".to_string());
@@ -267,8 +260,10 @@ pub(crate) fn run_channel(
     }
 
     let placed = Vec3::from(ch.target.position);
-    let settled =
-        viewer::area_to_bevy(walk.collision.spawn_feet(&walk.body, viewer::bevy_to_area(placed)));
+    let settled = viewer::area_to_bevy(
+        walk.collision
+            .spawn_feet(&walk.body, viewer::bevy_to_area(placed)),
+    );
     walk.motion = viewer::collision::Motion {
         feet: viewer::bevy_to_area(settled),
         ..Default::default()
@@ -287,8 +282,7 @@ pub(crate) fn run_channel(
     if let Some(dir) = ::input::settings_dir() {
         let _ = save_travel_state(&dir, &char_id(qt.toon), &qt.state);
     }
-    game.log
-        .push(format!("Arrived at {}.", ch.target.name));
+    game.log.push(format!("Arrived at {}.", ch.target.name));
 }
 
 #[cfg(test)]
@@ -332,9 +326,9 @@ mod tests {
         ));
 
         // Approach and discover.
-        let unlocked = qt
-            .state
-            .discover_nearby(&qt.points, [12.0, 0.0, 20.0], BIND_DISCOVERY_RADIUS_M);
+        let unlocked =
+            qt.state
+                .discover_nearby(&qt.points, [12.0, 0.0, 20.0], BIND_DISCOVERY_RADIUS_M);
         assert_eq!(unlocked, vec!["Jedi Temple"]);
 
         // Hydra forbidden blocks Quick Travel.
@@ -362,9 +356,12 @@ mod tests {
         assert!(qt.channel.is_some());
 
         // Cooldown blocks subsequent Quick Travel until expired.
-        qt.state
-            .trigger_cooldown(1000, QUICK_TRAVEL_COOLDOWN_SECS);
-        assert!(!start_quick_travel(&mut qt, &mut log, &walk, 42, 1100, false));
-        assert!(start_quick_travel(&mut qt, &mut log, &walk, 42, 1360, false));
+        qt.state.trigger_cooldown(1000, QUICK_TRAVEL_COOLDOWN_SECS);
+        assert!(!start_quick_travel(
+            &mut qt, &mut log, &walk, 42, 1100, false
+        ));
+        assert!(start_quick_travel(
+            &mut qt, &mut log, &walk, 42, 1360, false
+        ));
     }
 }

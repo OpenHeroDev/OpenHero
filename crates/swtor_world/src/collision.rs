@@ -833,7 +833,10 @@ impl Collision {
                             if i >= n {
                                 break;
                             }
-                            out.push((i, ModelBvh::build(from_model_skipping(unique[i], passable))));
+                            out.push((
+                                i,
+                                ModelBvh::build(from_model_skipping(unique[i], passable)),
+                            ));
                         }
                         out
                     }));
@@ -1228,7 +1231,11 @@ impl Collision {
                 let normal = s.tri.normal();
                 best = Some(SurfaceHit {
                     point: from + dir * t,
-                    normal: if normal.dot(dir) > 0.0 { -normal } else { normal },
+                    normal: if normal.dot(dir) > 0.0 {
+                        -normal
+                    } else {
+                        normal
+                    },
                     distance: t,
                     surface: placed.map_or(Surface::Fixed, Surface::Placed),
                 });
@@ -2920,8 +2927,14 @@ mod tests {
             2.0,
             CAMERA_COLLISION_RADIUS,
         );
-        assert!(!under.first_person, "terrain above a cave is no wall: {under:?}");
-        assert!((under.eye.z + 3.0).abs() < 0.3, "the boom is whole: {under:?}");
+        assert!(
+            !under.first_person,
+            "terrain above a cave is no wall: {under:?}"
+        );
+        assert!(
+            (under.eye.z + 3.0).abs() < 0.3,
+            "the boom is whole: {under:?}"
+        );
         // Above the terrain, with a hill behind, it still stops at the ground.
         let above = world.camera(
             V3::new(-1.0, 6.7, -1.0),
@@ -2929,7 +2942,10 @@ mod tests {
             4.0,
             CAMERA_COLLISION_RADIUS,
         );
-        assert!(above.eye.y > 4.9, "terrain stops a camera above it: {above:?}");
+        assert!(
+            above.eye.y > 4.9,
+            "terrain stops a camera above it: {above:?}"
+        );
     }
 
     #[test]
@@ -2992,7 +3008,10 @@ mod tests {
             "expected y ~ 702.0, got {}",
             motion.feet.y
         );
-        assert!(col.floor_y_near(V3::new(-4588.0, 702.05, -4700.0), 0.5).is_some());
+        assert!(
+            col.floor_y_near(V3::new(-4588.0, 702.05, -4700.0), 0.5)
+                .is_some()
+        );
     }
 
     #[test]
@@ -3003,7 +3022,11 @@ mod tests {
                 V3::new(x, 5.0, -5.0),
                 V3::new(x, 0.0, 5.0),
             );
-            if flip { Triangle::new(a, c, b) } else { Triangle::new(a, b, c) }
+            if flip {
+                Triangle::new(a, c, b)
+            } else {
+                Triangle::new(a, b, c)
+            }
         };
         for flip in [false, true] {
             let col = Collision::from_triangles([wall(2.0, flip), wall(1.0, flip)]);

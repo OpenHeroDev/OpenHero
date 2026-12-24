@@ -121,7 +121,12 @@ fn load_scripts(install: &Install, catalog: &PrototypeCatalog, folder: &str, abi
 
 /// The game's own step from a sim event to the asks and cues of the bodies
 /// (`combat_input`), for a use and a hit.
-fn cue_events(game: Res<Game>, mut asks: ResMut<Asks>, mut cues: ResMut<fx::FxCues>, mut seen: Local<u64>) {
+fn cue_events(
+    game: Res<Game>,
+    mut asks: ResMut<Asks>,
+    mut cues: ResMut<fx::FxCues>,
+    mut seen: Local<u64>,
+) {
     if std::mem::replace(&mut *seen, game.world.now) == game.world.now {
         return;
     }
@@ -159,17 +164,23 @@ fn stage(
     let mut game = viewer_area::config::new_game(false);
     game.world.rules = Default::default();
     game.world.units.clear();
-    game.world.units.push(sim::Unit::new(PLAYER, 1_000_000_000, [0; 3], false));
+    game.world
+        .units
+        .push(sim::Unit::new(PLAYER, 1_000_000_000, [0; 3], false));
     let foe = sim::Unit::new(FOE, 1_000_000_000, [0, apart, 0], true);
     game.world.units.push(foe);
     for (id, at) in others {
-        game.world.units.push(sim::Unit::new(*id, 1_000_000_000, *at, true));
+        game.world
+            .units
+            .push(sim::Unit::new(*id, 1_000_000_000, *at, true));
     }
     game.menu.gameplay.graphics.saber_marks = true;
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin))
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(DT)))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            DT,
+        )))
         .insert_resource(SharedInstall(install.clone()))
         .insert_resource(AreaMaterials {
             install: install.clone(),
@@ -221,7 +232,8 @@ fn stage(
         .add_systems(
             PostUpdate,
             (
-                (viewer_bodies::bind_skins, fx::mirror_body_ids).before(TransformSystems::Propagate),
+                (viewer_bodies::bind_skins, fx::mirror_body_ids)
+                    .before(TransformSystems::Propagate),
                 mark_bodies.after(TransformSystems::Propagate),
             ),
         );
@@ -299,7 +311,9 @@ fn posed(world: &World, piece: Entity) -> Vec<(Vec3, Vec2)> {
         .map(|(j, b)| world.get::<GlobalTransform>(*j).expect("joint").to_matrix() * *b)
         .collect();
     let mesh = world.resource::<Assets<Mesh>>();
-    let mesh = mesh.get(&world.get::<Mesh3d>(piece).expect("mesh").0).expect("kept");
+    let mesh = mesh
+        .get(&world.get::<Mesh3d>(piece).expect("mesh").0)
+        .expect("kept");
     let (
         Some(VertexAttributeValues::Float32x3(at)),
         Some(VertexAttributeValues::Uint16x4(held)),
@@ -320,9 +334,7 @@ fn posed(world: &World, piece: Entity) -> Vec<(Vec3, Vec2)> {
         .map(|i| {
             let p = Vec3::from_array(at[i]);
             let bent = (0..4)
-                .map(|k| {
-                    joints[usize::from(held[i][k])].transform_point3(p) * weights[i][k]
-                })
+                .map(|k| joints[usize::from(held[i][k])].transform_point3(p) * weights[i][k])
                 .sum();
             (bent, Vec2::from_array(uvs[i]))
         })
@@ -343,7 +355,9 @@ fn cuts_on(app: &mut App, body: Entity, old: &[Entity]) -> Vec<Entity> {
     let all = cuts(app);
     let world = app.world();
     let on = |c: &Entity| world.get::<ChildOf>(*c).is_some_and(|p| p.parent() == body);
-    all.into_iter().filter(|c| !old.contains(c) && on(c)).collect()
+    all.into_iter()
+        .filter(|c| !old.contains(c) && on(c))
+        .collect()
 }
 
 /// How far the drawn part of a cut is off the body's skin at most.
@@ -377,12 +391,22 @@ fn real_hits_cut_real_bodies() {
     let mut failed = Vec::new();
     for (record, apart) in [
         (KNIGHT, 120),
-        ("npc.location.flashpoint.republic.revan.enemy.prison_sith_warrior", 380),
+        (
+            "npc.location.flashpoint.republic.revan.enemy.prison_sith_warrior",
+            380,
+        ),
         ("npc.blueprints.creature.cat.manka_cat.standard", 250),
         ("npc.companion.jedi_knight.t7", 250),
     ] {
         let mut s = stage(&install, &catalog, record, apart, &[]);
-        let folder = s.app.world().get::<SkinnedBody>(s.knight).unwrap().set.folder.clone();
+        let folder = s
+            .app
+            .world()
+            .get::<SkinnedBody>(s.knight)
+            .unwrap()
+            .set
+            .folder
+            .clone();
         s.app.world_mut().resource_mut::<Asks>().0.push((
             PLAYER,
             driven::Ask::Fight,
@@ -422,7 +446,10 @@ fn swing(s: &mut Stage, id: AbilityId, name: &str) -> bool {
         ];
         let hit = (0..50).any(|_| {
             world.step(&intents);
-            world.events.iter().any(|e| matches!(e, sim::Event::Hit { on: FOE, .. }))
+            world
+                .events
+                .iter()
+                .any(|e| matches!(e, sim::Event::Hit { on: FOE, .. }))
         });
         assert!(hit, "{name} never hits: {:?}", world.events);
     }
@@ -455,7 +482,12 @@ fn swing(s: &mut Stage, id: AbilityId, name: &str) -> bool {
     let shape = posed(s.app.world(), new[0]);
     let shown = |uv: &Vec2| uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all();
     let mid = |v: &[(Vec3, Vec2)]| v.iter().map(|(p, _)| *p).sum::<Vec3>() / v.len() as f32;
-    let foe = s.app.world().get::<GlobalTransform>(s.foe).unwrap().translation();
+    let foe = s
+        .app
+        .world()
+        .get::<GlobalTransform>(s.foe)
+        .unwrap()
+        .translation();
     let middle = mid(&shape) - foe;
     let inside = shape.iter().filter(|(_, uv)| shown(uv)).count();
     eprintln!(
@@ -487,7 +519,14 @@ fn a_swing_cuts_the_others_it_passes_through() {
         (EntityId(83), [600, 600, 0]),
     ];
     let mut s = stage(&install, &catalog, KNIGHT, 110, &OTHERS);
-    let folder = s.app.world().get::<SkinnedBody>(s.knight).unwrap().set.folder.clone();
+    let folder = s
+        .app
+        .world()
+        .get::<SkinnedBody>(s.knight)
+        .unwrap()
+        .set
+        .folder
+        .clone();
     s.app.world_mut().resource_mut::<Asks>().0.push((
         PLAYER,
         driven::Ask::Fight,
@@ -496,7 +535,10 @@ fn a_swing_cuts_the_others_it_passes_through() {
     for _ in 0..90 {
         s.app.update();
     }
-    assert!(cuts(&mut s.app).is_empty(), "a drawn blade alone cuts nobody");
+    assert!(
+        cuts(&mut s.app).is_empty(),
+        "a drawn blade alone cuts nobody"
+    );
     let mut others = 0;
     for ability in [
         "abl.jedi_knight.slash",
@@ -506,11 +548,15 @@ fn a_swing_cuts_the_others_it_passes_through() {
     ] {
         load_scripts(&install, &catalog, &folder, ability);
         let old = cuts(&mut s.app);
-        assert!(swing(&mut s, play::rotation::ability(ability), ability), "{ability}");
+        assert!(
+            swing(&mut s, play::rotation::ability(ability), ability),
+            "{ability}"
+        );
         let mut on = std::collections::BTreeMap::<u32, usize>::new();
         for cut in cuts(&mut s.app).into_iter().filter(|c| !old.contains(c)) {
             let body = s.app.world().get::<ChildOf>(cut).unwrap().parent();
-            *on.entry(s.app.world().get::<Body>(body).unwrap().0.0).or_default() += 1;
+            *on.entry(s.app.world().get::<Body>(body).unwrap().0.0)
+                .or_default() += 1;
             let off = off_skin(&s.app, body, cut);
             assert!(off < 0.03, "{ability}: a cut hangs {off} m off");
         }

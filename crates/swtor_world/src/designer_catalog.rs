@@ -6,9 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use fmt_swtor::appearance::{Appearance, Names, Slot, slot_record};
 use fmt_swtor::gom::fields::{Field, Fields, Value};
-use fmt_swtor::gom::known::{
-    ItemAppearanceRecord, ItemRecord, surface_palette_from_fields,
-};
+use fmt_swtor::gom::known::{ItemAppearanceRecord, ItemRecord, surface_palette_from_fields};
 use fmt_swtor::gom::outfits::{
     AppColorDef, AppColorsTable, BackgroundRow, CollectionCategory, CollectionSet, RgbaColor,
     WeaponAppearanceEntry, item_color_bit_index, item_enhancement_type, item_tuning_spec,
@@ -388,7 +386,11 @@ impl DesignerCatalog {
                         };
                         let item = extract_catalog_item(&node, &fields, &item_strings);
                         if item.color_bit_index.is_some() || item.legacy_color.is_some() {
-                            raw_color_items.push((item.id, item.color_bit_index, item.legacy_color));
+                            raw_color_items.push((
+                                item.id,
+                                item.color_bit_index,
+                                item.legacy_color,
+                            ));
                         }
                         if let Some(epp_id) = item.tuning_spec {
                             raw_tunings.push((item.id, epp_id));
@@ -401,10 +403,8 @@ impl DesignerCatalog {
                         };
                         let app_rec = ItemAppearanceRecord::from_fields(&fields);
                         let slot = slot_record(&fields);
-                        let color_scheme = app_rec
-                            .color_scheme
-                            .filter(|&v| v > 0)
-                            .map(|v| v as u32);
+                        let color_scheme =
+                            app_rec.color_scheme.filter(|&v| v > 0).map(|v| v as u32);
                         catalog.appearances.insert(
                             node.id,
                             CatalogAppearance {
@@ -645,7 +645,11 @@ impl DesignerCatalog {
     }
 
     /// Look up an `ipp.*` appearance descriptor for an item and optional player class.
-    pub fn item_appearance(&self, item_id: u64, class_id: Option<u64>) -> Option<&CatalogAppearance> {
+    pub fn item_appearance(
+        &self,
+        item_id: u64,
+        class_id: Option<u64>,
+    ) -> Option<&CatalogAppearance> {
         let item = self.items.get(&item_id)?;
         let ipp_id = item.appearance_for_class(class_id)?;
         self.appearances.get(&ipp_id)

@@ -20,12 +20,12 @@
 //! shape, the global cooldown, interruptibility — is the caller's setting.
 
 use crate::abilities::Ability;
-use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known::{self, StandardTable};
 use std::path::Path;
 use swtor_prep::combat::{Activation, Centi};
 use swtor_prep::stats::NpcRank;
+use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
 
 /// Which of the two per-level tables a number comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -568,7 +568,16 @@ pub fn damage_formula(
     weapon_share: f32,
     weapon: Option<known::WeaponDamage>,
 ) -> Result<sim::DamageFormula, String> {
-    let w = worked_inputs(a, action, tables, Kind::Damage, key, level, weapon_share, weapon)?;
+    let w = worked_inputs(
+        a,
+        action,
+        tables,
+        Kind::Damage,
+        key,
+        level,
+        weapon_share,
+        weapon,
+    )?;
     Ok(sim::DamageFormula {
         coefficient: w.action.coefficient,
         share: (w.action.standard_health_min, w.action.standard_health_max),
@@ -873,11 +882,7 @@ pub fn definition(
         && let Some(duration_ms) = a.meta.duration_ms.filter(|&d| d > 0)
     {
         def.ground_duration_ms = duration_ms as u64;
-        def.ground_interval_ms = a
-            .meta
-            .tick_interval_ms
-            .filter(|&t| t > 0)
-            .unwrap_or(0) as u64;
+        def.ground_interval_ms = a.meta.tick_interval_ms.filter(|&t| t > 0).unwrap_or(0) as u64;
     }
     def.cooldown = u64::from(a.cooldown_ms().unwrap_or(0));
     // Force and the class resource both live in the sim's one pool.
@@ -1017,7 +1022,8 @@ pub fn definition(
                 )?;
                 let amount = (hit.min + hit.max) / 2 * percent / 100;
                 let formula = if def.formula.is_some() {
-                    let mut m = damage_formula(a, f.main, tables, key, level, share, caster.weapon)?;
+                    let mut m =
+                        damage_formula(a, f.main, tables, key, level, share, caster.weapon)?;
                     m.percent = m.percent * percent / 100;
                     Some(m)
                 } else {
@@ -1157,8 +1163,7 @@ pub fn definition(
                 for c in &sub.checks {
                     if c.kind == fmt_swtor::gom::effect::COND_IS_IN_COVER && !c.negated {
                         req_in = true;
-                    } else if (c.kind == fmt_swtor::gom::effect::COND_IS_NOT_IN_COVER
-                        && !c.negated)
+                    } else if (c.kind == fmt_swtor::gom::effect::COND_IS_NOT_IN_COVER && !c.negated)
                         || (c.kind == fmt_swtor::gom::effect::COND_IS_IN_COVER && c.negated)
                     {
                         req_out = true;
@@ -1905,13 +1910,11 @@ mod tests {
             ..Keys::default()
         };
         let a = record("abl.fixture.hit/2/1", known::ACTION_DAMAGE, &[]);
-        let error =
-            definition(&a, &tables, &missing, player(), Shape::default()).unwrap_err();
+        let error = definition(&a, &tables, &missing, player(), Shape::default()).unwrap_err();
         assert!(error.contains("key 10"), "{error}");
 
         let mend = record("abl.fixture.mend/2/1", HEALS, &[]);
-        let error =
-            definition(&mend, &tables, &missing, player(), Shape::default()).unwrap_err();
+        let error = definition(&mend, &tables, &missing, player(), Shape::default()).unwrap_err();
         assert!(error.contains(known::STANDARD_HEALING), "{error}");
     }
 
@@ -1927,7 +1930,11 @@ mod tests {
     #[test]
     fn persistent_ground_populates_duration_and_interval() {
         let (tables, _) = Tables::read(&fixture());
-        let mut a = record("abl.fixture.puddle/2/1", known::ACTION_DAMAGE, &[(RANGE, Value::Float(3.0))]);
+        let mut a = record(
+            "abl.fixture.puddle/2/1",
+            known::ACTION_DAMAGE,
+            &[(RANGE, Value::Float(3.0))],
+        );
         a.numbers.target_rule = Some(21);
         a.meta.duration_ms = Some(6_000);
         a.meta.tick_interval_ms = Some(1_000);
@@ -1951,7 +1958,11 @@ mod tests {
     #[test]
     fn definition_propagates_interruptible_from_shape_and_ability_record() {
         let (tables, _) = Tables::read(&fixture());
-        let a = record("abl.fixture.cast/2/1", known::ACTION_DAMAGE, &[(RANGE, Value::Float(10.0))]);
+        let a = record(
+            "abl.fixture.cast/2/1",
+            known::ACTION_DAMAGE,
+            &[(RANGE, Value::Float(10.0))],
+        );
 
         let interruptible = definition(
             &a,

@@ -619,12 +619,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 };
                 let scaled = effective_aggro_cm(base_aggro, my_level, u.level);
                 let in_range = if !u.stealthed {
-                    let r = i64::from(perception_aggro_cm(
-                        scaled,
-                        my_facing,
-                        position,
-                        u.position,
-                    ));
+                    let r = i64::from(perception_aggro_cm(scaled, my_facing, position, u.position));
                     d <= r * r
                 } else {
                     let r = i64::from(scaled);
@@ -686,12 +681,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 };
                 let scaled = effective_aggro_cm(base_aggro, my_level, u.level);
                 if !u.stealthed {
-                    let r = i64::from(perception_aggro_cm(
-                        scaled,
-                        my_facing,
-                        position,
-                        u.position,
-                    ));
+                    let r = i64::from(perception_aggro_cm(scaled, my_facing, position, u.position));
                     d <= r * r
                 } else {
                     let r = i64::from(scaled);
@@ -836,7 +826,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             }
         }
         if perceived {
-            w.events.push(crate::Event::Perceived { who: id, target: t });
+            w.events
+                .push(crate::Event::Perceived { who: id, target: t });
         }
         // Encounter-group and proximity bring-a-friend chain pull.
         let mut queue = vec![(position, aggro_group, friend_aggro)];
@@ -1057,9 +1048,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     // Inside its reach but with something in the way, it walks on until it
     // sees its target.
     if los_blocked || dist2(position, goal) > (approach as i64).pow(2) {
-        if let Some(to) =
-            crate::route::heading(w, id, position, goal, Some(los_blocked), speed)
-        {
+        if let Some(to) = crate::route::heading(w, id, position, goal, Some(los_blocked), speed) {
             step_toward(w, grid, id, position, to, speed);
         } else {
             step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
@@ -1173,7 +1162,8 @@ fn peer_attacked_recently(
             && u.alive()
             && u.target == Some(target)
             && u.brain.as_ref().is_some_and(|b| {
-                b.last_attack_at > 0 && now.saturating_sub(b.last_attack_at) < PEER_ATTACK_SPACING_MS
+                b.last_attack_at > 0
+                    && now.saturating_sub(b.last_attack_at) < PEER_ATTACK_SPACING_MS
             })
     };
     if let Some(grid) = grid
@@ -1739,8 +1729,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(c3, 0, "wave-2 ability stays locked when active_wave is None");
-        assert!(c1 > c2 && c2 > 0, "weighted selection favors 200 over 50 (c1={c1}, c2={c2})");
+        assert_eq!(
+            c3, 0,
+            "wave-2 ability stays locked when active_wave is None"
+        );
+        assert!(
+            c1 > c2 && c2 > 0,
+            "weighted selection favors 200 over 50 (c1={c1}, c2={c2})"
+        );
 
         // Enable wave 2: higher-priority a3 now fires exclusively.
         w.units[1].brain.as_mut().unwrap().active_wave = Some(2);
@@ -1859,9 +1855,23 @@ mod tests {
         // Move player outside leash [0, -2000, 0].
         w.units[0].position = [0, -2_000, 0];
         w.step(&[]);
-        assert!(w.unit(EntityId(2)).unwrap().evading, "leashing sets evading");
-        assert!(w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().threat.is_empty());
-        assert_eq!(w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().forced, None);
+        assert!(
+            w.unit(EntityId(2)).unwrap().evading,
+            "leashing sets evading"
+        );
+        assert!(
+            w.unit(EntityId(2))
+                .unwrap()
+                .brain
+                .as_ref()
+                .unwrap()
+                .threat
+                .is_empty()
+        );
+        assert_eq!(
+            w.unit(EntityId(2)).unwrap().brain.as_ref().unwrap().forced,
+            None
+        );
         assert!(w.periodics.is_empty(), "periodics scrubbed on evade");
         assert!(w.auras.is_empty(), "temporary debuffs scrubbed on evade");
 
@@ -1869,7 +1879,11 @@ mod tests {
         let hp_before = w.unit(EntityId(2)).unwrap().hp;
         let _ = w.use_ability(EntityId(1), strike, Aim::Target(EntityId(2)));
         assert_eq!(w.unit(EntityId(2)).unwrap().hp, hp_before);
-        assert!(w.events.iter().any(|e| matches!(e, Event::Resisted { on, .. } if *on == EntityId(2))));
+        assert!(
+            w.events
+                .iter()
+                .any(|e| matches!(e, Event::Resisted { on, .. } if *on == EntityId(2)))
+        );
     }
 
     #[test]
@@ -1888,8 +1902,13 @@ mod tests {
         foe.taunted_by = Some((EntityId(1), 10_000));
         foe.brain = Some(b);
         w.units = vec![Unit::new(EntityId(1), 10_000, [0, 0, 0], false), foe];
-        w.abilities.push(AbilityDef::instant(ability("t.dot"), 100, 1_000));
-        w.apply_aura(EntityId(1), EntityId(2), &aura::AuraDef::new(ability("t.debuff"), 5_000));
+        w.abilities
+            .push(AbilityDef::instant(ability("t.dot"), 100, 1_000));
+        w.apply_aura(
+            EntityId(1),
+            EntityId(2),
+            &aura::AuraDef::new(ability("t.debuff"), 5_000),
+        );
 
         w.reset_unit_for_respawn(EntityId(2));
         let u = w.unit(EntityId(2)).unwrap();
@@ -1967,7 +1986,13 @@ mod tests {
         let mut f3 = Unit::new(EntityId(4), 10_000, [200, -150, 0], true);
         f1.brain = Some(Brain::swtor([200, 0, 0], vec![strike], 400, 800, Some(9)));
         f2.brain = Some(Brain::swtor([200, 150, 0], vec![strike], 400, 800, Some(9)));
-        f3.brain = Some(Brain::swtor([200, -150, 0], vec![strike], 400, 800, Some(9)));
+        f3.brain = Some(Brain::swtor(
+            [200, -150, 0],
+            vec![strike],
+            400,
+            800,
+            Some(9),
+        ));
         w.units = vec![player, f1, f2, f3];
 
         let mut attack_times: Vec<(u64, EntityId)> = Vec::new();

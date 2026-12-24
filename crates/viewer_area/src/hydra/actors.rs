@@ -60,20 +60,10 @@ impl ActorSelector {
 
     /// Resolves this selector against `ctx` and `thread_target` into a concrete
     /// actor identifier (or `PLAYER_ACTOR` for solo-player group/phase selectors).
-    pub fn resolve(
-        &self,
-        ctx: &ActorContext,
-        thread_target: Option<&str>,
-    ) -> Option<String> {
+    pub fn resolve(&self, ctx: &ActorContext, thread_target: Option<&str>) -> Option<String> {
         match self {
-            Self::SelfActor => ctx
-                .self_actor
-                .clone()
-                .or_else(|| ctx.object_self.clone()),
-            Self::ObjectSelf => ctx
-                .object_self
-                .clone()
-                .or_else(|| ctx.self_actor.clone()),
+            Self::SelfActor => ctx.self_actor.clone().or_else(|| ctx.object_self.clone()),
+            Self::ObjectSelf => ctx.object_self.clone().or_else(|| ctx.self_actor.clone()),
             Self::Instigator => ctx
                 .instigator
                 .clone()

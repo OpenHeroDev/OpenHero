@@ -652,8 +652,8 @@ ui_menus = [\"ui/dps_meter.menu.txt\", \"ui/dps_settings.menu.txt\"]
             .expect_err("traversal must fail");
         assert!(traversal.to_string().contains(".."));
 
-        let abs = parse("id bad\nui_menus = [\"/etc/passwd\"]\n")
-            .expect_err("absolute path must fail");
+        let abs =
+            parse("id bad\nui_menus = [\"/etc/passwd\"]\n").expect_err("absolute path must fail");
         assert!(abs.to_string().contains("relative"));
 
         let slashes = parse("id win\nui_menus = [\"ui\\\\win.menu.txt\"]\n").expect("slashes");

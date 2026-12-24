@@ -135,7 +135,12 @@ pub struct GarmentScrollingMesh {
 #[derive(Resource, Default)]
 struct UpgradedGarmentScrolling(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            u32,
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<GarmentScrollingMaterial>,
     >,
 );
@@ -165,7 +170,11 @@ impl Plugin for GarmentScrollingPlugin {
 fn upgrade_garment_scrolling_materials(
     mut commands: Commands,
     query: Query<
-        (Entity, &MeshMaterial3d<StandardMaterial>, &GarmentScrollingMesh),
+        (
+            Entity,
+            &MeshMaterial3d<StandardMaterial>,
+            &GarmentScrollingMesh,
+        ),
         crate::upgrades::Rebuild<GarmentScrollingMesh>,
     >,
     room_lights: Query<&RoomLighting>,

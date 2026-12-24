@@ -554,7 +554,10 @@ impl MovieHost {
         Some((w, h, tex, view))
     }
 
-    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+    pub fn render_to_gpu_into_target(
+        &mut self,
+        target: &gpu_blit::DrawTarget,
+    ) -> Option<(u32, u32)> {
         self.render_to_gpu_into_target_with_force(target, false)
     }
 
@@ -1305,7 +1308,8 @@ impl FlashHud {
         if !self.custom_menu_host_preloaded {
             let mut ready = false;
             for _ in 0..16 {
-                let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+                let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
+                else {
                     return;
                 };
                 if player.ensure_custom_menu_host(manifest_swf::WIDGET_MANIFEST_NAME) {
@@ -1651,7 +1655,8 @@ impl FlashHud {
                         // the wait from asking for a panel to having its
                         // content is logged rather than guessed.
                         let filled = player.mutate_with_update_context(|context| {
-                            let filled = ruffle_core::external::reveal_loaded_panel_windows(context);
+                            let filled =
+                                ruffle_core::external::reveal_loaded_panel_windows(context);
                             ruffle_core::external::fix_stretched_edit_texts(context);
                             filled
                         });
@@ -2319,7 +2324,8 @@ impl FlashHud {
         if live.is_empty() || self.live_blitter.is_none() {
             return 0;
         }
-        let mut resolved: Vec<(&wgpu::Texture, Vec<wgpu::Texture>)> = Vec::with_capacity(live.len());
+        let mut resolved: Vec<(&wgpu::Texture, Vec<wgpu::Texture>)> =
+            Vec::with_capacity(live.len());
         let mut written = 0usize;
         let mut csheet_updated = false;
         {
@@ -2881,7 +2887,10 @@ impl FlashHud {
     /// answer the size drawn. When `target.texture` is `Rgba8Unorm`, copies
     /// Ruffle's premultiplied output directly without a fullscreen render pass.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
-    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+    pub fn render_to_gpu_into_target(
+        &mut self,
+        target: &gpu_blit::DrawTarget,
+    ) -> Option<(u32, u32)> {
         if self.gpu_blitter.is_none() {
             return None;
         }

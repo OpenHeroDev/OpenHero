@@ -590,7 +590,10 @@ mod imp {
                 }
             }
             for (name, profile) in &mut profiles {
-                if profile.since.is_some_and(|t| t.elapsed() >= Duration::from_secs(10)) {
+                if profile
+                    .since
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
+                {
                     refresh_symbols();
                     profile.write(&mut out, name);
                     let _ = out.flush();
@@ -684,9 +687,11 @@ mod imp {
         b: Instant,
     ) {
         let ms = (b - a).as_secs_f64() * 1000.0;
-        let edge = |at: Instant| stats.iter().min_by_key(|s| {
-            if s.0 > at { s.0 - at } else { at - s.0 }
-        });
+        let edge = |at: Instant| {
+            stats
+                .iter()
+                .min_by_key(|s| if s.0 > at { s.0 - at } else { at - s.0 })
+        };
         let (pa, pb) = (edge(a), edge(b));
         let (pu, pk, pf) = match (pa, pb) {
             (Some(x), Some(y)) => (
@@ -708,13 +713,20 @@ mod imp {
         let mut other_cpu = (0u64, 0u64);
         let mut busy_others = 0;
         for t in threads {
-            let mine: Vec<&Sample> = ring.iter().filter(|s| s.tid == t.tid).filter(in_frame).collect();
+            let mine: Vec<&Sample> = ring
+                .iter()
+                .filter(|s| s.tid == t.tid)
+                .filter(in_frame)
+                .collect();
             if mine.len() < 2 {
                 continue;
             }
             let first = mine.first().unwrap().cpu;
             let last = mine.last().unwrap().cpu;
-            let (u, k) = (last.0.saturating_sub(first.0), last.1.saturating_sub(first.1));
+            let (u, k) = (
+                last.0.saturating_sub(first.0),
+                last.1.saturating_sub(first.1),
+            );
             // A thread that was busy for a quarter of the frame or more gets
             // its own section too: its stacks are many and short-lived, so
             // in the shared list below the idle threads' waits hide them.

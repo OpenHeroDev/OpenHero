@@ -272,9 +272,7 @@ pub fn unload_area(world: &mut World) -> usize {
         game.foe_toughness.clear();
         game.picked_npc = None;
     }
-    if let Some(mut phase_state) =
-        world.get_resource_mut::<openhero_state::phases::PhaseState>()
-    {
+    if let Some(mut phase_state) = world.get_resource_mut::<openhero_state::phases::PhaseState>() {
         phase_state.clear_area("");
     }
     if let Some(mut phased_placeables) =

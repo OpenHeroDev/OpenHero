@@ -3,8 +3,8 @@
 //!
 //! Usage: `clipset_dump <weapon token> <body type> [<body type> ...]`, where
 //! the weapon token is one of saber, rifle, pistol, unarmed and so on.
-use swtor_world::clipset::{Stance, Weapon};
 use swtor_physics::driver::Sets;
+use swtor_world::clipset::{Stance, Weapon};
 
 fn main() {
     let root = tor_vfs::Install::find().expect("no install");

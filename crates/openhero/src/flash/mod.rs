@@ -19,9 +19,9 @@ mod companion_ui;
 pub(crate) mod custom_menus;
 pub(crate) mod death_window;
 pub(crate) mod destroy;
-mod exit_prompt;
 mod discipline;
 pub(crate) mod docks;
+mod exit_prompt;
 mod flytext_ui;
 mod galaxy_map_ui;
 pub(crate) mod game_windows;
@@ -30,9 +30,9 @@ mod holocom;
 pub(crate) mod input;
 pub(crate) mod inventory_ui;
 mod kit;
-mod loot_ui;
 #[cfg(test)]
 mod live_trace_tests;
+mod loot_ui;
 mod map_markers;
 mod maps;
 mod menubar_ui;
@@ -70,8 +70,7 @@ pub(crate) fn set_abilities_open(overlay: &mut Overlay, open: bool) {
     game_windows::set_open(overlay, game_windows::Win::Abilities, open);
 }
 use render::{
-    FontLibrarySwf, SharedHudGpuBridge, SharedRenderGpu, apply_game_ui_font,
-    force_cpu_readback,
+    FontLibrarySwf, SharedHudGpuBridge, SharedRenderGpu, apply_game_ui_font, force_cpu_readback,
 };
 
 /// The HUD's id for the player. Any number works, as long as it stays put.
@@ -532,16 +531,13 @@ impl WindowRegistry {
 
     /// Whether a custom window other than those in `besides` is open.
     pub(crate) fn any_custom_open_besides(&self, besides: &[&str]) -> bool {
-        self.entries.iter().any(|w| {
-            w.is_custom && (w.open || w.focused) && !besides.contains(&w.id.as_str())
-        })
+        self.entries
+            .iter()
+            .any(|w| w.is_custom && (w.open || w.focused) && !besides.contains(&w.id.as_str()))
     }
 
     #[allow(dead_code)]
-    pub(crate) fn custom_state(
-        &self,
-        id: &str,
-    ) -> Option<flash_hud::custom_menu::CustomMenuState> {
+    pub(crate) fn custom_state(&self, id: &str) -> Option<flash_hud::custom_menu::CustomMenuState> {
         self.entries.iter().find(|w| w.id == id)?.custom_state
     }
 
@@ -948,10 +944,7 @@ impl Overlay {
 
     /// Whether a text field of the HUD or the wardrobe takes the keys.
     pub(crate) fn typing(&self) -> bool {
-        self.wardrobe_typing
-            || self.sheet_typing
-            || self.panel_typing
-            || self.thread.text_focused()
+        self.wardrobe_typing || self.sheet_typing || self.panel_typing || self.thread.text_focused()
     }
 
     /// Open or close a HUD panel once its data has been sent, so the window's
@@ -1145,9 +1138,9 @@ impl Plugin for FlashHudPlugin {
             Render,
             render::swap_hud_gpu_texture
                 .in_set(RenderSystems::Prepare)
-                .after(bevy::render::render_asset::prepare_assets::<
-                    bevy::render::texture::GpuImage,
-                >),
+                .after(
+                    bevy::render::render_asset::prepare_assets::<bevy::render::texture::GpuImage>,
+                ),
         );
         app.world_mut().resource_mut::<render::SharedRenderGpu>().0 = Some(shared_gpu);
     }

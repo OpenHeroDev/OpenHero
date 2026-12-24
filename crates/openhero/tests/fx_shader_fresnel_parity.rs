@@ -9,7 +9,9 @@ use bevy::shader::{
     Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader,
 };
 use fmt_swtor::mat::Material;
-use viewer::animated_flipbook::{AnimatedFlipbookExt, AnimatedFlipbookKey, AnimatedFlipbookUniform};
+use viewer::animated_flipbook::{
+    AnimatedFlipbookExt, AnimatedFlipbookKey, AnimatedFlipbookUniform,
+};
 use viewer::animated_uv::{AnimatedUvExt, AnimatedUvKey, AnimatedUvUniform};
 use viewer::animated_vfx::{AnimatedVfxExt, AnimatedVfxKey, AnimatedVfxUniform};
 use viewer::materials::sync_double_sided_cull_mode;
@@ -30,9 +32,9 @@ fn load_stub(
     _: &ValidateShader,
 ) -> Result<(), ShaderCacheError> {
     match source {
-        ShaderCacheSource::Naga(_)
-        | ShaderCacheSource::Wgsl(_)
-        | ShaderCacheSource::SpirV(_) => Ok(()),
+        ShaderCacheSource::Naga(_) | ShaderCacheSource::Wgsl(_) | ShaderCacheSource::SpirV(_) => {
+            Ok(())
+        }
     }
 }
 
@@ -216,7 +218,10 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
         ),
     ];
     for (idx, (name, src)) in stubs.iter().enumerate() {
-        cache.set_shader(test_asset_id((idx + 1) as u128), Shader::from_wgsl(*src, *name));
+        cache.set_shader(
+            test_asset_id((idx + 1) as u128),
+            Shader::from_wgsl(*src, *name),
+        );
     }
 }
 
@@ -345,14 +350,24 @@ fn animated_vfx_fresnel_signed_span_and_unnormalized_distortion_match_client() {
     let n = Vec3::Z;
     let view = Vec3::new(0.0, 0.6, 0.8);
     // Forward span (z > x): grazing increases Fresnel toward 1.0.
-    let f_fwd_grazing = eval_fresnel(Vec4::new(0.0, 1.0, 0.8, 0.0), n, Vec3::new(1.0, 0.0, 0.1), Vec3::ZERO);
+    let f_fwd_grazing = eval_fresnel(
+        Vec4::new(0.0, 1.0, 0.8, 0.0),
+        n,
+        Vec3::new(1.0, 0.0, 0.1),
+        Vec3::ZERO,
+    );
     let f_fwd_center = eval_fresnel(Vec4::new(0.0, 1.0, 0.8, 0.0), n, n, Vec3::ZERO);
     assert!(f_fwd_grazing > f_fwd_center);
 
     // Inverted span (x > z with negative x, e.g. -0.2 -> -0.8): negative span flips the ramp
     // so center (dot=1 -> 1 - 0.2 - 1 = -0.2 -> -0.2/-0.6 = +0.333) glows while grazing clamps to 0.
     let f_inv_center = eval_fresnel(Vec4::new(-0.2, 1.0, -0.8, 0.0), n, n, Vec3::ZERO);
-    let f_inv_grazing = eval_fresnel(Vec4::new(-0.2, 1.0, -0.8, 0.0), n, Vec3::new(1.0, 0.0, 0.1), Vec3::ZERO);
+    let f_inv_grazing = eval_fresnel(
+        Vec4::new(-0.2, 1.0, -0.8, 0.0),
+        n,
+        Vec3::new(1.0, 0.0, 0.1),
+        Vec3::ZERO,
+    );
     assert!(
         f_inv_center > 0.3 && f_inv_center > f_inv_grazing,
         "negative span must invert Fresnel ramp (center={f_inv_center}, grazing={f_inv_grazing})"
@@ -361,15 +376,25 @@ fn animated_vfx_fresnel_signed_span_and_unnormalized_distortion_match_client() {
     // Unnormalized distortion shifts `dot(n, view + w * dist)` directly rather than re-normalizing.
     let dist = Vec3::new(0.0, 0.0, 0.5);
     let f_dist = eval_fresnel(Vec4::new(0.0, 1.0, 1.0, 0.5), n, view, dist);
-    assert!((f_dist - 0.0).abs() < 1e-4, "unnormalized dist pushes dot >= 1.0 -> f = 0");
+    assert!(
+        (f_dist - 0.0).abs() < 1e-4,
+        "unnormalized dist pushes dot >= 1.0 -> f = 0"
+    );
 
     // Verify shader source keeps signed span guard, unnormalized distortion, and hue-before-Fresnel order.
     let wgsl = include_str!("../../viewer/src/animated_vfx.wgsl");
     assert!(wgsl.contains("select(min(raw_span, -1e-4), max(raw_span, 1e-4), raw_span >= 0.0)"));
     assert!(wgsl.contains("fresnel_v = fresnel_v + vfx.fresnel_params.w * dist_normal;"));
-    let hue_pos = wgsl.find("eval_particle_hue(").expect("eval_particle_hue call");
-    let fresnel_pos = wgsl.find("let raw_span = vfx.fresnel_params.z").expect("fresnel block");
-    assert!(hue_pos < fresnel_pos, "ParticleHue must run before flat_colour and Fresnel");
+    let hue_pos = wgsl
+        .find("eval_particle_hue(")
+        .expect("eval_particle_hue call");
+    let fresnel_pos = wgsl
+        .find("let raw_span = vfx.fresnel_params.z")
+        .expect("fresnel block");
+    assert!(
+        hue_pos < fresnel_pos,
+        "ParticleHue must run before flat_colour and Fresnel"
+    );
 }
 
 #[test]
@@ -389,7 +414,10 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
     let vfx_id = test_asset_id(101);
     cache.set_shader(
         vfx_id,
-        Shader::from_wgsl(include_str!("../../viewer/src/animated_vfx.wgsl"), "viewer/animated_vfx.wgsl"),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/animated_vfx.wgsl"),
+            "viewer/animated_vfx.wgsl",
+        ),
     );
     for defs in [
         &[
@@ -403,13 +431,18 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             ShaderDefVal::Bool("AVFX_ADDITIVE".into(), true),
         ][..],
     ] {
-        cache.get(0, vfx_id, defs).expect("validate animated_vfx.wgsl");
+        cache
+            .get(0, vfx_id, defs)
+            .expect("validate animated_vfx.wgsl");
     }
 
     let uv_id = test_asset_id(102);
     cache.set_shader(
         uv_id,
-        Shader::from_wgsl(include_str!("../../viewer/src/animated_uv.wgsl"), "viewer/animated_uv.wgsl"),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/animated_uv.wgsl"),
+            "viewer/animated_uv.wgsl",
+        ),
     );
     for defs in [
         &[
@@ -425,7 +458,9 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             ShaderDefVal::Bool("AUV_ADDITIVE".into(), true),
         ][..],
     ] {
-        cache.get(0, uv_id, defs).expect("validate animated_uv.wgsl");
+        cache
+            .get(0, uv_id, defs)
+            .expect("validate animated_uv.wgsl");
     }
 
     let fb_id = test_asset_id(103);
@@ -448,25 +483,37 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             ShaderDefVal::Bool("AFB_ADDITIVE".into(), true),
         ][..],
     ] {
-        cache.get(0, fb_id, defs).expect("validate animated_flipbook.wgsl");
+        cache
+            .get(0, fb_id, defs)
+            .expect("validate animated_flipbook.wgsl");
     }
 
     let holo_id = test_asset_id(104);
     cache.set_shader(
         holo_id,
-        Shader::from_wgsl(include_str!("../../viewer/src/hologram.wgsl"), "viewer/hologram.wgsl"),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/hologram.wgsl"),
+            "viewer/hologram.wgsl",
+        ),
     );
     let ghost_id = test_asset_id(105);
     cache.set_shader(
         ghost_id,
-        Shader::from_wgsl(include_str!("../../viewer/src/force_ghost.wgsl"), "viewer/force_ghost.wgsl"),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/force_ghost.wgsl"),
+            "viewer/force_ghost.wgsl",
+        ),
     );
     let char_defs = &[
         ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
         ShaderDefVal::Bool("VERTEX_UVS".into(), true),
     ];
-    cache.get(0, holo_id, char_defs).expect("validate hologram.wgsl");
-    cache.get(0, ghost_id, char_defs).expect("validate force_ghost.wgsl");
+    cache
+        .get(0, holo_id, char_defs)
+        .expect("validate hologram.wgsl");
+    cache
+        .get(0, ghost_id, char_defs)
+        .expect("validate force_ghost.wgsl");
 
     let proj_id = test_asset_id(106);
     cache.set_shader(
@@ -477,7 +524,11 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
         ),
     );
     cache
-        .get(0, proj_id, &[ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)])
+        .get(
+            0,
+            proj_id,
+            &[ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)],
+        )
         .expect("validate projector_decal.wgsl");
 
     let soft_id = test_asset_id(107);
@@ -497,7 +548,9 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
         ][..],
     ] {
-        cache.get(0, soft_id, defs).expect("validate soft_particle.wgsl");
+        cache
+            .get(0, soft_id, defs)
+            .expect("validate soft_particle.wgsl");
     }
 
     let bolt_id = test_asset_id(108);
@@ -509,7 +562,11 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
         ),
     );
     cache
-        .get(0, bolt_id, &[ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)])
+        .get(
+            0,
+            bolt_id,
+            &[ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)],
+        )
         .expect("validate blaster_bolt.wgsl");
 }
 
@@ -570,9 +627,7 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
 #[test]
 fn prepass_pipeline_preserves_skinned_vertex_layout() {
     use bevy::asset::RenderAssetUsages;
-    use bevy::mesh::{
-        Indices, MeshVertexBufferLayouts, PrimitiveTopology, VertexAttributeValues,
-    };
+    use bevy::mesh::{Indices, MeshVertexBufferLayouts, PrimitiveTopology, VertexAttributeValues};
     use bevy::pbr::{MaterialExtensionKey, MeshPipelineKey};
     use bevy::render::render_resource::{
         CompareFunction, DepthStencilState, RenderPipelineDescriptor, VertexState,

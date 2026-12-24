@@ -170,11 +170,7 @@ impl AbilitySounds {
     }
 
     /// Inserts a switch-keyed combat event entry while keeping the cache bounded.
-    pub fn insert_switched_by_event(
-        &mut self,
-        key: (String, Vec<(u32, u32)>),
-        choices: Choices,
-    ) {
+    pub fn insert_switched_by_event(&mut self, key: (String, Vec<(u32, u32)>), choices: Choices) {
         if self.switched_by_event.len() >= MAX_SWITCHED_SOUND_ENTRIES
             && !self.switched_by_event.contains_key(&key)
         {
@@ -301,39 +297,96 @@ mod tests {
         let e_player = world.spawn_empty().id();
 
         let active = vec![
-            (e_player, AudioPriorityClass::PlayerAbility.base_priority(), 0.9, 1.0, false),
-            (e_impact, AudioPriorityClass::CombatImpact.base_priority(), 0.8, 2.0, false),
-            (e_foley, effective_priority(AudioPriorityClass::NpcFoley.base_priority(), 30.0, 40.0, -20), 0.3, 3.0, false),
-            (e_ambient, AudioPriorityClass::Ambient.base_priority(), 0.4, 4.0, true),
+            (
+                e_player,
+                AudioPriorityClass::PlayerAbility.base_priority(),
+                0.9,
+                1.0,
+                false,
+            ),
+            (
+                e_impact,
+                AudioPriorityClass::CombatImpact.base_priority(),
+                0.8,
+                2.0,
+                false,
+            ),
+            (
+                e_foley,
+                effective_priority(
+                    AudioPriorityClass::NpcFoley.base_priority(),
+                    30.0,
+                    40.0,
+                    -20,
+                ),
+                0.3,
+                3.0,
+                false,
+            ),
+            (
+                e_ambient,
+                AudioPriorityClass::Ambient.base_priority(),
+                0.4,
+                4.0,
+                true,
+            ),
         ];
 
         // Incoming player vocal bark steals the lowest-priority voice (distant foley = 20 or ambient = 20; non-looping foley preferred over looping ambient).
-        let victim = pick_victim_for_steal(
-            &active,
-            AudioPriorityClass::VocalBark.base_priority(),
-            0.9,
-        );
+        let victim =
+            pick_victim_for_steal(&active, AudioPriorityClass::VocalBark.base_priority(), 0.9);
         assert_eq!(victim, Some(e_foley));
 
         // Low-priority distant footstep cannot steal from a pool of higher-priority combat impacts.
         let high_pool = vec![
-            (e_player, AudioPriorityClass::PlayerAbility.base_priority(), 0.9, 1.0, false),
-            (e_impact, AudioPriorityClass::CombatImpact.base_priority(), 0.8, 2.0, false),
+            (
+                e_player,
+                AudioPriorityClass::PlayerAbility.base_priority(),
+                0.9,
+                1.0,
+                false,
+            ),
+            (
+                e_impact,
+                AudioPriorityClass::CombatImpact.base_priority(),
+                0.8,
+                2.0,
+                false,
+            ),
         ];
         assert_eq!(
-            pick_victim_for_steal(&high_pool, AudioPriorityClass::NpcFoley.base_priority(), 0.25),
+            pick_victim_for_steal(
+                &high_pool,
+                AudioPriorityClass::NpcFoley.base_priority(),
+                0.25
+            ),
             None
         );
 
         // Runtime RTPC state evaluates volume gain curve cleanly.
         let mut rtpc = CombatAudioRuntime::default();
-        rtpc.0.update_combat_telemetry(0.5, true, 2, swtor_combat_data::combat_audio::SurfaceMaterial::Water);
+        rtpc.0.update_combat_telemetry(
+            0.5,
+            true,
+            2,
+            swtor_combat_data::combat_audio::SurfaceMaterial::Water,
+        );
         let curve = RtpcCurve {
-            rtpc_id: swtor_world::music::fnv1_32(swtor_combat_data::combat_audio::RTPC_COMBAT_INTENSITY),
+            rtpc_id: swtor_world::music::fnv1_32(
+                swtor_combat_data::combat_audio::RTPC_COMBAT_INTENSITY,
+            ),
             param_id: 0,
             points: vec![
-                RtpcCurvePoint { x: 0.0, y: -6.0, shape: CurveShape::Linear },
-                RtpcCurvePoint { x: 100.0, y: 0.0, shape: CurveShape::Linear },
+                RtpcCurvePoint {
+                    x: 0.0,
+                    y: -6.0,
+                    shape: CurveShape::Linear,
+                },
+                RtpcCurvePoint {
+                    x: 100.0,
+                    y: 0.0,
+                    shape: CurveShape::Linear,
+                },
             ],
         };
         let gain = rtpc.0.evaluate_rtpc_gain(&curve);

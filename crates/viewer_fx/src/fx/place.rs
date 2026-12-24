@@ -1088,8 +1088,8 @@ mod tests {
         };
 
         let check_prt = |prt_bytes: &[u8], label: &str| {
-            let file = fmt_swtor::fxspec::read(prt_bytes)
-                .unwrap_or_else(|e| panic!("parse {label}: {e}"));
+            let file =
+                fmt_swtor::fxspec::read(prt_bytes).unwrap_or_else(|e| panic!("parse {label}: {e}"));
             let particle = fmt_swtor::fxparticle::ParticleSpec::from_properties(&file.properties);
             let mut emitter = fmt_swtor::fxparticle::ParticleSpec::default();
             emitter.particle_type = fmt_swtor::fxparticle::ParticleType::BasicEmitter;
@@ -1119,7 +1119,10 @@ mod tests {
                 .map(|p| Vec3::from(*p).dot(axis))
                 .collect();
             let min_proj = projections.iter().copied().fold(f32::INFINITY, f32::min);
-            let max_proj = projections.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let max_proj = projections
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
             assert!(
                 max_proj > 0.5 && min_proj.abs() < max_proj * 0.25,
                 "{label} must extend along +axis: min={min_proj}, max={max_proj}"
@@ -1128,10 +1131,14 @@ mod tests {
 
         if let Some(root) = tor_vfs::Install::find() {
             let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
-            if let Some(Ok(bytes)) = install.read("/resources/art/fx/particles/saber_blade_alpha_blended_p.prt") {
+            if let Some(Ok(bytes)) =
+                install.read("/resources/art/fx/particles/saber_blade_alpha_blended_p.prt")
+            {
                 check_prt(&bytes, "saber_blade_alpha_blended_p.prt");
             }
-            if let Some(Ok(bytes)) = install.read("/resources/art/fx/particles/dynamic_saber_glow_01_p.prt") {
+            if let Some(Ok(bytes)) =
+                install.read("/resources/art/fx/particles/dynamic_saber_glow_01_p.prt")
+            {
                 check_prt(&bytes, "dynamic_saber_glow_01_p.prt");
             }
         }

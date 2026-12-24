@@ -87,7 +87,9 @@ fn effect_state(
     };
     let Some(g) = game else { return s };
     s.caster_in_combat = g.world.in_combat(caster);
-    let Some(c) = g.world.unit(caster) else { return s };
+    let Some(c) = g.world.unit(caster) else {
+        return s;
+    };
     s.caster_alive = c.alive();
     s.caster_stealthed = c.stealthed;
     s.caster_in_cover = c.in_cover;
@@ -238,7 +240,18 @@ impl FxScripts {
             return;
         }
         let start = if cue.on_hit { Start::Hit } else { Start::Use };
-        self.start_plans(commands, now, cue, start, plans, appearances, shake, game, instances, debuff);
+        self.start_plans(
+            commands,
+            now,
+            cue,
+            start,
+            plans,
+            appearances,
+            shake,
+            game,
+            instances,
+            debuff,
+        );
     }
 
     /// Starts every plan of `plans` that begins at `start` and whose effect
@@ -275,7 +288,14 @@ impl FxScripts {
             {
                 let key = Arc::as_ptr(&gate.program);
                 if !runs.iter().any(|(k, _)| *k == key) {
-                    let state = effect_state(game, cue.caster, cue.target, &plan.caster_weapons, random, true);
+                    let state = effect_state(
+                        game,
+                        cue.caster,
+                        cue.target,
+                        &plan.caster_weapons,
+                        random,
+                        true,
+                    );
                     runs.push((key, gate.program.plays(&state)));
                 }
                 let plays = &runs.iter().find(|(k, _)| *k == key).unwrap().1;
@@ -302,7 +322,10 @@ impl FxScripts {
                 let plays = &runs.iter().find(|(k, _)| *k == key).unwrap().1;
                 if !gate.open(plays, cue.result) {
                     if log_on() {
-                        println!("script {} ({start:?}): its effect conditions do not pass", plan.name);
+                        println!(
+                            "script {} ({start:?}): its effect conditions do not pass",
+                            plan.name
+                        );
                     }
                     continue;
                 }
@@ -342,7 +365,11 @@ impl FxScripts {
             let ctx = self.context(game, i);
             let r = &mut self.runs[i];
             let out = r.run.start(&r.plan.script, &ctx);
-            let mut fx = Effects { commands, shake, game };
+            let mut fx = Effects {
+                commands,
+                shake,
+                game,
+            };
             apply(&mut fx, r, out, instances, "start");
         }
         // One count per effect program; the program with the most blows
@@ -350,7 +377,11 @@ impl FxScripts {
         let blows = plans
             .iter()
             .filter_map(|p| p.gate.as_ref())
-            .filter(|g| hit_sites.iter().any(|(k, _, _)| *k == Arc::as_ptr(&g.program)))
+            .filter(|g| {
+                hit_sites
+                    .iter()
+                    .any(|(k, _, _)| *k == Arc::as_ptr(&g.program))
+            })
             .map(|g| {
                 let key = Arc::as_ptr(&g.program);
                 let sites: Vec<(Site, &str)> = hit_sites
@@ -364,7 +395,10 @@ impl FxScripts {
             .unwrap_or(1);
         if blows >= 2 {
             if log_on() {
-                println!("hit of ability {} by #{} lands as {blows} flurry blows", cue.ability.0, cue.caster.0);
+                println!(
+                    "hit of ability {} by #{} lands as {blows} flurry blows",
+                    cue.ability.0, cue.caster.0
+                );
             }
             viewer_bodies::driven::push_flurry_hit(viewer_bodies::driven::FlurryHit {
                 who: cue.caster,
@@ -429,7 +463,10 @@ fn apply(
             Output::Effect(i) => {
                 let cmd = &script.effects[i];
                 if log_on() {
-                    println!("script {} {why}: step {} effect {}", r.plan.name, cmd.step, cmd.fx);
+                    println!(
+                        "script {} {why}: step {} effect {}",
+                        r.plan.name, cmd.step, cmd.fx
+                    );
                 }
                 let Some(Some(spec)) = r.plan.effects.get(i) else {
                     continue;
@@ -445,7 +482,7 @@ fn apply(
                     &cue,
                     appearance,
                     fx.shake,
-                    fx.game
+                    fx.game,
                 );
                 // A projectile command launches a carrier that the effect
                 // rides on. Any other command's bones go into the effect's
@@ -463,7 +500,9 @@ fn apply(
                             .or_else(|| weapon_bone(cmd.fx_caster_role))
                             .unwrap_or(""),
                     ),
-                    target_bones: swtor_combat_data::fx::bone_list(cmd.target_bone.as_deref().unwrap_or("")),
+                    target_bones: swtor_combat_data::fx::bone_list(
+                        cmd.target_bone.as_deref().unwrap_or(""),
+                    ),
                     speed: cmd.projectile_speed.unwrap_or(0.0) * to_m,
                     constant_time: cmd.projectile_constant_time,
                     start_offset: cmd.projectile_start_offset * to_m,
@@ -486,14 +525,21 @@ fn apply(
                     }
                 });
                 if let Some(h) = cmd.handle.as_deref().filter(|h| !h.is_empty()) {
-                    r.handles.entry(h.to_ascii_lowercase()).or_default().push(ent);
+                    r.handles
+                        .entry(h.to_ascii_lowercase())
+                        .or_default()
+                        .push(ent);
                 }
             }
             Output::Stop(handle) => {
                 if log_on() {
                     println!("script {} {why}: stop {handle}", r.plan.name);
                 }
-                for ent in r.handles.remove(&handle.to_ascii_lowercase()).unwrap_or_default() {
+                for ent in r
+                    .handles
+                    .remove(&handle.to_ascii_lowercase())
+                    .unwrap_or_default()
+                {
                     match instances.get_mut(ent) {
                         Ok((_, mut inst)) => {
                             remove_instance_quiet(fx.commands, ent, &mut inst);
@@ -522,9 +568,13 @@ fn apply(
                 };
                 if allowed {
                     let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    fx.shake
-                        .active
-                        .push(ActiveShake::new(sh.magnitude, sh.duration, 0.0, actor, seed));
+                    fx.shake.active.push(ActiveShake::new(
+                        sh.magnitude,
+                        sh.duration,
+                        0.0,
+                        actor,
+                        seed,
+                    ));
                 }
             }
             Output::Voice(i) | Output::Weapon(i) => {
@@ -534,14 +584,7 @@ fn apply(
                     &r.plan.weapons
                 };
                 if let Some(Some(spec)) = list.get(i) {
-                    spawn_cue_effect(
-                        fx.commands,
-                        spec.clone(),
-                        &cue,
-                        None,
-                        fx.shake,
-                        fx.game
-                    );
+                    spawn_cue_effect(fx.commands, spec.clone(), &cue, None, fx.shake, fx.game);
                 }
             }
             Output::Action(i) => {
@@ -564,19 +607,30 @@ fn apply(
                 }
                 use fmt_swtor::gom::epp::Who;
                 if a.who == Who::Caster && !a.overlay {
-                    viewer_bodies::driven::push_script_action(viewer_bodies::driven::ScriptAction {
-                        who: r.caster,
-                        ability: r.ability,
-                        action: a.action.clone(),
-                        choices,
-                    });
+                    viewer_bodies::driven::push_script_action(
+                        viewer_bodies::driven::ScriptAction {
+                            who: r.caster,
+                            ability: r.ability,
+                            action: a.action.clone(),
+                            choices,
+                        },
+                    );
                     continue;
                 }
-                match viewer_bodies::driven::target_action(a, r.caster, r.target, r.ability, r.run.result().0) {
+                match viewer_bodies::driven::target_action(
+                    a,
+                    r.caster,
+                    r.target,
+                    r.ability,
+                    r.run.result().0,
+                ) {
                     Ok(t) => viewer_bodies::driven::push_target_action(t),
                     Err(why_not) => {
                         if log_on() {
-                            println!("script {} {why}: {} plays nothing: {why_not}", r.plan.name, a.action);
+                            println!(
+                                "script {} {why}: {} plays nothing: {why_not}",
+                                r.plan.name, a.action
+                            );
                         }
                     }
                 }
@@ -664,7 +718,11 @@ pub fn step_scripts(
             } else {
                 r.run.target_note(&r.plan.script, &ctx, note)
             };
-            let mut fx = Effects { commands: &mut commands, shake: &mut shake, game };
+            let mut fx = Effects {
+                commands: &mut commands,
+                shake: &mut shake,
+                game,
+            };
             apply(&mut fx, r, out, &mut instances, &format!("note {note}"));
         }
         for ev in &projectile_events {
@@ -676,18 +734,30 @@ pub fn step_scripts(
             let r = &mut scripts.runs[i];
             let s = &r.plan.script;
             let out = match ev.kind {
-                ProjectileTriggerKind::Collide => r.run.projectile_collide(s, &ctx, &ev.projectile_name),
+                ProjectileTriggerKind::Collide => {
+                    r.run.projectile_collide(s, &ctx, &ev.projectile_name)
+                }
                 ProjectileTriggerKind::Near => r.run.projectile_near(s, &ctx, &ev.projectile_name),
-                ProjectileTriggerKind::Timeout => r.run.projectile_timeout(s, &ctx, &ev.projectile_name),
+                ProjectileTriggerKind::Timeout => {
+                    r.run.projectile_timeout(s, &ctx, &ev.projectile_name)
+                }
             };
-            let mut fx = Effects { commands: &mut commands, shake: &mut shake, game };
+            let mut fx = Effects {
+                commands: &mut commands,
+                shake: &mut shake,
+                game,
+            };
             apply(&mut fx, r, out, &mut instances, "projectile");
         }
         let appearance = scripts.runs[i].appearance;
         let too_old = now - scripts.runs[i].born > RUN_LIMIT;
-        if (ended.contains_key(&appearance) || too_old) && scripts.runs[i].plan.start != Start::End {
+        if (ended.contains_key(&appearance) || too_old) && scripts.runs[i].plan.start != Start::End
+        {
             let r = &scripts.runs[i];
-            if !ending.iter().any(|c: &FxCue| c.caster == r.caster && c.ability == r.ability) {
+            if !ending
+                .iter()
+                .any(|c: &FxCue| c.caster == r.caster && c.ability == r.ability)
+            {
                 ending.push(FxCue {
                     caster: r.caster,
                     target: r.target,
@@ -703,7 +773,11 @@ pub fn step_scripts(
             let ctx = scripts.context(game, i);
             let r = &mut scripts.runs[i];
             let out = r.run.end(&r.plan.script, &ctx);
-            let mut fx = Effects { commands: &mut commands, shake: &mut shake, game };
+            let mut fx = Effects {
+                commands: &mut commands,
+                shake: &mut shake,
+                game,
+            };
             apply(&mut fx, r, out, &mut instances, "end");
         }
     }
@@ -753,7 +827,9 @@ pub fn step_scripts(
 mod tests {
     use super::*;
     use swtor_combat_data::appearance_script::Gate;
-    use swtor_combat_data::effect_program::{Condition, Effect, EffectProgram, Site, SubEffect, kind};
+    use swtor_combat_data::effect_program::{
+        Condition, Effect, EffectProgram, Site, SubEffect, kind,
+    };
 
     fn dummy_plan(name: &str, start: Start, has_in_range: bool) -> Arc<ScriptPlan> {
         let mut sub0_conds = Vec::new();

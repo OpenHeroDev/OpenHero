@@ -25,8 +25,14 @@ fn main() {
         };
         let n = groups.entry(group.to_string()).or_default();
         let has = |ids: [u32; 2]| clip.events.iter().any(|e| ids.contains(&e.id));
-        let right = has([aam::RIGHT_WEAPON_SWING_START, aam::RIGHT_WEAPON_SLOW_SWING_START]);
-        let left = has([aam::LEFT_WEAPON_SWING_START, aam::LEFT_WEAPON_SLOW_SWING_START]);
+        let right = has([
+            aam::RIGHT_WEAPON_SWING_START,
+            aam::RIGHT_WEAPON_SLOW_SWING_START,
+        ]);
+        let left = has([
+            aam::LEFT_WEAPON_SWING_START,
+            aam::LEFT_WEAPON_SLOW_SWING_START,
+        ]);
         n[0] += 1;
         n[1] += usize::from(right);
         n[2] += usize::from(left);

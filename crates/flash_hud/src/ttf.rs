@@ -77,8 +77,12 @@ pub fn extract_ttf_pair(swf_bytes: &[u8], family: &str) -> Result<(Vec<u8>, Vec<
     }
     match (regular, bold) {
         (Some(r), Some(b)) => Ok((r, b)),
-        (None, _) => Err(format!("font \"{family}\" (Regular) not found in font library")),
-        (_, None) => Err(format!("font \"{family}\" (Bold) not found in font library")),
+        (None, _) => Err(format!(
+            "font \"{family}\" (Regular) not found in font library"
+        )),
+        (_, None) => Err(format!(
+            "font \"{family}\" (Bold) not found in font library"
+        )),
     }
 }
 
@@ -466,7 +470,9 @@ fn encode_ttf(font: &swf::Font<'_>, family: &str) -> Result<Vec<u8>, String> {
     } else {
         (0x0020, 0x0020)
     };
-    let os2_table = build_os2(ascent, descent, leading, bold, italic, first_char, last_char);
+    let os2_table = build_os2(
+        ascent, descent, leading, bold, italic, first_char, last_char,
+    );
 
     // Build `name`.
     let subfamily = match (bold, italic) {

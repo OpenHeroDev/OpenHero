@@ -227,7 +227,13 @@ impl Default for AtlasCharMesh {
 #[derive(Resource, Default)]
 struct UpgradedAtlasChars(
     HashMap<
-        (AssetId<StandardMaterial>, u32, u32, AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            u32,
+            u32,
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<AtlasCharMaterial>,
     >,
 );
@@ -320,49 +326,114 @@ fn sync_character_dissolve(
     for (root, dissolve) in &actors {
         let fade = dissolve.fade.clamp(0.0, 1.0);
         for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-            let Ok((skin, hair, eye, gar, gs, creature, uh, atlas)) = char_meshes.get(entity) else {
+            let Ok((skin, hair, eye, gar, gs, creature, uh, atlas)) = char_meshes.get(entity)
+            else {
                 continue;
             };
             let is_unique = unique.contains(entity);
             if let Some(m) = skin {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut skins, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut skins,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = hair {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut hairs, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut hairs,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = eye {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut eyes, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut eyes,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = gar {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut garments, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut garments,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = gs {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut gs_mats, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut gs_mats,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = creature {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut creatures, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut creatures,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = uh {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut hueables, |mat, f| {
-                    mat.extension.dissolve_factor = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut hueables,
+                    |mat, f| {
+                        mat.extension.dissolve_factor = f;
+                    },
+                );
             }
             if let Some(m) = atlas {
-                set_dissolve(&mut commands, entity, &m.0, is_unique, fade, &mut atlas_mats, |mat, f| {
-                    mat.extension.wrinkle_params.w = f;
-                });
+                set_dissolve(
+                    &mut commands,
+                    entity,
+                    &m.0,
+                    is_unique,
+                    fade,
+                    &mut atlas_mats,
+                    |mat, f| {
+                        mat.extension.wrinkle_params.w = f;
+                    },
+                );
             }
         }
     }
@@ -370,7 +441,10 @@ fn sync_character_dissolve(
 
 fn upgrade_atlas_char_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &AtlasCharMesh), crate::upgrades::Rebuild<AtlasCharMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &AtlasCharMesh),
+        crate::upgrades::Rebuild<AtlasCharMesh>,
+    >,
     room_lights: Query<&RoomLighting>,
     disable_self: Query<&DisableSelfShadowing>,
     shadow_ids: Query<&ShadowId>,
@@ -403,7 +477,13 @@ fn upgrade_atlas_char_materials(
         let (no_self_shadow, shadow_id) =
             find_shadow_mask(entity, &disable_self, &shadow_ids, &parents);
         let shadow_key = (u32::from(no_self_shadow) << 16) | (shadow_id & 0x7fff);
-        let key = (id, atlas.mode as u32, shadow_key, ramp_handle.id(), lighting_handle.id());
+        let key = (
+            id,
+            atlas.mode as u32,
+            shadow_key,
+            ramp_handle.id(),
+            lighting_handle.id(),
+        );
         let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -444,12 +524,7 @@ fn upgrade_atlas_char_materials(
                     wrinkle_params: Vec4::new(atlas.wrinkle_intensity, 0.0, atlas.alpha_ref, 0.0),
                     wrinkle_mult1: Vec4::from_array(atlas.wrinkle_mult1),
                     wrinkle_mult2: Vec4::from_array(atlas.wrinkle_mult2),
-                    scroll_params: Vec4::new(
-                        atlas.scroll_speed.x,
-                        atlas.scroll_speed.y,
-                        0.0,
-                        0.0,
-                    ),
+                    scroll_params: Vec4::new(atlas.scroll_speed.x, atlas.scroll_speed.y, 0.0, 0.0),
                     reflection_params: atlas.reflection_params,
                     ramp_texture: ramp_handle,
                     rotation_map: atlas.rotation_map.clone(),

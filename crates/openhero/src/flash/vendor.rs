@@ -1385,8 +1385,16 @@ mod tests {
         assert_eq!(inv.durability_of(9001), (90, 100));
         assert_eq!(inv.durability_of(9002), (90, 100));
 
-        let chest_cost = inv.repair_cost_for(inv.equipped[inventory_ui::SLOT_CHEST as usize - 1].as_ref().unwrap());
-        let saber_cost = inv.repair_cost_for(inv.equipped[inventory_ui::SLOT_MAIN_HAND as usize - 1].as_ref().unwrap());
+        let chest_cost = inv.repair_cost_for(
+            inv.equipped[inventory_ui::SLOT_CHEST as usize - 1]
+                .as_ref()
+                .unwrap(),
+        );
+        let saber_cost = inv.repair_cost_for(
+            inv.equipped[inventory_ui::SLOT_MAIN_HAND as usize - 1]
+                .as_ref()
+                .unwrap(),
+        );
         assert!(chest_cost > 0 && saber_cost > 0);
         assert_eq!(inv.total_repair_cost(), chest_cost + saber_cost);
 

@@ -347,11 +347,13 @@ const ENV_MATERIAL_INDEX: u32 = 0x50d6_785e;
 /// `envMaterialIndex` less one, when the index is above 0. An index of 0
 /// leaves the choice to the room.
 fn instance_env_blend(inst: &fmt_swtor::area::Instance) -> Option<u32> {
-    inst.props.iter().find_map(|(key, value)| match (*key, value) {
-        (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Int(n)) if *n > 0 => Some(*n as u32 - 1),
-        (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Group(n)) if *n > 0 => Some(*n - 1),
-        _ => None,
-    })
+    inst.props
+        .iter()
+        .find_map(|(key, value)| match (*key, value) {
+            (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Int(n)) if *n > 0 => Some(*n as u32 - 1),
+            (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Group(n)) if *n > 0 => Some(*n - 1),
+            _ => None,
+        })
 }
 
 /// A `.gr2` model by its path as an area or a record writes it, with either
@@ -530,8 +532,7 @@ pub fn placed_parts(files: &dyn Files, placed: &[Placed]) -> Vec<PlacedPart> {
                 index,
                 material: part.material.as_deref().map(|m| tinted_material(m, p.tint)),
                 bounds: Box3::placed(&part.local, p.position, turn, p.scale),
-                occluder: holds
-                    .then(|| Occluder::placed(&part.local, p.position, turn, p.scale)),
+                occluder: holds.then(|| Occluder::placed(&part.local, p.position, turn, p.scale)),
             });
         }
     }
@@ -828,13 +829,8 @@ pub fn class_faction(class: &str) -> Option<&'static str> {
         "jedi_knight" | "jedi_consular" | "jedi_wizard" | "trooper" | "smuggler" => {
             Some("republic")
         }
-        "sith_warrior"
-        | "sith_inquisitor"
-        | "sith_sorcerer"
-        | "bounty_hunter"
-        | "imperial_agent"
-        | "agent"
-        | "spy" => Some("empire"),
+        "sith_warrior" | "sith_inquisitor" | "sith_sorcerer" | "bounty_hunter"
+        | "imperial_agent" | "agent" | "spy" => Some("empire"),
         _ => None,
     }
 }

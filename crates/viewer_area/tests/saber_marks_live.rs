@@ -172,7 +172,10 @@ fn real_swings_mark_the_real_ship() {
             .iter()
             .map(|&spot| swing(&area, &set, hand, anchor_at, &loaded, spot))
             .collect();
-        eprintln!("{ability}: {clip} ({:.2} s) laid {laid:?} pieces", loaded.clip.length);
+        eprintln!(
+            "{ability}: {clip} ({:.2} s) laid {laid:?} pieces",
+            loaded.clip.length
+        );
         marked += usize::from(laid.iter().any(|n| *n > 0));
     }
     assert_eq!(played, 5, "every ability resolves a clip");
@@ -191,7 +194,9 @@ fn swing(
 ) -> usize {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(DT)))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            DT,
+        )))
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<Image>>()
@@ -201,8 +206,12 @@ fn swing(
             ..default()
         })
         .add_systems(Update, burn_marks);
-    let mut anchor =
-        WeaponFxAnchor::new("all_lightsaber_dynamic".into(), None, "purple".into(), "RIGHT");
+    let mut anchor = WeaponFxAnchor::new(
+        "all_lightsaber_dynamic".into(),
+        None,
+        "purple".into(),
+        "RIGHT",
+    );
     anchor.lit = true;
     let blade = app
         .world_mut()
@@ -232,11 +241,18 @@ fn swing(
     for p in marks.points() {
         let reach = Vec3::splat(0.03);
         let mut nearest = f32::MAX;
-        area.visit_surfaces(bevy_to_area(p - reach), bevy_to_area(p + reach), |tri, _| {
-            let on = area_to_bevy(tri.closest(bevy_to_area(p)));
-            nearest = nearest.min(on.distance(p));
-        });
-        assert!(nearest < 0.02, "a mark hangs {nearest} m off the ship at {p}");
+        area.visit_surfaces(
+            bevy_to_area(p - reach),
+            bevy_to_area(p + reach),
+            |tri, _| {
+                let on = area_to_bevy(tri.closest(bevy_to_area(p)));
+                nearest = nearest.min(on.distance(p));
+            },
+        );
+        assert!(
+            nearest < 0.02,
+            "a mark hangs {nearest} m off the ship at {p}"
+        );
     }
     marks.len()
 }

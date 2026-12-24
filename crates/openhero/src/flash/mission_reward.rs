@@ -816,9 +816,7 @@ pub(super) fn sync(
                     );
                     player = player.with_abilities(ids);
                 }
-                if let Some(resolved) =
-                    resolve_queued_reward(q, tables, &player, &inst.0, &cat.0)
-                {
+                if let Some(resolved) = resolve_queued_reward(q, tables, &player, &inst.0, &cat.0) {
                     pending.enqueue(resolved, toon);
                 }
             } else {

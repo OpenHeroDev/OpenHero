@@ -407,11 +407,7 @@ pub fn resolve_with_dr(
     }
     // Roll 2: critical hits first, then the shield, on one roll. The game
     // has no glancing blow of its own: its "glance" stats are the shield's.
-    let crit_chance = if s.can_crit {
-        attacker.crit.max(0)
-    } else {
-        0
-    };
+    let crit_chance = if s.can_crit { attacker.crit.max(0) } else { 0 };
     let shield_chance = if s.damage_type.armour_applies() {
         target.shield.clamp(0, 1000)
     } else {
@@ -421,7 +417,10 @@ pub fn resolve_with_dr(
         (true, false)
     } else if crit_chance > 0 || shield_chance > 0 {
         let roll = rng.roll();
-        (roll < crit_chance, roll >= crit_chance && roll < crit_chance + shield_chance)
+        (
+            roll < crit_chance,
+            roll >= crit_chance && roll < crit_chance + shield_chance,
+        )
     } else {
         (false, false)
     };
@@ -639,7 +638,11 @@ mod tests {
             let (mut c, mut sh, mut plain) = (0, 0, 0);
             for _ in 0..20_000 {
                 match resolve(s, &attacker(crit), &tank, &mut rng) {
-                    Outcome::Hit { critical: true, shielded, .. } => {
+                    Outcome::Hit {
+                        critical: true,
+                        shielded,
+                        ..
+                    } => {
                         assert!(!shielded, "a critical is never shielded");
                         c += 1
                     }
@@ -857,8 +860,17 @@ mod tests {
         assert_eq!(std_npc.resist, 50);
         assert_eq!(boss.defence, 100);
         assert_eq!(boss.resist, 100);
-        assert_eq!(crate::tuning::npc_armour_weight(2), crate::tuning::NPC_ARMOUR_LIGHT);
-        assert_eq!(crate::tuning::npc_armour_weight(3), crate::tuning::NPC_ARMOUR_MEDIUM);
-        assert_eq!(crate::tuning::npc_armour_weight(6), crate::tuning::NPC_ARMOUR_HEAVY);
+        assert_eq!(
+            crate::tuning::npc_armour_weight(2),
+            crate::tuning::NPC_ARMOUR_LIGHT
+        );
+        assert_eq!(
+            crate::tuning::npc_armour_weight(3),
+            crate::tuning::NPC_ARMOUR_MEDIUM
+        );
+        assert_eq!(
+            crate::tuning::npc_armour_weight(6),
+            crate::tuning::NPC_ARMOUR_HEAVY
+        );
     }
 }

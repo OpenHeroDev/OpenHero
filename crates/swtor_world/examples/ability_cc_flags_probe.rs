@@ -131,9 +131,15 @@ fn visit(node: &fmt_swtor::gom::Node, found: &mut Found) {
     let record = effect::record(&fields.fields);
     let mut lines = vec![];
     for (s, action) in record.actions() {
-        let lockout = action.ints.iter().any(|(k, _)| *k == PARAM_LOCK_OUT_PLAYER_ABILITIES)
+        let lockout = action
+            .ints
+            .iter()
+            .any(|(k, _)| *k == PARAM_LOCK_OUT_PLAYER_ABILITIES)
             || action.flags.contains(&PARAM_LOCK_OUT_PLAYER_ABILITIES)
-            || action.floats.iter().any(|(k, _)| *k == PARAM_LOCK_OUT_PLAYER_ABILITIES);
+            || action
+                .floats
+                .iter()
+                .any(|(k, _)| *k == PARAM_LOCK_OUT_PLAYER_ABILITIES);
         if action.kind == ACTION_SILENCE || lockout {
             lines.push(format!(
                 "action {} triggers={:?} conds={:?} ints={:?} floats={:?} flags={:?} strings={:?} tags={:?}",
@@ -185,8 +191,14 @@ fn gom_paths(install: &Install) -> Vec<String> {
         eprintln!("the install has no object index");
         std::process::exit(1);
     };
-    let objects_bytes = install.read_hash(pinf).and_then(Result::ok).expect("object index");
-    let buckets_bytes = install.read_hash(pbck).and_then(Result::ok).expect("bucket index");
+    let objects_bytes = install
+        .read_hash(pinf)
+        .and_then(Result::ok)
+        .expect("object index");
+    let buckets_bytes = install
+        .read_hash(pbck)
+        .and_then(Result::ok)
+        .expect("bucket index");
     let objects = pack::objects(&objects_bytes).expect("objects");
     let buckets = pack::buckets(&buckets_bytes).expect("buckets");
     let mut paths: Vec<String> = buckets.iter().map(|b| pack::bucket_path(b)).collect();

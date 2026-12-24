@@ -100,26 +100,154 @@ pub(crate) fn log_shadow_casters(
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct WorldDrawMaterials<'w, 's> {
-    standard: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<StandardMaterial>, &'static ViewVisibility)>,
-    vegetation: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::vegetation::VegetationMaterial>, &'static ViewVisibility)>,
-    uber: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::uber::UberMaterial>, &'static ViewVisibility)>,
-    terrain_hms: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::terrain_hms::HmsTerrainMaterial>, &'static ViewVisibility)>,
-    terrain_splat: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::terrain_splat::TerrainSplatMaterial>, &'static ViewVisibility)>,
-    water: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::water::WaterMaterial>, &'static ViewVisibility)>,
-    glass: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::glass::GlassMaterial>, &'static ViewVisibility)>,
-    skydome: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::skydome::SkydomeMaterial>, &'static ViewVisibility)>,
+    standard: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<StandardMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    vegetation: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::vegetation::VegetationMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    uber: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::uber::UberMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    terrain_hms: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::terrain_hms::HmsTerrainMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    terrain_splat: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::terrain_splat::TerrainSplatMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    water: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::water::WaterMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    glass: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::glass::GlassMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    skydome: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::skydome::SkydomeMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct CharDrawMaterials<'w, 's> {
-    skin: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::skin::SkinMaterial>, &'static ViewVisibility)>,
-    hair: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::hair::HairMaterial>, &'static ViewVisibility)>,
-    eye: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::eye::EyeMaterial>, &'static ViewVisibility)>,
-    garment: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::garment::GarmentMaterial>, &'static ViewVisibility)>,
-    garment_scrolling: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::garment_scrolling::GarmentScrollingMaterial>, &'static ViewVisibility)>,
-    creature: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::creature::CreatureMaterial>, &'static ViewVisibility)>,
-    uber_hueable: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::uber_hueable::UberHueableMaterial>, &'static ViewVisibility)>,
-    atlas_char: Query<'w, 's, (&'static Mesh3d, &'static MeshMaterial3d<viewer::atlas_char::AtlasCharMaterial>, &'static ViewVisibility)>,
+    skin: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::skin::SkinMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    hair: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::hair::HairMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    eye: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::eye::EyeMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    garment: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::garment::GarmentMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    garment_scrolling: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::garment_scrolling::GarmentScrollingMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    creature: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::creature::CreatureMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    uber_hueable: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::uber_hueable::UberHueableMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
+    atlas_char: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::atlas_char::AtlasCharMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
 }
 
 fn count_mat<M: Material>(
@@ -143,8 +271,22 @@ fn count_mat<M: Material>(
 
 /// The material kinds [`log_draw_stats`] counts, by their tag.
 const DRAW_KINDS: [&str; 16] = [
-    "standard", "vegetation", "uber", "terrain hms", "terrain splat", "water", "glass", "skydome",
-    "skin", "hair", "eye", "garment", "garment scrolling", "creature", "uber hueable", "atlas",
+    "standard",
+    "vegetation",
+    "uber",
+    "terrain hms",
+    "terrain splat",
+    "water",
+    "glass",
+    "skydome",
+    "skin",
+    "hair",
+    "eye",
+    "garment",
+    "garment scrolling",
+    "creature",
+    "uber hueable",
+    "atlas",
 ];
 
 /// Every five seconds with `OPENHERO_RENDER_STATS=1`: how many meshes the
@@ -168,27 +310,147 @@ pub(crate) fn log_draw_stats(
     let mut materials = std::collections::HashSet::new();
     let mut pairs = std::collections::HashSet::new();
     let mut visible = 0usize;
-    count_mat(0, &world_mats.standard, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(1, &world_mats.vegetation, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(2, &world_mats.uber, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(3, &world_mats.terrain_hms, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(4, &world_mats.terrain_splat, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(5, &world_mats.water, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(6, &world_mats.glass, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(7, &world_mats.skydome, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(8, &char_mats.skin, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(9, &char_mats.hair, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(10, &char_mats.eye, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(11, &char_mats.garment, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(12, &char_mats.garment_scrolling, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(13, &char_mats.creature, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(14, &char_mats.uber_hueable, &mut meshes, &mut materials, &mut pairs, &mut visible);
-    count_mat(15, &char_mats.atlas_char, &mut meshes, &mut materials, &mut pairs, &mut visible);
+    count_mat(
+        0,
+        &world_mats.standard,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        1,
+        &world_mats.vegetation,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        2,
+        &world_mats.uber,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        3,
+        &world_mats.terrain_hms,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        4,
+        &world_mats.terrain_splat,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        5,
+        &world_mats.water,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        6,
+        &world_mats.glass,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        7,
+        &world_mats.skydome,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        8,
+        &char_mats.skin,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        9,
+        &char_mats.hair,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        10,
+        &char_mats.eye,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        11,
+        &char_mats.garment,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        12,
+        &char_mats.garment_scrolling,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        13,
+        &char_mats.creature,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        14,
+        &char_mats.uber_hueable,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
+    count_mat(
+        15,
+        &char_mats.atlas_char,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
     let props_seen = props.iter().filter(|v| v.get()).count();
     let kinds: Vec<String> = DRAW_KINDS
         .iter()
         .enumerate()
-        .map(|(tag, name)| (materials.iter().filter(|(t, _)| usize::from(*t) == tag).count(), name))
+        .map(|(tag, name)| {
+            (
+                materials
+                    .iter()
+                    .filter(|(t, _)| usize::from(*t) == tag)
+                    .count(),
+                name,
+            )
+        })
         .filter(|(n, _)| *n > 0)
         .map(|(n, name)| format!("{name} {n}"))
         .collect();
@@ -276,10 +538,24 @@ impl Plugin for BatchSetLogPlugin {
 /// is what the render thread's time follows.
 pub(crate) fn log_batch_sets(
     mut last: Local<Option<std::time::Instant>>,
-    opaque: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::core_3d::Opaque3d>>,
-    mask: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::core_3d::AlphaMask3d>>,
-    prepass: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::prepass::Opaque3dPrepass>>,
-    prepass_mask: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::prepass::AlphaMask3dPrepass>>,
+    opaque: Res<
+        bevy::render::render_phase::ViewBinnedRenderPhases<bevy::core_pipeline::core_3d::Opaque3d>,
+    >,
+    mask: Res<
+        bevy::render::render_phase::ViewBinnedRenderPhases<
+            bevy::core_pipeline::core_3d::AlphaMask3d,
+        >,
+    >,
+    prepass: Res<
+        bevy::render::render_phase::ViewBinnedRenderPhases<
+            bevy::core_pipeline::prepass::Opaque3dPrepass,
+        >,
+    >,
+    prepass_mask: Res<
+        bevy::render::render_phase::ViewBinnedRenderPhases<
+            bevy::core_pipeline::prepass::AlphaMask3dPrepass,
+        >,
+    >,
     shadow: Res<bevy::render::render_phase::ViewBinnedRenderPhases<bevy::pbr::Shadow>>,
 ) {
     if last.is_some_and(|t| t.elapsed().as_secs_f32() < 5.0) {

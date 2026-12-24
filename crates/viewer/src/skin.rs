@@ -164,7 +164,12 @@ pub struct SkinMesh {
 #[derive(Resource, Default)]
 struct UpgradedSkins(
     HashMap<
-        (AssetId<StandardMaterial>, [u32; 4], AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            [u32; 4],
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<SkinMaterial>,
     >,
 );
@@ -185,14 +190,20 @@ impl Plugin for SkinPlugin {
         app.add_plugins(MaterialPlugin::<SkinMaterial>::default())
             .init_resource::<UpgradedSkins>()
             .init_resource::<SkinNormalStrength>()
-            .add_systems(PostUpdate, (upgrade_skin_materials, sync_skin_normal_strength))
+            .add_systems(
+                PostUpdate,
+                (upgrade_skin_materials, sync_skin_normal_strength),
+            )
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedSkins>);
     }
 }
 
 fn upgrade_skin_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &SkinMesh), crate::upgrades::Rebuild<SkinMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &SkinMesh),
+        crate::upgrades::Rebuild<SkinMesh>,
+    >,
     room_lights: Query<&RoomLighting>,
     disable_self: Query<&DisableSelfShadowing>,
     shadow_ids: Query<&ShadowId>,

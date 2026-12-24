@@ -77,7 +77,9 @@ fn paint_rows(rgba: &mut [u8], width: u32, paint: impl Fn(u32, &mut [u8]) + Sync
     let workers = if rgba.len() < 256 * 256 * 4 {
         1
     } else {
-        std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8)
+        std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(1, 8)
     };
     let rows_each = rows.div_ceil(workers).max(1);
     let run = |first: usize, block: &mut [u8]| {
@@ -257,8 +259,16 @@ pub fn garment_metallic(mask: [f32; 4], palettes: &[SurfacePalette; 2]) -> f32 {
         return 0.0;
     }
     let t = mask[1] / (sum + 0.0001);
-    let env_z = lerp1(palettes[0].env_map_adjust[2], palettes[1].env_map_adjust[2], t);
-    let env_w = lerp1(palettes[0].env_map_adjust[3], palettes[1].env_map_adjust[3], t);
+    let env_z = lerp1(
+        palettes[0].env_map_adjust[2],
+        palettes[1].env_map_adjust[2],
+        t,
+    );
+    let env_w = lerp1(
+        palettes[0].env_map_adjust[3],
+        palettes[1].env_map_adjust[3],
+        t,
+    );
     let m_raw = (env_w * mask[2] + env_z).clamp(0.0, 1.0);
     amount * m_raw
 }
@@ -362,7 +372,10 @@ fn shifted_skin(
     let Some(map) = recolour.palette_map else {
         return pixel;
     };
-    let target = hue_pixel_skin(sample_bilinear(map, along, across), &recolour.palettes[palette]);
+    let target = hue_pixel_skin(
+        sample_bilinear(map, along, across),
+        &recolour.palettes[palette],
+    );
     [
         blended(pixel[0], target[0], amount),
         blended(pixel[1], target[1], amount),
@@ -375,14 +388,23 @@ fn shifted_skin(
 /// when `car_paint[3] > 0.0`), blended into the diffuse by the amount the
 /// mask's red and green add up to. A texel whose mask is black, and every
 /// texel when no palette map is in hand, comes back as it went in.
-fn shifted(pixel: [u8; 3], mask: [f32; 4], along: f32, across: f32, recolour: &Recolour) -> [u8; 3] {
+fn shifted(
+    pixel: [u8; 3],
+    mask: [f32; 4],
+    along: f32,
+    across: f32,
+    recolour: &Recolour,
+) -> [u8; 3] {
     let Some((amount, palette)) = weights_f32(mask) else {
         return pixel;
     };
     let Some(map) = recolour.palette_map else {
         return pixel;
     };
-    let mut target = hue_pixel(sample_bilinear(map, along, across), &recolour.palettes[palette]);
+    let mut target = hue_pixel(
+        sample_bilinear(map, along, across),
+        &recolour.palettes[palette],
+    );
     let [p1, p2] = &recolour.palettes;
     if p1.car_paint[3] > 0.0 || p2.car_paint[3] > 0.0 {
         let sum = mask[0] + mask[1];
@@ -458,7 +480,8 @@ pub fn hue_pixel(texel: [f32; 4], palette: &SurfacePalette) -> [f32; 3] {
     let [occlusion, green, blue, alpha] = texel;
     let h = (green * HUE_SCALE + HUE_OFFSET + hue).rem_euclid(1.0);
     let s = ((blue * SATURATION_SCALE).abs().powf(saturation) * (1.0 - saturation)).clamp(0.0, 1.0);
-    let l = brightness + (1.0 - brightness) * contrast * (alpha * LIGHTNESS_SCALE).abs().powf(contrast);
+    let l =
+        brightness + (1.0 - brightness) * contrast * (alpha * LIGHTNESS_SCALE).abs().powf(contrast);
     let occlusion = (occlusion * ((brightness + 1.0) - brightness * occlusion)).clamp(0.0, 1.0);
     hsl_to_rgb(h, s, l * occlusion)
 }
@@ -1435,7 +1458,11 @@ mod tests {
             },
             false,
         );
-        assert!(out_metal.rgba[2] > out_metal.rgba[0], "{:?}", out_metal.rgba);
+        assert!(
+            out_metal.rgba[2] > out_metal.rgba[0],
+            "{:?}",
+            out_metal.rgba
+        );
         assert_eq!(out_metal.rgba[3], 128);
     }
 
@@ -1464,8 +1491,16 @@ mod tests {
             },
             true,
         );
-        assert!(out.rgba[0] > 100, "band 2 metallic_adjust lifts gloss RGB: {:?}", out.rgba);
-        assert!(out.rgba[3] > 100, "band 2 metallic_adjust lifts gloss alpha: {:?}", out.rgba);
+        assert!(
+            out.rgba[0] > 100,
+            "band 2 metallic_adjust lifts gloss RGB: {:?}",
+            out.rgba
+        );
+        assert!(
+            out.rgba[3] > 100,
+            "band 2 metallic_adjust lifts gloss alpha: {:?}",
+            out.rgba
+        );
         let m = garment_metallic([1.0, 0.0, 0.0, 1.0], &[pal, absent()]);
         assert!((m - 0.5).abs() < 1e-4, "garment metallic={m}");
     }
@@ -1486,7 +1521,10 @@ mod tests {
             mips: Vec::new(),
         };
         let out_low = recolour_one(&pixel(0, 0, 0), [pal, absent()], &map, &low_metal);
-        assert_eq!(out_low[0], out_low[1], "no car paint below threshold: {out_low:?}");
+        assert_eq!(
+            out_low[0], out_low[1],
+            "no car paint below threshold: {out_low:?}"
+        );
 
         // Above 0.875 metallic -> full green car paint.
         let high_metal = Decoded {
@@ -1524,7 +1562,10 @@ mod tests {
             ..SurfacePalette::default()
         };
         let rgb_dark = hue_pixel([1.0, RED_HUE as f32 / 255.0, 0.0, 0.0], &dark);
-        assert!(rgb_dark[0] < 0.0, "expected unclamped L < 0.0: {rgb_dark:?}");
+        assert!(
+            rgb_dark[0] < 0.0,
+            "expected unclamped L < 0.0: {rgb_dark:?}"
+        );
     }
 
     #[test]
@@ -1592,7 +1633,10 @@ mod tests {
         let base = [0.98, 0.54, 0.41, 0.53];
         let target = [60u8, 38, 28];
         let (h, s, b, c) = numbers_for_skin(base, target);
-        assert_eq!(b, 0.0, "dark skin fallback should use contrast instead of negative brightness");
+        assert_eq!(
+            b, 0.0,
+            "dark skin fallback should use contrast instead of negative brightness"
+        );
         assert!(c > 0.0 && c < 1.0, "expected contrast in (0, 1), got {c}");
         let pal = SurfacePalette {
             hue: h,

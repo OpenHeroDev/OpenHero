@@ -98,7 +98,10 @@ struct Survey {
 
 fn condition(sv: &mut Survey, c: &[Field], depth: usize) {
     for f in c {
-        add(&mut sv.condition_fields, format!("{:016x} {}", f.id, kind(&f.value)));
+        add(
+            &mut sv.condition_fields,
+            format!("{:016x} {}", f.id, kind(&f.value)),
+        );
     }
     add(&mut sv.logic, s(get(c, OPERATOR)));
     for t in objects(get(c, TERMS)) {
@@ -117,7 +120,10 @@ fn condition(sv: &mut Survey, c: &[Field], depth: usize) {
         if let Value::List(items) = &f.value {
             for i in items {
                 if let Value::Object(inner) = i {
-                    add(&mut sv.nested_conditions, format!("{:016x} depth {}", f.id, depth));
+                    add(
+                        &mut sv.nested_conditions,
+                        format!("{:016x} depth {}", f.id, depth),
+                    );
                     condition(sv, inner, depth + 1);
                 }
             }
@@ -127,8 +133,12 @@ fn condition(sv: &mut Survey, c: &[Field], depth: usize) {
         add(&mut sv.program_lengths, format!("{:03}", prog.len()));
         for t in prog {
             match t {
-                Value::Ref(x) | Value::Ref2(x) if *x < 0x1000 => add(&mut sv.tokens, format!("small {x}")),
-                Value::Ref(x) | Value::Ref2(x) => add(&mut sv.tokens, format!("id high {:04x}", x >> 48)),
+                Value::Ref(x) | Value::Ref2(x) if *x < 0x1000 => {
+                    add(&mut sv.tokens, format!("small {x}"))
+                }
+                Value::Ref(x) | Value::Ref2(x) => {
+                    add(&mut sv.tokens, format!("id high {:04x}", x >> 48))
+                }
                 other => add(&mut sv.tokens, format!("{} value", kind(other))),
             }
         }
@@ -161,7 +171,10 @@ fn main() {
         for (_, ev) in events {
             let Value::Object(ev) = ev else { continue };
             for f in ev {
-                add(&mut sv.event_fields, format!("{:016x} {}", f.id, kind(&f.value)));
+                add(
+                    &mut sv.event_fields,
+                    format!("{:016x} {}", f.id, kind(&f.value)),
+                );
             }
             let name = s(get(ev, HOOK));
             let base = match name.split_once(':') {
@@ -171,10 +184,22 @@ fn main() {
             add(&mut sv.events, base);
             if let Some(Value::Object(tb)) = get(ev, TRIGGER) {
                 for f in tb {
-                    add(&mut sv.trigger_fields, format!("{:016x} {}", f.id, kind(&f.value)));
-                    let e = sv.trigger_values.entry(format!("{:016x}", f.id)).or_default();
+                    add(
+                        &mut sv.trigger_fields,
+                        format!("{:016x} {}", f.id, kind(&f.value)),
+                    );
+                    let e = sv
+                        .trigger_values
+                        .entry(format!("{:016x}", f.id))
+                        .or_default();
                     if e.len() < 16 {
-                        add(e, format!("{:?}", f.value).chars().take(60).collect::<String>());
+                        add(
+                            e,
+                            format!("{:?}", f.value)
+                                .chars()
+                                .take(60)
+                                .collect::<String>(),
+                        );
                     }
                 }
             }
@@ -182,14 +207,20 @@ fn main() {
             add(&mut sv.groups_per_event, format!("{:03}", groups.len()));
             for g in groups {
                 for f in g {
-                    add(&mut sv.group_fields, format!("{:016x} {}", f.id, kind(&f.value)));
+                    add(
+                        &mut sv.group_fields,
+                        format!("{:016x} {}", f.id, kind(&f.value)),
+                    );
                 }
                 if let Some(Value::Object(c)) = get(g, CONDITION) {
                     condition(&mut sv, c, 0);
                 }
                 for b in objects(get(g, BLOCKS)) {
                     for f in b {
-                        add(&mut sv.block_fields, format!("{:016x} {}", f.id, kind(&f.value)));
+                        add(
+                            &mut sv.block_fields,
+                            format!("{:016x} {}", f.id, kind(&f.value)),
+                        );
                     }
                     for c in objects(get(b, COMMANDS)) {
                         let cmd = s(get(c, ACTION));
@@ -199,7 +230,10 @@ fn main() {
                             ex.push(s(get(c, VALUE)).chars().take(70).collect());
                         }
                         for f in c {
-                            add(&mut sv.command_fields, format!("{:016x} {}", f.id, kind(&f.value)));
+                            add(
+                                &mut sv.command_fields,
+                                format!("{:016x} {}", f.id, kind(&f.value)),
+                            );
                             if let Value::Map(m) = &f.value {
                                 for (k, v) in m {
                                     let key = match k {
@@ -208,7 +242,13 @@ fn main() {
                                     };
                                     add(
                                         sv.options_by_command.entry(cmd.clone()).or_default(),
-                                        format!("{:016x}[{}] {} -> {}", f.id, key, kind(k), kind(v)),
+                                        format!(
+                                            "{:016x}[{}] {} -> {}",
+                                            f.id,
+                                            key,
+                                            kind(k),
+                                            kind(v)
+                                        ),
                                     );
                                 }
                             }

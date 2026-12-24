@@ -19,10 +19,10 @@ use fmt_swtor::gom::epp::{self, ActorRole, ProjectileTrajectory, Who};
 use play::{AbilityId, EntityId};
 use swtor_combat_data::abilities::{Ability, AppearanceOrigin};
 use swtor_combat_data::appearance_script::{ClipChoice, Gate, ScriptPlan, Start, weapon_slots};
-use swtor_world::catalog::{InstallSource, PrototypeCatalog};
-use swtor_world::clipset::{Role, Weapon};
 use swtor_combat_data::effect_program::{EffectProgram, Phase};
 use swtor_combat_data::fx::{AppearanceHold, AttachTarget, ParticleTree, ResolvedFx};
+use swtor_world::catalog::{InstallSource, PrototypeCatalog};
+use swtor_world::clipset::{Role, Weapon};
 use swtor_world::sfx::{Repeat, SoundBanks};
 use tor_vfs::Install;
 use viewer::MainCamera;
@@ -30,22 +30,19 @@ use viewer::animated_flipbook::AnimatedFlipbookMaterial;
 use viewer::animated_uv::AnimatedUvMaterial;
 use viewer::animated_vfx::AnimatedVfxMaterial;
 use viewer::state::SharedInstall;
-use viewer_bodies::driven::{
-    Ask, Asks, Bolts, ClipBank, CombatSoundQueue, Driven, PlayerLocked,
-};
+use viewer_bodies::driven::{Ask, Asks, Bolts, ClipBank, CombatSoundQueue, Driven, PlayerLocked};
 use viewer_bodies::held_hits::HeldHits;
 use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_assets};
 use viewer_fx::blaster::BlasterBatchSystem;
 use viewer_fx::distortion::DistortionMaterial;
 use viewer_fx::fx::{
-    FxAppearances, FxAreaWind, FxBeam, FxCameraShake, FxCue, FxCues, FxDecalOverlay,
-    FxDecalShell, FxId, FxInstance, FxLookStops, FxNode, FxParticleSystem, FxProjectorFresnel,
-    FxScripts, FxSoundQueue, FxStops, FxTextureCache, HitPart, ProjectorDecalMaterial,
-    SoftParticleMaterial, caster_action_finished, caster_action_playing, caster_action_started,
-    end_appearances, hue_table, materialize_pending_fx_spawns, mirror_body_ids, push_body_notes,
-    set_ability_scripts, spawn_fx,
-    spawn_weapon_fx, step_decal_shells, step_fx, step_fx_instances, step_particle_systems,
-    step_projector_fresnel, step_scripts, watch_activations,
+    FxAppearances, FxAreaWind, FxBeam, FxCameraShake, FxCue, FxCues, FxDecalOverlay, FxDecalShell,
+    FxId, FxInstance, FxLookStops, FxNode, FxParticleSystem, FxProjectorFresnel, FxScripts,
+    FxSoundQueue, FxStops, FxTextureCache, HitPart, ProjectorDecalMaterial, SoftParticleMaterial,
+    caster_action_finished, caster_action_playing, caster_action_started, end_appearances,
+    hue_table, materialize_pending_fx_spawns, mirror_body_ids, push_body_notes,
+    set_ability_scripts, spawn_fx, spawn_weapon_fx, step_decal_shells, step_fx, step_fx_instances,
+    step_particle_systems, step_projector_fresnel, step_scripts, watch_activations,
 };
 use viewer_fx::fx_budget::FxRelevanceBudget;
 use viewer_fx::projectile_oracle::ProjectileOracle;
@@ -64,9 +61,8 @@ struct LiveEnv {
 fn live_env() -> &'static LiveEnv {
     static ENV: OnceLock<LiveEnv> = OnceLock::new();
     ENV.get_or_init(|| {
-        let root = Install::find().expect(
-            "live SWTOR installation not found (required for compiled-pipeline traces)",
-        );
+        let root = Install::find()
+            .expect("live SWTOR installation not found (required for compiled-pipeline traces)");
         let install = Arc::new(Install::open(&root).expect("open live SWTOR install"));
         let catalog = PrototypeCatalog::with_abilities(&install);
         let sound_banks = SoundBanks::load(&root).expect("load Wwise SoundBanks");
@@ -244,7 +240,10 @@ fn load_ability_plans(
         let script = epp::read(&sf.fields);
         let hold = AppearanceHold {
             known: true,
-            animation: script.actions.iter().any(|p| p.who == Who::Caster && !p.overlay),
+            animation: script
+                .actions
+                .iter()
+                .any(|p| p.who == Who::Caster && !p.overlay),
             projectile: script.effects.iter().any(|o| {
                 o.projectile_speed.is_some_and(|s| s > 0.01)
                     || o.projectile_constant_time.is_some_and(|t| t > 0.0)
@@ -391,7 +390,10 @@ fn tree_contains_do_child_emitter(tree: &ParticleTree) -> bool {
 
 fn tree_contains_emit_fx_spec(tree: &ParticleTree) -> bool {
     (tree.spec.particle_type == ParticleType::FxSpec && tree.spec.emit_fx_spec.is_some())
-        || tree.child.as_deref().is_some_and(tree_contains_emit_fx_spec)
+        || tree
+            .child
+            .as_deref()
+            .is_some_and(tree_contains_emit_fx_spec)
 }
 
 fn tree_contains_alpha_ref_emitter_life(tree: &ParticleTree) -> bool {
@@ -419,7 +421,10 @@ fn trace_1_force_barrier_projector_and_looping_sound() {
 
     let bastion_plan = plans
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case("epp.sith_inquisitor.force_barrier.enduring_bastion.loop"))
+        .find(|p| {
+            p.name
+                .eq_ignore_ascii_case("epp.sith_inquisitor.force_barrier.enduring_bastion.loop")
+        })
         .expect("expected enduring_bastion.loop script plan");
     let bastion_fx = Arc::clone(
         bastion_plan
@@ -481,7 +486,10 @@ fn trace_1_force_barrier_projector_and_looping_sound() {
         let mut q = world.query::<(&FxDecalShell, &FxProjectorFresnel)>();
         q.iter(world).count()
     };
-    assert!(shell_count >= 1, "expected FxDecalShell + FxProjectorFresnel");
+    assert!(
+        shell_count >= 1,
+        "expected FxDecalShell + FxProjectorFresnel"
+    );
 
     let (mat_0, angle1_expected) = {
         let mats = app.world().resource::<Assets<ProjectorDecalMaterial>>();
@@ -570,7 +578,10 @@ fn trace_1_force_barrier_projector_and_looping_sound() {
     let inv_scale_2 = mat_2.world_to_proj.transform_vector3(Vec3::X).length();
     let basis_delta = [Vec3::X, Vec3::Y, Vec3::Z]
         .into_iter()
-        .map(|v| (mat_2.world_to_proj.transform_vector3(v) - mat_0.world_to_proj.transform_vector3(v)).length())
+        .map(|v| {
+            (mat_2.world_to_proj.transform_vector3(v) - mat_0.world_to_proj.transform_vector3(v))
+                .length()
+        })
         .fold(0.0f32, f32::max);
     assert!(
         (local_at_pos2.length() - local_at_origin.length()).abs() < 1e-3,
@@ -699,7 +710,12 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
         .insert(Transform::from_rotation(Quat::from_rotation_x(0.4)));
     let anchor_ent = app
         .world_mut()
-        .spawn((anchor_tf, GlobalTransform::default(), Visibility::Visible, ChildOf(body_ent)))
+        .spawn((
+            anchor_tf,
+            GlobalTransform::default(),
+            Visibility::Visible,
+            ChildOf(body_ent),
+        ))
         .id();
 
     // Propagate initial GlobalTransform so spawn_weapon_fx / step_fx_instances sees live anchor pose.
@@ -745,7 +761,13 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
         let world = app.world_mut();
         let mut q = world.query::<(&FxParticleSystem, &Mesh3d, &Visibility)>();
         q.iter(world)
-            .map(|(ps, mesh, vis)| (ps.particle_count(), mesh.0.clone(), *vis == Visibility::Visible))
+            .map(|(ps, mesh, vis)| {
+                (
+                    ps.particle_count(),
+                    mesh.0.clone(),
+                    *vis == Visibility::Visible,
+                )
+            })
             .collect()
     };
     assert!(
@@ -827,7 +849,10 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
         "play_weapon_melee_righthand_activeloop must resolve Repeat::Forever"
     );
     assert!(
-        has_repeat_forever(&env.sound_banks, swtor_combat_data::combat_audio::SABER_HUM_LOOP),
+        has_repeat_forever(
+            &env.sound_banks,
+            swtor_combat_data::combat_audio::SABER_HUM_LOOP
+        ),
         "SABER_HUM_LOOP must resolve Repeat::Forever"
     );
 
@@ -848,7 +873,12 @@ fn trace_3_particles_trails_and_sub_effects() {
     // Part A: Run abl.jedi_knight.force_leap and abl.trooper.full_auto through AppearanceScript -> FxScripts -> particle_sim.
     let leap_id = ability_id("abl.jedi_knight.force_leap");
     let full_auto_id = ability_id("abl.trooper.full_auto");
-    let leap_plans = load_ability_plans(env, &env.humanoid_table, "abl.jedi_knight.force_leap", "Saber");
+    let leap_plans = load_ability_plans(
+        env,
+        &env.humanoid_table,
+        "abl.jedi_knight.force_leap",
+        "Saber",
+    );
     let fa_plans = load_ability_plans(env, &env.humanoid_table, "abl.trooper.full_auto", "Cannon");
     assert!(!leap_plans.is_empty() && !fa_plans.is_empty());
     set_ability_scripts(leap_id, leap_plans);
@@ -922,10 +952,10 @@ fn trace_3_particles_trails_and_sub_effects() {
     );
 
     // Stop both casts cleanly and verify appearance holds tear down un-timed instances.
-    app.world_mut().resource_mut::<FxStops>().0.extend([
-        (caster_a, Some(leap_id)),
-        (caster_b, Some(full_auto_id)),
-    ]);
+    app.world_mut()
+        .resource_mut::<FxStops>()
+        .0
+        .extend([(caster_a, Some(leap_id)), (caster_b, Some(full_auto_id))]);
     caster_action_finished(caster_a, true);
     caster_action_finished(caster_b, true);
     for _ in 0..10 {
@@ -982,9 +1012,12 @@ fn trace_3_particles_trails_and_sub_effects() {
                 if !seen_fx.insert(key) {
                     continue;
                 }
-                let Some(resolved) =
-                    swtor_combat_data::fx::resolve_with_params(&env.install, &cmd.fx, false, &cmd.params)
-                else {
+                let Some(resolved) = swtor_combat_data::fx::resolve_with_params(
+                    &env.install,
+                    &cmd.fx,
+                    false,
+                    &cmd.params,
+                ) else {
                     continue;
                 };
                 let resolved = Arc::new(resolved);
@@ -1044,7 +1077,9 @@ fn trace_3_particles_trails_and_sub_effects() {
 
     if alpha_ref_sample.is_none() {
         let fx_path = "operations/iokath/boss/scyva/fx_boss_scyva_death_blast";
-        if let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&env.install, fx_path, false, &[]) {
+        if let Some(resolved) =
+            swtor_combat_data::fx::resolve_with_params(&env.install, fx_path, false, &[])
+        {
             alpha_ref_sample = Some((fx_path.to_string(), Arc::new(resolved)));
         }
     }
@@ -1119,7 +1154,10 @@ fn trace_3_particles_trails_and_sub_effects() {
     };
     let remaining_nodes = {
         let world = child_app.world_mut();
-        world.query_filtered::<Entity, With<FxNode>>().iter(world).count()
+        world
+            .query_filtered::<Entity, With<FxNode>>()
+            .iter(world)
+            .count()
     };
     assert_eq!(
         remaining_ps, 0,
@@ -1152,7 +1190,10 @@ fn trace_3_particles_trails_and_sub_effects() {
             .translation = Vec3::new(i as f32 * 0.2, 0.0, 0.0);
         step_app(&mut misc_app, 1.0 / 60.0);
         let world = misc_app.world_mut();
-        let mut q = world.query::<(&FxParticleSystem, Option<&MeshMaterial3d<SoftParticleMaterial>>)>();
+        let mut q = world.query::<(
+            &FxParticleSystem,
+            Option<&MeshMaterial3d<SoftParticleMaterial>>,
+        )>();
         let mut mat_handles = Vec::new();
         for (ps, m) in q.iter(world) {
             trail_max = trail_max.max(ps.trail_count());
@@ -1231,7 +1272,12 @@ fn trace_4_lightning_force_lightning_and_chain() {
 
     let fl_beams: Vec<(Handle<Mesh>, Handle<SoftParticleMaterial>, bool)> = {
         let world = app.world_mut();
-        let mut q = world.query::<(&FxBeam, &Mesh3d, &MeshMaterial3d<SoftParticleMaterial>, &Visibility)>();
+        let mut q = world.query::<(
+            &FxBeam,
+            &Mesh3d,
+            &MeshMaterial3d<SoftParticleMaterial>,
+            &Visibility,
+        )>();
         q.iter(world)
             .map(|(_, mesh, mat, vis)| (mesh.0.clone(), mat.0.clone(), *vis == Visibility::Visible))
             .collect()
@@ -1284,9 +1330,9 @@ fn trace_4_lightning_force_lightning_and_chain() {
         .map(|s| s.start_event.clone())
         .collect();
     assert!(
-        fl_sounds
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case("Play_ability_sithinquisitor_forcelightning_casterloop")),
+        fl_sounds.iter().any(
+            |e| e.eq_ignore_ascii_case("Play_ability_sithinquisitor_forcelightning_casterloop")
+        ),
         "expected Force Lightning caster loop sound in FxSoundQueue, got {fl_sounds:?}"
     );
     assert!(
@@ -1297,9 +1343,9 @@ fn trace_4_lightning_force_lightning_and_chain() {
         "Force Lightning caster loop must resolve Repeat::Forever"
     );
     assert!(
-        fl_sounds
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case("Play_ability_sithinquisitor_forcelightning_targetloop")),
+        fl_sounds.iter().any(
+            |e| e.eq_ignore_ascii_case("Play_ability_sithinquisitor_forcelightning_targetloop")
+        ),
         "expected Force Lightning target loop sound in FxSoundQueue, got {fl_sounds:?}"
     );
     assert!(
@@ -1328,9 +1374,9 @@ fn trace_4_lightning_force_lightning_and_chain() {
         .map(|s| s.stop_event.clone())
         .collect();
     assert!(
-        stop_events
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case("Stop_ability_sithinquisitor_forcelightning_casterloop")),
+        stop_events.iter().any(
+            |e| e.eq_ignore_ascii_case("Stop_ability_sithinquisitor_forcelightning_casterloop")
+        ),
         "expected Stop_ability_sithinquisitor_forcelightning_casterloop on end, got {stop_events:?}"
     );
 
@@ -1398,11 +1444,7 @@ fn trace_5_creature_ability_fallback_and_fx() {
         body_type_set(&env.install, clip_names, "acklay")
             .expect("build live acklay creature AnimationSet"),
     );
-    let creature_table = creature_set
-        .actions
-        .as_deref()
-        .cloned()
-        .unwrap_or_default();
+    let creature_table = creature_set.actions.as_deref().cloned().unwrap_or_default();
 
     // Find a live creature NPC (acklay or beast) and/or a live ability from PrototypeCatalog
     // that lacks a clip matching the creature's AnimationSet and has no arena_role.
@@ -1464,7 +1506,13 @@ fn trace_5_creature_ability_fallback_and_fx() {
     spawn_actor(&mut app, creature_id, Vec3::ZERO);
     spawn_actor(&mut app, target_id, Vec3::new(0.0, 0.0, 2.5));
 
-    let mut driven = Driven::new(&mut bank, &env.install, &creature_set, Weapon::Unarmed, 5001);
+    let mut driven = Driven::new(
+        &mut bank,
+        &env.install,
+        &creature_set,
+        Weapon::Unarmed,
+        5001,
+    );
     assert!(
         driven.sets().creature,
         "acklay AnimationSet must be classified as creature"
@@ -1504,8 +1552,7 @@ fn trace_5_creature_ability_fallback_and_fx() {
     let chosen_clip = driven.ability_clip.as_deref().unwrap().to_string();
     assert!(
         chosen_clip.starts_with(
-            attack_clip_expected
-                .trim_end_matches(|c: char| c.is_ascii_digit() || c == '_')
+            attack_clip_expected.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_')
         ),
         "expected Role::Attack family around {attack_clip_expected}, got {chosen_clip}"
     );
@@ -1526,13 +1573,20 @@ fn trace_5_creature_ability_fallback_and_fx() {
             &env.install,
             &creature_set,
         );
-        if driven.pose.as_ref().is_some_and(|p| p.full.is_some() || p.upper.is_some()) {
+        if driven
+            .pose
+            .as_ref()
+            .is_some_and(|p| p.full.is_some() || p.upper.is_some())
+        {
             anim_started = true;
         }
         push_body_notes(creature_id, &[0, 12, 18, 64, 65]);
         step_app(&mut app, 1.0 / 60.0);
     }
-    assert!(anim_started, "Driven::step must drive an active attack pose");
+    assert!(
+        anim_started,
+        "Driven::step must drive an active attack pose"
+    );
 
     let inst_count = {
         let world = app.world_mut();
@@ -1584,7 +1638,11 @@ fn trace_6_humanoid_roll_dodge_clips() {
                 || l.starts_with("ev_")
         })
         .collect();
-    eprintln!("[trace 6] bfnnew roll/dodge matching clips ({}): {:?}", matching.len(), matching);
+    eprintln!(
+        "[trace 6] bfnnew roll/dodge matching clips ({}): {:?}",
+        matching.len(),
+        matching
+    );
     for w in Weapon::ALL {
         for dir in [
             viewer_bodies::action_anim::RollDir::Forward,
@@ -1600,8 +1658,8 @@ fn trace_6_humanoid_roll_dodge_clips() {
             );
         }
     }
-    let set = body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew")
-        .expect("bfnnew set");
+    let set =
+        body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew").expect("bfnnew set");
     for w in Weapon::ALL {
         let picked = viewer_bodies::action_anim::find_dodge_clip(
             &clips,
@@ -1621,15 +1679,21 @@ fn trace_7_blaster_combat_pipeline() {
 
     // Verify audio_weapon_ranged_fireright_normal.fxspec Wwise sound name in live .tor
     let audio_fx_path = "audio_weapon_ranged_fireright_normal";
-    if let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&env.install, audio_fx_path, false, &[]) {
+    if let Some(resolved) =
+        swtor_combat_data::fx::resolve_with_params(&env.install, audio_fx_path, false, &[])
+    {
         eprintln!(
             "[trace 7] audio_weapon_ranged_fireright_normal sounds: {:?}",
-            resolved.sounds.iter().map(|s| &s.audio_start_event).collect::<Vec<_>>()
+            resolved
+                .sounds
+                .iter()
+                .map(|s| &s.audio_start_event)
+                .collect::<Vec<_>>()
         );
     }
 
-    let set = body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew")
-        .expect("bfnnew set");
+    let set =
+        body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew").expect("bfnnew set");
     let mut bank = ClipBank::default();
 
     // 1. Verify multi-event RIGHT_WEAPON_FIRE extraction and crisp AAM flags/blends
@@ -1640,7 +1704,10 @@ fn trace_7_blaster_combat_pipeline() {
         .humanoid_table
         .find("RangeFireRapid", Some("pistol"))
         .expect("RangeFireRapid in am_humanoid.xml");
-    assert!(!rapid_entry.full_body, "RangeFireRapid must not be fullBody");
+    assert!(
+        !rapid_entry.full_body,
+        "RangeFireRapid must not be fullBody"
+    );
     assert!(!rapid_entry.locked, "RangeFireRapid must not be locked");
     eprintln!(
         "[trace 7] RangeFireRapid: full_body={}, locked={}, blend_in={:?}, blend_out={:?}",
@@ -1672,7 +1739,9 @@ fn trace_7_blaster_combat_pipeline() {
 
     let muzzle_ent = app
         .world_mut()
-        .spawn(GlobalTransform::from(Transform::from_translation(muzzle_pos)))
+        .spawn(GlobalTransform::from(Transform::from_translation(
+            muzzle_pos,
+        )))
         .id();
     let caster_ent = app
         .world_mut()
@@ -1708,19 +1777,22 @@ fn trace_7_blaster_combat_pipeline() {
         panic!("ability containing {needle:?} not found under {prefixes:?}");
     };
     let abilities = [
-        (find_abl(&["abl.flurry.", "abl.smuggler."], "flurry_of_bolts"), "pistol"),
+        (
+            find_abl(&["abl.flurry.", "abl.smuggler."], "flurry_of_bolts"),
+            "pistol",
+        ),
         (find_abl(&["abl.trooper."], "hammer_shot"), "rifle"),
         (find_abl(&["abl.smuggler."], "charged_burst"), "pistol"),
-        (find_abl(&["abl.trooper.", "abl.bounty_hunter."], "full_auto"), "rifle"),
+        (
+            find_abl(&["abl.trooper.", "abl.bounty_hunter."], "full_auto"),
+            "rifle",
+        ),
     ];
 
     for (idx, (abl_fqn, weapon_str)) in abilities.iter().enumerate() {
         let abl = ability_id(abl_fqn);
         let plans = load_ability_plans(env, &env.humanoid_table, abl_fqn, weapon_str);
-        assert!(
-            !plans.is_empty(),
-            "expected live ScriptPlans for {abl_fqn}"
-        );
+        assert!(!plans.is_empty(), "expected live ScriptPlans for {abl_fqn}");
         let launches_epp = plans.iter().any(|p| {
             p.start == Start::Use
                 && p.script
@@ -1892,7 +1964,11 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
             reach = reach.max(far);
             // The hilt's small flare is not part of the blade.
             if far > 0.3 {
-                centres.push(Vec3::from(bevy::camera::primitives::MeshAabb::compute_aabb(mesh).unwrap().center));
+                centres.push(Vec3::from(
+                    bevy::camera::primitives::MeshAabb::compute_aabb(mesh)
+                        .unwrap()
+                        .center,
+                ));
             }
         }
         (reach, centres)
@@ -1904,11 +1980,17 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
         "[trace 8] blade {full:.2} m; lit at once {early:.2} m and igniting {igniting:.2} m after 4 frames; centres {centres:?}"
     );
     assert!(full > 0.6);
-    assert!(early > full * 0.9, "the blade is not whole at once: {early} of {full}");
+    assert!(
+        early > full * 0.9,
+        "the blade is not whole at once: {early} of {full}"
+    );
     assert!(igniting < full * 0.9, "the ignition is skipped");
     assert!(centres.len() >= 2, "core and glow");
     for c in &centres {
-        assert!(c.distance(centres[0]) < 0.02, "core and glow sort apart: {centres:?}");
+        assert!(
+            c.distance(centres[0]) < 0.02,
+            "core and glow sort apart: {centres:?}"
+        );
     }
 }
 
@@ -1926,14 +2008,12 @@ fn trace_9_the_landing_shuttle_rests_as_the_parked_one() {
         let who = EntityId(9001);
         let actor = spawn_actor(&mut app, who, at);
         app.world_mut().entity_mut(actor).insert(
-            Transform::from_translation(at)
-                .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
+            Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw.to_radians())),
         );
         step_app(&mut app, 1.0 / 60.0);
         let spec = swtor_combat_data::fx::resolve(&env.install, &format!("{dir}/{fx}"), false)
             .unwrap_or_else(|| panic!("{fx}"));
-        let id =
-            viewer_bodies::fx::spawn_actor_fx(&mut app.world_mut().commands(), spec, who);
+        let id = viewer_bodies::fx::spawn_actor_fx(&mut app.world_mut().commands(), spec, who);
         app.world_mut().flush();
         for _ in 0..(seconds * 60.0) as usize {
             step_app(&mut app, 1.0 / 60.0);
@@ -1958,9 +2038,18 @@ fn trace_9_the_landing_shuttle_rests_as_the_parked_one() {
         f.x.atan2(f.z).to_degrees()
     };
     let tilt = |q: Quat| (q * Vec3::Y).angle_between(Vec3::Y).to_degrees();
-    eprintln!("[trace 9] parked at {park_at:.2?}, heading {:.1}, tilt {:.1}", heading(park), tilt(park));
+    eprintln!(
+        "[trace 9] parked at {park_at:.2?}, heading {:.1}, tilt {:.1}",
+        heading(park),
+        tilt(park)
+    );
     for seconds in [4.0, 8.0, 10.0, 12.0] {
-        let (at, turn) = ship(approach, Vec3::new(185.88, -8.96, -45.05), 93.0 + 13.25, seconds);
+        let (at, turn) = ship(
+            approach,
+            Vec3::new(185.88, -8.96, -45.05),
+            93.0 + 13.25,
+            seconds,
+        );
         eprintln!(
             "[trace 9] landing after {seconds} s at {at:.2?}, heading {:.1}, tilt {:.1}",
             heading(turn),
@@ -1985,8 +2074,15 @@ fn trace_10_no_finished_attack_leaves_an_effect() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
     let classes = [
-        "sith_inquisitor", "sith_warrior", "bounty_hunter", "agent", "jedi_knight",
-        "jedi_consular", "smuggler", "trooper", "flurry",
+        "sith_inquisitor",
+        "sith_warrior",
+        "bounty_hunter",
+        "agent",
+        "jedi_knight",
+        "jedi_consular",
+        "smuggler",
+        "trooper",
+        "flurry",
     ];
     let mut names: Vec<String> = Vec::new();
     for class in classes {
@@ -2062,7 +2158,11 @@ fn trace_10_no_finished_attack_leaves_an_effect() {
                 .iter()
                 .find(|(c, t, ..)| *c == inst.caster_id() || *t == inst.caster_id())
                 .map_or("?", |c| c.3.as_str());
-            left.push(format!("{name}: {} age {:.1}", inst.spec_name(), inst.age()));
+            left.push(format!(
+                "{name}: {} age {:.1}",
+                inst.spec_name(),
+                inst.age()
+            ));
         }
         let mut shown = world
             .query_filtered::<(Entity, &GlobalTransform, &Visibility), (With<FxNode>, With<Mesh3d>)>();
@@ -2078,11 +2178,17 @@ fn trace_10_no_finished_attack_leaves_an_effect() {
                 .map(|c| c.name().shortname().to_string())
                 .filter(|n| n.contains("Fx") || n.contains("Material") || n == "ChildOf")
                 .collect();
-            let near = &casters[((at.x / 2.0).round().clamp(0.0, 9.0) as usize).min(casters.len() - 1)].3;
-            left.push(format!("batch {batch} at {at:.1?} (column of {near}): {parts:?}"));
+            let near =
+                &casters[((at.x / 2.0).round().clamp(0.0, 9.0) as usize).min(casters.len() - 1)].3;
+            left.push(format!(
+                "batch {batch} at {at:.1?} (column of {near}): {parts:?}"
+            ));
         }
     }
-    eprintln!("[trace 10] {used} abilities used, {} effects left", left.len());
+    eprintln!(
+        "[trace 10] {used} abilities used, {} effects left",
+        left.len()
+    );
     for l in &left {
         eprintln!("[trace 10]   {l}");
     }

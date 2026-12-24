@@ -291,14 +291,23 @@ fn runtime_enemy_and_friend_conditions_gate_aura_application() {
     w.apply_aura(ME, ally, &enemy_only);
     w.apply_aura(ME, ME, &enemy_only);
     assert!(w.auras_on(FOE).any(|a| a.def.id == ability("t.enemy_only")));
-    assert!(!w.auras_on(ally).any(|a| a.def.id == ability("t.enemy_only")));
+    assert!(
+        !w.auras_on(ally)
+            .any(|a| a.def.id == ability("t.enemy_only"))
+    );
     assert!(!w.auras_on(ME).any(|a| a.def.id == ability("t.enemy_only")));
 
     w.apply_aura(ME, FOE, &friend_only);
     w.apply_aura(ME, ally, &friend_only);
     w.apply_aura(ME, ME, &friend_only);
-    assert!(!w.auras_on(FOE).any(|a| a.def.id == ability("t.friend_only")));
-    assert!(w.auras_on(ally).any(|a| a.def.id == ability("t.friend_only")));
+    assert!(
+        !w.auras_on(FOE)
+            .any(|a| a.def.id == ability("t.friend_only"))
+    );
+    assert!(
+        w.auras_on(ally)
+            .any(|a| a.def.id == ability("t.friend_only"))
+    );
     assert!(w.auras_on(ME).any(|a| a.def.id == ability("t.friend_only")));
 }
 
@@ -317,8 +326,14 @@ fn pacify_blocks_weapon_attacks_but_allows_force_and_tech() {
     pacify.positive = false;
     w.apply_aura(FOE, ME, &pacify);
 
-    assert_eq!(w.check(ME, ability("t.melee"), Some(FOE)), Err(Refusal::Silenced));
-    assert_eq!(w.check(ME, ability("t.ranged"), Some(FOE)), Err(Refusal::Silenced));
+    assert_eq!(
+        w.check(ME, ability("t.melee"), Some(FOE)),
+        Err(Refusal::Silenced)
+    );
+    assert_eq!(
+        w.check(ME, ability("t.ranged"), Some(FOE)),
+        Err(Refusal::Silenced)
+    );
     assert_eq!(w.check(ME, ability("t.force"), Some(FOE)), Ok(()));
 }
 
@@ -338,8 +353,14 @@ fn ability_lockout_aura_locks_matching_abilities_and_tags() {
     lock.positive = false;
     w.apply_aura(FOE, ME, &lock);
 
-    assert_eq!(w.check(ME, ability("t.locked_id"), Some(FOE)), Err(Refusal::Locked));
-    assert_eq!(w.check(ME, ability("t.locked_tag"), Some(FOE)), Err(Refusal::Locked));
+    assert_eq!(
+        w.check(ME, ability("t.locked_id"), Some(FOE)),
+        Err(Refusal::Locked)
+    );
+    assert_eq!(
+        w.check(ME, ability("t.locked_tag"), Some(FOE)),
+        Err(Refusal::Locked)
+    );
     assert_eq!(w.check(ME, ability("t.free"), Some(FOE)), Ok(()));
 }
 
@@ -538,7 +559,10 @@ fn resolve_grace_and_drain_rates() {
     assert_eq!(w.unit(ME).unwrap().resolve, resolve_bar::FULL);
     run(&mut w, 2_000);
     let after_grace = w.unit(ME).unwrap().resolve;
-    assert!(after_grace < resolve_bar::FULL, "white bar drains after the grace");
+    assert!(
+        after_grace < resolve_bar::FULL,
+        "white bar drains after the grace"
+    );
     run(&mut w, 2_000);
     assert_eq!(after_grace - w.unit(ME).unwrap().resolve, 200);
     // Overflow past full extends the white bar.
@@ -587,7 +611,11 @@ fn knockback_grants_resolve_and_knockdown_lands() {
     let mut w = world(vec![strike("t.push_use", 0, vec![on_target(push)])]);
     w.units[1].staggerable = false;
     let events = use_(&mut w, ME, "t.push_use");
-    assert!(!events.iter().any(|e| matches!(e, Event::KnockedDown { .. })));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::KnockedDown { .. }))
+    );
     assert_eq!(w.unit(FOE).unwrap().position, [0, 300, 0]);
     assert_eq!(w.unit(FOE).unwrap().resolve, 0);
 }
@@ -646,7 +674,7 @@ fn a_dot_ticks_on_its_rate_with_its_stacks() {
         heal: false,
         attack: Attack::Melee,
         damage_type: DamageType::Internal,
-                can_crit: false,
+        can_crit: false,
         lifesteal: 0,
         max_health_share: 0,
     });
@@ -699,7 +727,7 @@ fn a_hot_tick_can_critical() {
         heal: true,
         attack: Attack::Force,
         damage_type: DamageType::Internal,
-                can_crit: true,
+        can_crit: true,
         lifesteal: 0,
         max_health_share: 0,
     });
@@ -768,7 +796,7 @@ fn runtime_target_condition_recheck() {
         heal: false,
         attack: Attack::Melee,
         damage_type: DamageType::Internal,
-                can_crit: false,
+        can_crit: false,
         lifesteal: 0,
         max_health_share: 0,
     });
@@ -1023,7 +1051,7 @@ fn a_timer_reaction_runs_only_when_the_aura_runs_its_time() {
             heal: false,
             attack: Attack::Tech,
             damage_type: DamageType::Elemental,
-                        can_crit: false,
+            can_crit: false,
             lifesteal: 0,
             max_health_share: 0,
         })],
@@ -1713,12 +1741,26 @@ fn silence_blocks_non_exempt_abilities() {
     use_(&mut w, FOE, "t.cast");
     assert!(w.unit(FOE).unwrap().caster.activating.is_some());
     let events = use_(&mut w, ME, "t.hush_it");
-    assert!(events.iter().any(|e| matches!(e, Event::Silenced { who, .. } if *who == FOE)));
-    assert!(events.iter().any(|e| matches!(e, Event::CastBroken { by, .. } if *by == FOE)));
-    assert_eq!(w.check(FOE, ability("t.poke"), Some(ME)), Err(Refusal::Silenced));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Silenced { who, .. } if *who == FOE))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::CastBroken { by, .. } if *by == FOE))
+    );
+    assert_eq!(
+        w.check(FOE, ability("t.poke"), Some(ME)),
+        Err(Refusal::Silenced)
+    );
     assert!(w.check(FOE, ability("t.barrier"), Some(ME)).is_ok());
     run(&mut w, 2_000);
-    assert!(w.check(FOE, ability("t.poke"), Some(ME)).is_ok(), "the silence ran out");
+    assert!(
+        w.check(FOE, ability("t.poke"), Some(ME)).is_ok(),
+        "the silence ran out"
+    );
 }
 
 #[test]
@@ -1727,7 +1769,10 @@ fn a_grounded_ability_waits_for_the_ground() {
     kick.flags.requires_grounded = true;
     let mut w = world(vec![kick, strike("t.poke", 100, vec![])]);
     w.unit_mut(ME).unwrap().airborne = true;
-    assert_eq!(w.check(ME, ability("t.kick"), Some(FOE)), Err(Refusal::NotGrounded));
+    assert_eq!(
+        w.check(ME, ability("t.kick"), Some(FOE)),
+        Err(Refusal::NotGrounded)
+    );
     assert!(w.check(ME, ability("t.poke"), Some(FOE)).is_ok());
     w.unit_mut(ME).unwrap().airborne = false;
     assert!(w.check(ME, ability("t.kick"), Some(FOE)).is_ok());
@@ -1735,8 +1780,16 @@ fn a_grounded_ability_waits_for_the_ground() {
 
 #[test]
 fn a_modal_group_keeps_one_toggle_on() {
-    let mut a = strike("t.form_a", 0, vec![on_self(AuraDef::new(ability("t.form_a"), aura::PERMANENT))]);
-    let mut b = strike("t.form_b", 0, vec![on_self(AuraDef::new(ability("t.form_b"), aura::PERMANENT))]);
+    let mut a = strike(
+        "t.form_a",
+        0,
+        vec![on_self(AuraDef::new(ability("t.form_a"), aura::PERMANENT))],
+    );
+    let mut b = strike(
+        "t.form_b",
+        0,
+        vec![on_self(AuraDef::new(ability("t.form_b"), aura::PERMANENT))],
+    );
     a.flags.modal_group = Some(7);
     b.flags.modal_group = Some(7);
     let mut w = world(vec![a, b]);
@@ -1746,14 +1799,21 @@ fn a_modal_group_keeps_one_toggle_on() {
     use_(&mut w, ME, "t.form_b");
     assert!(on(&w, "t.form_b") && !on(&w, "t.form_a"), "B replaces A");
     use_(&mut w, ME, "t.form_b");
-    assert!(!on(&w, "t.form_b") && !on(&w, "t.form_a"), "B again turns it off");
+    assert!(
+        !on(&w, "t.form_b") && !on(&w, "t.form_a"),
+        "B again turns it off"
+    );
     use_(&mut w, ME, "t.form_b");
     assert!(on(&w, "t.form_b"), "and on again");
 }
 
 #[test]
 fn a_cast_modal_toggle_comes_off_at_once() {
-    let mut scope = strike("t.scope", 0, vec![on_self(AuraDef::new(ability("t.scope"), aura::PERMANENT))]);
+    let mut scope = strike(
+        "t.scope",
+        0,
+        vec![on_self(AuraDef::new(ability("t.scope"), aura::PERMANENT))],
+    );
     scope.activation = Some(Activation::Cast { ms: 1_800 });
     scope.flags.modal_group = Some(9);
     let mut w = world(vec![scope]);
@@ -1763,7 +1823,10 @@ fn a_cast_modal_toggle_comes_off_at_once() {
     assert!(on(&w), "on after its cast");
     use_(&mut w, ME, "t.scope");
     assert!(!on(&w), "off at once");
-    assert!(w.unit(ME).unwrap().caster.activating.is_none(), "no cast bar");
+    assert!(
+        w.unit(ME).unwrap().caster.activating.is_none(),
+        "no cast bar"
+    );
     run(&mut w, 2_000);
     assert!(!on(&w), "and it stays off");
 }
@@ -1772,15 +1835,28 @@ fn a_cast_modal_toggle_comes_off_at_once() {
 fn abl_breaks_stealth_flag() {
     let mut probe = strike("t.probe", 0, vec![]);
     probe.flags.breaks_stealth = true;
-    let mut w = world(vec![probe, strike("t.dart", 0, vec![]), strike("t.stab", 100, vec![])]);
+    let mut w = world(vec![
+        probe,
+        strike("t.dart", 0, vec![]),
+        strike("t.stab", 100, vec![]),
+    ]);
     w.set_stealth(ME, true);
     use_(&mut w, ME, "t.dart");
-    assert!(w.unit(ME).unwrap().stealthed, "an unmarked harmless ability keeps stealth");
+    assert!(
+        w.unit(ME).unwrap().stealthed,
+        "an unmarked harmless ability keeps stealth"
+    );
     use_(&mut w, ME, "t.probe");
-    assert!(!w.unit(ME).unwrap().stealthed, "a marked ability ends it, even with no damage");
+    assert!(
+        !w.unit(ME).unwrap().stealthed,
+        "a marked ability ends it, even with no damage"
+    );
     w.set_stealth(ME, true);
     use_(&mut w, ME, "t.stab");
-    assert!(!w.unit(ME).unwrap().stealthed, "a damaging attack ends it too");
+    assert!(
+        !w.unit(ME).unwrap().stealthed,
+        "a damaging attack ends it too"
+    );
 }
 
 #[test]
@@ -1805,7 +1881,11 @@ fn an_enemy_notices_a_stealthed_player_only_by_detection() {
         foe.position = [0, 400, 0];
         foe.facing_deg = 180;
         foe.toughness = 3;
-        foe.brain = Some(crate::ai::Brain::new([0, 400, 0], vec![ability("t.poke")], 2_000));
+        foe.brain = Some(crate::ai::Brain::new(
+            [0, 400, 0],
+            vec![ability("t.poke")],
+            2_000,
+        ));
     }
     let mut hide = AuraDef::new(ability("t.stealth"), aura::PERMANENT);
     hide.stealth = true;
@@ -1813,11 +1893,19 @@ fn an_enemy_notices_a_stealthed_player_only_by_detection() {
     w.set_stealth(ME, true);
     w.apply_aura(ME, ME, &hide);
     run(&mut w, 500);
-    assert_eq!(w.unit(FOE).unwrap().target, None, "4 m away, a class stealth hides");
+    assert_eq!(
+        w.unit(FOE).unwrap().target,
+        None,
+        "4 m away, a class stealth hides"
+    );
     w.unit_mut(ME).unwrap().position = [0, 320, 0];
     // The next detection check comes within half a second.
     run(&mut w, 500);
-    assert_eq!(w.unit(FOE).unwrap().target, Some(ME), "within 1 m it is seen");
+    assert_eq!(
+        w.unit(FOE).unwrap().target,
+        Some(ME),
+        "within 1 m it is seen"
+    );
 }
 
 #[test]
@@ -1829,7 +1917,11 @@ fn a_half_seen_stealthed_player_makes_an_enemy_suspicious() {
         foe.position = [0, 400, 0];
         foe.facing_deg = 90;
         foe.toughness = 3;
-        foe.brain = Some(crate::ai::Brain::new([0, 400, 0], vec![ability("t.poke")], 2_000));
+        foe.brain = Some(crate::ai::Brain::new(
+            [0, 400, 0],
+            vec![ability("t.poke")],
+            2_000,
+        ));
     }
     // 4 m to the enemy's side gives a score of 20; facing it, 75. Eight
     // stealth levels take 40 off: 35 is suspicious but not seen.
@@ -1847,7 +1939,10 @@ fn a_half_seen_stealthed_player_makes_an_enemy_suspicious() {
         events.extend(w.events.drain(..));
     }
     let foe = w.unit(FOE).unwrap();
-    assert_eq!(foe.target, None, "a score of 35 does not give the player away");
+    assert_eq!(
+        foe.target, None,
+        "a score of 35 does not give the player away"
+    );
     assert_eq!(foe.brain.as_ref().unwrap().suspect, Some(ME));
     assert_eq!(foe.facing_deg, 180, "it watches the player");
     assert_eq!(
@@ -1913,7 +2008,7 @@ fn a_dot_reads_its_abilitys_talents_at_each_tick() {
         heal: false,
         attack: Attack::Tech,
         damage_type: DamageType::Elemental,
-                can_crit: false,
+        can_crit: false,
         lifesteal: 0,
         max_health_share: 0,
     });
@@ -2142,10 +2237,7 @@ fn a_tick_reaction_builds_charges_on_named_ticks() {
             every: 0,
             checks: vec![Check::TickNumber(n)],
             to: Whom::Wearer,
-            deeds: vec![Deed::Charges {
-                tags: vec![],
-                n: 1,
-            }],
+            deeds: vec![Deed::Charges { tags: vec![], n: 1 }],
         });
     }
     let mut w = world(vec![]);
@@ -2185,7 +2277,10 @@ fn if_charges_matches_its_exact_count() {
         every: 0,
         checks: vec![Check::Charges(2)],
         to: Whom::Wearer,
-        deeds: vec![Deed::Apply(Box::new(AuraDef::new(ability("t.high"), 5_000)))],
+        deeds: vec![Deed::Apply(Box::new(AuraDef::new(
+            ability("t.high"),
+            5_000,
+        )))],
     });
     let mut w = world(vec![]);
     w.apply_aura(ME, ME, &base);

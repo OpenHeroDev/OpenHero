@@ -328,9 +328,7 @@ impl Rig {
     ) -> bool {
         match self.mode {
             Mode::Classic => moving,
-            Mode::Action => {
-                !free_orbit_ooc || in_combat || weapon_drawn || combat_action_pressed
-            }
+            Mode::Action => !free_orbit_ooc || in_combat || weapon_drawn || combat_action_pressed,
         }
     }
 }

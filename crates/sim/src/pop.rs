@@ -128,11 +128,7 @@ impl SeatRegistry {
         if self.occupants.len() != seat_positions.len() {
             self.reset(seat_positions.len());
         }
-        if let Some(existing) = self
-            .occupants
-            .iter()
-            .position(|o| *o == Some(occupant_key))
-        {
+        if let Some(existing) = self.occupants.iter().position(|o| *o == Some(occupant_key)) {
             return Some(existing);
         }
         let mut best: Option<(usize, f32)> = None;
@@ -316,13 +312,25 @@ mod tests {
         world.units.push(mob);
 
         // FriendlyPop hits Mob for ~6000; Mob stays clamped at 50% (5000).
-        world.step(&[(EntityId(10), Intent::Use { ability: strike, aim: Aim::Target(EntityId(20)) })]);
+        world.step(&[(
+            EntityId(10),
+            Intent::Use {
+                ability: strike,
+                aim: Aim::Target(EntityId(20)),
+            },
+        )]);
         let mob_after_friendly = world.unit(EntityId(20)).unwrap();
         assert_eq!(mob_after_friendly.hp, 5_000);
         assert!(!mob_after_friendly.engaged_by_player);
 
         // Player hits Mob: engaged_by_player flips true and Mob can drop below 50%.
-        world.step(&[(EntityId(1), Intent::Use { ability: strike, aim: Aim::Target(EntityId(20)) })]);
+        world.step(&[(
+            EntityId(1),
+            Intent::Use {
+                ability: strike,
+                aim: Aim::Target(EntityId(20)),
+            },
+        )]);
         let mob_after_player = world.unit(EntityId(20)).unwrap();
         assert!(mob_after_player.engaged_by_player);
         assert_eq!(mob_after_player.hp, 0);
@@ -479,11 +487,15 @@ mod tests {
         world.abilities.push(debuff);
 
         let heal_id = AbilityId(8004);
-        let mut heal = AbilityDef::healing(heal_id, crate::Heal {
-            coefficient: 1.0,
-            share: (0.1, 0.1),
-            standard_health: 500.0,
-        }, 3_000);
+        let mut heal = AbilityDef::healing(
+            heal_id,
+            crate::Heal {
+                coefficient: 1.0,
+                share: (0.1, 0.1),
+                standard_health: 500.0,
+            },
+            3_000,
+        );
         heal.cooldown = 0;
         world.abilities.push(heal);
 
@@ -580,17 +592,29 @@ mod tests {
     fn seat_registry_claims_exclusively_and_releases() {
         let seats = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
         let mut reg = SeatRegistry::default();
-        assert_eq!(reg.claim_nearest_free(101, [0.5, 0.0, 0.0], &seats, 100.0), Some(0));
+        assert_eq!(
+            reg.claim_nearest_free(101, [0.5, 0.0, 0.0], &seats, 100.0),
+            Some(0)
+        );
         assert!(reg.is_claimed(0));
         // Second NPC cannot claim seat 0; gets seat 1 instead.
-        assert_eq!(reg.claim_nearest_free(102, [0.5, 0.0, 0.0], &seats, 100.0), Some(1));
+        assert_eq!(
+            reg.claim_nearest_free(102, [0.5, 0.0, 0.0], &seats, 100.0),
+            Some(1)
+        );
         assert!(reg.is_claimed(1));
         // Third NPC gets None when all seats are claimed.
-        assert_eq!(reg.claim_nearest_free(103, [2.0, 0.0, 0.0], &seats, 100.0), None);
+        assert_eq!(
+            reg.claim_nearest_free(103, [2.0, 0.0, 0.0], &seats, 100.0),
+            None
+        );
         // Releasing NPC 101 frees seat 0 for NPC 103.
         reg.release_by_occupant(101);
         assert!(!reg.is_claimed(0));
-        assert_eq!(reg.claim_nearest_free(103, [0.1, 0.0, 0.0], &seats, 100.0), Some(0));
+        assert_eq!(
+            reg.claim_nearest_free(103, [0.1, 0.0, 0.0], &seats, 100.0),
+            Some(0)
+        );
     }
 
     #[test]

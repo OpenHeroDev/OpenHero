@@ -70,7 +70,9 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         "getsAbilityCastTime" => Value::Number(ab().map_or(0.0, |a| a.cast_time)),
         "getsAbilityChannelingTime" => Value::Number(ab().map_or(0.0, |a| a.channel_time)),
         "getsAbilityCooldownDuration" => Value::Number(ab().map_or(0.0, |a| a.cooldown)),
-        "getsAbilityCooldownChargeDuration" => Value::Number(ab().map_or(0.0, |a| a.cooldown_charge)),
+        "getsAbilityCooldownChargeDuration" => {
+            Value::Number(ab().map_or(0.0, |a| a.cooldown_charge))
+        }
         "getsAbilityGlobalCooldownDuration" => Value::Number(ab().map_or(0.0, |a| a.gcd)),
         "getsAbilityRangeMin" => Value::Number(ab().map_or(0.0, |a| a.range_min)),
         "getsAbilityRangeMax" => Value::Number(ab().map_or(0.0, |a| a.range_max)),
@@ -117,17 +119,17 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
                 Value::List(vec![
                     id_val.clone(),
                     id_val,
-                    Value::Number(0.0),              // range state
-                    Value::Bool(false),              // isInUse
-                    Value::Number(timer_id),         // timerID
-                    Value::Number(charge_timer_id),  // timerChargeID
-                    Value::Number(0.0),              // quantity
-                    Value::Number(0.0),              // maxQuantity
-                    Value::Number(0.0),              // containerID
-                    Value::Number(1.0),              // rank
-                    Value::Bool(false),              // isQueued
-                    Value::Bool(a.is_auto_cast),     // isAutoCastOn
-                    Value::Number(1.0),              // owner
+                    Value::Number(0.0),             // range state
+                    Value::Bool(false),             // isInUse
+                    Value::Number(timer_id),        // timerID
+                    Value::Number(charge_timer_id), // timerChargeID
+                    Value::Number(0.0),             // quantity
+                    Value::Number(0.0),             // maxQuantity
+                    Value::Number(0.0),             // containerID
+                    Value::Number(1.0),             // rank
+                    Value::Bool(false),             // isQueued
+                    Value::Bool(a.is_auto_cast),    // isAutoCastOn
+                    Value::Number(1.0),             // owner
                 ])
             }
             _ => Value::List(Vec::new()),
@@ -183,13 +185,20 @@ mod tests {
             }),
         );
 
-
         assert_eq!(
-            handle(&game, "getsAbilityGlobalCooldownDuration", &[Value::Number(42.0)]),
+            handle(
+                &game,
+                "getsAbilityGlobalCooldownDuration",
+                &[Value::Number(42.0)]
+            ),
             Some(Value::Number(1.36))
         );
         assert_eq!(
-            handle(&game, "getsAbilityCooldownChargeDuration", &[Value::Number(42.0)]),
+            handle(
+                &game,
+                "getsAbilityCooldownChargeDuration",
+                &[Value::Number(42.0)]
+            ),
             Some(Value::Number(12.0))
         );
         assert_eq!(
@@ -197,7 +206,11 @@ mod tests {
             Some(Value::Number(1.0))
         );
         assert_eq!(
-            handle(&game, "getsAbilityHasEffectProcVisuals", &[Value::Number(42.0)]),
+            handle(
+                &game,
+                "getsAbilityHasEffectProcVisuals",
+                &[Value::Number(42.0)]
+            ),
             Some(Value::Bool(true))
         );
 

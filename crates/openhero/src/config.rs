@@ -87,13 +87,9 @@ pub(crate) fn preset_path() -> std::path::PathBuf {
 }
 
 pub(crate) use openhero_state::{
-    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, foe_label,
-    group_spots, place_foes, probe_walk, walkable_spots, weapon_record,
+    FOE_GROUP_GAP, FOE_GROUP_SIZE, FOE_LOOKS_MELEE, FOE_LOOKS_RANGED, foe_label, group_spots,
+    place_foes, probe_walk, walkable_spots, weapon_record,
 };
-
-
-
-
 
 /// Where a combat style's control schemes are saved: keyboard first, pad
 /// second. Each style keeps its own.

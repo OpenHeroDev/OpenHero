@@ -21,8 +21,7 @@ const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Returns `true` when `OPENHERO_MOD_DEV=1` (or `true`) is set in the environment.
 pub(crate) fn mod_dev_enabled() -> bool {
-    std::env::var_os("OPENHERO_MOD_DEV")
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    std::env::var_os("OPENHERO_MOD_DEV").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 /// Kind of mod UI file tracked by [`ModHotReloadState`].
@@ -279,8 +278,13 @@ impl ModHotReloadState {
                     overlay_name,
                     menu_id,
                 } => {
-                    match reload_custom_swf(&path, &overlay_name, menu_id.as_deref(), thread, registry)
-                    {
+                    match reload_custom_swf(
+                        &path,
+                        &overlay_name,
+                        menu_id.as_deref(),
+                        thread,
+                        registry,
+                    ) {
                         Ok(mtime) => {
                             if let Some(entry) = self.watched.iter_mut().find(|w| w.path == path)
                                 && let Some(m) = mtime
@@ -435,10 +439,8 @@ mod tests {
     use super::*;
 
     fn temp_test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_hot_reload_{name}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openhero_hot_reload_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -457,11 +459,18 @@ mod tests {
 
         let mut state = ModHotReloadState::new(true);
         state.watch_menu_text(menu_path.clone(), Some("dps".to_string()));
-        state.watch_custom_swf(swf_path.clone(), "custom_widget.swf", Some("dps".to_string()));
+        state.watch_custom_swf(
+            swf_path.clone(),
+            "custom_widget.swf",
+            Some("dps".to_string()),
+        );
         state.watch_lua_script(lua_path.clone(), "dps-mod", vec!["dps".to_string()]);
 
         let t0 = Instant::now();
-        assert!(state.poll_changes(t0).is_empty(), "no change on initial poll");
+        assert!(
+            state.poll_changes(t0).is_empty(),
+            "no change on initial poll"
+        );
 
         // Advance mtimes on all three files.
         std::thread::sleep(Duration::from_millis(20));
@@ -499,7 +508,11 @@ mod tests {
             "id dps-mod\nui_menus = [\"ui/dps_meter.menu.txt\"]\n",
         )
         .unwrap();
-        std::fs::write(pkg.join("ui/dps_meter.menu.txt"), "id dps_meter\nsize 300 200\n").unwrap();
+        std::fs::write(
+            pkg.join("ui/dps_meter.menu.txt"),
+            "id dps_meter\nsize 300 200\n",
+        )
+        .unwrap();
         std::fs::write(pkg.join("scripts/main.lua"), "-- hello\n").unwrap();
         std::fs::write(pkg.join("files/nested/overlay.swf"), b"FWS").unwrap();
 
@@ -521,7 +534,8 @@ mod tests {
         reg.register_custom_menu(initial, true);
         reg.set_custom_state("closed_panel", CustomMenuState::Hidden);
 
-        let updated = parse_menu_text("id closed_panel\ntitle \"Updated\"\nsize 280 180\n").unwrap();
+        let updated =
+            parse_menu_text("id closed_panel\ntitle \"Updated\"\nsize 280 180\n").unwrap();
         let was_open = update_registry_for_menu_text(None, &updated, &mut reg);
         assert!(!was_open);
         assert_eq!(

@@ -1132,7 +1132,9 @@ pub fn read(fields: &[Field]) -> Script {
                     script.result_ops.push((number, op));
                 }
                 Some(SET_VAR) => {
-                    if let (Some(var_name), Some(value)) = (text(KEY_VAR_NAME), text(KEY_VAR_VALUES)) {
+                    if let (Some(var_name), Some(value)) =
+                        (text(KEY_VAR_NAME), text(KEY_VAR_VALUES))
+                    {
                         script.set_vars.push(SetVarCmd {
                             var_name,
                             value,
@@ -1184,8 +1186,20 @@ pub fn read(fields: &[Field]) -> Script {
                     };
                     let speed = |k: i64| float(k, false).filter(|x| (x - 1.0).abs() > 1e-4);
                     let sides = [
-                        (KEY_ACTION, Who::Caster, KEY_CASTER_CLIP_START, KEY_CASTER_CLIP_END, KEY_CASTER_CLIP_SPEED),
-                        (KEY_OVERLAY, Who::Target, KEY_TARGET_CLIP_START, KEY_TARGET_CLIP_END, KEY_TARGET_CLIP_SPEED),
+                        (
+                            KEY_ACTION,
+                            Who::Caster,
+                            KEY_CASTER_CLIP_START,
+                            KEY_CASTER_CLIP_END,
+                            KEY_CASTER_CLIP_SPEED,
+                        ),
+                        (
+                            KEY_OVERLAY,
+                            Who::Target,
+                            KEY_TARGET_CLIP_START,
+                            KEY_TARGET_CLIP_END,
+                            KEY_TARGET_CLIP_SPEED,
+                        ),
                     ];
                     for (anim, who, start, end, rate) in sides {
                         let Some(action) = text(anim) else {
@@ -1450,7 +1464,12 @@ mod tests {
                     ]),
                     step(vec![command(6, vec![(21, "a_sound")], None, None)]),
                     step(vec![command(5, vec![(12, "hurtOverlay")], Some(0), None)]),
-                    step(vec![command(5, vec![(11, "Attack"), (12, "Flinch")], Some(0), None)]),
+                    step(vec![command(
+                        5,
+                        vec![(11, "Attack"), (12, "Flinch")],
+                        Some(0),
+                        None,
+                    )]),
                 ]),
             ),
         ];
@@ -1460,8 +1479,14 @@ mod tests {
         // A melee attack (`IsCasterRanged` 0) is still the caster's, and the
         // same command's target animation is the target's.
         let both: Vec<_> = s.actions.iter().filter(|a| a.step == 4).collect();
-        assert_eq!((both[0].action.as_str(), both[0].who), ("Attack", Who::Caster));
-        assert_eq!((both[1].action.as_str(), both[1].who), ("Flinch", Who::Target));
+        assert_eq!(
+            (both[0].action.as_str(), both[0].who),
+            ("Attack", Who::Caster)
+        );
+        assert_eq!(
+            (both[1].action.as_str(), both[1].who),
+            ("Flinch", Who::Target)
+        );
         let swing = &s.actions[0];
         assert_eq!(
             (swing.action.as_str(), swing.overlay, swing.who, swing.step),

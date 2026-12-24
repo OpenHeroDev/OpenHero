@@ -161,26 +161,26 @@ mod elevators {
 pub(crate) use viewer_combat::{cast, loot_tables, target_ring};
 
 mod armory {
-    pub(crate) use viewer_combat::armory::*;
     #[cfg(feature = "flash_hud")]
     pub(crate) use crate::combat_flash::sync_equipped_gear_auras;
+    pub(crate) use viewer_combat::armory::*;
 }
 
 mod combat_input {
-    pub(crate) use viewer_combat::combat_input::*;
     #[cfg(feature = "flash_hud")]
     pub(crate) use crate::combat_flash::push_mail_hud_sync;
+    pub(crate) use viewer_combat::combat_input::*;
 }
 
 mod loot {
-    pub(crate) use viewer_combat::loot::*;
     #[cfg(feature = "flash_hud")]
     pub(crate) use crate::combat_flash::{put_in_bag, stack_onto};
+    pub(crate) use viewer_combat::loot::*;
 }
 
-mod combat_flash;
 #[cfg(test)]
 mod character_shader_tests;
+mod combat_flash;
 #[cfg(unix)]
 mod control;
 mod creator;
@@ -209,9 +209,9 @@ mod action_hud;
 mod alloc_probe;
 #[cfg(feature = "flash_hud")]
 mod ccs;
-mod companions;
 #[cfg(feature = "flash_hud")]
 mod charselect;
+mod companions;
 mod config;
 #[cfg(feature = "flash_hud")]
 mod flash;
@@ -228,22 +228,22 @@ mod save_menu;
 mod scene_setup;
 mod sit;
 mod stall_probe;
-mod window_brand;
 #[cfg(feature = "flash_hud")]
 mod taxi;
 mod travel;
 mod ui_sound;
+mod window_brand;
 
 #[global_allocator]
 static ALLOCATOR: alloc_probe::Allocator = alloc_probe::Allocator;
 
-pub(crate) use openhero_state::*;
 pub(crate) use area_stream::*;
 pub(crate) use armory::*;
 pub(crate) use combat_input::*;
 pub(crate) use config::*;
 pub(crate) use harness::*;
 pub(crate) use hud_bridge::*;
+pub(crate) use openhero_state::*;
 pub(crate) use perf::*;
 pub(crate) use scene_setup::*;
 
@@ -279,7 +279,12 @@ fn register_openhero_hooks() {
             let waiting_arm_ready = world.contains_resource::<viewer::SharedInstall>()
                 && !world.contains_resource::<ArmReady>()
                 && !world.contains_resource::<armory::Armory>();
-            (waiting_catalog, waiting_clips, waiting_arm, waiting_arm_ready)
+            (
+                waiting_catalog,
+                waiting_clips,
+                waiting_arm,
+                waiting_arm_ready,
+            )
         },
         inventory_items: |world| {
             let mut equipped = Vec::new();
@@ -419,19 +424,15 @@ fn main() {
     if no_install || std::env::args().any(|arg| arg == "--setup") {
         let mut app = App::new();
         insert_dlss_project_id(&mut app);
-        app.add_plugins(
-            DefaultPlugins
-                .set(render_plugin())
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "OpenHero setup".into(),
-                        resolution: (760, 420).into(),
-                        resize_constraints: viewer::display::window_limits(),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-        )
+        app.add_plugins(DefaultPlugins.set(render_plugin()).set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "OpenHero setup".into(),
+                resolution: (760, 420).into(),
+                resize_constraints: viewer::display::window_limits(),
+                ..default()
+            }),
+            ..default()
+        }))
         .add_plugins(viewer::setup::SetupPlugin)
         .run();
         if viewer::setup::finished() {

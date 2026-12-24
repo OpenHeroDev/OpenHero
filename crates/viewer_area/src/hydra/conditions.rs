@@ -221,17 +221,17 @@ impl EvalContext {
                 }
             }
             for item in &game.interactables {
-                ctx.active_entities
-                    .push((item.record.clone(), item.name.clone(), !item.restricted));
+                ctx.active_entities.push((
+                    item.record.clone(),
+                    item.name.clone(),
+                    !item.restricted,
+                ));
             }
             for (&id, (spawner, enc)) in &game.foe_spawners {
                 let alive = game.world.unit(id).is_some_and(|u| u.alive());
-                let rec = game
-                    .foe_records
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default();
-                ctx.active_entities.push((spawner.clone(), rec.clone(), alive));
+                let rec = game.foe_records.get(&id).cloned().unwrap_or_default();
+                ctx.active_entities
+                    .push((spawner.clone(), rec.clone(), alive));
                 if alive {
                     *ctx.encounter_alive
                         .entry(spawner.to_ascii_lowercase())
@@ -315,7 +315,11 @@ fn parse_bool_arg(raw: &str) -> Option<bool> {
     }
 }
 
-fn match_faction(expected: &str, republic: Option<bool>, override_faction: Option<&str>) -> Option<bool> {
+fn match_faction(
+    expected: &str,
+    republic: Option<bool>,
+    override_faction: Option<&str>,
+) -> Option<bool> {
     let val = expected.trim();
     if val.is_empty() {
         return None;
@@ -347,7 +351,11 @@ fn match_faction(expected: &str, republic: Option<bool>, override_faction: Optio
     }
 }
 
-fn evaluate_counter_condition(op: &str, subject: Option<&hydra::Term>, value: &str) -> Option<bool> {
+fn evaluate_counter_condition(
+    op: &str,
+    subject: Option<&hydra::Term>,
+    value: &str,
+) -> Option<bool> {
     let name = subject?.name.as_str();
     let lhs = get_counter(name);
     let rhs = value.trim().parse::<i64>().ok()?;
@@ -368,7 +376,9 @@ fn parse_companion_id(raw: &str, ctx: &EvalContext) -> Option<u64> {
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
         && let Ok(id) = u64::from_str_radix(hex, 16)
     {
         return Some(id);
@@ -480,20 +490,14 @@ fn player_context(
 
 /// Evaluates a single Hydra [`Condition`] against `script` and `ctx`, returning
 /// three-valued logic (`Some(true)`, `Some(false)`, or `None` for unknown).
-pub fn test_condition_with_ctx(
-    script: &Script,
-    c: &Condition,
-    ctx: &EvalContext,
-) -> Option<bool> {
+pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext) -> Option<bool> {
     if c.ignored {
         return Some(true);
     }
     let op_lower = c.op.trim().to_ascii_lowercase();
     let subject_name = c.subject.as_ref().map(|t| t.name.as_str());
     let resolved_actor = resolve_actor_with_key(subject_name, c.subject_key, &ctx.actor_ctx, None);
-    let actor_key = resolved_actor
-        .as_deref()
-        .unwrap_or(actors::PLAYER_ACTOR);
+    let actor_key = resolved_actor.as_deref().unwrap_or(actors::PLAYER_ACTOR);
 
     if op_lower.starts_with("is counter") {
         return evaluate_counter_condition(&op_lower, c.subject.as_ref(), &c.value)
@@ -555,7 +559,9 @@ pub fn test_condition_with_ctx(
                 None
             } else {
                 Some(
-                    ctx.inventory_items.iter().any(|i| target_matches(i, needle))
+                    ctx.inventory_items
+                        .iter()
+                        .any(|i| target_matches(i, needle))
                         || actors::has_quest_item(needle),
                 )
             }
@@ -599,10 +605,9 @@ pub fn test_condition_with_ctx(
             if target.is_empty() {
                 None
             } else {
-                let found = ctx
-                    .active_entities
-                    .iter()
-                    .find(|(rec, name, _)| target_matches(rec, target) || target_matches(name, target));
+                let found = ctx.active_entities.iter().find(|(rec, name, _)| {
+                    target_matches(rec, target) || target_matches(name, target)
+                });
                 found.map(|(_, _, active)| *active == want)
             }
         }
@@ -623,9 +628,11 @@ pub fn test_condition_with_ctx(
             if needle.is_empty() {
                 None
             } else {
-                Some(ctx.active_world_events.iter().any(|t| {
-                    t.eq_ignore_ascii_case("all") || t.eq_ignore_ascii_case(needle)
-                }))
+                Some(
+                    ctx.active_world_events
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case("all") || t.eq_ignore_ascii_case(needle)),
+                )
             }
         }
         "is encounter cleared" => {
@@ -710,10 +717,7 @@ pub fn test_condition_with_ctx(
             if target.is_empty() || is_player_actor(Some(target)) {
                 Some(true)
             } else {
-                let hostile = ctx
-                    .hostile_actors
-                    .iter()
-                    .any(|h| target_matches(h, target));
+                let hostile = ctx.hostile_actors.iter().any(|h| target_matches(h, target));
                 Some(!hostile)
             }
         }
@@ -722,10 +726,7 @@ pub fn test_condition_with_ctx(
             if target.is_empty() || is_player_actor(Some(target)) {
                 Some(false)
             } else {
-                let hostile = ctx
-                    .hostile_actors
-                    .iter()
-                    .any(|h| target_matches(h, target));
+                let hostile = ctx.hostile_actors.iter().any(|h| target_matches(h, target));
                 Some(hostile)
             }
         }
@@ -739,7 +740,10 @@ pub fn test_condition_with_ctx(
             let (light, dark) = ctx.log.alignment();
             Some((light > dark && sim::quests::alignment_tier(light - dark) >= 1) == want)
         }
-        "is alien" | "is achievement complete" | "is body type" | "is attack wave"
+        "is alien"
+        | "is achievement complete"
+        | "is body type"
+        | "is attack wave"
         | "is waiting for owner" => None,
         "is object" => {
             let want = c.value.trim();
@@ -831,21 +835,14 @@ pub fn test_condition_with_ctx(
 
 /// Evaluates `group`'s conditions into three-valued truth (respecting `hydIgnore`
 /// and `and`/`or`/`not` via [`Group::eval_three_valued`]).
-pub fn eval_group(
-    group: &Group,
-    mut test: impl FnMut(&Condition) -> Option<bool>,
-) -> Option<bool> {
+pub fn eval_group(group: &Group, mut test: impl FnMut(&Condition) -> Option<bool>) -> Option<bool> {
     group.eval_three_valued(&mut test)
 }
 
 /// Evaluates `group` against `script` and `ctx`. The compiled program
 /// (`hydCompiledConditionList`) says how the group's tests join, so it is used
 /// when there is one, and a malformed program is unknown.
-pub fn eval_group_in_script(
-    script: &Script,
-    group: &Group,
-    ctx: &EvalContext,
-) -> Option<bool> {
+pub fn eval_group_in_script(script: &Script, group: &Group, ctx: &EvalContext) -> Option<bool> {
     let test = |c: &Condition| test_condition_with_ctx(script, c, ctx);
     if group.compiled_condition.is_empty() {
         return group.eval_three_valued(&mut |c| test(c));
@@ -938,10 +935,7 @@ fn eval_program(
 /// Picks one candidate from `(group, weight)` pairs with probability proportional
 /// to `weight / sum(weights)` using `unit` in `[0.0, 1.0)`.
 pub fn pick_weighted<'a, T>(candidates: &[(&'a T, f32)], unit: f32) -> Option<&'a T> {
-    let total: f32 = candidates
-        .iter()
-        .map(|(_, w)| w.max(0.0))
-        .sum();
+    let total: f32 = candidates.iter().map(|(_, w)| w.max(0.0)).sum();
     if total <= 0.0 || candidates.is_empty() {
         return candidates.first().map(|(g, _)| *g);
     }
@@ -1011,11 +1005,23 @@ mod tests {
     fn compiled_programs_are_answered_by_their_written_conditions() {
         const VAR: u64 = 0xb378_bd42_7ff4_00c8;
         const BUILT_IN: u64 = 0x0f74_c2d6_8f49_008b;
-        let yes = Condition { op: "yes".into(), ..Default::default() };
-        let no = Condition { op: "no".into(), ..Default::default() };
-        let unknown = Condition { op: "?".into(), ..Default::default() };
+        let yes = Condition {
+            op: "yes".into(),
+            ..Default::default()
+        };
+        let no = Condition {
+            op: "no".into(),
+            ..Default::default()
+        };
+        let unknown = Condition {
+            op: "?".into(),
+            ..Default::default()
+        };
         // As the reader gives it: the answer already has the "not" applied.
-        let not_no = Condition { negated: true, ..no.clone() };
+        let not_no = Condition {
+            negated: true,
+            ..no.clone()
+        };
         let test = |c: &Condition| match c.op.as_str() {
             "yes" => Some(!c.negated),
             "no" => Some(c.negated),

@@ -159,9 +159,7 @@ pub fn gathering_skill_of(
         || lower.contains(".gathering.")
         || ability_lower.contains(".gathering.");
 
-    let matches_skill = |needle: &str| {
-        lower.contains(needle) || ability_lower.contains(needle)
-    };
+    let matches_skill = |needle: &str| lower.contains(needle) || ability_lower.contains(needle);
 
     if matches_skill("scavenging") || (is_gathering_prefix && matches_skill("scavenge")) {
         Some(crate::crafting::CrewSkill::Scavenging)
@@ -215,7 +213,11 @@ pub fn harvest_materials_for_grade<'a>(
         return Vec::new();
     }
 
-    let mut state = if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed };
+    let mut state = if seed == 0 {
+        0x9e37_79b9_7f4a_7c15
+    } else {
+        seed
+    };
     let mut out = Vec::with_capacity(count as usize);
     for _ in 0..count {
         state ^= state << 13;
@@ -282,12 +284,11 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
         let has_loot_ability = field(fields, PLC_LOOT_ABILITY).is_some();
         let has_loot_package =
             field(fields, PLC_LOOT_PACKAGE).is_some() || field(fields, PLC_LOOT_LEVEL).is_some();
-        let ability_id = match field(fields, PLC_INTERACT_ABILITY)
-            .or_else(|| field(fields, PLC_LOOT_ABILITY))
-        {
-            Some(Value::Ref(id)) => Some(*id),
-            _ => None,
-        };
+        let ability_id =
+            match field(fields, PLC_INTERACT_ABILITY).or_else(|| field(fields, PLC_LOOT_ABILITY)) {
+                Some(Value::Ref(id)) => Some(*id),
+                _ => None,
+            };
         let ability = ability_id.and_then(|id| source.fields_and_name_by_id(id).ok());
         let use_ms = ability
             .as_ref()
@@ -522,7 +523,9 @@ fn dyn_state_names(dynamic: &Fields) -> Vec<String> {
     let mut out = Vec::new();
     for (key, _) in entries {
         if let Some(name) = non_empty_text(Some(key))
-            && !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name))
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&name))
         {
             out.push(name);
         }
@@ -666,7 +669,8 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
                 if let Some(Value::Map(entries)) = object_field(object, DYN_OBJECT_STATES) {
                     for (k, entry) in entries {
                         if let Some(name) = non_empty_text(Some(k)) {
-                            let visible = matches!(entry, Value::Object(fields) if !fields.is_empty());
+                            let visible =
+                                matches!(entry, Value::Object(fields) if !fields.is_empty());
                             states.insert(name.to_ascii_lowercase(), visible);
                         }
                     }
@@ -1069,7 +1073,9 @@ pub fn placeable_lamps_from(
     let key_of = |s: &Spawner| -> Key {
         (
             s.fqn.clone(),
-            s.encounter.as_ref().map(|e| (e.fqn.clone(), e.slot.clone())),
+            s.encounter
+                .as_ref()
+                .map(|e| (e.fqn.clone(), e.slot.clone())),
         )
     };
     let mut unique: Vec<&Spawner> = vec![];
@@ -1147,9 +1153,10 @@ pub fn placeable_lamps_from(
         {
             let offset = vec3(object, DYN_POSITION).unwrap_or([0.0; 3]);
             let turn = vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]);
-            let position = at + spawner
-                .rotation
-                .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
+            let position = at
+                + spawner
+                    .rotation
+                    .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
             let rotation = placement_angles(spawner.rotation * placement_turn(turn));
             let named = |name: &str| lamp_setting(object, name);
             let lamp = swtor_world::lighting::Lamp::of_named(
@@ -1174,10 +1181,12 @@ pub fn placeable_lamps_from(
 /// Whether one row of a `dyn.` record is a lamp: its kind is 5, or the
 /// visual it names is the engine's light asset.
 fn is_lamp_row(object: &Value) -> bool {
-    matches!(object_field(object, DYN_OBJECT_TYPE), Some(Value::Enum(DYN_TYPE_LAMP)))
-        || object_field(object, DYN_VISUAL)
-            .and_then(as_text)
-            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".lit"))
+    matches!(
+        object_field(object, DYN_OBJECT_TYPE),
+        Some(Value::Enum(DYN_TYPE_LAMP))
+    ) || object_field(object, DYN_VISUAL)
+        .and_then(as_text)
+        .is_some_and(|path| path.to_ascii_lowercase().ends_with(".lit"))
 }
 
 /// One lamp setting of a `dyn.` row, looked up by name in each of its
@@ -1506,7 +1515,10 @@ mod tests {
 
         let closed_vis = placeable_visuals_for_state(&source, &plc_fields, None).unwrap();
         assert_eq!(
-            closed_vis.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(),
+            closed_vis
+                .iter()
+                .map(|v| v.path.as_str())
+                .collect::<Vec<_>>(),
             vec!["/art/doors/frame.gr2", "/art/doors/leaf_closed.gr2"]
         );
 
@@ -1614,7 +1626,10 @@ mod tests {
             gathering_skill_of("plc.gathering.slicing.security_safe", None),
             Some(CrewSkill::Slicing)
         );
-        assert_eq!(gathering_skill_of("plc.vendor.scavenging_supplies", None), None);
+        assert_eq!(
+            gathering_skill_of("plc.vendor.scavenging_supplies", None),
+            None
+        );
         assert_eq!(gathering_skill_of("plc.door.slicing_vault", None), None);
 
         let mut catalog = ItemCatalog::default();

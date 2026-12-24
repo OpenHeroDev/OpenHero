@@ -129,7 +129,12 @@ pub struct EyeMesh {
 #[derive(Resource, Default)]
 struct UpgradedEyes(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            u32,
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<EyeMaterial>,
     >,
 );
@@ -156,7 +161,10 @@ impl Plugin for EyePlugin {
 
 fn upgrade_eye_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &EyeMesh), crate::upgrades::Rebuild<EyeMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &EyeMesh),
+        crate::upgrades::Rebuild<EyeMesh>,
+    >,
     room_lights: Query<&RoomLighting>,
     disable_self: Query<&DisableSelfShadowing>,
     shadow_ids: Query<&ShadowId>,

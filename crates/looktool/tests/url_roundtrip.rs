@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
 use fmt_swtor::appearance::{Record, Slot as LookSlot, parse};
-use looktool::designer_state::{
-    BasePreset, DesignerState, EffectiveOutfit, PreviewOverride,
-};
+use looktool::designer_state::{BasePreset, DesignerState, EffectiveOutfit, PreviewOverride};
 use looktool::url::{
     BrowseMode, CameraCoords, DesignerQuery, Gender, OriginSlug, OutfitBase, OutfitSlot,
     OutfitSpec, ScenePreset, SpeciesSlug, WeaponStance,
@@ -176,7 +174,10 @@ fn all_origins_species_slots_modes_scenes_round_trip() {
         assert!(!origin.background_key().is_empty());
         assert!(!origin.openhero_class_key().is_empty());
     }
-    assert_eq!(OriginSlug::SithInquisitor.background_key(), "sith_inquisitor");
+    assert_eq!(
+        OriginSlug::SithInquisitor.background_key(),
+        "sith_inquisitor"
+    );
     assert_eq!(OriginSlug::ImperialAgent.background_key(), "agent");
     assert_eq!(
         SpeciesSlug::Zabrak.background_species(OriginSlug::JediKnight),

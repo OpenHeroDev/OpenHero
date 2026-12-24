@@ -994,9 +994,7 @@ pub fn sheet_with_bonuses(
     }
     if guild_perks.zeal_alacrity_percent > 0.0 {
         out.alacrity_percent += guild_perks.zeal_alacrity_percent;
-        out.pace_percent = (100.0 + out.alacrity_percent)
-            .round()
-            .clamp(1.0, 65_535.0) as u16;
+        out.pace_percent = (100.0 + out.alacrity_percent).round().clamp(1.0, 65_535.0) as u16;
     }
     let extras = SheetExtras {
         internal_elemental_dr_percent: if class_buffs.internal_elemental_dr {
@@ -1286,6 +1284,9 @@ mod sheet_tests {
         assert_eq!(plain_extras.internal_elemental_dr_percent, 0.0);
         assert_eq!(extras.internal_elemental_dr_percent, 10.0);
         assert_eq!(extras.healing_received_percent, 1.0);
-        assert_eq!(companion_presence_bonuses(base.presence), (2_000.0, 40.0, 28.0));
+        assert_eq!(
+            companion_presence_bonuses(base.presence),
+            (2_000.0, 40.0, 28.0)
+        );
     }
 }

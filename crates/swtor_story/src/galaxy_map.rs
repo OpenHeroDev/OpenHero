@@ -281,9 +281,8 @@ impl GalaxyMap {
         exists: impl Fn(u64) -> bool,
     ) -> Self {
         let mut seen: HashMap<u64, bool> = HashMap::new();
-        let mut test = |id: Option<u64>| {
-            id.is_none_or(|id| *seen.entry(id).or_insert_with(|| holds(id)))
-        };
+        let mut test =
+            |id: Option<u64>| id.is_none_or(|id| *seen.entry(id).or_insert_with(|| holds(id)));
         let planets = self
             .planets
             .iter()
@@ -301,10 +300,7 @@ impl GalaxyMap {
                         z
                     })
                     .collect();
-                (!zones.is_empty()).then(|| Planet {
-                    zones,
-                    ..p.clone()
-                })
+                (!zones.is_empty()).then(|| Planet { zones, ..p.clone() })
             })
             .collect();
         Self {
@@ -362,7 +358,11 @@ mod tests {
             planets: vec![
                 planet(1, [0, 0], vec![zone(1, Some(100), Some(101))]),
                 planet(2, [0, 0], vec![zone(2, Some(200), None)]),
-                planet(3, [0, 0], vec![zone(3, None, None), zone(4, Some(200), None)]),
+                planet(
+                    3,
+                    [0, 0],
+                    vec![zone(3, None, None), zone(4, Some(200), None)],
+                ),
                 planet(5, [0, 0], vec![zone(5, None, None)]),
             ],
             ..Default::default()
@@ -370,7 +370,10 @@ mod tests {
         let seen = map.for_character(|id| id == 100, |area| area != 5);
         let areas: Vec<u64> = seen.planets.iter().map(|p| p.area).collect();
         assert_eq!(areas, vec![1, 3], "hidden and missing planets are left out");
-        assert!(!seen.zone(1).unwrap().1.open, "shown, but not open to travel");
+        assert!(
+            !seen.zone(1).unwrap().1.open,
+            "shown, but not open to travel"
+        );
         assert!(seen.zone(3).unwrap().1.open);
         assert!(seen.zone(4).is_none());
     }

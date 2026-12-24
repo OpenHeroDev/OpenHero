@@ -589,7 +589,9 @@ impl Layout {
     /// is a whole block across, so a level under four texels still takes one.
     fn level_bytes(&self, width: u32, height: u32) -> usize {
         let block = match self.format {
-            Format::FourCC(f) if f == *b"DXT1" || f == *b"ATI1" || f == *b"BC4U" || f == *b"BC4S" => {
+            Format::FourCC(f)
+                if f == *b"DXT1" || f == *b"ATI1" || f == *b"BC4U" || f == *b"BC4S" =>
+            {
                 Some(8)
             }
             Format::FourCC(f)
@@ -649,17 +651,28 @@ impl Layout {
             Format::Dxgi(83) => compressed(Kind::Bc5Unorm, data, width, height),
             Format::Dxgi(84) => compressed(Kind::Bc5Snorm, data, width, height),
             Format::Dxgi(98 | 99) => compressed(Kind::Bc7, data, width, height),
-            Format::Dxgi(28 | 29) => {
-                uncompressed(data, width, height, [0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000])
-            }
-            Format::Dxgi(87 | 91) => {
-                uncompressed(data, width, height, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000])
-            }
-            Format::Dxgi(88 | 93) => {
-                uncompressed(data, width, height, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0])
-            }
+            Format::Dxgi(28 | 29) => uncompressed(
+                data,
+                width,
+                height,
+                [0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000],
+            ),
+            Format::Dxgi(87 | 91) => uncompressed(
+                data,
+                width,
+                height,
+                [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000],
+            ),
+            Format::Dxgi(88 | 93) => uncompressed(
+                data,
+                width,
+                height,
+                [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0],
+            ),
             Format::Dxgi(49) => uncompressed_16(data, width, height, 0, [0x00ff, 0xff00, 0, 0]),
-            Format::Dxgi(85) => uncompressed_16(data, width, height, 0, [0xf800, 0x07e0, 0x001f, 0]),
+            Format::Dxgi(85) => {
+                uncompressed_16(data, width, height, 0, [0xf800, 0x07e0, 0x001f, 0])
+            }
             Format::Dxgi(86) => {
                 uncompressed_16(data, width, height, 0, [0x7c00, 0x03e0, 0x001f, 0x8000])
             }
@@ -1096,7 +1109,9 @@ fn signed_alpha_block(block: &[u8]) -> [u8; 16] {
     let mut out = [0u8; 16];
     for (i, val) in out.iter_mut().enumerate() {
         let s = table[((bits >> (i * 3)) & 7) as usize];
-        *val = (((s as f32 / 127.0) * 127.5 + 127.5).round().clamp(0.0, 255.0)) as u8;
+        *val = (((s as f32 / 127.0) * 127.5 + 127.5)
+            .round()
+            .clamp(0.0, 255.0)) as u8;
     }
     out
 }
@@ -1211,7 +1226,12 @@ fn uncompressed_16(
 }
 
 /// Uncompressed 24-bit colour (RGB888 / BGR888).
-fn uncompressed_24(data: &[u8], width: u32, height: u32, masks: [u32; 4]) -> Result<Vec<u8>, String> {
+fn uncompressed_24(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    masks: [u32; 4],
+) -> Result<Vec<u8>, String> {
     let count = width as usize * height as usize;
     if data.len() < count * 3 {
         return Err("DDS holds less colour than its size says".into());
@@ -1871,7 +1891,13 @@ mod tests {
         assert_eq!(read(&argb4444).unwrap().rgba, vec![255, 0, 68, 136]);
 
         // 24-bit BGR888
-        let mut bgr24 = header(1, 1, &[0; 4], 24, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0]);
+        let mut bgr24 = header(
+            1,
+            1,
+            &[0; 4],
+            24,
+            [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0],
+        );
         bgr24.extend_from_slice(&[10, 20, 30]); // B, G, R
         assert_eq!(read(&bgr24).unwrap().rgba, vec![30, 20, 10, 255]);
     }

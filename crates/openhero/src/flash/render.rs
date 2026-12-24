@@ -206,15 +206,12 @@ pub(super) fn swap_hud_gpu_texture(
     }
     // The 3D preview's texture, for the HUD thread to write into the
     // movie's bitmaps itself each frame it draws: no copy back to the CPU.
-    let next_live = guard
-        .live_preview
-        .as_ref()
-        .and_then(|(id, addresses)| {
-            gpu_images.get(*id).map(|gpu_image| {
-                let size = gpu_image.texture_descriptor.size;
-                (*id, size.width, size.height, gpu_image, addresses)
-            })
-        });
+    let next_live = guard.live_preview.as_ref().and_then(|(id, addresses)| {
+        gpu_images.get(*id).map(|gpu_image| {
+            let size = gpu_image.texture_descriptor.size;
+            (*id, size.width, size.height, gpu_image, addresses)
+        })
+    });
     let live_changed = match (&next_live, &guard.published_live_preview) {
         (None, None) => false,
         (Some((id, w, h, _, addrs)), Some((pid, pw, ph, paddrs))) => {
@@ -608,10 +605,8 @@ pub(super) fn blank(width: u32, height: u32, keep_pixels: bool) -> Image {
         usage,
     );
     if !keep_pixels {
-        image.texture_descriptor.view_formats = &[
-            TextureFormat::Rgba8Unorm,
-            TextureFormat::Rgba8UnormSrgb,
-        ];
+        image.texture_descriptor.view_formats =
+            &[TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb];
         image.texture_view_descriptor = Some(TextureViewDescriptor {
             format: Some(TextureFormat::Rgba8UnormSrgb),
             ..default()
@@ -744,10 +739,7 @@ pub(super) fn show_nameplates(
                 .is_some_and(|i| i.width() == w && i.height() == h);
             if !fits {
                 let _ = images.insert(&handle, blank(w, h, false));
-                mark_hud_material_changed(
-                    &mut hud_materials,
-                    overlay.nameplates_material.as_ref(),
-                );
+                mark_hud_material_changed(&mut hud_materials, overlay.nameplates_material.as_ref());
             }
             if !np_frame.in_image
                 && let Ok(mut guard) = gpu_bridge.state.lock()

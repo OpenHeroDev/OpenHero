@@ -972,7 +972,11 @@ impl EmitterSim {
             let old = part.pos;
             part.pos += delta;
             if collision_resp != CollisionResponse::None {
-                let old_w = if link { frame.pos + frame.rot * old } else { old };
+                let old_w = if link {
+                    frame.pos + frame.rot * old
+                } else {
+                    old
+                };
                 let new_w = if link {
                     frame.pos + frame.rot * part.pos
                 } else {
@@ -983,7 +987,8 @@ impl EmitterSim {
                     && old_w.y * FX_TO_METRES >= hit_m.y - 0.5
                 {
                     let mut pos_m = new_w * FX_TO_METRES;
-                    let mut vel_m = (if link { frame.rot * part.vel } else { part.vel }) * FX_TO_METRES;
+                    let mut vel_m =
+                        (if link { frame.rot * part.vel } else { part.vel }) * FX_TO_METRES;
                     let mut vy_m = part.vy * FX_TO_METRES;
                     let res = crate::fx_eval::step_particle_collision(
                         collision_resp,
@@ -1236,11 +1241,7 @@ impl EmitterSim {
             };
             let base = out.positions.len() as u32;
             let normal = if matches!(p.orientation, Orientation::None) {
-                let n = if p.lie_flat {
-                    Vec3::Y
-                } else {
-                    Vec3::Z
-                };
+                let n = if p.lie_flat { Vec3::Y } else { Vec3::Z };
                 (frame.rot * n).to_array()
             } else {
                 (cam - world).normalize_or(Vec3::Y).to_array()
@@ -1648,7 +1649,8 @@ fn build_tree_template(
                         fmt_swtor::fxspec::normalize_fx_path(t, "/resources/art/fx/texture")
                     })
                 });
-            let texture = cache.texture_addressed(texture_path.as_deref(), false, install, images)?;
+            let texture =
+                cache.texture_addressed(texture_path.as_deref(), false, install, images)?;
             let (mat, key) = billboard_material_for(
                 p,
                 None,
@@ -2034,7 +2036,10 @@ fn billboard_material_for(
     cache: &mut super::FxTextureCache,
     images: &mut Assets<Image>,
     soft_materials: &mut Assets<super::SoftParticleMaterial>,
-) -> (Handle<super::SoftParticleMaterial>, Option<BillboardBatchKey>) {
+) -> (
+    Handle<super::SoftParticleMaterial>,
+    Option<BillboardBatchKey>,
+) {
     let (source_blend, dest_blend) = blend_override.unwrap_or((p.source_blend, p.dest_blend));
     let blend_mode = match (source_blend, dest_blend) {
         (2, 2) => 1u32,
@@ -2079,8 +2084,7 @@ fn billboard_material_for(
         .alpha_test_reference
         .as_ref()
         .map_or(0.0, |a| a.get(0.0, &mut seed, 0.0));
-    let tex2_atlassed =
-        u32::from(p.texture2_atlassed) | (u32::from(p.texture2_anim_blend) << 1);
+    let tex2_atlassed = u32::from(p.texture2_atlassed) | (u32::from(p.texture2_anim_blend) << 1);
     let mask_uv_scale = if p.texture2_atlassed {
         Vec2::new(
             1.0 / p.row_size.max(1) as f32,
@@ -2478,12 +2482,10 @@ pub fn step_particle_systems(
             && sys.emit_at_death.is_none();
         let pos_m = frame.pos * FX_TO_METRES;
         let authored_max = sys.sim.particle().max_distance_from_camera;
-        let beyond_range = can_cull_draw
-            && authored_max > 0.0
-            && {
-                let max_dist_m = authored_max * FX_TO_METRES + 12.0;
-                pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m
-            };
+        let beyond_range = can_cull_draw && authored_max > 0.0 && {
+            let max_dist_m = authored_max * FX_TO_METRES + 12.0;
+            pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m
+        };
         let mut built_trails = false;
         if !beyond_range && sys.trail.is_some() {
             sys.sim.draw_trails(clock, &mut scratch);
@@ -2611,12 +2613,15 @@ pub fn step_particle_systems(
                         .to_linear()
                         .to_f32_array();
                     for i in 0..vert_per {
-                        scratch
-                            .positions
-                            .push(mat.transform_point3(Vec3::from_array(src.positions[i])).to_array());
-                        scratch
-                            .normals
-                            .push((rot * Vec3::from_array(src.normals[i])).normalize_or_zero().to_array());
+                        scratch.positions.push(
+                            mat.transform_point3(Vec3::from_array(src.positions[i]))
+                                .to_array(),
+                        );
+                        scratch.normals.push(
+                            (rot * Vec3::from_array(src.normals[i]))
+                                .normalize_or_zero()
+                                .to_array(),
+                        );
                         scratch.uvs.push(src.uvs[i]);
                         let c = src.colors[i];
                         scratch.colors.push([
@@ -2626,7 +2631,9 @@ pub fn step_particle_systems(
                             c[3] * lin[3],
                         ]);
                     }
-                    scratch.indices.extend(src.indices.iter().map(|&i| i + base));
+                    scratch
+                        .indices
+                        .extend(src.indices.iter().map(|&i| i + base));
                 }
                 let mut b_vis = trail_vis.get_mut(be).ok();
                 let mut dummy_vc = 0usize;
@@ -2721,7 +2728,15 @@ pub fn step_particle_systems(
         });
     }
     for (tpl, node, one_shot) in spawn_child_systems {
-        spawn_from_template(&mut commands, &tpl, node, one_shot, one_shot, None, &mut meshes);
+        spawn_from_template(
+            &mut commands,
+            &tpl,
+            node,
+            one_shot,
+            one_shot,
+            None,
+            &mut meshes,
+        );
     }
     for csys in stop_child_systems {
         if let Ok((_, mut child_sys, _)) = systems.get_mut(csys) {
@@ -2910,7 +2925,11 @@ mod tests {
     #[test]
     fn run_up_fills_the_emitter_over_one_lifespan() {
         let t = tree(
-            &[("NumberToEmit", "1"), ("EmitFrequency", "0.1"), ("RunUpCycles", "8")],
+            &[
+                ("NumberToEmit", "1"),
+                ("EmitFrequency", "0.1"),
+                ("RunUpCycles", "8"),
+            ],
             &[
                 ("ParticleType", "BILLBOARD_POINT"),
                 ("LifeSpan", "1.0"),
@@ -2957,7 +2976,8 @@ mod tests {
             install: &install,
             catalog: &catalog,
         };
-        let table = swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+        let table =
+            swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut fxs: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for abl_name in [
             "abl.jedi_knight.force_leap",
@@ -2977,7 +2997,9 @@ mod tests {
             };
             let abl = swtor_combat_data::abilities::Ability::from_record(abl_name, &fields)
                 .with_effects(&source);
-            for p in swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
+            for p in
+                swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None)
+            {
                 for cmd in &p.effects {
                     fxs.push((cmd.fx.clone(), cmd.params.clone()));
                 }
@@ -2987,7 +3009,8 @@ mod tests {
         fxs.dedup();
         let mut trailed = 0;
         for (fx, params) in &fxs {
-            let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&install, fx, false, params)
+            let Some(resolved) =
+                swtor_combat_data::fx::resolve_with_params(&install, fx, false, params)
             else {
                 continue;
             };
@@ -3235,7 +3258,8 @@ mod tests {
             install: &install,
             catalog: &catalog,
         };
-        let table = swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
+        let table =
+            swtor_combat_data::actions::table_for_body(&install, "bfnnew").unwrap_or_default();
         let mut fxs: Vec<(String, Vec<(String, String)>)> = vec![(
             "abilities/sith_inquisitor/si_electrocute_target_01".into(),
             Vec::new(),
@@ -3253,7 +3277,9 @@ mod tests {
             };
             let abl = swtor_combat_data::abilities::Ability::from_record(abl_name, &fields)
                 .with_effects(&source);
-            for p in swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None) {
+            for p in
+                swtor_combat_data::actions::plays(&install, &catalog, &abl.scripts, &table, None)
+            {
                 for cmd in &p.effects {
                     fxs.push((cmd.fx.clone(), cmd.params.clone()));
                 }
@@ -3261,7 +3287,8 @@ mod tests {
         }
         let mut drawn = 0;
         for (fx, params) in &fxs {
-            let Some(resolved) = swtor_combat_data::fx::resolve_with_params(&install, fx, false, params)
+            let Some(resolved) =
+                swtor_combat_data::fx::resolve_with_params(&install, fx, false, params)
             else {
                 eprintln!("{fx}: does not resolve");
                 continue;
@@ -3983,7 +4010,8 @@ mod tests {
             .rotation;
 
         // Orientation::None + LieFlat lays quad flat in a horizontal XZ plane (all Y equal).
-        let mut sim_flat = EmitterSim::new(make_tree(Orientation::None, true), 0.0, 1, 1.0, [1.0; 4]);
+        let mut sim_flat =
+            EmitterSim::new(make_tree(Orientation::None, true), 0.0, 1, 1.0, [1.0; 4]);
         sim_flat.update(0.1, 0.1, f, cam_pos, false);
         let mut r_flat = Ribbon::default();
         sim_flat.draw(0.1, 0.1, f, cam_pos, cam_rot, &mut r_flat);
@@ -3996,7 +4024,8 @@ mod tests {
         );
 
         // Orientation::Xyz faces the camera (quad vertices vary in Y when camera is tilted).
-        let mut sim_cam = EmitterSim::new(make_tree(Orientation::Xyz, false), 0.0, 1, 1.0, [1.0; 4]);
+        let mut sim_cam =
+            EmitterSim::new(make_tree(Orientation::Xyz, false), 0.0, 1, 1.0, [1.0; 4]);
         sim_cam.update(0.1, 0.1, f, cam_pos, false);
         let mut r_cam = Ribbon::default();
         sim_cam.draw(0.1, 0.1, f, cam_pos, cam_rot, &mut r_cam);
@@ -4124,7 +4153,11 @@ mod tests {
     #[test]
     fn emitter_lifespan_stops_new_emissions_while_existing_particles_finish() {
         let t = tree(
-            &[("NumberToEmit", "1"), ("EmitFrequency", "0.1"), ("LifeSpan", "0.25")],
+            &[
+                ("NumberToEmit", "1"),
+                ("EmitFrequency", "0.1"),
+                ("LifeSpan", "0.25"),
+            ],
             &[
                 ("ParticleType", "BILLBOARD_POINT"),
                 ("LifeSpan", "1.0"),
@@ -4188,8 +4221,16 @@ mod tests {
         );
         assert_eq!(r.positions.len(), 4);
         // h = 0.1 * 0.5 * 10 = 0.5 m; (cy - pv) spans [-0.18, +1.82] along +axis (+Z).
-        let min_z = r.positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
-        let max_z = r.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+        let min_z = r
+            .positions
+            .iter()
+            .map(|p| p[2])
+            .fold(f32::INFINITY, f32::min);
+        let max_z = r
+            .positions
+            .iter()
+            .map(|p| p[2])
+            .fold(f32::NEG_INFINITY, f32::max);
         assert!((min_z - (-0.09)).abs() < 1e-4, "min_z={min_z}");
         assert!((max_z - 0.91).abs() < 1e-4, "max_z={max_z}");
     }
@@ -4262,11 +4303,13 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let loop_mid = p_loop
-            .alpha_test_reference
-            .as_ref()
-            .unwrap()
-            .read_ranged(0.5, 0.0, sim_no_life.emitter_life, &mut 1, 0.5);
+        let loop_mid = p_loop.alpha_test_reference.as_ref().unwrap().read_ranged(
+            0.5,
+            0.0,
+            sim_no_life.emitter_life,
+            &mut 1,
+            0.5,
+        );
         assert!((loop_mid - 0.5).abs() < 1e-5, "loop_mid={loop_mid}");
     }
 
@@ -4675,8 +4718,14 @@ mod tests {
         schedule.run(&mut world);
 
         let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
-        assert!(sys.was_visible, "effect at 200 m with no authored limit must be visible");
-        assert!(sys.vert_count > 0, "effect at 200 m must emit billboard vertices");
+        assert!(
+            sys.was_visible,
+            "effect at 200 m with no authored limit must be visible"
+        );
+        assert!(
+            sys.vert_count > 0,
+            "effect at 200 m must emit billboard vertices"
+        );
         assert_eq!(
             world.get::<Visibility>(sys_ent).copied(),
             Some(Visibility::Visible)
@@ -4736,7 +4785,10 @@ mod tests {
             schedule.run(&mut world);
         }
         let sys = world.get::<FxParticleSystem>(sys_ent).unwrap();
-        assert!(!sys.was_visible, "offscreen emitter should be culled from drawing");
+        assert!(
+            !sys.was_visible,
+            "offscreen emitter should be culled from drawing"
+        );
         assert!(
             sys.sim.parts[0].frame > 0,
             "flipbook frame must still advance in update while draw is culled (frame={})",

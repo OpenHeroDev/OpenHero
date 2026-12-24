@@ -149,9 +149,7 @@ const MODES: [ModeInfo; 8] = [
 
 const WEIGHTS_2: [u32; 4] = [0, 21, 43, 64];
 const WEIGHTS_3: [u32; 8] = [0, 9, 18, 27, 37, 46, 55, 64];
-const WEIGHTS_4: [u32; 16] = [
-    0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64,
-];
+const WEIGHTS_4: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
 
 /// Anchor index for subset 1 in 2-subset partitions (partitions 0..63).
 const ANCHOR_2: [u8; 64] = [

@@ -298,8 +298,14 @@ mod tests {
         let ny = f32::from(mip1[1]) / 127.5 - 1.0;
         let nz = f32::from(mip1[2]) / 127.5 - 1.0;
         let len = (nx * nx + ny * ny + nz * nz).sqrt();
-        assert!((len - 1.0).abs() < 0.02, "mip1 normal not unit length: {mip1:?} len={len}");
-        assert_eq!(mip1[2], 255, "averaged opposing X normals should point along +Z: {mip1:?}");
+        assert!(
+            (len - 1.0).abs() < 0.02,
+            "mip1 normal not unit length: {mip1:?} len={len}"
+        );
+        assert_eq!(
+            mip1[2], 255,
+            "averaged opposing X normals should point along +Z: {mip1:?}"
+        );
         assert_eq!(mip1[3], 255);
     }
 }

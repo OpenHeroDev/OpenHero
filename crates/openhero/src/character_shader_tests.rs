@@ -5,7 +5,9 @@ use bevy::asset::uuid::Uuid;
 use bevy::prelude::*;
 use bevy::render::render_resource::DownlevelFlags;
 use bevy::render::settings::WgpuFeatures;
-use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader};
+use bevy::shader::{
+    Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader,
+};
 
 fn test_asset_id(n: u128) -> AssetId<Shader> {
     AssetId::Uuid {
@@ -360,7 +362,10 @@ fn depth_ndc_to_view_z(ndc_depth: f32) -> f32 { return -1.0; }
     ];
 
     for (idx, (name, src)) in stubs.iter().enumerate() {
-        cache.set_shader(test_asset_id((idx + 1) as u128), Shader::from_wgsl(*src, *name));
+        cache.set_shader(
+            test_asset_id((idx + 1) as u128),
+            Shader::from_wgsl(*src, *name),
+        );
     }
 }
 
@@ -383,7 +388,10 @@ fn double_sided_hair_and_cloth_disable_backface_culling() {
     viewer::materials::sync_double_sided_cull_mode(&mut single_sided);
     assert!(single_sided.cull_mode.is_some());
 
-    assert_eq!(viewer::materials::material_emissive_color(true), LinearRgba::WHITE);
+    assert_eq!(
+        viewer::materials::material_emissive_color(true),
+        LinearRgba::WHITE
+    );
     assert_eq!(
         viewer::materials::material_emissive_color(false),
         LinearRgba::rgb(3.2, 3.2, 3.2)
@@ -438,24 +446,96 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
     ];
 
     let shaders: &[(&str, &str, u128)] = &[
-        ("viewer/uber.wgsl", include_str!("../../viewer/src/uber.wgsl"), 1001),
-        ("viewer/skin.wgsl", include_str!("../../viewer/src/skin.wgsl"), 101),
-        ("viewer/hair.wgsl", include_str!("../../viewer/src/hair.wgsl"), 102),
-        ("viewer/eye.wgsl", include_str!("../../viewer/src/eye.wgsl"), 103),
-        ("viewer/garment.wgsl", include_str!("../../viewer/src/garment.wgsl"), 104),
-        ("viewer/atlas_char.wgsl", include_str!("../../viewer/src/atlas_char.wgsl"), 105),
-        ("viewer/garment_scrolling.wgsl", include_str!("../../viewer/src/garment_scrolling.wgsl"), 106),
-        ("viewer/creature.wgsl", include_str!("../../viewer/src/creature.wgsl"), 107),
-        ("viewer/uber_hueable.wgsl", include_str!("../../viewer/src/uber_hueable.wgsl"), 108),
-        ("viewer/vegetation.wgsl", include_str!("../../viewer/src/vegetation.wgsl"), 1002),
-        ("viewer/glass.wgsl", include_str!("../../viewer/src/glass.wgsl"), 1003),
-        ("viewer/ice.wgsl", include_str!("../../viewer/src/ice.wgsl"), 1004),
-        ("viewer/terrain_hms.wgsl", include_str!("../../viewer/src/terrain_hms.wgsl"), 1005),
-        ("viewer/terrain_splat.wgsl", include_str!("../../viewer/src/terrain_splat.wgsl"), 1006),
-        ("viewer/water.wgsl", include_str!("../../viewer/src/water.wgsl"), 1007),
-        ("viewer/skydome.wgsl", include_str!("../../viewer/src/skydome.wgsl"), 1008),
-        ("viewer/hologram.wgsl", include_str!("../../viewer/src/hologram.wgsl"), 109),
-        ("viewer/force_ghost.wgsl", include_str!("../../viewer/src/force_ghost.wgsl"), 110),
+        (
+            "viewer/uber.wgsl",
+            include_str!("../../viewer/src/uber.wgsl"),
+            1001,
+        ),
+        (
+            "viewer/skin.wgsl",
+            include_str!("../../viewer/src/skin.wgsl"),
+            101,
+        ),
+        (
+            "viewer/hair.wgsl",
+            include_str!("../../viewer/src/hair.wgsl"),
+            102,
+        ),
+        (
+            "viewer/eye.wgsl",
+            include_str!("../../viewer/src/eye.wgsl"),
+            103,
+        ),
+        (
+            "viewer/garment.wgsl",
+            include_str!("../../viewer/src/garment.wgsl"),
+            104,
+        ),
+        (
+            "viewer/atlas_char.wgsl",
+            include_str!("../../viewer/src/atlas_char.wgsl"),
+            105,
+        ),
+        (
+            "viewer/garment_scrolling.wgsl",
+            include_str!("../../viewer/src/garment_scrolling.wgsl"),
+            106,
+        ),
+        (
+            "viewer/creature.wgsl",
+            include_str!("../../viewer/src/creature.wgsl"),
+            107,
+        ),
+        (
+            "viewer/uber_hueable.wgsl",
+            include_str!("../../viewer/src/uber_hueable.wgsl"),
+            108,
+        ),
+        (
+            "viewer/vegetation.wgsl",
+            include_str!("../../viewer/src/vegetation.wgsl"),
+            1002,
+        ),
+        (
+            "viewer/glass.wgsl",
+            include_str!("../../viewer/src/glass.wgsl"),
+            1003,
+        ),
+        (
+            "viewer/ice.wgsl",
+            include_str!("../../viewer/src/ice.wgsl"),
+            1004,
+        ),
+        (
+            "viewer/terrain_hms.wgsl",
+            include_str!("../../viewer/src/terrain_hms.wgsl"),
+            1005,
+        ),
+        (
+            "viewer/terrain_splat.wgsl",
+            include_str!("../../viewer/src/terrain_splat.wgsl"),
+            1006,
+        ),
+        (
+            "viewer/water.wgsl",
+            include_str!("../../viewer/src/water.wgsl"),
+            1007,
+        ),
+        (
+            "viewer/skydome.wgsl",
+            include_str!("../../viewer/src/skydome.wgsl"),
+            1008,
+        ),
+        (
+            "viewer/hologram.wgsl",
+            include_str!("../../viewer/src/hologram.wgsl"),
+            109,
+        ),
+        (
+            "viewer/force_ghost.wgsl",
+            include_str!("../../viewer/src/force_ghost.wgsl"),
+            110,
+        ),
     ];
 
     let def_sets: &[&[ShaderDefVal]] = &[
@@ -483,7 +563,9 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
                 let mut defs = defs.to_vec();
                 defs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
                 if let Err(err) = cache.get(0, id, &defs) {
-                    panic!("WGSL validation failed for {name} (shared, variant {variant_idx}): {err:?}");
+                    panic!(
+                        "WGSL validation failed for {name} (shared, variant {variant_idx}): {err:?}"
+                    );
                 }
             }
         }
@@ -519,8 +601,16 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
 
     // Validate fullscreen post-composite shaders (`hologram_post.wgsl`, `force_ghost_post.wgsl`).
     for &(name, src, id_num) in &[
-        ("viewer/hologram_post.wgsl", include_str!("../../viewer/src/hologram_post.wgsl"), 112),
-        ("viewer/force_ghost_post.wgsl", include_str!("../../viewer/src/force_ghost_post.wgsl"), 113),
+        (
+            "viewer/hologram_post.wgsl",
+            include_str!("../../viewer/src/hologram_post.wgsl"),
+            112,
+        ),
+        (
+            "viewer/force_ghost_post.wgsl",
+            include_str!("../../viewer/src/force_ghost_post.wgsl"),
+            113,
+        ),
     ] {
         let id = test_asset_id(id_num);
         cache.set_shader(id, Shader::from_wgsl(src, name));
@@ -547,7 +637,10 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 }
 "#;
     let probe_id = test_asset_id(1009);
-    cache.set_shader(probe_id, Shader::from_wgsl(shadow_probe_src, "viewer/shadow_probe.wgsl"));
+    cache.set_shader(
+        probe_id,
+        Shader::from_wgsl(shadow_probe_src, "viewer/shadow_probe.wgsl"),
+    );
     if let Err(err) = cache.get(0, probe_id, &[]) {
         panic!("WGSL shadow probe validation failed: {err:?}");
     }
@@ -649,7 +742,10 @@ fn character_envmap_reflections_stay_in_gamma_range_and_opt_in() {
         "Garment rim must use 0.2 + 0.2 * gloss_sum and (1 - ndotv - 0.25) * 1.6"
     );
 
-    assert_eq!(viewer::eye::EyeMesh::default().reflection_params, bevy::prelude::Vec4::ZERO);
+    assert_eq!(
+        viewer::eye::EyeMesh::default().reflection_params,
+        bevy::prelude::Vec4::ZERO
+    );
     assert_eq!(
         viewer::garment::GarmentMesh::default().reflection_params,
         bevy::prelude::Vec4::ZERO

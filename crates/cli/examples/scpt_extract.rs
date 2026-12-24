@@ -13,7 +13,11 @@ fn main() {
     let install = tor_vfs::Install::open(&root).expect("open install");
     let (mut ok, mut missing) = (0usize, 0usize);
     for line in std::fs::read_to_string(list).expect("read list").lines() {
-        let Some(id) = line.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) else {
+        let Some(id) = line
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
             continue;
         };
         match install.read(&format!("/resources/systemgenerated/compilednative/{id}")) {

@@ -358,26 +358,30 @@ pub(super) fn load_area_map_cache(
             }
         } else {
             let next_idx = std::sync::atomic::AtomicUsize::new(0);
-            let decoded_slots: Vec<std::sync::Mutex<Option<flash_hud::game::Image>>> =
-                (0..page_count).map(|_| std::sync::Mutex::new(None)).collect();
+            let decoded_slots: Vec<std::sync::Mutex<Option<flash_hud::game::Image>>> = (0
+                ..page_count)
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
             std::thread::scope(|scope| {
                 for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= page_count {
-                            break;
-                        }
-                        let img = install
-                            .read(&maps.pages[i].texture)
-                            .and_then(|r| r.ok())
-                            .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
-                            .map(|d| flash_hud::game::Image {
-                                width: d.width,
-                                height: d.height,
-                                rgba: d.rgba,
-                            });
-                        if let Ok(mut guard) = decoded_slots[i].lock() {
-                            *guard = img;
+                    scope.spawn(|| {
+                        loop {
+                            let i = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= page_count {
+                                break;
+                            }
+                            let img = install
+                                .read(&maps.pages[i].texture)
+                                .and_then(|r| r.ok())
+                                .and_then(|bytes| fmt_swtor::dds::read_capped(&bytes, side).ok())
+                                .map(|d| flash_hud::game::Image {
+                                    width: d.width,
+                                    height: d.height,
+                                    rgba: d.rgba,
+                                });
+                            if let Ok(mut guard) = decoded_slots[i].lock() {
+                                *guard = img;
+                            }
                         }
                     });
                 }
@@ -766,10 +770,7 @@ pub(crate) fn push_quick_travel_answers(
     let flat = build_quick_travel_map_note_data(points, state, now_secs, forbidden);
     let ready = !forbidden && state.cooldown_remaining(now_secs) == 0;
     let mut batch: Vec<(String, Value)> = Vec::with_capacity(points.len() + 1);
-    batch.push((
-        "getsQuickTravelMapNoteData".to_string(),
-        Value::List(flat),
-    ));
+    batch.push(("getsQuickTravelMapNoteData".to_string(), Value::List(flat)));
     for bp in points {
         let discovered = state.is_discovered(&bp.record);
         let variable_id = if discovered { bp.id as f64 } else { 0.0 };

@@ -80,7 +80,8 @@ impl ReviveGateState {
                     *charges = charges.saturating_sub(1);
                 }
                 self.consecutive_field_revives = self.consecutive_field_revives.saturating_add(1);
-                let tier = (self.consecutive_field_revives as usize).min(PROBE_LOCKOUT_MS.len() - 1);
+                let tier =
+                    (self.consecutive_field_revives as usize).min(PROBE_LOCKOUT_MS.len() - 1);
                 let lockout_ms = PROBE_LOCKOUT_MS[tier];
                 self.field_revive_ready_at_ms = now.saturating_add(lockout_ms);
                 self.last_field_revive_ms = Some(now);
@@ -177,7 +178,10 @@ pub(crate) fn evaluate_buttons(
     } else if wait_ms > 0 || probe_cd > 0 {
         let block_ms = wait_ms.max(probe_cd);
         let reason = if probe_cd > wait_ms {
-            format!("Medical Probe cooldown: {}", format_countdown_secs(block_ms))
+            format!(
+                "Medical Probe cooldown: {}",
+                format_countdown_secs(block_ms)
+            )
         } else {
             format!("Available in {}", format_countdown_secs(block_ms))
         };
@@ -298,9 +302,7 @@ pub(super) fn sync(
     }
     let defeated = game.defeat.is_some();
     if defeated != o.death_window_open {
-        if !defeated
-            && let Some(chosen) = last_choice.take()
-        {
+        if !defeated && let Some(chosen) = last_choice.take() {
             gate.record_revive(chosen, now);
         }
         o.death_window_open = defeated;
@@ -394,7 +396,10 @@ mod tests {
         let t_after_wait = 26_000 + RETURN_MS;
         let btns2 = evaluate_buttons(&defeat2, t_after_wait, &gate, &names);
         assert!(btns2[0].enabled, "Medcenter available after RETURN_MS");
-        assert!(!btns2[1].enabled, "Field Revive locked by Medical Probe cooldown");
+        assert!(
+            !btns2[1].enabled,
+            "Field Revive locked by Medical Probe cooldown"
+        );
         assert!(btns2[1].line.contains("Medical Probe cooldown"));
         assert!(!can_revive(Choice::Here, &defeat2, t_after_wait, &gate));
 
@@ -404,7 +409,10 @@ mod tests {
         gate.record_revive(Choice::Here, t_unlocked);
         assert_eq!(gate.probe_charges, Some(0));
         assert_eq!(gate.consecutive_field_revives, 2);
-        assert_eq!(gate.field_revive_ready_at_ms, t_unlocked + PROBE_LOCKOUT_MS[2]);
+        assert_eq!(
+            gate.field_revive_ready_at_ms,
+            t_unlocked + PROBE_LOCKOUT_MS[2]
+        );
 
         // Third death after lockout: 0 charges left disables Field Revive permanently until refilled.
         let t_later = gate.field_revive_ready_at_ms + 10_000;

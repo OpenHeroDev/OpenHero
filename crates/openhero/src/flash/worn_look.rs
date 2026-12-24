@@ -307,7 +307,11 @@ fn item_look(
     class: Option<u64>,
 ) -> Option<Option<Slot>> {
     let key = (record.to_string(), class);
-    if let Some(hit) = LOOKS.lock().ok().and_then(|c| c.as_ref()?.get(&key).cloned()) {
+    if let Some(hit) = LOOKS
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref()?.get(&key).cloned())
+    {
         return hit;
     }
     let read = (|| {
@@ -403,9 +407,11 @@ pub(super) fn redress(
     if crate::ccs::active() || crate::charselect::active() {
         return;
     }
-    let (Some(players), Some(builder), Some(area)) =
-        (players.as_deref_mut(), builder.as_deref_mut(), area.as_deref())
-    else {
+    let (Some(players), Some(builder), Some(area)) = (
+        players.as_deref_mut(),
+        builder.as_deref_mut(),
+        area.as_deref(),
+    ) else {
         return;
     };
     let Some(index) = players.active else { return };

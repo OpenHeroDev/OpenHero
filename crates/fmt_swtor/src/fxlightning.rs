@@ -141,14 +141,19 @@ impl LightningSpec {
                 .get("_fxBloomMode")
                 .and_then(|s| bloom_mode_from_name(s))
                 .unwrap_or(3),
-            hue_ramp: m.get("_fxTextureHueRamp").and_then(|s| ColorParam::parse(s)),
+            hue_ramp: m
+                .get("_fxTextureHueRamp")
+                .and_then(|s| ColorParam::parse(s)),
             rotate_per_frame: flag("_fxEvalCPointRotatePerFrame", true),
             random_width_per_frame: flag("_fxEvalLightningRandomWidthPerFrame", true),
             tile_texture: flag("_fxTileTexture", true),
             uv_scroll_per_frame: flag("_fxEvalUVScrollRatePerFrame", true),
             random_initial_uv: flag("_fxRandomInitialUV", true),
             animate_texture: flag("_fxAnimateTexture", false),
-            reset_dynamic_color_on_regenerate: flag("_fxResetDynamicColorAtCPointRegenerate", false),
+            reset_dynamic_color_on_regenerate: flag(
+                "_fxResetDynamicColorAtCPointRegenerate",
+                false,
+            ),
             alpha_blend: flag("_fxUseAlphaBlend", false),
             texture_hueing: flag("_fxUseTextureHueing", false),
             use_hue: flag("_fxUseHue", false),
@@ -177,7 +182,10 @@ mod tests {
     fn reads_shapes_perlin_axes_additional_light_and_hue_flags() {
         let mut m = BTreeMap::new();
         m.insert("_fxEnvelopeShape", "[0:0.1:L][1:1.0:L]O");
-        m.insert("_fxLightningShape", "P(2)<0.2,0.8,T(1.0),X(0.5),Y(0.25),0.0>");
+        m.insert(
+            "_fxLightningShape",
+            "P(2)<0.2,0.8,T(1.0),X(0.5),Y(0.25),0.0>",
+        );
         m.insert("_fxAdditionalLightLength", "1.5");
         m.insert("_fxAdditionalLightWidth", "0.75");
         m.insert("_fxAdditionalLightHeight", "0.5");

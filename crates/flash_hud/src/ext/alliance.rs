@@ -150,7 +150,10 @@ pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value
                     Value::String(a.description.clone()),
                 ])
             } else {
-                Value::List(vec![Value::String(String::new()), Value::String(String::new())])
+                Value::List(vec![
+                    Value::String(String::new()),
+                    Value::String(String::new()),
+                ])
             }
         }
         "getsCanTravelToContact" => {
@@ -174,7 +177,10 @@ pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value
                 .map_or_else(String::new, |c| {
                     let mut text = format!(
                         "Influence Rank {}/{} ({}/{})",
-                        c.influence_level_current, c.influence_level_max, c.influence, c.max_influence
+                        c.influence_level_current,
+                        c.influence_level_max,
+                        c.influence,
+                        c.max_influence
                     );
                     if !c.area_name.is_empty() || !c.map_note_label.is_empty() {
                         text.push_str(&format!(" — {} ({})", c.map_note_label, c.area_name));
@@ -247,7 +253,8 @@ mod tests {
             active_contact_fqn: "nco.companions_original.jedi_knight.kira_carsen".into(),
         });
 
-        let Some(Value::List(contacts_flat)) = handle_query(&game, "getsAllianceContacts", &[]) else {
+        let Some(Value::List(contacts_flat)) = handle_query(&game, "getsAllianceContacts", &[])
+        else {
             panic!("expected contacts list");
         };
         // 18 base + 4 statusOverride (with null deeplink) + 5 follower = 27 elements.
@@ -266,9 +273,11 @@ mod tests {
         assert_eq!(alerts_flat[1], Value::Number(1001.0));
         assert_eq!(alerts_flat[2], Value::String("To Find a Findsman".into()));
 
-        let Some(Value::List(ext_alert)) =
-            handle_query(&game, "getsExtendedAlertData", &[Value::Number(2001.0), Value::Number(1001.0)])
-        else {
+        let Some(Value::List(ext_alert)) = handle_query(
+            &game,
+            "getsExtendedAlertData",
+            &[Value::Number(2001.0), Value::Number(1001.0)],
+        ) else {
             panic!("expected extended alert data");
         };
         assert_eq!(
@@ -282,7 +291,9 @@ mod tests {
             handle_query(
                 &game,
                 "getsIsContactFQNActiveCompanion",
-                &[Value::String("nco.companions_original.jedi_knight.kira_carsen".into())]
+                &[Value::String(
+                    "nco.companions_original.jedi_knight.kira_carsen".into()
+                )]
             ),
             Some(Value::Bool(true))
         );

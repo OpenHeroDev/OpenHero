@@ -13,18 +13,18 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use fmt_swtor::gom::known::PathTraversalStyle;
-use swtor_world::creator::{BODY_TYPES, Catalog, Creator, Outfit, SPECIES};
 use swtor_story::patrols::PatrolWaypoint;
 use swtor_story::pop::{
-    AMBIENT_EMOTE_CLIPS, AMBIENT_SIT_ENTER, AMBIENT_SIT_EXIT, AMBIENT_SIT_LOOP,
-    AMBIENT_TALK_CLIPS, AreaPopDef, PoolDef, SeatAnchor, ZoneArchetype, ZoneDef, ZoneTraversal,
-    budget_for_density, distribute_zone_budgets, find_area, find_pool, load_areas, load_pools,
+    AMBIENT_EMOTE_CLIPS, AMBIENT_SIT_ENTER, AMBIENT_SIT_EXIT, AMBIENT_SIT_LOOP, AMBIENT_TALK_CLIPS,
+    AreaPopDef, PoolDef, SeatAnchor, ZoneArchetype, ZoneDef, ZoneTraversal, budget_for_density,
+    distribute_zone_budgets, find_area, find_pool, load_areas, load_pools,
 };
+use swtor_world::creator::{BODY_TYPES, Catalog, Creator, Outfit, SPECIES};
 use viewer::{Game, Walk, area_to_bevy, bevy_to_area};
 use viewer_bodies::{
     ActiveGesture, AnimationSet, AreaLook, AreaNpc, GestureCache, NpcLocomotion, SkinnedBody,
-    attach_outfit, cached_body_set, cached_clip_names, decode_look_materials_capped, load_gesture_clip,
-    outfit_assets_cached, prepare_look_skins,
+    attach_outfit, cached_body_set, cached_clip_names, decode_look_materials_capped,
+    load_gesture_clip, outfit_assets_cached, prepare_look_skins,
 };
 use viewer_lighting::{AreaLighting, resolve_npc_room_handle};
 
@@ -64,7 +64,9 @@ pub struct SimPopCombat {
 
 /// Computes a deterministic `EntityId` for a combat `SimPopNpc` slot.
 pub fn sim_pop_entity_id(zone_index: usize, slot: usize) -> play::EntityId {
-    play::EntityId(SIM_POP_ENTITY_BASE | ((zone_index as u32 & 0x0fff) << 12) | (slot as u32 & 0x0fff))
+    play::EntityId(
+        SIM_POP_ENTITY_BASE | ((zone_index as u32 & 0x0fff) << 12) | (slot as u32 & 0x0fff),
+    )
 }
 
 /// Initial `PopBehavior` for a simulated population archetype (`None` for `Crowd`).
@@ -100,7 +102,9 @@ pub fn spawn_sim_pop_unit(
     let behavior = initial_pop_behavior(archetype, waypoint, slot, None)?;
     let (alignment, hostile, max_hp, floor_pct, staggerable) = match archetype {
         sim::PopArchetype::Crowd => return None,
-        sim::PopArchetype::CombatSquad => (sim::Alignment::FriendlyPop, false, 150_000, Some(50), true),
+        sim::PopArchetype::CombatSquad => {
+            (sim::Alignment::FriendlyPop, false, 150_000, Some(50), true)
+        }
         sim::PopArchetype::Quester => (sim::Alignment::FriendlyPop, false, 150_000, Some(50), true),
         sim::PopArchetype::PvpStandin => (sim::Alignment::PvpStandin, true, 300_000, None, false),
     };
@@ -370,11 +374,7 @@ fn build_look_templates(
                 proto_catalog,
                 &appearance,
             ),
-            dyes: viewer::appearance::look_dyes_with_catalog(
-                install,
-                proto_catalog,
-                &appearance,
-            ),
+            dyes: viewer::appearance::look_dyes_with_catalog(install, proto_catalog, &appearance),
             face: viewer::appearance::face_layers(install, &appearance),
             weapon_materials: vec![],
             weapons: Default::default(),
@@ -398,7 +398,8 @@ fn load_catalog_data(
     for pool in &pools {
         let mut outfits = Vec::new();
         for rec in &pool.outfits {
-            if let Ok(app) = viewer::appearance::appearance_for_record(&install, &proto_catalog, rec)
+            if let Ok(app) =
+                viewer::appearance::appearance_for_record(&install, &proto_catalog, rec)
             {
                 let outfit = Outfit::from_appearance(rec, &app.slots);
                 if !outfit.male.is_empty() {
@@ -595,8 +596,12 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         ..Default::default()
     };
     for _ in 0..20 {
-        walk.collision
-            .step(&walk.body, &mut motion, bevy_to_area(Vec3::ZERO), 1.0 / 60.0);
+        walk.collision.step(
+            &walk.body,
+            &mut motion,
+            bevy_to_area(Vec3::ZERO),
+            1.0 / 60.0,
+        );
     }
     let grounded_pos = area_to_bevy(motion.feet);
 
@@ -606,11 +611,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         start_index.saturating_sub(1)
     };
     let next_wp = Vec3::from(waypoints[next_idx].position);
-    let forward = Vec3::new(
-        next_wp.x - grounded_pos.x,
-        0.0,
-        next_wp.z - grounded_pos.z,
-    );
+    let forward = Vec3::new(next_wp.x - grounded_pos.x, 0.0, next_wp.z - grounded_pos.z);
     let yaw = if forward.length_squared() > 1e-4 {
         forward.x.atan2(forward.z)
     } else {
@@ -675,12 +676,8 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         });
     }
     if let Some(ramps) = world.room_ramps.as_deref() {
-        let handle = resolve_npc_room_handle(
-            None,
-            grounded_pos,
-            world.area_lighting.as_deref(),
-            ramps,
-        );
+        let handle =
+            resolve_npc_room_handle(None, grounded_pos, world.area_lighting.as_deref(), ramps);
         entity_cmds.insert(viewer::uber::RoomLighting(handle));
     }
     let root = entity_cmds.id();
@@ -713,7 +710,9 @@ pub fn update_sim_pop(
                     despawn_sim_pop_unit(&mut world.game.world, c.sim_id);
                 }
                 pop_area.seat_registry.release_by_occupant(entity.to_bits());
-                pop_area.vendor_registry.release_by_visitor(entity.to_bits());
+                pop_area
+                    .vendor_registry
+                    .release_by_visitor(entity.to_bits());
                 world.commands.entity(entity).despawn();
             }
         }
@@ -807,7 +806,9 @@ pub fn update_sim_pop(
         if !spawned_this_frame {
             if let Some(built_opt) = block_on(poll_once(&mut task)) {
                 if let Some(built) = built_opt {
-                    pop_area.pending_slots.remove(&(built.zone_index, built.slot));
+                    pop_area
+                        .pending_slots
+                        .remove(&(built.zone_index, built.slot));
                     spawn_built_npc(built, &mut world, &mut pop_area);
                     spawned_this_frame = true;
                 }
@@ -823,15 +824,14 @@ pub fn update_sim_pop(
     for (entity, npc, combat, transform) in &pop_npcs {
         let too_far = transform.translation.distance_squared(player_pos) > DESPAWN_RADIUS_SQ;
         let target = zone_targets.get(npc.zone_index).copied().unwrap_or(0);
-        if too_far
-            || npc.slot >= target
-            || !zone_active_slots[npc.zone_index].insert(npc.slot)
-        {
+        if too_far || npc.slot >= target || !zone_active_slots[npc.zone_index].insert(npc.slot) {
             if let Some(c) = combat {
                 despawn_sim_pop_unit(&mut world.game.world, c.sim_id);
             }
             pop_area.seat_registry.release_by_occupant(entity.to_bits());
-            pop_area.vendor_registry.release_by_visitor(entity.to_bits());
+            pop_area
+                .vendor_registry
+                .release_by_visitor(entity.to_bits());
             world.commands.entity(entity).despawn();
         }
     }
@@ -851,9 +851,10 @@ pub fn update_sim_pop(
         if queued >= slots_to_queue {
             break;
         }
-        let zone_near = zone_def.anchors.iter().any(|&a| {
-            Vec3::from(a).distance_squared(player_pos) <= ACTIVE_ZONE_RADIUS_SQ
-        });
+        let zone_near = zone_def
+            .anchors
+            .iter()
+            .any(|&a| Vec3::from(a).distance_squared(player_pos) <= ACTIVE_ZONE_RADIUS_SQ);
         if !zone_near {
             continue;
         }
@@ -881,21 +882,23 @@ pub fn update_sim_pop(
             let zone_clone = zone_def.clone();
             let pool_tag = zone_def.pool.clone();
             pop_area.pending_slots.insert((zone_idx, slot));
-            pop_area.pending.push(AsyncComputeTaskPool::get().spawn(async move {
-                build_pop_npc_worker(
-                    install,
-                    data_arc,
-                    pool_tag,
-                    zone_clone,
-                    zone_idx,
-                    slot,
-                    target,
-                    seed,
-                    need_decode,
-                    known_bodies,
-                    shared_clip_names,
-                )
-            }));
+            pop_area
+                .pending
+                .push(AsyncComputeTaskPool::get().spawn(async move {
+                    build_pop_npc_worker(
+                        install,
+                        data_arc,
+                        pool_tag,
+                        zone_clone,
+                        zone_idx,
+                        slot,
+                        target,
+                        seed,
+                        need_decode,
+                        known_bodies,
+                        shared_clip_names,
+                    )
+                }));
             queued += 1;
         }
     }
@@ -1048,8 +1051,7 @@ pub fn step_crowd_ambient(
     let mut new_chats: Vec<(Entity, Entity, f32)> = Vec::new();
     let mut clear_look_targets: Vec<Entity> = Vec::new();
 
-    for (entity, npc, mut ambient, mut patrol, mut transform, mut loco, mut body) in &mut crowd_q
-    {
+    for (entity, npc, mut ambient, mut patrol, mut transform, mut loco, mut body) in &mut crowd_q {
         if npc.archetype == sim::PopArchetype::Crowd && !body.snap_cloth_only {
             body.snap_cloth_only = true;
         }
@@ -1093,8 +1095,8 @@ pub fn step_crowd_ambient(
                     if next_gesture_in <= 0.0 {
                         speaking = !speaking;
                         if speaking && !AMBIENT_TALK_CLIPS.is_empty() {
-                            let idx = (next_rand(&mut pop_area.rng) as usize)
-                                % AMBIENT_TALK_CLIPS.len();
+                            let idx =
+                                (next_rand(&mut pop_area.rng) as usize) % AMBIENT_TALK_CLIPS.len();
                             let len = play_clip_on_body(
                                 &mut body,
                                 &mut gestures,
@@ -1125,11 +1127,8 @@ pub fn step_crowd_ambient(
                 timeout -= dt;
                 patrol.pause_remaining = 0.5;
                 let current_pos = area_to_bevy(patrol.motion.feet);
-                let to_seat = Vec3::new(
-                    seat_pos.x - current_pos.x,
-                    0.0,
-                    seat_pos.z - current_pos.z,
-                );
+                let to_seat =
+                    Vec3::new(seat_pos.x - current_pos.x, 0.0, seat_pos.z - current_pos.z);
                 let dist = to_seat.length();
                 if dist <= 0.75 {
                     transform.translation = seated_transform_pos(seat_pos, seat_yaw);
@@ -1181,8 +1180,9 @@ pub fn step_crowd_ambient(
                         .step(&walk.body, &mut patrol.motion, bevy_to_area(delta), dt);
                     transform.translation = area_to_bevy(patrol.motion.feet);
                     let target_rot = Quat::from_rotation_y(dir.x.atan2(dir.z));
-                    transform.rotation =
-                        transform.rotation.slerp(target_rot, 1.0 - (-dt * 10.0).exp());
+                    transform.rotation = transform
+                        .rotation
+                        .slerp(target_rot, 1.0 - (-dt * 10.0).exp());
                     loco.moving = true;
                     loco.walking = true;
                     ambient.activity = AmbientActivity::WalkingToSeat {
@@ -1242,8 +1242,8 @@ pub fn step_crowd_ambient(
                 if remaining <= 0.0 {
                     body.cutscene_anim.retire_current();
                     body.cutscene_anim.clear_posture();
-                    let stand_pos = seat_pos
-                        + Quat::from_rotation_y(seat_yaw.to_radians()) * Vec3::Z * 0.75;
+                    let stand_pos =
+                        seat_pos + Quat::from_rotation_y(seat_yaw.to_radians()) * Vec3::Z * 0.75;
                     patrol.motion.feet = bevy_to_area(stand_pos);
                     transform.translation = area_to_bevy(patrol.motion.feet);
                     pop_area.seat_registry.release_by_occupant(entity.to_bits());
@@ -1273,7 +1273,9 @@ pub fn step_crowd_ambient(
                         v_body.cutscene_anim.retire_current();
                         v_body.look_at_target = Some(None);
                     }
-                    pop_area.vendor_registry.release_by_visitor(entity.to_bits());
+                    pop_area
+                        .vendor_registry
+                        .release_by_visitor(entity.to_bits());
                     ambient.cooldown = 8.0;
                     ambient.activity = AmbientActivity::Wandering;
                 } else {
@@ -1282,8 +1284,8 @@ pub fn step_crowd_ambient(
                     if next_gesture_in <= 0.0 {
                         speaking = !speaking;
                         if !AMBIENT_TALK_CLIPS.is_empty() {
-                            let idx = (next_rand(&mut pop_area.rng) as usize)
-                                % AMBIENT_TALK_CLIPS.len();
+                            let idx =
+                                (next_rand(&mut pop_area.rng) as usize) % AMBIENT_TALK_CLIPS.len();
                             if speaking {
                                 let len = play_clip_on_body(
                                     &mut body,
@@ -1511,7 +1513,9 @@ pub fn step_pop_combat(
     let (player_pos_cm, player_in_combat, player_target) = game
         .world
         .unit(crate::PLAYER)
-        .map_or(([0, 0, 0], false, None), |p| (p.position, p.in_combat, p.target));
+        .map_or(([0, 0, 0], false, None), |p| {
+            (p.position, p.in_combat, p.target)
+        });
     let player_bevy = viewer::to_bevy(player_pos_cm);
     for (npc, mut combat, tf) in &mut combat_q {
         let pos_cm = [
@@ -1565,9 +1569,18 @@ mod tests {
         )
         .expect("CombatSquad has PopBehavior");
         assert!(matches!(squad_behavior, sim::PopBehavior::Patrol { .. }));
-        assert_eq!(world.unit(squad_id).unwrap().alignment, sim::Alignment::FriendlyPop);
         assert_eq!(
-            world.unit(squad_id).unwrap().brain.as_ref().unwrap().non_lethal_floor_pct,
+            world.unit(squad_id).unwrap().alignment,
+            sim::Alignment::FriendlyPop
+        );
+        assert_eq!(
+            world
+                .unit(squad_id)
+                .unwrap()
+                .brain
+                .as_ref()
+                .unwrap()
+                .non_lethal_floor_pct,
             Some(50)
         );
 
@@ -1606,12 +1619,23 @@ mod tests {
         );
         // Mob is not yet engaged_by_player, so non-lethal floor remains 50%.
         assert_eq!(
-            world.unit(quester_id).unwrap().brain.as_ref().unwrap().non_lethal_floor_pct,
+            world
+                .unit(quester_id)
+                .unwrap()
+                .brain
+                .as_ref()
+                .unwrap()
+                .non_lethal_floor_pct,
             Some(50)
         );
 
         // Once player engages the mob, can_kill allows lethal damage and floor lifts.
-        world.units.iter_mut().find(|u| u.id == mob_id).unwrap().engaged_by_player = true;
+        world
+            .units
+            .iter_mut()
+            .find(|u| u.id == mob_id)
+            .unwrap()
+            .engaged_by_player = true;
         step_pop_combat_behavior(
             &mut world,
             quester_id,
@@ -1625,7 +1649,13 @@ mod tests {
             DESPAWN_RADIUS_SQ,
         );
         assert_eq!(
-            world.unit(quester_id).unwrap().brain.as_ref().unwrap().non_lethal_floor_pct,
+            world
+                .unit(quester_id)
+                .unwrap()
+                .brain
+                .as_ref()
+                .unwrap()
+                .non_lethal_floor_pct,
             None
         );
 
@@ -1642,7 +1672,10 @@ mod tests {
             4.0,
             DESPAWN_RADIUS_SQ,
         );
-        assert!(matches!(quester_behavior, sim::PopBehavior::ReturnToHub { .. }));
+        assert!(matches!(
+            quester_behavior,
+            sim::PopBehavior::ReturnToHub { .. }
+        ));
         step_pop_combat_behavior(
             &mut world,
             quester_id,
@@ -1676,7 +1709,10 @@ mod tests {
         assert_eq!(pvp_unit.brain.as_ref().unwrap().non_lethal_floor_pct, None);
 
         // Non-lethal clamp holds unengaged target at 50% and releases when engaged.
-        assert_eq!(sim::pop::clamp_non_lethal_hp(0, 10_000, Some(50), false), 5_000);
+        assert_eq!(
+            sim::pop::clamp_non_lethal_hp(0, 10_000, Some(50), false),
+            5_000
+        );
         assert_eq!(sim::pop::clamp_non_lethal_hp(0, 10_000, Some(50), true), 0);
 
         despawn_sim_pop_unit(&mut world, squad_id);

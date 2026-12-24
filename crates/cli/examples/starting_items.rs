@@ -3,7 +3,9 @@
 //!
 //! cargo run --release -p cli --example starting_items
 
-use swtor_world::appearance::{weapon_mesh_from_item, weapon_sound_type_from_item, weapon_stow_from_item};
+use swtor_world::appearance::{
+    weapon_mesh_from_item, weapon_sound_type_from_item, weapon_stow_from_item,
+};
 use swtor_world::catalog::PrototypeCatalog;
 
 fn main() {
@@ -17,9 +19,14 @@ fn main() {
             println!(
                 "  {count} x {} mesh {:?} sound {:?} socket {:?}",
                 name.unwrap_or_else(|e| e),
-                weapon_mesh_from_item(&install, &catalog, id).map(|p| p.rsplit('/').next().unwrap().to_string()),
+                weapon_mesh_from_item(&install, &catalog, id).map(|p| p
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_string()),
                 weapon_sound_type_from_item(&install, &catalog, id),
-                weapon_stow_from_item(&install, &catalog, id, false).map(|s| (s.socket.clone(), s.hidden())),
+                weapon_stow_from_item(&install, &catalog, id, false)
+                    .map(|s| (s.socket.clone(), s.hidden())),
             );
         }
     }

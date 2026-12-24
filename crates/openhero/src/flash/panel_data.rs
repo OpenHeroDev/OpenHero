@@ -22,9 +22,13 @@ pub(crate) fn build_discipline_entries(
 ) -> Vec<DisciplineEntry> {
     let story = super::discipline::story_class_key(loadout_key);
     let mut out = Vec::new();
-    for (idx, opt) in input::options::disciplines_of(loadout_key).iter().enumerate() {
+    for (idx, opt) in input::options::disciplines_of(loadout_key)
+        .iter()
+        .enumerate()
+    {
         let Some(advanced) = roster.advanced_classes.iter().find(|a| {
-            a.story_class_key == story && super::discipline::style_key(a.key.as_str()) == opt.advanced
+            a.story_class_key == story
+                && super::discipline::style_key(a.key.as_str()) == opt.advanced
         }) else {
             continue;
         };
@@ -313,7 +317,12 @@ mod tests {
             disciplines: vec![
                 dis(10, "mercenary", "arsenal", "Arsenal"),
                 dis(11, "mercenary", "bodyguard", "Bodyguard"),
-                dis(12, "mercenary", "innovative_ordnance", "Innovative Ordnance"),
+                dis(
+                    12,
+                    "mercenary",
+                    "innovative_ordnance",
+                    "Innovative Ordnance",
+                ),
                 dis(20, "powertech", "advanced_prototype", "Advanced Prototype"),
                 dis(21, "powertech", "firebug", "Pyrotech"),
                 dis(22, "powertech", "shield_tech", "Shield Tech"),

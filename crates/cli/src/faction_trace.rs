@@ -32,8 +32,8 @@ pub fn run(install: &Install, which: Option<u8>, lang: &str) {
         install,
     };
     let (tables, _) = Tables::read(&source);
-    let keys = Keys::parse(include_str!("../../../data/combat/standard_keys.txt"))
-        .unwrap_or_default();
+    let keys =
+        Keys::parse(include_str!("../../../data/combat/standard_keys.txt")).unwrap_or_default();
     let practice = Practice::default();
     let missions = Missions::load(install, &catalog, lang);
 
@@ -175,7 +175,10 @@ fn trace_1_tython_gnarls_cave(
             let mut def = AbilityDef::instant(abl_id, (fight.max_hp / 10).max(100), 400);
             def.cooldown = 1_500;
             fight.kit.bar.push(abl_id);
-            fight.kit.abilities.push((def, "abl.fallback.melee".to_string()));
+            fight
+                .kit
+                .abilities
+                .push((def, "abl.fallback.melee".to_string()));
         }
         assert!(!fight.kit.bar.is_empty());
     }
@@ -289,7 +292,10 @@ fn trace_4_spindralls_acolytes(
         .unwrap_or_else(|| panic!("no mission {QUEST}"));
     let mut seen = BTreeSet::new();
     for spn in &spawners {
-        let Some(enc) = spn.encounter.as_ref().filter(|e| e.fqn.contains("spindralls_acolytes"))
+        let Some(enc) = spn
+            .encounter
+            .as_ref()
+            .filter(|e| e.fqn.contains("spindralls_acolytes"))
         else {
             continue;
         };
@@ -319,7 +325,11 @@ fn trace_4_spindralls_acolytes(
             facts.world_mob,
         );
         let mut log = sim::quests::Log::default();
-        println!("  no quest: spawner {:?} encounter {:?}", missions.phase(&spn.fqn, &log), missions.phase(&enc.fqn, &log));
+        println!(
+            "  no quest: spawner {:?} encounter {:?}",
+            missions.phase(&spn.fqn, &log),
+            missions.phase(&enc.fqn, &log)
+        );
         log.take(mission.id);
         for step in 1..=10 {
             log.set_step(mission.id, step);
@@ -400,7 +410,12 @@ fn trace_2_tython_staged_skirmish(
     let mut player = Unit::new(demo::PLAYER, 10_000, [200, 0, 0], false);
     player.stats.accuracy = 1000;
 
-    let mut guard = Unit::new(EntityId(10), guard_fight.max_hp.max(10_000), [0, 0, 0], false);
+    let mut guard = Unit::new(
+        EntityId(10),
+        guard_fight.max_hp.max(10_000),
+        [0, 0, 0],
+        false,
+    );
     guard.faction_id = guard_npc.faction;
     guard.alignment = Alignment::FriendlyPop;
     guard.stats.accuracy = 1000;

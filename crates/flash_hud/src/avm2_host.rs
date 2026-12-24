@@ -257,10 +257,7 @@ impl Avm2MenuHost {
     }
 
     pub fn call_external_callback(&mut self, name: &str, args: Vec<Value>) -> Option<Value> {
-        self.player
-            .lock()
-            .ok()?
-            .call_external_callback(name, args)
+        self.player.lock().ok()?.call_external_callback(name, args)
     }
 
     pub fn drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent> {

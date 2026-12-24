@@ -854,12 +854,8 @@ mod tests {
         {
             let base = (idx as u32 + 1) * 1000;
             bank.events.insert(fnv1_32(ev), vec![base + 1]);
-            bank.actions.insert(
-                base + 1,
-                ActionTarget::SetState {
-                    state: fnv1_32(st),
-                },
-            );
+            bank.actions
+                .insert(base + 1, ActionTarget::SetState { state: fnv1_32(st) });
             bank.state_nodes.insert(fnv1_32(st), vec![base + 2]);
             bank.playlist_segments.insert(base + 2, vec![base + 3]);
             bank.segment_tracks.insert(base + 3, vec![base + 4]);

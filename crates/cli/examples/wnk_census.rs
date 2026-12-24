@@ -9,8 +9,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use swtor_world::elevators;
 use swtor_story::hydra::Script;
+use swtor_world::elevators;
 
 fn main() {
     let root = tor_vfs::Install::find().expect("no install");
@@ -79,7 +79,10 @@ fn main() {
             *totals.entry("panel records").or_default() += 1;
             let Some(package) = packages.get(&pid) else {
                 *totals.entry("package missing").or_default() += 1;
-                problems.push(format!("{id} [{area}] {}: package {pid} not in the table", info.record));
+                problems.push(format!(
+                    "{id} [{area}] {}: package {pid} not in the table",
+                    info.record
+                ));
                 continue;
             };
             let Some(script) = info.script.as_deref() else {
@@ -99,9 +102,14 @@ fn main() {
                     n == "teleport to" || n.starts_with("travel to")
                 });
             if !moves {
-                *totals.entry("not a lift (no floor moves the player)").or_default() += 1;
+                *totals
+                    .entry("not a lift (no floor moves the player)")
+                    .or_default() += 1;
                 if detail {
-                    println!("{id} [{area}] {} ({}): not a lift", info.record, script.name);
+                    println!(
+                        "{id} [{area}] {} ({}): not a lift",
+                        info.record, script.name
+                    );
                 }
                 continue;
             }
@@ -134,7 +142,10 @@ fn main() {
             }
             let panel_ids: HashSet<u64> = package.floors.iter().filter_map(|f| f.panel).collect();
             let places = elevators::instance_places(&parsed, &panel_ids);
-            let copies = placed.get(&(info.record.clone(), pid)).copied().unwrap_or(0);
+            let copies = placed
+                .get(&(info.record.clone(), pid))
+                .copied()
+                .unwrap_or(0);
             if detail {
                 println!(
                     "{id} [{area}] {} ({}) package {pid}: {} floors, {copies} placed",
@@ -154,8 +165,12 @@ fn main() {
                         let key = arg.trim().to_ascii_lowercase();
                         if markers.contains_key(&key) {
                             let kind = match elevators::target_of(arg) {
-                                Some(elevators::Target::Instance(_)) => "teleport marker found (wb id)",
-                                Some(elevators::Target::MapNote(_)) => "teleport marker found (map note)",
+                                Some(elevators::Target::Instance(_)) => {
+                                    "teleport marker found (wb id)"
+                                }
+                                Some(elevators::Target::MapNote(_)) => {
+                                    "teleport marker found (map note)"
+                                }
                                 _ => "teleport marker found (name)",
                             };
                             *totals.entry(kind).or_default() += 1;
@@ -173,7 +188,9 @@ fn main() {
                     .filter(|(name, _)| name.to_ascii_lowercase().starts_with("travel to"))
                     .count();
                 if teleports == 0 && travels == 0 {
-                    *totals.entry("floor without teleport or travel").or_default() += 1;
+                    *totals
+                        .entry("floor without teleport or travel")
+                        .or_default() += 1;
                 }
                 let panel_here = floor.panel.and_then(|p| places.get(&p));
                 if panel_here.is_some() {

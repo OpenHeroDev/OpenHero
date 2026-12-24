@@ -18,7 +18,7 @@
 //!   equipped in the Tactical (`15`) or Implant (`2`, `3`) slots.
 
 use crate::aura::{
-    AuraDef, AuraUse, Check, Deed, MetaMod, MetaStat, On, Reaction, Stat, Whom, PERMANENT,
+    AuraDef, AuraUse, Check, Deed, MetaMod, MetaStat, On, PERMANENT, Reaction, Stat, Whom,
 };
 use crate::resolve::{self, Attack, DamageType};
 use crate::{AbilityDef, Event, Refusal, TargetRule, World};
@@ -239,10 +239,7 @@ pub fn adrenal_aura(ability: AbilityId, kind: AdrenalKind, level: u8) -> AuraDef
             (Stat::Critical(Attack::Tech), 100),
             (Stat::Surge, 150),
         ],
-        AdrenalKind::Triage => vec![
-            (Stat::HealingDone, 150),
-            (Stat::BonusHealing, burst_power),
-        ],
+        AdrenalKind::Triage => vec![(Stat::HealingDone, 150), (Stat::BonusHealing, burst_power)],
         AdrenalKind::Absorb => vec![
             (Stat::Armour, 300),
             (Stat::Shield, 100),
@@ -336,10 +333,9 @@ pub fn click_relic_ability(
             (Stat::Defence(Attack::Melee), 100),
             (Stat::Defence(Attack::Ranged), 100),
         ],
-        ClickRelicKind::EphemeralMending => vec![
-            (Stat::HealingDone, 100),
-            (Stat::BonusHealing, click_power),
-        ],
+        ClickRelicKind::EphemeralMending => {
+            vec![(Stat::HealingDone, 100), (Stat::BonusHealing, click_power)]
+        }
     };
 
     let mut def = AbilityDef::instant(ability_id, 0, 0);
@@ -455,18 +451,10 @@ impl World {
         let healing_mod = 1_000 + self.aura_stat(who, Stat::HealingDone);
         let taken_mod = (1_000 + self.aura_stat(who, Stat::HealingTaken)).max(0);
         let flat_points = (spec.flat_heal / 100) as f32;
-        let (raw_heal, critical) = resolve::heal(
-            1.0,
-            flat_points,
-            flat_points,
-            0.0,
-            &stats,
-            &mut self.rng,
-        );
-        let heal_amount = ((raw_heal * i64::from(healing_mod) / 1_000)
-            * i64::from(taken_mod)
-            / 1_000)
-            .max(1);
+        let (raw_heal, critical) =
+            resolve::heal(1.0, flat_points, flat_points, 0.0, &stats, &mut self.rng);
+        let heal_amount =
+            ((raw_heal * i64::from(healing_mod) / 1_000) * i64::from(taken_mod) / 1_000).max(1);
 
         let u = self.unit_mut(who).unwrap();
         u.medpac_cooldown_until = now + MEDPAC_COOLDOWN_MS;
@@ -589,23 +577,34 @@ mod tests {
         // Engage in combat by striking FOE.
         let hit = AbilityDef::instant(ability("t.poke"), 100, 3_000);
         w.abilities.push(hit);
-        assert!(w.use_ability(ME, ability("t.poke"), Aim::Target(FOE)).is_ok());
+        assert!(
+            w.use_ability(ME, ability("t.poke"), Aim::Target(FOE))
+                .is_ok()
+        );
         w.unit_mut(FOE).unwrap().target = Some(ME);
         run(&mut w, 100);
         assert!(w.unit(ME).unwrap().in_combat);
 
         // Hurt the player so the medpac actually heals.
         w.unit_mut(ME).unwrap().hp = 1_000;
-        let healed = w.use_medpac(ME, medpac_id, spec).expect("first medpac succeeds");
+        let healed = w
+            .use_medpac(ME, medpac_id, spec)
+            .expect("first medpac succeeds");
         assert!(healed > 0);
         assert!(w.events.iter().any(|e| matches!(e, Event::Healed { by, on, ability: a, .. } if *by == ME && *on == ME && *a == medpac_id)));
 
         // Second medpac in the same combat is blocked by CombatLockout, even after 90s.
-        assert_eq!(w.use_medpac(ME, medpac_id, spec), Err(Refusal::CombatLockout));
+        assert_eq!(
+            w.use_medpac(ME, medpac_id, spec),
+            Err(Refusal::CombatLockout)
+        );
         run(&mut w, MEDPAC_COOLDOWN_MS + 100);
         // Still in combat with FOE alive and targeting/engaged? Let's keep FOE targeting ME.
         if w.unit(ME).unwrap().in_combat {
-            assert_eq!(w.use_medpac(ME, medpac_id, spec), Err(Refusal::CombatLockout));
+            assert_eq!(
+                w.use_medpac(ME, medpac_id, spec),
+                Err(Refusal::CombatLockout)
+            );
         }
 
         // Kill FOE so combat ends, resetting the combat lockout.
@@ -626,12 +625,7 @@ mod tests {
         let mut w = world();
         let passive_id = ability("itm.relic.sa.passive");
         let buff_id = ability("itm.relic.sa.buff");
-        let passive = proc_relic_aura(
-            passive_id,
-            buff_id,
-            ProcRelicKind::SerendipitousAssault,
-            80,
-        );
+        let passive = proc_relic_aura(passive_id, buff_id, ProcRelicKind::SerendipitousAssault, 80);
         w.apply_aura(ME, ME, &passive);
 
         // Force 100% proc chance for deterministic test by cloning with Chance(1000).
@@ -644,7 +638,10 @@ mod tests {
         w.abilities.push(strike);
         let base_bd = w.effective_stats(ME, Attack::Melee).bonus_damage;
 
-        assert!(w.use_ability(ME, ability("t.strike"), Aim::Target(FOE)).is_ok());
+        assert!(
+            w.use_ability(ME, ability("t.strike"), Aim::Target(FOE))
+                .is_ok()
+        );
         run(&mut w, 100);
         // Proc buff should now be active!
         assert!(w.auras_on(ME).any(|a| a.def.id == buff_id));
@@ -655,13 +652,19 @@ mod tests {
         assert!(!w.auras_on(ME).any(|a| a.def.id == buff_id));
 
         // Striking again inside the 20s ICD must NOT re-proc.
-        assert!(w.use_ability(ME, ability("t.strike"), Aim::Target(FOE)).is_ok());
+        assert!(
+            w.use_ability(ME, ability("t.strike"), Aim::Target(FOE))
+                .is_ok()
+        );
         run(&mut w, 100);
         assert!(!w.auras_on(ME).any(|a| a.def.id == buff_id));
 
         // Wait past the 20s ICD and strike again: it procs again.
         run(&mut w, 14_000);
-        assert!(w.use_ability(ME, ability("t.strike"), Aim::Target(FOE)).is_ok());
+        assert!(
+            w.use_ability(ME, ability("t.strike"), Aim::Target(FOE))
+                .is_ok()
+        );
         run(&mut w, 100);
         assert!(w.auras_on(ME).any(|a| a.def.id == buff_id));
     }
@@ -694,7 +697,10 @@ mod tests {
 
         let hit = AbilityDef::instant(ability("t.poke2"), 100, 3_000);
         w.abilities.push(hit);
-        assert!(w.use_ability(ME, ability("t.poke2"), Aim::Target(FOE)).is_ok());
+        assert!(
+            w.use_ability(ME, ability("t.poke2"), Aim::Target(FOE))
+                .is_ok()
+        );
         w.unit_mut(FOE).unwrap().target = Some(ME);
         run(&mut w, 100);
         assert!(w.unit(ME).unwrap().in_combat);
@@ -725,7 +731,10 @@ mod tests {
         );
         w.abilities.extend([r1, r2]);
         assert_eq!(w.effective_pace(ME), 100);
-        assert!(w.use_ability(ME, ability("itm.relic.fatesealer"), Aim::None).is_ok());
+        assert!(
+            w.use_ability(ME, ability("itm.relic.fatesealer"), Aim::None)
+                .is_ok()
+        );
         run(&mut w, 100);
         assert_eq!(w.effective_pace(ME), 110);
         // Second click relic is locked by the shared 120s cooldown.

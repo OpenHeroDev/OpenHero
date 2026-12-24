@@ -54,14 +54,20 @@ const FACTION_EMPIRE: i64 = -1_855_280_666_668_608_219;
 /// The id [`PlayerContext::faction`] holds for a Republic or Imperial
 /// character.
 pub fn faction_id(republic: bool) -> i64 {
-    if republic { FACTION_REPUBLIC } else { FACTION_EMPIRE }
+    if republic {
+        FACTION_REPUBLIC
+    } else {
+        FACTION_EMPIRE
+    }
 }
 
 /// Now, as a `cnd.*` record writes a moment.
 fn now_ms_since_1601() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX - EPOCH_1601_MS))
+        .map_or(0, |d| {
+            i64::try_from(d.as_millis()).unwrap_or(i64::MAX - EPOCH_1601_MS)
+        })
         + EPOCH_1601_MS
 }
 
@@ -147,7 +153,10 @@ impl PlayerContext {
 
     /// Returns the recorded influence total for `contact_id`, defaulting to `0`.
     pub fn contact_influence(&self, contact_id: u64) -> i64 {
-        self.contact_influence.get(&contact_id).copied().unwrap_or(0)
+        self.contact_influence
+            .get(&contact_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Maps Force alignment points to a SWTOR alignment rank in `-5..=5`.
@@ -517,8 +526,8 @@ fn evaluate_field_clause(
             .or(influence_compare_contact_id)
             .or(has_contact_id)
             .or(ctx.summoned_companion_id);
-        matched &=
-            cid.is_some_and(|id| compare_level(ctx.contact_influence(id), target_inf, influence_op));
+        matched &= cid
+            .is_some_and(|id| compare_level(ctx.contact_influence(id), target_inf, influence_op));
     }
     if let Some(ev_id) = world_event_id {
         let ev_name = resolve_name(ev_id);
@@ -609,8 +618,10 @@ fn evaluate_quest_refs(
             if !ctx.has_active_quest(qid) {
                 return false;
             }
-            return target_step
-                .is_none_or(|t| ctx.quest_step(qid).is_some_and(|s| compare_level(s, t, step_op)));
+            return target_step.is_none_or(|t| {
+                ctx.quest_step(qid)
+                    .is_some_and(|s| compare_level(s, t, step_op))
+            });
         }
         if let Some(t) = target_step {
             return ctx
@@ -851,9 +862,8 @@ mod tests {
         )]);
         use_quest_records(&mut fields.fields, &owners);
         let mut ctx = PlayerContext::default();
-        let holds = |ctx: &PlayerContext| {
-            evaluate_fields(&fields, None, ctx, &mut |_| None, &mut |_| None)
-        };
+        let holds =
+            |ctx: &PlayerContext| evaluate_fields(&fields, None, ctx, &mut |_| None, &mut |_| None);
         assert!(!holds(&ctx));
         ctx.completed_quests.push(quest);
         assert!(holds(&ctx));
@@ -933,9 +943,7 @@ mod tests {
         let wev_check = fields_from(vec![(CND_WEV_EVENT_ID, Value::Ref(RAKGHOUL_WEV))]);
 
         let mut no_nested = |_id: u64| None;
-        let mut names = |id: u64| {
-            (id == RAKGHOUL_WEV).then(|| "wev.rakghoul_alderaan".to_string())
-        };
+        let mut names = |id: u64| (id == RAKGHOUL_WEV).then(|| "wev.rakghoul_alderaan".to_string());
 
         assert!(evaluate_fields(
             &has_kira,

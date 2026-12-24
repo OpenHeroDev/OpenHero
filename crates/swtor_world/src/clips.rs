@@ -1079,7 +1079,15 @@ mod tests {
                     /anim/humanoid/bmn/mv_walk.mat\n/anim/humanoid/bmn/MV_WALK.jba\n\
                     /anim/humanoid/bfn/mv_walk.jba\n/x/mv_walk_long.jba";
         let lower = text.to_ascii_lowercase();
-        for query in ["mv_walk", "MV_WALK", "cb_unarmed_idle", "idle.jba", ".mat", "nothing", " "] {
+        for query in [
+            "mv_walk",
+            "MV_WALK",
+            "cb_unarmed_idle",
+            "idle.jba",
+            ".mat",
+            "nothing",
+            " ",
+        ] {
             assert_eq!(
                 choose_in(text, &lower, query),
                 choose(text.lines(), query),

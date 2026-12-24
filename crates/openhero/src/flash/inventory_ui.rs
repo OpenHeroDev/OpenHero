@@ -267,7 +267,10 @@ pub(crate) fn known_item_ids() -> Vec<(String, u64)> {
     let mut out: Vec<_> = ITEM_IDS
         .lock()
         .ok()
-        .and_then(|ids| ids.as_ref().map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect()))
+        .and_then(|ids| {
+            ids.as_ref()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect())
+        })
         .unwrap_or_default();
     out.sort();
     out
@@ -893,18 +896,14 @@ pub(crate) fn resolve_gear_icons(
         )
         .or_else(|| find_matching("itm.gen.lots.weapon.", "lightsaber"))
         .unwrap_or_default(),
-        offhand: resolve(
-            "itm.gen.lots.offhand.inq_jco_dps.operation.ilvl_0160.artifact.focus",
-        )
-        .or_else(|| find_matching("itm.gen.lots.offhand.", "focus"))
-        .or_else(|| find_matching("itm.gen.lots.offhand.", "shield"))
-        .or_else(|| find_matching("itm.gen.lots.offhand.", "generator"))
-        .or_else(|| find_matching("itm.gen.", "offhand_focus"))
-        .unwrap_or_default(),
-        chest: resolve(
-            "itm.gen.lots.armor.inq_jco_dps.operation.ilvl_0160.artifact.armor_chest",
-        )
-        .unwrap_or_default(),
+        offhand: resolve("itm.gen.lots.offhand.inq_jco_dps.operation.ilvl_0160.artifact.focus")
+            .or_else(|| find_matching("itm.gen.lots.offhand.", "focus"))
+            .or_else(|| find_matching("itm.gen.lots.offhand.", "shield"))
+            .or_else(|| find_matching("itm.gen.lots.offhand.", "generator"))
+            .or_else(|| find_matching("itm.gen.", "offhand_focus"))
+            .unwrap_or_default(),
+        chest: resolve("itm.gen.lots.armor.inq_jco_dps.operation.ilvl_0160.artifact.armor_chest")
+            .unwrap_or_default(),
         legs: resolve("itm.gen.lots.armor.war_kni_dps.operation.ilvl_0160.artifact.armor_legs")
             .unwrap_or_default(),
         hands: resolve("itm.gen.lots.armor.war_kni_dps.operation.ilvl_0160.artifact.armor_hands")
@@ -1129,7 +1128,10 @@ impl PlayerInventory {
         self.next_item_id = FIRST_RUNTIME_ITEM_ID;
         self.hide_helmet = seed.hide_helmet;
         for (slot, mut item, record) in seed.equipped {
-            let Some(at) = (slot as usize).checked_sub(1).filter(|i| *i < EQUIP_SLOT_COUNT) else {
+            let Some(at) = (slot as usize)
+                .checked_sub(1)
+                .filter(|i| *i < EQUIP_SLOT_COUNT)
+            else {
                 continue;
             };
             item.id = self.next_item_id;
@@ -1352,8 +1354,7 @@ impl PlayerInventory {
         if order > 6 {
             return false;
         }
-        let mut items: Vec<ItemEntry> =
-            self.bag.iter_mut().filter_map(Option::take).collect();
+        let mut items: Vec<ItemEntry> = self.bag.iter_mut().filter_map(Option::take).collect();
         let key = |item: &ItemEntry| -> u64 {
             let count = u64::from(item.stack_count.max(1));
             match order {
@@ -1389,7 +1390,10 @@ impl PlayerInventory {
         let Some(item) = &self.bag[bag_idx] else {
             return false;
         };
-        if item.equip_slot.is_none_or(|s| !slot_matches(s, equip_slot as u8)) {
+        if item
+            .equip_slot
+            .is_none_or(|s| !slot_matches(s, equip_slot as u8))
+        {
             return false;
         }
         std::mem::swap(&mut self.bag[bag_idx], &mut self.equipped[eq_idx]);
@@ -1653,10 +1657,7 @@ impl PlayerInventory {
             "setPlayerName",
             vec![Value::String(player_name.to_string())],
         );
-        thread.invoke_function(
-            "setPlayerLevel",
-            super::sync::player_level_args(level),
-        );
+        thread.invoke_function("setPlayerLevel", super::sync::player_level_args(level));
         thread.invoke_function(
             "setPlayerClass",
             vec![
@@ -1772,7 +1773,12 @@ impl PlayerInventory {
                 );
             }
         }
-        for (idx, maybe_item) in self.bag.iter().enumerate().take(self.bag_capacity.max(BAG_SLOT_COUNT)) {
+        for (idx, maybe_item) in self
+            .bag
+            .iter()
+            .enumerate()
+            .take(self.bag_capacity.max(BAG_SLOT_COUNT))
+        {
             let slot_num = (idx + 1) as u8;
             if let Some(item) = maybe_item {
                 thread.set_item(item.clone());
@@ -1963,7 +1969,10 @@ mod tests {
         assert_eq!(inv.bag[6].as_ref().unwrap().id, 9004);
         // Dragged onto gear for the same slot: they swap.
         assert!(inv.unequip_to_bag(9005, 5));
-        assert_eq!(inv.equipped[(SLOT_FEET - 1) as usize].as_ref().unwrap().id, 9105);
+        assert_eq!(
+            inv.equipped[(SLOT_FEET - 1) as usize].as_ref().unwrap().id,
+            9105
+        );
         assert_eq!(inv.bag[4].as_ref().unwrap().id, 9005);
         // Right-click: off into the first free slot.
         assert_eq!(
@@ -1979,7 +1988,10 @@ mod tests {
         }
         assert_eq!(inv.use_item_by_id(9007), UseItemOutcome::BagFull);
         assert!(!inv.unequip_to_bag(9007, 30));
-        assert_eq!(inv.equipped[(SLOT_WAIST - 1) as usize].as_ref().unwrap().id, 9007);
+        assert_eq!(
+            inv.equipped[(SLOT_WAIST - 1) as usize].as_ref().unwrap().id,
+            9007
+        );
     }
 
     #[test]
@@ -2010,7 +2022,10 @@ mod tests {
                 slot: SLOT_CHEST,
             }
         );
-        assert_eq!(inv.equipped[(SLOT_CHEST - 1) as usize].as_ref().unwrap().id, 9102);
+        assert_eq!(
+            inv.equipped[(SLOT_CHEST - 1) as usize].as_ref().unwrap().id,
+            9102
+        );
         assert_eq!(inv.bag[1].as_ref().unwrap().id, 9003);
         // Into an empty slot: the bag slot empties.
         assert_eq!(

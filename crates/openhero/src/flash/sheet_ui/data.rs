@@ -256,8 +256,7 @@ pub(in crate::flash) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, 
         .item_armor_types
         .get(&item.id)
         .map_or("", String::as_str);
-    let worth =
-        i64::from(inventory.sell_value_of(item)) * i64::from(item.stack_count.max(1));
+    let worth = i64::from(inventory.sell_value_of(item)) * i64::from(item.stack_count.max(1));
     let state = Some(inventory.durability_of(item.id));
     item_tip_with(item, armour, state, ("Sell Price", worth), hint)
 }

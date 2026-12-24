@@ -56,7 +56,9 @@ fn number(val: &str) -> Option<f32> {
 pub(super) fn apply(game: &mut crate::Game, display: &mut ResMut<Display>, id: &str, val: &str) {
     let before = game.menu.gameplay;
     match id {
-        "openhero_window_mode" | "openhero_resolution" | "openhero_vsync"
+        "openhero_window_mode"
+        | "openhero_resolution"
+        | "openhero_vsync"
         | "openhero_frame_limit" => {
             apply_display(display, id, val);
             return;

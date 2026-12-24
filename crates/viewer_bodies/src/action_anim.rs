@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 
 use bevy::prelude::*;
-use swtor_world::clipset::{Role, Stance, Weapon};
 use swtor_physics::driver::Sets;
+use swtor_world::clipset::{Role, Stance, Weapon};
 
-use crate::driven::{ClipBank, clip_fits};
 use crate::AnimationSet;
+use crate::driven::{ClipBank, clip_fits};
 
 /// Fixed duration of an Action Mode Roll Dodge in seconds (500 ms).
 pub const ROLL_DODGE_DURATION_SECS: f32 = 0.5;
@@ -469,8 +469,7 @@ impl ActionAnimState {
                 if let Some(run_name) = sets
                     .clip(Stance::Combat(weapon), Role::RunForward)
                     .or_else(|| sets.clip(Stance::Normal, Role::RunForward))
-                    && let Some(loaded) =
-                        bank.clip(install, &set.folder, &set.skeleton, run_name)
+                    && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, run_name)
                 {
                     let t = ((p * 2.0) % 1.0) * loaded.clip.length.max(0.0);
                     viewer::model::sample_local_into(
@@ -515,11 +514,7 @@ pub fn apply_crouch_dash_pose(
 }
 
 /// Picks a weapon guard / parry-ready clip for `weapon` from `present` or `sets`.
-pub fn find_guard_clip(
-    present: &BTreeSet<String>,
-    sets: &Sets,
-    weapon: Weapon,
-) -> Option<String> {
+pub fn find_guard_clip(present: &BTreeSet<String>, sets: &Sets, weapon: Weapon) -> Option<String> {
     let tok = weapon.token();
     let candidates = [
         format!("cb_{tok}_block_high_right_1"),
@@ -542,11 +537,7 @@ pub fn find_guard_clip(
 /// Picks a native SWTOR dive-roll / dodge clip for `weapon` and `dir` from
 /// `present`, prioritizing real directional dive-roll `.jba` clips before
 /// standing evade clips.
-pub fn find_dodge_clip(
-    present: &BTreeSet<String>,
-    weapon: Weapon,
-    dir: RollDir,
-) -> Option<String> {
+pub fn find_dodge_clip(present: &BTreeSet<String>, weapon: Weapon, dir: RollDir) -> Option<String> {
     let tok = weapon.token();
     let d = dir.as_str();
     let roll_candidates = [
@@ -631,11 +622,7 @@ pub fn find_heavy_release_clip(
 }
 
 /// Picks a quick hilt-shove / melee-pommel / kick clip for `Intent::Bash`.
-pub fn find_bash_clip(
-    present: &BTreeSet<String>,
-    sets: &Sets,
-    weapon: Weapon,
-) -> Option<String> {
+pub fn find_bash_clip(present: &BTreeSet<String>, sets: &Sets, weapon: Weapon) -> Option<String> {
     let tok = weapon.token();
     let candidates = [
         format!("cb_{tok}_hilt_strike"),
@@ -716,7 +703,10 @@ mod tests {
             Some("am_dive_roll_draw_2saber_back_01")
         );
         let empty = BTreeSet::new();
-        assert_eq!(find_dodge_clip(&empty, Weapon::Saber, RollDir::Forward), None);
+        assert_eq!(
+            find_dodge_clip(&empty, Weapon::Saber, RollDir::Forward),
+            None
+        );
     }
 
     #[test]

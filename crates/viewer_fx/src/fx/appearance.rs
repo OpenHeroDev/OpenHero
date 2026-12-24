@@ -227,12 +227,7 @@ impl FxAppearances {
 
     /// The lasting look appearances of `caster`'s `ability` for `target`
     /// let go when range changes or the ward aura comes off.
-    pub(super) fn end_look_hold(
-        &mut self,
-        caster: EntityId,
-        target: EntityId,
-        ability: AbilityId,
-    ) {
+    pub(super) fn end_look_hold(&mut self, caster: EntityId, target: EntityId, ability: AbilityId) {
         for a in self.map.values_mut() {
             if a.caster == caster
                 && a.target == Some(target)
@@ -272,8 +267,7 @@ impl FxAppearances {
         game: Option<&Game>,
         unstarted: &std::collections::HashSet<u64>,
     ) -> Vec<(u64, bool)> {
-        let ended: Vec<(EntityId, AbilityId, bool)> =
-            viewer_bodies::fx::take_caster_action_ended();
+        let ended: Vec<(EntityId, AbilityId, bool)> = viewer_bodies::fx::take_caster_action_ended();
         for (caster, ability, at_once) in ended {
             for a in self.map.values_mut() {
                 if a.caster == caster && a.ability == ability && a.animation == Hold::Held {
@@ -311,10 +305,7 @@ impl FxAppearances {
                 };
             }
             let free = |h: Hold| matches!(h, Hold::None | Hold::Done);
-            if (free(a.animation)
-                && free(a.projectile)
-                && free(a.buff)
-                && !unstarted.contains(key))
+            if (free(a.animation) && free(a.projectile) && free(a.buff) && !unstarted.contains(key))
                 || now - a.born >= HOLD_LIMIT
             {
                 a.ended = true;
@@ -431,9 +422,7 @@ pub fn end_appearances(
     // Forget appearances that no effect names any more.
     let alive: std::collections::HashSet<u64> =
         instances.iter().filter_map(|(_, i)| i.appearance).collect();
-    appearances
-        .map
-        .retain(|k, a| !a.ended || alive.contains(k));
+    appearances.map.retain(|k, a| !a.ended || alive.contains(k));
 }
 
 /// Removes an effect at once, with its nodes, and stops its sounds.
@@ -507,14 +496,26 @@ mod tests {
     #[test]
     fn an_appearance_with_no_hold_ends_at_once() {
         let mut a = FxAppearances::default();
-        let k = a.begin(0.0, &cue(false), AppearanceHold { known: true, ..default() }, None);
+        let k = a.begin(
+            0.0,
+            &cue(false),
+            AppearanceHold {
+                known: true,
+                ..default()
+            },
+            None,
+        );
         assert_eq!(a.update_t(0.0, None), vec![(k, false)]);
     }
 
     #[test]
     fn a_projectile_hit_holds_for_one_second() {
         let mut a = FxAppearances::default();
-        let hold = AppearanceHold { known: true, projectile: true, ..default() };
+        let hold = AppearanceHold {
+            known: true,
+            projectile: true,
+            ..default()
+        };
         let k = a.begin(0.0, &cue(true), hold, None);
         assert!(a.update_t(0.9, None).is_empty());
         assert_eq!(a.update_t(1.0, None), vec![(k, false)]);
@@ -524,7 +525,11 @@ mod tests {
     fn an_animation_hold_follows_the_caster_animation() {
         let mut a = FxAppearances::default();
         let c = cue(false);
-        let hold = AppearanceHold { known: true, animation: true, ..default() };
+        let hold = AppearanceHold {
+            known: true,
+            animation: true,
+            ..default()
+        };
         let k = a.begin(0.0, &c, hold, None);
         caster_action_started(c.caster, c.ability);
         assert!(a.update_t(0.1, None).is_empty());
@@ -570,7 +575,10 @@ mod tests {
         // Ending look hold on ward_1 must release ward_1's look appearances, leave
         // non-look buff holds untouched, and leave ward_2's look hold untouched.
         a.end_look_hold(cue(false).caster, ward_1, cue(false).ability);
-        assert_eq!(a.map.get(&non_look).unwrap().buff, Hold::Waiting(BUFF_GRACE));
+        assert_eq!(
+            a.map.get(&non_look).unwrap().buff,
+            Hold::Waiting(BUFF_GRACE)
+        );
         assert_eq!(a.map.get(&look_w1).unwrap().buff, Hold::Done);
         assert_eq!(a.map.get(&initial_look).unwrap().buff, Hold::Done);
         assert_eq!(a.map.get(&look_w2).unwrap().buff, Hold::Waiting(BUFF_GRACE));

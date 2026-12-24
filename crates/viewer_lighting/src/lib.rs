@@ -660,10 +660,8 @@ pub struct RampSyncState {
     room_zone_index: std::collections::HashMap<String, usize>,
     /// What each room's lighting buffer was last given, so a room whose
     /// clouds do not scroll is not sent to the GPU again every frame.
-    room_written: std::collections::HashMap<
-        bevy::asset::AssetId<Image>,
-        viewer::uber::SwtorLightingUniform,
-    >,
+    room_written:
+        std::collections::HashMap<bevy::asset::AssetId<Image>, viewer::uber::SwtorLightingUniform>,
     last_outdoor_written: Option<viewer::uber::SwtorLightingUniform>,
     last_final_written: Option<viewer::uber::SwtorLightingUniform>,
     last_shadow_tier: Option<u32>,
@@ -786,8 +784,18 @@ pub fn sync_swtor_ramp(
         area_lighting.as_deref().map(|al| {
             active_zone
                 .and_then(|idx| al.zones.get(idx))
-                .map(|z| (&z.zone.lighting.scrolling, &z.cloud_texture, &z.cloud_mask_texture))
-                .unwrap_or((&al.lighting.scrolling, &al.cloud_texture, &al.cloud_mask_texture))
+                .map(|z| {
+                    (
+                        &z.zone.lighting.scrolling,
+                        &z.cloud_texture,
+                        &z.cloud_mask_texture,
+                    )
+                })
+                .unwrap_or((
+                    &al.lighting.scrolling,
+                    &al.cloud_texture,
+                    &al.cloud_mask_texture,
+                ))
         })
     };
     // Step the cloud scroll of every scheme that has scrolling clouds, once
@@ -894,7 +902,8 @@ pub fn sync_swtor_ramp(
                     area_lighting.cloud_mask_texture.as_ref(),
                 )
             };
-            sync_state.target_pixels = build_zone_ramp_pixels(lighting, shadow_samples, lit_samples);
+            sync_state.target_pixels =
+                build_zone_ramp_pixels(lighting, shadow_samples, lit_samples);
             sync_state.target_uniform = build_zone_lighting_uniform(lighting);
             // Copy the active room's cloud and cloud-mask textures into the
             // shared `SwtorRampTexture` images used by player/dynamic meshes.
@@ -938,7 +947,11 @@ pub fn sync_swtor_ramp(
 
     let cine_changed = sync_state.last_cine_params != Some(cine_params);
     if sync_state.target_pixels.is_empty()
-        || (sync_state.settled && !cine_changed && !any_scrolling && !tier_changed && !ramps_changed)
+        || (sync_state.settled
+            && !cine_changed
+            && !any_scrolling
+            && !tier_changed
+            && !ramps_changed)
     {
         return;
     }
@@ -1589,8 +1602,13 @@ pub fn select_spot_shadow_casters(
         .map(|c| {
             let view_bonus = (c.distance - c.active_score).clamp(0.0, VIEW_FORWARD_BONUS_M)
                 * (SHADOW_VIEW_BONUS_M / VIEW_FORWARD_BONUS_M);
-            let score =
-                c.distance - view_bonus - if c.was_caster { SHADOW_HYSTERESIS_M } else { 0.0 };
+            let score = c.distance
+                - view_bonus
+                - if c.was_caster {
+                    SHADOW_HYSTERESIS_M
+                } else {
+                    0.0
+                };
             (score, c.entity)
         })
         .collect();
@@ -1912,7 +1930,11 @@ pub fn shadow_near_lamps(
                     });
                 }
             }
-            casters.extend(select_spot_shadow_casters(&spot_candidates_scratch, count, reach));
+            casters.extend(select_spot_shadow_casters(
+                &spot_candidates_scratch,
+                count,
+                reach,
+            ));
         }
 
         let lumens_scale = Lighting::current().lamp_lumens * lamp_light();
@@ -2220,7 +2242,8 @@ pub fn sync_swtor_local_lights(
             src.fade = fade;
         }
         let pos = tf.translation();
-        if fade <= 0.004 || !lamp_listed(src.flags, src.range, cam_pos.map(|eye| pos.distance(eye))) {
+        if fade <= 0.004 || !lamp_listed(src.flags, src.range, cam_pos.map(|eye| pos.distance(eye)))
+        {
             continue;
         }
         let active_shadow = spot.is_some_and(|s| s.shadow_maps_enabled)
@@ -2319,7 +2342,11 @@ fn zone_through_portals(
         return None;
     }
     let cur = zones.get(cur_idx)?;
-    let named = |room: &str| zones.iter().position(|z| z.zone.room.eq_ignore_ascii_case(room));
+    let named = |room: &str| {
+        zones
+            .iter()
+            .position(|z| z.zone.room.eq_ignore_ascii_case(room))
+    };
     let cur_lower = cur.zone.room.to_ascii_lowercase();
     let cur_is_outdoor_fallback = cur_lower == "area" && cur.zone.lighting.outdoor;
     if prev.distance_squared(pos) > 1e-6
@@ -2902,8 +2929,7 @@ pub fn primary_light_dir_and_shadows(lighting: &swtor_world::lighting::Lighting)
     } else if has_outdoor_sun(lighting) {
         let toward = if toward.y < 0.0 { -toward } else { toward };
         let sun_dir = if toward.y < 0.35 {
-            Vec3::new(toward.x, 0.55, toward.z)
-                .normalize_or(Vec3::new(0.4, 0.75, 0.5).normalize())
+            Vec3::new(toward.x, 0.55, toward.z).normalize_or(Vec3::new(0.4, 0.75, 0.5).normalize())
         } else {
             toward.normalize_or(Vec3::new(0.4, 0.75, 0.5).normalize())
         };
@@ -3039,22 +3065,17 @@ mod tests {
         // Camera at origin looking toward -Z: forward = -Z, back = +Z, right = +X, up = +Y.
         let cam = GlobalTransform::from(Transform::IDENTITY);
         let cine = CinematicLighting::default();
-        let key = cinematic_light_direction(
-            &cam,
-            cine.key_horizontal_deg,
-            cine.key_vertical_deg,
-            false,
-        );
+        let key =
+            cinematic_light_direction(&cam, cine.key_horizontal_deg, cine.key_vertical_deg, false);
         assert!(key.z > 0.0, "key should shine from the camera's side");
-        assert!(key.x < 0.0, "positive horizontal angle should sit camera-left");
+        assert!(
+            key.x < 0.0,
+            "positive horizontal angle should sit camera-left"
+        );
         assert!(key.y > 0.5, "positive vertical angle should sit above");
 
-        let flipped = cinematic_light_direction(
-            &cam,
-            cine.key_horizontal_deg,
-            cine.key_vertical_deg,
-            true,
-        );
+        let flipped =
+            cinematic_light_direction(&cam, cine.key_horizontal_deg, cine.key_vertical_deg, true);
         assert!(
             flipped.x > 0.0,
             "flip_side should mirror horizontal angle to camera-right"
@@ -3066,9 +3087,18 @@ mod tests {
             cine.ambient_vertical_deg,
             false,
         );
-        assert!(amb.z > 0.0, "ambient fill should shine from the camera's side");
-        assert!(amb.x > 0.0, "negative horizontal angle should sit camera-right");
-        assert!(amb.y < 0.0, "negative vertical angle should sit slightly below");
+        assert!(
+            amb.z > 0.0,
+            "ambient fill should shine from the camera's side"
+        );
+        assert!(
+            amb.x > 0.0,
+            "negative horizontal angle should sit camera-right"
+        );
+        assert!(
+            amb.y < 0.0,
+            "negative vertical angle should sit slightly below"
+        );
 
         let clamped = clamp_character_light_elevation(Vec3::new(0.1, 0.99, 0.1).normalize());
         assert!(
@@ -3118,7 +3148,10 @@ mod tests {
             css: Some(Vec3::NEG_Z),
         };
         let params = resolve_cinematic_params(Some(&css_studio), None, None, None, Vec3::Y);
-        assert!(params.enabled, "Character Select CSS lighting must be enabled");
+        assert!(
+            params.enabled,
+            "Character Select CSS lighting must be enabled"
+        );
         assert!(
             params.key_color[0] > params.key_color[2] && params.key_color[0] > 0.5,
             "Character Select key color should be warm"
@@ -3201,8 +3234,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let ov_params =
-            resolve_cinematic_params(None, Some(&ov), Some(&cine), Some(&cam), Vec3::Y);
+        let ov_params = resolve_cinematic_params(None, Some(&ov), Some(&cine), Some(&cam), Vec3::Y);
         assert!((ov_params.base_weight - 1.75).abs() < 1e-6);
         assert_eq!(ov_params.key_color, [1.35, 1.15, 0.95]);
         assert_eq!(
@@ -3352,7 +3384,11 @@ mod tests {
         );
     }
 
-    fn make_test_lighting(outdoor: bool, shadows: bool, polar: f32) -> swtor_world::lighting::Lighting {
+    fn make_test_lighting(
+        outdoor: bool,
+        shadows: bool,
+        polar: f32,
+    ) -> swtor_world::lighting::Lighting {
         let profile = swtor_world::lighting::Profile::read(
             if outdoor { "outdoorTest" } else { "indoorTest" },
             &format!(
@@ -3408,10 +3444,22 @@ mod tests {
         if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
             return;
         }
-        assert_eq!(lamp_shadow_count_with_limit(None), Lighting::current().lamp_shadows_near);
-        assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(None))), Lighting::current().lamp_shadows_near);
-        assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(1)))), 1);
-        assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(4)))), 4);
+        assert_eq!(
+            lamp_shadow_count_with_limit(None),
+            Lighting::current().lamp_shadows_near
+        );
+        assert_eq!(
+            lamp_shadow_count_with_limit(Some(&LampShadowLimit(None))),
+            Lighting::current().lamp_shadows_near
+        );
+        assert_eq!(
+            lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(1)))),
+            1
+        );
+        assert_eq!(
+            lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(4)))),
+            4
+        );
     }
 
     #[test]
@@ -3485,10 +3533,8 @@ mod tests {
         app.insert_resource(LampShadowLimit(Some(2)));
         app.add_systems(Update, shadow_near_lamps);
 
-        app.world_mut().spawn((
-            MainCamera,
-            GlobalTransform::from(Transform::IDENTITY),
-        ));
+        app.world_mut()
+            .spawn((MainCamera, GlobalTransform::from(Transform::IDENTITY)));
 
         let no_shadow_spot = app
             .world_mut()
@@ -3608,7 +3654,10 @@ mod tests {
             .into_iter()
             .filter(|&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
             .count();
-        assert_eq!(enabled_count, 1, "decreasing LampShadowLimit must immediately drop extra shadow maps");
+        assert_eq!(
+            enabled_count, 1,
+            "decreasing LampShadowLimit must immediately drop extra shadow maps"
+        );
     }
 
     #[test]
@@ -3628,11 +3677,36 @@ mod tests {
             cloud_texture: None,
             cloud_mask_texture: None,
             zones: vec![
-                make_test_zone("courtyard", [-50.0, -5.0, -50.0], [50.0, 20.0, 50.0], outdoor),
-                make_test_zone("foyer", [60.0, -5.0, -10.0], [80.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("hallway", [85.0, -5.0, -10.0], [105.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("office", [110.0, -5.0, -10.0], [130.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("bunker", [200.0, -5.0, -10.0], [220.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone(
+                    "courtyard",
+                    [-50.0, -5.0, -50.0],
+                    [50.0, 20.0, 50.0],
+                    outdoor,
+                ),
+                make_test_zone(
+                    "foyer",
+                    [60.0, -5.0, -10.0],
+                    [80.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "hallway",
+                    [85.0, -5.0, -10.0],
+                    [105.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "office",
+                    [110.0, -5.0, -10.0],
+                    [130.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "bunker",
+                    [200.0, -5.0, -10.0],
+                    [220.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
                 make_test_zone("vault", [225.0, -5.0, -10.0], [245.0, 10.0, 10.0], indoor),
             ],
             portals: std::collections::HashMap::new(),
@@ -3656,7 +3730,9 @@ mod tests {
         );
         area_lighting.portals.insert(
             "hallway".to_string(),
-            ["foyer".to_string(), "office".to_string()].into_iter().collect(),
+            ["foyer".to_string(), "office".to_string()]
+                .into_iter()
+                .collect(),
         );
         area_lighting.portals.insert(
             "office".to_string(),
@@ -3718,8 +3794,18 @@ mod tests {
             cloud_texture: None,
             cloud_mask_texture: None,
             zones: vec![
-                make_test_zone("courtyard", [-20.0, -5.0, -20.0], [20.0, 20.0, 20.0], outdoor),
-                make_test_zone("foyer", [40.0, -5.0, -10.0], [60.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone(
+                    "courtyard",
+                    [-20.0, -5.0, -20.0],
+                    [20.0, 20.0, 20.0],
+                    outdoor,
+                ),
+                make_test_zone(
+                    "foyer",
+                    [40.0, -5.0, -10.0],
+                    [60.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
                 make_test_zone("bunker", [140.0, -5.0, -10.0], [160.0, 10.0, 10.0], indoor),
             ],
             portals,
@@ -3783,7 +3869,13 @@ mod tests {
         );
     }
 
-    fn make_test_portal(from: &str, to: &str, center: [f32; 3], half_w: f32, half_h: f32) -> swtor_world::lighting::RoomPortal {
+    fn make_test_portal(
+        from: &str,
+        to: &str,
+        center: [f32; 3],
+        half_w: f32,
+        half_h: f32,
+    ) -> swtor_world::lighting::RoomPortal {
         swtor_world::lighting::RoomPortal {
             from: from.to_string(),
             to: to.to_string(),
@@ -3818,11 +3910,22 @@ mod tests {
             cloud_mask_texture: None,
             zones: vec![
                 // Overlapping bounds around z = -10 so box distance alone would not switch at z = -10.
-                make_test_zone("room_a", [-10.0, -5.0, -14.0], [10.0, 10.0, 0.0], indoor.clone()),
+                make_test_zone(
+                    "room_a",
+                    [-10.0, -5.0, -14.0],
+                    [10.0, 10.0, 0.0],
+                    indoor.clone(),
+                ),
                 make_test_zone("room_b", [-10.0, -5.0, -25.0], [10.0, 10.0, -6.0], indoor),
             ],
             portals: std::collections::HashMap::new(),
-            portal_quads: vec![make_test_portal("room_a", "room_b", [0.0, 1.0, -10.0], 2.0, 2.0)],
+            portal_quads: vec![make_test_portal(
+                "room_a",
+                "room_b",
+                [0.0, 1.0, -10.0],
+                2.0,
+                2.0,
+            )],
             sky_anchors: std::collections::HashMap::new(),
         };
 
@@ -3841,17 +3944,26 @@ mod tests {
         app.world_mut().spawn((MainCamera, AmbientLight::default()));
 
         app.update();
-        assert_eq!(app.world().resource::<RoomTransition>().active_zone, Some(0));
+        assert_eq!(
+            app.world().resource::<RoomTransition>().active_zone,
+            Some(0)
+        );
 
         // Walk up to just before the portal plane: stays in room_a.
         app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(0.0, 1.0, -9.8), false));
         app.update();
-        assert_eq!(app.world().resource::<RoomTransition>().active_zone, Some(0));
+        assert_eq!(
+            app.world().resource::<RoomTransition>().active_zone,
+            Some(0)
+        );
 
         // Cross the portal plane at z = -10.0: switches to room_b immediately.
         app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(0.0, 1.0, -10.2), false));
         app.update();
-        assert_eq!(app.world().resource::<RoomTransition>().active_zone, Some(1));
+        assert_eq!(
+            app.world().resource::<RoomTransition>().active_zone,
+            Some(1)
+        );
     }
 
     /// Ajunta Pall's tomb on Korriban lies under the outdoor room, whose box
@@ -3883,7 +3995,10 @@ mod tests {
                 .collect()
         };
         let (outdoors, indoors) = (sets(true), sets(false));
-        let outside = zones.iter().position(|z| z.zone.room == "baseroom").unwrap();
+        let outside = zones
+            .iter()
+            .position(|z| z.zone.room == "baseroom")
+            .unwrap();
         // The same rule as `update_room_lighting` for a player on foot.
         let walk = |start: usize, path: &[Vec3]| -> Vec<String> {
             let mut cur = start;
@@ -3893,17 +4008,16 @@ mod tests {
                 for i in 0..steps {
                     let at = |i: usize| leg[0].lerp(leg[1], i as f32 / steps as f32);
                     let (prev, pos) = (at(i), at(i + 1));
-                    cur = zone_through_portals(
-                        &zones, &portals, &outdoors, &indoors, cur, prev, pos,
-                    )
-                    .or_else(|| {
-                        swtor_world::lighting::zone_at_sticky(
-                            zones.iter().map(|z| &z.zone),
-                            pos.to_array(),
-                            Some(cur),
-                        )
-                    })
-                    .unwrap();
+                    cur =
+                        zone_through_portals(&zones, &portals, &outdoors, &indoors, cur, prev, pos)
+                            .or_else(|| {
+                                swtor_world::lighting::zone_at_sticky(
+                                    zones.iter().map(|z| &z.zone),
+                                    pos.to_array(),
+                                    Some(cur),
+                                )
+                            })
+                            .unwrap();
                     if rooms.last() != Some(&zones[cur].zone.room) {
                         rooms.push(zones[cur].zone.room.clone());
                     }
@@ -3931,12 +4045,18 @@ mod tests {
         let walked_in: Vec<Vec3> = entrance.iter().chain(&hall).copied().collect();
         let rooms = walk(outside, &walked_in);
         assert_eq!(rooms[0], "baseroom");
-        assert!(rooms[1..].iter().all(|r| r.starts_with("tomb_01_new")), "{rooms:?}");
+        assert!(
+            rooms[1..].iter().all(|r| r.starts_with("tomb_01_new")),
+            "{rooms:?}"
+        );
         assert!(rooms.len() > 8, "{rooms:?}");
         // The save this was reported from stands between two rooms' boxes.
         let stuck = walk(outside, &hall);
         assert!(stuck.len() > 3, "{stuck:?}");
-        assert!(stuck[1..].iter().all(|r| r.starts_with("tomb_01_new")), "{stuck:?}");
+        assert!(
+            stuck[1..].iter().all(|r| r.starts_with("tomb_01_new")),
+            "{stuck:?}"
+        );
         // On the ground above the tomb it is still outdoors.
         let above = walk(outside, &[v(-60.0, 5.0, -60.0), v(-60.0, 5.0, 60.0)]);
         assert_eq!(above, ["baseroom"]);
@@ -3964,10 +4084,30 @@ mod tests {
             cloud_texture: None,
             cloud_mask_texture: None,
             zones: vec![
-                make_test_zone("r0", [-10.0, -5.0, -10.0], [10.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("r1", [-10.0, -5.0, -20.0], [10.0, 10.0, -10.0], indoor.clone()),
-                make_test_zone("r2", [-10.0, -5.0, -30.0], [10.0, 10.0, -20.0], indoor.clone()),
-                make_test_zone("r3", [-10.0, -5.0, -40.0], [10.0, 10.0, -30.0], indoor.clone()),
+                make_test_zone(
+                    "r0",
+                    [-10.0, -5.0, -10.0],
+                    [10.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "r1",
+                    [-10.0, -5.0, -20.0],
+                    [10.0, 10.0, -10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "r2",
+                    [-10.0, -5.0, -30.0],
+                    [10.0, 10.0, -20.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "r3",
+                    [-10.0, -5.0, -40.0],
+                    [10.0, 10.0, -30.0],
+                    indoor.clone(),
+                ),
                 make_test_zone("r4", [-10.0, -5.0, -50.0], [10.0, 10.0, -40.0], indoor),
             ],
             portals: std::collections::HashMap::new(),
@@ -3987,7 +4127,8 @@ mod tests {
         });
         app.add_systems(Update, shadow_near_lamps);
 
-        let cam_tf = Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::new(0.0, 1.0, -10.0), Vec3::Y);
+        let cam_tf =
+            Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::new(0.0, 1.0, -10.0), Vec3::Y);
         let cam = app
             .world_mut()
             .spawn((MainCamera, cam_tf, GlobalTransform::from(cam_tf)))
@@ -4023,7 +4164,8 @@ mod tests {
         );
 
         // Turn camera around (+Z): portals are behind the camera so r4 is culled.
-        let away_tf = Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::new(0.0, 1.0, 10.0), Vec3::Y);
+        let away_tf =
+            Transform::from_xyz(0.0, 1.0, 0.0).looking_at(Vec3::new(0.0, 1.0, 10.0), Vec3::Y);
         *app.world_mut().get_mut::<Transform>(cam).unwrap() = away_tf;
         *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() = GlobalTransform::from(away_tf);
         app.update();
@@ -4062,24 +4204,47 @@ mod tests {
         let mut built = false;
 
         // First frame builds the cache even though there are zero outdoor rooms.
-        assert!(sync_cached_outdoor_rooms(Some(&al), false, &mut cached, &mut built));
+        assert!(sync_cached_outdoor_rooms(
+            Some(&al),
+            false,
+            &mut cached,
+            &mut built
+        ));
         assert!(built);
         assert!(cached.is_empty());
 
         // Subsequent frames reuse the empty cache instead of rebuilding.
-        assert!(!sync_cached_outdoor_rooms(Some(&al), false, &mut cached, &mut built));
+        assert!(!sync_cached_outdoor_rooms(
+            Some(&al),
+            false,
+            &mut cached,
+            &mut built
+        ));
         assert!(built);
 
         // An area change forces a rebuild.
-        assert!(sync_cached_outdoor_rooms(Some(&al), true, &mut cached, &mut built));
+        assert!(sync_cached_outdoor_rooms(
+            Some(&al),
+            true,
+            &mut cached,
+            &mut built
+        ));
         assert!(built);
 
         // Unloading the area clears the built flag so the next area rebuilds.
-        assert!(!sync_cached_outdoor_rooms(None, false, &mut cached, &mut built));
+        assert!(!sync_cached_outdoor_rooms(
+            None,
+            false,
+            &mut cached,
+            &mut built
+        ));
         assert!(!built);
     }
 
-    fn make_test_local_light_source(room: &str, fade: f32) -> viewer::swtor_lights::SwtorLocalLightSource {
+    fn make_test_local_light_source(
+        room: &str,
+        fade: f32,
+    ) -> viewer::swtor_lights::SwtorLocalLightSource {
         let (dir, right, up) =
             viewer::swtor_lights::SwtorLocalLightSource::projection_basis(Quat::IDENTITY);
         viewer::swtor_lights::SwtorLocalLightSource {
@@ -4154,11 +4319,19 @@ mod tests {
         // First frame uploads empty list (0 lights) and clears pending_upload.
         app.update();
         assert_eq!(read_uploaded_light_count(&app, &lights_handle), 0.0);
-        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+        assert!(
+            !app.world()
+                .resource::<SwtorLocalLightsUploadState>()
+                .pending_upload
+        );
 
         // Steady-state frame: no changes, pending_upload remains false.
         app.update();
-        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+        assert!(
+            !app.world()
+                .resource::<SwtorLocalLightsUploadState>()
+                .pending_upload
+        );
 
         // Dynamic FxAreaLamp spawn updates the uploaded image on the same frame.
         let fx_entity = app
@@ -4175,17 +4348,29 @@ mod tests {
             .id();
         app.update();
         assert_eq!(read_uploaded_light_count(&app, &lights_handle), 1.0);
-        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+        assert!(
+            !app.world()
+                .resource::<SwtorLocalLightsUploadState>()
+                .pending_upload
+        );
 
         // Steady-state frame after spawn does not re-upload.
         app.update();
-        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+        assert!(
+            !app.world()
+                .resource::<SwtorLocalLightsUploadState>()
+                .pending_upload
+        );
 
         // Small camera jitter below 0.2m threshold does not trigger rebuild.
         *app.world_mut().get_mut::<GlobalTransform>(cam).unwrap() =
             GlobalTransform::from_xyz(0.05, 2.0, 0.0);
         app.update();
-        assert!(!app.world().resource::<SwtorLocalLightsUploadState>().pending_upload);
+        assert!(
+            !app.world()
+                .resource::<SwtorLocalLightsUploadState>()
+                .pending_upload
+        );
 
         // StudioLighting activation clears uploaded lights; deactivation restores them.
         app.world_mut().resource_mut::<StudioLighting>().active = true;

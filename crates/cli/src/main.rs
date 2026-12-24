@@ -1141,7 +1141,11 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
                 ms,
                 at_once,
             }) => {
-                let first = if at_once { "first at once" } else { "first one interval in" };
+                let first = if at_once {
+                    "first at once"
+                } else {
+                    "first one interval in"
+                };
                 format!("channel {ms} ms, {ticks} x {interval} ms, {first}")
             }
         };
@@ -2404,10 +2408,7 @@ fn companions_check(roster: &swtor_story::companions::Roster) {
         roster.companions.iter().filter(|c| f(c)).count()
     };
     println!("{total} rows in chrCompanionInfo_Prototype");
-    println!(
-        "{} rows in chrCompanionTable_Prototype",
-        roster.class_rows
-    );
+    println!("{} rows in chrCompanionTable_Prototype", roster.class_rows);
     println!(
         "  {} have an NPC record name",
         count(&|c| !c.record.starts_with("0x"))
@@ -2424,10 +2425,7 @@ fn companions_check(roster: &swtor_story::companions::Roster) {
         "  {} have a contact record",
         count(&|c| c.contact.is_some())
     );
-    println!(
-        "  {} are listed by an origin class",
-        count(&|c| c.listed())
-    );
+    println!("  {} are listed by an origin class", count(&|c| c.listed()));
     // A companion that rejoined in a later expansion has a second NPC record
     // under `npc.companion.alliance.*`, so one on-screen name can sit on more
     // than one row. Report those rather than hiding them.
@@ -3351,30 +3349,51 @@ fn main() {
             // version, the event, each action, and the objects the actions
             // name, down three levels. For reading the bank layout.
             let install = open(None);
-            let names: Vec<String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).cloned().collect();
+            let names: Vec<String> = args
+                .iter()
+                .skip(1)
+                .filter(|a| !a.starts_with("--"))
+                .cloned()
+                .collect();
             let wanted: Vec<(u32, String)> = names
                 .iter()
                 .map(|n| (swtor_world::music::fnv1_32(n), n.clone()))
                 .collect();
-            let hex = |b: &[u8]| b.iter().take(96).map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
+            let hex = |b: &[u8]| {
+                b.iter()
+                    .take(96)
+                    .map(|x| format!("{x:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
             let assets = install.root.join("Assets");
             let mut archives: Vec<_> = std::fs::read_dir(&assets)
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| n.contains("_bnk_") && !n.contains("_streamed_") && !n.contains("_audio_"))
+                .filter(|n| {
+                    n.contains("_bnk_") && !n.contains("_streamed_") && !n.contains("_audio_")
+                })
                 .collect();
             archives.sort();
             for name in archives {
-                let Ok(bytes) = tor_vfs::myp::map(&assets.join(&name)) else { continue };
-                let Ok(entries) = tor_vfs::myp::entries(&bytes) else { continue };
+                let Ok(bytes) = tor_vfs::myp::map(&assets.join(&name)) else {
+                    continue;
+                };
+                let Ok(entries) = tor_vfs::myp::entries(&bytes) else {
+                    continue;
+                };
                 for e in &entries {
                     if !tor_vfs::myp::read_prefix(&bytes, e, 4).is_ok_and(|h| &h[..] == b"BKHD") {
                         continue;
                     }
-                    let Ok(data) = tor_vfs::myp::read(&bytes, e) else { continue };
-                    let Ok(bank) = fmt_swtor::wwise::read_bank(&data) else { continue };
+                    let Ok(data) = tor_vfs::myp::read(&bytes, e) else {
+                        continue;
+                    };
+                    let Ok(bank) = fmt_swtor::wwise::read_bank(&data) else {
+                        continue;
+                    };
                     let by_id: std::collections::HashMap<u32, &fmt_swtor::wwise::Object> =
                         bank.objects.iter().map(|o| (o.id, o)).collect();
                     for (hash, ev_name) in &wanted {
@@ -3383,9 +3402,15 @@ fn main() {
                             continue;
                         }
                         let body = &data[ev.offset..ev.offset + ev.len];
-                        println!("{ev_name}: {name} bank {:08x} version {} layout {:?}", bank.id, bank.version, bank.hirc_layout);
+                        println!(
+                            "{ev_name}: {name} bank {:08x} version {} layout {:?}",
+                            bank.id, bank.version, bank.hirc_layout
+                        );
                         println!("  event {:08x} kind 4: {}", ev.id, hex(body));
-                        let count = body.get(0..4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap())) as usize;
+                        let count = body
+                            .get(0..4)
+                            .map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()))
+                            as usize;
                         let mut frontier: Vec<(u32, usize)> = (0..count)
                             .filter_map(|i| body.get(4 + i * 4..8 + i * 4))
                             .map(|w| (u32::from_le_bytes(w.try_into().unwrap()), 1))
@@ -3396,17 +3421,35 @@ fn main() {
                                 continue;
                             }
                             let Some(o) = by_id.get(&id) else {
-                                println!("{:width$}{id:08x}: not in this bank", "", width = depth * 2);
+                                println!(
+                                    "{:width$}{id:08x}: not in this bank",
+                                    "",
+                                    width = depth * 2
+                                );
                                 continue;
                             };
                             let b = &data[o.offset..o.offset + o.len];
-                            println!("{:width$}{id:08x} kind {} len {}: {}", "", o.kind, o.len, hex(b), width = depth * 2);
+                            println!(
+                                "{:width$}{id:08x} kind {} len {}: {}",
+                                "",
+                                o.kind,
+                                o.len,
+                                hex(b),
+                                width = depth * 2
+                            );
                             if o.kind == 3 && b.len() >= 6 {
-                                frontier.push((u32::from_le_bytes(b[2..6].try_into().unwrap()), depth + 1));
+                                frontier.push((
+                                    u32::from_le_bytes(b[2..6].try_into().unwrap()),
+                                    depth + 1,
+                                ));
                             } else if matches!(o.kind, 5 | 6 | 9) {
                                 for pos in 0..b.len().saturating_sub(3) {
                                     let v = u32::from_le_bytes(b[pos..pos + 4].try_into().unwrap());
-                                    if v != o.id && by_id.get(&v).is_some_and(|c| matches!(c.kind, 2 | 5 | 6 | 9)) {
+                                    if v != o.id
+                                        && by_id
+                                            .get(&v)
+                                            .is_some_and(|c| matches!(c.kind, 2 | 5 | 6 | 9))
+                                    {
                                         frontier.push((v, depth + 1));
                                     }
                                 }

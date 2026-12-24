@@ -151,10 +151,11 @@ pub fn area_npc_patrols(
             npc_wander_cache
                 .entry(npc.clone())
                 .or_insert_with(|| {
-                    source
-                        .fields_by_name(npc)
-                        .ok()
-                        .and_then(|nf| field(&nf, NPC_WANDER_PACKAGE).and_then(as_text).map(str::to_string))
+                    source.fields_by_name(npc).ok().and_then(|nf| {
+                        field(&nf, NPC_WANDER_PACKAGE)
+                            .and_then(as_text)
+                            .map(str::to_string)
+                    })
                 })
                 .clone()
         });
@@ -321,8 +322,7 @@ fn build_wander_route(
         peers
             .iter()
             .filter(|(peer, peer_npc)| {
-                peer_npc.as_deref() == Some(npc)
-                    && dist_sq(peer.position, spawner.position) > 0.01
+                peer_npc.as_deref() == Some(npc) && dist_sq(peer.position, spawner.position) > 0.01
             })
             .filter_map(|(peer, _)| {
                 let dx = peer.position[0] - spawner.position[0];
@@ -413,11 +413,11 @@ fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::catalog::{SPAWNER_ROWS, SPAWNED_FQN};
     use fmt_swtor::area::PathPoint;
     use fmt_swtor::gom::fields::Field;
     use fmt_swtor::gom::known::PTH_TRAVERSAL_STYLE;
     use fmt_swtor::math::Quat;
+    use swtor_world::catalog::{SPAWNED_FQN, SPAWNER_ROWS};
 
     struct FakeSource {
         by_name: HashMap<String, Fields>,
@@ -612,7 +612,8 @@ mod tests {
             ("republic_fleet", "4611686198204660000"),
             ("tython", "4611686019869492753"),
         ] {
-            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let parsed =
+                swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
             let (_, spawners, _) = swtor_world::spawners::area_spawners_from(&parsed);
             let creatures = spawners
                 .iter()
@@ -643,7 +644,10 @@ mod tests {
                     r.start_index
                 );
             }
-            assert!(pth_count > 0, "{label} should resolve at least one pth.* patrol");
+            assert!(
+                pth_count > 0,
+                "{label} should resolve at least one pth.* patrol"
+            );
         }
     }
 }

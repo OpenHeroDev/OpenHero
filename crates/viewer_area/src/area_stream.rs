@@ -109,10 +109,7 @@ pub struct NpcPatrol {
 }
 
 impl NpcPatrol {
-    pub fn from_route(
-        route: &swtor_story::patrols::NpcPatrolRoute,
-        start_pos: [f32; 3],
-    ) -> Self {
+    pub fn from_route(route: &swtor_story::patrols::NpcPatrolRoute, start_pos: [f32; 3]) -> Self {
         use fmt_swtor::gom::known::{PathSpeed, PathTraversalStyle};
         let (speed_mps, walking) = match route.speed {
             PathSpeed::Slow => (1.8, true),
@@ -496,7 +493,11 @@ pub fn step_npc_patrols(
         let right = Vec3::new(-dir.z, 0.0, dir.x);
         let mut avoid = Vec3::ZERO;
         let check_avoid = |avoid: &mut Vec3, other_pos: Vec3| {
-            let diff = Vec3::new(current_pos.x - other_pos.x, 0.0, current_pos.z - other_pos.z);
+            let diff = Vec3::new(
+                current_pos.x - other_pos.x,
+                0.0,
+                current_pos.z - other_pos.z,
+            );
             let d = diff.length();
             if d > 1e-4 && d < AVOID_RADIUS {
                 let strength = (AVOID_RADIUS - d) / AVOID_RADIUS;
@@ -629,8 +630,7 @@ pub fn consume_hydra_movement_and_visibility(
     for cmd in crate::hydra_runner::take_movement_commands() {
         let is_walk_to = matches!(&cmd, MovementCommand::WalkTo { .. });
         match cmd {
-            MovementCommand::WalkTo { target, dest }
-            | MovementCommand::RunTo { target, dest } => {
+            MovementCommand::WalkTo { target, dest } | MovementCommand::RunTo { target, dest } => {
                 let walking = is_walk_to;
                 let Some(dest_pos) = resolve_world_dest(&game, &dest) else {
                     info!("hydra_move: unresolved destination '{dest}' for {target:?}");
@@ -834,8 +834,7 @@ pub fn consume_hydra_movement_and_visibility(
                     let s = name.as_str();
                     if actor_matches_name(s, &piece)
                         || (actor_matches_name(s, &target)
-                            && s.to_ascii_lowercase()
-                                .contains(&piece.to_ascii_lowercase()))
+                            && s.to_ascii_lowercase().contains(&piece.to_ascii_lowercase()))
                     {
                         *v = vis;
                         matched += 1;
@@ -1015,8 +1014,7 @@ pub struct PendingAreaNpcs {
     /// Worker-built skinned meshes, cloth simulations, and weapon meshes ready
     /// for main-thread dressing, by spawner name (`None` records a failed
     /// preparation attempt so the spawner falls back once).
-    pub prepared:
-        std::collections::HashMap<String, Option<viewer_bodies::PreparedNpcGeometry>>,
+    pub prepared: std::collections::HashMap<String, Option<viewer_bodies::PreparedNpcGeometry>>,
     /// Spawners a cutscene is waiting for (its cast), read and dressed
     /// before any other: by distance alone they waited behind every nearer
     /// NPC of a freshly loaded area and missed the scene.
@@ -1349,10 +1347,7 @@ pub fn build_terrain_material(
 
 /// The images `build_terrain_material` uses, read and decoded: the part of
 /// it a worker can do.
-pub fn terrain_material_pixels(
-    install: &tor_vfs::Install,
-    area_id: &str,
-) -> TerrainMaterialPixels {
+pub fn terrain_material_pixels(install: &tor_vfs::Install, area_id: &str) -> TerrainMaterialPixels {
     let (blends, _) = swtor_world::materials::area_environment_blends(install, area_id);
     let usable: Vec<_> = blends
         .into_iter()
@@ -2022,8 +2017,7 @@ struct LightingPrefetch {
     zones: Option<Result<Vec<swtor_world::lighting::RoomZone>, String>>,
 }
 
-static LIGHTING_PREFETCH: std::sync::Mutex<Option<LightingPrefetch>> =
-    std::sync::Mutex::new(None);
+static LIGHTING_PREFETCH: std::sync::Mutex<Option<LightingPrefetch>> = std::sync::Mutex::new(None);
 
 /// The area's effect lights, when the worker read them for `id`, taken.
 fn prefetched_fx_lights(id: &str) -> Option<Vec<swtor_world::lighting::FxAreaLight>> {
@@ -2165,7 +2159,9 @@ pub fn start_lighting_prefetch(
                     decoded.insert(key, value);
                 }
             }
-            let fx_lights = Some(swtor_combat_data::fx::area_fx_lights_from(&install, &parsed));
+            let fx_lights = Some(swtor_combat_data::fx::area_fx_lights_from(
+                &install, &parsed,
+            ));
             info!(
                 "perf: area {id} parsed and {} lighting textures decoded in {:.0} ms on a worker",
                 decoded.len(),
@@ -2204,10 +2200,9 @@ pub fn load_area_play(
         return;
     };
     let parse_started = std::time::Instant::now();
-    let parsed = match prefetched_parse(&id)
-        .map(Ok)
-        .unwrap_or_else(|| swtor_world::areas::ParsedArea::read(&install, &id).map(std::sync::Arc::new))
-    {
+    let parsed = match prefetched_parse(&id).map(Ok).unwrap_or_else(|| {
+        swtor_world::areas::ParsedArea::read(&install, &id).map(std::sync::Arc::new)
+    }) {
         Ok(p) => p,
         Err(e) => {
             game.log
@@ -2354,23 +2349,23 @@ pub fn load_area_play(
             Some(LightDecode::Lut(cube)) => Some(cube),
             _ => None,
         };
-        let loaded = match ahead.unwrap_or_else(|| swtor_world::lighting::color_cube(&*install, name))
-        {
-            Ok((size, rgba)) => {
-                if announce {
-                    let line = format!("color cube: {name} ({size}x{size}x{size})");
-                    println!("{line}");
-                    game.log.push(line);
+        let loaded =
+            match ahead.unwrap_or_else(|| swtor_world::lighting::color_cube(&*install, name)) {
+                Ok((size, rgba)) => {
+                    if announce {
+                        let line = format!("color cube: {name} ({size}x{size}x{size})");
+                        println!("{line}");
+                        game.log.push(line);
+                    }
+                    Some(images.add(viewer::colorcube::cube_image(size, rgba)))
                 }
-                Some(images.add(viewer::colorcube::cube_image(size, rgba)))
-            }
-            Err(error) => {
-                if announce {
-                    game.log.push(format!("color cube: {error}"));
+                Err(error) => {
+                    if announce {
+                        game.log.push(format!("color cube: {error}"));
+                    }
+                    None
                 }
-                None
-            }
-        };
+            };
         lut_cache.insert(key, loaded.clone());
         loaded
     };
@@ -2384,16 +2379,16 @@ pub fn load_area_play(
                 Some(LightDecode::Ramp(ramp)) => Some(ramp),
                 _ => None,
             };
-            let loaded = match ahead.unwrap_or_else(|| swtor_world::lighting::ramp_2d(&*install, name))
-            {
-                Ok(ramp) => Some(ramp),
-                Err(error) => {
-                    if announce {
-                        game.log.push(format!("ramp: {error}"));
+            let loaded =
+                match ahead.unwrap_or_else(|| swtor_world::lighting::ramp_2d(&*install, name)) {
+                    Ok(ramp) => Some(ramp),
+                    Err(error) => {
+                        if announce {
+                            game.log.push(format!("ramp: {error}"));
+                        }
+                        None
                     }
-                    None
-                }
-            };
+                };
             ramp_cache.insert(key, loaded.clone());
             loaded
         };
@@ -2423,15 +2418,14 @@ pub fn load_area_play(
                     bevy::render::render_resource::TextureFormat::Rgba8Unorm,
                     bevy::asset::RenderAssetUsages::default(),
                 );
-                img.sampler = bevy::image::ImageSampler::Descriptor(
-                    bevy::image::ImageSamplerDescriptor {
+                img.sampler =
+                    bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
                         address_mode_u: bevy::image::ImageAddressMode::Repeat,
                         address_mode_v: bevy::image::ImageAddressMode::Repeat,
                         mag_filter: bevy::image::ImageFilterMode::Linear,
                         min_filter: bevy::image::ImageFilterMode::Linear,
                         ..default()
-                    },
-                );
+                    });
                 images.add(img)
             });
         cloud_cache.insert(key, loaded.clone());
@@ -2702,8 +2696,7 @@ pub fn load_area_play(
             portal_quads,
             sky_anchors,
         };
-        let room_ramps =
-            viewer_lighting::build_room_ramps(&area_lighting, &mut images);
+        let room_ramps = viewer_lighting::build_room_ramps(&area_lighting, &mut images);
         commands.insert_resource(room_ramps);
         commands.insert_resource(area_lighting);
     }
@@ -2748,8 +2741,6 @@ pub fn open_picker(
     commands.insert_resource(viewer::chooser::Picker::new(&areas));
 }
 
-
-
 /// Defers `show_area` and `show_conversation` until the loading screen shows
 /// the area's name, before decoding meshes, textures and characters.
 #[derive(Resource)]
@@ -2784,8 +2775,6 @@ pub fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
     }
 }
 
-
-
 /// Opens the area picker, or starts loading what the run asked for.
 /// How far out a skyscene part is drawn, in metres: behind every area's
 /// geometry, and inside the 10,000 m far plane with room for a dome's own
@@ -2809,7 +2798,6 @@ pub fn saved_spot(at: &str) -> Option<swtor_world::areas::TaxiPoint> {
 /// Starts a new character of `class` at their story's intro: where it
 /// starts is read on a worker behind a loading screen
 
-
 /// Puts up the loading screen and asks for `choice` to be loaded once the
 /// screen has been drawn. The title names the area when its name is known,
 /// and its id otherwise.
@@ -2823,12 +2811,7 @@ pub fn begin_load(
 }
 
 /// [`begin_load`] given the renderer's count of complete frames.
-pub fn begin_load_at(
-    commands: &mut Commands,
-    drawn: u32,
-    choice: AreaChoice,
-    name: Option<&str>,
-) {
+pub fn begin_load_at(commands: &mut Commands, drawn: u32, choice: AreaChoice, name: Option<&str>) {
     let title = match (&choice.spawn, name) {
         (Some(taxi), Some(name)) => format!("Loading {name} ({})...", taxi.name),
         (None, Some(name)) => format!("Loading {name}..."),
@@ -2972,11 +2955,7 @@ pub fn run_area_startup(world: &mut bevy::ecs::world::World) {
 
 /// The full-window loading screen, drawn over everything else until
 /// [`reveal_area`] removes it.
-pub fn spawn_loading_screen(
-    commands: &mut Commands,
-    camera: Entity,
-    title: String,
-) -> Entity {
+pub fn spawn_loading_screen(commands: &mut Commands, camera: Entity, title: String) -> Entity {
     // The run's first load shows the game's key art instead.
     if crate::loading_screen::booting() {
         return crate::loading_screen::spawn_boot(commands, camera, title);
@@ -3026,8 +3005,6 @@ pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String
         })
         .id()
 }
-
-
 
 /// How long the loading screen waits at most for a class story's intro to
 /// open (its cast is usually dressed in a few seconds).
@@ -3242,9 +3219,7 @@ pub fn walk_collision(
         let is_toggleable = p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM;
         let is_tracked_placeable =
             is_toggleable || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
-        if swtor_world::areas::design_helper(&p.path)
-            || swtor_world::areas::fade_portal(&p.path)
-        {
+        if swtor_world::areas::design_helper(&p.path) || swtor_world::areas::fade_portal(&p.path) {
             continue;
         }
         if !is_tracked_placeable {
@@ -3369,9 +3344,9 @@ pub fn build_player_phase_context(
     phase_state: Option<&openhero_state::phases::PhaseState>,
 ) -> PlayerPhaseContext {
     let player_class = viewer::run_env::var("OPENHERO_CLASS").ok();
-    let class_id = player_class
-        .as_deref()
-        .and_then(|c| Some((install?, catalog?)).and_then(|(i, cat)| cat.id_by_name(i, &format!("class.pc.{c}"))));
+    let class_id = player_class.as_deref().and_then(|c| {
+        Some((install?, catalog?)).and_then(|(i, cat)| cat.id_by_name(i, &format!("class.pc.{c}")))
+    });
     let mut unlocked_contacts = Vec::new();
     let mut unlocked_contact_ids = Vec::new();
     for c in game.world.companions().iter().filter(|c| c.unlocked) {
@@ -3581,17 +3556,16 @@ pub fn show_area(
             // spawner pass further down uses both again.
             let catalog =
                 build_or_shared_catalog(&mut commands, shared_catalog.as_deref(), &install);
-            let spawner_list = if let Some(spawners) =
-                prepared.as_mut().and_then(|g| g.spawners.take())
-            {
-                Ok(spawners)
-            } else if let Some(parsed) = parsed_area.as_deref()
-                && parsed.0.area_id == id
-            {
-                Ok(swtor_world::spawners::area_spawners_from(&parsed.0).1)
-            } else {
-                viewer::model::area_spawners(&install, &id)
-            };
+            let spawner_list =
+                if let Some(spawners) = prepared.as_mut().and_then(|g| g.spawners.take()) {
+                    Ok(spawners)
+                } else if let Some(parsed) = parsed_area.as_deref()
+                    && parsed.0.area_id == id
+                {
+                    Ok(swtor_world::spawners::area_spawners_from(&parsed.0).1)
+                } else {
+                    viewer::model::area_spawners(&install, &id)
+                };
             // Placeables that travel a looping path, by their index in
             // `placed`; drawn on their own and moved by `move_on_paths`.
             let mut movers: std::collections::HashMap<
@@ -3633,7 +3607,9 @@ pub fn show_area(
                 };
                 let (mut models, placements_made, missing) = match (
                     prepared.as_mut().and_then(|g| g.placeables.take()),
-                    prepared.as_mut().and_then(|g| g.placeable_placements.take()),
+                    prepared
+                        .as_mut()
+                        .and_then(|g| g.placeable_placements.take()),
                 ) {
                     (Some((m, miss)), Some(p)) => (m, p, miss),
                     _ => swtor_story::placeables::placeable_models_with_placements(
@@ -3677,7 +3653,10 @@ pub fn show_area(
                                         script_name.trim(),
                                     )
                                 {
-                                    collect_unlock_targets_from_script(&script, &mut unlock_targets);
+                                    collect_unlock_targets_from_script(
+                                        &script,
+                                        &mut unlock_targets,
+                                    );
                                 }
                             }
                         }
@@ -3750,8 +3729,7 @@ pub fn show_area(
                             false
                         };
                         let restricted = if kind == play::interact::InteractableKind::Door {
-                            let initial_locked =
-                                placement_match.is_some_and(|p| p.initial_locked);
+                            let initial_locked = placement_match.is_some_and(|p| p.initial_locked);
                             initial_locked
                                 && door_has_unlock_script(&unlock_targets, &info.record, &short)
                         } else {
@@ -3815,7 +3793,9 @@ pub fn show_area(
                 };
                 let loops = match prepared.as_mut().and_then(|g| g.loops.take()) {
                     Some(loops) => loops,
-                    None => swtor_story::placeables::placeable_loops(&source, spawners, &area_paths),
+                    None => {
+                        swtor_story::placeables::placeable_loops(&source, spawners, &area_paths)
+                    }
                 };
                 let area_patrols = match prepared.as_mut().and_then(|g| g.patrols.take()) {
                     Some(patrols) => patrols,
@@ -3956,9 +3936,8 @@ pub fn show_area(
                             is_event_content: swtor_world::spawners::is_event_content(&item.record),
                             missions_phase: missions_ref
                                 .and_then(|m| m.phase(&item.record, &quests_log)),
-                            mission_dyn_state: missions_ref.and_then(|m| {
-                                m.phase_state_object(&item.record, &quests_log)
-                            }),
+                            mission_dyn_state: missions_ref
+                                .and_then(|m| m.phase_state_object(&item.record, &quests_log)),
                             default_visible: true,
                             interactable_id: Some(item.id),
                             always_visible: meta.always_visible,
@@ -4019,10 +3998,8 @@ pub fn show_area(
                             .get(placed_idx)
                             .map(|m| m.path.clone())
                             .unwrap_or_default();
-                        tracked_placeable_visuals.insert(
-                            placed_idx,
-                            (entry_idx, piece_name, decision.visible),
-                        );
+                        tracked_placeable_visuals
+                            .insert(placed_idx, (entry_idx, piece_name, decision.visible));
                     }
                     if item.kind != play::interact::InteractableKind::Door {
                         continue;
@@ -4031,10 +4008,7 @@ pub fn show_area(
                         swtor_story::placeables::VisualRole::ClosedOnly => {
                             if let Some(col_idx) = col_idx_opt {
                                 item.collider_index.get_or_insert(col_idx);
-                                door_colliders_map
-                                    .entry(item.id)
-                                    .or_default()
-                                    .push(col_idx);
+                                door_colliders_map.entry(item.id).or_default().push(col_idx);
                                 std::sync::Arc::make_mut(&mut walk.collision)
                                     .set_instance_active(col_idx, item.closed && decision.visible);
                             }
@@ -4058,17 +4032,16 @@ pub fn show_area(
             marks.mark("collision");
             // Decode and spawn `.hms` terrain tiles (for outdoor planets such
             // as Tython) and add them as O(1) heightfield colliders.
-            let terrain_result = if let Some(tiles) =
-                prepared.as_mut().and_then(|g| g.terrain.take())
-            {
-                tiles
-            } else if let Some(parsed) = parsed_area.as_deref()
-                && parsed.0.area_id == id
-            {
-                swtor_world::terrain::area_tiles_from(&parsed.0)
-            } else {
-                swtor_world::terrain::area_tiles(&install, &id)
-            };
+            let terrain_result =
+                if let Some(tiles) = prepared.as_mut().and_then(|g| g.terrain.take()) {
+                    tiles
+                } else if let Some(parsed) = parsed_area.as_deref()
+                    && parsed.0.area_id == id
+                {
+                    swtor_world::terrain::area_tiles_from(&parsed.0)
+                } else {
+                    swtor_world::terrain::area_tiles(&install, &id)
+                };
             if let Ok((_, terrain_tiles, _)) = &terrain_result
                 && !terrain_tiles.is_empty()
                 && !terrain_collided
@@ -4135,14 +4108,12 @@ pub fn show_area(
                         swtor_world::materials::area_environment_blends(&install, &id);
                     for blend in blends.into_iter().filter(|b| wanted.contains(&b.id)) {
                         let (Some(diffuse), Some(normal)) = (
-                            blend
-                                .diffuse_dds
-                                .as_deref()
-                                .and_then(|p| load_terrain_image(&install, p, true, false, &mut images)),
-                            blend
-                                .normal_dds
-                                .as_deref()
-                                .and_then(|p| load_terrain_image(&install, p, false, false, &mut images)),
+                            blend.diffuse_dds.as_deref().and_then(|p| {
+                                load_terrain_image(&install, p, true, false, &mut images)
+                            }),
+                            blend.normal_dds.as_deref().and_then(|p| {
+                                load_terrain_image(&install, p, false, false, &mut images)
+                            }),
                         ) else {
                             continue;
                         };
@@ -4385,9 +4356,13 @@ pub fn show_area(
                     if diag_sq < 1.5 * 1.5 {
                         Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0))
                     } else if diag_sq < 3.0 * 3.0 {
-                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 110.0))
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(
+                            0.0, 110.0,
+                        ))
                     } else if diag_sq < 6.0 * 6.0 {
-                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 160.0))
+                        Some(bevy::camera::visibility::VisibilityRange::abrupt(
+                            0.0, 160.0,
+                        ))
                     } else {
                         None
                     }
@@ -4703,13 +4678,11 @@ fn spawn_area_ground(
         // Decoded on the loading screen's worker when it got there.
         let (terrain_mat, terrain_hms, terrain_layers) = match pixels {
             Some((material, layers)) => {
-                let (mat, hms) =
-                    finish_terrain_material(material, materials, images);
+                let (mat, hms) = finish_terrain_material(material, materials, images);
                 (mat, hms, layers.map(|l| finish_terrain_layers(l, images)))
             }
             None => {
-                let (mat, hms) =
-                    build_terrain_material(&install, &id, materials, images);
+                let (mat, hms) = build_terrain_material(&install, &id, materials, images);
                 // The game's own painting: the area's palette, and
                 // each tile's layers and weights (`terrain_splat`).
                 (mat, hms, build_terrain_layers(&install, &id, images))
@@ -5299,9 +5272,7 @@ pub fn show_area_people(
             }
             for spawner in &immediate_spawners {
                 let key = spawner_look_key(spawner);
-                let early = ahead
-                    .as_mut()
-                    .and_then(|(looks, ..)| looks.remove(&key));
+                let early = ahead.as_mut().and_then(|(looks, ..)| looks.remove(&key));
                 let answer = match early {
                     Some(answer) => answer,
                     None => {
@@ -5872,7 +5843,10 @@ pub fn stream_prop_tier(
 /// prop draw distance in metres (0: distance culling off).
 pub fn prop_load_radii(draw_distance: f32) -> (f32, f32) {
     if draw_distance > 0.0 {
-        (draw_distance.max(120.0) + 40.0, (draw_distance * 2.5).max(450.0))
+        (
+            draw_distance.max(120.0) + 40.0,
+            (draw_distance * 2.5).max(450.0),
+        )
     } else {
         (240.0, 500.0)
     }
@@ -6019,7 +5993,9 @@ pub fn occlude(
     // with the current one). An area loaded with distance culling off
     // (`OPENHERO_DRAW_DISTANCE=off`) keeps it off.
     let draw_distance = viewer::draw_distance();
-    if last_draw_setting.replace(draw_distance).is_some_and(|prev| prev != draw_distance)
+    if last_draw_setting
+        .replace(draw_distance)
+        .is_some_and(|prev| prev != draw_distance)
         && area.draw_distance > 0.0
         && draw_distance > 0.0
     {
@@ -6936,7 +6912,8 @@ enum CachedNpcMaterial {
 
 #[derive(Default)]
 pub struct NpcRoomMaterialCache {
-    entries: std::collections::HashMap<(AssetId<StandardMaterial>, AssetId<Image>), CachedNpcMaterial>,
+    entries:
+        std::collections::HashMap<(AssetId<StandardMaterial>, AssetId<Image>), CachedNpcMaterial>,
     generation: u32,
 }
 
@@ -7320,7 +7297,9 @@ mod m4_tests {
     use fmt_swtor::math::{Quat as JQuat, V3};
     use swtor_world::materials::{Files, Library as SwLibrary, Maps};
     use viewer::appearance::{FaceLayers, Outfit, Part, WeaponMeshes};
-    use viewer::materials::{DecodedPropMaterial, PROP_MAX_SIDE, TEXEL_BUDGET, prebuild_prop_images};
+    use viewer::materials::{
+        DecodedPropMaterial, PROP_MAX_SIDE, TEXEL_BUDGET, prebuild_prop_images,
+    };
     use viewer::model::{Spawner, SpawnerKind};
 
     struct MemFiles(std::collections::HashMap<String, Vec<u8>>);
@@ -7342,7 +7321,11 @@ mod m4_tests {
         }
     }
 
-    fn make_dds_rgba(width: u32, height: u32, mut pixel_fn: impl FnMut(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    fn make_dds_rgba(
+        width: u32,
+        height: u32,
+        mut pixel_fn: impl FnMut(u32, u32) -> [u8; 4],
+    ) -> Vec<u8> {
         let mut out = vec![0u8; 128 + (width * height * 4) as usize];
         out[0..4].copy_from_slice(b"DDS ");
         out[4..8].copy_from_slice(&124u32.to_le_bytes());
@@ -7452,7 +7435,13 @@ mod m4_tests {
         let mut sw_lib = SwLibrary::with_budget(TEXEL_BUDGET);
         assert!(
             sw_lib
-                .capped_maps_dyed(&files, "resources/art/m4_prop_a.mat", PROP_MAX_SIDE, Maps::All, None)
+                .capped_maps_dyed(
+                    &files,
+                    "resources/art/m4_prop_a.mat",
+                    PROP_MAX_SIDE,
+                    Maps::All,
+                    None
+                )
                 .is_some()
         );
 
@@ -7768,11 +7757,15 @@ mod m4_tests {
             .file("resources/art/p_anim.mat", anim_uv_mat)
             .file(
                 "resources/art/p_diff.dds",
-                make_dds_rgba(16, 16, |x, _| [220, 120, 60, if x % 8 == 0 { 255 } else { 0 }]),
+                make_dds_rgba(16, 16, |x, _| {
+                    [220, 120, 60, if x % 8 == 0 { 255 } else { 0 }]
+                }),
             )
             .file(
                 "resources/art/p_emit.dds",
-                make_dds_rgba(16, 16, |_, y| [40, 200, 240, if y % 8 == 0 { 255 } else { 0 }]),
+                make_dds_rgba(16, 16, |_, y| {
+                    [40, 200, 240, if y % 8 == 0 { 255 } else { 0 }]
+                }),
             )
             .file(
                 "resources/art/p_norm.dds",
@@ -7803,12 +7796,24 @@ mod m4_tests {
         let mut sw_worker = SwLibrary::with_budget(TEXEL_BUDGET);
         for lib in [&mut sw_sync, &mut sw_worker] {
             assert!(
-                lib.capped_maps_dyed(&files, "resources/art/p_uber.mat", PROP_MAX_SIDE, Maps::All, None)
-                    .is_some()
+                lib.capped_maps_dyed(
+                    &files,
+                    "resources/art/p_uber.mat",
+                    PROP_MAX_SIDE,
+                    Maps::All,
+                    None
+                )
+                .is_some()
             );
             assert!(
-                lib.capped_maps_dyed(&files, "resources/art/p_anim.mat", PROP_MAX_SIDE, Maps::All, None)
-                    .is_some()
+                lib.capped_maps_dyed(
+                    &files,
+                    "resources/art/p_anim.mat",
+                    PROP_MAX_SIDE,
+                    Maps::All,
+                    None
+                )
+                .is_some()
             );
         }
 
@@ -7844,10 +7849,12 @@ mod m4_tests {
         let assert_img_eq = |label: &str, h_sync: &Handle<Image>, h_async: &Handle<Image>| {
             let a = imgs_sync.get(h_sync).unwrap();
             let b = imgs_async.get(h_async).unwrap();
-            assert_eq!(a.texture_descriptor.format, b.texture_descriptor.format, "{label} format");
             assert_eq!(
-                a.texture_descriptor.mip_level_count,
-                b.texture_descriptor.mip_level_count,
+                a.texture_descriptor.format, b.texture_descriptor.format,
+                "{label} format"
+            );
+            assert_eq!(
+                a.texture_descriptor.mip_level_count, b.texture_descriptor.mip_level_count,
                 "{label} mip count"
             );
             assert_eq!(a.asset_usage, b.asset_usage, "{label} asset_usage");
@@ -7929,7 +7936,8 @@ mod m4_tests {
 
         let mut world = bevy::prelude::World::new();
         let game = crate::config::new_game(false);
-        let budget_cap = viewer::prop_budget_override().unwrap_or_else(|| game.menu.gameplay.prop_budget());
+        let budget_cap =
+            viewer::prop_budget_override().unwrap_or_else(|| game.menu.gameplay.prop_budget());
         world.insert_resource(game);
         world.init_resource::<Assets<StandardMaterial>>();
         world.init_resource::<Assets<Image>>();
@@ -8082,7 +8090,9 @@ mod m4_tests {
                 .file(&format!("resources/art/b_{i}.mat"), xml)
                 .file(
                     &format!("resources/art/b_{i}_d.dds"),
-                    make_dds_rgba(512, 512, |x, _| [200, 140, 80, if x % 8 == 0 { 255 } else { 0 }]),
+                    make_dds_rgba(512, 512, |x, _| {
+                        [200, 140, 80, if x % 8 == 0 { 255 } else { 0 }]
+                    }),
                 )
                 .file(
                     &format!("resources/art/b_{i}_n.dds"),
@@ -8117,7 +8127,12 @@ mod m4_tests {
         vlib_sync.absorb(&mut sync_sw);
         let t_mat_sync = std::time::Instant::now();
         for i in 0..8 {
-            let _ = vlib_sync.named(&install, &format!(r"\art\b_{i}"), &mut mats_sync, &mut imgs_sync);
+            let _ = vlib_sync.named(
+                &install,
+                &format!(r"\art\b_{i}"),
+                &mut mats_sync,
+                &mut imgs_sync,
+            );
         }
         let mat_sync_ms = t_mat_sync.elapsed().as_secs_f64() * 1000.0;
 
@@ -8129,7 +8144,12 @@ mod m4_tests {
             vlib_async.absorb_with_images(vec![made.library], made.images);
         }
         for i in 0..8 {
-            let _ = vlib_async.named(&install, &format!(r"\art\b_{i}"), &mut mats_async, &mut imgs_async);
+            let _ = vlib_async.named(
+                &install,
+                &format!(r"\art\b_{i}"),
+                &mut mats_async,
+                &mut imgs_async,
+            );
         }
         let mat_async_ms = t_mat_async.elapsed().as_secs_f64() * 1000.0;
 
@@ -8194,7 +8214,12 @@ mod m4_tests {
             length: 1.0,
             fps: 1.0,
             frames: 2,
-            bones: vec![track("Pelvis"), track("Chest"), track("Neck1"), track("Head")],
+            bones: vec![
+                track("Pelvis"),
+                track("Chest"),
+                track("Neck1"),
+                track("Head"),
+            ],
             root_motion: RootMotion::default(),
         });
         let idle_bone = viewer::model::match_bones(&skeleton, &idle);
@@ -8223,7 +8248,12 @@ mod m4_tests {
         })
     }
 
-    fn make_test_grid_model(name: &str, bone_names: Vec<String>, cols: usize, rows: usize) -> Model {
+    fn make_test_grid_model(
+        name: &str,
+        bone_names: Vec<String>,
+        cols: usize,
+        rows: usize,
+    ) -> Model {
         let mut vertices = Vec::with_capacity(cols * rows);
         for r in 0..rows {
             for c in 0..cols {
@@ -8373,7 +8403,9 @@ mod m4_tests {
                 vertices,
                 indices,
                 pieces: vec![],
-                bones: (0..CLOTH_BONES).map(|i| format!("newtonparticle{i:02}")).collect(),
+                bones: (0..CLOTH_BONES)
+                    .map(|i| format!("newtonparticle{i:02}"))
+                    .collect(),
             }],
             materials: vec![],
             skeleton: vec![],
@@ -8387,9 +8419,16 @@ mod m4_tests {
         let (tmp, install) = make_temp_install("npc-stream");
         let set = make_test_anim_set_for_stream(make_test_skeleton_for_stream());
         let (cloth_model, clo) = make_cloth_84_model(48);
-        let chest_model = make_test_grid_model("chest_heavy", vec!["Root".into(), "Chest".into(), "Pelvis".into()], 36, 36);
-        let legs_model = make_test_grid_model("legs_heavy", vec!["Root".into(), "Pelvis".into()], 24, 24);
-        let head_model = make_test_grid_model("head_heavy", vec!["Head".into(), "Neck1".into()], 24, 24);
+        let chest_model = make_test_grid_model(
+            "chest_heavy",
+            vec!["Root".into(), "Chest".into(), "Pelvis".into()],
+            36,
+            36,
+        );
+        let legs_model =
+            make_test_grid_model("legs_heavy", vec!["Root".into(), "Pelvis".into()], 24, 24);
+        let head_model =
+            make_test_grid_model("head_heavy", vec!["Head".into(), "Neck1".into()], 24, 24);
         let mut saber_model = make_test_grid_model("saber", vec!["RightWeapon".into()], 8, 8);
         saber_model.meshes[0].bones.clear();
         for v in &mut saber_model.meshes[0].vertices {
@@ -8609,7 +8648,10 @@ mod m4_tests {
         leg_sched.run(&mut legacy_world);
         legacy_world.flush();
         let legacy_cloth_ms = t_leg_cloth.elapsed().as_secs_f64() * 1000.0;
-        assert!(matches!(leg_out, viewer_bodies::DressAreaOutcome::Spawned(_)));
+        assert!(matches!(
+            leg_out,
+            viewer_bodies::DressAreaOutcome::Spawned(_)
+        ));
 
         // 2. Headless Bevy App running `stream_area_npcs` + `bind_skins` end-to-end.
         let mut app = App::new();
@@ -8975,18 +9017,28 @@ mod m4_tests {
             .file("resources/art/char_emit.mat", char_mat)
             .file(
                 "resources/art/ce_d.dds",
-                make_dds_rgba(16, 16, |x, _| [180, 120, 90, if x % 8 == 0 { 255 } else { 0 }]),
+                make_dds_rgba(16, 16, |x, _| {
+                    [180, 120, 90, if x % 8 == 0 { 255 } else { 0 }]
+                }),
             )
             .file(
                 "resources/art/ce_e.dds",
-                make_dds_rgba(16, 16, |_, y| [40, 220, 240, if y % 8 == 0 { 255 } else { 0 }]),
+                make_dds_rgba(16, 16, |_, y| {
+                    [40, 220, 240, if y % 8 == 0 { 255 } else { 0 }]
+                }),
             );
         let mut sw_sync = SwLibrary::with_budget(TEXEL_BUDGET);
         let mut sw_worker = SwLibrary::with_budget(TEXEL_BUDGET);
         for lib in [&mut sw_sync, &mut sw_worker] {
             assert!(
-                lib.capped_maps_dyed(&files, "resources/art/char_emit.mat", PROP_MAX_SIDE, Maps::All, None)
-                    .is_some()
+                lib.capped_maps_dyed(
+                    &files,
+                    "resources/art/char_emit.mat",
+                    PROP_MAX_SIDE,
+                    Maps::All,
+                    None
+                )
+                .is_some()
             );
         }
         let prebuilt = prebuild_prop_images(&sw_worker);
@@ -9008,15 +9060,22 @@ mod m4_tests {
 
         let ms = mats.get(&m_sync).unwrap().clone();
         let ma = mats.get(&m_async).unwrap().clone();
-        let es = imgs_sync.get(ms.emissive_texture.as_ref().unwrap()).unwrap();
-        let ea = imgs_async.get(ma.emissive_texture.as_ref().unwrap()).unwrap();
+        let es = imgs_sync
+            .get(ms.emissive_texture.as_ref().unwrap())
+            .unwrap();
+        let ea = imgs_async
+            .get(ma.emissive_texture.as_ref().unwrap())
+            .unwrap();
         assert_eq!(
             ea.texture_descriptor.format,
             bevy::render::render_resource::TextureFormat::Rgba8Unorm,
             "character emissive must stay linear Rgba8Unorm"
         );
         assert_eq!(es.texture_descriptor.format, ea.texture_descriptor.format);
-        assert_eq!(es.data, ea.data, "character emissive mip bytes must match Library::named");
+        assert_eq!(
+            es.data, ea.data,
+            "character emissive mip bytes must match Library::named"
+        );
 
         // 2. Stationary multi-frame drain when >1 heavy finished task exceeds FRAME_DECODE_BUDGET (4 ms).
         let mut world = bevy::prelude::World::new();
@@ -9069,21 +9128,31 @@ mod m4_tests {
                     <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\drain_{t}_{k}_d</value></input>
                     </Material>"#
                 );
-                task_files = task_files
-                    .file(&mp, xml)
-                    .file(&dp, make_dds_rgba(512, 512, |_, _| [t as u8 * 40, k as u8 * 25, 180, 255]));
-                assert!(sw.capped_maps_dyed(&task_files, &mp, PROP_MAX_SIDE, Maps::All, None).is_some());
+                task_files = task_files.file(&mp, xml).file(
+                    &dp,
+                    make_dds_rgba(512, 512, |_, _| [t as u8 * 40, k as u8 * 25, 180, 255]),
+                );
+                assert!(
+                    sw.capped_maps_dyed(&task_files, &mp, PROP_MAX_SIDE, Maps::All, None)
+                        .is_some()
+                );
             }
             let images = prebuild_prop_images(&sw);
             let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                DecodedPropMaterial { library: sw, images }
+                DecodedPropMaterial {
+                    library: sw,
+                    images,
+                }
             });
             while !task.is_finished() {
                 std::thread::yield_now();
             }
             let name = format!("drain_task_{t}");
             task_names.push(name.clone());
-            world.resource_mut::<AreaMaterials>().decoding.insert(name, task);
+            world
+                .resource_mut::<AreaMaterials>()
+                .decoding
+                .insert(name, task);
         }
 
         // Run stationary frames until all 4 finished tasks drain.
@@ -9095,7 +9164,10 @@ mod m4_tests {
             world.flush();
         }
         let area = world.resource::<AreaMaterials>();
-        assert!(area.decoding.is_empty(), "all tasks must drain while camera is stationary");
+        assert!(
+            area.decoding.is_empty(),
+            "all tasks must drain while camera is stationary"
+        );
         for name in &task_names {
             assert!(area.decoded.contains(name), "missing drained task {name}");
         }
@@ -9108,8 +9180,14 @@ mod m4_tests {
         let (tmp, install) = make_temp_install("npc-conc-dedup");
         let set = make_test_anim_set_for_stream(make_test_skeleton_for_stream());
         let (cloth_model, clo) = make_cloth_84_model(12);
-        let chest_model = make_test_grid_model("chest_conc", vec!["Root".into(), "Chest".into(), "Pelvis".into()], 16, 16);
-        let head_model = make_test_grid_model("head_conc", vec!["Head".into(), "Neck1".into()], 12, 12);
+        let chest_model = make_test_grid_model(
+            "chest_conc",
+            vec!["Root".into(), "Chest".into(), "Pelvis".into()],
+            16,
+            16,
+        );
+        let head_model =
+            make_test_grid_model("head_conc", vec!["Head".into(), "Neck1".into()], 12, 12);
 
         let chest_path = "/resources/art/dynamic/chest/conc_armor.gr2".to_string();
         let head_path = "/resources/art/dynamic/head/conc_head.gr2".to_string();
@@ -9474,10 +9552,21 @@ mod med_center_tests {
 
         let centers = collect_med_centers(Some(&spawners), &paths);
         assert_eq!(centers.len(), 3);
-        assert!(centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(10.0, 2.0, -3.0)).map(|x| x.round() as i32)));
-        assert!(!centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(11.0, 2.0, -3.0)).map(|x| x.round() as i32)));
-        assert!(centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(50.0, 0.0, -10.0)).map(|x| x.round() as i32)));
-        assert!(centers.contains(&viewer::from_bevy(bevy::prelude::Vec3::new(20.0, 5.0, 10.0)).map(|x| x.round() as i32)));
+        assert!(centers.contains(
+            &viewer::from_bevy(bevy::prelude::Vec3::new(10.0, 2.0, -3.0)).map(|x| x.round() as i32)
+        ));
+        assert!(!centers.contains(
+            &viewer::from_bevy(bevy::prelude::Vec3::new(11.0, 2.0, -3.0)).map(|x| x.round() as i32)
+        ));
+        assert!(
+            centers.contains(
+                &viewer::from_bevy(bevy::prelude::Vec3::new(50.0, 0.0, -10.0))
+                    .map(|x| x.round() as i32)
+            )
+        );
+        assert!(centers.contains(
+            &viewer::from_bevy(bevy::prelude::Vec3::new(20.0, 5.0, 10.0)).map(|x| x.round() as i32)
+        ));
 
         // Empty spawners and paths return empty so Game::return_to remains the fallback.
         assert!(collect_med_centers(None, &[]).is_empty());
@@ -9616,24 +9705,45 @@ mod med_center_tests {
             for _ in 0..10 {
                 m.grounded = true;
                 m.feet.y = 0.0;
-                col.step(&body, &mut m, fmt_swtor::math::V3::new(0.0, 0.0, -0.1), 0.016);
+                col.step(
+                    &body,
+                    &mut m,
+                    fmt_swtor::math::V3::new(0.0, 0.0, -0.1),
+                    0.016,
+                );
             }
             m
         };
 
         let m = step_through(&collision, 0.0);
-        assert!(m.feet.z > 0.0, "closed door must block walking at z={}", m.feet.z);
+        assert!(
+            m.feet.z > 0.0,
+            "closed door must block walking at z={}",
+            m.feet.z
+        );
 
         collision.set_instance_active(0, false);
         let m_open = step_through(&collision, 0.0);
-        assert!(m_open.feet.z < 0.0, "opened door must allow walking through z={}", m_open.feet.z);
+        assert!(
+            m_open.feet.z < 0.0,
+            "opened door must allow walking through z={}",
+            m_open.feet.z
+        );
 
         // Barrier at x=10 (index 1) blocks until toggled off.
         let mb = step_through(&collision, 10.0);
-        assert!(mb.feet.z > 0.0, "active barrier must block walking at z={}", mb.feet.z);
+        assert!(
+            mb.feet.z > 0.0,
+            "active barrier must block walking at z={}",
+            mb.feet.z
+        );
         collision.set_instance_active(1, false);
         let mb_open = step_through(&collision, 10.0);
-        assert!(mb_open.feet.z < 0.0, "deactivated barrier must allow walking through z={}", mb_open.feet.z);
+        assert!(
+            mb_open.feet.z < 0.0,
+            "deactivated barrier must allow walking through z={}",
+            mb_open.feet.z
+        );
     }
 
     #[test]
@@ -9641,23 +9751,58 @@ mod med_center_tests {
         use play::interact::InteractableKind;
 
         assert_eq!(
-            super::classify_placeable_kind("plc.esseles.treasure_chest", false, false, false, false, false),
+            super::classify_placeable_kind(
+                "plc.esseles.treasure_chest",
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
             InteractableKind::LootChest
         );
         assert_eq!(
-            super::classify_placeable_kind("plc.esseles.security_container", false, false, true, false, false),
+            super::classify_placeable_kind(
+                "plc.esseles.security_container",
+                false,
+                false,
+                true,
+                false,
+                false
+            ),
             InteractableKind::LootChest
         );
         assert_eq!(
-            super::classify_placeable_kind("plc.esseles.chest_door", true, false, true, false, false),
+            super::classify_placeable_kind(
+                "plc.esseles.chest_door",
+                true,
+                false,
+                true,
+                false,
+                false
+            ),
             InteractableKind::Door
         );
         assert_eq!(
-            super::classify_placeable_kind("plc.tython.supply_crate", false, false, false, false, true),
+            super::classify_placeable_kind(
+                "plc.tython.supply_crate",
+                false,
+                false,
+                false,
+                false,
+                true
+            ),
             InteractableKind::MissionObject
         );
         assert_eq!(
-            super::classify_placeable_kind("plc.esseles.destroyable_crate", false, true, false, false, false),
+            super::classify_placeable_kind(
+                "plc.esseles.destroyable_crate",
+                false,
+                true,
+                false,
+                false,
+                false
+            ),
             InteractableKind::MissionObject
         );
     }
@@ -9698,8 +9843,7 @@ mod med_center_tests {
             by_room_uniform: Default::default(),
         });
 
-        let empty_profile =
-            swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let empty_profile = swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
         let make_zone = |room: &str, min_x: f32, max_x: f32| viewer_lighting::LoadedZone {
             zone: swtor_world::lighting::RoomZone {
                 room: room.to_string(),
@@ -9774,7 +9918,9 @@ mod med_center_tests {
         sched.run(&mut world);
         world.flush();
         assert!(
-            world.get::<viewer::upgrades::RebuildMaterial>(child).is_some(),
+            world
+                .get::<viewer::upgrades::RebuildMaterial>(child)
+                .is_some(),
             "first uncached room transition should request one-time RebuildMaterial"
         );
 
@@ -9794,7 +9940,9 @@ mod med_center_tests {
         sched.run(&mut world);
         world.flush();
         assert!(
-            world.get::<viewer::upgrades::RebuildMaterial>(child).is_none(),
+            world
+                .get::<viewer::upgrades::RebuildMaterial>(child)
+                .is_none(),
             "cached room transition B -> A must not insert RebuildMaterial"
         );
         assert_eq!(
@@ -9816,7 +9964,9 @@ mod med_center_tests {
         sched.run(&mut world);
         world.flush();
         assert!(
-            world.get::<viewer::upgrades::RebuildMaterial>(child).is_none(),
+            world
+                .get::<viewer::upgrades::RebuildMaterial>(child)
+                .is_none(),
             "cached room transition A -> B must not insert RebuildMaterial"
         );
         assert_eq!(

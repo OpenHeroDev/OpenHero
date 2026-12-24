@@ -6,8 +6,8 @@
 //! overlays.
 
 pub mod accum_trails;
-pub mod body_marks;
 pub mod blaster;
+pub mod body_marks;
 pub mod distortion;
 pub mod fx;
 pub mod fx_batches;
@@ -61,9 +61,7 @@ impl Plugin for FxPlugin {
                         .before(viewer_bodies::animate_skinned_bodies),
                     fly_bolts.after(viewer_bodies::animate_skinned_bodies),
                     fx::end_appearances.after(viewer_bodies::animate_skinned_bodies),
-                    fx::step_scripts
-                        .after(fly_bolts)
-                        .after(fx::end_appearances),
+                    fx::step_scripts.after(fly_bolts).after(fx::end_appearances),
                 )
                     .in_set(Stage::Animation),
             )
@@ -120,19 +118,16 @@ pub fn release_held_hits(
         return;
     }
     let now = time.elapsed_secs();
-    let landed_tuples: Vec<(
-        play::EntityId,
-        play::AbilityId,
-        Option<play::EntityId>,
-    )> = landed
+    let landed_tuples: Vec<(play::EntityId, play::AbilityId, Option<play::EntityId>)> = landed
         .iter()
         .map(|ev| (ev.caster, ev.ability, ev.target))
         .collect();
     let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
         appearances.awaits_projectile(now, by, ability)
-            || targets
-                .iter()
-                .any(|t| oracle.has_active_for(by, *t, ability) || blaster_sys.has_active_for(by, *t, ability))
+            || targets.iter().any(|t| {
+                oracle.has_active_for(by, *t, ability)
+                    || blaster_sys.has_active_for(by, *t, ability)
+            })
     });
     for h in out {
         cues.0.extend(h.cues);

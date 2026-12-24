@@ -9,7 +9,6 @@
 //! ability is a class's interrupt.
 
 use crate::abilities::Ability;
-use swtor_world::catalog::PrototypeSource;
 use crate::combat::{self, Attacker, Caster, Keys, Tables};
 use crate::loadout;
 use fmt_swtor::gom::fields::Fields;
@@ -17,6 +16,7 @@ use fmt_swtor::gom::known;
 use play::AbilityId;
 use swtor_prep::combat::Centi;
 use swtor_prep::stats::NpcRank;
+use swtor_world::catalog::PrototypeSource;
 
 /// How long an interrupt locks the interrupted ability, in milliseconds.
 /// SWTOR's interrupts lock the school of the cast for 4 seconds.
@@ -104,9 +104,7 @@ impl Practice {
                 "champion" => out.rank_percent[rank(NpcRank::Champion)] = value.max(1),
                 "boss" => out.rank_percent[rank(NpcRank::Boss)] = value.max(1),
                 "energy_steps" => out.energy_steps = [values[0], values[1], values[2]],
-                "energy_rates" => {
-                    out.energy_rates = [values[0], values[1], values[2], values[3]]
-                }
+                "energy_rates" => out.energy_rates = [values[0], values[1], values[2], values[3]],
                 other => {
                     return Err(format!("line {}: `{other}` is not a setting", index + 1));
                 }
@@ -148,7 +146,11 @@ impl Practice {
     pub fn heat_pool(&self, now: u64) -> swtor_prep::combat::Pool {
         let [fast, moderate, slow, very_slow] = self.energy_rates;
         swtor_prep::combat::Pool::new(0, 10_000, -fast * 100, now)
-            .with_steps([(80, -very_slow * 100), (60, -slow * 100), (40, -moderate * 100)])
+            .with_steps([
+                (80, -very_slow * 100),
+                (60, -slow * 100),
+                (40, -moderate * 100),
+            ])
             .inverted()
     }
 }
@@ -791,12 +793,7 @@ fn build(
 ///   and needs 10 for Supercharged Cell and Gas. Vanguard and Powertech
 ///   Energy Lode builds one per energy-cost strike and Cell Burst and
 ///   Energy Burst need and spend one.
-fn assign_stacks(
-    kit: ClassKit,
-    discipline: Option<&str>,
-    a: &Ability,
-    def: &mut sim::AbilityDef,
-) {
+fn assign_stacks(kit: ClassKit, discipline: Option<&str>, a: &Ability, def: &mut sim::AbilityDef) {
     use sim::StackKind::*;
     let _ = discipline;
     let tail = a.name.rsplit('.').next().unwrap_or("");
@@ -854,7 +851,11 @@ fn scale_damage(def: &mut sim::AbilityDef, percent: i64) {
     for f in &mut def.follow_ups {
         *f = *f * percent / 100;
     }
-    for f in def.formula.iter_mut().chain(def.follow_up_formulas.iter_mut()) {
+    for f in def
+        .formula
+        .iter_mut()
+        .chain(def.follow_up_formulas.iter_mut())
+    {
         f.percent = f.percent * percent / 100;
     }
 }
@@ -907,7 +908,16 @@ pub fn player_kit_with_utilities(
     level: u8,
     utility_slots: Option<&[u8; 8]>,
 ) -> Kit {
-    player_kit_with_weapon(source, tables, keys, kit, discipline, level, utility_slots, None)
+    player_kit_with_weapon(
+        source,
+        tables,
+        keys,
+        kit,
+        discipline,
+        level,
+        utility_slots,
+        None,
+    )
 }
 
 /// [`player_kit_with_utilities`], optionally overriding the mainhand weapon
@@ -953,43 +963,45 @@ pub fn player_kit_with_weapon(
     // discipline offers, and the ones picked. A utility the player has not
     // reached the level for is left out even when picked. An unreadable
     // discipline record keeps every utility.
-    let utility_filter: Option<(std::collections::BTreeSet<u64>, std::collections::BTreeSet<u64>)> =
-        utility_slots.and_then(|slots| {
-            let fields = source.fields_by_id(discipline_id?).ok()?;
-            let rec = fmt_swtor::gom::known::DisciplineRecord::from_fields(&fields);
-            let mut offered = std::collections::BTreeSet::new();
-            for bits in rec.unlock_level_to_utility_choices.values() {
-                for bit in bits {
-                    if let Some(asset) = rec.utility_bit_to_unlocked_asset.get(bit) {
-                        offered.insert(*asset);
-                    }
+    let utility_filter: Option<(
+        std::collections::BTreeSet<u64>,
+        std::collections::BTreeSet<u64>,
+    )> = utility_slots.and_then(|slots| {
+        let fields = source.fields_by_id(discipline_id?).ok()?;
+        let rec = fmt_swtor::gom::known::DisciplineRecord::from_fields(&fields);
+        let mut offered = std::collections::BTreeSet::new();
+        for bits in rec.unlock_level_to_utility_choices.values() {
+            for bit in bits {
+                if let Some(asset) = rec.utility_bit_to_unlocked_asset.get(bit) {
+                    offered.insert(*asset);
                 }
             }
-            if offered.is_empty() {
-                return Some((offered, std::collections::BTreeSet::new()));
+        }
+        if offered.is_empty() {
+            return Some((offered, std::collections::BTreeSet::new()));
+        }
+        let mut picked = std::collections::BTreeSet::new();
+        for (tier, (unlock, bits)) in rec.unlock_level_to_utility_choices.iter().enumerate() {
+            if bits.is_empty() {
+                continue;
             }
-            let mut picked = std::collections::BTreeSet::new();
-            for (tier, (unlock, bits)) in rec.unlock_level_to_utility_choices.iter().enumerate() {
-                if bits.is_empty() {
-                    continue;
-                }
-                let slot = usize::from(slots.get(tier).copied().unwrap_or(255));
-                let bit = if slot < bits.len() {
-                    bits[slot]
-                } else {
-                    rec.unlock_level_to_default_utility_bit
-                        .get(unlock)
-                        .copied()
-                        .unwrap_or(bits[0])
-                };
-                if *unlock <= i64::from(level)
-                    && let Some(asset) = rec.utility_bit_to_unlocked_asset.get(&bit)
-                {
-                    picked.insert(*asset);
-                }
+            let slot = usize::from(slots.get(tier).copied().unwrap_or(255));
+            let bit = if slot < bits.len() {
+                bits[slot]
+            } else {
+                rec.unlock_level_to_default_utility_bit
+                    .get(unlock)
+                    .copied()
+                    .unwrap_or(bits[0])
+            };
+            if *unlock <= i64::from(level)
+                && let Some(asset) = rec.utility_bit_to_unlocked_asset.get(&bit)
+            {
+                picked.insert(*asset);
             }
-            Some((offered, picked))
-        });
+        }
+        Some((offered, picked))
+    });
     let weapon = mainhand_weapon.or_else(|| player_weapon(source, tables, kit, level));
     out.weapon = weapon;
     let caster = Caster {
@@ -1070,7 +1082,8 @@ pub fn player_kit_with_weapon(
     const TAKE_COVER: &str = "abl.state.take_cover";
     match source.fields_by_name(TAKE_COVER) {
         Ok(fields) => {
-            let mut cover = crate::abilities::Ability::from_record(TAKE_COVER, &fields).with_effects(source);
+            let mut cover =
+                crate::abilities::Ability::from_record(TAKE_COVER, &fields).with_effects(source);
             cover.known_abilities = known.clone();
             out.cover = crate::auras::cover_aura(&cover);
         }
@@ -1160,7 +1173,13 @@ pub fn player_kit_with_weapon(
         // A taunt strikes nothing either, but a tank fights with it.
         let taunts = a.controls.taunt_ms.is_some();
         let heals = !a.heal.is_empty() && !a.numbers.passive;
-        if !(is_basic || is_interrupt || loadout::strikes(a) || guards || taunts || heals || utility)
+        if !(is_basic
+            || is_interrupt
+            || loadout::strikes(a)
+            || guards
+            || taunts
+            || heals
+            || utility)
             || a.numbers.passive
         {
             continue;
@@ -1399,10 +1418,7 @@ pub fn player_sheet(
             )
             .map_or(practice.player_health as f32, |h| h as f32),
     };
-    swtor_prep::stats::sheet(
-        &swtor_prep::stats::Ratings { level, ..*ratings },
-        &curves,
-    )
+    swtor_prep::stats::sheet(&swtor_prep::stats::Ratings { level, ..*ratings }, &curves)
 }
 
 /// A standard enemy's health at levels 1 to 10. The emulator
@@ -1439,7 +1455,8 @@ pub fn npc_base_health(tables: &Tables, keys: &Keys, practice: &Practice, level:
             return practice.npc_base_health;
         };
         let t = (f32::from(l - 10) / 40.0).min(1.0);
-        let share = NPC_HEALTH_SHARE_AT_10 - (NPC_HEALTH_SHARE_AT_10 - NPC_HEALTH_SHARE_FROM_50) * t;
+        let share =
+            NPC_HEALTH_SHARE_AT_10 - (NPC_HEALTH_SHARE_AT_10 - NPC_HEALTH_SHARE_FROM_50) * t;
         best = best.max(row as f32 * share);
     }
     best.round() as i64
@@ -1907,10 +1924,22 @@ mod tests {
         assert_eq!(assassin, Resource::Force { max: 100 });
         assert_eq!(sage, Resource::Force { max: 600 });
         assert_eq!(sorcerer, Resource::Force { max: 600 });
-        assert_eq!(advanced_kit("jedi_knight", "guardian").resource, Resource::Focus);
-        assert_eq!(advanced_kit("sith_warrior", "marauder").resource, Resource::Rage);
-        assert_eq!(advanced_kit("trooper", "commando").resource, Resource::Cells);
-        assert_eq!(advanced_kit("bounty_hunter", "powertech").resource, Resource::Heat);
+        assert_eq!(
+            advanced_kit("jedi_knight", "guardian").resource,
+            Resource::Focus
+        );
+        assert_eq!(
+            advanced_kit("sith_warrior", "marauder").resource,
+            Resource::Rage
+        );
+        assert_eq!(
+            advanced_kit("trooper", "commando").resource,
+            Resource::Cells
+        );
+        assert_eq!(
+            advanced_kit("bounty_hunter", "powertech").resource,
+            Resource::Heat
+        );
         assert_eq!(advanced_kit("agent", "sniper").resource, Resource::Energy);
         // The HUD style codes follow the HUD's ENERGY_STYLE_* list.
         // Trooper cells pick their ammo style by discipline.
@@ -2376,7 +2405,11 @@ mod tests {
         let passive_heal = add("abl.jedi_knight.passive_heal", 9, heal_fields(true));
         let interrupt_id = add("abl.jedi_knight.force_kick", 18, interrupt_fields());
         for i in 0..8 {
-            add(&format!("abl.jedi_knight.attack_{i}"), 10 + i, attack_fields(20.0, 6.0));
+            add(
+                &format!("abl.jedi_knight.attack_{i}"),
+                10 + i,
+                attack_fields(20.0, 6.0),
+            );
         }
 
         let pkg = Fields {
@@ -2411,7 +2444,11 @@ mod tests {
         let rest_pos = kit.bar.iter().position(|&id| id == rest_id).unwrap();
         let heal1_pos = kit.bar.iter().position(|&id| id == heal1).unwrap();
         assert!(rest_pos < heal1_pos);
-        assert!(!kit.bar.contains(&restore1) || !kit.bar.contains(&restore2) || !kit.bar.contains(&restore3));
+        assert!(
+            !kit.bar.contains(&restore1)
+                || !kit.bar.contains(&restore2)
+                || !kit.bar.contains(&restore3)
+        );
     }
 
     fn effect_record_fields(actions: Vec<Value>) -> Fields {
@@ -2503,7 +2540,10 @@ mod tests {
         let mezz_id = add(
             "abl.jedi_knight.sleep",
             4,
-            ability_fields(vec![effect_list(vec![action_entry(known::ACTION_STUN, vec![])])]),
+            ability_fields(vec![effect_list(vec![action_entry(
+                known::ACTION_STUN,
+                vec![],
+            )])]),
         );
         let threat_id = add(
             "abl.jedi_knight.detaunt",
@@ -2536,9 +2576,8 @@ mod tests {
         let src = KitSource { by_name, by_id };
         let kit = player_kit(&src, &tables, &keys, knight, None, 20);
         assert!(kit.bar.first().copied() == Some(basic_id));
-        let kept = |id: AbilityId| {
-            kit.abilities.iter().any(|(d, _)| d.id == id) && kit.bar.contains(&id)
-        };
+        let kept =
+            |id: AbilityId| kit.abilities.iter().any(|(d, _)| d.id == id) && kit.bar.contains(&id);
         for (name, id) in [
             ("guard", guard_id),
             ("cleanse", cleanse_id),
@@ -2571,15 +2610,9 @@ mod tests {
         let basic_id = 5001u64;
         by_id.insert(
             basic_id,
-            (
-                "abl.flurry.npc.melee".to_string(),
-                attack_fields(0.0, 0.0),
-            ),
+            ("abl.flurry.npc.melee".to_string(), attack_fields(0.0, 0.0)),
         );
-        by_name.insert(
-            "abl.flurry.npc.melee".to_string(),
-            attack_fields(0.0, 0.0),
-        );
+        by_name.insert("abl.flurry.npc.melee".to_string(), attack_fields(0.0, 0.0));
         let apn_id = 5002u64;
         by_id.insert(
             apn_id,
@@ -2654,16 +2687,8 @@ mod tests {
             tech_power: 0.0,
             energy: true,
         };
-        let kit = player_kit_with_weapon(
-            &src,
-            &tables,
-            &keys,
-            knight,
-            None,
-            20,
-            None,
-            Some(custom),
-        );
+        let kit =
+            player_kit_with_weapon(&src, &tables, &keys, knight, None, 20, None, Some(custom));
         let w = kit.weapon.expect("equipped weapon applied");
         assert_eq!(w.min, 420.0);
         assert_eq!(w.max, 680.0);
@@ -2678,22 +2703,32 @@ mod tests {
         let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("open install"));
         let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
         for style in swtor_world::starting_items::STYLES {
-            let mut listed: Vec<String> = swtor_world::starting_items::package(&install, &catalog, style)
-                .into_iter()
-                .flat_map(|(id, count)| {
-                    let (name, _) = catalog.fields_and_name_by_id(&install, id).unwrap();
-                    std::iter::repeat_n(name, count as usize)
-                })
-                .filter(|name| name.starts_with(STARTING_ITEMS))
-                .collect();
+            let mut listed: Vec<String> =
+                swtor_world::starting_items::package(&install, &catalog, style)
+                    .into_iter()
+                    .flat_map(|(id, count)| {
+                        let (name, _) = catalog.fields_and_name_by_id(&install, id).unwrap();
+                        std::iter::repeat_n(name, count as usize)
+                    })
+                    .filter(|name| name.starts_with(STARTING_ITEMS))
+                    .collect();
             listed.sort();
             let (main, off) = starter_weapons(style);
             assert_eq!(listed, [main, off], "{style}");
             let id = catalog.id_by_name(&install, main).expect(main);
             use swtor_world::appearance as look;
-            assert!(look::weapon_mesh_from_item(&install, &catalog, id).is_some(), "{style}");
-            assert!(look::weapon_sound_type_from_item(&install, &catalog, id).is_some(), "{style}");
-            assert!(look::weapon_stow_from_item(&install, &catalog, id, false).is_some(), "{style}");
+            assert!(
+                look::weapon_mesh_from_item(&install, &catalog, id).is_some(),
+                "{style}"
+            );
+            assert!(
+                look::weapon_sound_type_from_item(&install, &catalog, id).is_some(),
+                "{style}"
+            );
+            assert!(
+                look::weapon_stow_from_item(&install, &catalog, id, false).is_some(),
+                "{style}"
+            );
         }
     }
 }

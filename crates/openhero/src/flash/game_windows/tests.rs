@@ -1,5 +1,7 @@
 use super::*;
-use crate::flash::vendor::{BuybackEntry, VENDOR_BUYBACK_ID_BASE, VENDOR_OFFER_ID_BASE, VendorOffer};
+use crate::flash::vendor::{
+    BuybackEntry, VENDOR_BUYBACK_ID_BASE, VENDOR_OFFER_ID_BASE, VendorOffer,
+};
 use flash_hud::panels::ItemEntry;
 
 fn item(id: u32, name: &str, quality: u32) -> ItemEntry {
@@ -114,7 +116,12 @@ fn vendor_rows_are_filtered_and_sorted_as_swtor_does() {
 
 #[test]
 fn abilities_are_searched_and_the_highest_level_comes_first() {
-    let bar = bar(&[(1, "Strike", 1), (2, "Force Leap", 10), (0, "", 0), (1, "Strike", 1)]);
+    let bar = bar(&[
+        (1, "Strike", 1),
+        (2, "Force Leap", 10),
+        (0, "", 0),
+        (1, "Strike", 1),
+    ]);
     let ids = |search| -> Vec<u32> { found(&bar, search).iter().map(|s| s.id).collect() };
     assert_eq!(ids(""), [2, 1]);
     assert_eq!(ids(" LEAP "), [2]);
@@ -149,7 +156,12 @@ fn drawn(
 ) -> Vec<(Rect, Option<Act>)> {
     let inventory = PlayerInventory::default();
     let abilities = found(slots, &state.search);
-    let rows = vendor_rows(vendor, &inventory, 500, (state.page, state.filter, state.sort));
+    let rows = vendor_rows(
+        vendor,
+        &inventory,
+        500,
+        (state.page, state.filter, state.sort),
+    );
     let waits = HashMap::from([(1, 5)]);
     let view = draw::View {
         state,
@@ -192,7 +204,9 @@ fn drawn(
 
 #[test]
 fn every_page_draws_inside_its_window() {
-    let offers = (1..=24).map(|n| offer(n, "Thing", n % 7, n * 100)).collect();
+    let offers = (1..=24)
+        .map(|n| offer(n, "Thing", n % 7, n * 100))
+        .collect();
     let mut vendor = trade(offers);
     vendor.buyback = vec![BuybackEntry {
         item: item(7, "Old Vest", 1),
@@ -210,7 +224,11 @@ fn every_page_draws_inside_its_window() {
     }
     for page in [Page::Sale, Page::Buyback, Page::Repair] {
         for pull in [None, Some(Pull::Filter), Some(Pull::Sort)] {
-            let state = WindowsState { page, pull, ..default() };
+            let state = WindowsState {
+                page,
+                pull,
+                ..default()
+            };
             states.push((Win::Vendor, state));
         }
     }
@@ -230,7 +248,10 @@ fn every_page_draws_inside_its_window() {
         let buttons: Vec<_> = parts
             .iter()
             .filter(|(_, a)| {
-                matches!(a, Some(Act::Menu(_) | Act::Page(_) | Act::Open(_) | Act::Track))
+                matches!(
+                    a,
+                    Some(Act::Menu(_) | Act::Page(_) | Act::Open(_) | Act::Track)
+                )
             })
             .collect();
         for (i, (a, _)) in buttons.iter().enumerate() {
@@ -251,7 +272,11 @@ fn real_vendors_fill_the_window() {
     let root = tor_vfs::Install::find().expect("no SWTOR install found");
     let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
-    for name in ["vendor_medium_armor", "vendor_weapons", "vendor_general_goods"] {
+    for name in [
+        "vendor_medium_armor",
+        "vendor_weapons",
+        "vendor_general_goods",
+    ] {
         let fqn = format!("npc.location.tython.vendor.the_gnarls.{name}");
         let fields = catalog.fields_by_name(&install, &fqn).expect("a vendor");
         let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);

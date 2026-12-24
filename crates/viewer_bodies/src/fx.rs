@@ -26,7 +26,8 @@ pub const ABOVE_NAMEPLATE: f32 = 0.75;
 
 /// Returns the cached `fxhuecolors.tbl` hue table loaded from `install`.
 pub fn hue_table(install: &tor_vfs::Install) -> &'static swtor_combat_data::fx_hue::FxHueTable {
-    static TABLE: std::sync::OnceLock<swtor_combat_data::fx_hue::FxHueTable> = std::sync::OnceLock::new();
+    static TABLE: std::sync::OnceLock<swtor_combat_data::fx_hue::FxHueTable> =
+        std::sync::OnceLock::new();
     TABLE.get_or_init(|| swtor_combat_data::fx_hue::FxHueTable::load(install))
 }
 
@@ -432,21 +433,14 @@ pub struct ActionFxQueue(pub Vec<ActionFxTrigger>);
 
 /// Translates simulation events into Action Mode VFX triggers when
 /// `rules_action` is true. Leaves `queue` untouched when Action Mode is off.
-pub fn push_action_fx_events(
-    events: &[sim::Event],
-    rules_action: bool,
-    queue: &mut ActionFxQueue,
-) {
+pub fn push_action_fx_events(events: &[sim::Event], rules_action: bool, queue: &mut ActionFxQueue) {
     if !rules_action {
         return;
     }
     for e in events {
         match *e {
             sim::Event::Blocked {
-                by,
-                on,
-                perfect,
-                ..
+                by, on, perfect, ..
             } => {
                 queue.0.push(ActionFxTrigger::BlockSparks {
                     defender: on,
@@ -496,13 +490,17 @@ static ABILITY_SCRIPTS: Mutex<
     Option<HashMap<AbilityId, Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>>>,
 > = Mutex::new(None);
 
-static PENDING_PREWARM_PLANS: Mutex<Vec<Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>>> =
-    Mutex::new(Vec::new());
+static PENDING_PREWARM_PLANS: Mutex<
+    Vec<Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>>,
+> = Mutex::new(Vec::new());
 
 /// Records the appearance scripts an ability plays. An ability with scripts
 /// plays its effects through the script runner, not through its use and hit
 /// lists.
-pub fn set_ability_scripts(id: AbilityId, plans: Vec<swtor_combat_data::appearance_script::ScriptPlan>) {
+pub fn set_ability_scripts(
+    id: AbilityId,
+    plans: Vec<swtor_combat_data::appearance_script::ScriptPlan>,
+) {
     let plans: Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>> =
         plans.into_iter().map(Arc::new).collect();
     if !plans.is_empty() {

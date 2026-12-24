@@ -109,10 +109,7 @@ pub fn resolve_active_sliders(
 }
 
 /// Returns the ordered choice counts for every active slider so randomization can sample valid ranges.
-pub fn active_slider_counts(
-    catalog: Option<&DesignerCatalog>,
-    state: &DesignerState,
-) -> Vec<u16> {
+pub fn active_slider_counts(catalog: Option<&DesignerCatalog>, state: &DesignerState) -> Vec<u16> {
     let Some(catalog) = catalog else {
         return Vec::new();
     };

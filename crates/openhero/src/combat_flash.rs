@@ -121,10 +121,10 @@ pub(crate) fn take_without_hud(
     mut loot: ResMut<CorpseLoot>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
-    #[cfg(feature = "flash_hud")]
-    mut inventory: Option<ResMut<crate::flash::inventory_ui::PlayerInventory>>,
-    #[cfg(feature = "flash_hud")]
-    mut taxis: Option<ResMut<crate::taxi::Taxis>>,
+    #[cfg(feature = "flash_hud")] mut inventory: Option<
+        ResMut<crate::flash::inventory_ui::PlayerInventory>,
+    >,
+    #[cfg(feature = "flash_hud")] mut taxis: Option<ResMut<crate::taxi::Taxis>>,
 ) {
     if game.flash_hud {
         return;
@@ -200,7 +200,11 @@ pub(crate) fn sync_equipped_gear_auras(
     let effective_level = level.max(1);
 
     for slot in [e::EQUIP_SLOT_RELIC_1, e::EQUIP_SLOT_RELIC_2] {
-        let Some(item) = inventory.equipped.get((slot - 1) as usize).and_then(|s| s.as_ref()) else {
+        let Some(item) = inventory
+            .equipped
+            .get((slot - 1) as usize)
+            .and_then(|s| s.as_ref())
+        else {
             continue;
         };
         let lower = item.name.to_ascii_lowercase();
@@ -277,7 +281,11 @@ pub(crate) fn sync_equipped_gear_auras(
     }
 
     for slot in [e::EQUIP_SLOT_IMPLANT_1, e::EQUIP_SLOT_IMPLANT_2] {
-        let Some(item) = inventory.equipped.get((slot - 1) as usize).and_then(|s| s.as_ref()) else {
+        let Some(item) = inventory
+            .equipped
+            .get((slot - 1) as usize)
+            .and_then(|s| s.as_ref())
+        else {
             continue;
         };
         let lower = item.name.to_ascii_lowercase();

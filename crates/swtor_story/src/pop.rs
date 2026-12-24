@@ -42,12 +42,8 @@ pub enum ZoneTraversal {
 }
 
 /// Verified humanoid `.jba` clip names for ambient crowd behaviors.
-pub const AMBIENT_EMOTE_CLIPS: &[&str] = &[
-    "em_applaud_01",
-    "em_applaud_02",
-    "dl_talk_1",
-    "dl_talk_2",
-];
+pub const AMBIENT_EMOTE_CLIPS: &[&str] =
+    &["em_applaud_01", "em_applaud_02", "dl_talk_1", "dl_talk_2"];
 pub const AMBIENT_TALK_CLIPS: &[&str] = &[
     "dl_talk_1",
     "dl_talk_2",
@@ -120,7 +116,12 @@ pub fn distribute_zone_budgets(zones: &[ZoneDef], total: usize) -> Vec<usize> {
     let assigned: usize = counts.iter().sum();
     let mut rem = total.saturating_sub(assigned);
     let mut order: Vec<usize> = (0..zones.len()).collect();
-    order.sort_by(|&a, &b| zones[b].weight.cmp(&zones[a].weight).then_with(|| a.cmp(&b)));
+    order.sort_by(|&a, &b| {
+        zones[b]
+            .weight
+            .cmp(&zones[a].weight)
+            .then_with(|| a.cmp(&b))
+    });
     let mut cursor = 0;
     while rem > 0 && !order.is_empty() {
         let idx = order[cursor % order.len()];
@@ -453,7 +454,6 @@ pub fn parse_areas(text: &str) -> Result<Vec<AreaPopDef>, String> {
         }
     }
 
-
     if let Some(zone) = current_zone.take() {
         if let Some(area) = current_area.as_mut() {
             area.zones.push(zone);
@@ -531,7 +531,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn repo_pop_configs_parse_and_cover_both_fleets() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -547,7 +546,10 @@ mod tests {
             let area = find_area(&areas, area_id).expect("fleet area configured");
             assert!(area.zones.iter().any(|z| z.name == "cantina"));
             let cantina = area.zones.iter().find(|z| z.name == "cantina").unwrap();
-            assert!(!cantina.seats.is_empty(), "cantina in {area_id} has no seats");
+            assert!(
+                !cantina.seats.is_empty(),
+                "cantina in {area_id} has no seats"
+            );
             assert!(area.zones.len() >= 5);
             for z in &area.zones {
                 assert!(
@@ -620,11 +622,22 @@ mod tests {
         let body = swtor_world::collision::Body::default();
 
         for (label, area_id, cx, cz) in [
-            ("republic_fleet", "4611686198204660000", -4700.0f32, -4700.0f32),
-            ("imperial_fleet", "4611686142106770000", 4700.0f32, 4700.0f32),
+            (
+                "republic_fleet",
+                "4611686198204660000",
+                -4700.0f32,
+                -4700.0f32,
+            ),
+            (
+                "imperial_fleet",
+                "4611686142106770000",
+                4700.0f32,
+                4700.0f32,
+            ),
         ] {
             println!("=== DISCOVER {label} ({area_id}) ===");
-            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let parsed =
+                swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
             let (_, placed_all, _) =
                 swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
             let collision = swtor_world::collision::Collision::from_placed(&placed_all);
@@ -651,8 +664,12 @@ mod tests {
                     }
                 }
                 if pts.len() == n {
-                    let all_edges = (0..n).all(|i| probe_walk_edge(&collision, &body, pts[i], pts[(i + 1) % n]));
-                    println!("  r={r}: {}/{n} grounded, closed_loop_walkable={all_edges}", pts.len());
+                    let all_edges = (0..n)
+                        .all(|i| probe_walk_edge(&collision, &body, pts[i], pts[(i + 1) % n]));
+                    println!(
+                        "  r={r}: {}/{n} grounded, closed_loop_walkable={all_edges}",
+                        pts.len()
+                    );
                     if all_edges {
                         for p in &pts {
                             println!("    anchor {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
@@ -666,7 +683,12 @@ mod tests {
             // 2. Outer ring shopping quadrant arcs around (cx, 698.0, cz)
             // Quadrants are centered around angles 45, 135, 225, 315 deg
             println!("Outer-ring quadrant arcs:");
-            for (q_name, base_deg) in [("Q_pp", 45.0f32), ("Q_np", 135.0), ("Q_nn", 225.0), ("Q_pn", 315.0)] {
+            for (q_name, base_deg) in [
+                ("Q_pp", 45.0f32),
+                ("Q_np", 135.0),
+                ("Q_nn", 225.0),
+                ("Q_pn", 315.0),
+            ] {
                 for r in [125.0f32, 132.0, 138.0, 144.0, 150.0] {
                     let mut pts = Vec::new();
                     for offset_deg in [-20.0f32, -12.0, -4.0, 4.0, 12.0, 20.0] {
@@ -679,21 +701,33 @@ mod tests {
                             ..Default::default()
                         };
                         for _ in 0..40 {
-                            collision.step(&body, &mut motion, fmt_swtor::math::V3::ZERO, 1.0 / 60.0);
+                            collision.step(
+                                &body,
+                                &mut motion,
+                                fmt_swtor::math::V3::ZERO,
+                                1.0 / 60.0,
+                            );
                         }
                         if motion.grounded && (motion.feet.y - 698.0).abs() < 2.0 {
                             pts.push([motion.feet.x, motion.feet.y, motion.feet.z]);
                         }
                     }
                     if pts.len() >= 4 {
-                        let ok_edges = pts.windows(2).filter(|w| probe_walk_edge(&collision, &body, w[0], w[1])).count();
+                        let ok_edges = pts
+                            .windows(2)
+                            .filter(|w| probe_walk_edge(&collision, &body, w[0], w[1]))
+                            .count();
                         if ok_edges + 1 == pts.len() {
                             println!("  {q_name} r={r}: {} pts ALL WALKABLE:", pts.len());
                             for p in &pts {
                                 println!("    anchor {:.1} {:.1} {:.1}", p[0], p[1], p[2]);
                             }
                         } else {
-                            println!("  {q_name} r={r}: {} pts, {ok_edges}/{} edges ok", pts.len(), pts.len() - 1);
+                            println!(
+                                "  {q_name} r={r}: {} pts, {ok_edges}/{} edges ok",
+                                pts.len(),
+                                pts.len() - 1
+                            );
                         }
                     }
                 }
@@ -701,15 +735,13 @@ mod tests {
         }
     }
 
-
     #[test]
     #[ignore]
     fn verify_live_ambient_clips_and_seats() {
         let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let areas = parse_areas(
-            &std::fs::read_to_string(root_dir.join("data/pop/areas.txt")).unwrap(),
-        )
-        .unwrap();
+        let areas =
+            parse_areas(&std::fs::read_to_string(root_dir.join("data/pop/areas.txt")).unwrap())
+                .unwrap();
         let install_root = std::path::Path::new(
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
         );
@@ -733,7 +765,8 @@ mod tests {
         }
 
         for area in &areas {
-            let parsed = swtor_world::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
+            let parsed =
+                swtor_world::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
             let (_, placed_all, _) =
                 swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
             let collision = swtor_world::collision::Collision::from_placed(&placed_all);
@@ -764,11 +797,22 @@ mod tests {
         let body = swtor_world::collision::Body::default();
 
         for (label, area_id, cx, cz) in [
-            ("republic_fleet", "4611686198204660000", -4700.0f32, -4700.0f32),
-            ("imperial_fleet", "4611686142106770000", 4700.0f32, 4700.0f32),
+            (
+                "republic_fleet",
+                "4611686198204660000",
+                -4700.0f32,
+                -4700.0f32,
+            ),
+            (
+                "imperial_fleet",
+                "4611686142106770000",
+                4700.0f32,
+                4700.0f32,
+            ),
         ] {
             println!("=== SEATS {label} ({area_id}) ===");
-            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let parsed =
+                swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
             let (_, spawners, _) = swtor_world::spawners::area_spawners_from(&parsed);
             for s in &spawners {
                 let low = s.fqn.to_ascii_lowercase();
@@ -814,7 +858,11 @@ mod tests {
             for (pos, yaw, path) in static_seats.iter().take(24) {
                 // Check if an NPC can walk from the r=20 cantina ring to a spot 0.6 m in front of the seat.
                 let ring_angle = (pos[2] - cz).atan2(pos[0] - cx);
-                let ring_pt = [cx + ring_angle.cos() * 20.0, 702.0, cz + ring_angle.sin() * 20.0];
+                let ring_pt = [
+                    cx + ring_angle.cos() * 20.0,
+                    702.0,
+                    cz + ring_angle.sin() * 20.0,
+                ];
                 let approach_ok = probe_walk_edge(&collision, &body, ring_pt, *pos);
                 println!(
                     "    seat pos=[{:.2}, {:.2}, {:.2}] yaw={:.1} approach_ok={approach_ok} path={path}",
@@ -833,7 +881,13 @@ mod tests {
         println!("body folders: {folders:?}");
         if let Some(first_folder) = folders.iter().next() {
             let names = swtor_world::clips::library_clip_names(&install, first_folder);
-            for pat in ["em_chair_sit", "po_normal_to_sit", "po_sit", "dl_talk", "em_"] {
+            for pat in [
+                "em_chair_sit",
+                "po_normal_to_sit",
+                "po_sit",
+                "dl_talk",
+                "em_",
+            ] {
                 let matches: Vec<&str> = names
                     .iter()
                     .map(String::as_str)
@@ -845,19 +899,16 @@ mod tests {
         }
     }
 
-
     #[test]
     #[ignore]
     fn verify_live_fleet_pools_and_anchors() {
         let root_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let pools = parse_pools(
-            &std::fs::read_to_string(root_dir.join("data/pop/pools.txt")).unwrap(),
-        )
-        .unwrap();
-        let areas = parse_areas(
-            &std::fs::read_to_string(root_dir.join("data/pop/areas.txt")).unwrap(),
-        )
-        .unwrap();
+        let pools =
+            parse_pools(&std::fs::read_to_string(root_dir.join("data/pop/pools.txt")).unwrap())
+                .unwrap();
+        let areas =
+            parse_areas(&std::fs::read_to_string(root_dir.join("data/pop/areas.txt")).unwrap())
+                .unwrap();
 
         let install_root = std::path::Path::new(
             "/run/media/system/SSD2/Games/Steamlibrary/steamapps/common/Star Wars - The Old Republic",
@@ -880,11 +931,16 @@ mod tests {
         }
 
         for area in &areas {
-            let parsed = swtor_world::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
+            let parsed =
+                swtor_world::areas::ParsedArea::read(&install, &area.area_id).expect("read area");
             let (_, placed_all, _) =
                 swtor_world::areas::area_models_from(&install, &parsed).expect("area models");
             let collision = swtor_world::collision::Collision::from_placed(&placed_all);
-            assert!(!collision.is_empty(), "empty collision for {}", area.area_id);
+            assert!(
+                !collision.is_empty(),
+                "empty collision for {}",
+                area.area_id
+            );
             let body = swtor_world::collision::Body::default();
             let mut failures = Vec::new();
             for zone in &area.zones {
@@ -896,12 +952,7 @@ mod tests {
                         ..Default::default()
                     };
                     for _ in 0..60 {
-                        collision.step(
-                            &body,
-                            &mut motion,
-                            fmt_swtor::math::V3::ZERO,
-                            1.0 / 60.0,
-                        );
+                        collision.step(&body, &mut motion, fmt_swtor::math::V3::ZERO, 1.0 / 60.0);
                     }
                     if !motion.grounded {
                         failures.push(format!(
@@ -959,10 +1010,14 @@ mod tests {
             ("imperial_fleet", "4611686142106770000"),
         ] {
             println!("=== {label} ({area_id}) ===");
-            let parsed = swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
+            let parsed =
+                swtor_world::areas::ParsedArea::read(&install, area_id).expect("read area");
             println!("rooms ({}):", parsed.rooms.len());
             for (name, insts) in &parsed.rooms {
-                let count = insts.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len);
+                let count = insts
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map_or(0, Vec::len);
                 println!("  room: {name} ({count} instances)");
             }
             let notes = swtor_world::map_notes::load(&install, &catalog, area_id);
@@ -1021,7 +1076,8 @@ mod tests {
         println!("candidate records ({}):", candidates.len());
         let mut valid_count = 0;
         for rec in candidates.iter().take(80) {
-            if let Ok(app) = swtor_world::appearance::appearance_for_record(&install, &catalog, rec) {
+            if let Ok(app) = swtor_world::appearance::appearance_for_record(&install, &catalog, rec)
+            {
                 let outfit = swtor_world::appearance::outfit_for_appearance(&install, &app);
                 let has_chest = outfit.parts.iter().any(|p| p.slot == "chest");
                 let has_leg = outfit.parts.iter().any(|p| p.slot == "leg");

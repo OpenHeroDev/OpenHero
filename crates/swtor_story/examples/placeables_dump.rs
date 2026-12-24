@@ -1,7 +1,7 @@
 //! The models each placeable spawner of an area shows, and the spawners
 //! whose model cannot be had. Usage: placeables_dump <area id>
-use swtor_world::catalog::{InstallSource, PrototypeCatalog, spawned_records_from};
 use swtor_story::placeables::{placeable_models, placeable_visuals};
+use swtor_world::catalog::{InstallSource, PrototypeCatalog, spawned_records_from};
 use swtor_world::spawners::{SpawnerKind, area_spawners};
 
 fn main() {

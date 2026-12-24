@@ -14,12 +14,18 @@ fn main() {
     let mut lists: BTreeMap<&str, usize> = BTreeMap::new();
     let mut scripts = 0usize;
     for name in &names {
-        let Ok(fields) = catalog.fields_by_name(&install, name) else { continue };
+        let Ok(fields) = catalog.fields_by_name(&install, name) else {
+            continue;
+        };
         let s = fmt_swtor::gom::epp::read(&fields.fields);
         scripts += 1;
-        for (i, list) in [&s.triggers_oneshot, &s.triggers_repeatable, &s.triggers_target_note]
-            .into_iter()
-            .enumerate()
+        for (i, list) in [
+            &s.triggers_oneshot,
+            &s.triggers_repeatable,
+            &s.triggers_target_note,
+        ]
+        .into_iter()
+        .enumerate()
         {
             for (n, _) in list {
                 *notes[i].entry(*n).or_default() += 1;
@@ -30,9 +36,15 @@ fn main() {
             ("caster note, every time", !s.triggers_repeatable.is_empty()),
             ("target note", !s.triggers_target_note.is_empty()),
             ("guaranteed", !s.guaranteed_steps.is_empty()),
-            ("projectile collide", !s.projectile_collide_by_name.is_empty()),
+            (
+                "projectile collide",
+                !s.projectile_collide_by_name.is_empty(),
+            ),
             ("projectile near", !s.projectile_near_by_name.is_empty()),
-            ("projectile timeout", !s.projectile_timeout_by_name.is_empty()),
+            (
+                "projectile timeout",
+                !s.projectile_timeout_by_name.is_empty(),
+            ),
             ("appearance end", !s.on_appearance_end_steps.is_empty()),
             ("replays appearance", s.replays_appearance),
         ] {
@@ -45,7 +57,14 @@ fn main() {
     for (k, v) in &lists {
         println!("{v:7}  {k}");
     }
-    for (i, label) in ["caster note, once", "caster note, every time", "target note"].iter().enumerate() {
+    for (i, label) in [
+        "caster note, once",
+        "caster note, every time",
+        "target note",
+    ]
+    .iter()
+    .enumerate()
+    {
         println!("{label}: {} distinct notes", notes[i].len());
         let mut v: Vec<_> = notes[i].iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));

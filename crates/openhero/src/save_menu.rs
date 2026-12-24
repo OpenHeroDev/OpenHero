@@ -276,10 +276,7 @@ pub(crate) fn update_ui(
         }
     }
 
-    let cid = state
-        .target_char_id
-        .clone()
-        .unwrap_or_else(active_char_id);
+    let cid = state.target_char_id.clone().unwrap_or_else(active_char_id);
 
     if !state.was_open || state.modal != Some(mode) {
         if let Some(dir) = ::input::settings_dir() {
@@ -316,7 +313,9 @@ pub(crate) fn update_ui(
             SaveModalBtn::NewSave => {
                 let now = now_unix_secs();
                 let slot_id = format!("slot_{now}");
-                let area_name = area.as_deref().map_or_else(|| "Area".into(), area_display_name);
+                let area_name = area
+                    .as_deref()
+                    .map_or_else(|| "Area".into(), area_display_name);
                 let label = format_slot_label(state.slots.len() + 1, &area_name);
                 match save_current_to_slot(
                     &slot_id,
@@ -342,7 +341,9 @@ pub(crate) fn update_ui(
                 state.dirty = true;
             }
             SaveModalBtn::Overwrite(slot_id) => {
-                let area_name = area.as_deref().map_or_else(|| "Area".into(), area_display_name);
+                let area_name = area
+                    .as_deref()
+                    .map_or_else(|| "Area".into(), area_display_name);
                 let label = state
                     .slots
                     .iter()
@@ -500,8 +501,7 @@ fn rebuild_modal_ui(
 
     let (primary_bg, primary_border, primary_text) =
         ui_theme::button_colors(ButtonKind::Primary, true);
-    let (danger_bg, danger_border, danger_text) =
-        ui_theme::button_colors(ButtonKind::Danger, true);
+    let (danger_bg, danger_border, danger_text) = ui_theme::button_colors(ButtonKind::Danger, true);
 
     commands.entity(root).despawn_children();
     commands.entity(root).with_children(|parent| {
@@ -637,10 +637,9 @@ fn rebuild_modal_ui(
                         });
 
                         let (primary_label, primary_action) = match mode {
-                            SaveModalMode::Save => (
-                                "Overwrite",
-                                SaveModalBtn::Overwrite(slot.slot_id.clone()),
-                            ),
+                            SaveModalMode::Save => {
+                                ("Overwrite", SaveModalBtn::Overwrite(slot.slot_id.clone()))
+                            }
                             SaveModalMode::Load => {
                                 ("Load", SaveModalBtn::Load(slot.slot_id.clone()))
                             }
@@ -708,8 +707,8 @@ fn save_current_to_slot(
     let cid = active_char_id();
 
     let mut profile = SaveProfile::load(&dir, &cid).unwrap_or_else(|| {
-        let class = viewer::run_env::var("OPENHERO_CLASS")
-            .unwrap_or_else(|_| "jedi_knight".to_string());
+        let class =
+            viewer::run_env::var("OPENHERO_CLASS").unwrap_or_else(|_| "jedi_knight".to_string());
         SaveProfile::new(&cid, class, crate::story::player_name())
     });
     profile.level = u32::from(game.player_level.max(1));
@@ -804,13 +803,16 @@ fn load_slot_into_session(
     }
 
     commands.queue(|world: &mut World| {
-        if let Some(mut inv) = world.get_resource_mut::<crate::flash::inventory_ui::PlayerInventory>() {
+        if let Some(mut inv) =
+            world.get_resource_mut::<crate::flash::inventory_ui::PlayerInventory>()
+        {
             inv.clear_seed();
         }
         if let Some(mut outfits) = world.get_resource_mut::<crate::flash::outfitter::Outfits>() {
             outfits.clear_loaded();
         }
-        if let Some(mut companion) = world.get_resource_mut::<crate::companions::ActiveCompanion>() {
+        if let Some(mut companion) = world.get_resource_mut::<crate::companions::ActiveCompanion>()
+        {
             companion.spec_id = None;
         }
     });
@@ -840,7 +842,8 @@ fn load_slot_into_session(
     } else if let Some(w) = walk {
         let placed = Vec3::from_array(meta.pos);
         let settled = viewer::area_to_bevy(
-            w.collision.spawn_feet(&w.body, viewer::bevy_to_area(placed)),
+            w.collision
+                .spawn_feet(&w.body, viewer::bevy_to_area(placed)),
         );
         w.motion = viewer::collision::Motion {
             feet: viewer::bevy_to_area(settled),

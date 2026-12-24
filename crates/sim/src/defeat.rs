@@ -398,7 +398,8 @@ mod tests {
 
         let mut w = World::default();
         let ability_id = AbilityId(77);
-        w.abilities.push(AbilityDef::instant(ability_id, 500, 3_000));
+        w.abilities
+            .push(AbilityDef::instant(ability_id, 500, 3_000));
 
         let mut me = Unit::new(ME, 30_000, [700, 0, 0], false);
         me.hp = 0;
@@ -410,9 +411,14 @@ mod tests {
         boss.target = Some(ME);
         boss.engaged_by_player = true;
         boss.in_combat = true;
-        let _ = boss
-            .caster
-            .start(100, 0, Some(ME.0), Activation::Cast { ms: 2_000 }, true, 100);
+        let _ = boss.caster.start(
+            100,
+            0,
+            Some(ME.0),
+            Activation::Cast { ms: 2_000 },
+            true,
+            100,
+        );
         let mut brain = ai::Brain::swtor(home, vec![ability_id], 400, 1_200, None);
         brain.add_threat(ME, 5_000);
         brain.taunt(ME, 6_000);

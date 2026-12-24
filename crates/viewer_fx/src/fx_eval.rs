@@ -6,9 +6,7 @@
 //! zero ad-hoc heuristics.
 
 use bevy::prelude::*;
-use swtor_combat_data::fx::{
-    CollisionResponse, EmitterShape, OrientationAxis, TransformCurve,
-};
+use swtor_combat_data::fx::{CollisionResponse, EmitterShape, OrientationAxis, TransformCurve};
 
 /// Result of resolving a surface/ground collision on a particle (`CollisionResponse` 1..5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -758,7 +756,6 @@ pub fn eval_light_params(
         outer_angle_rad,
     }
 }
-
 
 #[cfg(test)]
 mod tests {

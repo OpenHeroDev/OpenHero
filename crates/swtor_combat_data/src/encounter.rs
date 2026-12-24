@@ -20,16 +20,16 @@
 //! those yet.
 
 use crate::abilities::Ability;
-use swtor_world::catalog::{
-    PrototypeSource, SPAWNED_FQN, SPAWNER_ROWS, as_text, field, object_field, rows,
-    spawner_fields_from,
-};
 use crate::combat::{self, Caster, Keys, Shape, Tables};
-use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
 use fmt_swtor::area::Area;
 use fmt_swtor::gom::known;
 use play::{AbilityId, EntityId};
 use std::collections::{BTreeSet, HashMap};
+use swtor_world::catalog::{
+    PrototypeSource, SPAWNED_FQN, SPAWNER_ROWS, as_text, field, object_field, rows,
+    spawner_fields_from,
+};
+use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
 
 /// The first id an enemy posted from a spawner takes; they run on from there
 /// in the order the spawners are given. The player's id is the caller's (the
@@ -92,7 +92,11 @@ pub struct EncounterWaveState {
 }
 
 impl EncounterWaveState {
-    pub fn new(encounter_fqn: impl Into<String>, max_alive: Option<usize>, band: Option<u32>) -> Self {
+    pub fn new(
+        encounter_fqn: impl Into<String>,
+        max_alive: Option<usize>,
+        band: Option<u32>,
+    ) -> Self {
         Self {
             encounter_fqn: encounter_fqn.into(),
             max_alive,
@@ -380,14 +384,14 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use swtor_world::catalog::{ENCOUNTER_SPAWNERS, SPAWNED_ID};
-    use swtor_world::spawners::EncounterSlot;
     use fmt_swtor::area::{Area, Path, PathPoint};
     use fmt_swtor::gom::fields::{Field, Fields, Value};
     use fmt_swtor::math::Quat;
     use std::collections::HashMap;
     use swtor_prep::combat::Pool;
     use swtor_prep::stats::NpcRank;
+    use swtor_world::catalog::{ENCOUNTER_SPAWNERS, SPAWNED_ID};
+    use swtor_world::spawners::EncounterSlot;
 
     // The fields an ability's record holds its numbers in
     // (`fmt_swtor::gom::known`, checked on real abilities).
@@ -992,7 +996,10 @@ mod tests {
 
         // 1. Jedi Knight's Republic ship: zero hostile enemies for a Republic player.
         let (ship_friendly, ship_hostile, _) = classify("4611686051284476033");
-        eprintln!("Defender ship: {ship_friendly} friendly, {} hostile", ship_hostile.len());
+        eprintln!(
+            "Defender ship: {ship_friendly} friendly, {} hostile",
+            ship_hostile.len()
+        );
         assert!(ship_friendly > 0);
         assert_eq!(
             ship_hostile.len(),
@@ -1010,8 +1017,14 @@ mod tests {
             ess_groups.len(),
             multi_packs.len()
         );
-        assert!(ess_friendly > 0, "Esseles should have friendly Republic NPCs");
-        assert!(ess_hostile.len() > 20, "Esseles should have hostile Imperial enemies");
+        assert!(
+            ess_friendly > 0,
+            "Esseles should have friendly Republic NPCs"
+        );
+        assert!(
+            ess_hostile.len() > 20,
+            "Esseles should have hostile Imperial enemies"
+        );
         assert!(
             !multi_packs.is_empty(),
             "Esseles should have multi-member encounter_instance aggro groups"
@@ -1039,13 +1052,18 @@ mod tests {
         let lead_pos = sim_position(ess_hostile[member_indices[0]].0.position);
         let player_id = EntityId(1);
         let player_pos = [lead_pos[0] + 200, lead_pos[1], lead_pos[2]];
-        world.units.push(sim::Unit::new(player_id, 500_000, player_pos, false));
+        world
+            .units
+            .push(sim::Unit::new(player_id, 500_000, player_pos, false));
 
         let mut enemy_ids = Vec::new();
         for (slot, &i) in member_indices.iter().enumerate() {
             let (spawner, rec, npc, fields) = &ess_hostile[i];
             let fight = crate::arsenal::npc_fight(&source, &tables, &keys, fields, &practice);
-            assert!(!fight.kit.bar.is_empty(), "{rec} should have playable abilities");
+            assert!(
+                !fight.kit.bar.is_empty(),
+                "{rec} should have playable abilities"
+            );
             for (def, _) in &fight.kit.abilities {
                 if !world.abilities.iter().any(|a| a.id == def.id) {
                     world.abilities.push(def.clone());
@@ -1071,7 +1089,13 @@ mod tests {
             brain.thresholds = fight.kit.thresholds.clone();
             unit.brain = Some(brain);
             world.units.push(unit);
-            enemy_ids.push((id, rec.clone(), fight.level, fight.max_hp, fight.kit.bar.len()));
+            enemy_ids.push((
+                id,
+                rec.clone(),
+                fight.level,
+                fight.max_hp,
+                fight.kit.bar.len(),
+            ));
         }
         eprintln!("Esseles live pack trace: {enemy_ids:?}");
         world.step(&[]);
@@ -1141,7 +1165,11 @@ mod tests {
             },
         ];
         let filtered = filter_postings_by_cap_and_band(postings, Some(1), Some(3), |p| {
-            if p.record == "npc.a" { Some(1) } else { Some(3) }
+            if p.record == "npc.a" {
+                Some(1)
+            } else {
+                Some(3)
+            }
         });
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].record, "npc.b");

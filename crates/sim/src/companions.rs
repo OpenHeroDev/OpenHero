@@ -82,10 +82,7 @@ impl CompanionRoster {
     /// currently active companion. Returns `false` if `spec_id` is absent or
     /// locked.
     pub fn summon(&mut self, spec_id: u64) -> bool {
-        let can_summon = self
-            .entries
-            .get(&spec_id)
-            .is_some_and(|c| c.unlocked);
+        let can_summon = self.entries.get(&spec_id).is_some_and(|c| c.unlocked);
         if !can_summon {
             return false;
         }

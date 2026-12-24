@@ -279,13 +279,7 @@ mod imp {
             || n.contains("RtlCaptureStackBackTrace")
     }
 
-    fn report(
-        out: &mut impl Write,
-        t0: std::time::Instant,
-        big: i64,
-        small: i64,
-        sites: &[Site],
-    ) {
+    fn report(out: &mut impl Write, t0: std::time::Instant, big: i64, small: i64, sites: &[Site]) {
         let mb = |b: i64| b as f64 / (1 << 20) as f64;
         let _ = writeln!(
             out,

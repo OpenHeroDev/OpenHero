@@ -50,7 +50,10 @@ impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedSchemaVersion(v) => {
-                write!(f, "unsupported save schema_version {v} (expected <= {SCHEMA_VERSION})")
+                write!(
+                    f,
+                    "unsupported save schema_version {v} (expected <= {SCHEMA_VERSION})"
+                )
             }
             Self::Malformed(msg) => write!(f, "malformed save data: {msg}"),
         }
@@ -126,10 +129,7 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(parent)?;
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("save");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("save");
     let tmp = parent.join(format!(".{name}.tmp.{pid}.{seq}"));
     if let Err(err) = std::fs::write(&tmp, content) {
         let _ = std::fs::remove_file(&tmp);
@@ -237,7 +237,11 @@ pub struct SaveProfile {
 
 impl SaveProfile {
     /// Creates a new profile with default values for `char_id`.
-    pub fn new(char_id: impl Into<String>, class: impl Into<String>, name: impl Into<String>) -> Self {
+    pub fn new(
+        char_id: impl Into<String>,
+        class: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
             char_id: char_id.into(),
@@ -272,7 +276,10 @@ impl SaveProfile {
 
     /// Atomically writes `saves/<char_id>/character.txt`.
     pub fn save(&self, settings_dir: &Path) -> std::io::Result<()> {
-        atomic_write_str(&character_path(settings_dir, &self.char_id), &self.to_text())
+        atomic_write_str(
+            &character_path(settings_dir, &self.char_id),
+            &self.to_text(),
+        )
     }
 
     /// Reads the authoritative credit balance for `char_id`, returning
@@ -297,7 +304,8 @@ impl SaveProfile {
         alt_char_id: &str,
     ) -> Option<ReadOnlyAltCompanion> {
         let profile = Self::load(settings_dir, alt_char_id)?;
-        let look_text = std::fs::read_to_string(character_look_path(settings_dir, alt_char_id)).ok();
+        let look_text =
+            std::fs::read_to_string(character_look_path(settings_dir, alt_char_id)).ok();
         let gear_text = std::fs::read_to_string(gear_path(settings_dir, alt_char_id)).ok();
         let outfits_text = std::fs::read_to_string(outfits_path(settings_dir, alt_char_id)).ok();
         Some(ReadOnlyAltCompanion {
@@ -472,7 +480,11 @@ impl SaveProfile {
                 slot.name
             ));
             if !slot.gear.is_empty() {
-                out.push_str(&format!("loadout_gear {} {}\n", slot.slot, slot.gear.join("|")));
+                out.push_str(&format!(
+                    "loadout_gear {} {}\n",
+                    slot.slot,
+                    slot.gear.join("|")
+                ));
             }
             if !slot.quickbar.is_empty() {
                 out.push_str(&format!(
@@ -838,7 +850,9 @@ impl SaveSlotMeta {
         }
 
         if !seen_version {
-            return Err(SaveError::Malformed("missing schema_version in slot.txt".into()));
+            return Err(SaveError::Malformed(
+                "missing schema_version in slot.txt".into(),
+            ));
         }
         if slot_id.is_empty() {
             return Err(SaveError::Malformed("missing slot_id in slot.txt".into()));
@@ -914,7 +928,11 @@ pub fn list_save_slots(settings_dir: &Path, char_id: &str) -> Vec<SaveSlotMeta> 
             out.push(meta);
         }
     }
-    out.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then_with(|| b.slot_id.cmp(&a.slot_id)));
+    out.sort_by(|a, b| {
+        b.saved_at
+            .cmp(&a.saved_at)
+            .then_with(|| b.slot_id.cmp(&a.slot_id))
+    });
     out
 }
 
@@ -942,7 +960,10 @@ pub fn create_save_slot(
             std::fs::remove_file(&dst)?;
         }
     }
-    atomic_write_str(&slot_meta_path(settings_dir, char_id, &safe_id), &stored.to_text())?;
+    atomic_write_str(
+        &slot_meta_path(settings_dir, char_id, &safe_id),
+        &stored.to_text(),
+    )?;
     Ok(stored)
 }
 
@@ -1422,7 +1443,10 @@ mod tests {
         profile.planet = "Korriban".to_string();
         profile.area = Some("4611686018427387904".to_string());
         profile.at = Some("1.50,0.00,-3.25".to_string());
-        profile.kit = Some(("sith_warrior".to_string(), "juggernaut_vengeance".to_string()));
+        profile.kit = Some((
+            "sith_warrior".to_string(),
+            "juggernaut_vengeance".to_string(),
+        ));
         profile.shared_galaxy_opt_in = true;
 
         let text = profile.to_text();
@@ -1503,10 +1527,7 @@ mod tests {
         assert_eq!(p3.level, 5);
         assert_eq!(p3.xp, 120);
         assert_eq!(p3.credits, 18_750);
-        assert_eq!(
-            load_quests_text(&dir, "3").as_deref(),
-            Some("1001 2\n")
-        );
+        assert_eq!(load_quests_text(&dir, "3").as_deref(), Some("1001 2\n"));
         assert_eq!(
             load_discovered_taxis(&dir, "3"),
             Some(vec![
@@ -1525,7 +1546,12 @@ mod tests {
         let roster = LegacyRoster::load(&dir);
         assert_eq!(roster.last_id, 3);
         assert_eq!(roster.entries.len(), 2);
-        assert!(roster.entries.iter().any(|e| e.id == "3" && e.name == "Kira"));
+        assert!(
+            roster
+                .entries
+                .iter()
+                .any(|e| e.id == "3" && e.name == "Kira")
+        );
         assert!(roster.entries.iter().any(|e| e.id == DEFAULT_CHAR_ID));
 
         // Second run must skip because saves/ now exists.

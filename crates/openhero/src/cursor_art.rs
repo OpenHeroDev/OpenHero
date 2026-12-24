@@ -569,11 +569,7 @@ mod tests {
             DRAG_INVALID_CURSOR_ID
         );
         assert_eq!(
-            cursor_id_for_context(
-                false,
-                Some(&valid_attack),
-                CursorContext::AttackOutOfRange
-            ),
+            cursor_id_for_context(false, Some(&valid_attack), CursorContext::AttackOutOfRange),
             ATTACK_OUT_OF_RANGE_CURSOR_ID
         );
     }

@@ -47,7 +47,9 @@ pub(super) fn send(
     if overlay.shown && !overlay.applied_initial_scale {
         overlay.applied_initial_scale = true;
         if let Some(g) = game.as_deref() {
-            overlay.thread.set_scale(f64::from(g.menu.hud_scale_value()));
+            overlay
+                .thread
+                .set_scale(f64::from(g.menu.hud_scale_value()));
         }
     }
     if let Some(req) = scale_req {
@@ -137,10 +139,9 @@ pub(super) fn send(
                 vec![Value::Number(f64::from(g.player_rested_xp))],
             );
             if overlay.player_is_resting != g.player_is_resting {
-                overlay.thread.invoke_function(
-                    "setPlayerIsResting",
-                    vec![Value::Bool(g.player_is_resting)],
-                );
+                overlay
+                    .thread
+                    .invoke_function("setPlayerIsResting", vec![Value::Bool(g.player_is_resting)]);
             }
             overlay.player_level = level;
             overlay.player_xp = g.player_xp;
@@ -217,20 +218,14 @@ pub(super) fn send(
             .as_ref()
             .is_none_or(|old| old.in_cover != player.in_cover)
         {
-            thread.invoke(
-                "onChangedCoverStatus",
-                vec![Value::Bool(player.in_cover)],
-            );
+            thread.invoke("onChangedCoverStatus", vec![Value::Bool(player.in_cover)]);
         }
         if before
             .player
             .as_ref()
             .is_none_or(|old| (old.resolve - player.resolve).abs() > 0.5)
         {
-            thread.invoke_function(
-                "onPlayerStaminaUpdate",
-                vec![Value::Number(player.resolve)],
-            );
+            thread.invoke_function("onPlayerStaminaUpdate", vec![Value::Number(player.resolve)]);
             thread.invoke(
                 "setCharacterStamina",
                 vec![Value::Number(PLAYER_ID), Value::Number(player.resolve)],
@@ -333,18 +328,14 @@ pub(super) fn send(
                 );
             }
             if old.is_none_or(|o| (o.resolve - target.resolve).abs() > 0.5) {
-                thread.invoke(
-                    "onTargetStaminaUpdate",
-                    vec![Value::Number(target.resolve)],
-                );
+                thread.invoke("onTargetStaminaUpdate", vec![Value::Number(target.resolve)]);
                 thread.invoke(
                     "setCharacterStamina",
                     vec![Value::Number(tid), Value::Number(target.resolve)],
                 );
             }
-            if old.is_none_or(|o| {
-                (o.resolve_immune_secs - target.resolve_immune_secs).abs() > 0.05
-            }) {
+            if old.is_none_or(|o| (o.resolve_immune_secs - target.resolve_immune_secs).abs() > 0.05)
+            {
                 let immune = target.resolve_immune_secs > 0.0;
                 thread.invoke(
                     "onTargetStaminaImmunityUpdate",
@@ -414,7 +405,10 @@ pub(super) fn send(
                 );
             }
             let already_sent = fid == PLAYER_ID
-                || feed.target.as_ref().is_some_and(|t| t.sim_id == focus.sim_id)
+                || feed
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| t.sim_id == focus.sim_id)
                 || feed
                     .target_of_target
                     .as_ref()
@@ -462,7 +456,10 @@ pub(super) fn send(
     for member in &feed.party_members {
         let mid = target_id(member);
         let already_sent = mid == PLAYER_ID
-            || feed.target.as_ref().is_some_and(|t| t.sim_id == member.sim_id)
+            || feed
+                .target
+                .as_ref()
+                .is_some_and(|t| t.sim_id == member.sim_id)
             || feed
                 .target_of_target
                 .as_ref()
@@ -492,7 +489,10 @@ pub(super) fn send(
     }
     if feed.party_targets != before.party_targets {
         for &(member_sim_id, target_sim_id) in &feed.party_targets {
-            if !before.party_targets.contains(&(member_sim_id, target_sim_id)) {
+            if !before
+                .party_targets
+                .contains(&(member_sim_id, target_sim_id))
+            {
                 let mid = TARGET_BASE + member_sim_id as f64;
                 let tid = if target_sim_id == viewer::PLAYER.0 as u64 {
                     PLAYER_ID
@@ -506,11 +506,7 @@ pub(super) fn send(
             }
         }
         for &(member_sim_id, _) in &before.party_targets {
-            if !feed
-                .party_targets
-                .iter()
-                .any(|&(m, _)| m == member_sim_id)
-            {
+            if !feed.party_targets.iter().any(|&(m, _)| m == member_sim_id) {
                 let mid = TARGET_BASE + member_sim_id as f64;
                 thread.invoke(
                     "onChangedPartyTargetId",
@@ -820,31 +816,31 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
     if old.is_none_or(|o| o.toughness != unit.toughness) {
         thread.invoke("setCharacterToughness", vec![n(id), n(unit.toughness)]);
     }
-        let is_player = (id - PLAYER_ID).abs() < 0.5;
-        if differs(&|u: &Unit| u.max_hp) {
-            thread.invoke("setCharacterMaxHealth", vec![n(id), n(unit.max_hp)]);
-            if is_player {
-                thread.invoke_function("onChangedPlayerMaxHealth", vec![n(unit.max_hp)]);
-            }
+    let is_player = (id - PLAYER_ID).abs() < 0.5;
+    if differs(&|u: &Unit| u.max_hp) {
+        thread.invoke("setCharacterMaxHealth", vec![n(id), n(unit.max_hp)]);
+        if is_player {
+            thread.invoke_function("onChangedPlayerMaxHealth", vec![n(unit.max_hp)]);
         }
-        if differs(&|u: &Unit| u.hp) {
-            thread.invoke("setCharacterHealth", vec![n(id), n(unit.hp)]);
-            if is_player {
-                thread.invoke("onChangedPlayerCurrentHealth", vec![n(unit.hp)]);
-            }
+    }
+    if differs(&|u: &Unit| u.hp) {
+        thread.invoke("setCharacterHealth", vec![n(id), n(unit.hp)]);
+        if is_player {
+            thread.invoke("onChangedPlayerCurrentHealth", vec![n(unit.hp)]);
         }
-        for (event, get) in [
-            (
-                "setCharacterLevel",
-                (&|u: &Unit| f64::from(u.level)) as &dyn Fn(&Unit) -> f64,
-            ),
-            ("setCharacterMaxResource", &|u: &Unit| u.max_resource),
-            ("setCharacterResource", &|u: &Unit| u.resource),
-        ] {
-            if differs(get) {
-                thread.invoke(event, vec![n(id), n(get(unit))]);
-            }
+    }
+    for (event, get) in [
+        (
+            "setCharacterLevel",
+            (&|u: &Unit| f64::from(u.level)) as &dyn Fn(&Unit) -> f64,
+        ),
+        ("setCharacterMaxResource", &|u: &Unit| u.max_resource),
+        ("setCharacterResource", &|u: &Unit| u.resource),
+    ] {
+        if differs(get) {
+            thread.invoke(event, vec![n(id), n(get(unit))]);
         }
+    }
 }
 
 /// Populate the positive (buff) and negative (debuff) effect trays for `id`.
@@ -1046,10 +1042,7 @@ pub(super) fn sync_nameplates(
     let mut count = 0usize;
     const FLASH_NAMEPLATE_HEIGHT: f32 = 2.45;
     let np_opts = &game.menu.gameplay;
-    let companion_id = game
-        .world
-        .unit(crate::PLAYER)
-        .and_then(|p| p.companion);
+    let companion_id = game.world.unit(crate::PLAYER).and_then(|p| p.companion);
     let show_health_for = |hostile: bool, ratio: f32| -> bool {
         let base = if hostile {
             np_opts.nameplate_enemy_health_bar
@@ -1506,7 +1499,11 @@ fn apply_hydra_gui_command(
             overlay
                 .thread
                 .invoke("onCodexEntryUnlocked", vec![Value::String(codex.clone())]);
-            push_banner(overlay, &mut game, &format!("Codex Entry Unlocked: {codex}"));
+            push_banner(
+                overlay,
+                &mut game,
+                &format!("Codex Entry Unlocked: {codex}"),
+            );
         }
         GuiCommand::GrantTitle { title } => {
             overlay

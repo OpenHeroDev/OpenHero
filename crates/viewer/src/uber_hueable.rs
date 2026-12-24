@@ -134,7 +134,12 @@ pub struct UberHueableMesh {
 #[derive(Resource, Default)]
 struct UpgradedUberHueables(
     HashMap<
-        (AssetId<StandardMaterial>, u32, AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            u32,
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<UberHueableMaterial>,
     >,
 );

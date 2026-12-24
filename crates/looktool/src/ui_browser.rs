@@ -6,8 +6,8 @@
 //! using `thumbcache` and a bounded in-memory texture LRU.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use eframe::egui;
 use fmt_swtor::appearance::for_body_type;
@@ -487,7 +487,11 @@ impl BrowserIndex {
                 }
             })
             .collect();
-        sets.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then(a.set_id.cmp(&b.set_id)));
+        sets.sort_by(|a, b| {
+            a.name_lower
+                .cmp(&b.name_lower)
+                .then(a.set_id.cmp(&b.set_id))
+        });
 
         let mut items_by_slot: BTreeMap<OutfitSlot, Vec<BrowserItem>> = BTreeMap::new();
         for slot in OutfitSlot::ALL {
@@ -553,7 +557,11 @@ impl BrowserIndex {
                 }
             })
             .collect();
-        dyes.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then(a.item_id.cmp(&b.item_id)));
+        dyes.sort_by(|a, b| {
+            a.name_lower
+                .cmp(&b.name_lower)
+                .then(a.item_id.cmp(&b.item_id))
+        });
 
         let mut crystals: Vec<BrowserCrystal> = catalog
             .crystals
@@ -570,7 +578,11 @@ impl BrowserIndex {
                 }
             })
             .collect();
-        crystals.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then(a.item_id.cmp(&b.item_id)));
+        crystals.sort_by(|a, b| {
+            a.name_lower
+                .cmp(&b.name_lower)
+                .then(a.item_id.cmp(&b.item_id))
+        });
 
         let mut tunings: Vec<BrowserTuning> = catalog
             .tunings
@@ -585,7 +597,11 @@ impl BrowserIndex {
                     .unwrap_or_else(|| format!("epp {}", tuning.epp_id)),
             })
             .collect();
-        tunings.sort_by(|a, b| a.name_lower.cmp(&b.name_lower).then(a.item_id.cmp(&b.item_id)));
+        tunings.sort_by(|a, b| {
+            a.name_lower
+                .cmp(&b.name_lower)
+                .then(a.item_id.cmp(&b.item_id))
+        });
 
         let mut npcs: Vec<BrowserNpc> = catalog
             .npcs
@@ -627,7 +643,12 @@ impl BrowserIndex {
     fn ensure_filtered(&mut self, catalog: &DesignerCatalog, state: &DesignerState) {
         let query = state.query();
         let active_item_id = state.effective_outfit().slot(query.slot).item_id;
-        let filter_text = query.filter.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        let filter_text = query
+            .filter
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         let weapon_type = self.weapon_type.as_deref().unwrap_or("").to_string();
         let tint = self.tint.as_deref().unwrap_or("").to_string();
         let group = self.group.as_deref().unwrap_or("").to_string();
@@ -819,21 +840,12 @@ pub fn build_npc_preset(catalog: &DesignerCatalog, npc_id: u64) -> BasePreset {
 }
 
 /// Resolves display swatch colors `(primary, secondary, disable_primary, disable_secondary)` for a dye ID.
-pub fn dye_swatch_colors(
-    catalog: &DesignerCatalog,
-    dye_id: u64,
-) -> ([u8; 3], [u8; 3], bool, bool) {
+pub fn dye_swatch_colors(catalog: &DesignerCatalog, dye_id: u64) -> ([u8; 3], [u8; 3], bool, bool) {
     let neutral = [46, 50, 58];
     let Some(def) = catalog.color_def_for_item_or_id(dye_id) else {
         if let Some(dye) = catalog.dyes.get(&dye_id) {
-            let p = dye
-                .primary_rep
-                .map(rgba_to_srgb)
-                .unwrap_or(neutral);
-            let s = dye
-                .secondary_rep
-                .map(rgba_to_srgb)
-                .unwrap_or(p);
+            let p = dye.primary_rep.map(rgba_to_srgb).unwrap_or(neutral);
+            let s = dye.secondary_rep.map(rgba_to_srgb).unwrap_or(p);
             return (p, s, dye.disable_primary, dye.disable_secondary);
         }
         return (neutral, neutral, false, false);
@@ -846,10 +858,7 @@ pub fn dye_swatch_colors(
 
     let lookup_hue = |hue: Option<u32>| -> Option<[u8; 3]> {
         let hue_id = hue?;
-        catalog
-            .garment_colours
-            .as_ref()
-            .and_then(|c| c.get(hue_id))
+        catalog.garment_colours.as_ref().and_then(|c| c.get(hue_id))
     };
 
     let pri = if def.disable_primary {
@@ -1070,96 +1079,99 @@ pub fn show_browser_panel(
     // Contextual filters.
     let browse = state.query().browse;
     let mut active_slot = state.query().slot;
-    ui.horizontal_wrapped(|ui| {
-        match browse {
-            BrowseMode::Items | BrowseMode::Variants | BrowseMode::Similar => {
-                ui.label("Slot");
-                egui::ComboBox::from_id_salt("browser_slot_combo")
-                    .selected_text(active_slot.display_name())
-                    .width(108.0)
+    ui.horizontal_wrapped(|ui| match browse {
+        BrowseMode::Items | BrowseMode::Variants | BrowseMode::Similar => {
+            ui.label("Slot");
+            egui::ComboBox::from_id_salt("browser_slot_combo")
+                .selected_text(active_slot.display_name())
+                .width(108.0)
+                .show_ui(ui, |ui| {
+                    for slot in OutfitSlot::ALL {
+                        if ui
+                            .selectable_value(&mut active_slot, slot, slot.display_name())
+                            .changed()
+                        {
+                            state.set_slot(active_slot);
+                        }
+                    }
+                });
+
+            if browse == BrowseMode::Items && active_slot.is_weapon() {
+                let current_wt = index.weapon_type.clone().unwrap_or_default();
+                let label = if current_wt.is_empty() {
+                    "All Weapons"
+                } else {
+                    current_wt.as_str()
+                };
+                egui::ComboBox::from_id_salt("browser_weapon_type_combo")
+                    .selected_text(label)
+                    .width(126.0)
                     .show_ui(ui, |ui| {
-                        for slot in OutfitSlot::ALL {
-                            if ui
-                                .selectable_value(&mut active_slot, slot, slot.display_name())
-                                .changed()
-                            {
-                                state.set_slot(active_slot);
+                        if ui
+                            .selectable_label(current_wt.is_empty(), "All Weapons")
+                            .clicked()
+                        {
+                            index.weapon_type = None;
+                        }
+                        for kind in WEAPON_KINDS {
+                            if ui.selectable_label(current_wt == kind, kind).clicked() {
+                                index.weapon_type = Some(kind.to_string());
                             }
                         }
                     });
-
-                if browse == BrowseMode::Items && active_slot.is_weapon() {
-                    let current_wt = index.weapon_type.clone().unwrap_or_default();
-                    let label = if current_wt.is_empty() {
-                        "All Weapons"
-                    } else {
-                        current_wt.as_str()
-                    };
-                    egui::ComboBox::from_id_salt("browser_weapon_type_combo")
-                        .selected_text(label)
-                        .width(126.0)
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(current_wt.is_empty(), "All Weapons").clicked() {
-                                index.weapon_type = None;
-                            }
-                            for kind in WEAPON_KINDS {
-                                if ui.selectable_label(current_wt == kind, kind).clicked() {
-                                    index.weapon_type = Some(kind.to_string());
-                                }
-                            }
-                        });
-                }
             }
-            BrowseMode::Dyes => {
-                let dye_slot = if active_slot.is_armor() {
-                    active_slot
-                } else {
-                    OutfitSlot::Chest
-                };
-                ui.label(format!("Target: {}", dye_slot.display_name()));
+        }
+        BrowseMode::Dyes => {
+            let dye_slot = if active_slot.is_armor() {
+                active_slot
+            } else {
+                OutfitSlot::Chest
+            };
+            ui.label(format!("Target: {}", dye_slot.display_name()));
+            show_tint_combo(ui, &mut index.tint);
+        }
+        BrowseMode::Crystals | BrowseMode::Tunings => {
+            let weapon_slot = if active_slot.is_weapon() {
+                active_slot
+            } else {
+                OutfitSlot::Mainhand
+            };
+            ui.label(format!("Target: {}", weapon_slot.display_name()));
+            if browse == BrowseMode::Crystals {
                 show_tint_combo(ui, &mut index.tint);
             }
-            BrowseMode::Crystals | BrowseMode::Tunings => {
-                let weapon_slot = if active_slot.is_weapon() {
-                    active_slot
-                } else {
-                    OutfitSlot::Mainhand
-                };
-                ui.label(format!("Target: {}", weapon_slot.display_name()));
-                if browse == BrowseMode::Crystals {
-                    show_tint_combo(ui, &mut index.tint);
-                }
-            }
-            BrowseMode::Sets => {
-                let current_group = index.group.clone().unwrap_or_default();
-                let current_label = current_group
-                    .parse::<u64>()
-                    .ok()
-                    .and_then(|cid| index.categories.iter().find(|(id, _)| *id == cid))
-                    .map(|(_, name)| name.as_str())
-                    .unwrap_or("All Categories");
-                egui::ComboBox::from_id_salt("browser_set_cat_combo")
-                    .selected_text(current_label)
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(current_group.is_empty(), "All Categories").clicked()
+        }
+        BrowseMode::Sets => {
+            let current_group = index.group.clone().unwrap_or_default();
+            let current_label = current_group
+                .parse::<u64>()
+                .ok()
+                .and_then(|cid| index.categories.iter().find(|(id, _)| *id == cid))
+                .map(|(_, name)| name.as_str())
+                .unwrap_or("All Categories");
+            egui::ComboBox::from_id_salt("browser_set_cat_combo")
+                .selected_text(current_label)
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(current_group.is_empty(), "All Categories")
+                        .clicked()
+                    {
+                        index.group = None;
+                    }
+                    for (cat_id, cat_name) in &index.categories {
+                        let id_str = cat_id.to_string();
+                        if ui
+                            .selectable_label(current_group == id_str, cat_name.as_str())
+                            .clicked()
                         {
-                            index.group = None;
+                            index.group = Some(id_str);
                         }
-                        for (cat_id, cat_name) in &index.categories {
-                            let id_str = cat_id.to_string();
-                            if ui
-                                .selectable_label(current_group == id_str, cat_name.as_str())
-                                .clicked()
-                            {
-                                index.group = Some(id_str);
-                            }
-                        }
-                    });
-            }
-            BrowseMode::Npcs => {
-                ui.small("Click an NPC to wear its outfit.");
-            }
+                    }
+                });
+        }
+        BrowseMode::Npcs => {
+            ui.small("Click an NPC to wear its outfit.");
         }
     });
 
@@ -1176,7 +1188,9 @@ pub fn show_browser_panel(
     let total_rows = index.filtered_indices.len();
     ui.small(format!("{total_rows} matching entries"));
     if total_rows == 0 && matches!(browse, BrowseMode::Variants | BrowseMode::Similar) {
-        ui.small("Equip an item in the selected slot to inspect matching variants or similar items.");
+        ui.small(
+            "Equip an item in the selected slot to inspect matching variants or similar items.",
+        );
     }
     ui.separator();
 
@@ -1200,11 +1214,14 @@ pub fn show_browser_panel(
     let class_id = catalog.class_id(state.query().origin.background_key());
     let current_base = state.query().outfit.base;
     let current_slot_item = state.effective_outfit().slot(active_slot).item_id;
-    let current_dye = state.effective_outfit().slot(if active_slot.is_armor() {
-        active_slot
-    } else {
-        OutfitSlot::Chest
-    }).dye_id;
+    let current_dye = state
+        .effective_outfit()
+        .slot(if active_slot.is_armor() {
+            active_slot
+        } else {
+            OutfitSlot::Chest
+        })
+        .dye_id;
     let target_weapon_slot = if active_slot.is_weapon() {
         active_slot
     } else {
@@ -1333,8 +1350,7 @@ pub fn show_browser_panel(
                         } else if dye.disable_secondary {
                             sub.push_str(" (Primary Only)");
                         }
-                        let resp =
-                            draw_browser_row(ui, Some(&tex), &dye.name, &sub, is_selected);
+                        let resp = draw_browser_row(ui, Some(&tex), &dye.name, &sub, is_selected);
                         if resp.hovered() && !compare_active {
                             any_hovered = true;
                             pending_hover = Some(PreviewOverride::Dye {
@@ -1379,13 +1395,8 @@ pub fn show_browser_panel(
                     BrowseMode::Tunings => {
                         let tuning = &index.tunings[entry_idx];
                         let is_selected = current_tuning == Some(tuning.item_id);
-                        let resp = draw_browser_row(
-                            ui,
-                            None,
-                            &tuning.name,
-                            &tuning.fx_label,
-                            is_selected,
-                        );
+                        let resp =
+                            draw_browser_row(ui, None, &tuning.name, &tuning.fx_label, is_selected);
                         if resp.hovered() && !compare_active {
                             any_hovered = true;
                             pending_hover = Some(PreviewOverride::Tuning {
@@ -1394,10 +1405,8 @@ pub fn show_browser_panel(
                             });
                         }
                         if resp.clicked() && !compare_active {
-                            pending_action = Some(BrowserAction::SetTuning(
-                                target_weapon_slot,
-                                tuning.item_id,
-                            ));
+                            pending_action =
+                                Some(BrowserAction::SetTuning(target_weapon_slot, tuning.item_id));
                         }
                     }
                 }
@@ -1467,7 +1476,10 @@ fn show_tint_combo(ui: &mut egui::Ui, tint: &mut Option<String>) {
         .selected_text(label)
         .width(100.0)
         .show_ui(ui, |ui| {
-            if ui.selectable_label(current.is_empty(), "All Tints").clicked() {
+            if ui
+                .selectable_label(current.is_empty(), "All Tints")
+                .clicked()
+            {
                 *tint = None;
             }
             for family in TINT_FAMILIES {

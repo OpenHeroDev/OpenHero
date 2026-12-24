@@ -364,7 +364,11 @@ fn place(
         ),
     >,
     mut reticle: Query<
-        (&mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>),
+        (
+            &mut Transform,
+            &mut Visibility,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
         (
             With<Reticle>,
             Without<Ring>,
@@ -412,9 +416,10 @@ fn place(
                 _ => def.ground_reticule_cm,
             }
             .max(300);
-            let in_range = g.world.unit(viewer::PLAYER).is_none_or(|me| {
-                reticle_in_range(me.position, point, def.min_range, def.range)
-            });
+            let in_range = g
+                .world
+                .unit(viewer::PLAYER)
+                .is_none_or(|me| reticle_in_range(me.position, point, def.min_range, def.range));
             Some((point, radius_cm, in_range))
         });
         match aimed {
@@ -511,14 +516,22 @@ fn place(
             let (kind, center, radius_cm, yaw) = if ground {
                 let center = u
                     .cast_ground
-                    .or_else(|| a.target.and_then(|t| g.world.unit(EntityId(t)).map(|x| x.position)))
+                    .or_else(|| {
+                        a.target
+                            .and_then(|t| g.world.unit(EntityId(t)).map(|x| x.position))
+                    })
                     .unwrap_or(u.position);
                 let radius_cm = match def.aoe {
                     sim::AoE::GroundCircle { radius_cm, .. } => radius_cm,
                     _ => def.ground_reticule_cm,
                 }
                 .max(100);
-                (viewer::ActionTelegraphKind::GroundArea, center, radius_cm, 0.0)
+                (
+                    viewer::ActionTelegraphKind::GroundArea,
+                    center,
+                    radius_cm,
+                    0.0,
+                )
             } else if let sim::AoE::Cone { range_cm, .. } = def.aoe {
                 let yaw = a
                     .target

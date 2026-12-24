@@ -71,7 +71,10 @@ fn spot_shadow_slot_allocation_across_presets_skips_non_shadow_lamps() {
     Lighting::publish(defaults);
 
     assert_eq!(lamp_shadow_count_with_limit(None), 2);
-    assert_eq!(lamp_shadow_count_with_limit(Some(&LampShadowLimit(None))), 2);
+    assert_eq!(
+        lamp_shadow_count_with_limit(Some(&LampShadowLimit(None))),
+        2
+    );
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TuningPlugin));
@@ -162,7 +165,11 @@ fn spot_shadow_slot_allocation_across_presets_skips_non_shadow_lamps() {
                 .shadow_maps_enabled
         );
         for (idx, &entity) in shadow_spots.iter().enumerate() {
-            let enabled = app.world().get::<SpotLight>(entity).unwrap().shadow_maps_enabled;
+            let enabled = app
+                .world()
+                .get::<SpotLight>(entity)
+                .unwrap()
+                .shadow_maps_enabled;
             assert_eq!(
                 enabled,
                 idx < expected_enabled,
@@ -227,8 +234,18 @@ fn room_lighting_culls_sun_shadows_in_enclosed_interiors_and_restores_across_mul
         cloud_texture: None,
         cloud_mask_texture: None,
         zones: vec![
-            test_zone("courtyard", [-20.0, -5.0, -20.0], [20.0, 20.0, 20.0], outdoor),
-            test_zone("atrium", [30.0, -5.0, -10.0], [50.0, 10.0, 10.0], indoor.clone()),
+            test_zone(
+                "courtyard",
+                [-20.0, -5.0, -20.0],
+                [20.0, 20.0, 20.0],
+                outdoor,
+            ),
+            test_zone(
+                "atrium",
+                [30.0, -5.0, -10.0],
+                [50.0, 10.0, 10.0],
+                indoor.clone(),
+            ),
             test_zone(
                 "inner_sanctum",
                 [60.0, -5.0, -10.0],
@@ -241,7 +258,12 @@ fn room_lighting_culls_sun_shadows_in_enclosed_interiors_and_restores_across_mul
                 [160.0, 10.0, 10.0],
                 indoor.clone(),
             ),
-            test_zone("sealed_vault", [170.0, -5.0, -10.0], [190.0, 10.0, 10.0], indoor),
+            test_zone(
+                "sealed_vault",
+                [170.0, -5.0, -10.0],
+                [190.0, 10.0, 10.0],
+                indoor,
+            ),
         ],
         portals,
         portal_quads: Vec::new(),

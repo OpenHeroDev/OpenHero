@@ -267,7 +267,10 @@ impl PhaseRuleTable {
             let min_step = parse_opt_i64(parts[5]);
             let max_step = parse_opt_i64(parts[6]);
             if (parts[5] != "*" && parts[5] != "-" && !parts[5].is_empty() && min_step.is_none())
-                || (parts[6] != "*" && parts[6] != "-" && !parts[6].is_empty() && max_step.is_none())
+                || (parts[6] != "*"
+                    && parts[6] != "-"
+                    && !parts[6].is_empty()
+                    && max_step.is_none())
             {
                 continue;
             }
@@ -436,11 +439,7 @@ pub fn resolve_visibility(
     // Layer 5: Default.
     let layer5 = input.always_visible || input.default_visible;
 
-    let mut visible = layer1
-        .or(layer2)
-        .or(layer3)
-        .or(layer4)
-        .unwrap_or(layer5);
+    let mut visible = layer1.or(layer2).or(layer3).or(layer4).unwrap_or(layer5);
 
     let mut usable = visible && input.dyn_usable.unwrap_or(true);
 
@@ -525,7 +524,10 @@ fn contact_matches(unlocked: &str, required: &str) -> bool {
 
 fn parse_opt_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "*" || trimmed == "-" || trimmed.eq_ignore_ascii_case("none")
+    if trimmed.is_empty()
+        || trimmed == "*"
+        || trimmed == "-"
+        || trimmed.eq_ignore_ascii_case("none")
     {
         None
     } else {
@@ -655,7 +657,10 @@ tython | spn.location.tython.* | * | * | qst.location.tython.the_forge | 2 | 4 |
     fn wildcard_matching_handles_prefix_suffix_infix_and_star() {
         assert!(wildcard_match("*", "anything"));
         assert!(wildcard_match("spn.location.*", "spn.location.ship.kira"));
-        assert!(wildcard_match("*.kira_carsen", "spn.location.ship.kira_carsen"));
+        assert!(wildcard_match(
+            "*.kira_carsen",
+            "spn.location.ship.kira_carsen"
+        ));
         assert!(wildcard_match(
             "spn.*.kira_carsen",
             "spn.location.ship.jedi_knight.kira_carsen"

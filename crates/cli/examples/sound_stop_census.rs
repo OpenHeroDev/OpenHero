@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -29,11 +31,18 @@ fn main() {
     let mut total = 0usize;
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     for f in &files {
-        let Ok(bytes) = std::fs::read(f) else { continue };
-        let Ok(x) = fmt_swtor::fxspec::read_fxspec_xml(&bytes) else { continue };
+        let Ok(bytes) = std::fs::read(f) else {
+            continue;
+        };
+        let Ok(x) = fmt_swtor::fxspec::read_fxspec_xml(&bytes) else {
+            continue;
+        };
         let mut names: HashSet<String> = HashSet::new();
         names.insert(x.master_name.to_ascii_lowercase());
-        for n in x.emitters.iter().map(|n| &n.name)
+        for n in x
+            .emitters
+            .iter()
+            .map(|n| &n.name)
             .chain(x.models.iter().map(|n| &n.name))
             .chain(x.groups.iter().map(|n| &n.name))
             .chain(x.lights.iter().map(|n| &n.name))
@@ -56,32 +65,62 @@ fn main() {
             let known = s.stop_fx_name.trim().is_empty()
                 || names.contains(&s.stop_fx_name.to_ascii_lowercase());
             let lc = s.stop_fx_name.to_ascii_lowercase();
-            let kind = if lc.is_empty() || lc == x.master_name.to_ascii_lowercase() || ["root","main","master"].contains(&lc.as_str()) {
+            let kind = if lc.is_empty()
+                || lc == x.master_name.to_ascii_lowercase()
+                || ["root", "main", "master"].contains(&lc.as_str())
+            {
                 "master"
             } else if x.groups.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) {
                 "group"
-            } else if x.transformers.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) || x.arcs.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) {
+            } else if x
+                .transformers
+                .iter()
+                .any(|n| n.name.eq_ignore_ascii_case(&lc))
+                || x.arcs.iter().any(|n| n.name.eq_ignore_ascii_case(&lc))
+            {
                 "transform"
             } else if x.emitters.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) {
                 "emitter"
             } else if x.models.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) {
                 "model"
-            } else if x.projectors.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) || x.lights.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) || x.lightning.iter().any(|n| n.name.eq_ignore_ascii_case(&lc)) {
+            } else if x
+                .projectors
+                .iter()
+                .any(|n| n.name.eq_ignore_ascii_case(&lc))
+                || x.lights.iter().any(|n| n.name.eq_ignore_ascii_case(&lc))
+                || x.lightning.iter().any(|n| n.name.eq_ignore_ascii_case(&lc))
+            {
                 "proj/light/zap"
             } else {
                 "other"
             };
             if stop_event && !s.when_to_stop.eq_ignore_ascii_case("NEVER") {
-                *by_kind.entry(format!("{:<12} {}", s.when_to_stop, kind)).or_default() += 1;
+                *by_kind
+                    .entry(format!("{:<12} {}", s.when_to_stop, kind))
+                    .or_default() += 1;
             }
             let key = format!(
                 "{:<12} {:<9} {:<10} {:<9} {:<10} {}",
                 s.when_to_stop,
-                if same { "same" } else if self_named { "self" } else { "other" },
-                if s.stop_delay > 0.0 { "delay" } else { "nodelay" },
+                if same {
+                    "same"
+                } else if self_named {
+                    "self"
+                } else {
+                    "other"
+                },
+                if s.stop_delay > 0.0 {
+                    "delay"
+                } else {
+                    "nodelay"
+                },
                 if stop_event { "stopevt" } else { "nostopevt" },
                 if known { "named" } else { "unknown" },
-                if s.stop_fx_name.trim().is_empty() { "empty" } else { "" },
+                if s.stop_fx_name.trim().is_empty() {
+                    "empty"
+                } else {
+                    ""
+                },
             );
             let ent = counts.entry(key).or_default();
             ent.0 += 1;

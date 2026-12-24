@@ -198,7 +198,9 @@ pub struct DecodedPropMaterial {
 /// using the exact [`MipPolicy`] and color-space linearity that [`Library::named`]
 /// applies on the main thread, deduplicating `(decoded_key(map), linear)` and
 /// warming `decoded_key` / `gpu_texture_key` on the calling thread.
-pub fn prebuild_prop_images(library: &swtor_world::materials::Library) -> Vec<((usize, bool), Image)> {
+pub fn prebuild_prop_images(
+    library: &swtor_world::materials::Library,
+) -> Vec<((usize, bool), Image)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut push = |map: &Arc<Decoded>, linear: bool, policy: MipPolicy| {
@@ -2295,9 +2297,15 @@ mod tests {
         // Exact bit-identity on uniform blocks and non-tie gradients (e.g. range 255, 70, 140).
         let exact_blocks: [[u8; 16]; 4] = [
             [128; 16],
-            [0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255],
-            [10, 20, 30, 40, 50, 60, 70, 80, 10, 20, 30, 40, 50, 60, 70, 80],
-            [255, 220, 180, 140, 100, 60, 20, 0, 15, 55, 95, 135, 175, 215, 250, 5],
+            [
+                0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255,
+            ],
+            [
+                10, 20, 30, 40, 50, 60, 70, 80, 10, 20, 30, 40, 50, 60, 70, 80,
+            ],
+            [
+                255, 220, 180, 140, 100, 60, 20, 0, 15, 55, 95, 135, 175, 215, 250, 5,
+            ],
         ];
         for block in &exact_blocks {
             assert_eq!(encode_bc4_block(block), ref_bc4_block(block));

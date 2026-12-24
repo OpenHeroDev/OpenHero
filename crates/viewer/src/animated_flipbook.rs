@@ -107,12 +107,7 @@ impl AnimatedFlipbookUniform {
                 f(fb.using_range_filter),
                 f(fb.is_alpha_blend),
             ),
-            hue_flags: Vec4::new(
-                f(has_hues),
-                f(fb.random_start_frame),
-                instance_seed,
-                0.0,
-            ),
+            hue_flags: Vec4::new(f(has_hues), f(fb.random_start_frame), instance_seed, 0.0),
             hue0: v4(h0),
             hue1: v4(h1),
             hue2: v4(h2),
@@ -417,7 +412,10 @@ mod tests {
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {
-            cache.set_shader(test_asset_id((idx + 1) as u128), Shader::from_wgsl(*src, *name));
+            cache.set_shader(
+                test_asset_id((idx + 1) as u128),
+                Shader::from_wgsl(*src, *name),
+            );
         }
 
         let id = test_asset_id(200);

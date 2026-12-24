@@ -5,9 +5,9 @@
 //! cargo run --release -p cli --example walk_from -- <area id> <x> <y> <z> <heading deg> [steps]
 
 use fmt_swtor::math::{Quat, V3};
-use swtor_world::collision::{Body, Collision, Motion};
 use swtor_story::placeables::{area_models_with_placeables, blocks_walking};
 use swtor_world::areas::Placed;
+use swtor_world::collision::{Body, Collision, Motion};
 
 fn collision(placed: &[&Placed], passable: &std::collections::HashSet<String>) -> Collision {
     let mut c = Collision::from_placed_refs_skipping(placed, passable);
@@ -17,7 +17,8 @@ fn collision(placed: &[&Placed], passable: &std::collections::HashSet<String>) -
     c
 }
 
-static TILES: std::sync::OnceLock<Vec<swtor_world::terrain::PlacedTile>> = std::sync::OnceLock::new();
+static TILES: std::sync::OnceLock<Vec<swtor_world::terrain::PlacedTile>> =
+    std::sync::OnceLock::new();
 
 fn walk(c: &Collision, start: V3, forward: V3, steps: usize) -> V3 {
     let body = Body::default();
@@ -59,17 +60,25 @@ fn main() {
     let walked: Vec<&Placed> = placed
         .iter()
         .filter(|p| blocks_walking(p))
-        .filter(|p| !swtor_world::areas::design_helper(&p.path) && !swtor_world::areas::fade_portal(&p.path))
+        .filter(|p| {
+            !swtor_world::areas::design_helper(&p.path) && !swtor_world::areas::fade_portal(&p.path)
+        })
         .filter(|p| {
             let l = p.path.to_ascii_lowercase();
-            !["phase", "barrier", "forcefield", "blocker", "story_gate"].iter().any(|w| l.contains(w))
+            !["phase", "barrier", "forcefield", "blocker", "story_gate"]
+                .iter()
+                .any(|w| l.contains(w))
         })
         .collect();
     let start = V3::new(p[0], p[1], p[2]);
     let forward = Quat::from_axis_degrees(V3::Y, heading).rotate(V3::new(0.0, 0.0, -1.0));
     let all = collision(&walked, &passable);
     let end = walk(&all, start, forward, steps);
-    println!("start {start:?} -> end {end:?} ({:.2} m of {:.2})", (end - start).length(), steps as f32 * 0.08);
+    println!(
+        "start {start:?} -> end {end:?} ({:.2} m of {:.2})",
+        (end - start).length(),
+        steps as f32 * 0.08
+    );
     let near: Vec<usize> = walked
         .iter()
         .enumerate()
@@ -80,13 +89,22 @@ fn main() {
         .map(|(i, _)| i)
         .collect();
     for i in near {
-        let rest: Vec<&Placed> = walked.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| *p).collect();
+        let rest: Vec<&Placed> = walked
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, p)| *p)
+            .collect();
         let c = collision(&rest, &passable);
         let e2 = walk(&c, start, forward, steps);
         if (e2 - end).length() > 0.5 {
             println!(
                 "removing [{}] {} at ({:.1},{:.1},{:.1}) -> end {e2:?}",
-                walked[i].room, walked[i].path, walked[i].position[0], walked[i].position[1], walked[i].position[2]
+                walked[i].room,
+                walked[i].path,
+                walked[i].position[0],
+                walked[i].position[1],
+                walked[i].position[2]
             );
         }
     }

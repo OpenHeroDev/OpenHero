@@ -36,9 +36,9 @@ pub mod factions;
 pub mod pop;
 pub mod progression;
 pub mod quests;
-pub mod route;
 pub mod reaction;
 pub mod resolve;
+pub mod route;
 pub mod stealth;
 pub mod tuning;
 
@@ -713,7 +713,8 @@ impl Guard {
                 a.stats.push((Stat::Defence(kind), self.defence));
             }
             if self.weapon_cut != 0 {
-                a.stats.push((Stat::KindDamageTaken(kind), -self.weapon_cut));
+                a.stats
+                    .push((Stat::KindDamageTaken(kind), -self.weapon_cut));
             }
         }
         if self.force_cut != 0 {
@@ -1946,7 +1947,13 @@ impl World {
                     || u.brain
                         .as_ref()
                         .is_some_and(|b| b.threat.iter().any(|&(tid, _)| tid == ally));
-                (u.id, u.alive(), u.engaged_by_player, self.is_player_unit(u), fighting)
+                (
+                    u.id,
+                    u.alive(),
+                    u.engaged_by_player,
+                    self.is_player_unit(u),
+                    fighting,
+                )
             };
             let _ = id;
             if alive && !is_player && !engaged && fighting_ally {
@@ -1970,11 +1977,7 @@ impl World {
             || def.stun > 0
             || def.slow.is_some()
             || def.debuff.is_some()
-            || (opposes_target
-                && def
-                    .auras
-                    .iter()
-                    .any(|u| !u.on_self && u.whom.is_none()));
+            || (opposes_target && def.auras.iter().any(|u| !u.on_self && u.whom.is_none()));
         let is_player_target = self.unit(target).is_some_and(|u| self.is_player_unit(u));
         if has_debuff
             && !is_player_target
@@ -2224,7 +2227,12 @@ impl World {
                 entered.push(u.id);
             }
             u.in_combat = eng;
-            if eng || !u.alive() || u.brain.is_some() || u.hostile || u.alignment != Alignment::Player {
+            if eng
+                || !u.alive()
+                || u.brain.is_some()
+                || u.hostile
+                || u.alignment != Alignment::Player
+            {
                 continue;
             }
             if now.saturating_sub(u.left_combat_at) < tuning::OUT_OF_COMBAT_DELAY_MS {
@@ -2352,9 +2360,8 @@ impl World {
     /// the unit is not rooted; otherwise crouches in portable cover in place.
     pub fn toggle_cover(&mut self, who: EntityId) {
         let now = self.now;
-        let Some((alive, was_in_cover, pos)) = self
-            .unit(who)
-            .map(|u| (u.alive(), u.in_cover, u.position))
+        let Some((alive, was_in_cover, pos)) =
+            self.unit(who).map(|u| (u.alive(), u.in_cover, u.position))
         else {
             return;
         };
@@ -2402,9 +2409,7 @@ impl World {
     /// Tells the world `who` entered or left cover: the event, and the
     /// unit's cover aura put on or taken off.
     fn cover_changed(&mut self, who: EntityId, in_cover: bool) {
-        if !in_cover
-            && let Some(u) = self.unit_mut(who)
-        {
+        if !in_cover && let Some(u) = self.unit_mut(who) {
             u.cover_point = None;
             u.cover_facing_deg = None;
         }
@@ -2697,8 +2702,13 @@ impl World {
                 }
                 _ => amount,
             };
-            let amount =
-                self.aura_scaled_damage(inst.source, inst.target, amount, inst.attack, inst.damage_type);
+            let amount = self.aura_scaled_damage(
+                inst.source,
+                inst.target,
+                amount,
+                inst.attack,
+                inst.damage_type,
+            );
             let amount = self.deflect(
                 inst.source,
                 inst.target,
@@ -2744,12 +2754,7 @@ impl World {
                 shielded,
                 absorbed,
             });
-            self.record_damage_threat(
-                inst.source,
-                inst.target,
-                amount,
-                inst.threat_multiplier,
-            );
+            self.record_damage_threat(inst.source, inst.target, amount, inst.threat_multiplier);
             self.leech(inst.source, inst.ability, amount, inst.lifesteal);
             if died {
                 self.falls(inst.target, inst.source);
@@ -2774,10 +2779,7 @@ impl World {
         if self.target_low_health(target) {
             sum += self.meta(by, ability, aura::MetaStat::DamageLowHealth);
         }
-        let tagged = |tag: i64| {
-            self.auras_on(target)
-                .any(|a| a.def.tags.contains(&tag))
-        };
+        let tagged = |tag: i64| self.auras_on(target).any(|a| a.def.tags.contains(&tag));
         if tagged(aura::TAG_DEBUFF_BLEED) {
             sum += self.meta(by, ability, aura::MetaStat::DamageVsBleeding);
         }
@@ -2842,8 +2844,7 @@ impl World {
         self.periodics.retain(|p| p.target != who);
         let mut removed = Vec::new();
         self.auras.retain(|a| {
-            let drop = a.target == who
-                && (!temporary_only || a.def.duration < aura::PERMANENT);
+            let drop = a.target == who && (!temporary_only || a.def.duration < aura::PERMANENT);
             if drop {
                 removed.push(a.clone());
                 false
@@ -2995,9 +2996,9 @@ impl World {
                     .map_or(0, |(_, t)| *t)
             };
             let (mine, theirs) = (of(by), of(current));
-            let pct = self
-                .unit(by)
-                .map_or(110, |a| ai::threat_switch_pct(dist2(u.position, a.position)));
+            let pct = self.unit(by).map_or(110, |a| {
+                ai::threat_switch_pct(dist2(u.position, a.position))
+            });
             (current != by && mine > theirs && mine * 100 < theirs * pct)
                 .then_some((current, theirs, mine))
         });
@@ -3017,13 +3018,19 @@ impl World {
             return;
         }
         let by_alignment = self.unit(by).map(|u| u.alignment);
-        let Some(by_alignment) = by_alignment else { return };
+        let Some(by_alignment) = by_alignment else {
+            return;
+        };
         // SWTOR: a heal makes half its healing in threat, shared evenly
         // between every enemy in combat, not given whole to each.
         let targets = &mut self.scratch.heal_threat_targets;
         targets.clear();
         for (idx, u) in self.units.iter().enumerate() {
-            if u.alive() && u.alignment.opposes(by_alignment) && u.target.is_some() && u.brain.is_some() {
+            if u.alive()
+                && u.alignment.opposes(by_alignment)
+                && u.target.is_some()
+                && u.brain.is_some()
+            {
                 targets.push(idx);
             }
         }
@@ -3130,9 +3137,7 @@ impl World {
             }
             Intent::Sprint(on) => {
                 if !self.rules.action {
-                    if !*on
-                        && let Some(u) = self.unit_mut(who)
-                    {
+                    if !*on && let Some(u) = self.unit_mut(who) {
                         u.action_sprinting = false;
                     }
                     return;
@@ -3315,12 +3320,21 @@ impl World {
             .map(|d| d.id)
             .collect();
         let now = self.now;
-        let on = |u: &aura::AuraUse| if u.on_self { who } else { target.unwrap_or(who) };
+        let on = |u: &aura::AuraUse| {
+            if u.on_self {
+                who
+            } else {
+                target.unwrap_or(who)
+            }
+        };
         let again = self.auras.iter().any(|a| {
             a.source == who
                 && a.ends > now
                 && a.def.from == def.id
-                && def.auras.iter().any(|u| u.aura.id == a.def.id && a.target == on(u))
+                && def
+                    .auras
+                    .iter()
+                    .any(|u| u.aura.id == a.def.id && a.target == on(u))
         });
         let mut cut = false;
         for a in &mut self.auras {
@@ -3346,8 +3360,7 @@ impl World {
         else {
             return false;
         };
-        d.flags.cast_while_moving
-            || self.meta(who, d.id, aura::MetaStat::CastWhileMoving) != 0
+        d.flags.cast_while_moving || self.meta(who, d.id, aura::MetaStat::CastWhileMoving) != 0
     }
 
     /// Whether `who` could use `ability` at all now, wherever it is aimed.
@@ -3529,8 +3542,7 @@ impl World {
             return true;
         }
         let bearing = dx.atan2(dy).to_degrees().rem_euclid(360.0);
-        let center =
-            (u.facing_deg as f32 + f32::from(def.target_arc_offset_deg)).rem_euclid(360.0);
+        let center = (u.facing_deg as f32 + f32::from(def.target_arc_offset_deg)).rem_euclid(360.0);
         let mut rel = (bearing - center).rem_euclid(360.0);
         if rel > 180.0 {
             rel -= 360.0;
@@ -3823,7 +3835,10 @@ impl World {
                 .iter()
                 .enumerate()
                 .filter(|&(j, d)| {
-                    j as u32 != idx && d.shared_timers.iter().any(|t| def.shared_timers.contains(t))
+                    j as u32 != idx
+                        && d.shared_timers
+                            .iter()
+                            .any(|t| def.shared_timers.contains(t))
                 })
                 .map(|(j, _)| j as u32)
                 .collect()
@@ -3934,7 +3949,11 @@ impl World {
             });
         }
         if matches!(def.activation, Some(Activation::Channel { .. })) {
-            for u in def.auras.iter().filter(|u| u.aura.channel_bound && u.on_self) {
+            for u in def
+                .auras
+                .iter()
+                .filter(|u| u.aura.channel_bound && u.on_self)
+            {
                 self.apply_aura(who, who, &u.aura);
             }
         }
@@ -3942,7 +3961,8 @@ impl World {
             if self.rules.action && World::is_action_melee_cleave(&def, aim) {
                 if let Aim::Facing(dir) = aim {
                     let reach = self.reach_of(who, &def);
-                    let (targets, count) = self.melee_cleave_targets(who, reach, def.min_range, dir);
+                    let (targets, count) =
+                        self.melee_cleave_targets(who, reach, def.min_range, dir);
                     if count == 0 {
                         self.land_inner_scaled(who, &def, None, true, 100);
                     } else {
@@ -4406,7 +4426,10 @@ impl World {
                 );
                 (amt, true)
             } else if def.damage > 0 {
-                (self.unit(by).map_or(def.damage, |u| u.damage_of(def)), false)
+                (
+                    self.unit(by).map_or(def.damage, |u| u.damage_of(def)),
+                    false,
+                )
             } else if let Some(t) = def.auras.iter().find_map(|u| u.aura.tick) {
                 (t.amount, t.heal)
             } else {
@@ -4661,12 +4684,22 @@ impl World {
     /// The amount of `def`'s follow-up `i` (fixed at `fixed`) for `by` now:
     /// worked out from its formula as [`World::strike_amount`] does, or
     /// scaled as the unit's own first-hit amount is to the ability's.
-    fn follow_up_amount(&mut self, by: EntityId, def: &AbilityDef, i: usize, fixed: Centi) -> Centi {
+    fn follow_up_amount(
+        &mut self,
+        by: EntityId,
+        def: &AbilityDef,
+        i: usize,
+        fixed: Centi,
+    ) -> Centi {
         let Some(idx) = self.unit_idx(by) else {
             return fixed;
         };
         let u = &self.units[idx];
-        let own = u.own_damage.iter().find(|(id, _)| *id == def.id).map(|(_, a)| *a);
+        let own = u
+            .own_damage
+            .iter()
+            .find(|(id, _)| *id == def.id)
+            .map(|(_, a)| *a);
         match (own, def.follow_up_formulas.get(i)) {
             (None, Some(f)) => {
                 let f = *f;
@@ -5071,8 +5104,9 @@ impl World {
                     } else {
                         // Guard Break: insufficient class resource drops block and blow lands unblocked.
                         tu.blocking = false;
-                        tu.action_regen_delay_until =
-                            tu.action_regen_delay_until.max(now + action::ACTION_REGEN_DELAY_MS);
+                        tu.action_regen_delay_until = tu
+                            .action_regen_delay_until
+                            .max(now + action::ACTION_REGEN_DELAY_MS);
                         false
                     }
                 };
@@ -5474,7 +5508,10 @@ impl World {
     /// interrupt's record refuses.
     pub fn interrupt_immune(&self, t: EntityId, def: &AbilityDef) -> bool {
         self.auras_on(t).any(|a| {
-            a.def.immune_tags.iter().any(|g| def.interrupt_tags.contains(g))
+            a.def
+                .immune_tags
+                .iter()
+                .any(|g| def.interrupt_tags.contains(g))
                 || a.def.tags.iter().any(|g| def.interrupt_unless.contains(g))
         })
     }
@@ -5535,9 +5572,9 @@ impl World {
                 eat(u.action_regen_delay_until as i64);
                 eat(u.block_cost_cd_until as i64);
                 eat(u.block_started_at as i64);
-                eat(u.dodge.map_or(-1, |d| {
-                    (d.end as i64) ^ (i64::from(d.moved_cm) << 20)
-                }));
+                eat(u
+                    .dodge
+                    .map_or(-1, |d| (d.end as i64) ^ (i64::from(d.moved_cm) << 20)));
                 eat(u.dodge_iframes_until as i64);
                 eat(u.slow_immune_until as i64);
                 eat(i64::from(u.dodge_fatigue_stacks));
@@ -5725,8 +5762,14 @@ mod avoided_tests {
 
     #[test]
     fn a_blade_picks_the_kind_of_defence() {
-        assert_eq!(Avoided::by(Blade::Lightsaber, Attack::Melee), Avoided::Parry);
-        assert_eq!(Avoided::by(Blade::Lightsaber, Attack::Ranged), Avoided::Deflect);
+        assert_eq!(
+            Avoided::by(Blade::Lightsaber, Attack::Melee),
+            Avoided::Parry
+        );
+        assert_eq!(
+            Avoided::by(Blade::Lightsaber, Attack::Ranged),
+            Avoided::Deflect
+        );
         assert_eq!(Avoided::by(Blade::Melee, Attack::Melee), Avoided::Parry);
         assert_eq!(Avoided::by(Blade::Melee, Attack::Ranged), Avoided::Dodge);
         assert_eq!(Avoided::by(Blade::None, Attack::Melee), Avoided::Dodge);
@@ -6355,9 +6398,7 @@ mod ground_zone_tests {
             },
         )]);
         assert!(
-            !w.events
-                .iter()
-                .any(|e| matches!(e, Event::Whiffed { .. })),
+            !w.events.iter().any(|e| matches!(e, Event::Whiffed { .. })),
             "PersistentGround must not emit Whiffed when cast on empty ground"
         );
         assert_eq!(w.ground_zones.len(), 1);

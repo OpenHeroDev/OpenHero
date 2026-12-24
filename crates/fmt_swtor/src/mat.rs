@@ -520,7 +520,9 @@ impl Material {
 
     /// `AtlasHead` normal detail smoothing factor (`skinDetailSmoothing`).
     pub fn skin_detail_smoothing(&self) -> f32 {
-        self.float("skinDetailSmoothing").unwrap_or(0.0).clamp(0.0, 1.0)
+        self.float("skinDetailSmoothing")
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
     }
 
     /// `UberHueable` primary hue tint (`hue1`).
@@ -542,9 +544,7 @@ impl Material {
     pub fn scrolling_uv_speed(&self) -> [f32; 2] {
         self.uv_pair("animTexUVScrollSpeed0")
             .or_else(|| self.uv_pair("animTexUVScrollSpeed1"))
-            .or_else(|| {
-                self.vector::<2>("scrollingOffsetParams", 0.0)
-            })
+            .or_else(|| self.vector::<2>("scrollingOffsetParams", 0.0))
             .unwrap_or([0.0, 0.0])
     }
 
@@ -649,8 +649,12 @@ impl Material {
                 .vector::<4>(&format!("Layer{idx}TintDistortionStrength"), 0.0)
                 .unwrap_or([1.0, 1.0, 1.0, 0.0]),
             tint_only: self.flag(&format!("Layer{idx}TintOnly")).unwrap_or(false),
-            alpha_invert: self.flag(&format!("Layer{idx}AlphaInvert")).unwrap_or(false),
-            ignore_alpha: self.flag(&format!("Layer{idx}IgnoreAlpha")).unwrap_or(false),
+            alpha_invert: self
+                .flag(&format!("Layer{idx}AlphaInvert"))
+                .unwrap_or(false),
+            ignore_alpha: self
+                .flag(&format!("Layer{idx}IgnoreAlpha"))
+                .unwrap_or(false),
         };
         let mut bloom = self
             .vector::<2>("BloomMaterialParams", 0.0)
@@ -674,7 +678,9 @@ impl Material {
             layer3_tile: self.vector::<4>("Layer3Tile", 1.0).unwrap_or([1.0; 4]),
             distortion_enable: self.flag("DistortionEnable").unwrap_or(false),
             distortion_pan: self.vector::<4>("DistortionPan", 0.0).unwrap_or([0.0; 4]),
-            distortion_rot: self.vector::<4>("DistortionRot", 0.0).unwrap_or([0.5, 0.5, 0.0, 0.0]),
+            distortion_rot: self
+                .vector::<4>("DistortionRot", 0.0)
+                .unwrap_or([0.5, 0.5, 0.0, 0.0]),
             projection_modes: self
                 .vector::<4>("TextureProjectionModes", 1.0)
                 .unwrap_or([1.0; 4]),
@@ -685,7 +691,9 @@ impl Material {
             fresnel_params: self
                 .vector::<4>("FresnelParams", 0.0)
                 .unwrap_or([0.0, 1.0, 1.0, 0.0]),
-            fresnel_blend_modes: self.vector::<4>("FresnelBlendModes", 0.0).unwrap_or([0.0; 4]),
+            fresnel_blend_modes: self
+                .vector::<4>("FresnelBlendModes", 0.0)
+                .unwrap_or([0.0; 4]),
             fresnel_hue0: self.vector::<4>("animFresnelHue0", 1.0).unwrap_or([1.0; 4]),
             fresnel_hue1: self.vector::<4>("animFresnelHue1", 1.0).unwrap_or([1.0; 4]),
             diffuse_alpha_max: self.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
@@ -779,8 +787,7 @@ impl Material {
         ]) {
             return None;
         }
-        let is_alpha_blend =
-            self.is(&["AnimatedUVAlphaBlend", "AnimatedUVAlphaBlendHueable"]);
+        let is_alpha_blend = self.is(&["AnimatedUVAlphaBlend", "AnimatedUVAlphaBlendHueable"]);
         let is_hueable = self.is(&["AnimatedUVHueable", "AnimatedUVAlphaBlendHueable"]);
         let layer1 = full_path(self.texture("AnimatedTexture1")?);
         let scroll = |n: usize| {
@@ -1846,7 +1853,10 @@ mod tests {
         let vfx = m.anim_vfx().expect("anim_vfx");
         assert!(vfx.is_alpha_blend);
         assert!(!vfx.is_hueable);
-        assert_eq!(vfx.rotation_map1.as_deref(), Some("resources/art/fx/tex/rot.dds"));
+        assert_eq!(
+            vfx.rotation_map1.as_deref(),
+            Some("resources/art/fx/tex/rot.dds")
+        );
         assert_eq!(vfx.layer1_tile, [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(vfx.layer3_tile, [5.0, 6.0, 7.0, 8.0]);
         assert_eq!(vfx.layer_blend_modes, [2.0, 1.0, 4.0, 0.0]);
@@ -1882,7 +1892,10 @@ mod tests {
         let fb = fb_mat.anim_flipbook().expect("anim_flipbook");
         assert!(!fb.is_alpha_blend);
         assert!(fb.is_hueable);
-        assert_eq!(fb.diffuse_map.as_deref(), Some("resources/art/fx/tex/atlas.dds"));
+        assert_eq!(
+            fb.diffuse_map.as_deref(),
+            Some("resources/art/fx/tex/atlas.dds")
+        );
         assert_eq!(fb.params, [4.0, 4.0, 0.0, 12.0]);
         assert!(fb.cross_fade_blend);
         assert_eq!(fb.start_frame, 2.0);
@@ -1920,9 +1933,15 @@ mod tests {
         let hues = layers.particle_hues.expect("particle_hues");
         assert_eq!(hues[1], [0.2, 0.4, 0.8, 0.5]);
 
-        let uv_hue = Material::read("<Material><Derived>AnimatedUVHueable</Derived><AlphaMode>Test</AlphaMode></Material>").unwrap();
+        let uv_hue = Material::read(
+            "<Material><Derived>AnimatedUVHueable</Derived><AlphaMode>Test</AlphaMode></Material>",
+        )
+        .unwrap();
         assert!(uv_hue.additive());
-        let uv_none = Material::read("<Material><Derived>AnimatedUV</Derived><AlphaMode>None</AlphaMode></Material>").unwrap();
+        let uv_none = Material::read(
+            "<Material><Derived>AnimatedUV</Derived><AlphaMode>None</AlphaMode></Material>",
+        )
+        .unwrap();
         assert!(!uv_none.additive());
     }
 }

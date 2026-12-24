@@ -30,11 +30,7 @@ pub(crate) fn drain_level_ups() -> Vec<LevelUp> {
 }
 
 /// Level-up `.fxspec` candidates tried in order on the player entity.
-const LEVEL_UP_FX_CANDIDATES: [&str; 3] = [
-    "player/level_up",
-    "character/level_up",
-    "level_up",
-];
+const LEVEL_UP_FX_CANDIDATES: [&str; 3] = ["player/level_up", "character/level_up", "level_up"];
 
 /// Interface sound cue played when the player gains a level.
 const LEVEL_UP_SOUND: &str = "Play_gui_interface_next_level_unlock_shimmer";
@@ -54,11 +50,7 @@ static ABILITY_UNLOCKS: Mutex<AbilityUnlockState> = Mutex::new(AbilityUnlockStat
 
 /// Credit fee charged by a class trainer to learn an ability at `level`.
 pub(crate) fn training_fee(level: u8) -> u32 {
-    if level <= 1 {
-        0
-    } else {
-        u32::from(level) * 25
-    }
+    if level <= 1 { 0 } else { u32::from(level) * 25 }
 }
 
 /// Evaluates `abilities` (`(id, name, unlock_level)`) against `g.player_level`.
@@ -215,10 +207,8 @@ pub(crate) fn persist_alignment_points(char_id: &str, light_points: i64, dark_po
     let Some(dir) = input::settings_dir() else {
         return;
     };
-    let mut profile =
-        swtor_world::save::SaveProfile::load(&dir, char_id).unwrap_or_else(|| {
-            swtor_world::save::SaveProfile::new(char_id, "jedi_knight", "Hero")
-        });
+    let mut profile = swtor_world::save::SaveProfile::load(&dir, char_id)
+        .unwrap_or_else(|| swtor_world::save::SaveProfile::new(char_id, "jedi_knight", "Hero"));
     if profile.light_points == light_points && profile.dark_points == dark_points {
         return;
     }
@@ -357,9 +347,19 @@ pub(crate) fn load_toon_progress(
             .bar
             .iter()
             .enumerate()
-            .map(|(i, id)| (*id, format!("ability_{}", id.0), (i as u8).saturating_add(1).min(80)))
+            .map(|(i, id)| {
+                (
+                    *id,
+                    format!("ability_{}", id.0),
+                    (i as u8).saturating_add(1).min(80),
+                )
+            })
             .collect();
-        sync_abilities_for_level(&mut game, &bar_entries, crate::config::require_class_trainer());
+        sync_abilities_for_level(
+            &mut game,
+            &bar_entries,
+            crate::config::require_class_trainer(),
+        );
         if let Some(install) = shared_install.as_deref() {
             let resolved = level_up_fx.get_or_insert_with(|| {
                 LEVEL_UP_FX_CANDIDATES
@@ -377,7 +377,12 @@ pub(crate) fn load_toon_progress(
     }
     let is_resting = game.player_is_resting;
     let needed = game.player_xp_needed;
-    accumulate_rested_xp(&mut game.player_rested_xp, needed, time.delta_secs(), is_resting);
+    accumulate_rested_xp(
+        &mut game.player_rested_xp,
+        needed,
+        time.delta_secs(),
+        is_resting,
+    );
     if *level_of == game.player_level && game.player_xp_needed != 0 {
         return;
     }
@@ -443,11 +448,10 @@ mod tests {
         assert_eq!(g.player_level, 2);
         assert_eq!(g.player_xp, 150);
         assert_eq!(g.player_xp_needed, 200);
-        assert!(
-            g.world
-                .events
-                .contains(&sim::Event::LevelUp { who: PLAYER, level: 2 })
-        );
+        assert!(g.world.events.contains(&sim::Event::LevelUp {
+            who: PLAYER,
+            level: 2
+        }));
         assert_eq!(drain_level_ups(), vec![LevelUp { level: 2 }]);
         let updated = g.world.unit(PLAYER).expect("player unit");
         assert_eq!(updated.level, 2);
@@ -462,8 +466,16 @@ mod tests {
         g.player_level = 4;
         let abilities = vec![
             (play::AbilityId(1001), "abl.jedi_knight.slash".into(), 1),
-            (play::AbilityId(1002), "abl.jedi_knight.force_leap".into(), 2),
-            (play::AbilityId(1003), "abl.jedi_knight.blade_storm".into(), 10),
+            (
+                play::AbilityId(1002),
+                "abl.jedi_knight.force_leap".into(),
+                2,
+            ),
+            (
+                play::AbilityId(1003),
+                "abl.jedi_knight.blade_storm".into(),
+                10,
+            ),
         ];
 
         // Auto-grant mode unlocks level 1 and 2 abilities immediately.

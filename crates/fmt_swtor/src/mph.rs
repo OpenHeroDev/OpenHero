@@ -338,7 +338,17 @@ impl Network {
                         .get(*default)
                         .or(children.first())
                         .ok_or(WalkError::Broken(id))?;
-                    eval_node(net, graph, child, weight, additive, depth + 1, inputs, pick, out)
+                    eval_node(
+                        net,
+                        graph,
+                        child,
+                        weight,
+                        additive,
+                        depth + 1,
+                        inputs,
+                        pick,
+                        out,
+                    )
                 }
                 Node::Switch {
                     input,
@@ -376,7 +386,9 @@ impl Network {
                     if children.is_empty() {
                         return Err(WalkError::Broken(id));
                     }
-                    let v = graph.value(*input, inputs).ok_or(WalkError::Broken(*input))?;
+                    let v = graph
+                        .value(*input, inputs)
+                        .ok_or(WalkError::Broken(*input))?;
                     let mut sorted = children.clone();
                     sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
                     if sorted.len() == 1 || v <= sorted[0].1 {
@@ -512,17 +524,16 @@ impl Network {
                     }
                 }
                 Node::Control { .. } | Node::Operator { .. } => Err(WalkError::Broken(id)),
-                Node::Other(kind) => Err(WalkError::Unread { node: id, kind: *kind }),
+                Node::Other(kind) => Err(WalkError::Unread {
+                    node: id,
+                    kind: *kind,
+                }),
             }
         }
 
         let mut clips = Vec::new();
         eval_node(self, graph, start, 1.0, false, 0, inputs, pick, &mut clips)?;
-        let base_sum: f32 = clips
-            .iter()
-            .filter(|c| !c.additive)
-            .map(|c| c.weight)
-            .sum();
+        let base_sum: f32 = clips.iter().filter(|c| !c.additive).map(|c| c.weight).sum();
         if base_sum > 1e-5 {
             for c in clips.iter_mut().filter(|c| !c.additive) {
                 c.weight /= base_sum;
@@ -1292,10 +1303,8 @@ mod tests {
 
         // Name table: (0, "ControlParameters|MoveSpeed"), (5, "Combat|Locomotion")
         let names_off = buf.len();
-        let entries: [(u32, &str); 2] = [
-            (0, "ControlParameters|MoveSpeed"),
-            (5, "Combat|Locomotion"),
-        ];
+        let entries: [(u32, &str); 2] =
+            [(0, "ControlParameters|MoveSpeed"), (5, "Combat|Locomotion")];
         buf.resize(names_off + 32, 0);
         put_u32(&mut buf, names_off, entries.len() as u32);
         let ids_rel = 32usize;

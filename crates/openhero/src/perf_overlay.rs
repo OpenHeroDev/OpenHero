@@ -121,7 +121,9 @@ pub(crate) fn update_perf_overlay(
     }
 
     let now = time.elapsed_secs_f64();
-    if state.gpu_task.is_none() && (state.last_gpu_poll_secs == 0.0 || now - state.last_gpu_poll_secs >= 1.0) {
+    if state.gpu_task.is_none()
+        && (state.last_gpu_poll_secs == 0.0 || now - state.last_gpu_poll_secs >= 1.0)
+    {
         state.last_gpu_poll_secs = now;
         state.gpu_task = Some(AsyncComputeTaskPool::get().spawn(async { sample_gpu() }));
     }

@@ -110,7 +110,11 @@ pub(super) fn design(character: bool) -> Vec2 {
 /// The frame never leaves the stage.
 pub(super) fn frame_size(character: bool, stage: Vec2) -> Vec2 {
     use super::{CHARACTER_ID, INVENTORY_ID};
-    let id = if character { CHARACTER_ID } else { INVENTORY_ID };
+    let id = if character {
+        CHARACTER_ID
+    } else {
+        INVENTORY_ID
+    };
     let [left, top, right, bottom] = super::super::docks::insets(id);
     let strip = if character { STRIP } else { 0.0 };
     let border = Vec2::new(left + right, top + strip + bottom);

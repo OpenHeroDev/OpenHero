@@ -93,8 +93,14 @@ impl CutscenePreloadState {
 
 /// Each sound's place in a bank, the first names in it, and the bank's bytes
 /// when it is a shared one, which the talk does not hold.
-type BankIndexResult =
-    Result<(std::collections::HashMap<String, (usize, usize)>, Vec<String>, Vec<u8>), ()>;
+type BankIndexResult = Result<
+    (
+        std::collections::HashMap<String, (usize, usize)>,
+        Vec<String>,
+        Vec<u8>,
+    ),
+    (),
+>;
 
 /// Cached `.acb` voice-bank lookup table and in-flight background WEM->Ogg
 /// decode task for the active conversation.
@@ -837,7 +843,11 @@ pub fn speak(
                     index.insert(s.name.to_string(), (offset, s.bytes.len()));
                 }
                 drop(sounds);
-                let kept = if shared.is_some() { bank_bytes } else { Vec::new() };
+                let kept = if shared.is_some() {
+                    bank_bytes
+                } else {
+                    Vec::new()
+                };
                 Ok((index, samples, kept))
             });
             voice_decode.pending_index = Some((wanted_key, task));
@@ -985,7 +995,9 @@ fn scene_sound(event: &str, stop: bool) -> viewer_bodies::fx::AttenuatedSoundEve
 /// A sound dummy that a cutscene plays on no actor and no mark. Its sounds
 /// play without a position, as the scene's own sound commands do, so they
 /// are heard wherever the camera is.
-fn unplaced_sound(mut spec: swtor_combat_data::fx::ResolvedFx) -> swtor_combat_data::fx::ResolvedFx {
+fn unplaced_sound(
+    mut spec: swtor_combat_data::fx::ResolvedFx,
+) -> swtor_combat_data::fx::ResolvedFx {
     for sound in &mut spec.sounds {
         sound.is_3d = false;
     }
@@ -1339,9 +1351,7 @@ pub fn film(
                 let existing = actors
                     .iter()
                     .find(|(_, body, _, _, _)| {
-                        body.spawner
-                            .as_deref()
-                            .is_some_and(|s| norm(s) == short)
+                        body.spawner.as_deref().is_some_and(|s| norm(s) == short)
                     })
                     .map(|(e, _, _, _, _)| e);
                 if let Some(ent) = existing {
@@ -1400,12 +1410,14 @@ pub fn film(
                     body.spawner
                         .as_deref()
                         .is_some_and(|s| norm(s) == short || norm(s).contains(&short))
-                }) || preload.companion_fqns.iter().flatten().any(|c| {
-                    norm(c.rsplit('.').next().unwrap_or(c)) == short
-                }) || g
-                    .npcs
+                }) || preload
+                    .companion_fqns
                     .iter()
-                    .any(|n| norm(&n.name).contains(&short) && near(n.position));
+                    .flatten()
+                    .any(|c| norm(c.rsplit('.').next().unwrap_or(c)) == short)
+                    || g.npcs
+                        .iter()
+                        .any(|n| norm(&n.name).contains(&short) && near(n.position));
                 // The caller's projection is its own copy, whether or not its
                 // body stands somewhere in the area.
                 if already_present && caller_short.is_none() {
@@ -1792,10 +1804,8 @@ pub fn film(
                     match done.holo_stage {
                         Some((name, stage)) => {
                             director.stage_personal_holocall(&name, stage, caller);
-                            g.log.push(format!(
-                                "cutscene holocall: on {name} ({})",
-                                done.holo_body
-                            ));
+                            g.log
+                                .push(format!("cutscene holocall: on {name} ({})", done.holo_body));
                         }
                         None if !done.holo_want.is_empty() => {
                             warn!("holocall: no personal holocom stage {}", done.holo_want);
@@ -1815,8 +1825,7 @@ pub fn film(
                             s.split_once('.').map_or(s.clone(), |(_, t)| t.to_string())
                         };
                         let record = tail(fqn);
-                        let same =
-                            |p: &&swtor_story::cutscene::PlacedStage| tail(&p.fqn) == record;
+                        let same = |p: &&swtor_story::cutscene::PlacedStage| tail(&p.fqn) == record;
                         let exact = props.0.iter().any(|p| same(&p));
                         let matching = props.0.iter().filter(|p| {
                             if exact {
@@ -1980,18 +1989,24 @@ pub fn film(
             if node.speaker.is_none() {
                 if let Some((bt, female)) = &player_bt
                     && !face_preload.missing_fxa.contains(bt)
-                    && !face_preload
-                        .lines
-                        .contains_key(&(conv.clone(), line_node, bt.clone(), *female))
+                    && !face_preload.lines.contains_key(&(
+                        conv.clone(),
+                        line_node,
+                        bt.clone(),
+                        *female,
+                    ))
                 {
                     face_jobs.push((conv, line_node, bt.clone(), t.class.clone(), *female));
                 }
             } else {
                 for bt in &npc_bts {
                     if !face_preload.missing_fxa.contains(bt)
-                        && !face_preload
-                            .lines
-                            .contains_key(&(conv.clone(), line_node, bt.clone(), false))
+                        && !face_preload.lines.contains_key(&(
+                            conv.clone(),
+                            line_node,
+                            bt.clone(),
+                            false,
+                        ))
                     {
                         face_jobs.push((
                             conv.clone(),
@@ -2004,16 +2019,15 @@ pub fn film(
                 }
             }
         }
-        let reach_fqns: Vec<String> = reachable_cast(
-            &t.walk.conversation,
-            node_ids,
-            &t.speaker_fqns,
-        )
-        .into_iter()
-        .collect();
+        let reach_fqns: Vec<String> =
+            reachable_cast(&t.walk.conversation, node_ids, &t.speaker_fqns)
+                .into_iter()
+                .collect();
         if !gesture_jobs.is_empty() || !face_jobs.is_empty() || !reach_fqns.is_empty() {
             let install_arc = std::sync::Arc::clone(&area.install);
-            let cat_arc = shared_catalog.as_deref().map(|c| std::sync::Arc::clone(&c.0));
+            let cat_arc = shared_catalog
+                .as_deref()
+                .map(|c| std::sync::Arc::clone(&c.0));
             let conv_name = t.name.clone();
             let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                 if let Some(cat) = cat_arc.as_deref() {
@@ -2225,9 +2239,15 @@ pub fn film(
                 })
                 .map(|(e, _, _, _, _)| e),
             swtor_story::cutscene::ActorTarget::PrimaryNpc => primary,
-            swtor_story::cutscene::ActorTarget::Companion(slot) => slot
-                .checked_sub(1)
-                .and_then(|idx| preload.companion_entities.get(idx as usize).copied().flatten()),
+            swtor_story::cutscene::ActorTarget::Companion(slot) => {
+                slot.checked_sub(1).and_then(|idx| {
+                    preload
+                        .companion_entities
+                        .get(idx as usize)
+                        .copied()
+                        .flatten()
+                })
+            }
             swtor_story::cutscene::ActorTarget::Party(_) => None,
             swtor_story::cutscene::ActorTarget::CastNpc(fqn) => {
                 let norm = |s: &str| -> String {

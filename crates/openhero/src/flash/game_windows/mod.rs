@@ -88,10 +88,17 @@ fn fit(o: &mut Overlay, win: Win, title: &str) {
     let room = (stage - size).max(Vec2::ZERO);
     let moved = spec.anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment;
     let anchor = if moved {
-        MenuAnchor::top_left(spec.anchor.x.clamp(0.0, room.x), spec.anchor.y.clamp(0.0, room.y))
+        MenuAnchor::top_left(
+            spec.anchor.x.clamp(0.0, room.x),
+            spec.anchor.y.clamp(0.0, room.y),
+        )
     } else {
         // The vendor stands left of the middle, where the bag opens.
-        let aside = if win == Win::Vendor { layout::ASIDE } else { 0.0 };
+        let aside = if win == Win::Vendor {
+            layout::ASIDE
+        } else {
+            0.0
+        };
         MenuAnchor::centered(-aside.min(room.x * 0.5), 0.0)
     };
     if spec.size == size.to_array()
@@ -503,8 +510,7 @@ pub(super) fn update(
         }
     }
     let any = Win::ALL.into_iter().any(|w| shows(o, w));
-    let (Some(install), Ok(window), true) =
-        (facts.install.as_deref(), hands.windows.single(), any)
+    let (Some(install), Ok(window), true) = (facts.install.as_deref(), hands.windows.single(), any)
     else {
         for (_, mut shown, _) in &mut nodes.roots {
             shown.set_if_neq(Visibility::Hidden);
@@ -601,8 +607,8 @@ pub(super) fn update(
         }
         if let (Some((_, Part(win, act))), Some(at)) = (hovered, cursor) {
             o.windows.set_focused(win.id(), true);
-            state.pressed = icon_of(act, &vendor, &facts.feed.bar)
-                .map(|icon| (Drag { act, icon }, at));
+            state.pressed =
+                icon_of(act, &vendor, &facts.feed.bar).map(|icon| (Drag { act, icon }, at));
             if act == Act::Track {
                 state.tracking = Some(win);
             }
@@ -654,7 +660,13 @@ pub(super) fn update(
                 Drop::Hud => sheet.drop_on_hud(o),
                 Drop::Nowhere => send(o, "cmdDragIconClear", vec![]),
             }
-        } else if let Some((Drag { act: act @ Act::Ability(_), .. }, _)) = pressed
+        } else if let Some((
+            Drag {
+                act: act @ Act::Ability(_),
+                ..
+            },
+            _,
+        )) = pressed
             && hot == Some(act)
         {
             use_row(act, false, o);
@@ -706,8 +718,7 @@ pub(super) fn update(
         .chain(abilities.iter().map(|s| &s.ability.icon))
     {
         if !icon.is_empty() && !state.icons.contains_key(icon) {
-            let picture =
-                super::wardrobe_ui::load_icon(&install.0, icon).map(|i| images.add(i));
+            let picture = super::wardrobe_ui::load_icon(&install.0, icon).map(|i| images.add(i));
             state.icons.insert(icon.clone(), picture);
         }
     }
@@ -762,9 +773,7 @@ pub(super) fn update(
         .copied()
         .unwrap_or(1.0);
     let tip = (state.drag.is_none() && !hands.mouse.pressed(left))
-        .then(|| {
-            hot.and_then(|act| draw::tip(act, &abilities, &vendor, &facts.inventory))
-        })
+        .then(|| hot.and_then(|act| draw::tip(act, &abilities, &vendor, &facts.inventory)))
         .flatten();
     if state.tip.as_ref().map(|t| &t.0) != tip.as_ref() {
         if let Some((_, entity)) = state.tip.take() {

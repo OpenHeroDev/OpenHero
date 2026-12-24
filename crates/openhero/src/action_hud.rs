@@ -83,10 +83,7 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
 
     let opacity = g.menu.gameplay.action_reticle_opacity.clamp(0.1, 1.0);
     let me = g.world.unit(PLAYER);
-    let reach_cm = g
-        .world
-        .ability(g.basic)
-        .map_or(400, |d| d.range.max(400)) as f32;
+    let reach_cm = g.world.ability(g.basic).map_or(400, |d| d.range.max(400)) as f32;
 
     let mut allegiance = ReticleAllegiance::Empty;
     if let Some(pick) = hovered() {
@@ -114,7 +111,10 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
                 allegiance = ReticleAllegiance::Interactable;
             }
             Pick::Npc(i) => {
-                let foe = g.npcs.get(i).is_some_and(|n| crate::combat_input::is_unarmed_foe(g, n));
+                let foe = g
+                    .npcs
+                    .get(i)
+                    .is_some_and(|n| crate::combat_input::is_unarmed_foe(g, n));
                 allegiance = if foe {
                     ReticleAllegiance::HostileOutOfRange
                 } else {
@@ -278,11 +278,7 @@ pub(crate) fn ooc_fade_target(
     } else {
         res >= max_res
     };
-    if hp_full && res_full {
-        0.18
-    } else {
-        1.0
-    }
+    if hp_full && res_full { 0.18 } else { 1.0 }
 }
 
 /// Projects a world bearing (radians, sim yaw convention where 0 is +Y / North
@@ -898,8 +894,18 @@ fn update_reticle_and_prompt(
         Query<&mut Visibility, With<ActionReticleRoot>>,
         Query<&mut Visibility, With<InteractPromptRoot>>,
         Query<(&mut BackgroundColor, &mut Visibility), With<ReticleDot>>,
-        Query<(&ReticleTick, &mut Node, &mut BackgroundColor, &mut Visibility)>,
-        Query<(&ReticleBracket, &mut Node, &mut BorderColor, &mut Visibility)>,
+        Query<(
+            &ReticleTick,
+            &mut Node,
+            &mut BackgroundColor,
+            &mut Visibility,
+        )>,
+        Query<(
+            &ReticleBracket,
+            &mut Node,
+            &mut BorderColor,
+            &mut Visibility,
+        )>,
         Query<&mut Visibility, With<ReticleFocusDiamond>>,
         Query<(&mut Node, &mut BorderColor, &mut Visibility), With<ReticleChargeRing>>,
         Query<(&mut Node, &mut BorderColor, &mut Visibility), With<ReticleStealthEye>>,
@@ -1026,21 +1032,15 @@ fn update_reticle_and_prompt(
         if let Ok((mut node, mut border, mut vis)) = vis_set.p7().single_mut() {
             if let Some(eye) = rs.stealth_eye {
                 let (h, col, glyph) = match eye {
-                    StealthEyeState::Hidden => (
-                        8.0,
-                        Color::srgba(0.80, 0.88, 1.0, rs.opacity),
-                        "---",
-                    ),
-                    StealthEyeState::Suspicious => (
-                        16.0,
-                        Color::srgba(1.0, 0.78, 0.22, rs.opacity),
-                        "< o >",
-                    ),
-                    StealthEyeState::Detected => (
-                        22.0,
-                        Color::srgba(1.0, 0.22, 0.18, rs.opacity),
-                        "< (O) >",
-                    ),
+                    StealthEyeState::Hidden => {
+                        (8.0, Color::srgba(0.80, 0.88, 1.0, rs.opacity), "---")
+                    }
+                    StealthEyeState::Suspicious => {
+                        (16.0, Color::srgba(1.0, 0.78, 0.22, rs.opacity), "< o >")
+                    }
+                    StealthEyeState::Detected => {
+                        (22.0, Color::srgba(1.0, 0.22, 0.18, rs.opacity), "< (O) >")
+                    }
                 };
                 node.height = Val::Px(h);
                 node.top = Val::Px(-h * 0.5);
@@ -1301,7 +1301,13 @@ fn update_compass(
         (Without<CompassRoot>, Without<CompassMarker>),
     >,
     mut markers: Query<
-        (&CompassMarker, &mut Node, &mut Text, &mut TextColor, &mut Visibility),
+        (
+            &CompassMarker,
+            &mut Node,
+            &mut Text,
+            &mut TextColor,
+            &mut Visibility,
+        ),
         (Without<CompassRoot>, Without<CompassCardinal>),
     >,
 ) {

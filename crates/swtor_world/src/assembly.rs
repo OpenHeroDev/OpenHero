@@ -231,7 +231,12 @@ pub struct ResolvedOutfit {
 
 /// Normalize user/URL origin aliases into canonical `chrBackgroundTablePrototype` origin keys.
 pub fn normalize_origin(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
         "jedi_consular" | "consular" | "jedi_wizard" | "sage" | "shadow" => "jedi_wizard",
         "jedi_knight" | "knight" | "guardian" | "sentinel" => "jedi_knight",
         "smuggler" | "scoundrel" | "gunslinger" => "smuggler",
@@ -398,10 +403,7 @@ pub fn assemble_outfit(
         working.insert(
             name.clone(),
             WorkingSlot {
-                slot: Slot {
-                    slot: name,
-                    ..s
-                },
+                slot: Slot { slot: name, ..s },
                 outfit_slot: None,
                 item_id: None,
                 color_scheme: None,
@@ -457,9 +459,7 @@ pub fn assemble_outfit(
                     },
                 );
             }
-        } else if !explicit_cleared
-            && let Some(npc_slot) = npc_gear_slots.get(app_name)
-        {
+        } else if !explicit_cleared && let Some(npc_slot) = npc_gear_slots.get(app_name) {
             working.insert(
                 app_name.to_string(),
                 WorkingSlot {
@@ -667,12 +667,18 @@ pub fn assemble_outfit(
     let mainhand_id = match req.slots.get(&OutfitSlot::MainHand) {
         Some(Some(0)) => None,
         Some(Some(id)) => Some(*id),
-        _ => equipped_items.get(&OutfitSlot::MainHand).copied().or(npc_main),
+        _ => equipped_items
+            .get(&OutfitSlot::MainHand)
+            .copied()
+            .or(npc_main),
     };
     let offhand_id = match req.slots.get(&OutfitSlot::OffHand) {
         Some(Some(0)) => None,
         Some(Some(id)) => Some(*id),
-        _ => equipped_items.get(&OutfitSlot::OffHand).copied().or(npc_off),
+        _ => equipped_items
+            .get(&OutfitSlot::OffHand)
+            .copied()
+            .or(npc_off),
     };
 
     let mainhand = mainhand_id.and_then(|id| {
@@ -867,7 +873,8 @@ fn resolve_weapon(
         })
     });
 
-    let mesh_path = resolve_weapon_mesh_path(install, item, dt_entry.and_then(|e| e.model.as_deref()));
+    let mesh_path =
+        resolve_weapon_mesh_path(install, item, dt_entry.and_then(|e| e.model.as_deref()));
     let ipp = catalog.item_appearance(item_id, None);
     let fx_spec = item
         .fx_spec
@@ -900,8 +907,8 @@ fn resolve_weapon(
         } else if let Some(def) = catalog.color_def_for_item_or_id(cid) {
             if let Some(name) = &def.weapon_color {
                 crystal_color_name = Some(name.clone());
-                crystal_rgb = saber_colour_from_name(name)
-                    .or_else(|| def.primary_rep.map(|c| c.as_rgb()));
+                crystal_rgb =
+                    saber_colour_from_name(name).or_else(|| def.primary_rep.map(|c| c.as_rgb()));
             }
         }
     }

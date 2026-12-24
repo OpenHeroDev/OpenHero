@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::appearance::Outfit;
-use crate::mat::{decode_text, read_xml, Element};
+use crate::mat::{Element, decode_text, read_xml};
 
 // ---------------------------------------------------------------------------
 // testrules.rul
@@ -50,8 +50,10 @@ impl RulesEvaluation {
     }
 
     pub fn is_attachment_hidden(&self, slot: &str, attachment_name: &str) -> bool {
-        self.hidden_attachments
-            .contains(&(slot.to_ascii_lowercase(), attachment_name.to_ascii_lowercase()))
+        self.hidden_attachments.contains(&(
+            slot.to_ascii_lowercase(),
+            attachment_name.to_ascii_lowercase(),
+        ))
     }
 }
 
@@ -383,8 +385,8 @@ impl ColorSchemeIndex {
                     Some(cs_end) => &block[cs_start..cs_start + cs_end],
                     None => &block[cs_start..],
                 };
-                if let Some(g) = extract_tag_text(cs_body, "Guid")
-                    .and_then(|s| s.trim().parse::<u32>().ok())
+                if let Some(g) =
+                    extract_tag_text(cs_body, "Guid").and_then(|s| s.trim().parse::<u32>().ok())
                 {
                     guid = g;
                 }
@@ -428,14 +430,10 @@ impl ColorSchemeIndex {
                 by_asset_id.entry(asset_id).or_insert(idx);
             }
             if !name.is_empty() {
-                by_name
-                    .entry(name.to_ascii_lowercase())
-                    .or_insert(idx);
+                by_name.entry(name.to_ascii_lowercase()).or_insert(idx);
             }
             if !art_name.is_empty() {
-                by_name
-                    .entry(art_name.to_ascii_lowercase())
-                    .or_insert(idx);
+                by_name.entry(art_name.to_ascii_lowercase()).or_insert(idx);
             }
             schemes.push(ColorScheme {
                 asset_id,
@@ -501,8 +499,7 @@ fn extract_tag_text<'a>(haystack: &'a str, tag: &str) -> Option<&'a str> {
 fn extract_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     let mut rest = attrs;
     while let Some(pos) = rest.find(key) {
-        let before_ok = pos == 0
-            || rest.as_bytes()[pos - 1].is_ascii_whitespace();
+        let before_ok = pos == 0 || rest.as_bytes()[pos - 1].is_ascii_whitespace();
         let after = &rest[pos + key.len()..];
         let trimmed = after.trim_start();
         if before_ok && let Some(eq_rest) = trimmed.strip_prefix('=') {
@@ -721,7 +718,9 @@ impl SlotTagIndex {
                 let attrs = &block[s..s + e];
                 apos = s + e + 1;
 
-                if let Some(att_id) = extract_attr(attrs, "id").and_then(|v| v.trim().parse::<u32>().ok()) {
+                if let Some(att_id) =
+                    extract_attr(attrs, "id").and_then(|v| v.trim().parse::<u32>().ok())
+                {
                     let att_name = extract_attr(attrs, "name")
                         .or_else(|| extract_attr(attrs, "Name"))
                         .or_else(|| {
@@ -734,7 +733,9 @@ impl SlotTagIndex {
                         .trim()
                         .to_ascii_lowercase();
                     if !att_name.is_empty() {
-                        attachment_names.entry(att_id).or_insert_with(|| att_name.clone());
+                        attachment_names
+                            .entry(att_id)
+                            .or_insert_with(|| att_name.clone());
                         attachments.push((att_id, att_name));
                     }
                 }
@@ -937,7 +938,13 @@ mod tests {
           </Asset>
         </Assets>"#;
         let idx = SlotTagIndex::parse_str(xml);
-        assert_eq!(idx.attachment_names.get(&10).map(String::as_str), Some("hoodup"));
-        assert_eq!(idx.attachment_names.get(&11).map(String::as_str), Some("cape"));
+        assert_eq!(
+            idx.attachment_names.get(&10).map(String::as_str),
+            Some("hoodup")
+        );
+        assert_eq!(
+            idx.attachment_names.get(&11).map(String::as_str),
+            Some("cape")
+        );
     }
 }

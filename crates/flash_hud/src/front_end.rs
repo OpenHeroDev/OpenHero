@@ -334,10 +334,7 @@ mod tests {
         );
         assert_eq!(host_answer(&k3, &[]), None);
         // Clean up test keys.
-        set_answers_batch([
-            (k1, Value::Undefined),
-            (k2, Value::Undefined),
-        ]);
+        set_answers_batch([(k1, Value::Undefined), (k2, Value::Undefined)]);
     }
 
     #[test]

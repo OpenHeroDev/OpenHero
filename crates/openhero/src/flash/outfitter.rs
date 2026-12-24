@@ -78,9 +78,7 @@ pub(crate) enum WeaponClass {
 impl WeaponClass {
     /// Classifies a weapon or off-hand item from its GOM record FQN and display name.
     pub(crate) fn classify(record: Option<&str>, name: &str) -> Self {
-        let mut buf = String::with_capacity(
-            record.map_or(0, str::len) + name.len() + 1,
-        );
+        let mut buf = String::with_capacity(record.map_or(0, str::len) + name.len() + 1);
         if let Some(rec) = record {
             buf.push_str(&rec.to_ascii_lowercase());
             buf.push(' ');
@@ -132,16 +130,10 @@ impl WeaponClass {
     pub(crate) fn compatible_for_stamp(equipped: Self, stamped: Self) -> bool {
         if matches!(
             equipped,
-            Self::OffhandShield
-                | Self::OffhandFocus
-                | Self::OffhandKnife
-                | Self::OffhandScattergun
+            Self::OffhandShield | Self::OffhandFocus | Self::OffhandKnife | Self::OffhandScattergun
         ) || matches!(
             stamped,
-            Self::OffhandShield
-                | Self::OffhandFocus
-                | Self::OffhandKnife
-                | Self::OffhandScattergun
+            Self::OffhandShield | Self::OffhandFocus | Self::OffhandKnife | Self::OffhandScattergun
         ) {
             return false;
         }
@@ -312,7 +304,11 @@ impl Outfits {
         } else {
             FALLBACK_UNLOCKABLE
         };
-        let unlocked = expansion_costs.iter().take_while(|c| **c <= 0).count().max(1) as u32;
+        let unlocked = expansion_costs
+            .iter()
+            .take_while(|c| **c <= 0)
+            .count()
+            .max(1) as u32;
         Outfits {
             list: vec![Outfit::default(); max],
             unlocked,
@@ -356,7 +352,9 @@ impl Outfits {
 
     /// Whether a pending slot shows a style that is not collected.
     pub fn pending_locked(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.locked.contains(&true))
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.locked.contains(&true))
     }
 
     /// The outfit the wardrobe changes: the one shown or, while the gear
@@ -613,8 +611,14 @@ impl Outfits {
                     ]
                 };
                 if let Some(stamp) = &shown[at] {
-                    let committed = saved.as_ref().is_some_and(|s| s[at].as_ref() == Some(stamp));
-                    let state = if committed { STAMP_DEFAULT } else { STAMP_PENDING };
+                    let committed = saved
+                        .as_ref()
+                        .is_some_and(|s| s[at].as_ref() == Some(stamp));
+                    let state = if committed {
+                        STAMP_DEFAULT
+                    } else {
+                        STAMP_PENDING
+                    };
                     return info(state, &stamp.name, &stamp.icon);
                 }
                 match &inventory.equipped[OUTFIT_TO_GEAR[at] as usize - 1] {
@@ -1025,8 +1029,10 @@ impl SavedGear {
                 }
             }
             if colours.match_chest {
-                s += &format!("match_chest {id}
-");
+                s += &format!(
+                    "match_chest {id}
+"
+                );
             }
         }
         s
@@ -1090,7 +1096,10 @@ impl SavedGear {
             o.favorite = *fav;
             o.name = name.clone();
             for (slot, st) in stamps {
-                if let Some(s) = (*slot as usize).checked_sub(1).and_then(|i| o.stamps.get_mut(i)) {
+                if let Some(s) = (*slot as usize)
+                    .checked_sub(1)
+                    .and_then(|i| o.stamps.get_mut(i))
+                {
                     *s = Some(st.clone());
                 }
             }
@@ -1120,7 +1129,12 @@ fn read_costs(
         let Ok(fields) = catalog.fields_by_name(install, record) else {
             return Vec::new();
         };
-        match fields.fields.iter().find(|f| f.id == field).map(|f| &f.value) {
+        match fields
+            .fields
+            .iter()
+            .find(|f| f.id == field)
+            .map(|f| &f.value)
+        {
             Some(V::List(items)) => items
                 .iter()
                 .filter_map(|v| match v {
@@ -1217,7 +1231,10 @@ pub(super) fn sync(
                         let mut credits = taxis.credits();
                         match outfits.commit(&mut credits, level) {
                             Some(spent) => {
-                                info!("outfitter: outfit {} kept for {spent} credits", outfits.active);
+                                info!(
+                                    "outfitter: outfit {} kept for {spent} credits",
+                                    outfits.active
+                                );
                                 taxis.set_credits(credits);
                                 credits_changed = true;
                             }
@@ -1279,9 +1296,14 @@ pub(super) fn sync(
         *last_inventory = Some(signature);
         outfits.hud_dirty = true;
         // Everything worn or carried has its look collected.
-        collection.collect(inventory.equipped.iter().chain(&inventory.bag).flatten().filter_map(
-            |item| inventory.item_records.get(&item.id).map(String::as_str),
-        ));
+        collection.collect(
+            inventory
+                .equipped
+                .iter()
+                .chain(&inventory.bag)
+                .flatten()
+                .filter_map(|item| inventory.item_records.get(&item.id).map(String::as_str)),
+        );
     }
 
     // The body wears the gear, or the outfit over it.
@@ -1389,7 +1411,9 @@ mod tests {
         assert_eq!((o.unlocked, o.max(), o.active), (1, 3, 0));
         assert_eq!(Outfits::new(vec![0, 0, 9], vec![]).unlocked, 2);
         // The details list every unlockable outfit, ids from 1.
-        let Value::List(d) = o.details() else { panic!() };
+        let Value::List(d) = o.details() else {
+            panic!()
+        };
         assert_eq!(d.len(), 9);
         assert_eq!(d[0], Value::Number(1.0));
         assert_eq!(d[6], Value::Number(3.0));
@@ -1448,7 +1472,10 @@ mod tests {
         // A weapon stamp needs a weapon in hand.
         assert!(o.stamp(8, &item(5, 7, "Saber"), Some("itm.saber")));
         assert_eq!(o.worn(&inv)[7], Shown::Empty);
-        assert_eq!(Outfits::weapon_states(&inv), (WEAPON_NOT_EQUIPPED, WEAPON_NOT_EQUIPPED));
+        assert_eq!(
+            Outfits::weapon_states(&inv),
+            (WEAPON_NOT_EQUIPPED, WEAPON_NOT_EQUIPPED)
+        );
     }
 
     #[test]

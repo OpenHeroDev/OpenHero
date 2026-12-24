@@ -559,7 +559,10 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {
-            cache.set_shader(test_asset_id((idx + 1) as u128), Shader::from_wgsl(*src, *name));
+            cache.set_shader(
+                test_asset_id((idx + 1) as u128),
+                Shader::from_wgsl(*src, *name),
+            );
         }
     }
 
@@ -579,7 +582,12 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
         let u = AnimatedVfxUniform::from_anim_vfx(
             &vfx,
             [1.0, 0.5, 0.25, 0.8],
-            Some([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]]),
+            Some([
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.5],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 1.0],
+            ]),
             true,
         );
         assert_eq!(u.clock_offset, 1.75);
@@ -605,7 +613,10 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
         let vfx_id = test_asset_id(201);
         cache.set_shader(
             vfx_id,
-            Shader::from_wgsl(include_str!("animated_vfx.wgsl"), "viewer/animated_vfx.wgsl"),
+            Shader::from_wgsl(
+                include_str!("animated_vfx.wgsl"),
+                "viewer/animated_vfx.wgsl",
+            ),
         );
         for defs in [
             &[

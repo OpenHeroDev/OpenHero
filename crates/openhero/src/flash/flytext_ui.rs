@@ -467,7 +467,9 @@ pub(crate) fn update_flytext(
         visible_items.push((item, sx, sy));
     }
 
-    for (slot, mut node, mut text, mut font, mut color, mut shadow, mut ui_tf, mut vis) in &mut slots {
+    for (slot, mut node, mut text, mut font, mut color, mut shadow, mut ui_tf, mut vis) in
+        &mut slots
+    {
         if let Some((item, sx, sy)) = visible_items.get(slot.0) {
             node.left = Val::Px(sx - SLOT_WIDTH * 0.5);
             node.top = Val::Px(*sy);

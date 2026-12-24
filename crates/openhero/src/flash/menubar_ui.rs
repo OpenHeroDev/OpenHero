@@ -225,7 +225,11 @@ pub fn rebuild_dock_ui(
                     BorderColor::all(r_border),
                 ))
                 .with_children(|btn| {
-                    btn.spawn((Text::new("Reset Defaults"), text_font(12.0), TextColor(r_text)));
+                    btn.spawn((
+                        Text::new("Reset Defaults"),
+                        text_font(12.0),
+                        TextColor(r_text),
+                    ));
                 });
             });
 
@@ -621,11 +625,7 @@ pub fn update_dock(
                 };
                 commands.entity(ghost_entity).despawn_children();
                 commands.entity(ghost_entity).with_children(|p| {
-                    p.spawn((
-                        Text::new(label),
-                        tf,
-                        TextColor(ui_theme::TEXT_HEADER_GOLD),
-                    ));
+                    p.spawn((Text::new(label), tf, TextColor(ui_theme::TEXT_HEADER_GOLD)));
                 });
             }
         } else {

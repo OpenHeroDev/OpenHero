@@ -23,24 +23,24 @@ mod step;
 pub use action_fx::{
     ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events, step_action_fx,
 };
+pub use appearance::{
+    FxAppearances, caster_action_finished, caster_action_playing, caster_action_started,
+    end_appearances, watch_activations,
+};
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 pub use graph::{
     FxId, FxInstance, FxStopNow, actor_fx_id, materialize_pending_fx_spawns, mirror_body_ids,
     spawn_actor_fx, spawn_actor_fx_at, spawn_fx, spawn_room_fx, spawn_weapon_fx, spawn_world_fx,
     step_fx_instances, stop_world_fx,
 };
-pub use appearance::{
-    FxAppearances, caster_action_finished, caster_action_playing, caster_action_started,
-    end_appearances, watch_activations,
-};
 pub use lightning::sync_stealth_and_interact_vfx;
 pub use materials::{
-    FxDecalOverlay, FxDecalShell, FxProjectorLayer1Scroll, FxTextureCache,
+    FxDecalOverlay, FxDecalShell, FxProjectorFresnel, FxProjectorLayer1Scroll, FxTextureCache,
     IgnoreExternalProjectors, ProjectorDecalExt, ProjectorDecalMaterial, ProjectorDecalUniform,
-    FxProjectorFresnel, ProjectorSurfaceMask, SoftParticleExt, SoftParticleMaterial,
-    SoftParticleUniform, bloom_hdr_weight, pack_bloom_material_params, step_decal_shells,
-    step_projector_fresnel,
+    ProjectorSurfaceMask, SoftParticleExt, SoftParticleMaterial, SoftParticleUniform,
+    bloom_hdr_weight, pack_bloom_material_params, step_decal_shells, step_projector_fresnel,
 };
+pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};
 pub use registry::{
     AbilityProjectileMeta, ActiveShake, AttenuatedSoundEvent, FxAreaWind, FxCameraShake, FxCue,
@@ -49,7 +49,6 @@ pub use registry::{
 };
 pub use script::{FxScripts, step_scripts};
 pub use step::step_fx;
-pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use viewer_bodies::fx::hue_table;
 
 /// The camera the scene is drawn for: the one marked [`viewer::MainCamera`]

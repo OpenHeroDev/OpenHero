@@ -236,15 +236,19 @@ fn drop_stale_background_motion_vectors(
     views: Query<
         Entity,
         (
-            Or<(With<BackgroundMotionVectorsPipelineId>, With<BackgroundMotionVectorsBindGroup>)>,
+            Or<(
+                With<BackgroundMotionVectorsPipelineId>,
+                With<BackgroundMotionVectorsBindGroup>,
+            )>,
             Without<MotionVectorPrepass>,
         ),
     >,
 ) {
     for entity in &views {
-        commands
-            .entity(entity)
-            .remove::<(BackgroundMotionVectorsPipelineId, BackgroundMotionVectorsBindGroup)>();
+        commands.entity(entity).remove::<(
+            BackgroundMotionVectorsPipelineId,
+            BackgroundMotionVectorsBindGroup,
+        )>();
     }
 }
 

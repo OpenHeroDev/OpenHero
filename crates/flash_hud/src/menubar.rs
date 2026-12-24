@@ -354,11 +354,7 @@ impl MenubarRegistry {
                 "Character Creator",
                 MenubarCategory::Character,
             ),
-            custom_item(
-                "openhero_wardrobe",
-                "Wardrobe",
-                MenubarCategory::Character,
-            ),
+            custom_item("openhero_wardrobe", "Wardrobe", MenubarCategory::Character),
             custom_item("openhero_spawner", "Spawn an Enemy", MenubarCategory::Debug),
             custom_item(
                 "openhero_remove_enemies",

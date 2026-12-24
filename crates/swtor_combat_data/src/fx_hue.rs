@@ -35,10 +35,9 @@ impl FxHueTable {
                 break;
             };
             let row = &after_start[..row_end];
-            if let (Some(name), Some(grad)) = (
-                tag_text(row, "HueName"),
-                tag_text(row, "HueGradient"),
-            ) && let Some(curve) = parse_color_curve(grad.trim())
+            if let (Some(name), Some(grad)) =
+                (tag_text(row, "HueName"), tag_text(row, "HueGradient"))
+                && let Some(curve) = parse_color_curve(grad.trim())
             {
                 by_name.insert(name.trim().to_ascii_uppercase(), curve);
             }
@@ -166,8 +165,16 @@ mod tests {
         )
         .expect("parse negative-stop curve");
         let neg_stops = gradient_to_particle_hues(&neg_curve);
-        assert!((neg_stops[0][3] - (-0.999)).abs() < 1e-5, "got {}", neg_stops[0][3]);
-        assert!((neg_stops[1][3] - (-0.5)).abs() < 1e-5, "got {}", neg_stops[1][3]);
+        assert!(
+            (neg_stops[0][3] - (-0.999)).abs() < 1e-5,
+            "got {}",
+            neg_stops[0][3]
+        );
+        assert!(
+            (neg_stops[1][3] - (-0.5)).abs() < 1e-5,
+            "got {}",
+            neg_stops[1][3]
+        );
         assert!(
             (neg_stops[2][3] - (-0.499)).abs() < 1e-5,
             "expected -0.499, got {}",
@@ -183,7 +190,11 @@ mod tests {
         };
         let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
         let tbl = FxHueTable::load(&install);
-        assert!(tbl.len() >= 150, "expected >=150 hue rows, got {}", tbl.len());
+        assert!(
+            tbl.len() >= 150,
+            "expected >=150 hue rows, got {}",
+            tbl.len()
+        );
         assert!(tbl.get("AMETHYST").is_some());
         assert!(tbl.get("RED").is_some());
         assert!(tbl.get("BLUE").is_some());

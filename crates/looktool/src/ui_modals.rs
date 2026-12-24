@@ -9,6 +9,7 @@ use eframe::egui;
 use swtor_world::designer_catalog::DesignerCatalog;
 use tor_vfs::Install;
 
+use crate::ui_sliders::active_slider_counts;
 use looktool::designer_state::{DesignerState, OutfitBase};
 use looktool::gl::{CameraPreset, Preview};
 use looktool::manager;
@@ -20,7 +21,6 @@ use looktool::settings;
 use looktool::url::{
     CameraCoords, Gender, OriginSlug, OutfitSlot, ScenePreset, SpeciesSlug, WeaponStance,
 };
-use crate::ui_sliders::active_slider_counts;
 
 /// Persistent UI state for dialogs and overlay controls.
 pub struct ModalsState {
@@ -201,7 +201,10 @@ pub fn show_designer_toolbar(
         // Randomize Look button.
         let counts = active_slider_counts(catalog, state);
         if ui
-            .add_enabled(!compare_active && !counts.is_empty(), egui::Button::new("Randomize Look"))
+            .add_enabled(
+                !compare_active && !counts.is_empty(),
+                egui::Button::new("Randomize Look"),
+            )
             .on_hover_text("Randomizes unlocked customization sliders.")
             .clicked()
         {
@@ -240,7 +243,9 @@ pub fn show_designer_toolbar(
         };
         if ui
             .button(mod_btn_label)
-            .on_hover_text("Stages onto an NPC record and exports a SWTOR Mod Manager .zip package.")
+            .on_hover_text(
+                "Stages onto an NPC record and exports a SWTOR Mod Manager .zip package.",
+            )
             .clicked()
         {
             modals.mod_modal_open = true;
@@ -270,7 +275,10 @@ pub fn show_viewport_overlay(
     // Top overlay bar: camera presets + scene lighting + weapon stance + focus toggle.
     let top_rect = egui::Rect::from_min_max(
         inner_rect.min,
-        egui::pos2(inner_rect.max.x, (inner_rect.min.y + 180.0).min(inner_rect.max.y)),
+        egui::pos2(
+            inner_rect.max.x,
+            (inner_rect.min.y + 180.0).min(inner_rect.max.y),
+        ),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(top_rect), |ui| {
         egui::Frame::window(ui.style())
@@ -503,7 +511,9 @@ pub fn show_modals(
                 });
 
                 ui.separator();
-                ui.label("Paste a Jedipedia-format URL, a query string, or .look file text to import.");
+                ui.label(
+                    "Paste a Jedipedia-format URL, a query string, or .look file text to import.",
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut modals.url_input)
                         .desired_rows(4)
@@ -513,7 +523,8 @@ pub fn show_modals(
                     if ui.button("Import URL or Query").clicked() {
                         let input = modals.url_input.trim().to_string();
                         if input.is_empty() {
-                            modals.url_feedback = Some("Paste a URL or query string first.".to_string());
+                            modals.url_feedback =
+                                Some("Paste a URL or query string first.".to_string());
                         } else {
                             state.import_url(&input);
                             state_changed = true;
@@ -526,10 +537,12 @@ pub fn show_modals(
                         match state.apply_look_text(&input) {
                             Ok(()) => {
                                 state_changed = true;
-                                modals.url_feedback = Some("Applied .look slots to outfit.".to_string());
+                                modals.url_feedback =
+                                    Some("Applied .look slots to outfit.".to_string());
                             }
                             Err(e) => {
-                                modals.url_feedback = Some(format!("Could not parse .look text: {e}"));
+                                modals.url_feedback =
+                                    Some(format!("Could not parse .look text: {e}"));
                             }
                         }
                     }
@@ -548,7 +561,8 @@ pub fn show_modals(
 
     if modals.look_modal_open {
         let mut open = modals.look_modal_open;
-        let class_id = catalog.and_then(|c| c.class_id(state.displayed_query().origin.background_key()));
+        let class_id =
+            catalog.and_then(|c| c.class_id(state.displayed_query().origin.background_key()));
         let body_type = body_code_for_state(state);
         let look_record = state.to_look_record_with(
             Some(modals.look_key.trim()).filter(|s| !s.is_empty()),
@@ -572,10 +586,7 @@ pub fn show_modals(
                 });
                 ui.horizontal(|ui| {
                     ui.label("File");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut modals.look_path)
-                            .desired_width(420.0),
-                    );
+                    ui.add(egui::TextEdit::singleline(&mut modals.look_path).desired_width(420.0));
                 });
                 ui.label("Generated .look text");
                 ui.add(
@@ -649,8 +660,7 @@ pub fn show_modals(
                         && ui.small_button("Use Active NPC").clicked()
                     {
                         modals.target_npc_filter = c_npc.fqn.clone();
-                        modals.selected_target_npc =
-                            npcs.iter().position(|n| n.name == c_npc.fqn);
+                        modals.selected_target_npc = npcs.iter().position(|n| n.name == c_npc.fqn);
                     }
                 });
 
@@ -692,9 +702,8 @@ pub fn show_modals(
                         }
                     });
 
-                let can_stage = install.is_some()
-                    && catalog.is_some()
-                    && modals.selected_target_npc.is_some();
+                let can_stage =
+                    install.is_some() && catalog.is_some() && modals.selected_target_npc.is_some();
                 if ui
                     .add_enabled(can_stage, egui::Button::new("Stage Outfit onto Target NPC"))
                     .clicked()
@@ -734,7 +743,11 @@ pub fn show_modals(
                 ui.small(format!(
                     "{} .zip file{} already in folder (will write {would_be})",
                     modals.mods_listed.len(),
-                    if modals.mods_listed.len() == 1 { "" } else { "s" }
+                    if modals.mods_listed.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    }
                 ));
 
                 if ui
@@ -863,12 +876,8 @@ fn stage_designer_onto_npc(
         let hues = if let Some(color) = resolved_color {
             match (color.primary_hue, color.secondary_hue) {
                 (Some(p), Some(s)) => Hues::Set(p, s),
-                (Some(p), None) => {
-                    Hues::Set(p, existing.hues.get(1).copied().unwrap_or(p))
-                }
-                (None, Some(s)) => {
-                    Hues::Set(existing.hues.first().copied().unwrap_or(s), s)
-                }
+                (Some(p), None) => Hues::Set(p, existing.hues.get(1).copied().unwrap_or(p)),
+                (None, Some(s)) => Hues::Set(existing.hues.first().copied().unwrap_or(s), s),
                 (None, None) => Hues::Keep,
             }
         } else {
@@ -929,7 +938,13 @@ fn stage_designer_onto_npc(
 
 fn body_code_for_state(state: &DesignerState) -> &'static str {
     let q = state.displayed_query();
-    let idx = q.look.first().copied().unwrap_or(2).saturating_sub(1).min(3) as usize;
+    let idx = q
+        .look
+        .first()
+        .copied()
+        .unwrap_or(2)
+        .saturating_sub(1)
+        .min(3) as usize;
     match q.gender {
         Gender::Female => ["bfs", "bfn", "bfa", "bfb"][idx],
         Gender::Male => ["bms", "bmn", "bma", "bmf"][idx],

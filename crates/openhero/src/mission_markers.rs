@@ -391,25 +391,21 @@ pub(crate) fn sync_phase_visibility(
         );
         let quest_step_refs = pctx.quest_step_refs();
         let default_overlay = swtor_world::phases::PhaseOverlay::default();
-        let overlay = phase_state
-            .as_deref()
-            .map_or(&default_overlay, |ps| &ps.0);
+        let overlay = phase_state.as_deref().map_or(&default_overlay, |ps| &ps.0);
         let area_id = overlay.area_id.as_str();
         let now_ms = g.world.now;
 
         for npc in &mut g.npcs {
-            let is_companion =
-                npc.record.contains(".companion.") || npc.name.contains("companion");
-            let client_condition_result =
-                install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
-                    viewer_area::area_stream::eval_spawner_client_visibility(
-                        inst,
-                        cat,
-                        &npc.record,
-                        &pctx.cond_ctx,
-                        cnd_id_cache,
-                    )
-                });
+            let is_companion = npc.record.contains(".companion.") || npc.name.contains("companion");
+            let client_condition_result = install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
+                viewer_area::area_stream::eval_spawner_client_visibility(
+                    inst,
+                    cat,
+                    &npc.record,
+                    &pctx.cond_ctx,
+                    cnd_id_cache,
+                )
+            });
             let input = swtor_world::phases::VisibilityInput {
                 area_id,
                 record: &npc.record,
@@ -427,8 +423,7 @@ pub(crate) fn sync_phase_visibility(
             npc.phased_out =
                 !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible;
         }
-        static PHASE_LOG_FILTER: std::sync::OnceLock<Option<String>> =
-            std::sync::OnceLock::new();
+        static PHASE_LOG_FILTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         if let Some(wanted) = PHASE_LOG_FILTER
             .get_or_init(|| std::env::var("OPENHERO_PHASE_LOG").ok())
             .as_deref()
@@ -565,10 +560,7 @@ pub(crate) fn sync_phase_visibility(
                 .enumerate()
                 .map(|(idx, item)| (item.id, idx))
                 .collect();
-            let has_colliders = pp
-                .entries
-                .iter()
-                .any(|e| !e.collision_instances.is_empty());
+            let has_colliders = pp.entries.iter().any(|e| !e.collision_instances.is_empty());
             let mut col_guard = if has_colliders {
                 walk.as_deref_mut()
                     .map(|w| std::sync::Arc::make_mut(&mut w.collision))
@@ -667,7 +659,9 @@ pub(crate) fn sync_phase_visibility(
                 some.join(", ")
             );
         }
-        let updated_epoch = phase_state.as_deref().map_or(dirty_epoch, |p| p.0.dirty_epoch);
+        let updated_epoch = phase_state
+            .as_deref()
+            .map_or(dirty_epoch, |p| p.0.dirty_epoch);
         *last = Some((
             log,
             g.npcs.len(),
@@ -919,11 +913,26 @@ mod tests {
             door_lock: openhero_state::phases::DoorLock::Unlocked,
         };
         let mut overlay = swtor_world::phases::PhaseOverlay::default();
-        assert!(dyn_piece_visible("/art/door_leaf.gr2", &entry, Some("Closed"), &overlay));
-        assert!(!dyn_piece_visible("/art/door_leaf.gr2", &entry, Some("Open"), &overlay));
+        assert!(dyn_piece_visible(
+            "/art/door_leaf.gr2",
+            &entry,
+            Some("Closed"),
+            &overlay
+        ));
+        assert!(!dyn_piece_visible(
+            "/art/door_leaf.gr2",
+            &entry,
+            Some("Open"),
+            &overlay
+        ));
 
         // Hydra per-piece override takes precedence over dynObjectStates.
         overlay.set_hydra_dyn_piece("plc.test.door", "/art/door_leaf.gr2", true);
-        assert!(dyn_piece_visible("/art/door_leaf.gr2", &entry, Some("Open"), &overlay));
+        assert!(dyn_piece_visible(
+            "/art/door_leaf.gr2",
+            &entry,
+            Some("Open"),
+            &overlay
+        ));
     }
 }

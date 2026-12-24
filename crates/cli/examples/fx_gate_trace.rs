@@ -19,7 +19,11 @@ fn row(
     if !g.check_dyn_data && g.conditions.is_empty() {
         return;
     }
-    let cond: Vec<String> = g.conditions.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let cond: Vec<String> = g
+        .conditions
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
     println!(
         "    {:5} {kind:9} {name:40} flag={} if [{}]",
         if g.passes(&fx.condition_values) {
@@ -147,7 +151,11 @@ fn main() {
                 n.when_to_stop,
                 n.stop_fx_name,
                 n.stop_delay,
-                if n.audio_stop_event.is_empty() { " (no stop event, plays to its end)" } else { "" }
+                if n.audio_stop_event.is_empty() {
+                    " (no stop event, plays to its end)"
+                } else {
+                    ""
+                }
             );
             row("sound", &n.name, &n.gate, &fx, &params);
         }

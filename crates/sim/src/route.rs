@@ -90,7 +90,11 @@ pub(crate) fn heading(
     let slow = r.last_at + TICK == now
         && flat2(from, r.last_position) * 4 < i64::from(speed).pow(2)
         && flat2(from, to) > REACHED_CM.pow(2);
-    r.slow_steps = if slow { r.slow_steps.saturating_add(1) } else { 0 };
+    r.slow_steps = if slow {
+        r.slow_steps.saturating_add(1)
+    } else {
+        0
+    };
     r.last_at = now;
     r.last_position = from;
 

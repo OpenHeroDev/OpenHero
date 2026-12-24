@@ -41,7 +41,10 @@ fn value_text(value: &Prop) -> String {
     match value {
         Prop::Word(b) => {
             let f = f32::from_le_bytes(*b);
-            format!("{f} (bytes {:02x}{:02x}{:02x}{:02x})", b[0], b[1], b[2], b[3])
+            format!(
+                "{f} (bytes {:02x}{:02x}{:02x}{:02x})",
+                b[0], b[1], b[2], b[3]
+            )
         }
         Prop::Str(s) if s.len() > 48 => format!("text of {} characters", s.len()),
         other => format!("{other:?}"),

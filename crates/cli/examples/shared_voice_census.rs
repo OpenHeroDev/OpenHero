@@ -20,7 +20,9 @@ fn main() {
     // Bank -> lines, in the bank, in the conversation's own bank.
     let mut counts: BTreeMap<String, [usize; 3]> = BTreeMap::new();
     for (_, name, fields) in catalog.records_starting_with(&install, &prefix) {
-        let Some(c) = fmt_swtor::cnv::read(&fields) else { continue };
+        let Some(c) = fmt_swtor::cnv::read(&fields) else {
+            continue;
+        };
         let mut own: Option<Option<HashSet<String>>> = None;
         for n in &c.nodes {
             let (Some(bank), Some(sound)) = (n.voice_bank.as_deref(), n.sound) else {
@@ -40,8 +42,8 @@ fn main() {
                 })
             };
             n_of[1] += usize::from(has(shared, bank, sound));
-            let own = own
-                .get_or_insert_with(|| names(&fmt_swtor::cnv::voice_bank_path("en-us", &name)));
+            let own =
+                own.get_or_insert_with(|| names(&fmt_swtor::cnv::voice_bank_path("en-us", &name)));
             n_of[2] += usize::from(has(own, &name, n.id));
         }
     }

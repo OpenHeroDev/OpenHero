@@ -15,7 +15,10 @@ fn main() {
                 for g in &e.groups {
                     for a in &g.actions {
                         let lower = a.name.to_ascii_lowercase();
-                        if lower.contains("travel") || lower.contains("area") || lower.contains("teleport") {
+                        if lower.contains("travel")
+                            || lower.contains("area")
+                            || lower.contains("teleport")
+                        {
                             println!("{}\t{}\t{}\t{}", a.name, name, e.name, a.arg);
                         }
                     }

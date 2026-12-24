@@ -16,8 +16,8 @@ use bevy::prelude::*;
 use fmt_swtor::jba::Jba;
 use play::EntityId;
 use play::rotation::ability;
-use swtor_world::clipset::{Role, Stance, Weapon};
 use swtor_physics::driver::{ActionClip, Driver, Motion, Pose, Request, Sets};
+use swtor_world::clipset::{Role, Stance, Weapon};
 
 use super::AnimationSet;
 
@@ -115,8 +115,7 @@ pub struct ClipBank {
     /// Cached combat/death clip lengths per `(folder, stance, weapon)` so
     /// combat hits do not rebuild the lookup table every time.
     #[allow(clippy::type_complexity)]
-    combat_lengths:
-        HashMap<String, HashMap<(Stance, Weapon), Arc<HashMap<String, Option<f32>>>>>,
+    combat_lengths: HashMap<String, HashMap<(Stance, Weapon), Arc<HashMap<String, Option<f32>>>>>,
 }
 
 impl ClipBank {
@@ -252,11 +251,7 @@ impl ClipBank {
         name: &str,
     ) -> Option<&Arc<Loaded>> {
         let skel_key = skeleton_key(skeleton);
-        self.clips
-            .get(folder)?
-            .get(&skel_key)?
-            .get(name)?
-            .as_ref()
+        self.clips.get(folder)?.get(&skel_key)?.get(name)?.as_ref()
     }
 
     pub fn clip(
@@ -311,11 +306,7 @@ impl ClipBank {
                         .filter(|(id, _)| *id == fmt_swtor::aam::RIGHT_WEAPON_FIRE)
                         .map(|(_, t)| *t)
                         .collect();
-                    Some((
-                        to_sec(fmt_swtor::aam::RIGHT_WEAPON_HIT),
-                        fires,
-                        all_events,
-                    ))
+                    Some((to_sec(fmt_swtor::aam::RIGHT_WEAPON_HIT), fires, all_events))
                 })
                 .unwrap_or((None, Vec::new(), Vec::new()));
             let fire = fires.first().copied();
@@ -776,7 +767,10 @@ static FLURRY_HITS: std::sync::Mutex<Vec<FlurryHit>> = std::sync::Mutex::new(Vec
 /// on several targets arrive as one flurry.
 pub fn push_flurry_hit(hit: FlurryHit) {
     let mut queue = FLURRY_HITS.lock().unwrap();
-    if !queue.iter().any(|h| h.who == hit.who && h.ability == hit.ability) {
+    if !queue
+        .iter()
+        .any(|h| h.who == hit.who && h.ability == hit.ability)
+    {
         queue.push(hit);
     }
 }
@@ -926,10 +920,21 @@ pub fn caster_inputs(
         .set("OverridePosture", "None")
         .set("Ballistic", "No")
         .set("EnemyQuadrant", enemy_quadrant(bearing))
-        .set("AttackStroke", if swing.is_multiple_of(2) { "Odd" } else { "Even" })
+        .set(
+            "AttackStroke",
+            if swing.is_multiple_of(2) {
+                "Odd"
+            } else {
+                "Even"
+            },
+        )
         .set(
             "WeaponSlot",
-            if two_weapons && (swing / 2) % 2 == 1 { "Secondary" } else { "Primary" },
+            if two_weapons && (swing / 2) % 2 == 1 {
+                "Secondary"
+            } else {
+                "Primary"
+            },
         );
     inputs
 }
@@ -1230,19 +1235,30 @@ mod reaction_side_tests {
         assert!(body_weapon_slots(who).contains(&(5, 3)));
         set_body_weapon(who, Weapon::Staff);
         assert_eq!(body_weapon_slots(who), vec![(5, 7)]);
-        assert!(weapon_slots(Weapon::Rifle).iter().all(|(slot, _)| *slot != 5));
+        assert!(
+            weapon_slots(Weapon::Rifle)
+                .iter()
+                .all(|(slot, _)| *slot != 5)
+        );
     }
 
     #[test]
     fn a_body_swings_at_the_side_its_target_stands_on_and_changes_stroke_and_hand() {
         let value = |i: &swtor_combat_data::actions::ActionInputs, k: &str| {
-            i.values.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap()
+            i.values
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap()
         };
         // A target in front is the forward quadrant, not the network's
         // default (behind).
         let front = caster_inputs(Weapon::DualSaber, 10.0, 0);
         assert_eq!(value(&front, "EnemyQuadrant"), "N");
-        assert_eq!(value(&caster_inputs(Weapon::Saber, -90.0, 0), "EnemyQuadrant"), "E");
+        assert_eq!(
+            value(&caster_inputs(Weapon::Saber, -90.0, 0), "EnemyQuadrant"),
+            "E"
+        );
         // Strokes alternate, and two weapons change hands every two swings.
         let swings: Vec<(String, String)> = (0..4)
             .map(|n| {
@@ -1261,7 +1277,9 @@ mod reaction_side_tests {
             ]
         );
         // One weapon always swings with the main hand.
-        assert!((0..4).all(|n| value(&caster_inputs(Weapon::Saber, 0.0, n), "WeaponSlot") == "Primary"));
+        assert!(
+            (0..4).all(|n| value(&caster_inputs(Weapon::Saber, 0.0, n), "WeaponSlot") == "Primary")
+        );
     }
 
     #[test]
@@ -1309,20 +1327,55 @@ mod reaction_side_tests {
             who,
             overlay: true,
             action: name.into(),
-            step: 1, trigger: None, float_87: None, clip_end: None, clip_speed: None,
+            step: 1,
+            trigger: None,
+            float_87: None,
+            clip_end: None,
+            clip_speed: None,
         };
         let (a, t, id) = (EntityId(1), EntityId(2), play::AbilityId(7));
         for landed in [1, 32, 63, 111] {
-            assert!(target_action(&overlay("OverlayDamage", Who::Target), a, Some(t), id, landed).is_ok());
+            assert!(
+                target_action(
+                    &overlay("OverlayDamage", Who::Target),
+                    a,
+                    Some(t),
+                    id,
+                    landed
+                )
+                .is_ok()
+            );
         }
         for turned in [3, 10, 30, 31, 53, 62] {
-            assert!(target_action(&overlay("OverlayCritDamage", Who::Target), a, Some(t), id, turned).is_err());
+            assert!(
+                target_action(
+                    &overlay("OverlayCritDamage", Who::Target),
+                    a,
+                    Some(t),
+                    id,
+                    turned
+                )
+                .is_err()
+            );
         }
         let parry = target_action(&overlay("Parry", Who::Target), a, Some(t), id, 31).unwrap();
         assert_eq!((parry.who, parry.by), (t, a));
         let own = target_action(&overlay("OverlayDamage", Who::Caster), a, Some(t), id, 1).unwrap();
-        assert_eq!((own.who, own.by), (a, t), "a caster overlay plays on the caster");
-        let swing = PlayAction { who: Who::Caster, overlay: false, action: "Attack".into(), step: 1, trigger: None, float_87: None, clip_end: None, clip_speed: None };
+        assert_eq!(
+            (own.who, own.by),
+            (a, t),
+            "a caster overlay plays on the caster"
+        );
+        let swing = PlayAction {
+            who: Who::Caster,
+            overlay: false,
+            action: "Attack".into(),
+            step: 1,
+            trigger: None,
+            float_87: None,
+            clip_end: None,
+            clip_speed: None,
+        };
         assert!(target_action(&swing, a, Some(t), id, 1).is_err());
         assert!(target_action(&overlay("Parry", Who::Target), a, None, id, 31).is_err());
     }
@@ -1580,8 +1633,7 @@ mod tests {
             ..Default::default()
         };
         let stow = WeaponStow::from_row(&sword, true);
-        let (joint, _, shown) =
-            stow_place(stow.as_ref(), Weapon::Saber, true, true, bone).unwrap();
+        let (joint, _, shown) = stow_place(stow.as_ref(), Weapon::Saber, true, true, bone).unwrap();
         assert_eq!(bones[joint], "socket_weapon_back_left_upper");
         assert!(!shown);
         // Without a row the weapon's kind decides.
@@ -1698,9 +1750,7 @@ pub fn ability_is_attack(def: &sim::AbilityDef) -> bool {
     }
     if matches!(
         def.target_rule,
-        sim::TargetRule::Friendly
-            | sim::TargetRule::SelfOrNone
-            | sim::TargetRule::SelfMovement
+        sim::TargetRule::Friendly | sim::TargetRule::SelfOrNone | sim::TargetRule::SelfMovement
     ) && def.aoe == sim::AoE::None
     {
         return false;
@@ -1974,8 +2024,11 @@ impl Driven {
                         };
                         let bearing = self.target_bearing.unwrap_or(0.0);
                         if self.react(&ta, bearing, bank, install, set).is_none()
-                            && let Some(clip) =
-                                crate::action_anim::find_guard_clip(&present, &self.sets, self.driver.weapon)
+                            && let Some(clip) = crate::action_anim::find_guard_clip(
+                                &present,
+                                &self.sets,
+                                self.driver.weapon,
+                            )
                         {
                             self.overlay = Some((clip, 0.0, 0.25));
                         }
@@ -2266,7 +2319,9 @@ impl Driven {
             return;
         };
         let inputs = reaction_inputs(self.driver.weapon, false, 0.0);
-        if !swtor_combat_data::actions::changes_with_blows(install, anim_path, table, &action, &inputs) {
+        if !swtor_combat_data::actions::changes_with_blows(
+            install, anim_path, table, &action, &inputs,
+        ) {
             if shoots(self.driver.weapon) && hit.blows > 1 {
                 let covered = self.fires.len().max(1);
                 if (hit.blows as usize) > covered {
@@ -2332,7 +2387,9 @@ impl Driven {
             self.flurry = None;
             return;
         }
-        let Some(f) = self.flurry.as_mut() else { return };
+        let Some(f) = self.flurry.as_mut() else {
+            return;
+        };
         f.next_in -= dt;
         if f.next_in > 0.0 {
             return;
@@ -2375,13 +2432,20 @@ impl Driven {
             self.flurry_bolts.push(ability);
         }
         let name = choice.clip.clone();
-        let clip = script_clip(&choice, name.clone(), length, self.sets.creature, self.activating);
+        let clip = script_clip(
+            &choice,
+            name.clone(),
+            length,
+            self.sets.creature,
+            self.activating,
+        );
         let bank = std::cell::RefCell::new(bank);
         let known = |n: &str| bank.borrow_mut().length(install, folder, skeleton, n);
         if self.id == viewer::PLAYER.0 {
             self.overlay = None;
         }
-        self.driver.request(Request::Action(clip), &self.sets, &known);
+        self.driver
+            .request(Request::Action(clip), &self.sets, &known);
         if driver_log_enabled() {
             eprintln!("driver #{}: blow {chain} of {action} plays {name}", self.id);
         }
@@ -2389,10 +2453,7 @@ impl Driven {
         let loaded = bank.borrow_mut().clip(install, folder, skeleton, &name);
         self.strike = loaded.as_ref().and_then(|l| l.strike);
         self.fire = loaded.as_ref().and_then(|l| l.fire);
-        self.fires = loaded
-            .as_ref()
-            .map(|l| l.fires.clone())
-            .unwrap_or_default();
+        self.fires = loaded.as_ref().map(|l| l.fires.clone()).unwrap_or_default();
     }
 
     /// The clip the body's own action table and networks give one of its
@@ -2796,8 +2857,8 @@ impl Driven {
                 &pose.upper_prev,
                 &pose.upper,
             ]
-                .into_iter()
-                .flatten()
+            .into_iter()
+            .flatten()
             {
                 let _ = bank.clip(install, folder, skeleton, &play.clip);
             }
@@ -2863,7 +2924,13 @@ impl Driven {
             let t = time.min(loaded.clip.length.max(0.0));
             let w = (time / 0.1).min((length - time) / 0.1).clamp(0.0, 1.0);
             let scratch = &mut self.sample_scratch;
-            viewer::model::sample_local_into(&set.compiled, &loaded.clip, &loaded.bones, t, scratch);
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                scratch,
+            );
             if viewer::blend::is_additive(&loaded.clip) {
                 viewer::blend::add_local(local, scratch, &loaded.bones, w);
             } else {
@@ -2943,7 +3010,13 @@ impl Driven {
             let t = time.min(loaded.clip.length.max(0.0));
             let w = (time / 0.1).min((length - time) / 0.1).clamp(0.0, 1.0);
             let scratch = &mut self.sample_scratch;
-            viewer::model::sample_local_into(&set.compiled, &loaded.clip, &loaded.bones, t, scratch);
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                scratch,
+            );
             if viewer::blend::is_additive(&loaded.clip) {
                 viewer::blend::add_local(local, scratch, &loaded.bones, w);
             } else {
@@ -3341,7 +3414,9 @@ impl DefeatRagdolls {
         if let Some(hit) = self.templates.get(cache_key) {
             return hit.clone();
         }
-        use swtor_physics::driver::ragdoll::{Material, Node, Skeleton, Template, humanoid::SWTOR_PLAN};
+        use swtor_physics::driver::ragdoll::{
+            Material, Node, Skeleton, Template, humanoid::SWTOR_PLAN,
+        };
         let mut world_mats = Vec::new();
         viewer::model::world_from_local_into(skeleton, &compiled.rest_local, &mut world_mats);
         let mut rest_places = Vec::new();
@@ -3502,7 +3577,8 @@ impl DefeatRagdolls {
                 let world_t = Transform::from_matrix(body_mat * local.to_matrix());
                 active.targets.push(bevy_to_ragdoll_frame(world_t));
             }
-            self.world.drive(active.id, &active.targets, muscles, seconds);
+            self.world
+                .drive(active.id, &active.targets, muscles, seconds);
         }
         if !self.world.places_into(active.id, &mut active.sim_places) {
             return false;

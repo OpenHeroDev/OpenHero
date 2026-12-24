@@ -335,9 +335,9 @@ fn open(world: &mut World, target: Option<u64>) {
     overlay.galaxy_map_open = true;
     let thread = &overlay.thread;
     thread.invoke("setGalaxyMapModeEnabled", vec![Value::Bool(true)]);
-    if let Some(target) = target.filter(|t| {
-        map.zone(*t).is_some() || map.planets.iter().any(|p| p.area == *t)
-    }) {
+    if let Some(target) =
+        target.filter(|t| map.zone(*t).is_some() || map.planets.iter().any(|p| p.area == *t))
+    {
         thread.invoke("openGalaxyMapToLocation", vec![id(target)]);
     }
 }
@@ -369,10 +369,12 @@ fn refusal(open: bool, dead: bool, in_combat: bool, credits: i64, cost: i64) -> 
 
 /// Whether the player is dead, and whether they are in combat.
 fn player_state(world: &World) -> (bool, bool) {
-    world.get_resource::<crate::Game>().map_or((false, false), |g| {
-        let dead = g.world.unit(viewer::PLAYER).is_some_and(|u| !u.alive());
-        (dead, g.world.in_combat(viewer::PLAYER))
-    })
+    world
+        .get_resource::<crate::Game>()
+        .map_or((false, false), |g| {
+            let dead = g.world.unit(viewer::PLAYER).is_some_and(|u| !u.alive());
+            (dead, g.world.in_combat(viewer::PLAYER))
+        })
 }
 
 /// Travels to landing zone `area` for its planet's price. Everything the
@@ -505,7 +507,11 @@ mod tests {
         let all = answers(&map, Some(100), "Ona", &[]);
         let pois = list(&all, "getsForGUIGalaxyMapPOIData");
         assert_eq!(pois.len(), 11 + 12 + 11 + 3 * 12);
-        assert_eq!(pois[0], id(4_611_686_019_869_492_753_u64), "ids keep every digit");
+        assert_eq!(
+            pois[0],
+            id(4_611_686_019_869_492_753_u64),
+            "ids keep every digit"
+        );
         assert_eq!(
             list(&all, "getsForGUIGroupCurrentLocationAreaIDs"),
             vec![id(100), text("Ona")]
@@ -532,7 +538,10 @@ mod tests {
     #[test]
     fn travel_is_refused_for_each_reason() {
         assert_eq!(refusal(true, false, false, 500, 500), None);
-        assert_eq!(refusal(true, false, false, 499, 500), Some(line::CANNOT_AFFORD));
+        assert_eq!(
+            refusal(true, false, false, 499, 500),
+            Some(line::CANNOT_AFFORD)
+        );
         assert_eq!(refusal(false, false, false, 500, 0), Some(line::PROHIBITED));
         assert_eq!(refusal(true, false, true, 500, 0), Some(line::IN_COMBAT));
         assert_eq!(refusal(true, true, true, 500, 0), Some(line::WHILE_DEAD));
@@ -665,9 +674,24 @@ mod tests {
             views[1].parsecs(fleet.zones[0].area, tython.zones[0].area),
             Some(1652)
         );
-        for (i, name) in [(1, "Tython"), (3, "Dromund Kaas"), (3, "Voss"), (3, "Odessen"), (1, "Republic Fleet")] {
-            for z in views[i].planets.iter().filter(|p| p.name.contains(name)).flat_map(|p| &p.zones) {
-                let class = if i == 1 { "jedi_knight" } else { "sith_warrior" };
+        for (i, name) in [
+            (1, "Tython"),
+            (3, "Dromund Kaas"),
+            (3, "Voss"),
+            (3, "Odessen"),
+            (1, "Republic Fleet"),
+        ] {
+            for z in views[i]
+                .planets
+                .iter()
+                .filter(|p| p.name.contains(name))
+                .flat_map(|p| &p.zones)
+            {
+                let class = if i == 1 {
+                    "jedi_knight"
+                } else {
+                    "sith_warrior"
+                };
                 eprintln!(
                     "arrival at {} ({}): {:?}",
                     z.name,
@@ -705,12 +729,7 @@ mod tests {
             CALLS.lock().unwrap().push(name.to_string());
             None
         });
-        flash_hud::set_answers_batch(answers(
-            &views[1],
-            Some(fleet.zones[0].area),
-            "Ona",
-            &[],
-        ));
+        flash_hud::set_answers_batch(answers(&views[1], Some(fleet.zones[0].area), "Ona", &[]));
         let mut hud = flash_hud::FlashHud::new(
             tor_vfs::Install::open(&root).expect("open the install"),
             1280,
@@ -729,8 +748,7 @@ mod tests {
         let mode = |hud: &mut flash_hud::FlashHud, on| {
             hud.invoke("setGalaxyMapModeEnabled", vec![Value::Bool(on)]);
         };
-        let reads_planets =
-            |all: &[String]| all.iter().any(|c| c == "getsForGUIGalaxyMapPOIData");
+        let reads_planets = |all: &[String]| all.iter().any(|c| c == "getsForGUIGalaxyMapPOIData");
         let shot = |hud: &mut flash_hud::FlashHud, name: &str| {
             if let Ok(dir) = std::env::var("GALAXY_MAP_SHOTS") {
                 save(hud, &format!("{dir}/{name}.png"));
@@ -760,7 +778,10 @@ mod tests {
             eprintln!("  {e:?}");
         }
         shot(&mut hud, "galaxy");
-        assert!(reads_planets(&opened), "the window opens and reads its planets");
+        assert!(
+            reads_planets(&opened),
+            "the window opens and reads its planets"
+        );
         hud.invoke("openGalaxyMapToLocation", vec![id(tython.area)]);
         eprintln!("at Tython: {:?}", run(&mut hud, 4.0));
         calls("at Tython");
@@ -795,9 +816,8 @@ mod tests {
         hud.invoke_function("onHandleGUICancel", vec![]);
         let first = run(&mut hud, 2.0);
         eprintln!("first Escape: {first:?}");
-        let asks_to_close = |all: &[(String, Vec<Value>)]| {
-            all.iter().any(|(n, _)| n == "cmdGalaxyMapWindowClose")
-        };
+        let asks_to_close =
+            |all: &[(String, Vec<Value>)]| all.iter().any(|(n, _)| n == "cmdGalaxyMapWindowClose");
         assert!(!asks_to_close(&first), "the first Escape leaves the planet");
         hud.invoke_function("onHandleGUICancel", vec![]);
         let second = run(&mut hud, 1.0);
@@ -810,7 +830,10 @@ mod tests {
         run(&mut hud, 4.0);
         let again = calls("opening again");
         flash_hud::clear_answerer();
-        assert!(reads_planets(&again), "the window reads its planets on every opening");
+        assert!(
+            reads_planets(&again),
+            "the window reads its planets on every opening"
+        );
 
         // A planet's own icon opens its view, and Exit asks to close.
         let icon = hud
@@ -878,14 +901,20 @@ mod tests {
             let path = format!("/resources/world/areas/{id}/area.dat");
             let bytes = install.read(&path).expect("in the install").expect("read");
             let area = fmt_swtor::area::read_area(&bytes).expect("an area");
-            world.insert_resource(viewer::AreaPlay { id: id.to_string(), area });
+            world.insert_resource(viewer::AreaPlay {
+                id: id.to_string(),
+                area,
+            });
             world.remove_resource::<crate::area_stream::AreaChoice>();
         };
         let trip = |world: &World, name: &str| {
             let p = map.planets.iter().find(|p| p.name == name).expect(name);
             let script = travel_script(world, &p.scripts);
             eprintln!("{name}: area {}, script {script:?}", p.zones[0].area);
-            GalaxyTrip::To { area: p.zones[0].area.to_string(), script }
+            GalaxyTrip::To {
+                area: p.zones[0].area.to_string(),
+                script,
+            }
         };
         let area_of = |t: &GalaxyTrip| match t {
             GalaxyTrip::To { area, .. } => area.clone(),
@@ -917,7 +946,11 @@ mod tests {
             dark_for += if dark > 0.0 { 0.1 } else { 0.0 };
         }
         eprintln!("docking darkens the screen to {darkest} for {dark_for:.1} s");
-        assert_eq!(crate::hydra_runner::fade_alpha(), 0.0, "the view comes back");
+        assert_eq!(
+            crate::hydra_runner::fade_alpha(),
+            0.0,
+            "the view comes back"
+        );
 
         stand_in(&mut world, &area_of(&kaas));
         let tatooine = trip(&world, "Tatooine");
@@ -934,18 +967,26 @@ mod tests {
         let boarded = choice(&world).expect("the ship loads");
         eprintln!("boarding: {boarded:?}");
         assert_eq!(boarded.0, ship);
-        assert_eq!(area_exits::galaxy_location(&install, ship), area_of(&tatooine));
+        assert_eq!(
+            area_exits::galaxy_location(&install, ship),
+            area_of(&tatooine)
+        );
 
         // What the planets' scripts do, and which tests they make.
         let mut events: std::collections::BTreeMap<String, usize> = Default::default();
         let mut tests: std::collections::BTreeMap<String, usize> = Default::default();
         let mut actions: std::collections::BTreeMap<String, usize> = Default::default();
-        let mut scripts: Vec<u64> =
-            map.planets.iter().flat_map(|p| p.scripts.iter().map(|s| s.1)).collect();
+        let mut scripts: Vec<u64> = map
+            .planets
+            .iter()
+            .flat_map(|p| p.scripts.iter().map(|s| s.1))
+            .collect();
         scripts.sort_unstable();
         scripts.dedup();
         for s in &scripts {
-            let (name, f) = catalog.fields_and_name_by_id(&install, *s).expect("a script");
+            let (name, f) = catalog
+                .fields_and_name_by_id(&install, *s)
+                .expect("a script");
             for e in swtor_world::hydra::read(&name, &f.fields).events {
                 *events.entry(e.name.clone()).or_default() += 1;
                 for g in &e.groups {
@@ -958,7 +999,10 @@ mod tests {
                 }
             }
         }
-        eprintln!("{} scripts\nevents {events:?}\ntests {tests:?}\nactions {actions:?}", scripts.len());
+        eprintln!(
+            "{} scripts\nevents {events:?}\ntests {tests:?}\nactions {actions:?}",
+            scripts.len()
+        );
         viewer::run_env::remove("OPENHERO_CLASS");
     }
 

@@ -395,10 +395,7 @@ pub fn start_look_prefetch(
     commands.insert_resource(LookPrefetchBuild(task));
 }
 
-pub fn finish_look_prefetch(
-    mut commands: Commands,
-    build: Option<ResMut<LookPrefetchBuild>>,
-) {
+pub fn finish_look_prefetch(mut commands: Commands, build: Option<ResMut<LookPrefetchBuild>>) {
     let Some(mut build) = build else { return };
     if let Some(done) = bevy::tasks::block_on(bevy::tasks::poll_once(&mut build.0)) {
         commands.insert_resource(done);
@@ -647,4 +644,3 @@ pub fn finish_area_geometry(
         start_pending(&mut commands, pending_looks);
     }
 }
-

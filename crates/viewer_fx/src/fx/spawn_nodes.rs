@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use fmt_swtor::fxspec::Curve;
-use swtor_combat_data::fx::{ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel, TransformCurve};
+use swtor_combat_data::fx::{
+    ModelBlend, ResolvedDummy, ResolvedEmitter, ResolvedModel, TransformCurve,
+};
 use viewer::state::SharedInstall;
 
 use super::*;
@@ -12,7 +14,8 @@ use viewer_bodies::SkinnedBody;
 pub(super) struct FxCustomShaderMaterials<'w> {
     pub(super) vfx: Option<&'w mut Assets<viewer::animated_vfx::AnimatedVfxMaterial>>,
     pub(super) uv: Option<&'w mut Assets<viewer::animated_uv::AnimatedUvMaterial>>,
-    pub(super) flipbook: Option<&'w mut Assets<viewer::animated_flipbook::AnimatedFlipbookMaterial>>,
+    pub(super) flipbook:
+        Option<&'w mut Assets<viewer::animated_flipbook::AnimatedFlipbookMaterial>>,
 }
 
 #[derive(Clone)]
@@ -247,8 +250,9 @@ pub(super) fn spawn_model_node(
         .is_some_and(|p| p.to_ascii_lowercase().ends_with("fx_transparent_d.dds"));
     let is_zero_scale =
         m.scale[0].abs() < 1e-4 && m.scale[1].abs() < 1e-4 && m.scale[2].abs() < 1e-4;
-    let is_dummy_only =
-        res_lower.ends_with("fx_dummy_cube.gr2") || res_lower.contains("test_axis") || is_zero_scale;
+    let is_dummy_only = res_lower.ends_with("fx_dummy_cube.gr2")
+        || res_lower.contains("test_axis")
+        || is_zero_scale;
     if is_dummy_only {
         return;
     }
@@ -375,14 +379,8 @@ pub(super) fn spawn_model_node(
         if let Some(slot) = slot {
             if let Some(vfx) = &slot.anim_vfx {
                 if let Some(vfx_assets) = custom_shaders.vfx.as_deref_mut() {
-                    let ext = build_anim_vfx_ext(
-                        vfx,
-                        [1.0; 4],
-                        slot.hue_stops,
-                        cache,
-                        install,
-                        images,
-                    );
+                    let ext =
+                        build_anim_vfx_ext(vfx, [1.0; 4], slot.hue_stops, cache, install, images);
                     let handle = vfx_assets.add(viewer::animated_vfx::AnimatedVfxMaterial {
                         base: std_mat,
                         extension: ext,
@@ -400,10 +398,9 @@ pub(super) fn spawn_model_node(
                 }
             } else if let Some(fb) = &slot.anim_flipbook {
                 if let Some(fb_assets) = custom_shaders.flipbook.as_deref_mut() {
-                    let seed =
-                        (CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 1000)
-                            as f32
-                            * 0.001;
+                    let seed = (CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        % 1000) as f32
+                        * 0.001;
                     let ext = build_anim_flipbook_ext(fb, slot.hue_stops, seed);
                     let handle =
                         fb_assets.add(viewer::animated_flipbook::AnimatedFlipbookMaterial {
@@ -590,18 +587,26 @@ pub(super) fn spawn_model_node(
             .map(|(h, _, _, _, _)| h.clone())
             .unwrap_or_else(|| primary_mat.clone());
         let mut child_cmd = match &child_mat {
-            BuiltSlotMaterial::Standard(h) => {
-                commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.clone()), Transform::IDENTITY))
-            }
-            BuiltSlotMaterial::AnimVfx(h) => {
-                commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.clone()), Transform::IDENTITY))
-            }
-            BuiltSlotMaterial::AnimUv(h) => {
-                commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.clone()), Transform::IDENTITY))
-            }
-            BuiltSlotMaterial::AnimFlipbook(h) => {
-                commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(h.clone()), Transform::IDENTITY))
-            }
+            BuiltSlotMaterial::Standard(h) => commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(h.clone()),
+                Transform::IDENTITY,
+            )),
+            BuiltSlotMaterial::AnimVfx(h) => commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(h.clone()),
+                Transform::IDENTITY,
+            )),
+            BuiltSlotMaterial::AnimUv(h) => commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(h.clone()),
+                Transform::IDENTITY,
+            )),
+            BuiltSlotMaterial::AnimFlipbook(h) => commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(h.clone()),
+                Transform::IDENTITY,
+            )),
         };
         if !(m.cast_shadows && primary_opaque) {
             child_cmd.insert(NotShadowCaster);

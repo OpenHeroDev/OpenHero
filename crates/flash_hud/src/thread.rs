@@ -298,9 +298,8 @@ impl HudThread {
         let companion_state = Arc::new(Mutex::new(
             crate::ext::companion::CompanionHudState::default(),
         ));
-        let alliance_state = Arc::new(Mutex::new(
-            crate::ext::alliance::AllianceHudState::default(),
-        ));
+        let alliance_state =
+            Arc::new(Mutex::new(crate::ext::alliance::AllianceHudState::default()));
         let font_cache: Option<Arc<SwfFontCache>> = font_swf
             .as_deref()
             .and_then(|bytes| SwfFontCache::from_swf_bytes(bytes).ok())
@@ -509,10 +508,7 @@ impl HudThread {
     /// bounding rectangles in logical stage coordinates, published after each
     /// HUD frame.
     pub fn window_hit_rects(&self) -> Arc<Vec<WindowHitRect>> {
-        self.hit_rects
-            .lock()
-            .map(|r| r.clone())
-            .unwrap_or_default()
+        self.hit_rects.lock().map(|r| r.clone()).unwrap_or_default()
     }
 
     /// Hit-test a logical stage coordinate against the latest published window
@@ -520,9 +516,9 @@ impl HudThread {
     pub fn hit_test_rects(&self, x: crate::LogicalPx, y: crate::LogicalPx) -> bool {
         let x = f64::from(x.get());
         let y = f64::from(y.get());
-        self.window_hit_rects().iter().any(|r| {
-            x >= r.x_min && x <= r.x_max && y >= r.y_min && y <= r.y_max
-        })
+        self.window_hit_rects()
+            .iter()
+            .any(|r| x >= r.x_min && x <= r.x_max && y >= r.y_min && y <= r.y_max)
     }
 
     /// Feed clipboard text from the host into the non-blocking clipboard bridge.
@@ -1704,10 +1700,7 @@ fn run(
         } else {
             next_tick_gap(hud.time_til_next_frame())
         };
-        if discrete_event
-            || (mouse_down && elapsed >= FRAME_INTERVAL)
-            || elapsed >= tick_gap
-        {
+        if discrete_event || (mouse_down && elapsed >= FRAME_INTERVAL) || elapsed >= tick_gap {
             // A long stall, such as a debugger pause, is not replayed in full.
             let dt = elapsed.min(Duration::from_millis(250));
             last_tick = now;
@@ -1747,8 +1740,7 @@ fn run(
                 // for a 150 ms safety net, not after every drawn frame.
                 if discrete_event
                     || (pointer_moved
-                        && (dock_state.open
-                            || dock_state.char_select_play_rect.is_some()))
+                        && (dock_state.open || dock_state.char_select_play_rect.is_some()))
                     || last_dock_poll.elapsed() >= Duration::from_millis(150)
                 {
                     dock_state = hud.prefs_dock_state();
@@ -1795,8 +1787,7 @@ fn run(
         // A live picture (the 3D preview) is published by the render world on
         // each frame it draws. Consume the slot only when drawing so
         // `LiveBlitter` does not redraw an unchanged preview frame.
-        let has_live = hud.uses_shared_gpu()
-            && live_slot.lock().is_ok_and(|l| !l.is_empty());
+        let has_live = hud.uses_shared_gpu() && live_slot.lock().is_ok_and(|l| !l.is_empty());
         let active_render = has_live
             || mouse_down
             || last_activity.elapsed() < Duration::from_millis(500)
@@ -1828,16 +1819,18 @@ fn run(
                 // copy. Until then the blit ping-pongs and the host copies.
                 let target = draw_target.lock().ok().and_then(|t| t.clone());
                 let drawn = match &target {
-                    Some(target) => hud.render_to_gpu_into_target(target).map(|(width, height)| {
-                        (
-                            width,
-                            height,
-                            target.texture.clone(),
-                            target.view.clone(),
-                            true,
-                            target.generation,
-                        )
-                    }),
+                    Some(target) => hud
+                        .render_to_gpu_into_target(target)
+                        .map(|(width, height)| {
+                            (
+                                width,
+                                height,
+                                target.texture.clone(),
+                                target.view.clone(),
+                                true,
+                                target.generation,
+                            )
+                        }),
                     None => hud.render_to_gpu().map(|(width, height, texture, view)| {
                         (width, height, texture, view, false, 0)
                     }),

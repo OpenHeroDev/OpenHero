@@ -302,7 +302,11 @@ mod tests {
         ] {
             assert!(fields.iter().any(|(f, _)| *f == name), "{name}");
         }
-        assert!(fields.iter().any(|(f, v)| f == "attributeCharisma" && *v == Value::Number(310.0)));
+        assert!(
+            fields
+                .iter()
+                .any(|(f, v)| f == "attributeCharisma" && *v == Value::Number(310.0))
+        );
     }
 
     #[test]

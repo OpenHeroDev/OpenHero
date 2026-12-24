@@ -13,7 +13,8 @@ fn main() {
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
     let all = swtor_world::arealist::discover_from_gom(&install, &catalog);
-    let names: HashMap<String, String> = all.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+    let names: HashMap<String, String> =
+        all.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
     let name_of = |id: &str| {
         names
             .get(id)
@@ -21,7 +22,10 @@ fn main() {
             .or_else(|| swtor_world::arealist::read_area(&install, id).map(|a| a.name))
             .unwrap_or_else(|| "?".into())
     };
-    let mut ids: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
+    let mut ids: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .collect();
     let icons = std::env::args().any(|a| a == "--icons");
     if std::env::args().any(|a| a == "--notes") {
         for id in &ids {
@@ -38,7 +42,9 @@ fn main() {
                     n.at[1],
                     n.at[2],
                     n.link_area,
-                    n.link_area.map(|l| name_of(&l.to_string())).unwrap_or_default(),
+                    n.link_area
+                        .map(|l| name_of(&l.to_string()))
+                        .unwrap_or_default(),
                     n.text
                 );
             }
@@ -56,7 +62,8 @@ fn main() {
             .clone()
     };
     if icons {
-        let mut count: std::collections::BTreeMap<String, (usize, Vec<String>)> = Default::default();
+        let mut count: std::collections::BTreeMap<String, (usize, Vec<String>)> =
+            Default::default();
         for id in &ids {
             for n in swtor_world::map_notes::load(&install, &catalog, id) {
                 let e = count.entry(n.icon.clone()).or_default();
@@ -95,14 +102,22 @@ fn main() {
             any = true;
             let dest_s = dest.to_string();
             let folder = install
-                .read(&format!("{}/area.dat", swtor_world::areas::area_folder(&dest_s)))
+                .read(&format!(
+                    "{}/area.dat",
+                    swtor_world::areas::area_folder(&dest_s)
+                ))
                 .is_some_and(|r| r.is_ok());
             has_folder += usize::from(folder);
             let back = if folder {
                 notes_of(&dest_s)
                     .iter()
                     .find(|b| b.link_area == Some(own))
-                    .map(|b| format!("back at ({:.1}, {:.1}, {:.1}) {}", b.at[0], b.at[1], b.at[2], b.record))
+                    .map(|b| {
+                        format!(
+                            "back at ({:.1}, {:.1}, {:.1}) {}",
+                            b.at[0], b.at[1], b.at[2], b.record
+                        )
+                    })
             } else {
                 None
             };
@@ -135,5 +150,7 @@ fn main() {
         "{} areas, {areas_with} with links out; {links} link notes, {other_area} to another area, {has_folder} to an area in the install, {has_back} with a link back",
         ids.len()
     );
-    println!("of those: page in the source area {own_page}, page only in the destination {dest_page}, page in neither {neither}");
+    println!(
+        "of those: page in the source area {own_page}, page only in the destination {dest_page}, page in neither {neither}"
+    );
 }

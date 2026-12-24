@@ -116,7 +116,8 @@ pub(super) fn spawn_projector_node(
         && !p.project_on_heightmaps
         && !p.project_on_models_in_fx_only;
     if p.projection_shape.eq_ignore_ascii_case("UVSPACE") || character_only {
-        let placed = super::place::spawn_placed(commands, inst, &p.name, &p.place, (), bodies, places);
+        let placed =
+            super::place::spawn_placed(commands, inst, &p.name, &p.place, (), bodies, places);
         let controller_ent = placed.entity;
         let body = match super::place::resolve_ref(inst, &p.place.attach, bodies) {
             Some(super::place::End::Object(b)) => Some(b),
@@ -151,14 +152,13 @@ pub(super) fn spawn_projector_node(
             };
             let p_scrolling =
                 p.u_scroll != 0.0 || p.v_scroll != 0.0 || p.u_tile != 1.0 || p.v_tile != 1.0;
-            let (proj_use_hue, [proj_hue0, proj_hue1, proj_hue2, proj_hue3]) =
-                projector_hue_stops(
-                    p.hue_stops.as_ref(),
-                    p.hue_ramp.as_ref(),
-                    p.use_hueing
-                        || (p.use_hue && p.hue_stops.is_some())
-                        || (p.use_external_hue && p.hue_stops.is_some()),
-                );
+            let (proj_use_hue, [proj_hue0, proj_hue1, proj_hue2, proj_hue3]) = projector_hue_stops(
+                p.hue_stops.as_ref(),
+                p.hue_ramp.as_ref(),
+                p.use_hueing
+                    || (p.use_hue && p.hue_stops.is_some())
+                    || (p.use_external_hue && p.hue_stops.is_some()),
+            );
             if let Some(tex) =
                 cache.texture_projector(p.texture.as_deref(), None, p_scrolling, install, images)
             {
@@ -671,9 +671,7 @@ pub(super) fn spawn_projector_node(
         .id();
     if let Some(parent) = attached_parent {
         try_add_child(commands, parent, ent);
-    } else if p.place.attach != swtor_combat_data::fx::NodeRef::None
-        || !p.name.is_empty()
-    {
+    } else if p.place.attach != swtor_combat_data::fx::NodeRef::None || !p.name.is_empty() {
         // Ground projectors stay world-aligned, so track `ent` separately in `owned`.
     }
     inst.owned.push(ent);
@@ -1085,7 +1083,10 @@ pub(super) fn queue_fx_model_overlays(
             let Some(mesh) = world.get::<Mesh3d>(e).cloned() else {
                 continue;
             };
-            let tf = world.get::<Transform>(e).copied().unwrap_or(Transform::IDENTITY);
+            let tf = world
+                .get::<Transform>(e)
+                .copied()
+                .unwrap_or(Transform::IDENTITY);
             let parent = world.get::<ChildOf>(e).map(|c| c.parent());
             let overlay = world
                 .spawn((
@@ -1128,8 +1129,7 @@ fn spawn_fx_model_projector(
 ) {
     let placed = super::place::spawn_placed(commands, inst, &p.name, &p.place, (), bodies, places);
     let controller = placed.entity;
-    let scrolling =
-        p.u_scroll != 0.0 || p.v_scroll != 0.0 || p.u_tile != 1.0 || p.v_tile != 1.0;
+    let scrolling = p.u_scroll != 0.0 || p.v_scroll != 0.0 || p.u_tile != 1.0 || p.v_tile != 1.0;
     let Some(tex) = cache.texture_projector(p.texture.as_deref(), None, scrolling, install, images)
     else {
         return;
@@ -1373,7 +1373,8 @@ pub(super) fn spawn_light_node(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
 ) {
-    let node = super::place::spawn_placed(commands, inst, &l.name, &l.place, (), bodies, places).entity;
+    let node =
+        super::place::spawn_placed(commands, inst, &l.name, &l.place, (), bodies, places).entity;
     let light_eval = crate::fx_eval::eval_light_params(
         l.intensity.sample_at(0.0, l.duration),
         l.range_he,
@@ -1392,7 +1393,11 @@ pub(super) fn spawn_light_node(
     let light_comp = FxPointLight {
         age: 0.0,
         delay: 0.0,
-        duration: if l.duration.is_finite() { l.duration.max(0.05) } else { f32::INFINITY },
+        duration: if l.duration.is_finite() {
+            l.duration.max(0.05)
+        } else {
+            f32::INFINITY
+        },
         base_intensity: lumens,
         intensity_curve: l.intensity.clone(),
         color_curve: l.color.clone(),

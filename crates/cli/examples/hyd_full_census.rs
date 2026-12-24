@@ -178,12 +178,7 @@ fn walk_fields(
     }
 }
 
-fn walk_value(
-    v: &Value,
-    path: &str,
-    map: &mut BTreeMap<u64, FieldInfo>,
-    total_fields: &mut usize,
-) {
+fn walk_value(v: &Value, path: &str, map: &mut BTreeMap<u64, FieldInfo>, total_fields: &mut usize) {
     match v {
         Value::Object(fields) => walk_fields(fields, path, map, total_fields),
         Value::List(items) => {
@@ -324,7 +319,12 @@ fn main() {
     let mut all_fields: BTreeMap<u64, FieldInfo> = BTreeMap::new();
     let mut total_fields_pass1 = 0usize;
     for (_, _, fields) in &records {
-        walk_fields(&fields.fields, "root", &mut all_fields, &mut total_fields_pass1);
+        walk_fields(
+            &fields.fields,
+            "root",
+            &mut all_fields,
+            &mut total_fields_pass1,
+        );
     }
 
     // === PASS 2: Structured Hydra census ===
@@ -452,8 +452,7 @@ fn main() {
                 for f in tbf {
                     let val_str = match &f.value {
                         Value::List(items) => {
-                            let sample: Vec<String> =
-                                items.iter().take(3).map(short_val).collect();
+                            let sample: Vec<String> = items.iter().take(3).map(short_val).collect();
                             format!("list(len={}) [{}]", items.len(), sample.join(", "))
                         }
                         other => short_val(other),
@@ -515,15 +514,11 @@ fn main() {
                                 Some(other) => short_val(other),
                                 None => String::new(),
                             };
-                            let (resolved, was_tb) = match raw_val
-                                .trim()
-                                .parse::<i64>()
-                                .ok()
-                                .and_then(|k| tb.get(&k))
-                            {
-                                Some((name, _)) => (name.clone(), true),
-                                None => (raw_val.clone(), false),
-                            };
+                            let (resolved, was_tb) =
+                                match raw_val.trim().parse::<i64>().ok().and_then(|k| tb.get(&k)) {
+                                    Some((name, _)) => (name.clone(), true),
+                                    None => (raw_val.clone(), false),
+                                };
                             let st = cond_stats.entry(op.clone()).or_default();
                             st.count += 1;
                             if let Some(nv) = get(term, CONDITION_NOT) {
@@ -665,15 +660,11 @@ fn main() {
                             Some(other) => short_val(other),
                             None => String::new(),
                         };
-                        let (resolved, was_tb) = match raw_val
-                            .trim()
-                            .parse::<i64>()
-                            .ok()
-                            .and_then(|k| tb.get(&k))
-                        {
-                            Some((n, _)) => (n.clone(), true),
-                            None => (raw_val.clone(), false),
-                        };
+                        let (resolved, was_tb) =
+                            match raw_val.trim().parse::<i64>().ok().and_then(|k| tb.get(&k)) {
+                                Some((n, _)) => (n.clone(), true),
+                                None => (raw_val.clone(), false),
+                            };
                         let st = action_stats.entry(name.clone()).or_default();
                         st.count += 1;
                         if let Some(iv) = get(act, IGNORE) {
@@ -737,7 +728,11 @@ fn main() {
                                             other => short_val(other),
                                         };
                                         *st.option_keys
-                                            .entry(format!("{:016x}[{mks}]:{}", f.id, value_kind(mv)))
+                                            .entry(format!(
+                                                "{:016x}[{mks}]:{}",
+                                                f.id,
+                                                value_kind(mv)
+                                            ))
                                             .or_default() += 1;
                                     }
                                 }
@@ -756,24 +751,38 @@ fn main() {
     writeln!(out, "Records with hydScriptMap: {with_script_map}").unwrap();
     writeln!(out, "Records without hydScriptMap: {without_script_map}").unwrap();
     writeln!(out, "Records with hydScriptFQN: {script_fqn_present}").unwrap();
-    writeln!(out, "Total field instances walked (Pass 1): {total_fields_pass1}").unwrap();
-    writeln!(out, "Distinct field IDs across all depths: {}", all_fields.len()).unwrap();
+    writeln!(
+        out,
+        "Total field instances walked (Pass 1): {total_fields_pass1}"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "Distinct field IDs across all depths: {}",
+        all_fields.len()
+    )
+    .unwrap();
     writeln!(out, "Total toolbox entries: {toolbox_total_entries}").unwrap();
     writeln!(out, "Total groups: {group_total} (with weight: {group_with_weight}, with hydIgnore: {group_ignored})").unwrap();
     writeln!(out, "Total action blocks: {block_total} (non-zero hydActionTime: {block_time_nonzero}, with hydIgnore: {block_ignored})").unwrap();
     writeln!(out, "Total trigger blocks: {trigger_block_count}").unwrap();
-    writeln!(out, "Event map-key vs hydHook mismatches: {event_map_key_vs_hook_mismatch}").unwrap();
+    writeln!(
+        out,
+        "Event map-key vs hydHook mismatches: {event_map_key_vs_hook_mismatch}"
+    )
+    .unwrap();
 
     // Section 1: All distinct field IDs
-    writeln!(out, "\n## 1. All Distinct Field IDs ({} total)", all_fields.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 1. All Distinct Field IDs ({} total)",
+        all_fields.len()
+    )
+    .unwrap();
     let mut field_list: Vec<_> = all_fields.iter().collect();
     field_list.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(b.0)));
     for (id, info) in &field_list {
-        let kinds: Vec<String> = info
-            .kinds
-            .iter()
-            .map(|(k, c)| format!("{k}:{c}"))
-            .collect();
+        let kinds: Vec<String> = info.kinds.iter().map(|(k, c)| format!("{k}:{c}")).collect();
         let paths: Vec<&str> = info.paths.iter().map(|s| s.as_str()).collect();
         writeln!(
             out,
@@ -789,14 +798,24 @@ fn main() {
     }
 
     // Section 2: Events
-    writeln!(out, "\n## 2. Events — Base Names ({} distinct)", events_base.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 2. Events — Base Names ({} distinct)",
+        events_base.len()
+    )
+    .unwrap();
     let mut ev_base_list: Vec<_> = events_base.iter().collect();
     ev_base_list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
     for (name, n) in &ev_base_list {
         writeln!(out, "{n:>8}  {name}").unwrap();
     }
 
-    writeln!(out, "\n## 2b. Events — Exact Non-Custom Names (total exact distinct = {})", events_exact.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 2b. Events — Exact Non-Custom Names (total exact distinct = {})",
+        events_exact.len()
+    )
+    .unwrap();
     let mut ev_exact_list: Vec<_> = events_exact
         .iter()
         .filter(|(k, _)| !k.starts_with("On Custom:"))
@@ -809,17 +828,31 @@ fn main() {
         .keys()
         .filter(|k| k.starts_with("On Custom:"))
         .count();
-    writeln!(out, "Distinct On Custom:* exact names: {custom_exact_count}").unwrap();
+    writeln!(
+        out,
+        "Distinct On Custom:* exact names: {custom_exact_count}"
+    )
+    .unwrap();
 
     // Section 3: hydTriggerBlock
-    writeln!(out, "\n## 3. hydTriggerBlock (0x40000002c13aaad0) — {trigger_block_count} total, {} shapes", trigger_shapes.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 3. hydTriggerBlock (0x40000002c13aaad0) — {trigger_block_count} total, {} shapes",
+        trigger_shapes.len()
+    )
+    .unwrap();
     let mut shape_list: Vec<_> = trigger_shapes.iter().collect();
     shape_list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
     for (shape, n) in &shape_list {
         writeln!(out, "{n:>8}  {shape}").unwrap();
     }
     for (fid, vals) in &trigger_field_vals {
-        writeln!(out, "\n### hydTriggerBlock sub-field 0x{fid:016x} ({} distinct values)", vals.len()).unwrap();
+        writeln!(
+            out,
+            "\n### hydTriggerBlock sub-field 0x{fid:016x} ({} distinct values)",
+            vals.len()
+        )
+        .unwrap();
         let mut vl: Vec<_> = vals.iter().collect();
         vl.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
         for (v, n) in vl.iter().take(40) {
@@ -831,40 +864,74 @@ fn main() {
     }
 
     // Section 4: hydObjectType
-    writeln!(out, "\n## 4. hydObjectType (0x40000002f21c80b6) — {} distinct values", object_types.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 4. hydObjectType (0x40000002f21c80b6) — {} distinct values",
+        object_types.len()
+    )
+    .unwrap();
     for (ot, (n, samples)) in &object_types {
         writeln!(out, "{ot:>4}  count={n:<8}  samples={samples:?}").unwrap();
     }
 
     // Section 4b: Special (non-toolbox) subject keys
-    writeln!(out, "\n## 4b. Unresolved / Special Subject Keys ({} distinct)", toolbox_special_keys.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 4b. Unresolved / Special Subject Keys ({} distinct)",
+        toolbox_special_keys.len()
+    )
+    .unwrap();
     let mut sk_list: Vec<_> = toolbox_special_keys.iter().collect();
     sk_list.sort_by(|a, b| b.1.0.cmp(&a.1.0));
     for (k, (n, samples)) in &sk_list {
-        writeln!(out, "{n:>8}  0x{:016x} ({k})  samples={samples:?}", **k as u64).unwrap();
+        writeln!(
+            out,
+            "{n:>8}  0x{:016x} ({k})  samples={samples:?}",
+            **k as u64
+        )
+        .unwrap();
     }
 
     // Section 4c: hydTag and hydCompiledIdList
-    writeln!(out, "\n## 4c. Toolbox hydTag ({} distinct values)", toolbox_tags.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 4c. Toolbox hydTag ({} distinct values)",
+        toolbox_tags.len()
+    )
+    .unwrap();
     let mut tag_list: Vec<_> = toolbox_tags.iter().collect();
     tag_list.sort_by(|a, b| b.1.cmp(a.1));
     for (v, n) in tag_list.iter().take(30) {
         writeln!(out, "{n:>8}  {v}").unwrap();
     }
-    writeln!(out, "\n## 4d. Toolbox hydCompiledIdList non-empty count: {toolbox_compiled_ids_nonempty}").unwrap();
+    writeln!(
+        out,
+        "\n## 4d. Toolbox hydCompiledIdList non-empty count: {toolbox_compiled_ids_nonempty}"
+    )
+    .unwrap();
     for s in &toolbox_compiled_ids_samples {
         writeln!(out, "  {s}").unwrap();
     }
 
     // Section 5: hydConditionWeight, hydActionTime, hydIgnore, hydConditionNot
-    writeln!(out, "\n## 5a. hydConditionWeight ({} distinct values, {group_with_weight} groups)", group_weights.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 5a. hydConditionWeight ({} distinct values, {group_with_weight} groups)",
+        group_weights.len()
+    )
+    .unwrap();
     let mut wl: Vec<_> = group_weights.iter().collect();
     wl.sort_by(|a, b| b.1.cmp(a.1));
     for (v, n) in wl.iter().take(30) {
         writeln!(out, "{n:>8}  {v}").unwrap();
     }
 
-    writeln!(out, "\n## 5b. hydActionTime ({} distinct values, {block_time_nonzero} non-zero blocks)", block_time_values.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 5b. hydActionTime ({} distinct values, {block_time_nonzero} non-zero blocks)",
+        block_time_values.len()
+    )
+    .unwrap();
     let mut tl: Vec<_> = block_time_values.iter().collect();
     tl.sort_by(|a, b| b.1.cmp(a.1));
     for (v, n) in tl.iter().take(30) {
@@ -882,7 +949,12 @@ fn main() {
     }
 
     // Section 6: Actions (Commands)
-    writeln!(out, "\n## 6. Actions / Commands ({} distinct)", action_stats.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 6. Actions / Commands ({} distinct)",
+        action_stats.len()
+    )
+    .unwrap();
     let mut act_list: Vec<_> = action_stats.iter().collect();
     act_list.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(b.0)));
     for (name, st) in &act_list {
@@ -927,14 +999,28 @@ fn main() {
     }
 
     // Section 7: Conditions
-    writeln!(out, "\n## 7a. Condition Logic Operators ({} distinct)", cond_logic_ops.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 7a. Condition Logic Operators ({} distinct)",
+        cond_logic_ops.len()
+    )
+    .unwrap();
     for (op, n) in &cond_logic_ops {
         writeln!(out, "{n:>8}  {op}").unwrap();
     }
-    writeln!(out, "Condition blocks with compiled postfix list: {cond_compiled_count}").unwrap();
+    writeln!(
+        out,
+        "Condition blocks with compiled postfix list: {cond_compiled_count}"
+    )
+    .unwrap();
     writeln!(out, "Condition nesting depths: {cond_nested_depths:?}").unwrap();
 
-    writeln!(out, "\n## 7b. Condition Operators ({} distinct)", cond_stats.len()).unwrap();
+    writeln!(
+        out,
+        "\n## 7b. Condition Operators ({} distinct)",
+        cond_stats.len()
+    )
+    .unwrap();
     let mut cond_list: Vec<_> = cond_stats.iter().collect();
     cond_list.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(b.0)));
     for (op, st) in &cond_list {

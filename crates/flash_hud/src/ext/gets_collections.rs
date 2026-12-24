@@ -148,6 +148,9 @@ mod tests {
         let Value::Number(piece) = page[1 + 18 + 2] else {
             panic!("a piece id");
         };
-        assert_eq!(game.item(piece as u32).map(|i| i.name), Some("Dewback".into()));
+        assert_eq!(
+            game.item(piece as u32).map(|i| i.name),
+            Some("Dewback".into())
+        );
     }
 }

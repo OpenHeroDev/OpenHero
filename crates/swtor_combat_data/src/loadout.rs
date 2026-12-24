@@ -33,9 +33,9 @@
 //! class that way.
 
 use crate::abilities::Ability;
-use swtor_world::catalog::PrototypeSource;
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known;
+use swtor_world::catalog::PrototypeSource;
 
 /// `ablAbilityDataRequiredLevel`: the level an ability is learned at.
 pub const ENTRY_LEVEL: u64 = 0x4000_0002_eeb6_a65c;

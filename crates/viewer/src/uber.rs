@@ -25,8 +25,8 @@ use crate::garment_scrolling::GarmentScrollingMesh;
 use crate::glass::GlassMesh;
 use crate::hair::HairMesh;
 use crate::ice::IceMesh;
-use crate::skin::SkinMesh;
 use crate::opacity_fade::OpacityFadeMesh;
+use crate::skin::SkinMesh;
 use crate::skydome::SkydomeMesh;
 use crate::terrain_hms::HmsTerrainMesh;
 use crate::uber_hueable::UberHueableMesh;
@@ -76,7 +76,9 @@ pub fn find_shadow_mask(
         if !disabled && let Ok(d) = disable_self.get(entity) {
             disabled = d.0;
         }
-        if id == 0 && let Ok(s) = shadow_ids.get(entity) {
+        if id == 0
+            && let Ok(s) = shadow_ids.get(entity)
+        {
             id = s.0;
         }
         if disabled && id != 0 {
@@ -325,7 +327,6 @@ pub fn swtor_clip_fog_distance(clip_from_world: Mat4, world_pos: Vec3) -> f32 {
 }
 
 impl SwtorLightingUniform {
-
     /// Writes scrolling cloud-shadow parameters (`scrollingOffsetParams`,
     /// `scrollingVisualParams`, and tile rates) into this uniform.
     pub fn apply_cloud(&mut self, cloud: SwtorCloudParams) {
@@ -389,8 +390,16 @@ impl SwtorLightingUniform {
         self.shadow_override = Vec4::new(
             cine.shadow_override.to_shader_f32(),
             if cine.force_ambient_off { 1.0 } else { 0.0 },
-            if cine.force_use_directional_off { 1.0 } else { 0.0 },
-            if cine.force_in_game_lighting { 1.0 } else { 0.0 },
+            if cine.force_use_directional_off {
+                1.0
+            } else {
+                0.0
+            },
+            if cine.force_in_game_lighting {
+                1.0
+            } else {
+                0.0
+            },
         );
         self.cloud_flags.y = cine.shadow_dither_mult.clamp(0.05, 4.0);
         self.cloud_flags.z = cine.shadow_dither_offset_x as f32;
@@ -1003,7 +1012,11 @@ impl MaterialExtension for UberMaterialExt {
 #[allow(clippy::type_complexity)]
 struct UpgradedUbers(
     HashMap<
-        (AssetId<StandardMaterial>, AssetId<Image>, Option<AssetId<Image>>),
+        (
+            AssetId<StandardMaterial>,
+            AssetId<Image>,
+            Option<AssetId<Image>>,
+        ),
         Handle<UberMaterial>,
     >,
 );
@@ -1168,7 +1181,11 @@ fn upgrade_uber_materials(
         });
         // Keyed by the blend's own map, so the next area's blend with the
         // same id is not mistaken for this one.
-        let key = (id, ramp_handle.id(), blend.as_ref().map(|(_, a)| a.diffuse.id()));
+        let key = (
+            id,
+            ramp_handle.id(),
+            blend.as_ref().map(|(_, a)| a.diffuse.id()),
+        );
         let uber_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -1183,7 +1200,13 @@ fn upgrade_uber_materials(
                     assets.params2,
                     Vec4::new(1.0, f32::from(u8::from(assets.crevice_map)), *tile, 0.0),
                 ),
-                None => (Handle::default(), Handle::default(), Vec4::ZERO, Vec4::ZERO, Vec4::ZERO),
+                None => (
+                    Handle::default(),
+                    Handle::default(),
+                    Vec4::ZERO,
+                    Vec4::ZERO,
+                    Vec4::ZERO,
+                ),
             };
             let handle = ubers.add(UberMaterial {
                 base: base.clone(),

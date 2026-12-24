@@ -21,8 +21,8 @@
 //! the table's defaults (0.2 s in, 0.4 s out). A dead body plays its death
 //! clip once and then holds the death pose until it is revived.
 
-use swtor_world::clipset::{ClipSet, Role, Stance, Weapon};
 pub use physics::ragdoll;
+use swtor_world::clipset::{ClipSet, Role, Stance, Weapon};
 
 /// Seconds a layer takes to fade in when nothing names a time.
 pub const DEFAULT_BLEND_IN: f32 = 0.2;
@@ -1154,7 +1154,9 @@ impl Driver {
         if params.hit_flinch_weight > 0.15 || params.stunned {
             CombatFacialState {
                 expression: CombatExpression::Pain,
-                intensity: params.hit_flinch_weight.max(if params.stunned { 0.7 } else { 0.0 }),
+                intensity: params
+                    .hit_flinch_weight
+                    .max(if params.stunned { 0.7 } else { 0.0 }),
             }
         } else if params.in_combat && self.swinging() {
             CombatFacialState {
@@ -1383,14 +1385,13 @@ impl<K: Copy + Eq + std::hash::Hash, A: Copy> Pending<K, A> {
         // so this frame's time comes off them.
         let strikes = std::mem::take(&mut self.strikes);
         let lands = |by: &K| strikes.get(by).copied().flatten().unwrap_or(HIT_DELAY);
-        self.waiting
-            .retain_mut(|(_, _, wait, seen)| match *wait {
-                Wait::Strike(by) if *seen => {
-                    *wait = Wait::Seconds(lands(&by));
-                    true
-                }
-                _ => true,
-            });
+        self.waiting.retain_mut(|(_, _, wait, seen)| match *wait {
+            Wait::Strike(by) if *seen => {
+                *wait = Wait::Seconds(lands(&by));
+                true
+            }
+            _ => true,
+        });
         self.waiting.extend(
             new.into_iter()
                 .map(|(who, ask, wait)| (who, ask, wait, false)),
@@ -2131,10 +2132,8 @@ mod tests {
             buf.extend_from_slice(&(off as u64).to_le_bytes());
         }
         let names_off = buf.len();
-        let entries: [(u32, &str); 2] = [
-            (0, "ControlParameters|MoveSpeed"),
-            (5, "Combat|Locomotion"),
-        ];
+        let entries: [(u32, &str); 2] =
+            [(0, "ControlParameters|MoveSpeed"), (5, "Combat|Locomotion")];
         buf.resize(names_off + 32, 0);
         buf[names_off..names_off + 4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
         let ids_rel = 32usize;

@@ -1,7 +1,6 @@
 use bevy::prelude::*;
 use swtor_combat_data::fx::EmitterShape;
 
-
 pub(super) fn rot_deg_yxz(deg: [f32; 3]) -> Quat {
     crate::fx_eval::rot_deg_yxz(deg)
 }
@@ -55,10 +54,7 @@ pub(super) fn try_add_child(commands: &mut Commands, parent: Entity, child: Enti
     });
 }
 
-
 pub(super) fn fx_log_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1"))
 }
-
-

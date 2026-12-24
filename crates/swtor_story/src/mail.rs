@@ -343,9 +343,9 @@ impl MailInbox {
             }
             if let Some(rest) = line.strip_prefix("schema_version") {
                 let trimmed = rest.trim().trim_start_matches('=').trim();
-                let v = trimmed
-                    .parse::<u32>()
-                    .map_err(|_| SaveError::Malformed(format!("invalid schema_version '{trimmed}'")))?;
+                let v = trimmed.parse::<u32>().map_err(|_| {
+                    SaveError::Malformed(format!("invalid schema_version '{trimmed}'"))
+                })?;
                 if v == 0 || v > SCHEMA_VERSION {
                     return Err(SaveError::UnsupportedSchemaVersion(v));
                 }
@@ -459,11 +459,8 @@ mod tests {
 
     fn temp_dir(prefix: &str) -> PathBuf {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_{prefix}_{}_{}",
-            std::process::id(),
-            seq
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openhero_{prefix}_{}_{}", std::process::id(), seq));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -481,13 +478,17 @@ mod tests {
         assert_eq!(triggers.matching("qst.korriban.trials", 99).len(), 1);
 
         let mut inbox = MailInbox::default();
-        let delivered = inbox.deliver_for_step(&triggers, "qst.tython.forge", 3, 1200, &mut |table, id| {
-            match (table, id) {
+        let delivered = inbox.deliver_for_step(
+            &triggers,
+            "qst.tython.forge",
+            3,
+            1200,
+            &mut |table, id| match (table, id) {
                 ("str.gui.mail", 1001) => Some("Well Done, Padawan".to_string()),
                 ("str.gui.mail", 1002) => Some("Please accept this gift.".to_string()),
                 _ => None,
-            }
-        });
+            },
+        );
         assert_eq!(delivered.len(), 1);
         assert_eq!(inbox.unread_count(), 1);
         assert_eq!(inbox.messages[0].subject, "Well Done, Padawan");

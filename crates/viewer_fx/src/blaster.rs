@@ -276,7 +276,10 @@ impl BlasterVisualConfig {
             let lower = name.trim().to_ascii_lowercase();
             if lower.contains("blue") || lower.contains("ion") || lower.contains("cyan") {
                 Self::blue_ion()
-            } else if lower.contains("green") || lower.contains("viridian") || lower.contains("mint") {
+            } else if lower.contains("green")
+                || lower.contains("viridian")
+                || lower.contains("mint")
+            {
                 Self::green()
             } else if lower.contains("yellow")
                 || lower.contains("gold")
@@ -383,9 +386,9 @@ impl BlasterBatchSystem {
             name.to_ascii_lowercase().hash(&mut h);
             speed_bits.hash(&mut h);
             let cfg_id = h.finish() | 0x8000_0000_0000_0000;
-            self.configs
-                .entry(cfg_id)
-                .or_insert_with(|| BlasterVisualConfig::from_crystal_or_hue(name, hue_table, speed_m));
+            self.configs.entry(cfg_id).or_insert_with(|| {
+                BlasterVisualConfig::from_crystal_or_hue(name, hue_table, speed_m)
+            });
             return cfg_id;
         }
         if let Some(pname) = projectile_name.map(str::trim).filter(|s| !s.is_empty()) {
@@ -482,8 +485,9 @@ impl BlasterBatchSystem {
     /// Returns whether any queued or in-flight bolt belongs to `(caster, target, ability)`.
     pub fn has_active_for(&self, caster: EntityId, target: EntityId, ability: AbilityId) -> bool {
         self.bolts.iter().any(|b| {
-            b.oracle_meta
-                .is_some_and(|(c, t, a, _)| c == caster && a == ability && (t.is_none() || t == Some(target)))
+            b.oracle_meta.is_some_and(|(c, t, a, _)| {
+                c == caster && a == ability && (t.is_none() || t == Some(target))
+            })
         })
     }
 

@@ -141,7 +141,11 @@ fn write_spatial_grid(lights: &[GpuSwtorLocalLight], bytes: &mut [u8]) {
     if count == 0 {
         write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS, Vec4::ZERO);
         for cell in 0..cell_total {
-            write_vec4_bytes(bytes, LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell, Vec4::ZERO);
+            write_vec4_bytes(
+                bytes,
+                LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell,
+                Vec4::ZERO,
+            );
         }
         return;
     }
@@ -208,7 +212,11 @@ fn write_spatial_grid(lights: &[GpuSwtorLocalLight], bytes: &mut [u8]) {
     #[inline]
     fn pack_pair(list: &[u16], len: usize, idx: usize) -> f32 {
         let a = if idx < len { list[idx] as u32 } else { 0 };
-        let b = if idx + 1 < len { list[idx + 1] as u32 } else { 0 };
+        let b = if idx + 1 < len {
+            list[idx + 1] as u32
+        } else {
+            0
+        };
         (a | (b << 11)) as f32
     }
 
@@ -273,11 +281,7 @@ impl GpuSwtorLocalLights {
     /// Writes active light columns `0..lights.len()` (zeroing `lights.len()..prev_count`),
     /// row 9 metadata, and the 32x32 XZ spatial light grid directly into `bytes`
     /// in-place, avoiding per-frame 160+ KB temporary allocations.
-    pub fn write_into_bytes(
-        lights: &[GpuSwtorLocalLight],
-        prev_count: usize,
-        bytes: &mut Vec<u8>,
-    ) {
+    pub fn write_into_bytes(lights: &[GpuSwtorLocalLight], prev_count: usize, bytes: &mut Vec<u8>) {
         let total_bytes = MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16;
         if bytes.len() != total_bytes {
             bytes.resize(total_bytes, 0);
@@ -301,7 +305,9 @@ impl GpuSwtorLocalLights {
     /// New contents for the image [`Self::empty_image`] makes.
     pub fn image_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![0u8; MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16];
-        let count = (self.count as usize).min(self.lights.len()).min(MAX_LOCAL_LIGHTS);
+        let count = (self.count as usize)
+            .min(self.lights.len())
+            .min(MAX_LOCAL_LIGHTS);
         Self::write_into_bytes(&self.lights[..count], 0, &mut bytes);
         bytes
     }
@@ -503,12 +509,7 @@ impl SwtorLocalLightSource {
                 self.shadow_dead_zone.max(0.01),
             ),
             extents_rear: Vec4::new(half_extents.x, half_extents.y, half_extents.z, inv_rear),
-            meta: UVec4::new(
-                self.light_type,
-                flags,
-                falloff_ramp_height.max(1),
-                u32::MAX,
-            ),
+            meta: UVec4::new(self.light_type, flags, falloff_ramp_height.max(1), u32::MAX),
         }
     }
 }

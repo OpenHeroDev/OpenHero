@@ -316,10 +316,8 @@ pub struct AuraLook {
 impl AuraLook {
     /// Whether the look plays at this squared distance in cm.
     pub fn holds_at(&self, dist2: i64) -> bool {
-        self.min_cm
-            .is_none_or(|m| dist2 >= i64::from(m).pow(2))
-            && self.max_cm
-                .is_none_or(|m| dist2 <= i64::from(m).pow(2))
+        self.min_cm.is_none_or(|m| dist2 >= i64::from(m).pow(2))
+            && self.max_cm.is_none_or(|m| dist2 <= i64::from(m).pow(2))
     }
 }
 
@@ -873,8 +871,7 @@ pub mod resolve_bar {
     /// Points a full white bar loses each second after its grace.
     pub const WHITE_BAR_DRAIN_PER_SECOND: i32 = 100;
     /// How long a full bar with no overflow keeps the unit immune.
-    pub const IMMUNE_MS: Ms =
-        GRACE_MS + FULL as u64 * 1_000 / WHITE_BAR_DRAIN_PER_SECOND as u64;
+    pub const IMMUNE_MS: Ms = GRACE_MS + FULL as u64 * 1_000 / WHITE_BAR_DRAIN_PER_SECOND as u64;
     /// A root under a full white bar slows by this percentage instead.
     pub const ROOT_SLOW_PERCENT: u32 = 50;
 }
@@ -1041,12 +1038,9 @@ impl World {
         let def = if def.root && !def.stun && self.resolve_immune(on) {
             softened = AuraDef {
                 root: false,
-                slow: Some(
-                    def.slow
-                        .map_or(resolve_bar::ROOT_SLOW_PERCENT, |s| {
-                            s.min(resolve_bar::ROOT_SLOW_PERCENT)
-                        }),
-                ),
+                slow: Some(def.slow.map_or(resolve_bar::ROOT_SLOW_PERCENT, |s| {
+                    s.min(resolve_bar::ROOT_SLOW_PERCENT)
+                })),
                 ..def.clone()
             };
             &softened
@@ -1094,12 +1088,13 @@ impl World {
             (def.duration as i64 + i64::from(self.meta(by, def.from, MetaStat::Duration))).max(0)
                 as Ms
         };
-        let duration = if def.permanent() || base_duration == 0 || def.tick.is_none() || def.ignore_alacrity {
-            base_duration
-        } else {
-            let pace = self.effective_pace(by);
-            swtor_prep::combat::paced(base_duration, pace).max(crate::TICK)
-        };
+        let duration =
+            if def.permanent() || base_duration == 0 || def.tick.is_none() || def.ignore_alacrity {
+                base_duration
+            } else {
+                let pace = self.effective_pace(by);
+                swtor_prep::combat::paced(base_duration, pace).max(crate::TICK)
+            };
         let ends = if def.permanent() {
             PERMANENT
         } else {
@@ -1343,8 +1338,8 @@ impl World {
                 overflow as u64 * 1_000 / resolve_bar::WHITE_BAR_DRAIN_PER_SECOND as u64;
             let grace = held + resolve_bar::GRACE_MS + overflow_ms;
             u.resolve_grace_until = u.resolve_grace_until.max(grace);
-            let drain = resolve_bar::FULL as u64 * 1_000
-                / resolve_bar::WHITE_BAR_DRAIN_PER_SECOND as u64;
+            let drain =
+                resolve_bar::FULL as u64 * 1_000 / resolve_bar::WHITE_BAR_DRAIN_PER_SECOND as u64;
             u.resolve_immune_until = u.resolve_immune_until.max(u.resolve_grace_until + drain);
             u.resolve_immune_until
         };
@@ -1423,7 +1418,8 @@ impl World {
             };
             if change != 0 || pace != 100 {
                 let base_every = (t.every as i64 + i64::from(change))
-                    .clamp(crate::TICK as i64, (Ms::MAX / 4) as i64) as Ms;
+                    .clamp(crate::TICK as i64, (Ms::MAX / 4) as i64)
+                    as Ms;
                 let every = if pace != 100 {
                     swtor_prep::combat::paced(base_every, pace).max(crate::TICK)
                 } else {
@@ -1549,16 +1545,13 @@ impl World {
             if !a.def.channel_bound || a.ends <= now {
                 continue;
             }
-            let still = units
-                .iter()
-                .find(|u| u.id == a.target)
-                .is_some_and(|u| {
-                    u.caster.activating.is_some_and(|c| {
-                        abilities
-                            .get(c.ability as usize)
-                            .is_some_and(|d| d.id == a.def.from)
-                    })
-                });
+            let still = units.iter().find(|u| u.id == a.target).is_some_and(|u| {
+                u.caster.activating.is_some_and(|c| {
+                    abilities
+                        .get(c.ability as usize)
+                        .is_some_and(|d| d.id == a.def.from)
+                })
+            });
             if !still {
                 a.ends = now;
                 a.cut = true;
@@ -1586,8 +1579,7 @@ impl World {
             }
             if u.resolve_grace_until > 0 {
                 if now >= u.resolve_grace_until {
-                    u.resolve_carry +=
-                        resolve_bar::WHITE_BAR_DRAIN_PER_SECOND * crate::TICK as i32;
+                    u.resolve_carry += resolve_bar::WHITE_BAR_DRAIN_PER_SECOND * crate::TICK as i32;
                     let loss = u.resolve_carry / 1_000;
                     u.resolve_carry %= 1_000;
                     u.resolve = (u.resolve - loss).max(0);
@@ -2000,15 +1992,11 @@ impl World {
     /// Knocks `who` down for `ms`, plus a short stand-up delay: it cannot
     /// act or move, and its cast breaks. A boss or a unit with a full white
     /// bar shrugs it off.
-    pub fn knock_down(
-        &mut self,
-        by: EntityId,
-        who: EntityId,
-        ability: AbilityId,
-        ms: Ms,
-    ) -> bool {
+    pub fn knock_down(&mut self, by: EntityId, who: EntityId, ability: AbilityId, ms: Ms) -> bool {
         let now = self.now;
-        let Some(u) = self.unit(who) else { return false };
+        let Some(u) = self.unit(who) else {
+            return false;
+        };
         if !u.staggerable || !u.alive() || self.resolve_immune(who) {
             return false;
         }

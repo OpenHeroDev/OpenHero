@@ -7,8 +7,7 @@ pub use viewer_bodies::fx::{
     step_shake_instance, take_body_notes,
 };
 
-pub(super) static CAST_COUNTER: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(1);
+pub(super) static CAST_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Applies active `epp::CAMERA_SHAKE` impulses on the active 3D camera.
 pub fn apply_camera_shake(

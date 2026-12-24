@@ -52,11 +52,13 @@ pub fn area_environment_blends(
         return (Vec::new(), Vec::new());
     };
     let listed = fmt_swtor::area::environment_blends(&dat).unwrap_or_else(|_| {
-        fmt_swtor::envmat::names(&dat, |n| install.read(&fmt_swtor::envmat::path(n)).is_some())
-            .into_iter()
-            .enumerate()
-            .map(|(i, n)| (i as u32, n))
-            .collect()
+        fmt_swtor::envmat::names(&dat, |n| {
+            install.read(&fmt_swtor::envmat::path(n)).is_some()
+        })
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (i as u32, n))
+        .collect()
     });
     let indices = fmt_swtor::envmat::indices(&dat);
     let blends = listed
@@ -1973,11 +1975,8 @@ impl Library {
         let means = palette::mean_texels(map, mask);
         let fallback = means[0].or(means[1]).unwrap_or([1.0, 0.5, 0.5, 0.7]);
         let mut out = *settings;
-        for (((palette, target), mean), paint) in out
-            .iter_mut()
-            .zip([dye.0, dye.1])
-            .zip(means)
-            .zip(dye.2)
+        for (((palette, target), mean), paint) in
+            out.iter_mut().zip([dye.0, dye.1]).zip(means).zip(dye.2)
         {
             match paint {
                 Paint::Colour => {}
@@ -2122,12 +2121,11 @@ impl Library {
     pub fn release_decoded(&mut self) -> usize {
         let mut seen: HashSet<usize> = HashSet::new();
         let mut bytes = 0;
-        let held = self
-            .textures
-            .values()
-            .flatten()
-            .cloned()
-            .chain(maps_of(self.materials.values()).into_iter().map(|(map, _)| map));
+        let held = self.textures.values().flatten().cloned().chain(
+            maps_of(self.materials.values())
+                .into_iter()
+                .map(|(map, _)| map),
+        );
         for map in held {
             if seen.insert(Arc::as_ptr(&map) as usize) {
                 bytes += map.rgba.len() + map.mips.iter().map(Vec::len).sum::<usize>();
@@ -3805,7 +3803,10 @@ mod tests {
         let layered = Some(Arc::new(layered_res));
         let layered_maps = maps_of(std::iter::once(&layered));
         assert_eq!(layered_maps.len(), 10);
-        assert!(!layered_maps[0].1, "non-character emissive should stay sRGB");
+        assert!(
+            !layered_maps[0].1,
+            "non-character emissive should stay sRGB"
+        );
         assert!(
             layered_maps[1..].iter().all(|(_, linear)| *linear),
             "AnimatedUV layers and other non-diffuse maps must emit linear=true"

@@ -531,7 +531,9 @@ fn action(element: &Element) -> Action {
                 out.when = cond_of_children(child);
             }
             "cp" => {
-                if let (Some(name), Some(value)) = (child.attribute("name"), number(child.attribute("value"))) {
+                if let (Some(name), Some(value)) =
+                    (child.attribute("name"), number(child.attribute("value")))
+                {
                     out.controls.push((name.to_string(), value));
                 }
             }
@@ -577,8 +579,12 @@ fn cond_of(element: &Element) -> Option<Cond> {
             input: element.attribute("name")?.to_string(),
             value: element.attribute("value")?.to_string(),
         }),
-        "and" => Some(Cond::All(element.children.iter().filter_map(cond_of).collect())),
-        "or" => Some(Cond::Any(element.children.iter().filter_map(cond_of).collect())),
+        "and" => Some(Cond::All(
+            element.children.iter().filter_map(cond_of).collect(),
+        )),
+        "or" => Some(Cond::Any(
+            element.children.iter().filter_map(cond_of).collect(),
+        )),
         "not" => cond_of_children(element).map(|c| Cond::Not(Box::new(c))),
         _ => cond_of_children(element),
     }
@@ -721,10 +727,21 @@ mod tests {
         assert_eq!(t.input_index("Weapon", "Rifle"), None);
         let group = &t.symbolics[0];
         assert_eq!(group.switch_type.as_deref(), Some("overlay"));
-        let with = |weapon: &'static str| move |input: &str| (input == "Weapon").then(|| weapon.to_string());
-        assert_eq!(t.network_for("BY_WEAPON", &with("Saber")), Some("saber.mph"));
-        assert_eq!(t.network_for("by_weapon", &with("Rifle")), Some("ranged.mph"));
-        assert_eq!(t.network_for("by_weapon", &with("Polearm")), Some("other.mph"));
+        let with = |weapon: &'static str| {
+            move |input: &str| (input == "Weapon").then(|| weapon.to_string())
+        };
+        assert_eq!(
+            t.network_for("BY_WEAPON", &with("Saber")),
+            Some("saber.mph")
+        );
+        assert_eq!(
+            t.network_for("by_weapon", &with("Rifle")),
+            Some("ranged.mph")
+        );
+        assert_eq!(
+            t.network_for("by_weapon", &with("Polearm")),
+            Some("other.mph")
+        );
         assert_eq!(t.network_for("by_weapon", &with("None")), None);
         assert_eq!(t.network_for("missing", &with("Saber")), None);
 

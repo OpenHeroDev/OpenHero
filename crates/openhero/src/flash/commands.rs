@@ -257,7 +257,10 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdDragIconBeginWithAdditionalID", Some(additional_id)) => {
-                let item_spec = args.get(1).and_then(arg_u32).unwrap_or(additional_id as u32);
+                let item_spec = args
+                    .get(1)
+                    .and_then(arg_u32)
+                    .unwrap_or(additional_id as u32);
                 let src_target = args.get(2).and_then(arg_u32).unwrap_or(0);
                 let id_u32 = additional_id as u32;
                 o.drag_begun_at = Some(std::time::Instant::now());
@@ -531,7 +534,8 @@ pub(super) fn drain_hud_commands(
                     }
                     Some(VendorUseRoute::SellBag(item_id)) => {
                         if let Some(ref mut t) = ctx.taxis {
-                            ctx.vendor.sell_bag_item(item_id, inventory, t, Some(&o.thread));
+                            ctx.vendor
+                                .sell_bag_item(item_id, inventory, t, Some(&o.thread));
                         }
                     }
                     None => {}
@@ -573,10 +577,7 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdAcceptPendingReward", Some(mission_id)) => {
                 let item_spec = args.get(1).and_then(arg_u32).unwrap_or(0);
-                let missions = ctx
-                    .quest_index
-                    .as_deref_mut()
-                    .and_then(|qi| qi.loaded());
+                let missions = ctx.quest_index.as_deref_mut().and_then(|qi| qi.loaded());
                 ctx.pending_rewards.accept_front(
                     mission_id as u32,
                     item_spec,
@@ -663,7 +664,9 @@ pub(super) fn drain_hud_commands(
                                     vec![
                                         Value::Number(0.0),
                                         Value::Number(f64::from(0xFF4444u32)),
-                                        Value::String("You can only use one Medpac per fight.".into()),
+                                        Value::String(
+                                            "You can only use one Medpac per fight.".into(),
+                                        ),
                                     ],
                                 );
                             }
@@ -723,7 +726,9 @@ pub(super) fn drain_hud_commands(
                                         vec![
                                             Value::Number(0.0),
                                             Value::Number(f64::from(0xFF4444u32)),
-                                            Value::String("You can only use one Adrenal per fight.".into()),
+                                            Value::String(
+                                                "You can only use one Adrenal per fight.".into(),
+                                            ),
                                         ],
                                     );
                                 }
@@ -776,7 +781,9 @@ pub(super) fn drain_hud_commands(
                             );
                         }
                         inventory_ui::UseItemOutcome::NoUse { item_name } => {
-                            info!("inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)");
+                            info!(
+                                "inventory: {item_name} has no use in the game yet (mounts, pets, emotes...)"
+                            );
                         }
                         inventory_ui::UseItemOutcome::None
                         | inventory_ui::UseItemOutcome::ConsumedMedpac { .. }
@@ -834,7 +841,8 @@ pub(super) fn drain_hud_commands(
                     })
                     .flatten();
                 if let Some((li, di, adv)) = resolved {
-                    if origin.is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
+                    if origin
+                        .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
                         && (game.menu.gameplay.loadout != li || game.menu.gameplay.discipline != di)
                     {
                         game.menu.gameplay.loadout = li;
@@ -875,8 +883,9 @@ pub(super) fn drain_hud_commands(
                         (ctx.install.as_deref(), ctx.catalog.as_deref())
                     && let Some((li, di, style_key)) =
                         super::discipline::resolve_advanced_class_id(&inst.0, &cat.0, n as u64)
-                    && crate::charselect::origin_key()
-                        .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, style_key))
+                    && crate::charselect::origin_key().is_none_or(|o_key| {
+                        super::discipline::style_matches_origin(o_key, style_key)
+                    })
                 {
                     if game.menu.gameplay.chosen().advanced != style_key {
                         let lstate = crate::charselect::current_loadout_state(
@@ -1160,8 +1169,7 @@ pub(super) fn drain_hud_commands(
                         crate::config::save_gameplay(game);
                     }
                     "openhero_np_show_enemy_npcs" => {
-                        game.menu.gameplay.nameplate_show_enemy_npcs =
-                            val == "true" || val == "1";
+                        game.menu.gameplay.nameplate_show_enemy_npcs = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
                     "openhero_np_show_companion" => {
@@ -1183,8 +1191,7 @@ pub(super) fn drain_hud_commands(
                         crate::config::save_gameplay(game);
                     }
                     "openhero_np_enemy_health" => {
-                        game.menu.gameplay.nameplate_enemy_health_bar =
-                            val == "true" || val == "1";
+                        game.menu.gameplay.nameplate_enemy_health_bar = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
                     "openhero_np_health_only_damaged" => {
@@ -1198,8 +1205,7 @@ pub(super) fn drain_hud_commands(
                         crate::config::save_gameplay(game);
                     }
                     "openhero_perf_overlay" => {
-                        game.menu.gameplay.graphics.show_perf_overlay =
-                            val == "true" || val == "1";
+                        game.menu.gameplay.graphics.show_perf_overlay = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
                     id if id.starts_with("openhero_")
@@ -1289,9 +1295,9 @@ pub(super) fn drain_hud_commands(
                             .position(|(_, name)| *name == val)
                         {
                             let adv = input::options::DISCIPLINES[idx][0].advanced;
-                            if crate::charselect::origin_key()
-                                .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
-                            {
+                            if crate::charselect::origin_key().is_none_or(|o_key| {
+                                super::discipline::style_matches_origin(o_key, adv)
+                            }) {
                                 game.menu.gameplay.loadout = idx;
                                 game.menu.gameplay.discipline = 0;
                                 game.menu.gameplay.reset_utilities();
@@ -1357,10 +1363,7 @@ pub(super) fn drain_hud_commands(
                             "onChangedPreferencesWindowEnabled",
                             vec![Value::Bool(false)],
                         );
-                        super::custom_menus::open_builtin_menu(
-                            o,
-                            super::custom_menus::SPAWNER_ID,
-                        );
+                        super::custom_menus::open_builtin_menu(o, super::custom_menus::SPAWNER_ID);
                         commands.insert_resource(crate::spawner::OpenRequest);
                     }
                     "openhero_remove_enemies" => {
@@ -1646,7 +1649,8 @@ pub(super) fn drain_hud_commands(
             ("cmdElevatorBoardWindowClosed", _) => crate::elevators::close(),
             // Story mail & mailbox window (`Mail` / `MailViewMessage`).
             ("cmdCloseMailBox", _) => {
-                o.thread.invoke("setShowMailWindow", vec![Value::Bool(false)]);
+                o.thread
+                    .invoke("setShowMailWindow", vec![Value::Bool(false)]);
             }
             ("cmdOpenMailMessage", Some(msg_id)) => {
                 if let Some(dir) = ::input::settings_dir() {
@@ -1697,10 +1701,8 @@ pub(super) fn drain_hud_commands(
                         let (credits, item) = inbox.claim_all(msg_id as u64);
                         if credits > 0 {
                             crate::taxi::queue_credits(credits);
-                            o.thread.invoke(
-                                "updateMailCreditsAfterClaiming",
-                                vec![Value::Number(0.0)],
-                            );
+                            o.thread
+                                .invoke("updateMailCreditsAfterClaiming", vec![Value::Number(0.0)]);
                         }
                         if let Some(fqn) = item
                             && let (Some(inst), Some(cat)) =
@@ -1791,11 +1793,7 @@ pub(super) fn drain_hud_commands(
                         let opening = !o.windows.is_open(super::wardrobe_ui::WARDROBE_ID);
                         // Both show the preview.
                         if opening {
-                            super::sheet_ui::set_open(
-                                o,
-                                super::sheet_ui::Which::Character,
-                                false,
-                            );
+                            super::sheet_ui::set_open(o, super::sheet_ui::Which::Character, false);
                         }
                         super::custom_menus::toggle_builtin_menu(
                             o,
@@ -1817,10 +1815,7 @@ pub(super) fn drain_hud_commands(
                     }
                     "openhero_map_picker" => {
                         let opening = !o.windows.is_open(super::custom_menus::TRAVEL_ID);
-                        super::custom_menus::toggle_builtin_menu(
-                            o,
-                            super::custom_menus::TRAVEL_ID,
-                        );
+                        super::custom_menus::toggle_builtin_menu(o, super::custom_menus::TRAVEL_ID);
                         if opening {
                             commands.insert_resource(crate::area_stream::OpenPickerRequest);
                         }
@@ -1912,7 +1907,9 @@ pub(super) fn drain_hud_commands(
             ("cmdSetMiniMapZoom", _) => {
                 let zoom = match args.first() {
                     Some(Value::Number(z)) if z.is_finite() => Some(*z),
-                    Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|z| z.is_finite()),
+                    Some(Value::String(s)) => {
+                        s.trim().parse::<f64>().ok().filter(|z| z.is_finite())
+                    }
                     _ => None,
                 };
                 if let Some(z) = zoom {
@@ -1972,10 +1969,7 @@ pub(super) fn drain_hud_commands(
                         .and_then(|u| u.companion_brain.as_ref())
                         .and_then(|cb| cb.abilities.get(slot.saturating_sub(1) as usize).copied())
                 {
-                    let target = game
-                        .world
-                        .unit(crate::PLAYER)
-                        .and_then(|p| p.target);
+                    let target = game.world.unit(crate::PLAYER).and_then(|p| p.target);
                     let _ = (ab_id, target);
                 }
             }
@@ -2022,11 +2016,9 @@ pub(super) fn drain_hud_commands(
                     Value::Number(n) if n.is_finite() => Some(*n as u64),
                     _ => None,
                 });
-                if let Some(contact) = o
-                    .alliance_contacts
-                    .iter()
-                    .find(|c| Some(c.id) == contact_id || c.alerts.iter().any(|a| Some(a.id) == alert_id))
-                {
+                if let Some(contact) = o.alliance_contacts.iter().find(|c| {
+                    Some(c.id) == contact_id || c.alerts.iter().any(|a| Some(a.id) == alert_id)
+                }) {
                     if let Some(quest_id) = contact
                         .alerts
                         .iter()
@@ -2071,13 +2063,9 @@ pub(super) fn drain_hud_commands(
 }
 
 /// Grants and summons the first companion unlocked by the player's class story.
-fn grant_starter_companion(
-    o: &mut Overlay,
-    game: &mut crate::Game,
-    ctx: &mut CommandContext<'_>,
-) {
-    let class_label = crate::charselect::origin_label()
-        .unwrap_or_else(|| super::inventory_ui::origin());
+fn grant_starter_companion(o: &mut Overlay, game: &mut crate::Game, ctx: &mut CommandContext<'_>) {
+    let class_label =
+        crate::charselect::origin_label().unwrap_or_else(|| super::inventory_ui::origin());
     let (fqn, display) = match class_label.to_ascii_lowercase().as_str() {
         s if s.contains("knight") => ("npc.companion.jedi_knight.t7", "T7-O1"),
         s if s.contains("consular") => ("npc.companion.jedi_consular.qyzen_fess", "Qyzen Fess"),
@@ -2169,7 +2157,11 @@ mod tests {
     fn select_discipline_index_round_trips_64bit_gom_ids_via_f64() {
         let cases = [
             (0xe000_1269_e21e_3999_u64, "dis.guardian.defense", 0_usize),
-            (0xe000_d017_df5c_81fb_u64, "dis.sentinel.concentration", 4_usize),
+            (
+                0xe000_d017_df5c_81fb_u64,
+                "dis.sentinel.concentration",
+                4_usize,
+            ),
         ];
         let roster = swtor_world::classes::ClassRoster {
             base_classes: Vec::new(),
@@ -2262,7 +2254,10 @@ mod tests {
 
         // Closed vendor never intercepts.
         vendor.open = false;
-        assert_eq!(vendor_use_route(&vendor, &inv, VENDOR_BUYBACK_ID_BASE), None);
+        assert_eq!(
+            vendor_use_route(&vendor, &inv, VENDOR_BUYBACK_ID_BASE),
+            None
+        );
         assert_eq!(vendor_use_route(&vendor, &inv, 9102), None);
     }
 }

@@ -391,7 +391,10 @@ fn ac2_ac4_designer_state_full_workflow() {
     set_items.insert(OutfitSlot::Feet, VALIANT_JEDI_FEET_ID);
     state.apply_set(VALIANT_JEDI_SET_ID, Some(BasePreset::from_items(set_items)));
     assert_eq!(state.query().outfit.set_id(), Some(VALIANT_JEDI_SET_ID));
-    assert_eq!(state.effective_outfit().slot(OutfitSlot::Head).item_id, Some(100));
+    assert_eq!(
+        state.effective_outfit().slot(OutfitSlot::Head).item_id,
+        Some(100)
+    );
 
     // Toggle hideHead and clear mainhand/offhand explicitly.
     state.set_hide_head(true);
@@ -405,15 +408,24 @@ fn ac2_ac4_designer_state_full_workflow() {
     state.set_tuning(OutfitSlot::Mainhand, TUNING_ID);
     state.set_tuning(OutfitSlot::Offhand, TUNING_ID + 1);
     assert_eq!(
-        state.effective_outfit().slot(OutfitSlot::Mainhand).crystal_id,
+        state
+            .effective_outfit()
+            .slot(OutfitSlot::Mainhand)
+            .crystal_id,
         Some(CRYSTAL_ID)
     );
     assert_eq!(
-        state.effective_outfit().slot(OutfitSlot::Offhand).crystal_id,
+        state
+            .effective_outfit()
+            .slot(OutfitSlot::Offhand)
+            .crystal_id,
         Some(CRYSTAL_ID + 1)
     );
     assert_eq!(
-        state.effective_outfit().slot(OutfitSlot::Mainhand).tuning_id,
+        state
+            .effective_outfit()
+            .slot(OutfitSlot::Mainhand)
+            .tuning_id,
         Some(TUNING_ID)
     );
     assert_eq!(
@@ -453,7 +465,12 @@ fn ac2_ac4_designer_state_full_workflow() {
         state.effective_outfit().slot(OutfitSlot::Hands).dye_id,
         Some(999_001)
     );
-    assert!(!state.effective_outfit().slot(OutfitSlot::Hands).unified_to_chest);
+    assert!(
+        !state
+            .effective_outfit()
+            .slot(OutfitSlot::Hands)
+            .unified_to_chest
+    );
     state.clear_hover_preview();
     assert_eq!(
         state.effective_outfit().slot(OutfitSlot::Hands).dye_id,
@@ -462,7 +479,10 @@ fn ac2_ac4_designer_state_full_workflow() {
 
     // Compare mode displays original baseline without destroying current edits.
     state.set_compare(true);
-    assert_eq!(state.effective_outfit().slot(OutfitSlot::Chest).item_id, None);
+    assert_eq!(
+        state.effective_outfit().slot(OutfitSlot::Chest).item_id,
+        None
+    );
     state.set_compare(false);
     assert_eq!(
         state.effective_outfit().slot(OutfitSlot::Chest).item_id,
@@ -476,13 +496,19 @@ fn ac2_ac4_designer_state_full_workflow() {
         Some(MATTE_BLACK_DYE_ID)
     );
     assert!(state.redo());
-    assert_eq!(state.effective_outfit().slot(OutfitSlot::Legs).dye_id, Some(888_001));
+    assert_eq!(
+        state.effective_outfit().slot(OutfitSlot::Legs).dye_id,
+        Some(888_001)
+    );
 
     // NPC preset application clears conflicting slot overrides.
     let mut npc_items = BTreeMap::new();
     npc_items.insert(OutfitSlot::Chest, 70_001);
     npc_items.insert(OutfitSlot::Mainhand, 70_002);
-    state.apply_npc(16_141_066_699_295_350_032, Some(BasePreset::from_items(npc_items)));
+    state.apply_npc(
+        16_141_066_699_295_350_032,
+        Some(BasePreset::from_items(npc_items)),
+    );
     assert_eq!(
         state.query().outfit.npc_id(),
         Some(16_141_066_699_295_350_032)
@@ -737,7 +763,12 @@ fn ac3_synthetic_designer_scene_rig_and_palette_bounds() {
     let chest = SkinnedPiece {
         slot: "chest".into(),
         mesh_name: "synth_chest".into(),
-        mesh: make_box_skinned_mesh([-0.24, 0.90, -0.15], [0.24, 1.45, 0.15], [1, 68], [0.7, 0.3]),
+        mesh: make_box_skinned_mesh(
+            [-0.24, 0.90, -0.15],
+            [0.24, 1.45, 0.15],
+            [1, 68],
+            [0.7, 0.3],
+        ),
         shader: DesignerShaderKind::Garment,
         material: DesignerMaterial {
             shader: DesignerShaderKind::Garment,
@@ -763,7 +794,12 @@ fn ac3_synthetic_designer_scene_rig_and_palette_bounds() {
     let saber = WeaponPiece {
         slot: OutfitSlot::Mainhand,
         mesh_name: "synth_saber".into(),
-        mesh: make_box_skinned_mesh([-0.02, -0.10, -0.02], [0.02, 0.15, 0.02], [0, 0], [1.0, 0.0]),
+        mesh: make_box_skinned_mesh(
+            [-0.02, -0.10, -0.02],
+            [0.02, 0.15, 0.02],
+            [0, 0],
+            [1.0, 0.0],
+        ),
         shader: DesignerShaderKind::Uber,
         material: DesignerMaterial::default(),
         attachment: WeaponAttachment {
@@ -823,7 +859,8 @@ fn ac3_synthetic_designer_scene_rig_and_palette_bounds() {
         );
         let palette = piece.mesh.submesh_bone_palette(&scene.rig.bone_matrices);
         assert_eq!(palette.len(), piece.mesh.used_bones.len());
-        let (skinned_pos, skinned_norm) = piece.skin_positions_and_normals(&scene.rig.bone_matrices);
+        let (skinned_pos, skinned_norm) =
+            piece.skin_positions_and_normals(&scene.rig.bone_matrices);
         assert_eq!(skinned_pos.len(), piece.mesh.positions.len());
         assert_eq!(skinned_norm.len(), piece.mesh.normals.len());
         assert!(skinned_pos.iter().flatten().all(|v| v.is_finite()));
@@ -930,7 +967,9 @@ fn ac3_offline_build_designer_reference_url_scene() {
     assert!(scene.rig.left_hand.is_finite());
 
     // Verify expected character and Valiant Jedi armor slots are present with non-empty geometry.
-    for required_slot in ["head", "hair", "chest", "hand", "bracer", "waist", "leg", "boot"] {
+    for required_slot in [
+        "head", "hair", "chest", "hand", "bracer", "waist", "leg", "boot",
+    ] {
         assert!(
             scene
                 .pieces
@@ -1038,7 +1077,10 @@ fn ac4_offline_mutations_and_multi_species_rebuild() {
     assert!(!drawn_scene.weapons.is_empty());
     let drawn_w = &drawn_scene.weapons[0];
     assert!(drawn_w.attachment.drawn);
-    assert_eq!(drawn_w.attachment.active_bone, drawn_w.attachment.drawn_bone);
+    assert_eq!(
+        drawn_w.attachment.active_bone,
+        drawn_w.attachment.drawn_bone
+    );
     assert!(!drawn_w.attachment.blades.is_empty());
     assert_eq!(drawn_w.attachment.tuning_item_id, Some(TUNING_ID));
 

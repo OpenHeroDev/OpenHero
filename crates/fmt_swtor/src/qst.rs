@@ -1027,7 +1027,10 @@ mod tests {
                         STEPS,
                         Value::List(vec![Value::Object(vec![
                             f(STEP_NUMBER, Value::Int(2)),
-                            f(HYDRA_ON_START, hook_obj(0xe000_0001, "go_defeat_isric", false)),
+                            f(
+                                HYDRA_ON_START,
+                                hook_obj(0xe000_0001, "go_defeat_isric", false),
+                            ),
                             f(HYDRA_ON_SUCCESS, hook_obj(0xe000_0001, "isric_done", true)),
                             f(
                                 HYDRA_ON_INCREMENT,
@@ -1038,10 +1041,7 @@ mod tests {
                                 Value::List(vec![Value::Object(vec![
                                     f(TASK_NUMBER, Value::Int(1)),
                                     f(HYDRA_ON_START, hook_obj(0xe000_0002, "task_start", false)),
-                                    f(
-                                        HYDRA_ON_INCREMENT,
-                                        hook_obj(0xe000_0002, "task_inc", false),
-                                    ),
+                                    f(HYDRA_ON_INCREMENT, hook_obj(0xe000_0002, "task_inc", false)),
                                     f(HYDRA_ON_SUCCESS, hook_obj(0xe000_0002, "task_done", true)),
                                 ])]),
                             ),
@@ -1154,7 +1154,10 @@ mod tests {
                     Value::List(vec![Value::Object(vec![
                         f(BRANCH_NUMBER, Value::Int(2)),
                         f(BRANCH_REWARDS_CREDITS, Value::Int(55)),
-                        f(PREREQUISITE, Value::List(vec![Value::Ref(var_kill), Value::Int(1), Value::Int(11)])),
+                        f(
+                            PREREQUISITE,
+                            Value::List(vec![Value::Ref(var_kill), Value::Int(1), Value::Int(11)]),
+                        ),
                         f(REQ_CONDITION, Value::Ref(0xe000_0000_0000_0901)),
                         f(
                             STEPS,
@@ -1173,10 +1176,7 @@ mod tests {
                                         ]),
                                     )]),
                                 ),
-                                f(
-                                    PREREQUISITE,
-                                    Value::List(vec![Value::Ref(var_kill)]),
-                                ),
+                                f(PREREQUISITE, Value::List(vec![Value::Ref(var_kill)])),
                                 f(REQ_CONDITION, Value::Ref(0xe000_0000_0000_0902)),
                                 f(
                                     TASKS,

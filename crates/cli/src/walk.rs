@@ -8,8 +8,8 @@
 //! step that is too tall all show up here as a number.
 
 use fmt_swtor::math::{Quat, V3};
-use swtor_world::collision::{Body, Collision, Motion};
 use swtor_story::placeables::area_models_with_placeables;
+use swtor_world::collision::{Body, Collision, Motion};
 use swtor_world::spawners::GR2_TO_METRES;
 use tor_vfs::Install;
 

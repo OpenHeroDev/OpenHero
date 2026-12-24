@@ -435,11 +435,8 @@ pub fn weapon_meshes_for_record(
         .map(|item| weapon_fx_from_item(install, catalog, item, is_off_saber))
         .unwrap_or((None, None, None));
     let melee_offhand_hue = off_hue.or_else(|| is_off_saber.then(|| melee_hue.clone()).flatten());
-    let melee_offhand_weapon_color = off_wc.or_else(|| {
-        is_off_saber
-            .then(|| melee_weapon_color.clone())
-            .flatten()
-    });
+    let melee_offhand_weapon_color =
+        off_wc.or_else(|| is_off_saber.then(|| melee_weapon_color.clone()).flatten());
     let blade_offhand = is_off_saber
         .then(|| {
             melee_off_item
@@ -449,7 +446,8 @@ pub fn weapon_meshes_for_record(
         .flatten();
     let ranged_item = item_ref(inner, EQUIP_RANGED);
     let ranged_off_item = item_ref(inner, EQUIP_RANGED_OFFHAND);
-    let melee_sound_type = melee_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
+    let melee_sound_type =
+        melee_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
     let melee_offhand_sound_type =
         melee_off_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
     let ranged_sound_type =
@@ -493,7 +491,12 @@ pub fn weapon_sound_type_from_item(
 ) -> Option<String> {
     let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
     let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
-    if let Some(st) = rec.sound_type.as_ref().filter(|s| !s.trim().is_empty()).cloned() {
+    if let Some(st) = rec
+        .sound_type
+        .as_ref()
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+    {
         return Some(st);
     }
     let ipp_id = rec.appearance_for_class(None)?;
@@ -599,9 +602,18 @@ pub fn weapon_color_bucket(name: &str) -> &'static str {
         "yellow"
     } else if key.contains("GREEN") || key.contains("MINT") || key.contains("VIRIDIAN") {
         "green"
-    } else if key.contains("PURPLE") || key.contains("VIOLET") || key.contains("AMETHYST") || key.contains("MAGENTA") || key.contains("PINK") {
+    } else if key.contains("PURPLE")
+        || key.contains("VIOLET")
+        || key.contains("AMETHYST")
+        || key.contains("MAGENTA")
+        || key.contains("PINK")
+    {
         "purple"
-    } else if key.contains("BLUE") || key.contains("CYAN") || key.contains("TEAL") || key.contains("INDIGO") {
+    } else if key.contains("BLUE")
+        || key.contains("CYAN")
+        || key.contains("TEAL")
+        || key.contains("INDIGO")
+    {
         "blue"
     } else {
         "white"
@@ -657,7 +669,9 @@ pub fn weapon_fx_from_item(
         })
         .or_else(|| ipp.and_then(|i| i.fx_default_color));
 
-    let bucket = hue_name.as_deref().map(|n| weapon_color_bucket(n).to_string());
+    let bucket = hue_name
+        .as_deref()
+        .map(|n| weapon_color_bucket(n).to_string());
     (fx_spec, hue_name, bucket)
 }
 
@@ -1246,18 +1260,15 @@ pub fn dye_palette_with_catalog(
     if let Some(xml) = dye_palette(install, table, id) {
         return Some(xml);
     }
-    let stem = table
-        .art_name(id)
-        .map(str::to_string)
-        .or_else(|| {
-            let file = table.file(id)?;
-            let name = file.rsplit(['/', '\\']).next()?;
-            Some(
-                name.strip_suffix(".xml")
-                    .unwrap_or(name)
-                    .to_ascii_lowercase(),
-            )
-        })?;
+    let stem = table.art_name(id).map(str::to_string).or_else(|| {
+        let file = table.file(id)?;
+        let name = file.rsplit(['/', '\\']).next()?;
+        Some(
+            name.strip_suffix(".xml")
+                .unwrap_or(name)
+                .to_ascii_lowercase(),
+        )
+    })?;
     let fqn = format!("dynamic.{}.{stem}", slot.to_ascii_lowercase());
     if let Ok(guard) = xml_cache().read()
         && let Some(cached) = guard.gom_palettes.get(&fqn)
@@ -1411,7 +1422,10 @@ fn look_dyes_inner(
         let authored = dye
             .palettes()
             .map(|[iris, _]| [iris, fmt_swtor::mat::SurfacePalette::default()]);
-        dyes.insert("eyes".to_string(), Dye::with_palettes(dye.0, [235, 232, 228], authored));
+        dyes.insert(
+            "eyes".to_string(),
+            Dye::with_palettes(dye.0, [235, 232, 228], authored),
+        );
     }
     dyes
 }

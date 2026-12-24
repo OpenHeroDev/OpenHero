@@ -14,8 +14,7 @@ use std::sync::Arc;
 use fmt_swtor::gom::fields::{FieldCursor, Value};
 use fmt_swtor::gom::known::{
     PRF_PROFESSION_LEVEL_REQ, PRF_PROFESSION_REQ, PRF_SCHEMATIC_DEPRECATED,
-    PRF_SCHEMATIC_ITEM_NUMBER, PRF_SCHEMATIC_ITEM_SPEC, PRF_SCHEMATIC_MATERIALS,
-    PRF_TRAINING_COST,
+    PRF_SCHEMATIC_ITEM_NUMBER, PRF_SCHEMATIC_ITEM_SPEC, PRF_SCHEMATIC_MATERIALS, PRF_TRAINING_COST,
 };
 use fmt_swtor::gom::{Node, bucket, prototype};
 use store::{Key, Store};
@@ -177,10 +176,7 @@ impl CrewSkill {
     pub fn is_mission_skill(self) -> bool {
         matches!(
             self,
-            Self::Diplomacy
-                | Self::Investigation
-                | Self::TreasureHunting
-                | Self::UnderworldTrading
+            Self::Diplomacy | Self::Investigation | Self::TreasureHunting | Self::UnderworldTrading
         )
     }
 
@@ -234,10 +230,7 @@ impl CraftTier {
     /// Infers a [`CraftTier`] from a schematic or item FQN.
     pub fn from_fqn(fqn: &str) -> Self {
         let lower = fqn.to_ascii_lowercase();
-        if lower.contains(".legendary.")
-            || lower.contains(".gold.")
-            || lower.contains("_gold")
-        {
+        if lower.contains(".legendary.") || lower.contains(".gold.") || lower.contains("_gold") {
             Self::Gold
         } else if lower.contains(".artifact.")
             || lower.contains(".purple.")
@@ -892,7 +885,9 @@ pub fn scan_schematic_node(node: &Node<'_>, items: &ItemCatalog) -> Option<Schem
         .map(|item| CraftTier::from_item_quality(item.quality))
         .unwrap_or_else(|| CraftTier::from_fqn(node.name));
     let output_family = normalize_output_family(
-        output_entry.map(|item| item.fqn.as_str()).unwrap_or(node.name),
+        output_entry
+            .map(|item| item.fqn.as_str())
+            .unwrap_or(node.name),
     );
     let skill = CrewSkill::from_fqn(node.name);
 
@@ -957,12 +952,7 @@ pub enum MissionYieldTier {
 }
 
 impl MissionYieldTier {
-    pub const ALL: [Self; 4] = [
-        Self::Moderate,
-        Self::Abundant,
-        Self::Bountiful,
-        Self::Rich,
-    ];
+    pub const ALL: [Self; 4] = [Self::Moderate, Self::Abundant, Self::Bountiful, Self::Rich];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1040,11 +1030,17 @@ pub fn generate_crew_missions(items: &ItemCatalog, rules: &CraftingRules) -> Vec
 
             for yield_tier in MissionYieldTier::ALL {
                 let (min_qty, max_qty) = yield_tier.yield_bounds();
-                let credit_cost = ((base_cost as f32) * yield_tier.cost_multiplier()).round() as u32;
+                let credit_cost =
+                    ((base_cost as f32) * yield_tier.cost_multiplier()).round() as u32;
                 let base_duration_secs =
                     rules.mission_duration_secs(grade, yield_tier.duration_multiplier(), 1);
                 missions.push(CrewMission {
-                    id: format!("mission.{}.g{}.{}", skill.as_str(), grade, yield_tier.as_str()),
+                    id: format!(
+                        "mission.{}.g{}.{}",
+                        skill.as_str(),
+                        grade,
+                        yield_tier.as_str()
+                    ),
                     skill,
                     grade,
                     required_skill_level,
@@ -1113,15 +1109,9 @@ fn item_matches_skill(fqn: &str, skill: CrewSkill) -> bool {
         CrewSkill::Slicing => {
             lower.contains("slicing") || lower.contains("lockbox") || lower.contains("tech_parts")
         }
-        CrewSkill::Diplomacy => {
-            lower.contains("diplomacy") || lower.contains("medical")
-        }
-        CrewSkill::Investigation => {
-            lower.contains("investigation") || lower.contains("research")
-        }
-        CrewSkill::TreasureHunting => {
-            lower.contains("treasure") || lower.contains("gemstone")
-        }
+        CrewSkill::Diplomacy => lower.contains("diplomacy") || lower.contains("medical"),
+        CrewSkill::Investigation => lower.contains("investigation") || lower.contains("research"),
+        CrewSkill::TreasureHunting => lower.contains("treasure") || lower.contains("gemstone"),
         CrewSkill::UnderworldTrading => {
             lower.contains("underworld") || lower.contains("luxury") || lower.contains("fabric")
         }
@@ -1391,9 +1381,9 @@ impl CraftingState {
             }
             if let Some(rest) = line.strip_prefix("schema_version") {
                 let trimmed = rest.trim().trim_start_matches('=').trim();
-                let v = trimmed
-                    .parse::<u32>()
-                    .map_err(|_| SaveError::Malformed(format!("invalid schema_version '{trimmed}'")))?;
+                let v = trimmed.parse::<u32>().map_err(|_| {
+                    SaveError::Malformed(format!("invalid schema_version '{trimmed}'"))
+                })?;
                 if v == 0 || v > SCHEMA_VERSION {
                     return Err(SaveError::UnsupportedSchemaVersion(v));
                 }
@@ -1404,11 +1394,12 @@ impl CraftingState {
                 if parts.len() != 2 {
                     return Err(SaveError::Malformed(format!("invalid skill line '{line}'")));
                 }
-                let skill = CrewSkill::from_str(parts[0])
-                    .ok_or_else(|| SaveError::Malformed(format!("unknown crew skill '{}'", parts[0])))?;
-                let level = parts[1]
-                    .parse::<u16>()
-                    .map_err(|_| SaveError::Malformed(format!("invalid skill level '{}'", parts[1])))?;
+                let skill = CrewSkill::from_str(parts[0]).ok_or_else(|| {
+                    SaveError::Malformed(format!("unknown crew skill '{}'", parts[0]))
+                })?;
+                let level = parts[1].parse::<u16>().map_err(|_| {
+                    SaveError::Malformed(format!("invalid skill level '{}'", parts[1]))
+                })?;
                 state.set_skill_level(skill, level);
             } else if let Some(rest) = line.strip_prefix("learned ") {
                 let fqn = rest.trim();
@@ -1423,8 +1414,9 @@ impl CraftingState {
                 let job_id = parts[0]
                     .parse::<u64>()
                     .map_err(|_| SaveError::Malformed(format!("invalid job_id '{}'", parts[0])))?;
-                let kind = CraftJobKind::from_str(parts[1])
-                    .ok_or_else(|| SaveError::Malformed(format!("invalid job kind '{}'", parts[1])))?;
+                let kind = CraftJobKind::from_str(parts[1]).ok_or_else(|| {
+                    SaveError::Malformed(format!("invalid job kind '{}'", parts[1]))
+                })?;
                 let target = parts[2].to_string();
                 let companion_id = parts[3].to_string();
                 let started_at_secs = parts[4].parse::<f64>().map_err(|_| {
@@ -1433,9 +1425,9 @@ impl CraftingState {
                 let duration_secs = parts[5].parse::<f32>().map_err(|_| {
                     SaveError::Malformed(format!("invalid duration_secs '{}'", parts[5]))
                 })?;
-                let quantity = parts[6]
-                    .parse::<u32>()
-                    .map_err(|_| SaveError::Malformed(format!("invalid quantity '{}'", parts[6])))?;
+                let quantity = parts[6].parse::<u32>().map_err(|_| {
+                    SaveError::Malformed(format!("invalid quantity '{}'", parts[6]))
+                })?;
                 let influence_rank = parts[7].parse::<u8>().map_err(|_| {
                     SaveError::Malformed(format!("invalid influence_rank '{}'", parts[7]))
                 })?;
@@ -1595,11 +1587,8 @@ mod tests {
 
     fn temp_dir(prefix: &str) -> PathBuf {
         let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "openhero_{prefix}_{}_{}",
-            std::process::id(),
-            seq
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openhero_{prefix}_{}_{}", std::process::id(), seq));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1675,7 +1664,13 @@ mod tests {
         b
     }
 
-    fn make_item(id: u64, fqn: &str, level: u16, quality: u8, cat: ItemCategory) -> ItemCatalogEntry {
+    fn make_item(
+        id: u64,
+        fqn: &str,
+        level: u16,
+        quality: u8,
+        cat: ItemCategory,
+    ) -> ItemCatalogEntry {
         ItemCatalogEntry {
             id,
             fqn: fqn.to_string(),
@@ -1800,7 +1795,11 @@ mod tests {
             &items,
             &[
                 (PRF_SCHEMATIC_ITEM_SPEC, 1, enc_ref(101)),
-                (PRF_SCHEMATIC_MATERIALS, 8, enc_ref_int_map(&[(500, 5), (501, 1)])),
+                (
+                    PRF_SCHEMATIC_MATERIALS,
+                    8,
+                    enc_ref_int_map(&[(500, 5), (501, 1)]),
+                ),
             ],
         ));
         catalog.insert_entry(scan_synthetic_schem(

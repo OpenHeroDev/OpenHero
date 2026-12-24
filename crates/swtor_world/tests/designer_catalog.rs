@@ -50,10 +50,8 @@ fn live_catalog() -> Option<&'static (Install, DesignerCatalog)> {
 fn synthetic_outfit_assembly_covers_undersuit_unify_single_channel_dyes_rules_and_clamping() {
     // Build a tiny synthetic install + DesignerCatalog so core M2 assembly logic
     // is always exercised even when live archives are outside the test sandbox.
-    let tmp = std::env::temp_dir().join(format!(
-        "openhero_m2_synthetic_test_{}",
-        std::process::id()
-    ));
+    let tmp =
+        std::env::temp_dir().join(format!("openhero_m2_synthetic_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let assets_dir = tmp.join("Assets");
     std::fs::create_dir_all(&assets_dir).unwrap();
@@ -341,8 +339,8 @@ fn synthetic_outfit_assembly_covers_undersuit_unify_single_channel_dyes_rules_an
         },
     );
 
-    let mk_item = |id: u64, slot: Option<CatalogSlot>, ipp: Option<u64>, bit: Option<i32>| {
-        CatalogItem {
+    let mk_item =
+        |id: u64, slot: Option<CatalogSlot>, ipp: Option<u64>, bit: Option<i32>| CatalogItem {
             id,
             fqn: format!("itm.test.{id}"),
             name: format!("Test Item {id}"),
@@ -360,11 +358,16 @@ fn synthetic_outfit_assembly_covers_undersuit_unify_single_channel_dyes_rules_an
             enhancement_type: None,
             tuning_spec: None,
             legacy_color: None,
-        }
-    };
-    catalog.items.insert(10, mk_item(10, Some(CatalogSlot::Chest), Some(1010), None));
-    catalog.items.insert(11, mk_item(11, Some(CatalogSlot::Legs), Some(1011), None));
-    catalog.items.insert(12, mk_item(12, Some(CatalogSlot::Head), Some(1012), None));
+        };
+    catalog
+        .items
+        .insert(10, mk_item(10, Some(CatalogSlot::Chest), Some(1010), None));
+    catalog
+        .items
+        .insert(11, mk_item(11, Some(CatalogSlot::Legs), Some(1011), None));
+    catalog
+        .items
+        .insert(12, mk_item(12, Some(CatalogSlot::Head), Some(1012), None));
     catalog.items.insert(50, mk_item(50, None, None, Some(413)));
     catalog.items.insert(51, mk_item(51, None, None, Some(414)));
     catalog.dyes.insert(
@@ -524,7 +527,10 @@ fn synthetic_outfit_assembly_covers_undersuit_unify_single_channel_dyes_rules_an
     assert_eq!(legs.color.secondary_hue, Some(555002)); // preserved unified secondary!
     let boots = res.slots.iter().find(|s| s.app_slot == "boot").unwrap();
     assert_eq!(boots.model, 904); // undersuit fallback!
-    assert_eq!(res.mainhand.as_ref().unwrap().crystal_color_name.as_deref(), Some("RED"));
+    assert_eq!(
+        res.mainhand.as_ref().unwrap().crystal_color_name.as_deref(),
+        Some("RED")
+    );
     assert_eq!(
         res.mainhand.as_ref().unwrap().tuning_fx_spec.as_deref(),
         Some("epp.mtx.tuning.creep")
@@ -551,7 +557,11 @@ fn synthetic_outfit_assembly_covers_undersuit_unify_single_channel_dyes_rules_an
     assert_eq!(res_helm.body_type, "bfb"); // clamped to last body type
     assert!(res_helm.slots.iter().all(|s| s.app_slot != "hair"));
     assert!(res_helm.slots.iter().all(|s| s.app_slot != "head"));
-    let chest_with_helm = res_helm.slots.iter().find(|s| s.app_slot == "chest").unwrap();
+    let chest_with_helm = res_helm
+        .slots
+        .iter()
+        .find(|s| s.app_slot == "chest")
+        .unwrap();
     assert!(!chest_with_helm.attachments.contains(&99)); // hoodup stripped!
 
     // Case C: `hide_head: true` keeps hair and biological head while hiding `"face"`.
@@ -618,7 +628,8 @@ fn live_collection_set_valiant_jedi_and_chest_color_scheme() {
         "expected Valiant Jedi name, got {set_name:?}"
     );
     assert!(
-        set.associated_item_ids.contains(&16_140_959_299_840_032_755),
+        set.associated_item_ids
+            .contains(&16_140_959_299_840_032_755),
         "Valiant Jedi set should contain chest 16140959299840032755"
     );
 
@@ -906,7 +917,9 @@ fn regression_npc_npp_nested_candidates_class_aliases_wearer_vs_npc_and_unify_no
 
     // 2. Regression: `class_id` maps `sith_inquisitor` -> `class.pc.sith_sorcerer`
     //    and `agent` -> `class.pc.spy`.
-    catalog.class_ids.insert("class.pc.sith_sorcerer".into(), 501);
+    catalog
+        .class_ids
+        .insert("class.pc.sith_sorcerer".into(), 501);
     catalog.class_ids.insert("class.pc.spy".into(), 502);
     assert_eq!(catalog.class_id("sith_inquisitor"), Some(501));
     assert_eq!(catalog.class_id("agent"), Some(502));
@@ -1207,7 +1220,11 @@ fn regression_npc_npp_nested_candidates_class_aliases_wearer_vs_npc_and_unify_no
         },
     )
     .unwrap();
-    let leg_agent = res_agent.slots.iter().find(|s| s.app_slot == "leg").unwrap();
+    let leg_agent = res_agent
+        .slots
+        .iter()
+        .find(|s| s.app_slot == "leg")
+        .unwrap();
     assert_eq!(leg_agent.model, 4003);
 
     let _ = std::fs::remove_dir_all(&tmp);

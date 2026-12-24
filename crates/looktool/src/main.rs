@@ -12,8 +12,8 @@ mod ui_sliders;
 mod ui_slots;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
 use swtor_world::designer_catalog::DesignerCatalog;
@@ -282,9 +282,8 @@ impl DesignerApp {
             Some(PathBuf::from(self.dir.trim()))
         };
         let Some(root) = root else {
-            self.status =
-                "No install found. Set OPENHERO_GAME_DIR or enter the game folder above."
-                    .to_string();
+            self.status = "No install found. Set OPENHERO_GAME_DIR or enter the game folder above."
+                .to_string();
             return;
         };
         self.dir = root.display().to_string();
@@ -412,8 +411,7 @@ impl DesignerApp {
                 self.state.set_wearer(Some("npc".to_string()));
                 self.state.commit_as_original();
                 self.modals.target_npc_filter = npc_name.clone();
-                self.modals.selected_target_npc =
-                    self.npcs.iter().position(|n| n.name == npc_name);
+                self.modals.selected_target_npc = self.npcs.iter().position(|n| n.name == npc_name);
                 return;
             } else {
                 self.diagnostics
@@ -427,12 +425,10 @@ impl DesignerApp {
     fn sync_base_preset_from_catalog(&mut self, cat: &DesignerCatalog) {
         match self.state.query().outfit.base {
             Some(OutfitBase::Set(set_id)) => {
-                self.state
-                    .set_base_preset(build_set_preset(cat, set_id));
+                self.state.set_base_preset(build_set_preset(cat, set_id));
             }
             Some(OutfitBase::Npc(npc_id)) => {
-                self.state
-                    .set_base_preset(build_npc_preset(cat, npc_id));
+                self.state.set_base_preset(build_npc_preset(cat, npc_id));
             }
             None => {}
         }

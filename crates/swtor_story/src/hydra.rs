@@ -513,7 +513,10 @@ impl Group {
     ///   term is `None`; otherwise any `None` yields `None`; otherwise `Some(false)`.
     /// - In `"not"`, evaluates as `"and"` and inverts `Some(b)` while leaving
     ///   `None` as `None`.
-    pub fn eval_three_valued(&self, test: &mut dyn FnMut(&Condition) -> Option<bool>) -> Option<bool> {
+    pub fn eval_three_valued(
+        &self,
+        test: &mut dyn FnMut(&Condition) -> Option<bool>,
+    ) -> Option<bool> {
         let active: Vec<&Condition> = self.conditions.iter().filter(|c| !c.ignored).collect();
         if active.is_empty() {
             return Some(true);
@@ -1564,7 +1567,10 @@ mod tests {
                                                     f(IGNORE, Value::Bool(true)),
                                                 ]),
                                                 Value::Object(vec![
-                                                    f(ACTION_NAME, Value::Str("Is In State".into())),
+                                                    f(
+                                                        ACTION_NAME,
+                                                        Value::Str("Is In State".into()),
+                                                    ),
                                                     f(ACTION_ARG, Value::Str("On".into())),
                                                     f(SUBJECT, Value::Int(ACTOR_INSTIGATOR)),
                                                 ]),
@@ -1581,7 +1587,10 @@ mod tests {
                                                 ACTIONS,
                                                 Value::List(vec![Value::Object(vec![
                                                     f(ACTION_NAME, Value::Str("Give Items".into())),
-                                                    f(ACTION_ARG, Value::Str("alert_unlock".into())),
+                                                    f(
+                                                        ACTION_ARG,
+                                                        Value::Str("alert_unlock".into()),
+                                                    ),
                                                     f(SUBJECT, Value::Int(ACTOR_INSTIGATOR)),
                                                     f(ACTION_WAIT, Value::Bool(true)),
                                                     f(QUEUE_OBJECT, Value::Int(ACTOR_PHASE_OWNER)),

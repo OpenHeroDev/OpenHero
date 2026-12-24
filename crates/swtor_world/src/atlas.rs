@@ -261,12 +261,14 @@ pub fn decode_head_routing(rot_b: f32, texcoord7_w: f32) -> DecodedHeadRouting {
     let is_hair_mesh = !is_eye && texcoord7_w > 0.25;
     let non_skin_vertex = if is_eye || is_hair_mesh { 1.0 } else { 0.0 };
     let head_base = 1.0 - non_skin_vertex;
-    let detail_suppress = 1.0 - ((rot_b - ROUTING_NEG_THRESHOLD) * ATLAS_HEAD_NON_SKIN_SCALE).clamp(0.0, 1.0);
+    let detail_suppress =
+        1.0 - ((rot_b - ROUTING_NEG_THRESHOLD) * ATLAS_HEAD_NON_SKIN_SCALE).clamp(0.0, 1.0);
     let skin_region_mask = head_base * detail_suppress;
 
     let head_hair = ((ROUTING_NEG_THRESHOLD - rot_b) * ROUTING_NEG_SCALE).clamp(0.0, 1.0);
     let skin_weight = skin_region_mask * (1.0 - head_hair);
-    let hair_weight = (skin_region_mask * head_hair + if is_hair_mesh { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    let hair_weight =
+        (skin_region_mask * head_hair + if is_hair_mesh { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
 
     DecodedHeadRouting {
         is_eye,
@@ -325,7 +327,12 @@ pub fn pack_atlas_texel(
     rot_g: u8,
     rot_b: u8,
 ) -> ([u8; 4], [u8; 4]) {
-    let diffuse = [diffuse_rgb[0], diffuse_rgb[1], diffuse_rgb[2], normal_y_d3d9];
+    let diffuse = [
+        diffuse_rgb[0],
+        diffuse_rgb[1],
+        diffuse_rgb[2],
+        normal_y_d3d9,
+    ];
     let rotation = [rot_r, rot_g, rot_b, normal_x];
     (diffuse, rotation)
 }
@@ -831,26 +838,38 @@ mod tests {
     fn atlas_body_routing_thresholds_round_trip_cleanly() {
         // Skin pixel on a skin slot
         let skin_b = encode_body_routing_b(BodyPixelRouting::Skin);
-        let skin = decode_body_routing(f32::from(skin_b) / 255.0, BodyRegionKind::SkinOrHair.texcoord7_w());
+        let skin = decode_body_routing(
+            f32::from(skin_b) / 255.0,
+            BodyRegionKind::SkinOrHair.texcoord7_w(),
+        );
         assert!(!skin.is_garment);
         assert!(skin.skin_weight > 0.99, "{skin:?}");
         assert!(skin.hair_weight < 0.01, "{skin:?}");
 
         // Exposed skin pixel inside a garment slot still routes to skin (rot.b <= 0.483871)
-        let exposed = decode_body_routing(f32::from(skin_b) / 255.0, BodyRegionKind::Garment.texcoord7_w());
+        let exposed = decode_body_routing(
+            f32::from(skin_b) / 255.0,
+            BodyRegionKind::Garment.texcoord7_w(),
+        );
         assert!(!exposed.is_garment);
         assert!(exposed.skin_weight > 0.99, "{exposed:?}");
 
         // Full hair pixel on a skin/hair slot
         let hair_b = encode_body_routing_b(BodyPixelRouting::Hair(1.0));
-        let hair = decode_body_routing(f32::from(hair_b) / 255.0, BodyRegionKind::SkinOrHair.texcoord7_w());
+        let hair = decode_body_routing(
+            f32::from(hair_b) / 255.0,
+            BodyRegionKind::SkinOrHair.texcoord7_w(),
+        );
         assert!(!hair.is_garment);
         assert!(hair.hair_weight > 0.99, "{hair:?}");
         assert!(hair.skin_weight < 0.01, "{hair:?}");
 
         // Non-emissive garment pixel
         let garm_b = encode_body_routing_b(BodyPixelRouting::Garment { emissive: 0.0 });
-        let garm = decode_body_routing(f32::from(garm_b) / 255.0, BodyRegionKind::Garment.texcoord7_w());
+        let garm = decode_body_routing(
+            f32::from(garm_b) / 255.0,
+            BodyRegionKind::Garment.texcoord7_w(),
+        );
         assert!(garm.is_garment);
         assert!(!garm.is_scrolling);
         assert_eq!(garm.emissive_weight, 0.0);
@@ -869,13 +888,19 @@ mod tests {
     #[test]
     fn atlas_head_routing_thresholds_and_eye_envmap_metadata() {
         let skin_b = encode_head_routing_b(HeadPixelRouting::Skin);
-        let skin = decode_head_routing(f32::from(skin_b) / 255.0, HeadRegionKind::Skin.texcoord7_w());
+        let skin = decode_head_routing(
+            f32::from(skin_b) / 255.0,
+            HeadRegionKind::Skin.texcoord7_w(),
+        );
         assert!(!skin.is_eye);
         assert!(skin.skin_weight > 0.98, "{skin:?}");
         assert!(skin.hair_weight < 0.02, "{skin:?}");
 
         let brow_b = encode_head_routing_b(HeadPixelRouting::HairOnHead(0.8));
-        let brow = decode_head_routing(f32::from(brow_b) / 255.0, HeadRegionKind::Skin.texcoord7_w());
+        let brow = decode_head_routing(
+            f32::from(brow_b) / 255.0,
+            HeadRegionKind::Skin.texcoord7_w(),
+        );
         assert!((brow.hair_weight - 0.8).abs() < 0.02, "{brow:?}");
         assert!((brow.skin_weight - 0.2).abs() < 0.02, "{brow:?}");
 
@@ -1149,8 +1174,14 @@ mod tests {
             }
         }
 
-        assert!(traced_mips >= 3, "expected at least 3 live character normal maps with authored mips");
-        assert!(!head_slots_owned.is_empty(), "expected live head/hair/eye slots");
+        assert!(
+            traced_mips >= 3,
+            "expected at least 3 live character normal maps with authored mips"
+        );
+        assert!(
+            !head_slots_owned.is_empty(),
+            "expected live head/hair/eye slots"
+        );
         assert!(!body_slots_owned.is_empty(), "expected live garment slots");
 
         let head_slots: Vec<AtlasHeadSlot<'_>> = head_slots_owned

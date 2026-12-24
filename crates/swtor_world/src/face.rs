@@ -110,10 +110,7 @@ mod tests {
         let install = tor_vfs::Install::open(&root).expect("open install");
         let catalog = crate::catalog::PrototypeCatalog::new(&install);
         let fields = catalog
-            .fields_by_name(
-                &install,
-                "cnv.location.tython.class.jedi_knight_new.callef",
-            )
+            .fields_by_name(&install, "cnv.location.tython.class.jedi_knight_new.callef")
             .expect("the conversation");
         let c = fmt_swtor::cnv::read(&fields).expect("a conversation");
         for id in [3, 5, 9, 23] {

@@ -87,8 +87,14 @@ fn main() {
                 curve_at(&l1.fresnel_facing, 0.0, d)
             );
             let ages = [0.0, 0.25, 0.5, 1.0, 2.0];
-            let edge: Vec<String> = ages.iter().map(|a| curve_at(&l1.fresnel_edge, *a, d)).collect();
-            let face: Vec<String> = ages.iter().map(|a| curve_at(&l1.fresnel_facing, *a, d)).collect();
+            let edge: Vec<String> = ages
+                .iter()
+                .map(|a| curve_at(&l1.fresnel_edge, *a, d))
+                .collect();
+            let face: Vec<String> = ages
+                .iter()
+                .map(|a| curve_at(&l1.fresnel_facing, *a, d))
+                .collect();
             println!("  over time        edge {}", edge.join(" "));
             println!("                   face {}", face.join(" "));
             println!("  layer 1 blend    {}", l1.blend_mode);

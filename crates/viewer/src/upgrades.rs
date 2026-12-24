@@ -59,7 +59,9 @@ pub fn prune<C: ForgetMaterials + Component<Mutability = bevy::ecs::component::M
 /// standard blend adds the source alpha unsquared instead. The frame's alpha
 /// is each pixel's bloom amount, so a half see-through surface would add
 /// twice the game's bloom.
-pub fn game_alpha_channel_blend(descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor) {
+pub fn game_alpha_channel_blend(
+    descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+) {
     use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState};
     if let Some(fragment) = descriptor.fragment.as_mut() {
         for target in fragment.targets.iter_mut().flatten() {

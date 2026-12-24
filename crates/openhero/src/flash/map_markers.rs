@@ -285,9 +285,7 @@ fn quest_hops(live: &Live<'_>, held: &[Held<'_>]) -> HashMap<u64, Vec<QuestHop>>
                         .talks(&npc.record)
                         .iter()
                         .chain(missions.kills(&npc.record).iter())
-                        .any(|o| {
-                            o.mission == h.index && o.step == h.step && o.key == task.key
-                        });
+                        .any(|o| o.mission == h.index && o.step == h.step && o.key == task.key);
                     if matches_npc && let Some(pid) = page_id_at(crate::to_bevy(npc.position)) {
                         dest_pages.push(pid);
                     }
@@ -333,9 +331,7 @@ pub(crate) fn collect_with_npcs(
         .iter()
         .map(|h| (h.mission.name.to_ascii_lowercase(), h))
         .collect();
-    let derived_tags = live
-        .page_index
-        .and_then(|i| live.maps?.page_tags(i));
+    let derived_tags = live.page_index.and_then(|i| live.maps?.page_tags(i));
     let page_tags = live.page.or(derived_tags.as_deref());
     // Another class's notes never show; the player's own class's only as
     // its held missions' or as area labels.
@@ -446,10 +442,7 @@ pub(crate) fn collect_with_npcs(
     // The area's own icons.
     let mut emitted_links: HashSet<u64> = HashSet::new();
     for note in &on_page {
-        if is_map_link(note)
-            && !is_mission(note)
-            && note.class().is_none()
-        {
+        if is_map_link(note) && !is_mission(note) && note.class().is_none() {
             let link_map = note.link_map.unwrap();
             let in_area = live.maps.is_none_or(|m| m.page_by_id(link_map).is_some());
             let matched = if !in_area || note.do_not_breadcrumb {
@@ -578,19 +571,20 @@ pub(crate) fn collect_with_npcs(
         let short_id = (h.mission.id as u32).max(1);
         let story = h.mission.class_quest;
         let suffix = if story { "Story" } else { "" };
-        let (frame, note_type, radius) = if note.icon == "DefaultMapLink" || note.icon == "Wonkavator" {
-            if live.untracked_quests.contains(&short_id) {
-                continue;
-            }
-            (note.icon.clone(), if story { 1 } else { 2 }, 0.0)
-        } else if !task.kills.is_empty() {
-            let radius = live.missions.map_or(HUNTING_RADIUS_DEFAULT_M, |m| {
-                hunting_radius(at, task, h, m, live.foes)
-            });
-            (format!("QuestArea{suffix}"), 0, radius)
-        } else {
-            (format!("QuestNpcEnd{suffix}"), 0, 0.0)
-        };
+        let (frame, note_type, radius) =
+            if note.icon == "DefaultMapLink" || note.icon == "Wonkavator" {
+                if live.untracked_quests.contains(&short_id) {
+                    continue;
+                }
+                (note.icon.clone(), if story { 1 } else { 2 }, 0.0)
+            } else if !task.kills.is_empty() {
+                let radius = live.missions.map_or(HUNTING_RADIUS_DEFAULT_M, |m| {
+                    hunting_radius(at, task, h, m, live.foes)
+                });
+                (format!("QuestArea{suffix}"), 0, radius)
+            } else {
+                (format!("QuestNpcEnd{suffix}"), 0, 0.0)
+            };
         if note_log_enabled() {
             static LAST: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(vec![]);
             let key = (note.id, format!("{frame} {radius:.0}"));
@@ -878,7 +872,11 @@ mod tests {
 
         let notes = vec![
             note("mpn.location.tython.taxi.temple", "Taxi", [0.0, 0.0, 0.0]),
-            note("mpn.tython.raider_hunt.camp", "QuestCircle", [20.0, 0.0, 0.0]),
+            note(
+                "mpn.tython.raider_hunt.camp",
+                "QuestCircle",
+                [20.0, 0.0, 0.0],
+            ),
         ];
         let overworld = vec!["map_tython_overworld".to_string()];
         let offers = |_: &viewer::Npc| Vec::new();
@@ -917,7 +915,11 @@ mod tests {
         assert_eq!(world_b[0].icon_frame, "Taxi");
     }
 
-    fn test_page(name: &str, display_name: &str, parent: Option<u64>) -> swtor_world::minimap::Page {
+    fn test_page(
+        name: &str,
+        display_name: &str,
+        parent: Option<u64>,
+    ) -> swtor_world::minimap::Page {
         swtor_world::minimap::Page {
             name: name.into(),
             tags: vec![name.to_ascii_lowercase()],
@@ -962,7 +964,13 @@ mod tests {
         }
     }
 
-    fn page_mission(id: u64, name: &str, title: &str, class_quest: bool, target_page: u64) -> Mission {
+    fn page_mission(
+        id: u64,
+        name: &str,
+        title: &str,
+        class_quest: bool,
+        target_page: u64,
+    ) -> Mission {
         use swtor_world::quests::{MissionStep, MissionTask};
         Mission {
             id,
@@ -1004,13 +1012,27 @@ mod tests {
 
         let notes = vec![
             // Non-breadcrumb temple door on overworld -> fl01
-            link_note(100, "map_overworld", "DefaultMapLink", fl01_id, false, false),
+            link_note(
+                100,
+                "map_overworld",
+                "DefaultMapLink",
+                fl01_id,
+                false,
+                false,
+            ),
             // Breadcrumb-only cave door on overworld -> cave
             link_note(101, "map_overworld", "DefaultMapLink", cave_id, true, false),
             // DoNotBreadcrumb elevator on overworld -> cave
             link_note(102, "map_overworld", "Wonkavator", cave_id, false, true),
             // Exit door on fl02 -> fl01
-            link_note(103, "map_temple_fl02", "DefaultMapLink", fl01_id, false, false),
+            link_note(
+                103,
+                "map_temple_fl02",
+                "DefaultMapLink",
+                fl01_id,
+                false,
+                false,
+            ),
         ];
 
         let q_side1 = page_mission(0x1001, "qst.side1", "Temple Trial", false, fl02_id);
@@ -1171,9 +1193,23 @@ mod tests {
 
         // 7. Cross-area DefaultMapLink (`link_map` outside `live.maps`):
         //    non-breadcrumb stays visible unhighlighted; breadcrumb_only stays hidden.
-        let mut cross_visible = link_note(200, "map_overworld", "DefaultMapLink", 0x9999_9999, false, false);
+        let mut cross_visible = link_note(
+            200,
+            "map_overworld",
+            "DefaultMapLink",
+            0x9999_9999,
+            false,
+            false,
+        );
         cross_visible.text = Some("To Republic Fleet".into());
-        let cross_bc = link_note(201, "map_overworld", "DefaultMapLink", 0x9999_9998, true, false);
+        let cross_bc = link_note(
+            201,
+            "map_overworld",
+            "DefaultMapLink",
+            0x9999_9998,
+            true,
+            false,
+        );
         let cross_notes = vec![cross_visible, cross_bc];
         let (world, mini) = collect(&Live {
             notes: &cross_notes,
@@ -1227,7 +1263,9 @@ mod tests {
             // on `viewed_page`.
             let mut found: Option<(usize, u64, String, i64, u64)> = None;
             for i in 0..missions.len() {
-                let Some(m) = missions.by_index(i) else { continue };
+                let Some(m) = missions.by_index(i) else {
+                    continue;
+                };
                 if m.hidden {
                     continue;
                 }
@@ -1235,8 +1273,12 @@ mod tests {
                     for task in &step.tasks {
                         let Some(mp) = task.map_page else { continue };
                         for (page_idx, _) in maps.pages.iter().enumerate() {
-                            let Some(tags) = maps.page_tags(page_idx) else { continue };
-                            let Some(hop) = maps.next_hop(page_idx, mp) else { continue };
+                            let Some(tags) = maps.page_tags(page_idx) else {
+                                continue;
+                            };
+                            let Some(hop) = maps.next_hop(page_idx, mp) else {
+                                continue;
+                            };
                             if notes.iter().any(|n| {
                                 !n.hidden
                                     && !n.do_not_breadcrumb
@@ -1289,7 +1331,10 @@ mod tests {
             assert!(!world_args.is_empty());
             assert!(!mini_args.is_empty());
 
-            for m in world.iter().filter(|m| !m.quests.is_empty() && (m.icon_frame == "DefaultMapLink" || m.icon_frame == "Wonkavator")) {
+            for m in world.iter().filter(|m| {
+                !m.quests.is_empty()
+                    && (m.icon_frame == "DefaultMapLink" || m.icon_frame == "Wonkavator")
+            }) {
                 let on_minimap = mini.iter().any(|mm| mm.id == m.id);
                 let target_name = maps
                     .page_by_id(target_page)
@@ -1297,13 +1342,25 @@ mod tests {
                     .unwrap_or("?");
                 eprintln!(
                     "TRACE [{area_name}] quest={qname} target_page={target_name:?} ({target_page}) -> marker_id={} pos=({:.2},{:.2},{:.2}) frame={} note_type={} quests={:?} on_minimap={} rot_y={:.1} tooltip={:?}",
-                    m.id, m.pos.x, m.pos.y, m.pos.z, m.icon_frame, m.note_type, m.quests, on_minimap, m.rotation_y, m.tooltip
+                    m.id,
+                    m.pos.x,
+                    m.pos.y,
+                    m.pos.z,
+                    m.icon_frame,
+                    m.note_type,
+                    m.quests,
+                    on_minimap,
+                    m.rotation_y,
+                    m.tooltip
                 );
                 assert!(on_minimap);
                 assert!(matches!(m.note_type, 1 | 2 | 4));
                 traced += 1;
             }
         }
-        assert!(traced >= 3, "expected at least 3 live interior entrance traces, got {traced}");
+        assert!(
+            traced >= 3,
+            "expected at least 3 live interior entrance traces, got {traced}"
+        );
     }
 }

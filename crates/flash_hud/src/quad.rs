@@ -335,7 +335,10 @@ impl ScaleformQuadMovie {
         self.host.render_to_gpu()
     }
 
-    pub fn render_to_gpu_into_target(&mut self, target: &gpu_blit::DrawTarget) -> Option<(u32, u32)> {
+    pub fn render_to_gpu_into_target(
+        &mut self,
+        target: &gpu_blit::DrawTarget,
+    ) -> Option<(u32, u32)> {
         self.host.render_to_gpu_into_target(target)
     }
 

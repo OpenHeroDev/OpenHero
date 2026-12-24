@@ -341,21 +341,9 @@ impl Profile {
         let none = Modifiers::default();
         p.bind(Source::Pad(RightTrigger), none, Action::Attack)
             .bind(Source::Pad(LeftTrigger), none, Action::Block)
-            .bind(
-                Source::Pad(West),
-                none,
-                Action::Slot { bar: 0, slot: 0 },
-            )
-            .bind(
-                Source::Pad(North),
-                none,
-                Action::Slot { bar: 0, slot: 1 },
-            )
-            .bind(
-                Source::Pad(East),
-                none,
-                Action::Slot { bar: 0, slot: 2 },
-            )
+            .bind(Source::Pad(West), none, Action::Slot { bar: 0, slot: 0 })
+            .bind(Source::Pad(North), none, Action::Slot { bar: 0, slot: 1 })
+            .bind(Source::Pad(East), none, Action::Slot { bar: 0, slot: 2 })
             .bind(
                 Source::Pad(LeftBumper),
                 none,
@@ -814,7 +802,11 @@ impl Mapper {
         if CTRL.contains(&k.as_str()) || ALT.contains(&k.as_str()) {
             return None;
         }
-        let held = |names: [&str; 2]| names.iter().any(|n| self.down.contains(&Source::Key((*n).into())));
+        let held = |names: [&str; 2]| {
+            names
+                .iter()
+                .any(|n| self.down.contains(&Source::Key((*n).into())))
+        };
         let mut prefix = String::new();
         if held(CTRL) {
             prefix.push_str("Ctrl+");
@@ -1014,7 +1006,10 @@ mod tests {
         m.axis(PadAxis::LeftTrigger, 0.9);
         let f = m.finish(0.016);
         assert_eq!(f.pressed, vec![Action::Attack, Action::Block]);
-        assert!(!f.modifiers.rt && !f.modifiers.lt, "triggers are ordinary buttons in ESO action scheme");
+        assert!(
+            !f.modifiers.rt && !f.modifiers.lt,
+            "triggers are ordinary buttons in ESO action scheme"
+        );
         m.press(Source::Pad(West));
         assert_eq!(
             m.finish(0.016).pressed,

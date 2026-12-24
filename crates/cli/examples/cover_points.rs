@@ -78,7 +78,15 @@ fn main() {
     for (p, (n, values)) in &census {
         let mut top: Vec<_> = values.iter().collect();
         top.sort_by(|a, b| b.1.cmp(a.1));
-        let top: Vec<String> = top.iter().take(6).map(|(v, c)| format!("{v} x{c}")).collect();
-        println!("  {p:08x} on {n}: {} distinct; {}", values.len(), top.join(" | "));
+        let top: Vec<String> = top
+            .iter()
+            .take(6)
+            .map(|(v, c)| format!("{v} x{c}"))
+            .collect();
+        println!(
+            "  {p:08x} on {n}: {} distinct; {}",
+            values.len(),
+            top.join(" | ")
+        );
     }
 }

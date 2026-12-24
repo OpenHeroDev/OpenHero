@@ -211,15 +211,10 @@ mod tests {
 
         assert_eq!(idx, 0);
         assert_eq!(
-            placeables
-                .get_by_interactable(1001)
-                .map(|e| e.door_lock),
+            placeables.get_by_interactable(1001).map(|e| e.door_lock),
             Some(DoorLock::LockedHydra)
         );
-        assert_eq!(
-            placeables.by_record.get("dyn.door.01"),
-            Some(&vec![0])
-        );
+        assert_eq!(placeables.by_record.get("dyn.door.01"), Some(&vec![0]));
 
         placeables.clear();
         assert!(placeables.entries.is_empty());

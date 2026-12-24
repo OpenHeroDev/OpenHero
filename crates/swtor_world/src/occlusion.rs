@@ -1583,11 +1583,7 @@ mod tests {
             assert_eq!(graph.supports_of(i), expected.as_slice(), "prop {i}");
         }
 
-        let eyes = [
-            [0.0, 2.0, 0.0],
-            [45.0, 5.0, -35.0],
-            [-80.0, 12.0, 60.0],
-        ];
+        let eyes = [[0.0, 2.0, 0.0], [45.0, 5.0, -35.0], [-80.0, 12.0, 60.0]];
         let budgets = [
             PropBudget {
                 draw_distance: 100.0,
@@ -1638,9 +1634,8 @@ mod tests {
                     .filter(|(i, _)| legacy_keep[*i])
                     .map(|(_, p)| *p)
                     .collect();
-                let kept_indices: Vec<usize> = (0..boxes.len())
-                    .filter(|&i| legacy_keep[i])
-                    .collect();
+                let kept_indices: Vec<usize> =
+                    (0..boxes.len()).filter(|&i| legacy_keep[i]).collect();
                 let legacy_occluders: Vec<usize> = occluders_in_frame(&view, &filtered)
                     .into_iter()
                     .map(|filtered_idx| kept_indices[filtered_idx])
@@ -1773,9 +1768,16 @@ mod tests {
         let legacy_boundary = legacy_supports(&boundary_boxes);
         supports_into(&boundary_boxes, &mut graph, &mut sup_scratch);
         for (i, expected) in legacy_boundary.iter().enumerate() {
-            assert_eq!(graph.supports_of(i), expected.as_slice(), "boundary prop {i}");
+            assert_eq!(
+                graph.supports_of(i),
+                expected.as_slice(),
+                "boundary prop {i}"
+            );
         }
-        assert!(graph.supports_of(7).is_empty(), "exact 12m box must not support");
+        assert!(
+            graph.supports_of(7).is_empty(),
+            "exact 12m box must not support"
+        );
         assert_eq!(graph.supports_of(8), &[5], "11.9m box must support");
 
         // Verify select_supported_into matches select_supported across valid non-NaN/non-inverted
@@ -1847,7 +1849,9 @@ mod tests {
             let hz = next_f32(0.1, 7.5);
             let b = boxed([x, y, z], [hx, hy, hz]);
             fuzz_boxes.push(b);
-            fuzz_occ.push((i % 4 == 0).then(|| Occluder::placed(&b, [0.0; 3], Quat::IDENTITY, [1.0; 3])));
+            fuzz_occ.push(
+                (i % 4 == 0).then(|| Occluder::placed(&b, [0.0; 3], Quat::IDENTITY, [1.0; 3])),
+            );
         }
 
         let leg_fuzz = legacy_supports(&fuzz_boxes);
@@ -1867,8 +1871,11 @@ mod tests {
         assert_eq!(graph.targets.capacity(), cap_targets);
         assert_eq!(sup_scratch.cells.capacity(), cap_cells);
 
-        let fuzz_props: Vec<(Box3, Option<Occluder>)> =
-            fuzz_boxes.iter().copied().zip(fuzz_occ.iter().copied()).collect();
+        let fuzz_props: Vec<(Box3, Option<Occluder>)> = fuzz_boxes
+            .iter()
+            .copied()
+            .zip(fuzz_occ.iter().copied())
+            .collect();
         for max_visible in [1usize, 2, 10, 50, 200, 0] {
             let budget = PropBudget {
                 draw_distance: 35.0,
@@ -1890,9 +1897,7 @@ mod tests {
                 .filter(|(i, _)| leg_keep[*i])
                 .map(|(_, p)| *p)
                 .collect();
-            let kept_indices: Vec<usize> = (0..fuzz_boxes.len())
-                .filter(|&i| leg_keep[i])
-                .collect();
+            let kept_indices: Vec<usize> = (0..fuzz_boxes.len()).filter(|&i| leg_keep[i]).collect();
             let leg_occluders: Vec<usize> = occluders_in_frame(&view, &filtered)
                 .into_iter()
                 .map(|fi| kept_indices[fi])

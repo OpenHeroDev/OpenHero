@@ -14,14 +14,14 @@
 //! `tor companions` prints what one install holds, and `tor companions --check`
 //! reports every row that did not resolve.
 
-use swtor_world::catalog::{InstallSource, PrototypeCatalog, PrototypeSource};
-use swtor_combat_data::combat::{Attacker, Caster, Keys, Tables, definition_from_record};
-use swtor_combat_data::loadout;
 use fmt_swtor::cnv;
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::stb;
 use std::collections::HashMap;
 use std::path::Path;
+use swtor_combat_data::combat::{Attacker, Caster, Keys, Tables, definition_from_record};
+use swtor_combat_data::loadout;
+use swtor_world::catalog::{InstallSource, PrototypeCatalog, PrototypeSource};
 use tor_vfs::Install;
 
 /// `chrCompanionInfo_Prototype`: one row per companion.
@@ -398,20 +398,20 @@ pub fn read_contacts(
         {
             for (idx, item) in alert_list.iter().enumerate() {
                 let Value::Object(obj) = item else { continue };
-                let owner_id = obj
-                    .iter()
-                    .find(|f| f.id == CNT_ALERT_OWNER_ID)
-                    .and_then(|f| match f.value {
-                        Value::Ref(r) | Value::Ref2(r) => Some(r),
-                        _ => None,
-                    });
-                let quest_id = obj
-                    .iter()
-                    .find(|f| f.id == CNT_QUEST_ID)
-                    .and_then(|f| match f.value {
-                        Value::Ref(r) | Value::Ref2(r) => Some(r),
-                        _ => None,
-                    });
+                let owner_id =
+                    obj.iter()
+                        .find(|f| f.id == CNT_ALERT_OWNER_ID)
+                        .and_then(|f| match f.value {
+                            Value::Ref(r) | Value::Ref2(r) => Some(r),
+                            _ => None,
+                        });
+                let quest_id =
+                    obj.iter()
+                        .find(|f| f.id == CNT_QUEST_ID)
+                        .and_then(|f| match f.value {
+                            Value::Ref(r) | Value::Ref2(r) => Some(r),
+                            _ => None,
+                        });
                 let alert_name = quest_id
                     .and_then(|q| catalog.name_by_id(install, q))
                     .unwrap_or_else(|| format!("Alert: {name}"));
@@ -591,8 +591,12 @@ impl CompanionScaling {
                 "heal_healing_pct" => s.heal_healing_pct = val,
                 "heal_defense_per_mille" => s.heal_defense_per_mille = val as i32,
                 "heal_armor_per_mille" => s.heal_armor_per_mille = val as i32,
-                "influence_health_per_rank_per_mille" => s.influence_health_per_rank_per_mille = val,
-                "influence_damage_per_rank_per_mille" => s.influence_damage_per_rank_per_mille = val,
+                "influence_health_per_rank_per_mille" => {
+                    s.influence_health_per_rank_per_mille = val
+                }
+                "influence_damage_per_rank_per_mille" => {
+                    s.influence_damage_per_rank_per_mille = val
+                }
                 "influence_healing_per_rank_per_mille" => {
                     s.influence_healing_per_rank_per_mille = val
                 }
@@ -660,7 +664,8 @@ impl CompanionScaling {
         let raw_hp = (base_hp + lvl * hp_per_lvl) * 100; // in centi-HP
         let hp_mult = 1_000 + rank_steps * self.influence_health_per_rank_per_mille;
         let max_hp = (raw_hp * hp_mult / 1_000).max(100);
-        let damage_pct = dmg_pct * (1_000 + rank_steps * self.influence_damage_per_rank_per_mille) / 1_000;
+        let damage_pct =
+            dmg_pct * (1_000 + rank_steps * self.influence_damage_per_rank_per_mille) / 1_000;
         let healing_pct =
             heal_pct * (1_000 + rank_steps * self.influence_healing_per_rank_per_mille) / 1_000;
         let presence = rank_steps * self.influence_presence_per_rank;
@@ -798,12 +803,16 @@ pub fn read(install: &Install, catalog: &PrototypeCatalog, language: &str) -> Ro
             }
         })
         .collect();
-    let first = |c: &Companion| c.classes.first().map(String::as_str).unwrap_or("").to_string();
-    companions.sort_by(|a, b| (first(a), a.record.clone(), a.spec).cmp(&(
-        first(b),
-        b.record.clone(),
-        b.spec,
-    )));
+    let first = |c: &Companion| {
+        c.classes
+            .first()
+            .map(String::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    companions.sort_by(|a, b| {
+        (first(a), a.record.clone(), a.spec).cmp(&(first(b), b.record.clone(), b.spec))
+    });
 
     Roster {
         companions,
@@ -831,12 +840,7 @@ fn class_for(
 
 /// A map field's entries, or nothing when the field is absent or not a map.
 fn entries<'a>(fields: &'a Fields, id: u64) -> &'a [(Value, Value)] {
-    match fields
-        .fields
-        .iter()
-        .find(|f| f.id == id)
-        .map(|f| &f.value)
-    {
+    match fields.fields.iter().find(|f| f.id == id).map(|f| &f.value) {
         Some(Value::Map(map)) => map.as_slice(),
         _ => &[],
     }
@@ -1506,8 +1510,14 @@ mod tests {
         let r10 = scaling.stats_for(KitRole::Damage, Some(SHARED_DPS_HEAL_STAT_PKG), 50, 10);
         let tank = scaling.stats_for(KitRole::Tank, Some(SHARED_TANK_STAT_PKG), 50, 1);
         assert!(r10.max_hp > r1.max_hp, "higher influence rank increases HP");
-        assert!(r10.damage_pct > r1.damage_pct, "higher influence rank increases damage");
-        assert!(tank.max_hp > r1.max_hp, "tank stat package yields higher HP");
+        assert!(
+            r10.damage_pct > r1.damage_pct,
+            "higher influence rank increases damage"
+        );
+        assert!(
+            tank.max_hp > r1.max_hp,
+            "tank stat package yields higher HP"
+        );
     }
 
     #[test]
@@ -1534,9 +1544,18 @@ mod tests {
             gift_interest_romanced: vec![(2, 4)],
         };
         let rank_map = vec![
-            AffectionRankThreshold { rank: 1, min_affection: -1000.0 },
-            AffectionRankThreshold { rank: 2, min_affection: 3600.0 },
-            AffectionRankThreshold { rank: 3, min_affection: 10000.0 },
+            AffectionRankThreshold {
+                rank: 1,
+                min_affection: -1000.0,
+            },
+            AffectionRankThreshold {
+                rank: 2,
+                min_affection: 3600.0,
+            },
+            AffectionRankThreshold {
+                rank: 3,
+                min_affection: 10000.0,
+            },
         ];
         let mut roster = sim::companions::CompanionRoster::default();
         roster.grant(comp.spec);

@@ -104,8 +104,8 @@ impl Movie<memmap2::Mmap> {
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         // SAFETY: the movie file is read-only for the lifetime of playback.
-        let map = unsafe { memmap2::Mmap::map(&file) }
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let map =
+            unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("{}: {e}", path.display()))?;
         Self::from_bytes(map)
     }
 }
@@ -457,7 +457,8 @@ mod tests {
             &[&f0, &f1],
             Some((Coding::Flac, b"sound")),
         );
-        let path = std::env::temp_dir().join(format!("movie_mmap_test_{}.ohmovie", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("movie_mmap_test_{}.ohmovie", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let movie = Movie::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);

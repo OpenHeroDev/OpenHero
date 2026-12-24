@@ -61,13 +61,17 @@ fn main() {
     let (mut subs_with_script, mut gated) = (0usize, 0usize);
     let mut trig_count: BTreeMap<String, usize> = BTreeMap::new();
     for name in catalog.names_starting_with("abl.") {
-        let Ok(fields) = catalog.fields_by_name(&install, &name) else { continue };
+        let Ok(fields) = catalog.fields_by_name(&install, &name) else {
+            continue;
+        };
         let ab = fmt_swtor::gom::known::Ability::from_fields(&fields);
         for id in ab.effect_ids {
             if !seen.insert(id) {
                 continue;
             }
-            let Ok((ename, ef)) = catalog.fields_and_name_by_id(&install, id) else { continue };
+            let Ok((ename, ef)) = catalog.fields_and_name_by_id(&install, id) else {
+                continue;
+            };
             let list_keys: HashSet<i64> = match get(&ef.fields, EPP_DETAILS) {
                 Some(Value::Map(m)) => m
                     .iter()
@@ -78,7 +82,9 @@ fn main() {
                     .collect(),
                 _ => HashSet::new(),
             };
-            let Some(Value::List(subs)) = get(&ef.fields, SUB_EFFECTS) else { continue };
+            let Some(Value::List(subs)) = get(&ef.fields, SUB_EFFECTS) else {
+                continue;
+            };
             for (i, sub) in subs.iter().enumerate() {
                 let Value::Object(sub) = sub else { continue };
                 // The list key is the sub-effect's position, counted from 0.
@@ -101,7 +107,9 @@ fn main() {
                     _ => vec![],
                 };
                 *trig_count.entry(format!("{triggers:?}")).or_default() += 1;
-                let Some(Value::Map(conds)) = get(sub, COND_MAP) else { continue };
+                let Some(Value::Map(conds)) = get(sub, COND_MAP) else {
+                    continue;
+                };
                 if !conds.is_empty() {
                     gated += 1;
                 }
@@ -124,7 +132,12 @@ fn main() {
                     let cname = format!("kind {kind:3} ({cname})");
                     *count.entry(cname.clone()).or_default() += 1;
                     let p = params.entry(cname.clone()).or_default();
-                    for (label, fid) in [("b", BOOL_PARAMS), ("i", INT_PARAMS), ("f", FLOAT_PARAMS), ("s", STR_PARAMS)] {
+                    for (label, fid) in [
+                        ("b", BOOL_PARAMS),
+                        ("i", INT_PARAMS),
+                        ("f", FLOAT_PARAMS),
+                        ("s", STR_PARAMS),
+                    ] {
                         for k in map_keys(get(c, fid)) {
                             p.insert(format!("{label}{k}"));
                         }
@@ -137,7 +150,10 @@ fn main() {
             }
         }
     }
-    println!("{} effect records, {subs_with_script} sub-effects play a script, {gated} of them have conditions", seen.len());
+    println!(
+        "{} effect records, {subs_with_script} sub-effects play a script, {gated} of them have conditions",
+        seen.len()
+    );
     println!("sub-effects that play a script, by trigger list:");
     let mut t: Vec<_> = trig_count.into_iter().collect();
     t.sort_by(|a, b| b.1.cmp(&a.1));

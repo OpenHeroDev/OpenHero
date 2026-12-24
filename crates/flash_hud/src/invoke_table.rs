@@ -41,9 +41,7 @@ pub fn mutates_variables(name: &str) -> bool {
     if is_builtin_mutator(name) {
         return true;
     }
-    extra_mutators()
-        .read()
-        .is_ok_and(|set| set.contains(name))
+    extra_mutators().read().is_ok_and(|set| set.contains(name))
 }
 
 fn is_builtin_mutator(name: &str) -> bool {

@@ -137,7 +137,12 @@ pub struct HairMesh {
 #[derive(Resource, Default)]
 struct UpgradedHair(
     HashMap<
-        (AssetId<StandardMaterial>, [u32; 2], AssetId<Image>, AssetId<Image>),
+        (
+            AssetId<StandardMaterial>,
+            [u32; 2],
+            AssetId<Image>,
+            AssetId<Image>,
+        ),
         Handle<HairMaterial>,
     >,
 );
@@ -164,7 +169,10 @@ impl Plugin for HairPlugin {
 
 fn upgrade_hair_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, &HairMesh), crate::upgrades::Rebuild<HairMesh>>,
+    query: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>, &HairMesh),
+        crate::upgrades::Rebuild<HairMesh>,
+    >,
     room_lights: Query<&RoomLighting>,
     disable_self: Query<&DisableSelfShadowing>,
     shadow_ids: Query<&ShadowId>,

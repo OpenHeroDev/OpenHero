@@ -288,7 +288,9 @@ pub fn changes_with_blows(
     let clip = |n: u32| {
         let mut i = inputs.clone();
         i.set("ChainCounter", &n.to_string());
-        resolve_action(install, body_folder, table, name, &i, &mut |_| 0).map(|r| r.clip).ok()
+        resolve_action(install, body_folder, table, name, &i, &mut |_| 0)
+            .map(|r| r.clip)
+            .ok()
     };
     match (clip(1), clip(2)) {
         (Some(a), Some(b)) => !a.eq_ignore_ascii_case(&b),
@@ -344,15 +346,19 @@ pub fn resolve_action(
     };
     let fqn = table
         .network_for(&action.provider, &value_of)
-        .ok_or_else(|| format!("provider {} has no network for these inputs", action.provider))?
+        .ok_or_else(|| {
+            format!(
+                "provider {} has no network for these inputs",
+                action.provider
+            )
+        })?
         .to_string();
     let path = format!(
         "{}/{}",
         body_folder.trim_end_matches('/'),
         fqn.replace('\\', "/").to_ascii_lowercase()
     );
-    let network =
-        cached_network(install, &path).ok_or_else(|| format!("{path}: not read"))?;
+    let network = cached_network(install, &path).ok_or_else(|| format!("{path}: not read"))?;
     let control = |cp: &str| -> Option<f32> {
         if let Some(input) = cp.strip_prefix("input_") {
             let value = value_of(input)?;

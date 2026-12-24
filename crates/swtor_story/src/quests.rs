@@ -431,7 +431,10 @@ impl Mission {
             return first_of(picked);
         }
 
-        if any_conditioned && all_conditioned_failed && let Some(b) = unconditioned_fallback {
+        if any_conditioned
+            && all_conditioned_failed
+            && let Some(b) = unconditioned_fallback
+        {
             return first_of(b);
         }
 
@@ -459,9 +462,7 @@ impl Mission {
             {
                 let progress = log.progress(quest);
                 return Some(match n {
-                    qst::QUEST_TERM_HELD => {
-                        i64::from(matches!(progress, Some(Progress::At(_))))
-                    }
+                    qst::QUEST_TERM_HELD => i64::from(matches!(progress, Some(Progress::At(_)))),
                     _ => i64::from(progress == Some(Progress::Done)),
                 });
             }
@@ -577,9 +578,13 @@ impl Mission {
         let branch_hooks = |b: i64| -> Vec<String> {
             let mut out = Vec::new();
             for s in self.steps.iter().filter(|s| s.branch == b) {
-                for h in [&s.hydra_on_start, &s.hydra_on_success, &s.hydra_on_increment]
-                    .into_iter()
-                    .flatten()
+                for h in [
+                    &s.hydra_on_start,
+                    &s.hydra_on_success,
+                    &s.hydra_on_increment,
+                ]
+                .into_iter()
+                .flatten()
                 {
                     out.push(h.1.clone());
                 }
@@ -587,9 +592,13 @@ impl Mission {
                     if let Some(h) = &t.hook {
                         out.push(h.clone());
                     }
-                    for h in [&t.hydra_on_start, &t.hydra_on_success, &t.hydra_on_increment]
-                        .into_iter()
-                        .flatten()
+                    for h in [
+                        &t.hydra_on_start,
+                        &t.hydra_on_success,
+                        &t.hydra_on_increment,
+                    ]
+                    .into_iter()
+                    .flatten()
                     {
                         out.push(h.1.clone());
                     }
@@ -1607,9 +1616,7 @@ impl Missions {
                         && t.talks.is_empty()
                         && !t.holocall
                         && (!require_board_text
-                            || t.text
-                                .as_deref()
-                                .is_some_and(|s| s.starts_with("Board ")))
+                            || t.text.as_deref().is_some_and(|s| s.starts_with("Board ")))
                 })
         };
         let held: Vec<(u64, i64)> = log
@@ -4098,7 +4105,10 @@ mod tests {
         };
 
         let mut s2002 = step(2, 2002, true, &[]);
-        s2002.hydra_on_start = Some(("hyd.esseles.qst_events".into(), "go_disable_conduits".into()));
+        s2002.hydra_on_start = Some((
+            "hyd.esseles.qst_events".into(),
+            "go_disable_conduits".into(),
+        ));
         s2002.done_sets = vec![ENG_DONE];
 
         let mut s2003 = step(2, 2003, false, &[4]);
@@ -4118,8 +4128,7 @@ mod tests {
 
         let arc_mission = Mission {
             id: ARC,
-            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
-                .into(),
+            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc".into(),
             steps: vec![
                 step(1, 8, false, &[2, 3]),
                 step(2, 2001, false, &[]),
@@ -4147,11 +4156,17 @@ mod tests {
         // Branch 2 vs 3 via engineers decision on the Esseles quest itself.
         let mut log_save = Log::default();
         log_save.set_variable(ARC, SAVE_ENG, 1);
-        assert_eq!(arc_mission.next_step_for_log(8, &log_save, None, false), Some(3001));
+        assert_eq!(
+            arc_mission.next_step_for_log(8, &log_save, None, false),
+            Some(3001)
+        );
 
         let mut log_kill = Log::default();
         log_kill.set_variable(ARC, KILL_ENG, 1);
-        assert_eq!(arc_mission.next_step_for_log(8, &log_kill, None, false), Some(2001));
+        assert_eq!(
+            arc_mission.next_step_for_log(8, &log_kill, None, false),
+            Some(2001)
+        );
 
         // Cross-quest resolution: variables recorded on `republic_transition_arc`
         // (`ARC`) are still read when advancing a separate quest (`ESSELES_OTHER`)
@@ -4166,27 +4181,47 @@ mod tests {
         let linked = Missions::from_list(vec![arc_mission.clone(), cross_mission]);
         let cross = linked.get(ESSELES_OTHER).unwrap();
         assert!(cross.variables.is_empty());
-        assert_eq!(cross.next_step_for_log(8, &log_save, None, false), Some(3001));
-        assert_eq!(cross.next_step_for_log(8, &log_kill, None, false), Some(2001));
+        assert_eq!(
+            cross.next_step_for_log(8, &log_save, None, false),
+            Some(3001)
+        );
+        assert_eq!(
+            cross.next_step_for_log(8, &log_kill, None, false),
+            Some(2001)
+        );
 
         // Branch 5 vs 6: earlier choices (`chose_engineers_kill` and `chose_asara_save`)
         // remain nonzero in `log` and must not derail Step 4015 destination routing.
         let mut log_cor = log_kill.clone();
         log_cor.set_variable(ARC, ASARA_SAVE, 1);
         log_cor.set_variable(ARC, DEST_COR, 1);
-        assert_eq!(arc_mission.next_step_for_log(4015, &log_cor, None, false), Some(5001));
-        assert_eq!(cross.next_step_for_log(4015, &log_cor, None, false), Some(5001));
+        assert_eq!(
+            arc_mission.next_step_for_log(4015, &log_cor, None, false),
+            Some(5001)
+        );
+        assert_eq!(
+            cross.next_step_for_log(4015, &log_cor, None, false),
+            Some(5001)
+        );
 
         let mut log_lobby = log_kill.clone();
         log_lobby.set_variable(ARC, ASARA_SAVE, 1);
         log_lobby.set_variable(ARC, DEST_LOBBY, 1);
-        assert_eq!(arc_mission.next_step_for_log(4015, &log_lobby, None, false), Some(6001));
-        assert_eq!(cross.next_step_for_log(4015, &log_lobby, None, false), Some(6001));
+        assert_eq!(
+            arc_mission.next_step_for_log(4015, &log_lobby, None, false),
+            Some(6001)
+        );
+        assert_eq!(
+            cross.next_step_for_log(4015, &log_lobby, None, false),
+            Some(6001)
+        );
 
         // Cross-quest Asara fallback when candidate branches 5/6 carry no `chose_dest_*` hooks.
         const ASARA_LEAVE: u64 = 0xa933_3dde_4d16_0104;
         let mut arc_asara = arc_mission.clone();
-        arc_asara.variables.push((ASARA_LEAVE, "chose_asara_leave".into()));
+        arc_asara
+            .variables
+            .push((ASARA_LEAVE, "chose_asara_leave".into()));
         let cross_asara_only = Mission {
             id: ESSELES_OTHER,
             name: "qst.location.flashpoint.republic.act_one.capital.the_esseles".into(),
@@ -4274,10 +4309,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
-            variables: vec![
-                (GATE_B2, "gate_b2".into()),
-                (GATE_B3, "gate_b3".into()),
-            ],
+            variables: vec![(GATE_B2, "gate_b2".into()), (GATE_B3, "gate_b3".into())],
             ..Default::default()
         };
 
@@ -4327,10 +4359,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
-            variables: vec![
-                (HOOK_B2, "hook_b2".into()),
-                (HOOK_B3, "hook_b3".into()),
-            ],
+            variables: vec![(HOOK_B2, "hook_b2".into()), (HOOK_B3, "hook_b3".into())],
             ..Default::default()
         };
         let missions = Missions::from_list(vec![hook_mission]);
@@ -4376,8 +4405,7 @@ mod tests {
         };
         let arc = Mission {
             id: ARC,
-            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
-                .into(),
+            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc".into(),
             repeatable: true,
             areas: vec![ESSELES_AREA],
             steps: vec![
@@ -4430,7 +4458,11 @@ mod tests {
         assert_eq!(log.step(ARC), Some(3));
 
         // Re-entering or ticking again is a no-op once at step 3.
-        assert!(missions.grant_entered_area_quests(&mut log, ESSELES_AREA).is_empty());
+        assert!(
+            missions
+                .grant_entered_area_quests(&mut log, ESSELES_AREA)
+                .is_empty()
+        );
         assert_eq!(log.step(ARC), Some(3));
     }
 

@@ -27,7 +27,8 @@ pub fn appearance_for_companion(
     class_id: Option<u64>,
     hide_helmet: bool,
 ) -> Result<(Appearance, Vec<EquippedSlotReport>), String> {
-    let mut appearance = swtor_world::appearance::appearance_for_record(install, catalog, npc_record)?;
+    let mut appearance =
+        swtor_world::appearance::appearance_for_record(install, catalog, npc_record)?;
     let reports = match container {
         Some(c) if !equipped.is_empty() || hide_helmet => apply_companion_gear(
             install,
@@ -176,7 +177,10 @@ fn int_value(value: &Value) -> Option<i64> {
 }
 
 /// Decodes a single `chrCompanionInfo_Prototype` row's gear metadata.
-pub fn read_companion_gear_info_from_fields(spec_id: u64, row_fields: &[Field]) -> CompanionGearInfo {
+pub fn read_companion_gear_info_from_fields(
+    spec_id: u64,
+    row_fields: &[Field],
+) -> CompanionGearInfo {
     let mut info = CompanionGearInfo {
         spec_id,
         ..Default::default()
@@ -456,7 +460,8 @@ pub fn apply_companion_gear(
                 let resolved = resolve_item_slot(install, catalog, id, class_id);
                 let ipp_name = resolved.as_ref().map(|(n, _)| n.clone());
                 let ok = ipp_name.is_some()
-                    || swtor_world::appearance::weapon_mesh_from_item(install, catalog, id).is_some();
+                    || swtor_world::appearance::weapon_mesh_from_item(install, catalog, id)
+                        .is_some();
                 (ipp_name, ok)
             }
             (None, _) => (None, false),
@@ -616,48 +621,24 @@ mod tests {
                 "conSpec_companion_equip_melee",
                 10,
                 &[
-                    "Chest",
-                    "Outfit",
-                    "Leg",
-                    "MainHand",
-                    "OffHand",
-                    "Foot",
-                    "Wrist",
-                    "Belt",
-                    "Glove",
-                    "Face",
+                    "Chest", "Outfit", "Leg", "MainHand", "OffHand", "Foot", "Wrist", "Belt",
+                    "Glove", "Face",
                 ],
             ),
             (
                 "conSpec_companion_equip_melee_focus",
                 10,
                 &[
-                    "Chest",
-                    "Outfit",
-                    "Leg",
-                    "MainHand",
-                    "Focus",
-                    "Foot",
-                    "Wrist",
-                    "Belt",
-                    "Glove",
-                    "Face",
+                    "Chest", "Outfit", "Leg", "MainHand", "Focus", "Foot", "Wrist", "Belt",
+                    "Glove", "Face",
                 ],
             ),
             (
                 "conSpec_companion_equip_melee_generator",
                 10,
                 &[
-                    "Chest",
-                    "Outfit",
-                    "Leg",
-                    "MainHand",
-                    "Shield",
-                    "Foot",
-                    "Wrist",
-                    "Belt",
-                    "Glove",
-                    "Face",
+                    "Chest", "Outfit", "Leg", "MainHand", "Shield", "Foot", "Wrist", "Belt",
+                    "Glove", "Face",
                 ],
             ),
             (
@@ -679,29 +660,14 @@ mod tests {
                 "conSpec_companion_equip_melee_single_weapon",
                 9,
                 &[
-                    "Chest",
-                    "Outfit",
-                    "Leg",
-                    "MainHand",
-                    "Foot",
-                    "Wrist",
-                    "Belt",
-                    "Glove",
-                    "Face",
+                    "Chest", "Outfit", "Leg", "MainHand", "Foot", "Wrist", "Belt", "Glove", "Face",
                 ],
             ),
             (
                 "conSpec_companion_no_helm_equip_melee",
                 9,
                 &[
-                    "Chest",
-                    "Outfit",
-                    "Leg",
-                    "MainHand",
-                    "OffHand",
-                    "Foot",
-                    "Wrist",
-                    "Belt",
+                    "Chest", "Outfit", "Leg", "MainHand", "OffHand", "Foot", "Wrist", "Belt",
                     "Glove",
                 ],
             ),
@@ -739,14 +705,7 @@ mod tests {
                 "conSpec_companion_no_helm_equip_melee_single_weapon",
                 8,
                 &[
-                    "Chest",
-                    "Outfit",
-                    "Leg",
-                    "MainHand",
-                    "Foot",
-                    "Wrist",
-                    "Belt",
-                    "Glove",
+                    "Chest", "Outfit", "Leg", "MainHand", "Foot", "Wrist", "Belt", "Glove",
                 ],
             ),
             (
@@ -805,7 +764,12 @@ mod tests {
             ],
         };
 
-        dress_companion_in(&mut appearance, &[("chest", CompanionLookSlot::Keep)], &[], false);
+        dress_companion_in(
+            &mut appearance,
+            &[("chest", CompanionLookSlot::Keep)],
+            &[],
+            false,
+        );
 
         assert_eq!(appearance.slot("chest"), Some(&base_chest));
         assert_eq!(appearance.slot("leg"), Some(&make_slot("leg", 411, 1)));
@@ -822,7 +786,11 @@ mod tests {
         };
         let mut appearance = Appearance {
             body_type: "bfn".to_string(),
-            slots: vec![make_slot("head", 10, 0), base_chest, make_slot("leg", 411, 1)],
+            slots: vec![
+                make_slot("head", 10, 0),
+                base_chest,
+                make_slot("leg", 411, 1),
+            ],
         };
 
         let equipped_chest = Slot {

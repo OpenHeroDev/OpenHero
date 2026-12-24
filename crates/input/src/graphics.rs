@@ -55,13 +55,7 @@ pub const DEFAULT_UPSCALE_SHARPNESS: f32 = 0.5;
 
 /// Texture anisotropy levels: the name on screen and the sampler's largest
 /// anisotropy (1 is plain trilinear filtering).
-pub const ANISOTROPY: [(&str, u16); 5] = [
-    ("Off", 1),
-    ("2x", 2),
-    ("4x", 4),
-    ("8x", 8),
-    ("16x", 16),
-];
+pub const ANISOTROPY: [(&str, u16); 5] = [("Off", 1), ("2x", 2), ("4x", 4), ("8x", 8), ("16x", 16)];
 /// [`ANISOTROPY`]'s default: 16x, the cap colour textures used before.
 pub const DEFAULT_ANISOTROPY: usize = 4;
 
@@ -497,7 +491,8 @@ fn key(name: &str) -> String {
 
 /// Finds a choice by its name on screen, ignoring case.
 pub fn index_of(list: &[&str], name: &str) -> Option<usize> {
-    list.iter().position(|n| n.eq_ignore_ascii_case(name.trim()))
+    list.iter()
+        .position(|n| n.eq_ignore_ascii_case(name.trim()))
 }
 
 #[cfg(test)]

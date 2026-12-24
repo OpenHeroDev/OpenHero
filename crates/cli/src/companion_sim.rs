@@ -95,7 +95,9 @@ pub fn run_sim(role_str: &str, stance_str: &str, influence_rank: u32, ticks: usi
             );
         }
         for ev in &w.events {
-            if let Event::Used { by, ability, at, .. } = *ev
+            if let Event::Used {
+                by, ability, at, ..
+            } = *ev
                 && by == COMP
             {
                 let name = match ability.0 {

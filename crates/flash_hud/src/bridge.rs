@@ -199,10 +199,7 @@ impl Bridge {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn set_answers_batch(
-        &mut self,
-        entries: impl IntoIterator<Item = (String, Value)>,
-    ) {
+    pub(crate) fn set_answers_batch(&mut self, entries: impl IntoIterator<Item = (String, Value)>) {
         for (key, value) in entries {
             if matches!(value, Value::Undefined) {
                 self.answers.remove(&key);
@@ -271,8 +268,9 @@ impl Bridge {
 
     pub(crate) fn answer(&mut self, name: &str, args: &[Value]) -> Value {
         static TRACK_CALLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let track_calls = *TRACK_CALLS
-            .get_or_init(|| cfg!(debug_assertions) || std::env::var_os("OPENHERO_FLASH_CALLS").is_some());
+        let track_calls = *TRACK_CALLS.get_or_init(|| {
+            cfg!(debug_assertions) || std::env::var_os("OPENHERO_FLASH_CALLS").is_some()
+        });
         let count = if track_calls {
             if let Some(c) = self.calls.get_mut(name) {
                 *c += 1;
@@ -305,8 +303,7 @@ impl Bridge {
         // `OPENHERO_FLASH_CALLS=<text>`: each HUD call whose name holds the
         // text, with its arguments and the answer, the first few times it
         // comes (an empty text logs every call).
-        static FLASH_CALLS_FILTER: std::sync::OnceLock<Option<String>> =
-            std::sync::OnceLock::new();
+        static FLASH_CALLS_FILTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let traced = track_calls
             && count <= 3
             && FLASH_CALLS_FILTER

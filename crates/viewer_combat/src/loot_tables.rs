@@ -646,7 +646,11 @@ fn discipline_weapons(discipline: &str) -> Option<&'static [&'static str]> {
         "concealment" | "lethality" | "medicine" => Some(&["rifle", "vibroknife"]),
         "scrapper" | "ruffian" | "sawbones" => Some(&["blaster", "shotgun"]),
         "sharpshooter" | "saboteur" | "dirty_fighting" => Some(&["blaster"]),
-        "arsenal" | "innovative_ordnance" | "bodyguard" | "pyrotech" | "advanced_prototype"
+        "arsenal"
+        | "innovative_ordnance"
+        | "bodyguard"
+        | "pyrotech"
+        | "advanced_prototype"
         | "shield_tech" => Some(&["blaster", "generator", "shield"]),
         _ => None,
     }
@@ -1312,8 +1316,7 @@ mod tests {
         let tables = LootTables::from_item_catalog(&catalog, LootConfig::default(), boss);
 
         // Esseles boss rolls both the curated override and zone pool item.
-        let trooper_gunnery =
-            PlayerGear::of_class_and_discipline("trooper", Some("gunnery"), true);
+        let trooper_gunnery = PlayerGear::of_class_and_discipline("trooper", Some("gunnery"), true);
         let mut rng = Rng::new(7);
         let rolled = tables.roll_for_npc(
             Some("npc.fp.esseles.ironfist"),

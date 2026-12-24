@@ -6,8 +6,8 @@
 //! cargo run --release -p cli --example spawn_probe -- <area id>
 
 use fmt_swtor::math::V3;
-use swtor_world::collision::{Body, Collision, Motion};
 use swtor_story::placeables::{area_models_with_placeables, blocks_walking};
+use swtor_world::collision::{Body, Collision, Motion};
 use swtor_world::spawners::GR2_TO_METRES;
 
 fn main() {

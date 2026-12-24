@@ -1,7 +1,10 @@
 //! Companion entity spawn, kit/stat wiring, and `sim::Unit` sync for the viewer.
 
 use crate::armory::Armory;
-use crate::{Game, PLAYER, SharedCatalog, SharedInstall, TestBodyBuilder, Walk, bevy_to_area, spawner, to_bevy};
+use crate::{
+    Game, PLAYER, SharedCatalog, SharedInstall, TestBodyBuilder, Walk, bevy_to_area, spawner,
+    to_bevy,
+};
 use bevy::prelude::*;
 use play::EntityId;
 use sim::Alignment;
@@ -62,7 +65,9 @@ pub(crate) fn sync_summoned_companion(
 
     despawn_active(&mut commands, &mut game, &mut walk, &mut active);
 
-    let (Some(install_res), Some(catalog_res)) = (shared_install.as_deref(), shared_catalog.as_deref()) else {
+    let (Some(install_res), Some(catalog_res)) =
+        (shared_install.as_deref(), shared_catalog.as_deref())
+    else {
         return;
     };
     let install = &install_res.0;
@@ -74,7 +79,9 @@ pub(crate) fn sync_summoned_companion(
         if let Ok(map) = read_affection_rank_map(&source) {
             active.rank_map = map;
         }
-        active.scaling = Some(CompanionScaling::load(Path::new("data/combat/companions.txt")));
+        active.scaling = Some(CompanionScaling::load(Path::new(
+            "data/combat/companions.txt",
+        )));
     }
 
     let Some(comp) = active
@@ -200,7 +207,9 @@ fn despawn_active(
 ) {
     if let Some(uid) = active.unit_id.take() {
         game.world.units.retain(|u| u.id != uid);
-        game.world.auras.retain(|a| a.target != uid && a.source != uid);
+        game.world
+            .auras
+            .retain(|a| a.target != uid && a.source != uid);
         walk.foes.remove(&uid);
     }
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {

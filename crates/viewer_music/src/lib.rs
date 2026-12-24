@@ -429,10 +429,7 @@ pub fn step_music(
     // 0b. Detect player combat entry/exit to trigger or clear encounter music.
     if !music.in_cutscene_cue && game.talk.is_none() {
         let player_in_combat = game.world.in_combat(viewer::PLAYER);
-        let player_alive = game
-            .world
-            .unit(viewer::PLAYER)
-            .is_some_and(|u| u.alive());
+        let player_alive = game.world.unit(viewer::PLAYER).is_some_and(|u| u.alive());
         if player_in_combat {
             music.combat_exit_timer = 0.0;
             if (!music.prev_in_combat

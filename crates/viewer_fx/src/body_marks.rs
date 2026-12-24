@@ -599,16 +599,19 @@ fn cut_mesh(meshes: &[&Mesh], path: &Path) -> Option<Mesh> {
         }
     }
     (!indices.is_empty()).then(|| {
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-            .with_inserted_attribute(
-                Mesh::ATTRIBUTE_JOINT_INDEX,
-                VertexAttributeValues::Uint16x4(joints),
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights)
-            .with_inserted_indices(Indices::U32(indices))
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(joints),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights)
+        .with_inserted_indices(Indices::U32(indices))
     })
 }
 
@@ -651,7 +654,14 @@ pub fn mark_bodies(
         state.swings.clear();
         state.passes.clear();
     }
-    cool(&mut commands, state, now, on, (&alive, &bodies.places), &mut materials);
+    cool(
+        &mut commands,
+        state,
+        now,
+        on,
+        (&alive, &bodies.places),
+        &mut materials,
+    );
 
     let eye = camera.iter().next().map(GlobalTransform::translation);
     let mut blows = std::mem::take(&mut state.blows);
@@ -753,14 +763,17 @@ fn follow(
                 &blow.paths[i]
             }
             None => {
-                blow.paths.push(begin(state, blade, &met, &joints, tip - hilt));
+                blow.paths
+                    .push(begin(state, blade, &met, &joints, tip - hilt));
                 &blow.paths[blow.paths.len() - 1]
             }
         };
         let Some(mesh) = cut_mesh(&shown, path) else {
             continue;
         };
-        draw(commands, state, path.cut, on, skin, mesh, now, meshes, materials, images);
+        draw(
+            commands, state, path.cut, on, skin, mesh, now, meshes, materials, images,
+        );
     }
 }
 
@@ -833,7 +846,10 @@ fn pass_through(
         let id = own.0;
         let free = |by: EntityId| {
             by != id
-                && !state.swings.get(&by).is_some_and(|s| s.spared.contains(&id))
+                && !state
+                    .swings
+                    .get(&by)
+                    .is_some_and(|s| s.spared.contains(&id))
                 && !state.blows.iter().any(|b| b.by == by && b.on == id)
         };
         let (low, high) = bodies.reach(body);
@@ -863,7 +879,10 @@ fn pass_through(
             let Some(met) = found.touched.or_else(|| grazed().map(|(_, skin)| skin)) else {
                 continue;
             };
-            let known = state.passes.iter().position(|p| p.on == id && p.path.blade == blade);
+            let known = state
+                .passes
+                .iter()
+                .position(|p| p.on == id && p.path.blade == blade);
             let mesh = match known {
                 Some(i) => {
                     let pass = &mut state.passes[i];
@@ -885,7 +904,9 @@ fn pass_through(
                 }
             };
             if let Some((cut, mesh)) = mesh {
-                draw(commands, state, cut, on, skin, mesh, now, meshes, materials, images);
+                draw(
+                    commands, state, cut, on, skin, mesh, now, meshes, materials, images,
+                );
             }
         }
     }
@@ -913,7 +934,9 @@ fn draw(
         }
         return;
     }
-    lay(commands, state, id, on, skin, mesh, now, meshes, materials, images);
+    lay(
+        commands, state, id, on, skin, mesh, now, meshes, materials, images,
+    );
 }
 
 /// Puts a new cut on a body, taking the oldest away when there are too many.
@@ -1082,15 +1105,21 @@ mod tests {
             }
         }
         let count = at.len();
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_attribute(
-                Mesh::ATTRIBUTE_JOINT_INDEX,
-                VertexAttributeValues::Uint16x4(joints),
-            )
-            .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0f32, 0.0, 0.0, 0.0]; count])
-            .with_inserted_indices(Indices::U32(indices))
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(joints),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            vec![[1.0f32, 0.0, 0.0, 0.0]; count],
+        )
+        .with_inserted_indices(Indices::U32(indices))
     }
 
     /// A level blade pointing along +X at height `y`, its hilt 0.7 m from
@@ -1104,7 +1133,14 @@ mod tests {
     fn a_blade_cuts_the_side_it_comes_from() {
         let post = post();
         let still = [Mat4::IDENTITY; 2];
-        let skin = contact(&[&post], &still, blade(0.0, 1.2, 0.0), (Vec3::ZERO, 2.0), false).expect("met");
+        let skin = contact(
+            &[&post],
+            &still,
+            blade(0.0, 1.2, 0.0),
+            (Vec3::ZERO, 2.0),
+            false,
+        )
+        .expect("met");
         assert!(skin.at.x < -0.15, "the near side: {:?}", skin.at);
         assert!((skin.at.y - 1.2).abs() < TOUCH);
     }
@@ -1115,7 +1151,10 @@ mod tests {
         let still = [Mat4::IDENTITY; 2];
         let short = blade(-3.0, 1.4, 0.8);
         let skin = contact(&[&post], &still, short, (Vec3::ZERO, 2.0), false).expect("slid");
-        assert!(skin.at.x < -0.1 && (skin.at.y - 1.4).abs() < TOUCH, "{skin:?}");
+        assert!(
+            skin.at.x < -0.1 && (skin.at.y - 1.4).abs() < TOUCH,
+            "{skin:?}"
+        );
         let far = blade(-9.0, 1.4, 0.0);
         assert!(contact(&[&post], &still, far, (Vec3::ZERO, 2.0), true).is_none());
     }
@@ -1143,9 +1182,14 @@ mod tests {
             Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
         ];
         let feet = Vec3::new(5.0, 0.0, 0.0);
-        let skin = contact(&[&post], &posed, blade(5.0, 1.5, 0.0), (feet, 2.0), false).expect("met");
+        let skin =
+            contact(&[&post], &posed, blade(5.0, 1.5, 0.0), (feet, 2.0), false).expect("met");
         assert_eq!(skin.joint, 1);
-        assert!(skin.at.x < -0.15 && skin.at.x > -0.21, "bind pose: {:?}", skin.at);
+        assert!(
+            skin.at.x < -0.15 && skin.at.x > -0.21,
+            "bind pose: {:?}",
+            skin.at
+        );
     }
 
     fn path(start: Vec3, end: Vec3) -> Path {
@@ -1165,26 +1209,42 @@ mod tests {
         let down = path(Vec3::new(-0.2, 1.2, 0.0), Vec3::new(-0.2, 0.8, 0.0));
         let cut = cut_mesh(&[&post], &down).expect("skin is there");
         let got = parts(&cut).expect("a skinned mesh");
-        let ends = got.at.iter().fold((f32::MAX, f32::MIN), |(l, h), p| {
-            (l.min(p[1]), h.max(p[1]))
-        });
-        assert!(ends.0 < 0.8 && ends.0 > 0.65 && ends.1 > 1.2 && ends.1 < 1.35, "{ends:?}");
+        let ends = got
+            .at
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
+        assert!(
+            ends.0 < 0.8 && ends.0 > 0.65 && ends.1 > 1.2 && ends.1 < 1.35,
+            "{ends:?}"
+        );
         for (p, held) in got.at.iter().zip(got.joints) {
             assert!(p[0] < 0.0, "the far side is not cut: {p:?}");
             let out = Vec2::new(p[0], p[2]).length();
             assert!((out - 0.2 - LIFT).abs() < 1e-3, "off the skin: {out}");
             assert_eq!(held[0], u16::from(p[1] > 1.001));
         }
-        assert!(got.at.len() < 80, "only the skin near the path: {}", got.at.len());
+        assert!(
+            got.at.len() < 80,
+            "only the skin near the path: {}",
+            got.at.len()
+        );
     }
 
     #[test]
     fn a_line_is_near_a_box_only_where_it_crosses_it() {
         let (low, high) = (Vec3::ZERO, Vec3::ONE);
         let half = Vec3::splat(0.5);
-        assert!(crosses(half - Vec3::X * 2.0, half + Vec3::X * 2.0, low, high));
+        assert!(crosses(
+            half - Vec3::X * 2.0,
+            half + Vec3::X * 2.0,
+            low,
+            high
+        ));
         assert!(crosses(half, half + Vec3::Y * 9.0, low, high));
-        assert!(!crosses(half - Vec3::X * 2.0, half - Vec3::X, low, high), "too short");
+        assert!(
+            !crosses(half - Vec3::X * 2.0, half - Vec3::X, low, high),
+            "too short"
+        );
         let past = Vec3::new(-1.0, 1.2, 0.5);
         assert!(!crosses(past, past + Vec3::X * 3.0, low, high), "over it");
     }
@@ -1225,7 +1285,9 @@ mod tests {
         let push = play::rotation::ability("abl.test.push");
         let mut world = sim::World::default();
         world.now = 1_000;
-        world.abilities.push(sim::AbilityDef::instant(slash, 100, 450));
+        world
+            .abilities
+            .push(sim::AbilityDef::instant(slash, 100, 450));
         let mut force = sim::AbilityDef::instant(push, 100, 450);
         force.attack = sim::resolve::Attack::Force;
         world.abilities.push(force);

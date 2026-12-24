@@ -46,11 +46,7 @@ impl Key {
 
     /// A key derived from a format tag, an install fingerprint, and a profile
     /// fingerprint (such as active mods or rule profiles).
-    pub fn for_profile(
-        format: &str,
-        install_fingerprint: &str,
-        profile_fingerprint: &str,
-    ) -> Key {
+    pub fn for_profile(format: &str, install_fingerprint: &str, profile_fingerprint: &str) -> Key {
         Key::of(
             format,
             &[

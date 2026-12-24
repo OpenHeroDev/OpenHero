@@ -749,10 +749,7 @@ fn mark_pieces(
         Or<(With<Body>, With<SkinnedBody>, With<PreviewRig>)>,
     >,
     children: Query<&Children>,
-    meshes: Query<
-        (Entity, Has<viewer_bodies::fx::FxNode>),
-        (With<Mesh3d>, Without<RenderLayers>),
-    >,
+    meshes: Query<(Entity, Has<viewer_bodies::fx::FxNode>), (With<Mesh3d>, Without<RenderLayers>)>,
 ) {
     if meshes.is_empty() {
         return;

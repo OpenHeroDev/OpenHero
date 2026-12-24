@@ -53,17 +53,22 @@ fn main() {
         let mut mats = Vec::new();
         for part in parts.iter().filter(|q| q.placement == i) {
             let b = &part.bounds;
-            let inside = (0..3).all(|k| {
-                p[k] >= b.min[k] - radius && p[k] <= b.max[k] + radius
-            });
+            let inside = (0..3).all(|k| p[k] >= b.min[k] - radius && p[k] <= b.max[k] + radius);
             if inside {
                 near = true;
             }
             mats.push(format!(
                 "{}{}{}",
                 part.material.clone().unwrap_or_default(),
-                part.material.as_deref().map(|m| meta(&install, m)).unwrap_or_default(),
-                if part.occluder.is_some() { "[solid]" } else { "[nosolid]" }
+                part.material
+                    .as_deref()
+                    .map(|m| meta(&install, m))
+                    .unwrap_or_default(),
+                if part.occluder.is_some() {
+                    "[solid]"
+                } else {
+                    "[nosolid]"
+                }
             ));
         }
         if !near {
@@ -77,7 +82,9 @@ fn main() {
         let lower = pl.path.to_ascii_lowercase();
         let why = if !blocks_walking(pl) {
             "NOT: placeable dyn"
-        } else if swtor_world::areas::design_helper(&pl.path) || swtor_world::areas::fade_portal(&pl.path) {
+        } else if swtor_world::areas::design_helper(&pl.path)
+            || swtor_world::areas::fade_portal(&pl.path)
+        {
             "NOT: helper"
         } else if ["phase", "barrier", "forcefield", "blocker", "story_gate"]
             .iter()
@@ -96,7 +103,11 @@ fn main() {
         let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
         for (why, pl, tris, mats) in &hits {
             *seen
-                .entry(format!("{why:18} {tris} tris {} :: {}", pl.path, mats.join(" | ")))
+                .entry(format!(
+                    "{why:18} {tris} tris {} :: {}",
+                    pl.path,
+                    mats.join(" | ")
+                ))
                 .or_default() += 1;
         }
         for (line, n) in seen {

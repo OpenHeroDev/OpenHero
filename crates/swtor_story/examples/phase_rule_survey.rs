@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use fmt_swtor::gom::fields::{Fields, Value};
-use swtor_world::catalog::PrototypeCatalog;
 use swtor_story::quests::{MapTarget, Mission, Missions};
+use swtor_world::catalog::PrototypeCatalog;
 use tor_vfs::Install;
 
 const AUTO_START: u64 = 0x4000_0000_293d_be27;

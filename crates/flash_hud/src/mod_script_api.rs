@@ -542,11 +542,22 @@ impl<T: Serialize> WitUiEnvelope<T> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum WitUiCommand {
-    RegisterMenu { spec: MenuSpec },
-    OpenMenu { menu_id: String },
-    CloseMenu { menu_id: String },
-    PatchMenu { menu_id: String, patches: Vec<MenuPatch> },
-    UnmountMenu { menu_id: String },
+    RegisterMenu {
+        spec: MenuSpec,
+    },
+    OpenMenu {
+        menu_id: String,
+    },
+    CloseMenu {
+        menu_id: String,
+    },
+    PatchMenu {
+        menu_id: String,
+        patches: Vec<MenuPatch>,
+    },
+    UnmountMenu {
+        menu_id: String,
+    },
 }
 
 /// Serializable WIT event payload delivered from host to WASM/Lua guests.
@@ -779,10 +790,14 @@ mod tests {
             .register_menu("mod_a", sample_spec("menu_a"))
             .expect("register menu_a");
         bridge
-            .on_menu_event("mod_a", "menu_a", Arc::new(|_ev, tracker, _host| {
-                tracker.consume_instructions(100)?;
-                Ok(())
-            }))
+            .on_menu_event(
+                "mod_a",
+                "menu_a",
+                Arc::new(|_ev, tracker, _host| {
+                    tracker.consume_instructions(100)?;
+                    Ok(())
+                }),
+            )
             .expect("attach callback");
         let _ = bridge.drain_commands();
 
@@ -801,10 +816,14 @@ mod tests {
         // fails with QueueFull without overwriting menu_a's existing callbacks/spec.
         for i in 0..MAX_PENDING_COMMANDS {
             bridge
-                .patch_menu("mod_a", "menu_a", vec![MenuPatch::SetVisible {
-                    widget_id: format!("w_{i}"),
-                    visible: true,
-                }])
+                .patch_menu(
+                    "mod_a",
+                    "menu_a",
+                    vec![MenuPatch::SetVisible {
+                        widget_id: format!("w_{i}"),
+                        visible: true,
+                    }],
+                )
                 .expect("queue patch");
         }
         let mut updated_spec = sample_spec("menu_a");

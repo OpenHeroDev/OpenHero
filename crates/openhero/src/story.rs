@@ -201,24 +201,22 @@ pub(crate) fn choose_start(
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            let spawn =
-                crate::open_or_shared_install(&mut commands, shared_install.as_deref()).and_then(
-                    |install| {
-                        let taxis = swtor_world::areas::taxi_points(&install, &id);
-                        let squash = |s: &str| s.to_ascii_lowercase().replace([' ', '_'], "");
-                        let want = squash(&want);
-                        let pick = taxis
-                            .iter()
-                            .position(|t| squash(&t.name) == want)
-                            .or_else(|| {
-                                taxis
-                                    .iter()
-                                    .position(|t| squash(&t.name).starts_with(&want))
-                            })
-                            .or_else(|| taxis.iter().position(|t| squash(&t.name).contains(&want)));
-                        pick.map(|i| taxis[i].clone())
-                    },
-                );
+            let spawn = crate::open_or_shared_install(&mut commands, shared_install.as_deref())
+                .and_then(|install| {
+                    let taxis = swtor_world::areas::taxi_points(&install, &id);
+                    let squash = |s: &str| s.to_ascii_lowercase().replace([' ', '_'], "");
+                    let want = squash(&want);
+                    let pick = taxis
+                        .iter()
+                        .position(|t| squash(&t.name) == want)
+                        .or_else(|| {
+                            taxis
+                                .iter()
+                                .position(|t| squash(&t.name).starts_with(&want))
+                        })
+                        .or_else(|| taxis.iter().position(|t| squash(&t.name).contains(&want)));
+                    pick.map(|i| taxis[i].clone())
+                });
             if spawn.is_none() {
                 game.log
                     .push(format!("no taxi point named like {want:?} in area {id}"));
@@ -879,9 +877,12 @@ fn resolve_script_fqn(
     id: u64,
 ) -> Option<String> {
     let (install, catalog) = (install?, catalog?);
-    catalog
-        .name_by_id(install, id)
-        .or_else(|| catalog.fields_and_name_by_id(install, id).ok().map(|(n, _)| n))
+    catalog.name_by_id(install, id).or_else(|| {
+        catalog
+            .fields_and_name_by_id(install, id)
+            .ok()
+            .map(|(n, _)| n)
+    })
 }
 
 fn script_event_travels(
@@ -1153,7 +1154,10 @@ pub(crate) fn follow_conversations(
         }
         for (&q, &prev_step) in prev_active_quests.iter() {
             if !current_active.contains_key(&q)
-                && !matches!(game.world.quests.progress(q), Some(sim::quests::Progress::Done))
+                && !matches!(
+                    game.world.quests.progress(q),
+                    Some(sim::quests::Progress::Done)
+                )
             {
                 fire_quest_failed_or_abandoned(missions, q, Some(prev_step), area_id);
             }
@@ -1232,10 +1236,7 @@ pub(crate) fn follow_conversations(
                 if !changes.is_empty() {
                     game.log.push(format!("holocom call done: {title}"));
                     crate::combat_input::report_mission_changes_in_area(
-                        &mut game,
-                        missions,
-                        changes,
-                        area_id,
+                        &mut game, missions, changes, area_id,
                     );
                 }
                 save_quests(&mut game);
@@ -1271,10 +1272,7 @@ pub(crate) fn follow_conversations(
             if !changes.is_empty() {
                 info!("story: the conversation was its mission's speak-to");
                 crate::combat_input::report_mission_changes_in_area(
-                    &mut game,
-                    missions,
-                    changes,
-                    area_id,
+                    &mut game, missions, changes, area_id,
                 );
                 save_quests(&mut game);
             }
@@ -1391,10 +1389,7 @@ pub(crate) fn follow_conversations(
         .into_iter()
         .filter(story::node_matters)
         .collect();
-    let conversation = game
-        .talk
-        .as_ref()
-        .map(|t| t.walk.conversation.clone());
+    let conversation = game.talk.as_ref().map(|t| t.walk.conversation.clone());
     apply_nodes(
         &mut game,
         &nodes,
@@ -1456,8 +1451,7 @@ pub(crate) fn fire_achievement_hydra_script(
     };
     for field in &fields.fields {
         let script_id = match field.value {
-            fmt_swtor::gom::fields::Value::Ref(id)
-            | fmt_swtor::gom::fields::Value::Ref2(id)
+            fmt_swtor::gom::fields::Value::Ref(id) | fmt_swtor::gom::fields::Value::Ref2(id)
                 if id != 0 =>
             {
                 id
@@ -1812,7 +1806,9 @@ pub(crate) fn save_quests(game: &mut Game) {
     let char_id = current_toon()
         .map(|id| id.to_string())
         .unwrap_or_else(|| swtor_world::save::DEFAULT_CHAR_ID.to_string());
-    if let Err(e) = swtor_world::save::save_quests_text(&dir, &char_id, &game.world.quests.to_text()) {
+    if let Err(e) =
+        swtor_world::save::save_quests_text(&dir, &char_id, &game.world.quests.to_text())
+    {
         game.log.push(format!(
             "{} not saved: {e}",
             swtor_world::save::quests_path(&dir, &char_id).display()
@@ -1871,8 +1867,7 @@ pub(crate) fn mission_credits_reward(
     i64::from(rewards.credits(mission.credits_row, level, mission.difficulty))
 }
 
-static FLASH_HUD_ACTIVE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static FLASH_HUD_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Marks whether the Flash HUD is active so mission completions queue rewards
 /// for the `MissionRewardWindow` instead of awarding them immediately.
@@ -2021,7 +2016,10 @@ mod tests {
                 }],
                 ..Default::default()
             }],
-            slash_command: Some(("Travel_Path".into(), "republic_fleet;poi_esseles_exit".into())),
+            slash_command: Some((
+                "Travel_Path".into(),
+                "republic_fleet;poi_esseles_exit".into(),
+            )),
             ..Default::default()
         };
         let resolve = |id: u64| match id {
@@ -2206,7 +2204,10 @@ mod tests {
             &|_, hook| is_travel_quest_hook_name(hook),
             &mut |s, h| immediate.push((s, h)),
         );
-        assert_eq!(immediate, vec![("hyd.esseles".into(), "step_started".into())]);
+        assert_eq!(
+            immediate,
+            vec![("hyd.esseles".into(), "step_started".into())]
+        );
         assert_eq!(
             pending.hooks,
             vec![("hyd.esseles".into(), "chose_dest_Coruscant".into())]

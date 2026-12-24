@@ -16,8 +16,8 @@ use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::{self, CastEvent, Centi, Ms, Pool};
 
 use crate::{
-    AbilityDef, Alignment, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Sight, TargetRule,
-    TICK, Unit, World, dist2, isqrt,
+    AbilityDef, Alignment, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Sight, TICK,
+    TargetRule, Unit, World, dist2, isqrt,
 };
 
 // --- Action Mode constants (integer-only, deterministic) -----------------
@@ -375,9 +375,7 @@ impl World {
                         }
                     }
                 }
-            } else if is_focus_rage(&u.resource)
-                && !u.blocking
-                && now >= u.action_regen_delay_until
+            } else if is_focus_rage(&u.resource) && !u.blocking && now >= u.action_regen_delay_until
             {
                 let cap = FOCUS_RAGE_BASELINE.min(u.resource.max);
                 if u.resource.current < cap {
@@ -904,13 +902,7 @@ impl World {
         }
     }
 
-    fn valid_action_target(
-        &self,
-        who: EntityId,
-        t: EntityId,
-        reach: i32,
-        min_range: i32,
-    ) -> bool {
+    fn valid_action_target(&self, who: EntityId, t: EntityId, reach: i32, min_range: i32) -> bool {
         let (Some(me), Some(tu)) = (self.unit(who), self.unit(t)) else {
             return false;
         };

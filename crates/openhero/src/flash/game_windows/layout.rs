@@ -33,8 +33,7 @@ pub(super) fn design(win: Win) -> Vec2 {
     match win {
         Win::Escape => Vec2::new(
             MENU_BUTTON.x + 2.0 * MENU_EDGE,
-            super::MENU.len() as f32 * MENU_PITCH + 2.0 * MENU_EDGE
-                - (MENU_PITCH - MENU_BUTTON.y),
+            super::MENU.len() as f32 * MENU_PITCH + 2.0 * MENU_EDGE - (MENU_PITCH - MENU_BUTTON.y),
         ),
         Win::Abilities => Vec2::new(510.0, 760.0),
         Win::Vendor => Vec2::new(540.0, 664.0),

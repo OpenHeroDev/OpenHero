@@ -216,9 +216,7 @@ fn sync_dlss(_: &mut EntityCommands, _: Upscaler, _: ()) {}
 /// the upscalers and their sharpening and mip bias, and the prepasses. An
 /// area switch keeps them on the camera (`area_switch::unload_area`), so the
 /// renderer never loses one of them in the middle of a frame.
-pub(crate) fn settings_camera_components(
-    world: &World,
-) -> Vec<bevy::ecs::component::ComponentId> {
+pub(crate) fn settings_camera_components(world: &World) -> Vec<bevy::ecs::component::ComponentId> {
     let components = world.components();
     #[allow(unused_mut)]
     let mut ids = vec![

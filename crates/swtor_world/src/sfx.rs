@@ -130,11 +130,19 @@ pub enum Gap {
     /// The next play starts this many milliseconds after the last one
     /// started (Wwise's trigger rate), plus a random amount between the
     /// two offsets.
-    StartToStart { base_ms: f32, min_ms: f32, max_ms: f32 },
+    StartToStart {
+        base_ms: f32,
+        min_ms: f32,
+        max_ms: f32,
+    },
     /// The next play starts this many milliseconds after the last one
     /// ended (Wwise's delay transition), plus a random amount between the
     /// two offsets.
-    AfterEnd { base_ms: f32, min_ms: f32, max_ms: f32 },
+    AfterEnd {
+        base_ms: f32,
+        min_ms: f32,
+        max_ms: f32,
+    },
 }
 
 /// How an object repeats.
@@ -142,9 +150,14 @@ pub enum Gap {
 pub enum Repeat {
     Once,
     /// Plays this many times in all.
-    Times { count: u16, gap: Gap },
+    Times {
+        count: u16,
+        gap: Gap,
+    },
     /// Plays until a stop event stops it.
-    Forever { gap: Gap },
+    Forever {
+        gap: Gap,
+    },
 }
 
 /// One layer of an event, with what is needed to play it like the game:
@@ -209,7 +222,12 @@ impl SoundBanks {
         let archive_flags: Vec<(bool, bool)> = install
             .archives
             .iter()
-            .map(|a| (is_logic_bank_archive(&a.name), is_media_bank_archive(&a.name)))
+            .map(|a| {
+                (
+                    is_logic_bank_archive(&a.name),
+                    is_media_bank_archive(&a.name),
+                )
+            })
             .collect();
         if !archive_flags.iter().any(|&(_, is_media)| is_media) {
             return Err("no media bank archive could be opened".into());
@@ -377,9 +395,7 @@ impl SoundBanks {
                                     }
                                     let id = u32::from_le_bytes(head[12..16].try_into().unwrap());
                                     media_ids.push((id, e.clone()));
-                                    if is_logic
-                                        && let Ok(data) = tor_vfs::myp::read(bytes, e)
-                                    {
+                                    if is_logic && let Ok(data) = tor_vfs::myp::read(bytes, e) {
                                         local.add_logic_bank(&data);
                                     }
                                 } else if is_logic {
@@ -431,7 +447,9 @@ impl SoundBanks {
         let mut stop_actions: HashMap<u32, StopTarget> = HashMap::new();
         for o in bank.objects_of(3) {
             let s = &data[o.offset..o.offset + o.len];
-            let Some(action) = read_action(s) else { continue };
+            let Some(action) = read_action(s) else {
+                continue;
+            };
             match action {
                 Action::Play(p) => {
                     plays.insert(o.id, p.target);
@@ -464,11 +482,15 @@ impl SoundBanks {
                     .filter_map(|i| s.get(4 + i * 4..8 + i * 4))
                     .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
             };
-            let p: Vec<PlayAction> = action_ids().filter_map(|a| play_actions.get(&a).copied()).collect();
+            let p: Vec<PlayAction> = action_ids()
+                .filter_map(|a| play_actions.get(&a).copied())
+                .collect();
             if !p.is_empty() {
                 self.plays.entry(o.id).or_insert(p);
             }
-            let t: Vec<StopTarget> = action_ids().filter_map(|a| stop_actions.get(&a).copied()).collect();
+            let t: Vec<StopTarget> = action_ids()
+                .filter_map(|a| stop_actions.get(&a).copied())
+                .collect();
             if !t.is_empty() {
                 self.stops.entry(o.id).or_insert(t);
             }
@@ -485,12 +507,13 @@ impl SoundBanks {
             if let Some(r) = repeat.filter(|r| *r != Repeat::Once) {
                 self.repeats.entry(o.id).or_insert(r);
                 if o.kind == 2 && s.len() >= 16 {
-                    self.sound_repeats.entry(SoundRef {
-                        stream_type: u32::from_le_bytes(s[4..8].try_into().unwrap()),
-                        source: u32::from_le_bytes(s[8..12].try_into().unwrap()),
-                        media_bank: u32::from_le_bytes(s[12..16].try_into().unwrap()),
-                    })
-                    .or_insert(r);
+                    self.sound_repeats
+                        .entry(SoundRef {
+                            stream_type: u32::from_le_bytes(s[4..8].try_into().unwrap()),
+                            source: u32::from_le_bytes(s[8..12].try_into().unwrap()),
+                            media_bank: u32::from_le_bytes(s[12..16].try_into().unwrap()),
+                        })
+                        .or_insert(r);
                 }
             }
             let node = match o.kind {
@@ -542,8 +565,16 @@ impl SoundBanks {
             if let Node::Switch(sc) = node {
                 let replace = match self.nodes.get(&o.id) {
                     Some(Node::Switch(prev)) => {
-                        let prev_nonempty = prev.mappings.iter().filter(|m| !m.child_ids.is_empty()).count();
-                        let new_nonempty = sc.mappings.iter().filter(|m| !m.child_ids.is_empty()).count();
+                        let prev_nonempty = prev
+                            .mappings
+                            .iter()
+                            .filter(|m| !m.child_ids.is_empty())
+                            .count();
+                        let new_nonempty = sc
+                            .mappings
+                            .iter()
+                            .filter(|m| !m.child_ids.is_empty())
+                            .count();
                         new_nonempty > prev_nonempty
                     }
                     None => true,
@@ -606,7 +637,11 @@ impl SoundBanks {
                     .iter()
                     .rev()
                     .find_map(|id| self.repeats.get(id).copied())
-                    .or_else(|| choices.iter().find_map(|c| self.sound_repeats.get(c).copied()))
+                    .or_else(|| {
+                        choices
+                            .iter()
+                            .find_map(|c| self.sound_repeats.get(c).copied())
+                    })
                     .unwrap_or(Repeat::Once);
                 out.push(EventLayer {
                     path,
@@ -625,10 +660,7 @@ impl SoundBanks {
         self.stops.get(&fnv1_32(name)).cloned().unwrap_or_default()
     }
 
-    fn switch_children<'a>(
-        sc: &'a wwise::SwitchContainer,
-        switches: &[(u32, u32)],
-    ) -> Vec<u32> {
+    fn switch_children<'a>(sc: &'a wwise::SwitchContainer, switches: &[(u32, u32)]) -> Vec<u32> {
         let cands: Vec<u32> = switches
             .iter()
             .filter_map(|&(g, sw)| (g == sc.group_id).then_some(sw))
@@ -899,7 +931,12 @@ impl ItemSoundTypes {
     }
 
     /// Returns ordered `(group_id, switch_id)` pairs for one weapon slot.
-    pub fn weapon_switches(&self, sound_type: &str, is_ranged: bool, offhand: bool) -> Vec<(u32, u32)> {
+    pub fn weapon_switches(
+        &self,
+        sound_type: &str,
+        is_ranged: bool,
+        offhand: bool,
+    ) -> Vec<(u32, u32)> {
         let group = match (is_ranged, offhand) {
             (false, false) => SWITCH_GROUP_WEAPONS_MELEE_RIGHTHAND,
             (false, true) => SWITCH_GROUP_WEAPONS_MELEE_LEFTHAND,
@@ -1016,7 +1053,10 @@ fn node_props_at(s: &[u8], at: usize) -> Option<usize> {
 /// offset and size where the stream type is not 1 (streamed), and a flags
 /// byte, then plugin parameters for plugin types 2 and 5.
 fn sound_repeat(s: &[u8]) -> Option<Repeat> {
-    let word = |at: usize| s.get(at..at + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+    let word = |at: usize| {
+        s.get(at..at + 4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+    };
     let plugin = word(0)?;
     let stream = word(4)?;
     let mut at = 16 + if stream != 1 { 8 } else { 0 } + 1;
@@ -1026,7 +1066,9 @@ fn sound_repeat(s: &[u8]) -> Option<Repeat> {
     let props = read_props(s, node_props_at(s, at)?)?;
     let (_, v) = props.iter().find(|(p, _)| *p == PROP_LOOP)?;
     Some(match u32::from_le_bytes(*v) {
-        0 => Repeat::Forever { gap: Gap::BackToBack },
+        0 => Repeat::Forever {
+            gap: Gap::BackToBack,
+        },
         1 => Repeat::Once,
         n => Repeat::Times {
             count: n.min(u32::from(u16::MAX)) as u16,
@@ -1048,8 +1090,16 @@ fn container_repeat(s: &[u8]) -> Option<Repeat> {
         return Some(Repeat::Once);
     }
     let gap = match transition {
-        5 => Gap::StartToStart { base_ms: base, min_ms: min, max_ms: max },
-        3 => Gap::AfterEnd { base_ms: base, min_ms: min, max_ms: max },
+        5 => Gap::StartToStart {
+            base_ms: base,
+            min_ms: min,
+            max_ms: max,
+        },
+        3 => Gap::AfterEnd {
+            base_ms: base,
+            min_ms: min,
+            max_ms: max,
+        },
         _ => Gap::BackToBack,
     };
     Some(match loop_count {
@@ -1065,27 +1115,40 @@ fn container_repeat(s: &[u8]) -> Option<Repeat> {
 /// fit the bytes.
 fn container_tail(s: &[u8]) -> Option<(u16, f32, f32, f32, u8, bool)> {
     const FIXED: usize = 2 + 12 + 2 + 3 + 5;
-    let word = |at: usize| s.get(at..at + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+    let word = |at: usize| {
+        s.get(at..at + 4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+    };
     let len = s.len();
     // A weight ends in zero bytes, so an empty playlist would always seem
     // to fit; a container plays at least one child, and its playlist names
     // only its children.
     for playlist in 1..=64usize {
-        let Some(pl_at) = len.checked_sub(2 + 8 * playlist) else { break };
+        let Some(pl_at) = len.checked_sub(2 + 8 * playlist) else {
+            break;
+        };
         if u16::from_le_bytes(s.get(pl_at..pl_at + 2)?.try_into().ok()?) as usize != playlist {
             continue;
         }
-        let listed: Vec<u32> = (0..playlist).filter_map(|i| word(pl_at + 2 + 8 * i)).collect();
+        let listed: Vec<u32> = (0..playlist)
+            .filter_map(|i| word(pl_at + 2 + 8 * i))
+            .collect();
         for children in playlist.max(1)..=64usize {
-            let Some(ch_at) = pl_at.checked_sub(4 + 4 * children) else { break };
+            let Some(ch_at) = pl_at.checked_sub(4 + 4 * children) else {
+                break;
+            };
             if word(ch_at)? as usize != children {
                 continue;
             }
-            let ids: Vec<u32> = (0..children).filter_map(|i| word(ch_at + 4 + 4 * i)).collect();
+            let ids: Vec<u32> = (0..children)
+                .filter_map(|i| word(ch_at + 4 + 4 * i))
+                .collect();
             if ids.contains(&0) || !listed.iter().all(|id| ids.contains(id)) {
                 continue;
             }
-            let Some(at) = ch_at.checked_sub(FIXED) else { break };
+            let Some(at) = ch_at.checked_sub(FIXED) else {
+                break;
+            };
             let t = &s[at..ch_at];
             let flags = &t[19..24];
             if flags.iter().any(|f| *f > 1) || t[16] > 5 || t[17] > 1 || t[18] > 1 {
@@ -1190,7 +1253,9 @@ mod tests {
     }
 
     fn hex(s: &str) -> Vec<u8> {
-        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+        s.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
     }
 
     // Bytes read from the version 62 banks of the Steam install.
@@ -1198,7 +1263,13 @@ mod tests {
     fn a_stop_action_with_a_fade_reads_its_target_and_fade() {
         let s = hex("03 01 ec 7e 73 09 01 0e fa 00 00 00 00 04 00 00 00 00");
         match read_action(&s) {
-            Some(Action::Stop(t)) => assert_eq!(t, StopTarget { target: 0x09737eec, fade_ms: 250 }),
+            Some(Action::Stop(t)) => assert_eq!(
+                t,
+                StopTarget {
+                    target: 0x09737eec,
+                    fade_ms: 250
+                }
+            ),
             _ => panic!("not a stop"),
         }
     }
@@ -1208,7 +1279,14 @@ mod tests {
         let s = hex("03 04 c9 03 72 19 02 0d 0e 2c 01 00 00 c8 00 00 00 00 06 ac 50 46 ed");
         match read_action(&s) {
             Some(Action::Play(p)) => {
-                assert_eq!(p, PlayAction { target: 0x197203c9, delay_ms: 300, fade_ms: 200 })
+                assert_eq!(
+                    p,
+                    PlayAction {
+                        target: 0x197203c9,
+                        delay_ms: 300,
+                        fade_ms: 200
+                    }
+                )
             }
             _ => panic!("not a play"),
         }
@@ -1217,33 +1295,57 @@ mod tests {
     #[test]
     fn container_tails_read_loop_counts_and_transitions() {
         // The comlink ring: three plays, one every four seconds.
-        let ring = hex("00 00 00 00 00 00 49 9e 9c 26 00 00 00 00 00 01 01 01 02 00 00 01 01 01 00 00 00 00 00 00 03 00 00 00 7a 45 00 00 00 00 00 00 00 00 01 00 05 00 00 00 01 00 01 01 01 00 00 00 e5 2e c2 01 01 00 e5 2e c2 01 50 c3 00 00");
+        let ring = hex(
+            "00 00 00 00 00 00 49 9e 9c 26 00 00 00 00 00 01 01 01 02 00 00 01 01 01 00 00 00 00 00 00 03 00 00 00 7a 45 00 00 00 00 00 00 00 00 01 00 05 00 00 00 01 00 01 01 01 00 00 00 e5 2e c2 01 01 00 e5 2e c2 01 50 c3 00 00",
+        );
         assert_eq!(
             container_repeat(&ring),
             Some(Repeat::Times {
                 count: 3,
-                gap: Gap::StartToStart { base_ms: 4000.0, min_ms: 0.0, max_ms: 0.0 }
+                gap: Gap::StartToStart {
+                    base_ms: 4000.0,
+                    min_ms: 0.0,
+                    max_ms: 0.0
+                }
             })
         );
         // A button click: plays once.
-        let click = hex("00 00 00 00 00 00 49 9e 9c 26 00 00 01 03 00 00 20 42 00 00 01 01 01 01 00 01 00 01 00 00 00 00 00 00 00 01 00 00 00 7a 44 00 00 00 00 00 00 00 00 01 00 00 00 00 00 01 00 00 01 01 00 00 00 f8 aa 2a 2b 01 00 f8 aa 2a 2b 50 c3 00 00");
+        let click = hex(
+            "00 00 00 00 00 00 49 9e 9c 26 00 00 01 03 00 00 20 42 00 00 01 01 01 01 00 01 00 01 00 00 00 00 00 00 00 01 00 00 00 7a 44 00 00 00 00 00 00 00 00 01 00 00 00 00 00 01 00 00 01 01 00 00 00 f8 aa 2a 2b 01 00 f8 aa 2a 2b 50 c3 00 00",
+        );
         assert_eq!(container_repeat(&click), Some(Repeat::Once));
         // The activity window's dailies loop: forever, back to back.
-        let lp = hex("00 00 00 00 00 00 b9 2f e7 2f 00 00 01 00 00 00 c0 c0 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 7a 44 00 00 00 00 00 00 00 00 01 00 04 00 00 00 01 00 01 01 01 00 00 00 f9 c6 3a 12 01 00 f9 c6 3a 12 50 c3 00 00");
-        assert_eq!(container_repeat(&lp), Some(Repeat::Forever { gap: Gap::BackToBack }));
+        let lp = hex(
+            "00 00 00 00 00 00 b9 2f e7 2f 00 00 01 00 00 00 c0 c0 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 7a 44 00 00 00 00 00 00 00 00 01 00 04 00 00 00 01 00 01 01 01 00 00 00 f9 c6 3a 12 01 00 f9 c6 3a 12 50 c3 00 00",
+        );
+        assert_eq!(
+            container_repeat(&lp),
+            Some(Repeat::Forever {
+                gap: Gap::BackToBack
+            })
+        );
     }
 
     #[test]
     fn a_sound_without_a_loop_property_has_no_repeat() {
-        let s = hex("01 00 04 00 00 00 00 00 3f 6f 96 01 38 b2 bb d2 00 77 75 00 24 5b 01 00 00 00 00 00 00 00 00 09 ac 99 20 00 01 02 04 05 00 00 a0 42 00 00 a0 c2 00 00 01 00 01 02 00 00 02 00 00 00 00 00 00 00 00");
+        let s = hex(
+            "01 00 04 00 00 00 00 00 3f 6f 96 01 38 b2 bb d2 00 77 75 00 24 5b 01 00 00 00 00 00 00 00 00 09 ac 99 20 00 01 02 04 05 00 00 a0 42 00 00 a0 c2 00 00 01 00 01 02 00 00 02 00 00 00 00 00 00 00 00",
+        );
         assert_eq!(sound_repeat(&s), None);
     }
 
     #[test]
     fn a_sound_with_a_loop_property_of_zero_loops_forever() {
         // The activity window's operations loop.
-        let s = hex("01 00 04 00 00 00 00 00 b7 9e 6c 13 ac 50 46 ed 50 3e 59 00 21 74 06 00 00 00 00 00 00 00 00 fe 7b e5 19 00 00 01 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00");
-        assert_eq!(sound_repeat(&s), Some(Repeat::Forever { gap: Gap::BackToBack }));
+        let s = hex(
+            "01 00 04 00 00 00 00 00 b7 9e 6c 13 ac 50 46 ed 50 3e 59 00 21 74 06 00 00 00 00 00 00 00 00 fe 7b e5 19 00 00 01 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        );
+        assert_eq!(
+            sound_repeat(&s),
+            Some(Repeat::Forever {
+                gap: Gap::BackToBack
+            })
+        );
     }
 
     #[test]
@@ -1315,7 +1417,10 @@ mod tests {
         for (id, node) in &from_disk.nodes {
             assert_eq!(from_install.nodes.get(id), Some(node), "node {id} differs");
         }
-        assert_eq!(from_install.media_hashes.len(), from_disk.media_entries.len());
+        assert_eq!(
+            from_install.media_hashes.len(),
+            from_disk.media_entries.len()
+        );
         for (&id, &hash) in &from_install.media_hashes {
             let bytes_install = install
                 .read_hash_prefix(hash, 16)
@@ -1327,7 +1432,11 @@ mod tests {
                 .expect("media bank in disk load");
             let bytes_disk = tor_vfs::myp::read_prefix(&from_disk.media[*at], entry, 16)
                 .expect("read media bank from disk");
-            assert_eq!(bytes_install.as_ref(), bytes_disk.as_ref(), "media bank {id} differs");
+            assert_eq!(
+                bytes_install.as_ref(),
+                bytes_disk.as_ref(),
+                "media bank {id} differs"
+            );
         }
     }
 
@@ -1340,21 +1449,49 @@ mod tests {
         let sw_20 = fnv1_32("weapon_lightsaber_20");
         let sw_default = fnv1_32("weapon_lightsaber");
 
-        let s_classic = SoundRef { source: 1001, media_bank: 1, stream_type: 0 };
-        let s_20 = SoundRef { source: 1002, media_bank: 1, stream_type: 0 };
-        let s_default = SoundRef { source: 1003, media_bank: 1, stream_type: 0 };
+        let s_classic = SoundRef {
+            source: 1001,
+            media_bank: 1,
+            stream_type: 0,
+        };
+        let s_20 = SoundRef {
+            source: 1002,
+            media_bank: 1,
+            stream_type: 0,
+        };
+        let s_default = SoundRef {
+            source: 1003,
+            media_bank: 1,
+            stream_type: 0,
+        };
 
         banks.events.insert(ev_id, vec![50]);
-        banks.plays.insert(ev_id, vec![PlayAction { target: 50, delay_ms: 0, fade_ms: 0 }]);
+        banks.plays.insert(
+            ev_id,
+            vec![PlayAction {
+                target: 50,
+                delay_ms: 0,
+                fade_ms: 0,
+            }],
+        );
         banks.nodes.insert(
             50,
             Node::Switch(wwise::SwitchContainer {
                 group_id,
                 default_switch: sw_default,
                 mappings: vec![
-                    wwise::SwitchMapping { switch_id: sw_default, child_ids: vec![51] },
-                    wwise::SwitchMapping { switch_id: sw_classic, child_ids: vec![52] },
-                    wwise::SwitchMapping { switch_id: sw_20, child_ids: vec![53] },
+                    wwise::SwitchMapping {
+                        switch_id: sw_default,
+                        child_ids: vec![51],
+                    },
+                    wwise::SwitchMapping {
+                        switch_id: sw_classic,
+                        child_ids: vec![52],
+                    },
+                    wwise::SwitchMapping {
+                        switch_id: sw_20,
+                        child_ids: vec![53],
+                    },
                 ],
             }),
         );
@@ -1363,20 +1500,44 @@ mod tests {
         banks.nodes.insert(53, Node::Sound(s_20));
 
         let mut table = ItemSoundTypes::default();
-        table.insert("weapon.melee.lightsaber_classic01", "weapon_lightsaber_classic_01", Some("weapon_lightsaber"));
-        table.insert("weapon.melee.lightsaber20", "weapon_lightsaber_20", Some("weapon_lightsaber"));
-        table.insert("weapon.melee.lightsaber_unknown", "weapon_lightsaber_unknown", Some("weapon_lightsaber"));
+        table.insert(
+            "weapon.melee.lightsaber_classic01",
+            "weapon_lightsaber_classic_01",
+            Some("weapon_lightsaber"),
+        );
+        table.insert(
+            "weapon.melee.lightsaber20",
+            "weapon_lightsaber_20",
+            Some("weapon_lightsaber"),
+        );
+        table.insert(
+            "weapon.melee.lightsaber_unknown",
+            "weapon_lightsaber_unknown",
+            Some("weapon_lightsaber"),
+        );
 
         let sw_c = table.weapon_switches("weapon.melee.lightsaber_classic01", false, false);
         let sw_b = table.weapon_switches("weapon.melee.lightsaber20", false, false);
         let sw_u = table.weapon_switches("weapon.melee.lightsaber_unknown", false, false);
 
-        assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_c), vec![vec![s_classic]]);
-        assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_b), vec![vec![s_20]]);
+        assert_eq!(
+            banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_c),
+            vec![vec![s_classic]]
+        );
+        assert_eq!(
+            banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_b),
+            vec![vec![s_20]]
+        );
         // Unknown primary falls back to category fallback `weapon_lightsaber` before default.
-        assert_eq!(banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_u), vec![vec![s_default]]);
+        assert_eq!(
+            banks.event_with_switches("play_weapon_melee_righthand_swing_normal", &sw_u),
+            vec![vec![s_default]]
+        );
         // Empty switches fall back to default_switch.
-        assert_eq!(banks.event("play_weapon_melee_righthand_swing_normal"), vec![vec![s_default]]);
+        assert_eq!(
+            banks.event("play_weapon_melee_righthand_swing_normal"),
+            vec![vec![s_default]]
+        );
     }
 
     #[test]
@@ -1402,7 +1563,11 @@ mod tests {
                 continue;
             }
             let count = |event: &str, sw: &[(u32, u32)]| {
-                banks.event_with_switches(event, sw).into_iter().flatten().count()
+                banks
+                    .event_with_switches(event, sw)
+                    .into_iter()
+                    .flatten()
+                    .count()
             };
             let sw = sound_types.switches_for_weapons(Some(&st), None, None, None);
             let right = count("play_weapon_melee_righthand_swing_normal", &sw);
@@ -1435,7 +1600,9 @@ mod tests {
         let mut saber_hum_sets = std::collections::HashSet::new();
         let mut saber_swing_sets = std::collections::HashSet::new();
         for item_name in saber_items {
-            let fields = catalog.fields_by_name(&install, item_name).expect("saber item");
+            let fields = catalog
+                .fields_by_name(&install, item_name)
+                .expect("saber item");
             let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
             let st = rec.sound_type.as_deref().expect("saber sound_type");
             let sw = sound_types.weapon_switches(st, false, false);
@@ -1453,7 +1620,10 @@ mod tests {
                 .collect();
             println!("SABER {item_name} sound_type={st} -> hum={hum_wems:?} swing={swing_wems:?}");
             assert!(!hum_wems.is_empty(), "expected hum WEMs for {item_name}");
-            assert!(!swing_wems.is_empty(), "expected swing WEMs for {item_name}");
+            assert!(
+                !swing_wems.is_empty(),
+                "expected swing WEMs for {item_name}"
+            );
             saber_hum_sets.insert(hum_wems);
             saber_swing_sets.insert(swing_wems);
         }
@@ -1476,7 +1646,9 @@ mod tests {
         ];
         let mut blaster_fire_sets = std::collections::HashSet::new();
         for item_name in blaster_items {
-            let fields = catalog.fields_by_name(&install, item_name).expect("blaster item");
+            let fields = catalog
+                .fields_by_name(&install, item_name)
+                .expect("blaster item");
             let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
             let st = rec.sound_type.as_deref().expect("blaster sound_type");
             let sw = sound_types.weapon_switches(st, true, false);

@@ -24,12 +24,12 @@
 //! Other variables (`go_taxi_to_gnarls`) feed the game's quest scripts,
 //! which are not read; those are reported, not acted on.
 
-use swtor_world::catalog::PrototypeCatalog;
 use crate::quests::{Change, Missions};
 use fmt_swtor::cnv::{self, Conversation, Node};
 use fmt_swtor::gom::fields::{Field, Value};
 use sim::quests::{Log, Progress};
 use std::collections::{HashMap, HashSet, VecDeque};
+use swtor_world::catalog::PrototypeCatalog;
 
 /// A node of a named conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,8 +310,7 @@ pub fn is_deferred_multi_grant_opener(conversation: &Conversation, node: &Node) 
     let mut downstream_grants = 0usize;
     for q in &node.grants {
         let has_downstream = conversation.nodes.iter().any(|n| {
-            n.id != node.id
-                && (n.hook.is_some_and(|(hq, _, _)| hq == *q) || n.grants.contains(q))
+            n.id != node.id && (n.hook.is_some_and(|(hq, _, _)| hq == *q) || n.grants.contains(q))
         });
         if has_downstream {
             downstream_grants += 1;
@@ -1066,8 +1065,7 @@ mod tests {
         };
         let missions = Missions::from_list(vec![Mission {
             id: ESSELES,
-            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc"
-                .into(),
+            name: "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc".into(),
             steps: vec![
                 step(1, 8, false, &[2, 3]),
                 step(2, 2001, false, &[]),

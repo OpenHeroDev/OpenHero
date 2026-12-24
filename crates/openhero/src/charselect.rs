@@ -548,13 +548,13 @@ impl Toon {
         &self,
         existing: Option<&swtor_world::save::SaveProfile>,
     ) -> swtor_world::save::SaveProfile {
-        let mut profile = existing
-            .cloned()
-            .unwrap_or_else(|| swtor_world::save::SaveProfile::new(
+        let mut profile = existing.cloned().unwrap_or_else(|| {
+            swtor_world::save::SaveProfile::new(
                 self.id.to_string(),
                 self.class.clone(),
                 self.name.clone(),
-            ));
+            )
+        });
         profile.schema_version = swtor_world::save::SCHEMA_VERSION;
         profile.char_id = self.id.to_string();
         profile.name = self.name.clone();
@@ -852,7 +852,9 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
     let toons = roster();
     let id = next_id(&dir, &toons);
     let look = swtor_world::save::character_look_path(&dir, &id.to_string());
-    if look.parent().is_some_and(|p| std::fs::create_dir_all(p).is_err())
+    if look
+        .parent()
+        .is_some_and(|p| std::fs::create_dir_all(p).is_err())
         || std::fs::copy(saved, &look).is_err()
     {
         eprintln!("character select: could not keep {}", saved.display());
@@ -1569,9 +1571,7 @@ pub(crate) fn create_toon(
     let path = swtor_world::save::character_look_path(&dir, &id.to_string());
     swtor_world::save::atomic_write_str(
         &path,
-        &format!(
-            "# {name}, made in the character creator.\n{look}"
-        ),
+        &format!("# {name}, made in the character creator.\n{look}"),
     )
     .map_err(|e| e.to_string())?;
     let class = if CLASSES.iter().any(|i| i.key == class) {
@@ -2277,7 +2277,9 @@ pub(crate) fn script(
                     .filter(|(_, emptied)| emptied.is_none())
                     .filter_map(|(id, _)| g.world.unit(*id).map(|u| u.position))
                     .min_by_key(|at| {
-                        me.map_or(0, |me| (0..3).map(|i| i64::from(at[i] - me[i]).pow(2)).sum::<i64>())
+                        me.map_or(0, |me| {
+                            (0..3).map(|i| i64::from(at[i] - me[i]).pow(2)).sum::<i64>()
+                        })
                     });
                 eprintln!("tocorpse: {at:?}");
                 if let Some(at) = at
@@ -2371,13 +2373,12 @@ pub(crate) fn script(
                         .to_ascii_lowercase()
                         .contains(&want)
                 };
-                let ability = g.bar.iter().copied().find(named).or_else(|| {
-                    g.world
-                        .abilities
-                        .iter()
-                        .map(|d| d.id)
-                        .find(|id| named(id) && g.world.cooldown_of(crate::PLAYER, *id).is_none())
-                });
+                let ability =
+                    g.bar.iter().copied().find(named).or_else(|| {
+                        g.world.abilities.iter().map(|d| d.id).find(|id| {
+                            named(id) && g.world.cooldown_of(crate::PLAYER, *id).is_none()
+                        })
+                    });
                 let target = g.world.unit(crate::PLAYER).and_then(|u| u.target);
                 if let (Some(ability), Some(target)) = (ability, target) {
                     g.queued.push(play::Intent::Use {
@@ -2922,20 +2923,19 @@ mod origin_tests {
         assert_eq!(utils, [0, 1, 2, 0, 1, 2, 0, 1]);
         assert_eq!(gear, vec!["itm.chest.heavy".to_string()]);
 
-        let created = create_player_loadout(
-            Some("Burst"),
-            li,
-            di,
-            utils,
-            vec!["itm.chest.heavy".into()],
-        )
-        .expect("slot 3 free");
+        let created =
+            create_player_loadout(Some("Burst"), li, di, utils, vec!["itm.chest.heavy".into()])
+                .expect("slot 3 free");
         assert_eq!(created, 3);
         assert!(rename_loadout(3, "PvP Burst"));
         let state = current_loadout_state(li, di, utils);
         assert_eq!(state.active_loadout, 3);
         assert_eq!(
-            state.slots.iter().find(|s| s.slot == 3).map(|s| s.name.as_str()),
+            state
+                .slots
+                .iter()
+                .find(|s| s.slot == 3)
+                .map(|s| s.name.as_str()),
             Some("PvP Burst")
         );
     }

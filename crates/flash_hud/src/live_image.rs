@@ -179,7 +179,11 @@ impl LiveBlitter {
     }
 
     fn ensure_target_view(&mut self, target: &wgpu::Texture) -> usize {
-        if let Some(pos) = self.cached_targets.iter().position(|(tex, _)| tex == target) {
+        if let Some(pos) = self
+            .cached_targets
+            .iter()
+            .position(|(tex, _)| tex == target)
+        {
             return pos;
         }
         if self.cached_targets.len() >= MAX_CACHED_TARGETS {

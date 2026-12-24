@@ -66,7 +66,9 @@ pub fn stage_asset_fqn(path: &str) -> Option<String> {
 }
 
 /// Reads every placed `.stg` instance from an already-parsed area.
-pub fn area_stages_from(parsed: &swtor_world::areas::ParsedArea) -> Result<Vec<PlacedStage>, String> {
+pub fn area_stages_from(
+    parsed: &swtor_world::areas::ParsedArea,
+) -> Result<Vec<PlacedStage>, String> {
     let assets = parsed.area.asset_map();
     let mut out = Vec::new();
     for (room, instances) in &parsed.rooms {
@@ -808,9 +810,10 @@ pub fn companion_cinematic_exclusions_from_fields(
     for (key, value) in rows {
         let Value::Ref(spec_id) = key else { continue };
         let Value::Object(row) = value else { continue };
-        if row.iter().any(|f| {
-            f.id == EXCLUDE_FROM_CINEMATICS_FIELD && matches!(f.value, Value::Bool(true))
-        }) {
+        if row
+            .iter()
+            .any(|f| f.id == EXCLUDE_FROM_CINEMATICS_FIELD && matches!(f.value, Value::Bool(true)))
+        {
             excluded.insert(*spec_id);
         }
     }
@@ -852,9 +855,7 @@ pub fn resolve_companion_slot(
         ordered.push(id);
     }
     for c in roster.iter() {
-        if c.unlocked
-            && !excluded_from_cinematics.contains(&c.spec_id)
-            && Some(c.spec_id) != active
+        if c.unlocked && !excluded_from_cinematics.contains(&c.spec_id) && Some(c.spec_id) != active
         {
             ordered.push(c.spec_id);
         }
@@ -4521,7 +4522,12 @@ mod tests {
     #[test]
     fn muted_actions_with_hyd_ignore_flag_are_skipped() {
         let mut dir = plain_director(None);
-        let mut muted = act("Play Animation", "vehicle.rep.repdropship.mv_fly_in_high_center", 0, "");
+        let mut muted = act(
+            "Play Animation",
+            "vehicle.rep.repdropship.mv_fly_in_high_center",
+            0,
+            "",
+        );
         muted.flag = Some(true);
         assert!(dir.apply_action(&muted).is_none());
     }
@@ -4603,8 +4609,20 @@ mod tests {
         let stage = Stage {
             marks: vec![
                 mark("PC1", Kind::Actor, [-0.1, 0.0, 0.0], None, None),
-                mark("NPC1", Kind::Actor, [0.1, 0.0, 0.0], Some([0.0, 180.0, 0.0]), None),
-                mark("CC1", Kind::Actor, [-0.15, 0.0, 0.1], Some([0.0, 90.0, 0.0]), None),
+                mark(
+                    "NPC1",
+                    Kind::Actor,
+                    [0.1, 0.0, 0.0],
+                    Some([0.0, 180.0, 0.0]),
+                    None,
+                ),
+                mark(
+                    "CC1",
+                    Kind::Actor,
+                    [-0.15, 0.0, 0.1],
+                    Some([0.0, 90.0, 0.0]),
+                    None,
+                ),
             ],
             auto_cameras: vec![],
             numbers: vec![],

@@ -13,7 +13,10 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let id = &a[0];
     let cap: usize = a[1].parse().expect("max expansions");
-    let n: Vec<f32> = a[2..].iter().map(|v| v.parse().expect("a number")).collect();
+    let n: Vec<f32> = a[2..]
+        .iter()
+        .map(|v| v.parse().expect("a number"))
+        .collect();
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let (_, placed, _) = area_models_with_placeables(&install, id).expect("area");

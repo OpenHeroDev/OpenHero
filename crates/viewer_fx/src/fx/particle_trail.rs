@@ -162,7 +162,14 @@ impl Trail {
 
     /// Moves the trail with its particle, adds a pair when it is due and
     /// drops pairs older than the decay.
-    pub fn update(&mut self, spec: &ParticleSpec, s: Option<&ParticleState>, decay_mod: f32, clock: f64, seed: &mut u32) {
+    pub fn update(
+        &mut self,
+        spec: &ParticleSpec,
+        s: Option<&ParticleState>,
+        decay_mod: f32,
+        clock: f64,
+        seed: &mut u32,
+    ) {
         if self.dead {
             return;
         }
@@ -176,10 +183,15 @@ impl Trail {
             let frame = self.compute_frame(s);
             self.frame = Some(frame);
             if clock >= self.last_add + f64::from(spec.trail_add_rate) {
-                let pts = if self.secondary { &spec.secondary_trail_vertex } else { &spec.trail_vertex };
+                let pts = if self.secondary {
+                    &spec.secondary_trail_vertex
+                } else {
+                    &spec.trail_vertex
+                };
                 let read = |v: &Option<fmt_swtor::fxparam::VectorParam>, seed: &mut u32| {
-                    v.as_ref()
-                        .map_or(Vec3::ZERO, |v| Vec3::from_array(v.read_ranged(s.age, 0.0, s.life, seed, clk)))
+                    v.as_ref().map_or(Vec3::ZERO, |v| {
+                        Vec3::from_array(v.read_ranged(s.age, 0.0, s.life, seed, clk))
+                    })
                 };
                 let l1 = read(&pts[0], seed);
                 let l2 = read(&pts[1], seed);
@@ -248,7 +260,10 @@ impl Trail {
             let h = |a: Vec3, b: Vec3, ta: Vec3, tb: Vec3, s: f32| {
                 let s2 = s * s;
                 let s3 = s2 * s;
-                a * (2.0 * s3 - 3.0 * s2 + 1.0) + b * (3.0 * s2 - 2.0 * s3) + ta * (s3 - 2.0 * s2 + s) + tb * (s3 - s2)
+                a * (2.0 * s3 - 3.0 * s2 + 1.0)
+                    + b * (3.0 * s2 - 2.0 * s3)
+                    + ta * (s3 - 2.0 * s2 + s)
+                    + tb * (s3 - s2)
             };
             let t1a = (v1 - prev.0) * 0.5;
             let t2a = (v2 - prev.1) * 0.5;
@@ -275,12 +290,14 @@ impl Trail {
         }
         let a = (clock - self.birth) as f32;
         let read = |c: &Option<fmt_swtor::fxparam::ColorParam>| {
-            Vec4::from_array(c.as_ref().map_or([1.0; 4], |c| c.read_ranged(a, 0.0, self.span)))
+            Vec4::from_array(
+                c.as_ref()
+                    .map_or([1.0; 4], |c| c.read_ranged(a, 0.0, self.span)),
+            )
         };
-        let mut length = spec
-            .trail_length_modifier
-            .as_ref()
-            .map_or(1.0, |l| l.read_ranged(a, 0.0, self.span, &mut 1, clock as f32));
+        let mut length = spec.trail_length_modifier.as_ref().map_or(1.0, |l| {
+            l.read_ranged(a, 0.0, self.span, &mut 1, clock as f32)
+        });
         if self.decay > 0.0 && a / self.decay < 1.0 {
             // The trail grows in over its first decay.
             length *= a / self.decay;
@@ -322,7 +339,14 @@ impl Trail {
                 out.uvs.push([if u.is_finite() { u } else { 0.0 }, v]);
                 out.colors.push(pack(col));
             }
-            out.indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+            out.indices.extend_from_slice(&[
+                base,
+                base + 1,
+                base + 2,
+                base + 1,
+                base + 3,
+                base + 2,
+            ]);
         }
     }
 }

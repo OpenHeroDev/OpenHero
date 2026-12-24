@@ -290,7 +290,10 @@ fn color(m: &BTreeMap<&str, &str>, key: &str) -> Option<ColorParam> {
 }
 
 fn path(m: &BTreeMap<&str, &str>, key: &str) -> Option<String> {
-    m.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()).map(str::to_string)
+    m.get(key)
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 impl ParticleSpec {
@@ -348,7 +351,8 @@ impl ParticleSpec {
             if let Some(p) = path(m, &format!("Texture_{title}")) {
                 weapon_textures.push((lower.to_string(), p));
             }
-            if let Some(v) = m.get(format!("TextureNum_{title}").as_str())
+            if let Some(v) = m
+                .get(format!("TextureNum_{title}").as_str())
                 .and_then(|s| s.trim().parse::<u32>().ok())
             {
                 weapon_texture_numbers.push((lower.to_string(), v));
@@ -363,7 +367,10 @@ impl ParticleSpec {
                 .unwrap_or([default; 4])
         };
         Self {
-            name: m.get("Name").map(|v| v.trim().to_string()).unwrap_or_default(),
+            name: m
+                .get("Name")
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default(),
             particle_type,
             emit_spec: path(m, "EmitSpec"),
             emit_fx_spec: path(m, "EmitFXSpec"),
@@ -473,7 +480,8 @@ impl ParticleSpec {
             blur_factor: num(m, "BlurFactor", 0.0),
             wind_multiplier: num(m, "WindMultiplier", 1.0),
             wind_color_variation: num(m, "WindColorVariation", 80.0),
-            directional_shadow_casting_style: int(m, "DirectionalShadowCastingStyle", 3).max(0) as u32,
+            directional_shadow_casting_style: int(m, "DirectionalShadowCastingStyle", 3).max(0)
+                as u32,
             omni_shadow_casting_style: int(m, "OmniShadowCastingStyle", 3).max(0) as u32,
             use_soft_particles: flag(m, "UseSoftParticles", false),
             soft_max_depth: scalar(m, "SoftParticle_MaxDepth"),
@@ -483,12 +491,22 @@ impl ParticleSpec {
             normal_curvature: num(m, "NormalCurvature", 0.0),
             ignore_fog: flag(m, "IgnoreFog", false),
             respect_fog: flag(m, "RespectFog", true),
-            area_guid: m.get("AreaGUID").map(|v| v.trim().to_string()).unwrap_or_default(),
-            folder: m.get("Folder").map(|v| v.trim().to_string()).unwrap_or_default(),
+            area_guid: m
+                .get("AreaGUID")
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default(),
+            folder: m
+                .get("Folder")
+                .map(|v| v.trim().to_string())
+                .unwrap_or_default(),
             do_trail: flag(m, "DoTrail", false),
             do_secondary_trail: flag(m, "DoSecondaryTrail", false),
             trail_texture: path(m, "TrailTexture"),
-            specify_trail_texture_per_weapon_color: flag(m, "SpecifyTrailTexturePerWeaponColor", false),
+            specify_trail_texture_per_weapon_color: flag(
+                m,
+                "SpecifyTrailTexturePerWeaponColor",
+                false,
+            ),
             weapon_trail_textures,
             trail_colors: [
                 color(m, "TrailColor1"),
@@ -500,7 +518,10 @@ impl ParticleSpec {
             trail_decay: scalar(m, "TrailDecay"),
             trail_add_rate: num(m, "TrailAddRate", 0.0),
             trail_vertex: [vector(m, "TrailVertex1"), vector(m, "TrailVertex2")],
-            secondary_trail_vertex: [vector(m, "SecondaryTrailVertex1"), vector(m, "SecondaryTrailVertex2")],
+            secondary_trail_vertex: [
+                vector(m, "SecondaryTrailVertex1"),
+                vector(m, "SecondaryTrailVertex2"),
+            ],
         }
     }
 
@@ -551,10 +572,7 @@ mod tests {
         assert_eq!(s.wind_color_variation, 80.0);
         assert_eq!(s.directional_shadow_casting_style, 3);
         assert_eq!(s.omni_shadow_casting_style, 3);
-        assert_eq!(
-            s.particle_hues,
-            [[0.0; 4], [0.25; 4], [0.5; 4], [0.75; 4]]
-        );
+        assert_eq!(s.particle_hues, [[0.0; 4], [0.25; 4], [0.5; 4], [0.75; 4]]);
     }
 
     #[test]
@@ -591,7 +609,10 @@ mod tests {
         assert_eq!(s.normal_curvature, 0.6);
         assert!(s.delta_rotation_use_local_space);
         assert!(s.specify_texture_per_weapon_color);
-        assert_eq!(s.weapon_textures, vec![("red".into(), "sabers/red_glow".into())]);
+        assert_eq!(
+            s.weapon_textures,
+            vec![("red".into(), "sabers/red_glow".into())]
+        );
         assert_eq!(s.weapon_texture_numbers, vec![("red".into(), 4)]);
         assert!(s.specify_trail_texture_per_weapon_color);
         assert_eq!(

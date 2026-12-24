@@ -5,8 +5,8 @@
 //! `swtor_combat_data::encounter::from_area` takes, so both sides can be checked
 //! against an install without the viewer.
 
-use swtor_world::catalog::{InstallSource, PrototypeCatalog};
 use swtor_combat_data::encounter::{Posting, arrival_position, postings};
+use swtor_world::catalog::{InstallSource, PrototypeCatalog};
 use swtor_world::spawners::area_spawners_with_problems;
 use tor_vfs::Install;
 

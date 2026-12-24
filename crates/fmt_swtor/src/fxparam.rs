@@ -67,7 +67,9 @@ impl TvScalar {
     /// Reads the curve the way a ranged read does, without keeping the range.
     pub fn read_ranged(&self, t: f32, start: f32, duration: f32) -> f32 {
         let (mut lo, mut hi, mut flag) = (self.lo, self.hi, false);
-        let t = range_for_read(self.mode, self.cycle, &mut lo, &mut hi, &mut flag, t, start, duration);
+        let t = range_for_read(
+            self.mode, self.cycle, &mut lo, &mut hi, &mut flag, t, start, duration,
+        );
         self.eval_in(t, lo, hi, flag)
     }
 
@@ -95,7 +97,11 @@ impl TvScalar {
         };
         let prev = self.keys[i];
         let span = next.t - prev.t;
-        let u = if span > 0.0 { (tn - prev.t) / span } else { 1.0 };
+        let u = if span > 0.0 {
+            (tn - prev.t) / span
+        } else {
+            1.0
+        };
         eval_curve(prev.interp, prev.value, next.value, u)
     }
 
@@ -155,7 +161,8 @@ fn range_for_read(
             };
             *hi = period;
             let k = (t / period).floor();
-            *flag = mode == CurveLoopMode::PingPong && (k * 0.5).floor() == ((k + 1.0) * 0.5).floor();
+            *flag =
+                mode == CurveLoopMode::PingPong && (k * 0.5).floor() == ((k + 1.0) * 0.5).floor();
             t - k * period
         }
     }
@@ -212,7 +219,9 @@ impl TvColor {
     /// Reads the colour the way a ranged read does, without keeping the range.
     pub fn read_ranged(&self, t: f32, start: f32, duration: f32) -> [f32; 4] {
         let (mut lo, mut hi, mut flag) = (self.lo, self.hi, false);
-        let t = range_for_read(self.mode, self.cycle, &mut lo, &mut hi, &mut flag, t, start, duration);
+        let t = range_for_read(
+            self.mode, self.cycle, &mut lo, &mut hi, &mut flag, t, start, duration,
+        );
         self.eval_in(t, lo, hi, flag)
     }
 
@@ -252,7 +261,11 @@ impl TvColor {
             }
         }
         let span = 1.0 - last.t;
-        let u = if span > 0.0 { (tn - last.t) / span } else { 1.0 };
+        let u = if span > 0.0 {
+            (tn - last.t) / span
+        } else {
+            1.0
+        };
         mix4(last.interp, last.value, CLEAR, u)
     }
 
@@ -289,7 +302,11 @@ impl ScalarParam {
         match s.chars().next()? {
             '[' => {
                 let c = parse_scalar_curve(s)?;
-                Some(Self::Tv(TvScalar::new(c.keys, c.loop_mode, c.cycle_duration)))
+                Some(Self::Tv(TvScalar::new(
+                    c.keys,
+                    c.loop_mode,
+                    c.cycle_duration,
+                )))
             }
             'P' => parse_perlin(s).map(Self::Perlin),
             '~' => parse_sine(s).map(Self::Sine),
@@ -312,7 +329,14 @@ impl ScalarParam {
     /// keeping any state. Particles share one parameter object, and every
     /// particle read passes a start of 0, so the kept range never differs
     /// from the one this read sets.
-    pub fn read_ranged(&self, t: f32, start: f32, duration: f32, seed: &mut u32, clock: f32) -> f32 {
+    pub fn read_ranged(
+        &self,
+        t: f32,
+        start: f32,
+        duration: f32,
+        seed: &mut u32,
+        clock: f32,
+    ) -> f32 {
         match self {
             Self::Tv(c) => c.read_ranged(t, start, duration),
             other => other.get(t, seed, clock),
@@ -325,7 +349,14 @@ impl ScalarParam {
         matches!(self, Self::Value(_))
     }
 
-    pub fn get_ranged(&mut self, t: f32, start: f32, duration: f32, seed: &mut u32, clock: f32) -> f32 {
+    pub fn get_ranged(
+        &mut self,
+        t: f32,
+        start: f32,
+        duration: f32,
+        seed: &mut u32,
+        clock: f32,
+    ) -> f32 {
         match self {
             Self::Tv(c) => c.get_ranged(t, start, duration),
             other => other.get(t, seed, clock),
@@ -361,7 +392,11 @@ impl ColorParam {
                 .slices
                 .iter()
                 .map(|sl| {
-                    let inner = TvColor::new(sl.value.keys.clone(), sl.value.loop_mode, sl.value.cycle_duration);
+                    let inner = TvColor::new(
+                        sl.value.keys.clone(),
+                        sl.value.loop_mode,
+                        sl.value.cycle_duration,
+                    );
                     Keyframe {
                         t: sl.t,
                         value: inner.get(0.0),
@@ -373,7 +408,11 @@ impl ColorParam {
         }
         if s.starts_with('[') {
             let c = parse_color_curve(s)?;
-            return Some(Self::Tv(TvColor::new(c.keys, c.loop_mode, c.cycle_duration)));
+            return Some(Self::Tv(TvColor::new(
+                c.keys,
+                c.loop_mode,
+                c.cycle_duration,
+            )));
         }
         let body = s
             .strip_prefix('<')
@@ -474,7 +513,11 @@ impl VectorParam {
                 let keys = c
                     .keys
                     .iter()
-                    .map(|k| Keyframe { t: k.t, value: k.value[i], interp: k.interp })
+                    .map(|k| Keyframe {
+                        t: k.t,
+                        value: k.value[i],
+                        interp: k.interp,
+                    })
                     .collect();
                 TvScalar::new(keys, c.loop_mode, c.cycle_duration)
             };
@@ -508,10 +551,18 @@ impl VectorParam {
 
     /// Reads the vector at `t` inside `start..start + duration`. An axis
     /// with no parameter reads 0.
-    pub fn read_ranged(&self, t: f32, start: f32, duration: f32, seed: &mut u32, clock: f32) -> [f32; 3] {
+    pub fn read_ranged(
+        &self,
+        t: f32,
+        start: f32,
+        duration: f32,
+        seed: &mut u32,
+        clock: f32,
+    ) -> [f32; 3] {
         match self {
             Self::Axes(a) => [0, 1, 2].map(|i| {
-                a[i].as_ref().map_or(0.0, |p| p.read_ranged(t, start, duration, seed, clock))
+                a[i].as_ref()
+                    .map_or(0.0, |p| p.read_ranged(t, start, duration, seed, clock))
             }),
             Self::Tv(c) => [0, 1, 2].map(|i| c[i].read_ranged(t, start, duration)),
         }
@@ -521,7 +572,9 @@ impl VectorParam {
     /// The client draws such a vector once and keeps it.
     pub fn is_value(&self) -> bool {
         match self {
-            Self::Axes(a) => a.iter().all(|p| p.as_ref().is_none_or(ScalarParam::is_value)),
+            Self::Axes(a) => a
+                .iter()
+                .all(|p| p.as_ref().is_none_or(ScalarParam::is_value)),
             Self::Tv(_) => false,
         }
     }
@@ -529,7 +582,9 @@ impl VectorParam {
     /// Reads the vector directly at `t`, with the curve range left at zero.
     pub fn get(&self, t: f32, seed: &mut u32, clock: f32) -> [f32; 3] {
         match self {
-            Self::Axes(a) => [0, 1, 2].map(|i| a[i].as_ref().map_or(0.0, |p| p.get(t, seed, clock))),
+            Self::Axes(a) => {
+                [0, 1, 2].map(|i| a[i].as_ref().map_or(0.0, |p| p.get(t, seed, clock)))
+            }
             Self::Tv(c) => [0, 1, 2].map(|i| c[i].get(t)),
         }
     }
@@ -595,10 +650,19 @@ mod tests {
 
     #[test]
     fn value_strings_build_value_parameters() {
-        assert!(matches!(ScalarParam::parse("<.1,.2,1.0,.0>"), Some(ScalarParam::Value(_))));
-        assert!(matches!(ScalarParam::parse("0.5"), Some(ScalarParam::Value(_))));
+        assert!(matches!(
+            ScalarParam::parse("<.1,.2,1.0,.0>"),
+            Some(ScalarParam::Value(_))
+        ));
+        assert!(matches!(
+            ScalarParam::parse("0.5"),
+            Some(ScalarParam::Value(_))
+        ));
         assert_eq!(ScalarParam::parse(""), None);
-        assert_eq!(ColorParam::parse("<1,1,1>"), Some(ColorParam::Value([1.0; 4])));
+        assert_eq!(
+            ColorParam::parse("<1,1,1>"),
+            Some(ColorParam::Value([1.0; 4]))
+        );
         assert!(matches!(
             ScalarParam::parse("P(1)<.0,.1,X(.1),Y(.1),Z(.1),.0>"),
             Some(ScalarParam::Perlin(_))

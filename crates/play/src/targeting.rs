@@ -563,7 +563,10 @@ mod tests {
     fn stage_2_grace_timer_decays_cleanly() {
         let mut t = Soft::default();
         let cs = [c(1, [0.0, 10.0, 0.0])];
-        assert_eq!(t.update_at([0.0; 3], [0.0, 1.0, 0.0], &cs, 1_000), Some(EntityId(1)));
+        assert_eq!(
+            t.update_at([0.0; 3], [0.0, 1.0, 0.0], &cs, 1_000),
+            Some(EntityId(1))
+        );
         // Look away outside the 0.18 rad cone: held during 400ms grace.
         let away = [1.0, 0.0, 0.0];
         assert_eq!(t.update_at([0.0; 3], away, &cs, 1_200), Some(EntityId(1)));

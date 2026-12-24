@@ -32,7 +32,8 @@ pub const MANIFEST_IMPORTS: &[(&str, &[&str])] = &[
             "common_dialog_window",
         ],
     ),
-    ("bwaui_dialog.swf",
+    (
+        "bwaui_dialog.swf",
         &[
             "DefaultDialog",
             "ErrorDialog",
@@ -160,13 +161,7 @@ pub fn build_widget_manifest_swf() -> Vec<u8> {
 
 fn write_rect_550x400(out: &mut Vec<u8>) {
     // nbits = 15 (0b01111), xmin = 0, xmax = 11000, ymin = 0, ymax = 8000.
-    let fields: [(u32, u8); 5] = [
-        (15, 5),
-        (0, 15),
-        (11000, 15),
-        (0, 15),
-        (8000, 15),
-    ];
+    let fields: [(u32, u8); 5] = [(15, 5), (0, 15), (11000, 15), (0, 15), (8000, 15)];
     let mut bit_buf: u64 = 0;
     let mut bit_count: u8 = 0;
     for (val, width) in fields {

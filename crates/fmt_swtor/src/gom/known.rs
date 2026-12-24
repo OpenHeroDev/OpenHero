@@ -312,9 +312,7 @@ impl Ability {
                 (Some("modal_group"), Value::Int(v) | Value::Enum(v)) if *v != 0 => {
                     a.modal_group = Some(*v)
                 }
-                (Some("line_of_sight_checked"), Value::Bool(v)) => {
-                    a.line_of_sight_checked = *v
-                }
+                (Some("line_of_sight_checked"), Value::Bool(v)) => a.line_of_sight_checked = *v,
                 (Some("uses_spell_pushback"), Value::Bool(v)) => a.uses_spell_pushback = *v,
                 (Some("has_shared_cooldown"), Value::Bool(v)) => a.has_shared_cooldown = *v,
                 (Some("target_arc"), Value::Float(v)) => a.target_arc_degrees = Some(*v),
@@ -5105,7 +5103,10 @@ mod combat_movement_tests {
                         Value::Object(vec![
                             fl(GM_REGION_Y, Value::Int(-470)),
                             fl(GM_REGION_ZOOM, Value::Int(130)),
-                            fl(GM_REGION_CLIP, Value::Str("mc_regionDistantOuterRim".into())),
+                            fl(
+                                GM_REGION_CLIP,
+                                Value::Str("mc_regionDistantOuterRim".into()),
+                            ),
                         ]),
                     )]),
                 ),

@@ -68,7 +68,6 @@ pub(crate) fn ask_at_start(mut commands: Commands) {
 /// Hidden studio room origin, far below any area geometry so the creator
 /// camera and backdrop are never occluded or tinted by the world.
 
-
 #[derive(Component)]
 pub(crate) struct CreatorStudio;
 

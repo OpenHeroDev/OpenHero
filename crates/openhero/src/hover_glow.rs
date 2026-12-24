@@ -219,30 +219,29 @@ fn mark(
             .iter()
             .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
             .map(|(e, _, _)| {
-                let kind = if game.rig.mode == play::camera::Mode::Action
-                    && game.soft.focus == Some(id)
-                {
-                    HoverKind::TargetFocus
-                } else if game.focus_target == Some(id) {
-                    HoverKind::Focus
-                } else if let Some(u) = game.world.unit(id) {
-                    if u.hostile {
-                        let passive = game
-                            .foe_spawners
-                            .get(&id)
-                            .and_then(|(spn, _)| game.npc_attitudes.get(spn))
-                            .is_some_and(|&(_, aggressive)| !aggressive);
-                        if passive {
-                            HoverKind::Neutral
+                let kind =
+                    if game.rig.mode == play::camera::Mode::Action && game.soft.focus == Some(id) {
+                        HoverKind::TargetFocus
+                    } else if game.focus_target == Some(id) {
+                        HoverKind::Focus
+                    } else if let Some(u) = game.world.unit(id) {
+                        if u.hostile {
+                            let passive = game
+                                .foe_spawners
+                                .get(&id)
+                                .and_then(|(spn, _)| game.npc_attitudes.get(spn))
+                                .is_some_and(|&(_, aggressive)| !aggressive);
+                            if passive {
+                                HoverKind::Neutral
+                            } else {
+                                HoverKind::Hostile
+                            }
                         } else {
-                            HoverKind::Hostile
+                            HoverKind::Friendly
                         }
                     } else {
-                        HoverKind::Friendly
-                    }
-                } else {
-                    HoverKind::Interactable
-                };
+                        HoverKind::Interactable
+                    };
                 (e, kind)
             }),
         Some(Pick::Npc(i)) => game.npcs.get(i).and_then(|npc| {
@@ -255,7 +254,14 @@ fn mark(
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(e, _)| {
                     let foe = crate::combat_input::is_unarmed_foe(&game, npc);
-                    (e, if foe { HoverKind::Hostile } else { HoverKind::Friendly })
+                    (
+                        e,
+                        if foe {
+                            HoverKind::Hostile
+                        } else {
+                            HoverKind::Friendly
+                        },
+                    )
                 })
         }),
         _ => None,
@@ -276,7 +282,9 @@ fn mark(
     let root = picked.map(|(e, _)| e);
     if let Some((_, kind)) = picked {
         let want = rim_color(kind);
-        if materials.get(&glow.material).is_some_and(|m| m.color != want)
+        if materials
+            .get(&glow.material)
+            .is_some_and(|m| m.color != want)
             && let Some(mut mat) = materials.get_mut(&glow.material)
         {
             mat.color = want;

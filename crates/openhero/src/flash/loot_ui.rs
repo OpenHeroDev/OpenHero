@@ -99,7 +99,9 @@ fn loot_target_name(g: &crate::Game, loot: &CorpseLoot, id: EntityId) -> String 
         .or_else(|| {
             loot.chests
                 .get(&id)
-                .and_then(|interactable_id| g.interactables.iter().find(|i| i.id == *interactable_id))
+                .and_then(|interactable_id| {
+                    g.interactables.iter().find(|i| i.id == *interactable_id)
+                })
                 .map(|i| i.name.clone())
         })
         .unwrap_or_else(|| format!("#{}", id.0))
@@ -112,13 +114,18 @@ fn loot_target_position(g: &crate::Game, loot: &CorpseLoot, id: EntityId) -> Opt
         .or_else(|| {
             loot.chests
                 .get(&id)
-                .and_then(|interactable_id| g.interactables.iter().find(|i| i.id == *interactable_id))
+                .and_then(|interactable_id| {
+                    g.interactables.iter().find(|i| i.id == *interactable_id)
+                })
                 .map(|i| Vec3::from(i.position))
         })
 }
 
 fn is_loot_target_far(g: &crate::Game, loot: &CorpseLoot, id: EntityId) -> bool {
-    match (loot_target_position(g, loot, id), g.world.unit(crate::PLAYER)) {
+    match (
+        loot_target_position(g, loot, id),
+        g.world.unit(crate::PLAYER),
+    ) {
         (Some(target_pos), Some(p)) => {
             target_pos.distance(crate::to_bevy(p.position)) > KEEP_OPEN_M
         }
@@ -313,7 +320,12 @@ pub(super) fn sync(
             for (slot, (source_corpse, h)) in held.iter().enumerate() {
                 let id = loot_item_id(corpse, slot);
                 let item = entry(h, id, &mut info);
-                if g.world.units.iter().filter(|u| u.party != 0 && u.alive()).count() > 1
+                if g.world
+                    .units
+                    .iter()
+                    .filter(|u| u.party != 0 && u.alive())
+                    .count()
+                    > 1
                     && crate::loot::requires_group_roll(&loot, 2, h)
                 {
                     let participants = vec![(crate::PLAYER, "Player".into())];

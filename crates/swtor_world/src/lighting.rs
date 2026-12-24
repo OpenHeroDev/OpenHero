@@ -439,12 +439,34 @@ impl CloudScroll {
             }
         };
         let speeds = [
-            f64::from(s.u_speed) + swing(tex_t, s.ping_pong_speed[0], self.texture_sign, self.texture_phase),
-            f64::from(s.v_speed) + swing(tex_t, s.ping_pong_speed[1], self.texture_sign, self.texture_phase),
+            f64::from(s.u_speed)
+                + swing(
+                    tex_t,
+                    s.ping_pong_speed[0],
+                    self.texture_sign,
+                    self.texture_phase,
+                ),
+            f64::from(s.v_speed)
+                + swing(
+                    tex_t,
+                    s.ping_pong_speed[1],
+                    self.texture_sign,
+                    self.texture_phase,
+                ),
             f64::from(s.mask_u_speed)
-                + swing(mask_t, s.mask_ping_pong_speed[0], self.mask_sign, self.mask_phase),
+                + swing(
+                    mask_t,
+                    s.mask_ping_pong_speed[0],
+                    self.mask_sign,
+                    self.mask_phase,
+                ),
             f64::from(s.mask_v_speed)
-                + swing(mask_t, s.mask_ping_pong_speed[1], self.mask_sign, self.mask_phase),
+                + swing(
+                    mask_t,
+                    s.mask_ping_pong_speed[1],
+                    self.mask_sign,
+                    self.mask_phase,
+                ),
         ];
         let tiles = [s.tile_rate, s.tile_rate, s.mask_tile_rate, s.mask_tile_rate];
         for i in 0..4 {
@@ -774,8 +796,7 @@ impl Lamp {
             return None;
         }
         let position = instance.position()?.map(|value| value * GR2_TO_METRES);
-        let range_he = f32_prop(instance, LAMP_RANGE)
-            .filter(|r| r.is_finite() && *r > 0.01);
+        let range_he = f32_prop(instance, LAMP_RANGE).filter(|r| r.is_finite() && *r > 0.01);
         let scale = instance
             .scale()
             .filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
@@ -933,10 +954,11 @@ impl Lamp {
         named: &dyn Fn(&str) -> Option<LampValue<'a>>,
     ) -> Lamp {
         let float = |name: &str| named(name).and_then(LampValue::float);
-        let flag = |name: &str, default: bool| named(name).and_then(LampValue::flag).unwrap_or(default);
+        let flag =
+            |name: &str, default: bool| named(name).and_then(LampValue::flag).unwrap_or(default);
         let range = float("Range").filter(|r| r.is_finite() && *r > 0.01);
-        let scale = scale
-            .filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
+        let scale =
+            scale.filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
         let (half_extents, range) = lamp_reach(scale, range);
         let light_type = match named("LightType") {
             Some(LampValue::Text(t)) => LightType::from_str_name(t),
@@ -948,7 +970,9 @@ impl Lamp {
             position,
             range,
             half_extents,
-            colour: named("Color").and_then(LampValue::colour).unwrap_or([1.0; 3]),
+            colour: named("Color")
+                .and_then(LampValue::colour)
+                .unwrap_or([1.0; 3]),
             intensity: float("Intensity").unwrap_or(1.0),
             profile: named("RampMap").and_then(LampValue::text),
             falloff: named("Falloff").and_then(LampValue::text),
@@ -963,7 +987,9 @@ impl Lamp {
                 .map(|v| v.clamp(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2)),
             shadow_dead_zone: 0.01,
             shadow_depth_bias_modifier: 0.0,
-            source_offset: float("SourceOffset").filter(|v| v.is_finite()).unwrap_or(0.0),
+            source_offset: float("SourceOffset")
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0),
             casts_shadows: flag("CastsShadows", false),
             restrict_to_room: flag("RestrictToRoom", false),
             reflect: false,
@@ -1167,10 +1193,7 @@ pub fn ramp_2d(files: &dyn Files, name: &str) -> Result<[Vec<[f32; 3]>; 2], Stri
 
 /// Decodes a 2D lighting texture (scrolling cloud map, cloud mask, or
 /// `lightIlluminationMap` gobo) into `(width, height, rgba8)` pixels.
-pub fn light_texture_rgba(
-    files: &dyn Files,
-    name: &str,
-) -> Result<(u32, u32, Vec<u8>), String> {
+pub fn light_texture_rgba(files: &dyn Files, name: &str) -> Result<(u32, u32, Vec<u8>), String> {
     let path = art_texture(name);
     let bytes = files
         .read(&path)
@@ -1594,15 +1617,18 @@ pub fn room_portal_quads_from(parsed: &crate::areas::ParsedArea) -> Vec<RoomPort
             let half_u = 0.5 * scale[0].abs() * GR2_TO_METRES;
             let half_v = 0.5 * scale[2].abs() * GR2_TO_METRES;
             let axis_u = norm3(
-                turn.rotate(fmt_swtor::math::V3::new(1.0, 0.0, 0.0)).to_array(),
+                turn.rotate(fmt_swtor::math::V3::new(1.0, 0.0, 0.0))
+                    .to_array(),
                 [1.0, 0.0, 0.0],
             );
             let axis_v = norm3(
-                turn.rotate(fmt_swtor::math::V3::new(0.0, 0.0, 1.0)).to_array(),
+                turn.rotate(fmt_swtor::math::V3::new(0.0, 0.0, 1.0))
+                    .to_array(),
                 [0.0, 0.0, 1.0],
             );
             let normal = norm3(
-                turn.rotate(fmt_swtor::math::V3::new(0.0, 1.0, 0.0)).to_array(),
+                turn.rotate(fmt_swtor::math::V3::new(0.0, 1.0, 0.0))
+                    .to_array(),
                 [0.0, 1.0, 0.0],
             );
             let local_corners = [
@@ -2937,7 +2963,13 @@ mod tests {
         assert!(!place_not_sky(&parsed, &zones, "skyscene_space"));
     }
 
-    fn make_vertical_portal(from: &str, to: &str, center: [f32; 3], half_w: f32, half_h: f32) -> RoomPortal {
+    fn make_vertical_portal(
+        from: &str,
+        to: &str,
+        center: [f32; 3],
+        half_w: f32,
+        half_h: f32,
+    ) -> RoomPortal {
         let corners = [
             [center[0] - half_w, center[1] - half_h, center[2]],
             [center[0] + half_w, center[1] - half_h, center[2]],
@@ -2958,7 +2990,13 @@ mod tests {
 
     #[test]
     fn portal_crossed_switches_only_through_doorway_bounds() {
-        let portals = vec![make_vertical_portal("room_a", "room_b", [0.0, 1.5, -10.0], 2.0, 2.0)];
+        let portals = vec![make_vertical_portal(
+            "room_a",
+            "room_b",
+            [0.0, 1.5, -10.0],
+            2.0,
+            2.0,
+        )];
         let outdoor = std::collections::HashSet::new();
         let indoor = std::collections::HashSet::from(["room_a".to_string(), "room_b".to_string()]);
 
@@ -3008,7 +3046,11 @@ mod tests {
     fn test_view_proj(eye: [f32; 3], target: [f32; 3]) -> [[f32; 4]; 4] {
         let f = norm3(sub3(target, eye), [0.0, 0.0, -1.0]);
         let r = norm3(
-            [f[1] * 0.0 - f[2] * 1.0, f[2] * 0.0 - f[0] * 0.0, f[0] * 1.0 - f[1] * 0.0],
+            [
+                f[1] * 0.0 - f[2] * 1.0,
+                f[2] * 0.0 - f[0] * 0.0,
+                f[0] * 1.0 - f[1] * 0.0,
+            ],
             [1.0, 0.0, 0.0],
         );
         let u = [
@@ -3047,16 +3089,13 @@ mod tests {
         let outdoor = std::collections::HashSet::new();
         let eye = [0.0_f32, 1.0, 0.0];
         let forward_proj = test_view_proj(eye, [0.0, 1.0, -10.0]);
-        let visible = visible_rooms_through_portals(
-            "r0",
-            false,
-            &outdoor,
-            eye,
-            forward_proj,
-            &portals,
-        );
+        let visible =
+            visible_rooms_through_portals("r0", false, &outdoor, eye, forward_proj, &portals);
         for r in ["r0", "r1", "r2", "r3", "r4"] {
-            assert!(visible.contains(r), "{r} should be visible through 4-hop corridor");
+            assert!(
+                visible.contains(r),
+                "{r} should be visible through 4-hop corridor"
+            );
         }
         assert!(
             !visible.contains("side_room"),
@@ -3065,14 +3104,8 @@ mod tests {
 
         // Looking away (+Z) sees only r0.
         let backward_proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
-        let away = visible_rooms_through_portals(
-            "r0",
-            false,
-            &outdoor,
-            eye,
-            backward_proj,
-            &portals,
-        );
+        let away =
+            visible_rooms_through_portals("r0", false, &outdoor, eye, backward_proj, &portals);
         assert_eq!(away.len(), 1);
         assert!(away.contains("r0"));
     }
@@ -3087,9 +3120,14 @@ mod tests {
             return Ok(());
         };
         let quads = room_portal_quads_from(&parsed);
-        assert!(!quads.is_empty(), "Tython should have \\engine\\portal.p quads");
         assert!(
-            quads.iter().any(|p| p.from == "gnarls_retreat_int_a" || p.to == "gnarls_retreat_int_a"),
+            !quads.is_empty(),
+            "Tython should have \\engine\\portal.p quads"
+        );
+        assert!(
+            quads
+                .iter()
+                .any(|p| p.from == "gnarls_retreat_int_a" || p.to == "gnarls_retreat_int_a"),
             "gnarls_retreat_int_a should be connected by a portal quad"
         );
         let min_w = quads
@@ -3116,7 +3154,8 @@ mod tests {
             make_vertical_portal("cockpit", "commons", [0.0, 17.4, -34.204], 1.5, 2.2),
         ];
         let outdoor = std::collections::HashSet::new();
-        let indoor = std::collections::HashSet::from(["commons".to_string(), "cockpit".to_string()]);
+        let indoor =
+            std::collections::HashSet::from(["commons".to_string(), "cockpit".to_string()]);
 
         // Walking from commons toward cockpit: crossing cockpit->commons at -34.204 stays in commons.
         let mut room = "commons";
@@ -3125,11 +3164,16 @@ mod tests {
             ([0.0, 16.0, -34.5], [0.0, 16.0, -35.0]),
             ([0.0, 16.0, -35.0], [0.0, 16.0, -36.5]),
         ] {
-            if let Some(next) = portal_crossed(&portals, room, false, &outdoor, &indoor, step.0, step.1) {
+            if let Some(next) =
+                portal_crossed(&portals, room, false, &outdoor, &indoor, step.0, step.1)
+            {
                 room = next;
             }
         }
-        assert_eq!(room, "cockpit", "should switch once into cockpit and stay there");
+        assert_eq!(
+            room, "cockpit",
+            "should switch once into cockpit and stay there"
+        );
 
         // Walking back from cockpit toward commons: crossing commons->cockpit at -34.798 stays in cockpit,
         // then crossing cockpit->commons at -34.204 switches back to commons.
@@ -3137,7 +3181,9 @@ mod tests {
             ([0.0, 16.0, -36.5], [0.0, 16.0, -34.5]),
             ([0.0, 16.0, -34.5], [0.0, 16.0, -33.0]),
         ] {
-            if let Some(next) = portal_crossed(&portals, room, false, &outdoor, &indoor, step.0, step.1) {
+            if let Some(next) =
+                portal_crossed(&portals, room, false, &outdoor, &indoor, step.0, step.1)
+            {
                 room = next;
             }
         }

@@ -486,8 +486,6 @@ pub fn swap_player_model(
     );
 }
 
-
-
 pub fn handle_open_picker(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -745,7 +743,11 @@ pub fn switch_to_bounty_hunter(
         spawn: None,
     };
     commands.queue(move |world: &mut bevy::ecs::world::World| {
-        viewer_area::area_switch::switch_area(world, choice, Some("the bounty hunter's ship".into()));
+        viewer_area::area_switch::switch_area(
+            world,
+            choice,
+            Some("the bounty hunter's ship".into()),
+        );
     });
     true
 }
@@ -815,7 +817,9 @@ pub fn is_fought(posts: &std::collections::HashMap<&str, Vec<[i32; 3]>>, n: &Npc
 pub fn is_unarmed_foe(g: &Game, n: &Npc) -> bool {
     n.conversation.is_none()
         && n.vendor_packages.is_empty()
-        && g.npc_attitudes.get(&n.record).is_some_and(|(hostile, _)| *hostile)
+        && g.npc_attitudes
+            .get(&n.record)
+            .is_some_and(|(hostile, _)| *hostile)
 }
 
 /// The nearest conversational spawner anchor within interaction reach.
@@ -925,7 +929,8 @@ pub fn harvest_gathering_node(
     }
 
     if let Some(dir) = settings_dir {
-        let mut state = swtor_story::crafting::CraftingState::load(dir, char_id).unwrap_or_default();
+        let mut state =
+            swtor_story::crafting::CraftingState::load(dir, char_id).unwrap_or_default();
         let next_lvl = state.increment_skill(skill);
         let _ = state.save(dir, char_id);
         g.log.push(format!(
@@ -1064,8 +1069,7 @@ fn set_door_colliders_active(
     }
     if let Some(extras) = door_colliders.and_then(|m| m.0.get(&item.id)) {
         for &col_idx in extras {
-            std::sync::Arc::make_mut(&mut walk.collision)
-                .set_instance_active(col_idx, item.closed);
+            std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
         }
     }
 }
@@ -1190,7 +1194,13 @@ fn use_near_object(
     };
     if let (Some(install), Some(catalog)) = (shared_install, shared_catalog) {
         let area_id = current_area_id();
-        (openhero_state::hooks().run_on_interact)(&record, &area_id, &install.0, &catalog.0, Some(pos));
+        (openhero_state::hooks().run_on_interact)(
+            &record,
+            &area_id,
+            &install.0,
+            &catalog.0,
+            Some(pos),
+        );
     }
     if channel_ms > 0 {
         g.interact_channel = Some(play::interact::InteractChannel::start(
@@ -1680,8 +1690,6 @@ pub enum Pick {
 
 pub use openhero_state::QuestIndex;
 
-
-
 /// One death or interaction applied to the player's quest log, with a line
 /// for each task finished, step reached or mission completed.
 pub fn tick_missions(
@@ -1699,8 +1707,8 @@ pub fn tick_missions(
         // The saved log lives beside the settings, as it does for a
         // conversation, and is read here when no conversation opened first.
         if g.world.quests.is_empty()
-            && let Some(text) =
-            (openhero_state::hooks().quests_path)().and_then(|p| std::fs::read_to_string(p).ok())
+            && let Some(text) = (openhero_state::hooks().quests_path)()
+                .and_then(|p| std::fs::read_to_string(p).ok())
         {
             let (log, bad) = sim::quests::Log::from_text(&text);
             g.world.quests = log;
@@ -1781,7 +1789,11 @@ pub struct CombatHydraState {
     cleared_encounters: std::collections::HashSet<EncounterKey>,
 }
 
-fn actor_context_for_unit(g: &Game, who: EntityId, instigator: Option<&str>) -> viewer_area::hydra_runner::ActorContext {
+fn actor_context_for_unit(
+    g: &Game,
+    who: EntityId,
+    instigator: Option<&str>,
+) -> viewer_area::hydra_runner::ActorContext {
     let self_actor = g
         .foe_spawners
         .get(&who)
@@ -1991,17 +2003,14 @@ pub fn encounter_has_remaining_members(
     if enc_fqn.is_none() && aggro_group.is_none() {
         return false;
     }
-    if g.world
-        .units
-        .iter()
-        .any(|u| u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group))
-    {
+    if g.world.units.iter().any(|u| {
+        u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group)
+    }) {
         return true;
     }
-    if g.phased_units
-        .iter()
-        .any(|u| u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group))
-    {
+    if g.phased_units.iter().any(|u| {
+        u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group)
+    }) {
         return true;
     }
     let groups = pending_enemies.map(|pe| &pe.encounter_groups);
@@ -2213,14 +2222,13 @@ pub fn interact(
                                 );
                             }
                             if channel_ms > 0 {
-                                game.interact_channel = Some(
-                                    play::interact::InteractChannel::start(
+                                game.interact_channel =
+                                    Some(play::interact::InteractChannel::start(
                                         id,
                                         game.world.now,
                                         channel_ms,
                                         player_pos,
-                                    ),
-                                );
+                                    ));
                                 game.log.push(format!("activating {name}..."));
                                 info!("interact: using {name} for {channel_ms} ms");
                             } else if kind == play::interact::InteractableKind::Door {
@@ -2246,7 +2254,13 @@ pub fn interact(
         let picked = game.picked_npc.and_then(|i| game.npcs.get(i));
         let droid = near_taxi_droid(&game)
             .filter(|d| picked.is_some_and(|p| p.record == d.record) || near_npc(&game).is_none())
-            .map(|d| (to_bevy(d.position).to_array(), d.name.clone(), d.record.clone()));
+            .map(|d| {
+                (
+                    to_bevy(d.position).to_array(),
+                    d.name.clone(),
+                    d.record.clone(),
+                )
+            });
         if let Some((at, name, record)) = droid {
             if let (Some(install), Some(catalog)) =
                 (shared_install.as_deref(), shared_catalog.as_deref())
@@ -2289,8 +2303,7 @@ pub fn interact(
         return;
     };
     // Fire `On Interact` on the NPC's Hydra script when interacted with.
-    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
-    {
+    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();
         let ctx = viewer_area::hydra_runner::ActorContext {
             self_actor: Some(npc.record.clone()),
@@ -2339,8 +2352,7 @@ pub fn interact(
         }
     }
     // Fire `On Converse` immediately before dialogue begins (spec §4.2).
-    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
-    {
+    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();
         let ctx = viewer_area::hydra_runner::ActorContext {
             self_actor: Some(npc.record.clone()),
@@ -2470,12 +2482,10 @@ impl play::bar::UmbrellaContext for SimUmbrellaCtx<'_> {
         let target = self.world.unit(PLAYER).and_then(|u| u.target);
         !matches!(
             self.world.check(PLAYER, ability, target),
-            Err(
-                Refusal::OutOfRange
-                    | Refusal::TooClose
-                    | Refusal::OutOfArc
-                    | Refusal::NoLineOfSight
-            )
+            Err(Refusal::OutOfRange
+                | Refusal::TooClose
+                | Refusal::OutOfArc
+                | Refusal::NoLineOfSight)
         )
     }
 
@@ -2600,10 +2610,8 @@ pub fn act(g: &mut Game, f: &Frame) {
                     // ESO gamepad chord: LeftBumper (slot 3) + RightBumper (slot 4)
                     // fires the 6th Ultimate/Signature slot (local slot 5).
                     let lb_rb_chord = f.last_device == Device::Gamepad
-                        && ((slot == 3
-                            && f.held.contains(&Action::Slot { bar: 0, slot: 4 }))
-                            || (slot == 4
-                                && f.held.contains(&Action::Slot { bar: 0, slot: 3 })));
+                        && ((slot == 3 && f.held.contains(&Action::Slot { bar: 0, slot: 4 }))
+                            || (slot == 4 && f.held.contains(&Action::Slot { bar: 0, slot: 3 })));
                     let local_slot = if lb_rb_chord { 5 } else { slot as usize };
                     g.bar_keys.push((local_slot as u8 + 1, true));
                     let ctx = SimUmbrellaCtx { world: &g.world };
@@ -3153,10 +3161,7 @@ pub fn fire(g: &mut Game, p: Press) {
         Press::Rotation => g.rotation.next(&g.world.view(PLAYER)),
     };
     let Some(ability) = ability else { return };
-    let ground = g
-        .world
-        .ability(ability)
-        .is_some_and(is_ground_ability);
+    let ground = g.world.ability(ability).is_some_and(is_ground_ability);
     if ground {
         let now = g.world.now;
         // Action Mode QuickCastGround:
@@ -3179,9 +3184,9 @@ pub fn fire(g: &mut Game, p: Press) {
             });
             return;
         }
-        let double = g.ground_last_press.is_some_and(|(a, t)| {
-            a == ability && now.saturating_sub(t) <= 450
-        });
+        let double = g
+            .ground_last_press
+            .is_some_and(|(a, t)| a == ability && now.saturating_sub(t) <= 450);
         g.ground_last_press = Some((ability, now));
         if double
             && let Some(t) = g
@@ -3295,10 +3300,10 @@ pub fn ground_aim(
         .and_then(|p| *p)
         .map(|f| f * Vec2::new(window.width(), window.height()));
     let cursor = scripted
-        .or_else(|| (!g.rig.cursor_free && g.rig.mode == Mode::Action).then_some(Vec2::new(
-            window.width() * 0.5,
-            window.height() * 0.5,
-        )))
+        .or_else(|| {
+            (!g.rig.cursor_free && g.rig.mode == Mode::Action)
+                .then_some(Vec2::new(window.width() * 0.5, window.height() * 0.5))
+        })
         .or_else(|| window.cursor_position());
     let Some(cursor) = cursor else { return };
     let Ok(ray) = camera.viewport_to_world(at, cursor) else {
@@ -3310,17 +3315,18 @@ pub fn ground_aim(
     // When tracking live reticle floor for `QuickCastGround::On` (no armed
     // ability), keep the floor point unclamped up to 35 m so `fire()` clamps
     // to the actual ground ability's `[min_range, max_range]`.
-    let (min_m, max_m) = armed_ability
-        .and_then(|ab| g.world.ability(ab))
-        .map_or((0.0, 35.0), |d| {
-            let min_r = (d.min_range.max(0) as f32) / 100.0;
-            let max_r = if d.range > 0 {
-                d.range as f32 / 100.0
-            } else {
-                35.0
-            };
-            (min_r, max_r.max(min_r))
-        });
+    let (min_m, max_m) =
+        armed_ability
+            .and_then(|ab| g.world.ability(ab))
+            .map_or((0.0, 35.0), |d| {
+                let min_r = (d.min_range.max(0) as f32) / 100.0;
+                let max_r = if d.range > 0 {
+                    d.range as f32 / 100.0
+                } else {
+                    35.0
+                };
+                (min_r, max_r.max(min_r))
+            });
     // Intersect the floor plane when looking downward; if aiming at the sky or
     // past max_range, project along the horizontal look ray at max_range and
     // snap to the nearest walkable floor height via `walk.collision.floor_y_near`.
@@ -3588,18 +3594,17 @@ fn use_animation(
         (Some(_), Some(_)) | (None, None) => {}
         (None, Some(id)) => {
             *using = None;
-            asks.0.push((PLAYER, driven::Ask::Stop, driven::Wait::Seconds(0.0)));
+            asks.0
+                .push((PLAYER, driven::Ask::Stop, driven::Wait::Seconds(0.0)));
             fx_stops.0.push((PLAYER, Some(id)));
         }
         (Some((at, ability)), None) => {
             if let Some(me) = g.world.unit(PLAYER) {
                 let to = |p: [i32; 3]| p.map(|v| v as f32);
-                g.facing = targeting::face_yaw(
-                    to(me.position),
-                    viewer::from_bevy(Vec3::from(*at)),
-                );
+                g.facing = targeting::face_yaw(to(me.position), viewer::from_bevy(Vec3::from(*at)));
             }
-            let (Some((record_id, name)), Some(install), Some(catalog)) = (ability, install, catalog)
+            let (Some((record_id, name)), Some(install), Some(catalog)) =
+                (ability, install, catalog)
             else {
                 return;
             };
@@ -3614,8 +3619,11 @@ fn use_animation(
                 .unwrap_or(false);
             if first {
                 let table = TABLE.get_or_init(|| {
-                    swtor_combat_data::actions::table(&install.0, swtor_combat_data::actions::HUMANOID_ACTIONS)
-                        .ok()
+                    swtor_combat_data::actions::table(
+                        &install.0,
+                        swtor_combat_data::actions::HUMANOID_ACTIONS,
+                    )
+                    .ok()
                 });
                 let source = swtor_world::catalog::InstallSource {
                     catalog: &catalog.0,
@@ -3830,18 +3838,17 @@ fn apply_kolto_fallback_heal(
     ability: play::AbilityId,
     abl_record: &str,
 ) -> bool {
-    let Some(me) = world
-        .units
-        .iter_mut()
-        .find(|u| u.id == PLAYER && u.alive())
-    else {
+    let Some(me) = world.units.iter_mut().find(|u| u.id == PLAYER && u.alive()) else {
         return false;
     };
     let before = me.hp;
     let heal_points = (me.max_hp / 2).max(100);
     me.hp = (me.hp + heal_points).min(me.max_hp);
     let amount = me.hp - before;
-    crate::armory::remember_name(ability, swtor_combat_data::arsenal::display_name(abl_record));
+    crate::armory::remember_name(
+        ability,
+        swtor_combat_data::arsenal::display_name(abl_record),
+    );
     world.events.push(Event::Healed {
         by: PLAYER,
         on: PLAYER,
@@ -3880,7 +3887,9 @@ fn resolve_hydra_ability_actors(
         }
         let spn_match = g.foe_spawners.get(&u.id).is_some_and(|(spn, enc)| {
             spn.eq_ignore_ascii_case(wanted)
-                || enc.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(wanted))
+                || enc
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(wanted))
         });
         let rec_match = g
             .foe_records
@@ -3923,14 +3932,9 @@ fn execute_hydra_ability_request(
     let (Some(install), Some(catalog), Some(armory)) = (install, catalog, armory) else {
         return;
     };
-    let Some(def) = resolve_ability_def(
-        cache,
-        install,
-        catalog,
-        armory,
-        abl_record,
-        g.player_level,
-    ) else {
+    let Some(def) =
+        resolve_ability_def(cache, install, catalog, armory, abl_record, g.player_level)
+    else {
         if abl_record.to_ascii_lowercase().contains("kolto") {
             apply_kolto_fallback_heal(
                 &mut g.world,
@@ -3957,7 +3961,9 @@ fn execute_hydra_ability_request(
                         .iter()
                         .find(|n| {
                             viewer_area::hydra_runner::actors::target_matches(&n.record, target_rec)
-                                || viewer_area::hydra_runner::actors::target_matches(&n.name, target_rec)
+                                || viewer_area::hydra_runner::actors::target_matches(
+                                    &n.name, target_rec,
+                                )
                         })
                         .map(|n| viewer::to_bevy(n.position))
                 });
@@ -4073,8 +4079,7 @@ impl sim::route::Routes for CollisionRoutes {
             done.remove(&who);
         }
         self.results.running.fetch_add(1, Ordering::Relaxed);
-        let (collision, body, results) =
-            (self.collision.clone(), self.body, self.results.clone());
+        let (collision, body, results) = (self.collision.clone(), self.body, self.results.clone());
         bevy::tasks::AsyncComputeTaskPool::get()
             .spawn(async move {
                 let way = collision.upgrade().and_then(|c| {
@@ -4152,10 +4157,12 @@ pub fn step(
         Local<ResolvedAbilityCache>,
         Local<usize>,
         Local<u64>,
-        Local<std::collections::HashMap<
-            (play::AbilityId, EntityId, EntityId),
-            (Vec<play::AbilityId>, play::AbilityId),
-        >>,
+        Local<
+            std::collections::HashMap<
+                (play::AbilityId, EntityId, EntityId),
+                (Vec<play::AbilityId>, play::AbilityId),
+            >,
+        >,
         Local<GatheringRuntime>,
     ),
 ) {
@@ -4347,11 +4354,8 @@ pub fn step(
             );
         }
     }
-    g.world.sight = (!walk.collision.is_empty()).then(|| {
-        sim::SightHook::new(CollisionSight(std::sync::Arc::downgrade(
-            &walk.collision,
-        )))
-    });
+    g.world.sight = (!walk.collision.is_empty())
+        .then(|| sim::SightHook::new(CollisionSight(std::sync::Arc::downgrade(&walk.collision))));
     static ROUTES: std::sync::OnceLock<std::sync::Arc<RouteResults>> = std::sync::OnceLock::new();
     g.world.routes = (!walk.collision.is_empty()).then(|| {
         sim::route::RouteHook::new(CollisionRoutes {
@@ -4389,7 +4393,10 @@ pub fn step(
                 }
                 walk.step_with_cast_state(delta, time.delta_secs(), casting_or_channeling);
                 if std::env::var_os("OPENHERO_WALK_LOG").is_some() && delta.length() > 0.0001 {
-                    info!("walklog sim {here:?} feet {:?} delta {delta:?}", walk.motion.feet);
+                    info!(
+                        "walklog sim {here:?} feet {:?} delta {delta:?}",
+                        walk.motion.feet
+                    );
                 }
                 if walk.motion.unstuck_triggered {
                     walk.motion.velocity_y = 0.0;
@@ -4487,8 +4494,10 @@ pub fn step(
         }
         if mailbox {
             let settings_dir = ::input::settings_dir();
-            let char_id = (openhero_state::hooks().current_toon)()
-                .map_or_else(|| swtor_story::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+            let char_id = (openhero_state::hooks().current_toon)().map_or_else(
+                || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
+                |id| id.to_string(),
+            );
             interact_mailbox(
                 g,
                 settings_dir.as_deref(),
@@ -4520,15 +4529,16 @@ pub fn step(
             {
                 gathering.item_catalog =
                     swtor_story::item_catalog::ItemCatalog::load_or_build_default(
-                        &install.0,
-                        "default",
+                        &install.0, "default",
                     )
                     .ok();
             }
             let item_catalog = gathering.item_catalog.take().unwrap_or_default();
             let settings_dir = ::input::settings_dir();
-            let char_id = (openhero_state::hooks().current_toon)()
-                .map_or_else(|| swtor_story::save::DEFAULT_CHAR_ID.to_string(), |id| id.to_string());
+            let char_id = (openhero_state::hooks().current_toon)().map_or_else(
+                || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
+                |id| id.to_string(),
+            );
             harvest_gathering_node(
                 g,
                 &mut gathering,
@@ -4551,98 +4561,97 @@ pub fn step(
             );
         } else {
             if chest {
-            if let (Some(install), Some(catalog)) =
-                (shared_install.as_deref(), shared_catalog.as_deref())
-                && let Some(script_fqn) = hydra_script_ref_on(
-                    &install.0,
-                    &catalog.0,
-                    &record,
-                    swtor_world::catalog::PLACEABLE_PROGRAM,
-                )
-                && let Some(script) =
-                    viewer_area::hydra_runner::script_named(&install.0, &catalog.0, &script_fqn)
-                && script.event_named("On Loot").is_some()
-            {
-                viewer_area::hydra_runner::enqueue_custom(&script_fqn, "On Loot", area_id, false);
-            }
-            g.loot_request = Some(crate::loot::chest_entity_id(id));
-        }
-        // An object whose record names a script runs its "On Use": a
-        // conversation it plays counts the use when it ends, so the
-        // mission moves with the scene (the council door's scene).
-        let scripted = (!destroys || door)
-            && match (
-                index.loaded(),
-                shared_install.as_deref(),
-                shared_catalog.as_deref(),
-            ) {
-                (Some(missions), Some(install), Some(catalog)) => {
-                    (openhero_state::hooks().run_on_use)(
-                        g,
-                        &record,
-                        area_id,
-                        missions,
+                if let (Some(install), Some(catalog)) =
+                    (shared_install.as_deref(), shared_catalog.as_deref())
+                    && let Some(script_fqn) = hydra_script_ref_on(
                         &install.0,
                         &catalog.0,
+                        &record,
+                        swtor_world::catalog::PLACEABLE_PROGRAM,
                     )
+                    && let Some(script) =
+                        viewer_area::hydra_runner::script_named(&install.0, &catalog.0, &script_fqn)
+                    && script.event_named("On Loot").is_some()
+                {
+                    viewer_area::hydra_runner::enqueue_custom(
+                        &script_fqn,
+                        "On Loot",
+                        area_id,
+                        false,
+                    );
                 }
-                _ => false,
-            };
-        if scripted {
-            // Counted as the conversation ends.
-        } else if destroys && !door && !chest {
-            g.interactables[n].restricted = true;
-            g.destroyed_objects.insert(id);
-            g.destroyed_spots.push(at);
-        }
-        if kolto {
-            // Single-use Kolto healing stations are consumed once activated,
-            // while normal non-Kolto terminals remain reusable.
-            g.interactables[n].restricted = true;
-        }
-        // A destroyed object counts once: as its death where a task has it
-        // destroyed (such a task also names it to use), else as its use.
-        let as_death = destroys && index.loaded().is_some_and(|m| !m.kills(&record).is_empty());
-        if !scripted {
-            tick_missions(
-                g,
-                &record,
-                !as_death,
-                &mut index,
-                shared_install.as_deref().map(|s| &s.0),
-                shared_catalog.as_deref().map(|c| &c.0),
-            );
-        }
-        if let (Some(ps), Some(pp)) = (phase_state.as_deref_mut(), phased_placeables.as_deref())
-            && let Some(entry) = pp.get_by_interactable(id)
-        {
-            if entry.meta.despawn_on_use {
-                let respawn_at_ms = entry
-                    .meta
-                    .despawn_time_ms
-                    .filter(|&ms| ms > 0)
-                    .map(|ms| g.world.now.saturating_add(ms));
-                ps.0.despawned_placeables.insert(
-                    id,
-                    swtor_story::phases::PlaceableTimer::Despawn {
-                        hide_at_ms: g.world.now,
-                        respawn_at_ms,
-                    },
-                );
-                ps.0.dirty_epoch = ps.0.dirty_epoch.saturating_add(1);
-            } else if entry.meta.disable_on_use || entry.meta.disable_for_time {
-                let reenable_at_ms = entry
-                    .meta
-                    .disable_time_ms
-                    .filter(|&ms| ms > 0)
-                    .map(|ms| g.world.now.saturating_add(ms));
-                ps.0.despawned_placeables.insert(
-                    id,
-                    swtor_story::phases::PlaceableTimer::Disable { reenable_at_ms },
-                );
-                ps.0.dirty_epoch = ps.0.dirty_epoch.saturating_add(1);
+                g.loot_request = Some(crate::loot::chest_entity_id(id));
             }
-        }
+            // An object whose record names a script runs its "On Use": a
+            // conversation it plays counts the use when it ends, so the
+            // mission moves with the scene (the council door's scene).
+            let scripted = (!destroys || door)
+                && match (
+                    index.loaded(),
+                    shared_install.as_deref(),
+                    shared_catalog.as_deref(),
+                ) {
+                    (Some(missions), Some(install), Some(catalog)) => (openhero_state::hooks()
+                        .run_on_use)(
+                        g, &record, area_id, missions, &install.0, &catalog.0,
+                    ),
+                    _ => false,
+                };
+            if scripted {
+                // Counted as the conversation ends.
+            } else if destroys && !door && !chest {
+                g.interactables[n].restricted = true;
+                g.destroyed_objects.insert(id);
+                g.destroyed_spots.push(at);
+            }
+            if kolto {
+                // Single-use Kolto healing stations are consumed once activated,
+                // while normal non-Kolto terminals remain reusable.
+                g.interactables[n].restricted = true;
+            }
+            // A destroyed object counts once: as its death where a task has it
+            // destroyed (such a task also names it to use), else as its use.
+            let as_death = destroys && index.loaded().is_some_and(|m| !m.kills(&record).is_empty());
+            if !scripted {
+                tick_missions(
+                    g,
+                    &record,
+                    !as_death,
+                    &mut index,
+                    shared_install.as_deref().map(|s| &s.0),
+                    shared_catalog.as_deref().map(|c| &c.0),
+                );
+            }
+            if let (Some(ps), Some(pp)) = (phase_state.as_deref_mut(), phased_placeables.as_deref())
+                && let Some(entry) = pp.get_by_interactable(id)
+            {
+                if entry.meta.despawn_on_use {
+                    let respawn_at_ms = entry
+                        .meta
+                        .despawn_time_ms
+                        .filter(|&ms| ms > 0)
+                        .map(|ms| g.world.now.saturating_add(ms));
+                    ps.0.despawned_placeables.insert(
+                        id,
+                        swtor_story::phases::PlaceableTimer::Despawn {
+                            hide_at_ms: g.world.now,
+                            respawn_at_ms,
+                        },
+                    );
+                    ps.0.dirty_epoch = ps.0.dirty_epoch.saturating_add(1);
+                } else if entry.meta.disable_on_use || entry.meta.disable_for_time {
+                    let reenable_at_ms = entry
+                        .meta
+                        .disable_time_ms
+                        .filter(|&ms| ms > 0)
+                        .map(|ms| g.world.now.saturating_add(ms));
+                    ps.0.despawned_placeables.insert(
+                        id,
+                        swtor_story::phases::PlaceableTimer::Disable { reenable_at_ms },
+                    );
+                    ps.0.dirty_epoch = ps.0.dirty_epoch.saturating_add(1);
+                }
+            }
         }
     }
     // Each placed foe's step goes through its own capsule, so it walks on the
@@ -4723,9 +4732,8 @@ pub fn step(
             .push((PLAYER, driven::Ask::Holster, driven::Wait::Seconds(0.0)));
     }
     // Prune expired or cancelled enemy telegraphs each tick.
-    g.action_telegraphs.retain(|t| {
-        t.until_ms > now && g.world.unit(t.by).is_some_and(|u| u.alive())
-    });
+    g.action_telegraphs
+        .retain(|t| t.until_ms > now && g.world.unit(t.by).is_some_and(|u| u.alive()));
     let action_tuned = viewer::tune::ActionMode::current();
     for e in &g.world.events {
         match *e {
@@ -4747,10 +4755,7 @@ pub fn step(
                 }
             }
             Event::Blocked { on, perfect, .. } if g.world.rules.action => {
-                let pos = g
-                    .world
-                    .unit(on)
-                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                let pos = g.world.unit(on).map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 if perfect {
                     crate::play_action_cue(
                         openhero_state::ActionSoundCue::PerfectBlockChime,
@@ -4775,10 +4780,7 @@ pub fn step(
                 on,
                 interrupted,
             } if g.world.rules.action => {
-                let pos = g
-                    .world
-                    .unit(on)
-                    .map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                let pos = g.world.unit(on).map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 if interrupted {
                     crate::play_action_cue(
                         openhero_state::ActionSoundCue::BashInterruptChime,
@@ -4991,13 +4993,21 @@ pub fn step(
                     .map(|a| a.def.from)
                     .unwrap_or(aura);
                 let already_hit = g.world.events.iter().any(|ev| match *ev {
-                    Event::Hit { by: b, on, ability, .. }
-                    | Event::Healed { by: b, on, ability, .. }
-                    | Event::Blocked { by: b, on, ability, .. }
-                    | Event::Defended { by: b, on, ability, .. }
-                    | Event::Resisted { by: b, on, ability, .. } => {
-                        b == by && on == who && ability == from
+                    Event::Hit {
+                        by: b, on, ability, ..
                     }
+                    | Event::Healed {
+                        by: b, on, ability, ..
+                    }
+                    | Event::Blocked {
+                        by: b, on, ability, ..
+                    }
+                    | Event::Defended {
+                        by: b, on, ability, ..
+                    }
+                    | Event::Resisted {
+                        by: b, on, ability, ..
+                    } => b == by && on == who && ability == from,
                     _ => false,
                 });
                 if already_hit {
@@ -5362,7 +5372,8 @@ pub fn step(
                     g.soft.current = None;
                     g.soft.locked = false;
                 }
-                let tagged = who == PLAYER || g.world.unit(who).is_some_and(|u| u.engaged_by_player);
+                let tagged =
+                    who == PLAYER || g.world.unit(who).is_some_and(|u| u.engaged_by_player);
                 if who != PLAYER && tagged {
                     (openhero_state::hooks().grant_for_kill)(g, &mut index, who);
                 }
@@ -5442,8 +5453,7 @@ pub fn step(
         }
     }
     // Dispatch Hydra spawn, idle, combat, damage, death, ability-hook, and encounter lifecycle hooks.
-    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref())
-    {
+    if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         // Fire `On Spawn` and initial `On Enter Idle` for newly spawned living units.
         let living_npcs: Vec<EntityId> = g
             .world
@@ -5657,7 +5667,9 @@ pub fn step(
                             phase_owner: Some("player".to_string()),
                             ..Default::default()
                         };
-                        viewer_area::hydra_runner::enqueue_event(&script, &hook, area_id, false, ctx);
+                        viewer_area::hydra_runner::enqueue_event(
+                            &script, &hook, area_id, false, ctx,
+                        );
                     }
                 }
                 Event::Died { who } if who != PLAYER => {
@@ -5689,7 +5701,8 @@ pub fn step(
                         );
                     }
                     let unit = g.world.unit(who);
-                    let aggro_group = unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
+                    let aggro_group =
+                        unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
                     let enc_fqn = g.foe_spawners.get(&who).and_then(|(_, enc)| enc.as_deref());
                     if let Some(key) = encounter_key_for(unit, &g.foe_spawners, who)
                         && !encounter_has_remaining_members(
@@ -5789,7 +5802,8 @@ pub fn step(
                         }
                     }
                     let unit = g.world.unit(who);
-                    let aggro_group = unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
+                    let aggro_group =
+                        unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
                     let enc_fqn = g.foe_spawners.get(&who).and_then(|(_, enc)| enc.as_deref());
                     if let Some(key) = encounter_key_for(unit, &g.foe_spawners, who)
                         && hydra_state.engaged_encounters.contains(&key)
@@ -5917,8 +5931,12 @@ pub fn consume_hydra_commands(
                     && let Some(resolved) = swtor_combat_data::fx::resolve(&install.0, &vfx, false)
                 {
                     let e = match (ent_id, world_pos) {
-                        (Some(id), _) => viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id),
-                        (None, Some(at)) => viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at),
+                        (Some(id), _) => {
+                            viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id)
+                        }
+                        (None, Some(at)) => {
+                            viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at)
+                        }
                         (None, None) => {
                             let at = game
                                 .world
@@ -5932,7 +5950,9 @@ pub fn consume_hydra_commands(
                 }
                 if let Some(e) = spawned_entity {
                     let key = (
-                        target.unwrap_or_else(|| "player".into()).to_ascii_lowercase(),
+                        target
+                            .unwrap_or_else(|| "player".into())
+                            .to_ascii_lowercase(),
                         vfx.to_ascii_lowercase(),
                     );
                     active_vfx.entry(key).or_default().push(e);
@@ -5951,8 +5971,12 @@ pub fn consume_hydra_commands(
                     && let Some(resolved) = swtor_combat_data::fx::resolve(&install.0, &vfx, true)
                 {
                     let e = match (ent_id, resolved_pos) {
-                        (Some(id), _) => viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id),
-                        (None, Some(at)) => viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at),
+                        (Some(id), _) => {
+                            viewer_bodies::fx::spawn_actor_fx(&mut commands, resolved, id)
+                        }
+                        (None, Some(at)) => {
+                            viewer_bodies::fx::spawn_world_fx(&mut commands, resolved, at)
+                        }
                         (None, None) => {
                             let at = game
                                 .world
@@ -5975,10 +5999,7 @@ pub fn consume_hydra_commands(
                 }
             }
             VfxCommand::StopCharacterVfx { vfx, target } => {
-                let actor_key = target
-                    .as_deref()
-                    .unwrap_or("player")
-                    .to_ascii_lowercase();
+                let actor_key = target.as_deref().unwrap_or("player").to_ascii_lowercase();
                 let stop_all = vfx.trim().is_empty() || vfx.trim().eq_ignore_ascii_case("all");
                 let vfx_key = vfx.to_ascii_lowercase();
                 active_vfx.retain(|(a, name), entities| {
@@ -6004,49 +6025,49 @@ pub fn consume_hydra_commands(
     // 2. Audio commands (looping Wwise start/stop, music, barks, ambient).
     let is_actor_phased_or_hidden =
         |game: &Game, target: Option<&str>, ent_id: Option<EntityId>| -> bool {
-        if let Some(id) = ent_id {
-            if game.phased_units.iter().any(|u| u.id == id) {
+            if let Some(id) = ent_id {
+                if game.phased_units.iter().any(|u| u.id == id) {
+                    return true;
+                }
+            }
+            let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            if game.interactables.iter().any(|i| {
+                i.phased_out
+                    && (viewer_area::hydra_runner::actors::target_matches(&i.record, t)
+                        || viewer_area::hydra_runner::actors::target_matches(&i.name, t))
+            }) {
                 return true;
             }
-        }
-        let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
-            return false;
+            if let Some(npc) = game.npcs.iter().find(|n| {
+                viewer_area::hydra_runner::actors::target_matches(&n.record, t)
+                    || viewer_area::hydra_runner::actors::target_matches(&n.name, t)
+            }) {
+                if npc.phased_out {
+                    return true;
+                }
+                let npc_pos = to_bevy(npc.position);
+                if area_npcs
+                    .iter()
+                    .filter(|(_, tr, _)| tr.translation.distance_squared(npc_pos) <= 1.0)
+                    .any(|(_, _, vis)| *vis == Visibility::Hidden)
+                {
+                    return true;
+                }
+            }
+            false
         };
-        if game.interactables.iter().any(|i| {
-            i.phased_out
-                && (viewer_area::hydra_runner::actors::target_matches(&i.record, t)
-                    || viewer_area::hydra_runner::actors::target_matches(&i.name, t))
-        }) {
-            return true;
-        }
-        if let Some(npc) = game.npcs.iter().find(|n| {
-            viewer_area::hydra_runner::actors::target_matches(&n.record, t)
-                || viewer_area::hydra_runner::actors::target_matches(&n.name, t)
-        }) {
-            if npc.phased_out {
-                return true;
-            }
-            let npc_pos = to_bevy(npc.position);
-            if area_npcs
-                .iter()
-                .filter(|(_, tr, _)| tr.translation.distance_squared(npc_pos) <= 1.0)
-                .any(|(_, _, vis)| *vis == Visibility::Hidden)
-            {
-                return true;
-            }
-        }
-        false
-    };
     for cmd in viewer_area::hydra_runner::take_audio_commands() {
         match cmd {
             AudioCommand::StartLoopingSound { event, target, pos } => {
                 let (ent_id, resolved_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
                 if is_actor_phased_or_hidden(&game, target.as_deref(), ent_id) {
-                    fx_sounds.0.push(
-                        viewer_bodies::fx::AttenuatedSoundEvent::stop_only_for(
+                    fx_sounds
+                        .0
+                        .push(viewer_bodies::fx::AttenuatedSoundEvent::stop_only_for(
                             event, 0.25, ent_id,
-                        ),
-                    );
+                        ));
                     continue;
                 }
                 let world_pos = pos.map(Vec3::from).or(resolved_pos);
@@ -6070,9 +6091,11 @@ pub fn consume_hydra_commands(
             }
             AudioCommand::StopLoopingSound { event, target } => {
                 let (ent_id, _) = resolve_hydra_actor_entity(&game, target.as_deref());
-                fx_sounds.0.push(
-                    viewer_bodies::fx::AttenuatedSoundEvent::stop_only_for(event, 0.25, ent_id),
-                );
+                fx_sounds
+                    .0
+                    .push(viewer_bodies::fx::AttenuatedSoundEvent::stop_only_for(
+                        event, 0.25, ent_id,
+                    ));
             }
             AudioCommand::PlayMusic { track } => {
                 if let Some(m) = music.as_deref_mut()
@@ -6181,13 +6204,15 @@ pub fn consume_hydra_commands(
     // 4. Camera shake commands.
     for cmd in viewer_area::hydra_runner::take_camera_shakes() {
         *shake_seed = shake_seed.wrapping_add(1);
-        camera_shake.active.push(viewer_bodies::fx::ActiveShake::new(
-            cmd.magnitude,
-            cmd.duration,
-            0.0,
-            2,
-            *shake_seed,
-        ));
+        camera_shake
+            .active
+            .push(viewer_bodies::fx::ActiveShake::new(
+                cmd.magnitude,
+                cmd.duration,
+                0.0,
+                2,
+                *shake_seed,
+            ));
     }
 
     // 5. Screen overlay fade state (`Fade to Overlay` / `Fade from Overlay`).
@@ -6233,7 +6258,9 @@ pub fn consume_hydra_commands(
                         .foe_spawners
                         .get(&u.id)
                         .and_then(|(_, e)| e.as_deref())
-                        .is_some_and(|e| viewer_area::hydra_runner::actors::target_matches(e, &encounter))
+                        .is_some_and(|e| {
+                            viewer_area::hydra_runner::actors::target_matches(e, &encounter)
+                        })
                     {
                         to_restore.push(i);
                     }
@@ -6344,7 +6371,9 @@ pub fn consume_hydra_commands(
                             updated += 1;
                         }
                     }
-                    info!("hydra_world: Set Attack Wave '{wave}' on '{encounter}' ({updated} unit(s))");
+                    info!(
+                        "hydra_world: Set Attack Wave '{wave}' on '{encounter}' ({updated} unit(s))"
+                    );
                 } else {
                     info!("hydra_world: Set Attack Wave '{wave}' on '{encounter}'");
                 }
@@ -6355,9 +6384,7 @@ pub fn consume_hydra_commands(
                 let empire_player = crate::armory::empire_player(
                     input::options::LOADOUTS[loadout.min(input::options::LOADOUTS.len() - 1)].0,
                 );
-                let pkg = armory
-                    .as_deref()
-                    .and_then(|a| a.factions.by_name(trimmed));
+                let pkg = armory.as_deref().and_then(|a| a.factions.by_name(trimmed));
                 let faction_id = pkg.map(|p| p.id);
                 let is_hostile = if let Some(p) = pkg {
                     armory
@@ -6400,10 +6427,10 @@ pub fn consume_hydra_commands(
                         updated = true;
                     }
                     if updated && let Some(spn) = spn_fqn {
-                        game.npc_attitudes
-                            .insert(spn, (is_hostile, is_hostile));
+                        game.npc_attitudes.insert(spn, (is_hostile, is_hostile));
                     }
-                } else if let Some(wanted) = target.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                } else if let Some(wanted) =
+                    target.as_deref().map(str::trim).filter(|s| !s.is_empty())
                     && let Some(pe) = pending_enemies.as_deref_mut()
                 {
                     let mut promoted = false;
@@ -6427,13 +6454,14 @@ pub fn consume_hydra_commands(
                     if !promoted
                         && let Some(npc) = game.npcs.iter().find(|n| {
                             viewer_area::hydra_runner::actors::target_matches(&n.record, wanted)
-                                || viewer_area::hydra_runner::actors::target_matches(&n.name, wanted)
+                                || viewer_area::hydra_runner::actors::target_matches(
+                                    &n.name, wanted,
+                                )
                         })
                     {
                         let npc_pos = to_bevy(npc.position);
-                        if let Some((ent, _, _)) = area_npcs
-                            .iter()
-                            .min_by(|(_, a, _), (_, b, _)| {
+                        if let Some((ent, _, _)) =
+                            area_npcs.iter().min_by(|(_, a, _), (_, b, _)| {
                                 a.translation
                                     .distance_squared(npc_pos)
                                     .total_cmp(&b.translation.distance_squared(npc_pos))
@@ -6604,8 +6632,15 @@ pub fn sync(
         (With<PlaceableMarker>, Without<Body>, Without<TargetMarker>),
     >,
     mut door_visuals: Query<
-        (&viewer_area::area_stream::DynamicPlaceableVisual, &mut Visibility),
-        (Without<Body>, Without<TargetMarker>, Without<PlaceableMarker>),
+        (
+            &viewer_area::area_stream::DynamicPlaceableVisual,
+            &mut Visibility,
+        ),
+        (
+            Without<Body>,
+            Without<TargetMarker>,
+            Without<PlaceableMarker>,
+        ),
     >,
 ) {
     let g = &mut *game;
@@ -6882,8 +6917,7 @@ pub fn set_fov(projection: &mut Projection, degrees: f32) {
 /// window keys take theirs.
 /// The movement keys a test script holds (`steer:forward,turn,strafe`), in the
 /// classic camera; `None` once it lets go (`steer:0,0,0`).
-pub static SCRIPT_STEER: std::sync::Mutex<Option<play::steer::Keys>> =
-    std::sync::Mutex::new(None);
+pub static SCRIPT_STEER: std::sync::Mutex<Option<play::steer::Keys>> = std::sync::Mutex::new(None);
 /// Where a test script puts the player (`tp:x,y,z`), in the sim's units.
 pub static SCRIPT_TP: std::sync::Mutex<Option<[i32; 3]>> = std::sync::Mutex::new(None);
 
@@ -6959,7 +6993,11 @@ mod respawn_tests {
             vendor_packages: vec![],
             vendor_repair: false,
         };
-        g.npcs = vec![npc("spn.thug", 100), npc("spn.thug", 5_000), npc("spn.guard", 200)];
+        g.npcs = vec![
+            npc("spn.thug", 100),
+            npc("spn.thug", 5_000),
+            npc("spn.guard", 200),
+        ];
         let mut post = |id: u32, record: &str, x: i32, hostile: bool| {
             let mut u = sim::Unit::new(EntityId(id), 100, at(x), hostile);
             u.brain = Some(sim::ai::Brain::swtor(at(x), vec![], 300, 1_000, None));
@@ -7192,7 +7230,12 @@ mod respawn_tests {
             0,
         );
         direct_def.cost = 5_000;
-        assert!(apply_ability_on_world(&mut world, PLAYER, PLAYER, &direct_def));
+        assert!(apply_ability_on_world(
+            &mut world,
+            PLAYER,
+            PLAYER,
+            &direct_def
+        ));
         assert_eq!(world.unit(PLAYER).unwrap().hp, 4_000);
         assert!(world.events.iter().any(|e| matches!(
             e,
@@ -7230,7 +7273,9 @@ mod respawn_tests {
             on_self: false,
             whom: None,
         });
-        assert!(apply_ability_on_world(&mut world, PLAYER, PLAYER, &aura_def));
+        assert!(apply_ability_on_world(
+            &mut world, PLAYER, PLAYER, &aura_def
+        ));
         assert_eq!(world.unit(PLAYER).unwrap().hp, 6_500);
         assert!(world.events.iter().any(|e| matches!(
             e,
@@ -7300,15 +7345,7 @@ mod respawn_tests {
         let mut cache = ResolvedAbilityCache::default();
         let use_ability = g.interactables[0].use_ability.clone();
         let kolto = is_kolto_interactable(&g.interactables[0]);
-        execute_placeable_use_ability(
-            &mut g,
-            &mut cache,
-            None,
-            None,
-            None,
-            use_ability,
-            kolto,
-        );
+        execute_placeable_use_ability(&mut g, &mut cache, None, None, None, use_ability, kolto);
         assert!(g.world.unit(PLAYER).unwrap().hp > 2_500);
         assert!(g.world.events.iter().any(|e| matches!(
             e,
@@ -7364,11 +7401,19 @@ mod respawn_tests {
 
         // Hydra transitions: FusionCut opens Airlock; Locked on a door WITHOUT an unlock script
         // keeps restricted = false so the player cannot be softlocked.
-        let unlock_scripts = viewer_area::area_stream::AreaDoorUnlockScripts(
-            std::collections::HashSet::from(["plc.generic.door.repship_airlock".into()]),
-        );
+        let unlock_scripts =
+            viewer_area::area_stream::AreaDoorUnlockScripts(std::collections::HashSet::from([
+                "plc.generic.door.repship_airlock".into(),
+            ]));
         g.interactables[0].closed = true;
-        for open_state in ["Open", "Disturbed", "Destroyed", "Inactive", "Hidden", "FusionCut"] {
+        for open_state in [
+            "Open",
+            "Disturbed",
+            "Destroyed",
+            "Inactive",
+            "Hidden",
+            "FusionCut",
+        ] {
             g.interactables[0].closed = true;
             apply_state_string_to_interactable(&mut g.interactables[0], open_state, true);
             assert!(!g.interactables[0].closed, "{open_state} must open door");
@@ -7382,7 +7427,9 @@ mod respawn_tests {
         let mut lounge_door = play::interact::Interactable {
             id: 1_000_012,
             name: "Lounge Door".into(),
-            record: "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge".into(),
+            record:
+                "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge"
+                    .into(),
             kind: play::interact::InteractableKind::Door,
             position: [0.0, 0.0, 0.0],
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
@@ -7395,7 +7442,10 @@ mod respawn_tests {
             use_ability: None,
         };
         apply_state_string_to_interactable(&mut lounge_door, "Off", true);
-        assert!(!lounge_door.closed, "Off must open repship_smalldoor_lounge");
+        assert!(
+            !lounge_door.closed,
+            "Off must open repship_smalldoor_lounge"
+        );
         assert!(!lounge_door.restricted);
 
         // Locked WITH an unlock script restricts the door; WITHOUT an unlock script it stays openable.
@@ -7414,11 +7464,17 @@ mod respawn_tests {
 
         apply_state_string_to_interactable(&mut g.interactables[1], "Locked", can_unlock_1);
         assert!(g.interactables[1].closed);
-        assert!(!g.interactables[1].restricted, "door without unlock script must not softlock");
+        assert!(
+            !g.interactables[1].restricted,
+            "door without unlock script must not softlock"
+        );
         g.interactables[0].position = [50.0, 0.0, 0.0];
         g.interactables[1].position = [1.5, 0.0, 0.0];
         use_near_object(&mut g, None, &mut walk, None, None, None);
-        assert!(!g.interactables[1].closed, "player must still toggle door open");
+        assert!(
+            !g.interactables[1].closed,
+            "player must still toggle door open"
+        );
 
         viewer_area::hydra_runner::clear_area_state();
     }
@@ -7608,7 +7664,10 @@ mod respawn_tests {
         // Move into near range (10m): previous was empty, so NO stop is emitted; cue is HitPart::Looks.
         g.world.units[1].position = [1000, 0, 0];
         guard_looks(&g, &mut cues, &mut stops, &mut seen);
-        assert!(stops.0.is_empty(), "must not emit look_stops from empty previous");
+        assert!(
+            stops.0.is_empty(),
+            "must not emit look_stops from empty previous"
+        );
         assert_eq!(cues.0.len(), 1);
         assert_eq!(cues.0[0].part, viewer_bodies::fx::HitPart::Looks);
         cues.0.clear();
@@ -7800,14 +7859,7 @@ mod respawn_tests {
         inbox.deliver_for_step(&triggers, &quest_id.to_string(), 1, 5, &mut |_, _| None);
         inbox.save(&dir, "hero_1").unwrap();
 
-        interact_mailbox(
-            &mut g,
-            Some(&dir),
-            "hero_1",
-            None,
-            None,
-            None,
-        );
+        interact_mailbox(&mut g, Some(&dir), "hero_1", None, None, None);
 
         let loaded = swtor_story::mail::MailInbox::load(&dir, "hero_1").unwrap();
         let _ = std::fs::remove_dir_all(&dir);

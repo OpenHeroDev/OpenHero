@@ -25,10 +25,10 @@ use flash_hud::hsl_enums as con;
 
 use super::docks::{modern_window_covers, modern_window_dock_frac, modern_window_shell_spec_at};
 use super::inventory_ui::PlayerInventory;
+use super::kit::{self, Paint, Tip};
 use super::outfitter::Outfits;
 use super::{Feed, Overlay, game_windows, ui_theme};
 use crate::portrait::VirtualRoomState;
-use super::kit::{self, Paint, Tip};
 use data::{Styles, StylesKey};
 pub(crate) use layout::STRIP_INSETS;
 

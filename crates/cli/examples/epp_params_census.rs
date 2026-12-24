@@ -49,10 +49,8 @@ fn main() {
             _ => {}
         }
     }
-    let objects =
-        pack::objects(&install.read_hash(pinf.expect("PINF")).unwrap().unwrap()).unwrap();
-    let buckets =
-        pack::buckets(&install.read_hash(pbck.expect("PBCK")).unwrap().unwrap()).unwrap();
+    let objects = pack::objects(&install.read_hash(pinf.expect("PINF")).unwrap().unwrap()).unwrap();
+    let buckets = pack::buckets(&install.read_hash(pbck.expect("PBCK")).unwrap().unwrap()).unwrap();
     for name in &buckets {
         if let Some(Ok(bytes)) = install.read(&pack::bucket_path(name)) {
             for node in bucket::read(&bytes).unwrap_or_default() {
@@ -74,9 +72,14 @@ fn main() {
         }
     }
     println!("{scanned} epp records scanned");
-    println!("\n== Static condition keys (key does not start with @): count, key = value, first use");
+    println!(
+        "\n== Static condition keys (key does not start with @): count, key = value, first use"
+    );
     for ((k, v), (n, first)) in &pairs {
-        if filter.as_ref().is_some_and(|f| !k.to_ascii_uppercase().contains(f)) {
+        if filter
+            .as_ref()
+            .is_some_and(|f| !k.to_ascii_uppercase().contains(f))
+        {
             continue;
         }
         println!("{n:6}  {k} = {v:?}   [{first}]");

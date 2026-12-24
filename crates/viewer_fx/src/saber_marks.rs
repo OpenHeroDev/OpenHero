@@ -248,10 +248,8 @@ impl SaberMarks {
         let length = (to - from.at).dot(along);
         let width_at = |run: f32| HALF_WIDTH * (run / TAPER).clamp(TIP_SHARE, 1.0);
         let start_width = width_at(from.run);
-        let end_width = end_share.map_or_else(
-            || width_at(from.run + length),
-            |share| HALF_WIDTH * share,
-        );
+        let end_width =
+            end_share.map_or_else(|| width_at(from.run + length), |share| HALF_WIDTH * share);
         // A sharp turn starts on an edge of its own: the last one would fold
         // the strip over itself.
         let start = match from.edge {
@@ -344,7 +342,11 @@ fn cut_out(outline: [Vec3; 4], normal: Vec3, area: &Collision) -> Vec<(Vec<Vec3>
         if pieces.len() >= MOST_PIECES || area_to_bevy(tri.normal()).dot(normal).abs() < 0.5 {
             return;
         }
-        let mut piece = vec![area_to_bevy(tri.a), area_to_bevy(tri.b), area_to_bevy(tri.c)];
+        let mut piece = vec![
+            area_to_bevy(tri.a),
+            area_to_bevy(tri.b),
+            area_to_bevy(tri.c),
+        ];
         for &(way, distance) in &planes {
             piece = keep_inside(&piece, way, distance);
             if piece.len() < 3 {
@@ -499,9 +501,12 @@ pub fn burn_marks(
     if (changed || fading) && !(0.0..BURN_REDRAW_SECS).contains(&wait) {
         state.changed = false;
         state.burns_drawn = now;
-        let mesh = mesh_of(state.marks.iter().map(|m| {
-            (m, [1.0, 1.0, 1.0, burn_strength(now - m.laid)])
-        }));
+        let mesh = mesh_of(
+            state
+                .marks
+                .iter()
+                .map(|m| (m, [1.0, 1.0, 1.0, burn_strength(now - m.laid)])),
+        );
         show(&mut commands, &mut meshes, &drawn.burn, mesh);
     }
     if changed || glowing {
@@ -566,12 +571,15 @@ fn build_mesh(
     colours: Vec<[f32; 4]>,
     indices: Vec<u32>,
 ) -> Mesh {
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
-        .with_inserted_indices(Indices::U32(indices))
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, at)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 /// The burn's and the glow's entities, hidden until they have a mark.
@@ -932,8 +940,12 @@ mod tests {
                     .with_rotation(Quat::from_rotation_arc(Vec3::Y, Vec3::X)),
             )
         };
-        let mut anchor =
-            WeaponFxAnchor::new("all_lightsaber_dynamic".into(), None, "blue".into(), "RIGHT");
+        let mut anchor = WeaponFxAnchor::new(
+            "all_lightsaber_dynamic".into(),
+            None,
+            "blue".into(),
+            "RIGHT",
+        );
         let blade = app.world_mut().spawn((anchor.clone(), place(-1.0))).id();
         let sweep = |app: &mut App| {
             for i in 0..60 {

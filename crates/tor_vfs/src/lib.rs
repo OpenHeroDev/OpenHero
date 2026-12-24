@@ -500,8 +500,8 @@ impl Install {
                             version,
                         });
                     }
-                    let i = u16::try_from(me.archives.len())
-                        .expect("archive count exceeds u16::MAX");
+                    let i =
+                        u16::try_from(me.archives.len()).expect("archive count exceeds u16::MAX");
                     for entry in entries {
                         me.index.insert(
                             entry.hash,
@@ -866,7 +866,10 @@ impl Install {
         }
         let l = self.index.get(&h)?;
         let entry = l.entry.with_hash(h);
-        Some(myp::read(&self.archives[usize::from(l.archive)].map, &entry))
+        Some(myp::read(
+            &self.archives[usize::from(l.archive)].map,
+            &entry,
+        ))
     }
     /// A file's contents by path. The path may be written with either
     /// slash and with or without the leading one (see [`hash::game_path`]).

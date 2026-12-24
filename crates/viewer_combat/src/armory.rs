@@ -4,20 +4,17 @@ use super::*;
 
 /// The on-screen names of the abilities the armory read, by id, so the log
 /// and the bar can name a real ability.
-pub static ABILITY_NAMES: std::sync::Mutex<
-    Option<std::collections::HashMap<AbilityId, String>>,
-> = std::sync::Mutex::new(None);
+pub static ABILITY_NAMES: std::sync::Mutex<Option<std::collections::HashMap<AbilityId, String>>> =
+    std::sync::Mutex::new(None);
 
 /// The game's own English name for each ability read, filled once by
 /// [`arm`]. A name missing here falls back to the record name, tidied.
-pub static GAME_NAMES: std::sync::Mutex<
-    Option<std::collections::HashMap<AbilityId, String>>,
-> = std::sync::Mutex::new(None);
+pub static GAME_NAMES: std::sync::Mutex<Option<std::collections::HashMap<AbilityId, String>>> =
+    std::sync::Mutex::new(None);
 /// Incremented whenever `GAME_NAMES`, `GAME_DESCRIPTIONS`, `ABILITY_ICONS`, or
 /// `GAME_DESC_TOKENS` is updated so `flash_feed`'s bar cache invalidates cleanly
 /// once background ability loading finishes.
-pub static ABILITY_META_EPOCH: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+pub static ABILITY_META_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The game's own English tooltip description for each ability read, filled
 /// once by [`arm`] from `str.abl` variant 1.
@@ -27,13 +24,14 @@ pub static GAME_DESCRIPTIONS: std::sync::Mutex<
 
 /// Each read ability's icon, a file name in `/resources/gfx/icons/`, filled
 /// by [`add_kit`] for the SWTOR HUD's bar.
-pub static ABILITY_ICONS: std::sync::Mutex<
-    Option<std::collections::HashMap<AbilityId, String>>,
-> = std::sync::Mutex::new(None);
+pub static ABILITY_ICONS: std::sync::Mutex<Option<std::collections::HashMap<AbilityId, String>>> =
+    std::sync::Mutex::new(None);
 
 /// Parsed `ablDescriptionTokens` per ability, filled by [`add_kit`].
 pub static GAME_DESC_TOKENS: std::sync::Mutex<
-    Option<std::collections::HashMap<AbilityId, Vec<swtor_combat_data::abilities::DescriptionToken>>>,
+    Option<
+        std::collections::HashMap<AbilityId, Vec<swtor_combat_data::abilities::DescriptionToken>>,
+    >,
 > = std::sync::Mutex::new(None);
 
 pub fn desc_tokens_of(id: AbilityId) -> Vec<swtor_combat_data::abilities::DescriptionToken> {
@@ -221,9 +219,8 @@ pub struct Armory {
     pub encounter_delays:
         std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool, Option<i64>)>>,
     /// Cached encounter music cues (`spnEncounterMusicCombat*`), keyed by `enc.*` FQN.
-    pub encounter_music: std::sync::Mutex<
-        std::collections::HashMap<String, swtor_world::music::EncounterMusicSpec>,
-    >,
+    pub encounter_music:
+        std::sync::Mutex<std::collections::HashMap<String, swtor_world::music::EncounterMusicSpec>>,
     /// Cached attitude of an NPC record to the player's side, keyed like
     /// `area_enemies`: (hostile, aggressive).
     pub attitudes: std::sync::Mutex<std::collections::HashMap<(String, bool), (bool, bool)>>,
@@ -393,10 +390,11 @@ pub fn register_kit_clips(
         if let Ok(rec_fields) = catalog.fields_by_name(install, name) {
             let ability = swtor_combat_data::abilities::Ability::from_record(name, &rec_fields)
                 .with_effects(source);
-            let scripts: Vec<String> = ability_script_selection(&rec_fields.fields, &ability, source)
-                .into_iter()
-                .map(|(s, _, _)| s)
-                .collect();
+            let scripts: Vec<String> =
+                ability_script_selection(&rec_fields.fields, &ability, source)
+                    .into_iter()
+                    .map(|(s, _, _)| s)
+                    .collect();
             'script_scan: for script_name in &scripts {
                 let Ok(sfields) = catalog.fields_by_name(install, script_name) else {
                     continue;
@@ -432,10 +430,6 @@ pub fn combat_setting(name: &str) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-
-
-
-
 /// Logs how long each step of an area's start-up took (marks 0..5 between
 /// `load_animations`, `load_area_play` + `arm`, `prepare_missions`, `setup`
 /// and `show_model`).
@@ -463,8 +457,6 @@ pub fn perf_mark<const N: usize>(
     }
     since.0 = Some(now);
 }
-
-
 
 pub use openhero_state::{CatalogBuild, build_or_shared_catalog, start_catalog_build};
 
@@ -701,7 +693,6 @@ pub fn finish_sounds_build(
     commands.insert_resource(viewer_music::sfx::SfxBanks(read.banks));
 }
 
-
 pub use viewer_area::area_prefetch::*;
 
 /// Hands the catalog to the run once its worker is done.
@@ -712,8 +703,6 @@ pub fn finish_catalog_build(mut commands: Commands, build: Option<ResMut<Catalog
         commands.remove_resource::<CatalogBuild>();
     }
 }
-
-
 
 /// Reads the fight's abilities from the install (on a worker, see
 /// [`ArmBuild`]): both player class kits and
@@ -765,15 +754,16 @@ pub fn prepare_arm(
     let keys = combat_setting("standard_keys.txt")
         .and_then(|text| swtor_combat_data::combat::Keys::parse(&text).ok())
         .unwrap_or_default();
-    let practice =
-        match combat_setting("practice.txt").map(|t| swtor_combat_data::arsenal::Practice::parse(&t)) {
-            Some(Ok(practice)) => practice,
-            Some(Err(error)) => {
-                log.push(format!("data/combat/practice.txt: {error}"));
-                swtor_combat_data::arsenal::Practice::default()
-            }
-            None => swtor_combat_data::arsenal::Practice::default(),
-        };
+    let practice = match combat_setting("practice.txt")
+        .map(|t| swtor_combat_data::arsenal::Practice::parse(&t))
+    {
+        Some(Ok(practice)) => practice,
+        Some(Err(error)) => {
+            log.push(format!("data/combat/practice.txt: {error}"));
+            swtor_combat_data::arsenal::Practice::default()
+        }
+        None => swtor_combat_data::arsenal::Practice::default(),
+    };
     let mut marks = Marks::new();
     marks.mark("tables");
     // The loadout the player has now, and its class. Every other class's kit
@@ -788,8 +778,9 @@ pub fn prepare_arm(
     for record in FOE_LOOKS_MELEE.iter().chain(FOE_LOOKS_RANGED.iter()) {
         match catalog.fields_by_name(&install, record) {
             Ok(fields) => {
-                let fight =
-                    swtor_combat_data::arsenal::npc_fight(&source, &tables, &keys, &fields, &practice);
+                let fight = swtor_combat_data::arsenal::npc_fight(
+                    &source, &tables, &keys, &fields, &practice,
+                );
                 let aggro = fmt_swtor::gom::known::Npc::from_fields(&fields)
                     .aggro_package
                     .as_deref()
@@ -833,7 +824,8 @@ pub fn prepare_arm(
     // Each of the foes' abilities' own clips, from its effect scripts. The
     // player's kit registers its own when it is built.
     let mut action_table = None;
-    match swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS) {
+    match swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS)
+    {
         Ok(table) => {
             for (record, (fight, _)) in &foes {
                 let weapon = if FOE_LOOKS_RANGED.contains(&record.as_str()) {
@@ -981,7 +973,16 @@ pub fn start_arm_build(
     let level = game.player_level;
     info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
     commands.insert_resource(ArmBuild(bevy::tasks::AsyncComputeTaskPool::get().spawn(
-        async move { prepare_arm(install, catalog, loadout, discipline, Some(level), utilities) },
+        async move {
+            prepare_arm(
+                install,
+                catalog,
+                loadout,
+                discipline,
+                Some(level),
+                utilities,
+            )
+        },
     )));
 }
 
@@ -1138,7 +1139,9 @@ pub fn register_script_plans(
     weapon: &str,
 ) -> bool {
     let plans = ability_script_plans(install, catalog, source, table, name, weapon);
-    let clips = plans.iter().any(|p| p.action_clips.iter().any(|c| !c.is_empty()));
+    let clips = plans
+        .iter()
+        .any(|p| p.action_clips.iter().any(|c| !c.is_empty()));
     if std::env::var("OPENHERO_FX_LOG").is_ok() {
         let names: Vec<String> = plans
             .iter()
@@ -1166,10 +1169,7 @@ pub fn ability_script_selection(
 )> {
     use swtor_combat_data::appearance_script::{Gate, Start};
     use swtor_combat_data::effect_program::{EffectProgram, Phase};
-    let program = std::sync::Arc::new(EffectProgram::from_ids(
-        &ability.numbers.effect_ids,
-        source,
-    ));
+    let program = std::sync::Arc::new(EffectProgram::from_ids(&ability.numbers.effect_ids, source));
     let mut activation: Vec<String> = fmt_swtor::gom::epp::ability_scripts(record);
     for a in &ability.appearances {
         if a.origin == swtor_combat_data::abilities::AppearanceOrigin::Activation
@@ -1216,7 +1216,8 @@ pub fn ability_script_plans(
     let Ok(fields) = catalog.fields_by_name(install, name) else {
         return Vec::new();
     };
-    let ability = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(source);
+    let ability =
+        swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(source);
     let role_default_bone = |role: Option<ActorRole>| -> Option<&'static str> {
         match role? {
             ActorRole::CasterPrimaryMelee => Some("fx_saber"),
@@ -1240,7 +1241,10 @@ pub fn ability_script_plans(
         let script = fmt_swtor::gom::epp::read(&sf.fields);
         let hold = AppearanceHold {
             known: true,
-            animation: script.actions.iter().any(|p| p.who == Who::Caster && !p.overlay),
+            animation: script
+                .actions
+                .iter()
+                .any(|p| p.who == Who::Caster && !p.overlay),
             projectile: script.effects.iter().any(|o| {
                 o.projectile_speed.is_some_and(|s| s > 0.01)
                     || o.projectile_constant_time.is_some_and(|t| t > 0.0)
@@ -1281,7 +1285,12 @@ pub fn ability_script_plans(
             // A sound dummy has no effect graph of its own; it resolves to an
             // effect that holds only its sound nodes.
             let resolved = if swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                swtor_combat_data::fx::resolve_sound_dummy(install, &fx.fx, default_on_target, &fx.params)
+                swtor_combat_data::fx::resolve_sound_dummy(
+                    install,
+                    &fx.fx,
+                    default_on_target,
+                    &fx.params,
+                )
             } else {
                 swtor_combat_data::fx::resolve_with_params(
                     install,
@@ -1378,7 +1387,8 @@ pub fn ability_script_plans(
                 };
                 let always_play = vc.always_play_sound || vc.bark_broadcast_filter == Some(1);
                 let mut f = carrier("voice");
-                f.voice_cues.push((evt, 0.0, actor_role_u8(vc.actor), always_play));
+                f.voice_cues
+                    .push((evt, 0.0, actor_role_u8(vc.actor), always_play));
                 Some(std::sync::Arc::new(f))
             })
             .collect();
@@ -1395,7 +1405,9 @@ pub fn ability_script_plans(
             .actions
             .iter()
             .map(|a| match table {
-                Some(t) if a.who == Who::Caster && !a.overlay => action_choices(t, &a.action, weapon),
+                Some(t) if a.who == Who::Caster && !a.overlay => {
+                    action_choices(t, &a.action, weapon)
+                }
                 _ => Vec::new(),
             })
             .collect();
@@ -1688,10 +1700,7 @@ pub struct AcbBarkCache {
     /// In-flight background `.acb` decode tasks keyed by lowercase `voice_set`.
     pending: std::collections::HashMap<
         String,
-        (
-            bevy::tasks::Task<AcbBarkDecodeResult>,
-            Vec<PendingBarkPlay>,
-        ),
+        (bevy::tasks::Task<AcbBarkDecodeResult>, Vec<PendingBarkPlay>),
     >,
     /// Last bark timestamp per actor to avoid spamming overlapping barks.
     last_bark_at: std::collections::HashMap<EntityId, f64>,
@@ -2393,7 +2402,10 @@ pub fn play_fx_sounds(
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     cameras: Query<&GlobalTransform, With<MainCamera>>,
     bodies: Query<(&Body, &GlobalTransform)>,
-    playing: Query<(Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>), With<viewer_music::sfx::AbilitySound>>,
+    playing: Query<
+        (Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>),
+        With<viewer_music::sfx::AbilitySound>,
+    >,
     mut voices: Query<(
         Entity,
         &FxVoice,
@@ -2649,12 +2661,8 @@ pub fn play_fx_sounds(
                     }
                 }
                 for (_, mut p) in &mut pending {
-                    let how = stops_early(
-                        &ev,
-                        &stops,
-                        &p.ev,
-                        p.plan.iter().map(|l| l.path.as_slice()),
-                    );
+                    let how =
+                        stops_early(&ev, &stops, &p.ev, p.plan.iter().map(|l| l.path.as_slice()));
                     if how.is_some() && p.stopped != Some(StoppedEarly::All) {
                         p.stopped = how;
                     }
@@ -2698,7 +2706,13 @@ pub fn play_fx_sounds(
             let priority = classify_fx_voice_priority(&ev, player_id, cam_pos);
             let is_player = player_id.is_some() && ev.source_entity == player_id;
             let incoming_gain = (tune.effects_volume * ev.gain).clamp(0.0, 2.0);
-            if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, incoming_gain) {
+            if !ensure_voice_slot(
+                &mut commands,
+                &mut active_voices,
+                &mut count,
+                priority,
+                incoming_gain,
+            ) {
                 continue;
             }
             // Live `.acb` combat bark resolution: when a vocal cue maps to a
@@ -2814,7 +2828,13 @@ pub fn play_fx_sounds(
                 // Legacy/preloaded fallback for events stored only in `sounds.layers` or `sounds.by_event`.
                 if let Some(layers) = sounds.layers.get(&key).filter(|l| !l.is_empty()) {
                     for choices in layers {
-                        if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, incoming_gain) {
+                        if !ensure_voice_slot(
+                            &mut commands,
+                            &mut active_voices,
+                            &mut count,
+                            priority,
+                            incoming_gain,
+                        ) {
                             break;
                         }
                         let pick = viewer_music::sfx::fastrand_index(choices.len());
@@ -2868,7 +2888,11 @@ pub fn play_fx_sounds(
                     continue;
                 }
             }
-            let plan = decode_fx_plan(banks.0.event_layers_with_switches(&ev.start_event, &switches));
+            let plan = decode_fx_plan(
+                banks
+                    .0
+                    .event_layers_with_switches(&ev.start_event, &switches),
+            );
             if plan.is_empty() {
                 if std::env::var("OPENHERO_FX_LOG").is_ok_and(|v| v == "1") && stops.is_empty() {
                     eprintln!("fx sound {key}: no such event in the banks");
@@ -3036,7 +3060,11 @@ fn eval_fx_sound_fade_step(
         .or_else(|| sound3d_opt.map(|s| s.scaled_initial_vol))
         .unwrap_or(1.0)
         .max(0.001);
-    ((vol * atten / sink_scale).clamp(0.0, 4.0), false, remove_fade)
+    (
+        (vol * atten / sink_scale).clamp(0.0, 4.0),
+        false,
+        remove_fade,
+    )
 }
 
 pub fn step_fx_sound_fades(
@@ -3123,7 +3151,10 @@ pub fn play_combat_sounds(
     mut audio_sources: ResMut<Assets<AudioSource>>,
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
-    playing: Query<(Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>), With<viewer_music::sfx::AbilitySound>>,
+    playing: Query<
+        (Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>),
+        With<viewer_music::sfx::AbilitySound>,
+    >,
     loops: Query<(Entity, &CombatLoopSound)>,
     mut rng: Local<u64>,
     mut bags: Local<std::collections::HashMap<String, Vec<usize>>>,
@@ -3309,7 +3340,8 @@ pub fn play_combat_sounds(
                 fmt_swtor::math::V3::new(ear.x, ear.y, ear.z),
                 fmt_swtor::math::V3::new(ev.at.x, ev.at.y + 1.0, ev.at.z),
             );
-            swtor_combat_data::combat_audio::compute_audio_occlusion(blocked, dist, reach).gain_scale
+            swtor_combat_data::combat_audio::compute_audio_occlusion(blocked, dist, reach)
+                .gain_scale
         } else {
             1.0
         };
@@ -3318,7 +3350,8 @@ pub fn play_combat_sounds(
         if vol <= 0.0002 {
             continue;
         }
-        let priority = classify_combat_voice_priority(is_loco, ev.start_loop.is_some(), dist, reach);
+        let priority =
+            classify_combat_voice_priority(is_loco, ev.start_loop.is_some(), dist, reach);
         if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, vol) {
             continue;
         }
@@ -3450,9 +3483,10 @@ pub fn load_kit_sounds(
                         if queued_refs.insert(s) {
                             let install_arc = install.clone();
                             let banks_arc = banks.clone();
-                            tasks.push(bevy::tasks::AsyncComputeTaskPool::get().spawn(
-                                async move { (s, banks_arc.ogg(&install_arc, s).ok()) },
-                            ));
+                            tasks
+                                .push(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                                    (s, banks_arc.ogg(&install_arc, s).ok())
+                                }));
                         }
                     }
                 }
@@ -3611,7 +3645,15 @@ pub fn spawn_enemy(
                     }
                 }
             }
-            register_script_plans(install, &armory.catalog, &source, Some(table), def.id, name, weapon);
+            register_script_plans(
+                install,
+                &armory.catalog,
+                &source,
+                Some(table),
+                def.id,
+                name,
+                weapon,
+            );
         }
     }
     if let Some(banks) = &banks {
@@ -3967,8 +4009,10 @@ pub fn arm_area_enemies(
                     || forced
                     || is_mission_foe;
                 let g = &mut *game;
-                g.npc_attitudes
-                    .insert(spawner.fqn.clone(), (is_hostile, is_hostile && spec.aggro_cm > 0));
+                g.npc_attitudes.insert(
+                    spawner.fqn.clone(),
+                    (is_hostile, is_hostile && spec.aggro_cm > 0),
+                );
                 add_kit(&mut g.world, &spec.fight.kit);
                 let id = openhero_state::free_id(&g.world);
                 let at = Vec3::from(spawner.position);
@@ -3985,11 +4029,15 @@ pub fn arm_area_enemies(
                 // spawner's forward); the sim's facing is 0 along its +y,
                 // which is Bevy's -z.
                 let ahead = viewer::model::npc_spawn_rotation(spawner.rotation) * Vec3::Z;
-                unit.facing_deg = (ahead.x.atan2(-ahead.z).to_degrees().round() as i32).rem_euclid(360);
+                unit.facing_deg =
+                    (ahead.x.atan2(-ahead.z).to_degrees().round() as i32).rem_euclid(360);
                 unit.own_damage = own_damage(&spec.fight.kit);
                 unit.dual_wielding = spec.dual_wielding;
                 unit.blade = spec.blade;
-                unit.stats = sim::resolve::Stats::for_npc(spec.fight.toughness.max(0) as u8, spec.fight.armour);
+                unit.stats = sim::resolve::Stats::for_npc(
+                    spec.fight.toughness.max(0) as u8,
+                    spec.fight.armour,
+                );
                 unit.speed = 12;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
                 let mut brain = sim::ai::Brain::swtor(
@@ -4087,8 +4135,7 @@ pub fn arm_area_enemies(
                         .units
                         .iter()
                         .filter(|u| {
-                            u.alive()
-                                && u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group)
+                            u.alive() && u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group)
                         })
                         .count();
                     if living >= cap as usize {
@@ -4251,9 +4298,7 @@ pub fn wake_mission_targets(
     };
     if game.talk.is_some()
         || last.as_ref().is_some_and(|(l, n, f)| {
-            *l == game.world.quests
-                && *n == pending.dormant.len()
-                && *f == game.foe_spawners.len()
+            *l == game.world.quests && *n == pending.dormant.len() && *f == game.foe_spawners.len()
         })
     {
         return;
@@ -4664,7 +4709,8 @@ pub fn ability_sound_events(
     let Ok(fields) = catalog.fields_by_name(install, name) else {
         return out;
     };
-    let ability = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(source);
+    let ability =
+        swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(source);
     let mut seen_scripts: Vec<String> = Vec::new();
     for (script, start, _) in ability_script_selection(&fields.fields, &ability, source) {
         if seen_scripts.iter().any(|s| s.eq_ignore_ascii_case(&script)) {
@@ -4678,9 +4724,9 @@ pub fn ability_sound_events(
         let on_target = start != swtor_combat_data::appearance_script::Start::Use;
         for fx in &parsed.effects {
             if swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                if let Some(dummy) =
-                    swtor_combat_data::fx::resolve_sound_dummy(install, &fx.fx, on_target, &fx.params)
-                {
+                if let Some(dummy) = swtor_combat_data::fx::resolve_sound_dummy(
+                    install, &fx.fx, on_target, &fx.params,
+                ) {
                     for node in &dummy.sounds {
                         push_sound_event_name(&mut out, &node.audio_start_event);
                     }
@@ -4858,9 +4904,7 @@ pub fn sync_player_gear(game: &mut Game, armory: &Armory, gear: PlayerGear, leve
         .stats
         .iter()
         .any(|(stat, v)| matches!(*stat, 158 | 161) && *v > 0.0);
-    if !worn_power
-        && let Some(w) = PLAYER_WEAPON.lock().ok().and_then(|w| *w)
-    {
+    if !worn_power && let Some(w) = PLAYER_WEAPON.lock().ok().and_then(|w| *w) {
         ratings.force_power += w.force_power.max(w.tech_power).max(0.0);
     }
     let sheet = swtor_combat_data::arsenal::player_sheet(
@@ -4933,8 +4977,6 @@ fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
     me.pace = u32::from(sheet.pace_percent);
 }
 
-
-
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
 /// hitters first.
@@ -5003,7 +5045,11 @@ pub fn arm_player(
     }
     // The player's numbers from what they wear (nothing yet, before the
     // inventory is read), at full health.
-    let gear = PLAYER_GEAR.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    let gear = PLAYER_GEAR
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default();
     sync_player_gear(g, armory, gear, level);
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.dual_wielding = class.weapon.dual_wielding();
@@ -5032,9 +5078,8 @@ pub fn arm_player(
         };
         // Focus and Rage drain away out of combat; the other pools refill.
         me.out_of_combat_drain = match class.resource {
-            swtor_combat_data::arsenal::Resource::Focus | swtor_combat_data::arsenal::Resource::Rage => {
-                sim::tuning::OUT_OF_COMBAT_FOCUS_DRAIN
-            }
+            swtor_combat_data::arsenal::Resource::Focus
+            | swtor_combat_data::arsenal::Resource::Rage => sim::tuning::OUT_OF_COMBAT_FOCUS_DRAIN,
             _ => 0,
         };
     }
@@ -5299,10 +5344,8 @@ mod event_pair_tests {
         assert!(!super::is_story_mode_flashpoint("4611686019047870293")); // Coruscant
         assert!(!super::is_story_mode_flashpoint(""));
 
-        let open_key =
-            super::area_enemy_cache_key("npc.shared.boss", false, "4611686019047870293");
-        let fp_key =
-            super::area_enemy_cache_key("npc.shared.boss", false, "4611686033507370314");
+        let open_key = super::area_enemy_cache_key("npc.shared.boss", false, "4611686019047870293");
+        let fp_key = super::area_enemy_cache_key("npc.shared.boss", false, "4611686033507370314");
         assert_ne!(open_key, fp_key);
 
         let mut cache: std::collections::HashMap<
@@ -5348,7 +5391,9 @@ mod script_selection_tests {
             install: &install,
             catalog: &catalog,
         };
-        Some(ability_script_plans(&install, &catalog, &source, None, name, "Saber"))
+        Some(ability_script_plans(
+            &install, &catalog, &source, None, name, "Saber",
+        ))
     }
 
     fn find<'a>(
@@ -5359,7 +5404,11 @@ mod script_selection_tests {
     }
 
     /// Whether a plan plays for this state and hit result.
-    fn plays(p: &swtor_combat_data::appearance_script::ScriptPlan, state: &State, result: i64) -> bool {
+    fn plays(
+        p: &swtor_combat_data::appearance_script::ScriptPlan,
+        state: &State,
+        result: i64,
+    ) -> bool {
         p.gate
             .as_ref()
             .is_none_or(|g| g.open(&g.program.plays(state), Some(result)))
@@ -5373,12 +5422,20 @@ mod script_selection_tests {
     #[test]
     fn live_reactions_resolve_through_the_networks() {
         use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run};
-        let Some(root) = tor_vfs::Install::find() else { return };
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
         let install = tor_vfs::Install::open(&root).unwrap();
         let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
-        let table =
-            swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap();
+        let source = swtor_world::catalog::InstallSource {
+            install: &install,
+            catalog: &catalog,
+        };
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
         let folder = "/resources/anim/humanoid/bmanew";
         let caster = play::EntityId(1);
         let target = play::EntityId(2);
@@ -5402,11 +5459,18 @@ mod script_selection_tests {
             ("abl.smuggler.", "Pistol"),
             ("abl.agent.", "Rifle"),
         ] {
-            let found = catalog.names_starting_with(prefix).into_iter().find(|name| {
-                ability_script_plans(&install, &catalog, &source, Some(&table), name, weapon)
-                    .iter()
-                    .any(|p| p.script.actions.iter().any(|a| a.who == fmt_swtor::gom::epp::Who::Target && defence(&a.action)))
-            });
+            let found = catalog
+                .names_starting_with(prefix)
+                .into_iter()
+                .find(|name| {
+                    ability_script_plans(&install, &catalog, &source, Some(&table), name, weapon)
+                        .iter()
+                        .any(|p| {
+                            p.script.actions.iter().any(|a| {
+                                a.who == fmt_swtor::gom::epp::Who::Target && defence(&a.action)
+                            })
+                        })
+                });
             if let Some(name) = found {
                 traced.push((name, weapon));
             }
@@ -5416,12 +5480,17 @@ mod script_selection_tests {
             let ability = ability.as_str();
             let results: &[i64] = &[1, 32, 31, 53, 62, 30];
             let id = play::AbilityId(1);
-            let plans = ability_script_plans(&install, &catalog, &source, Some(&table), ability, weapon);
+            let plans =
+                ability_script_plans(&install, &catalog, &source, Some(&table), ability, weapon);
             assert!(!plans.is_empty(), "{ability}: no script plans");
             for &result in results {
                 for plan in &plans {
                     if let Some(g) = &plan.gate
-                        && !g.open(&g.program.plays(&swtor_combat_data::effect_program::State::default()), Some(result))
+                        && !g.open(
+                            &g.program
+                                .plays(&swtor_combat_data::effect_program::State::default()),
+                            Some(result),
+                        )
                     {
                         continue;
                     }
@@ -5440,7 +5509,13 @@ mod script_selection_tests {
                     for o in out {
                         let Output::Action(i) = o else { continue };
                         let a = &plan.script.actions[i];
-                        let routed = viewer_bodies::driven::target_action(a, caster, Some(target), id, result);
+                        let routed = viewer_bodies::driven::target_action(
+                            a,
+                            caster,
+                            Some(target),
+                            id,
+                            result,
+                        );
                         let line = match routed {
                             Err(why) => format!("{} plays nothing ({why})", a.action),
                             Ok(t) => {
@@ -5450,9 +5525,16 @@ mod script_selection_tests {
                                     (swtor_world::clipset::Weapon::Saber, -90.0),
                                     (swtor_world::clipset::Weapon::Rifle, 180.0),
                                 ] {
-                                    let inputs = viewer_bodies::driven::reaction_inputs(defender, false, bearing);
+                                    let inputs = viewer_bodies::driven::reaction_inputs(
+                                        defender, false, bearing,
+                                    );
                                     let c = swtor_combat_data::actions::resolve_action(
-                                        &install, folder, &table, &t.action, &inputs, &mut pick_first,
+                                        &install,
+                                        folder,
+                                        &table,
+                                        &t.action,
+                                        &inputs,
+                                        &mut pick_first,
                                     )
                                     .map(|r| r.clip)
                                     .unwrap_or_else(|e| format!("none ({e})"));
@@ -5461,7 +5543,10 @@ mod script_selection_tests {
                                 format!("{} -> {}", t.action, clips.join(", "))
                             }
                         };
-                        println!("{ability} result {result} {} step {}: {line}", plan.name, a.step);
+                        println!(
+                            "{ability} result {result} {} step {}: {line}",
+                            plan.name, a.step
+                        );
                         seen.entry((ability.to_string(), result, a.action.clone()))
                             .or_default()
                             .push(line);
@@ -5492,7 +5577,9 @@ mod script_selection_tests {
             .any(|l| l.contains("Rifle@180: dg_"));
         assert!(any_damage_rifle, "no Damage reaction resolved for a rifle");
         assert!(
-            slash(31, "OverlayDamage").iter().all(|l| l.contains("plays nothing")),
+            slash(31, "OverlayDamage")
+                .iter()
+                .all(|l| l.contains("plays nothing")),
             "{:?}",
             slash(31, "OverlayDamage")
         );
@@ -5506,25 +5593,45 @@ mod script_selection_tests {
     #[ignore]
     fn census_reaction_walks() {
         use swtor_world::clipset::Weapon;
-        let Some(root) = tor_vfs::Install::find() else { return };
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
         let install = tor_vfs::Install::open(&root).unwrap();
-        let table =
-            swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap();
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
         let list = std::fs::read_to_string(std::env::var("REACTION_LIST").unwrap()).unwrap();
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
         for action in list.lines().map(str::trim).filter(|l| !l.is_empty()) {
             for weapon in [
-                Weapon::Unarmed, Weapon::Saber, Weapon::DualSaber, Weapon::Staff,
-                Weapon::Pistol, Weapon::DualPistol, Weapon::Rifle, Weapon::Cannon,
+                Weapon::Unarmed,
+                Weapon::Saber,
+                Weapon::DualSaber,
+                Weapon::Staff,
+                Weapon::Pistol,
+                Weapon::DualPistol,
+                Weapon::Rifle,
+                Weapon::Cannon,
             ] {
                 for bearing in [0.0, -90.0, 180.0, 90.0] {
                     let inputs = viewer_bodies::driven::reaction_inputs(weapon, false, bearing);
                     let r = swtor_combat_data::actions::resolve_action(
-                        &install, "/resources/anim/humanoid/bmanew", &table, action, &inputs, &mut |_| 0,
+                        &install,
+                        "/resources/anim/humanoid/bmanew",
+                        &table,
+                        action,
+                        &inputs,
+                        &mut |_| 0,
                     );
                     let key = match &r {
                         Ok(_) => "ok".to_string(),
-                        Err(e) if e.contains("Unread") || e.contains("Broken") || e.contains("NoState") => {
+                        Err(e)
+                            if e.contains("Unread")
+                                || e.contains("Broken")
+                                || e.contains("NoState") =>
+                        {
                             println!("{action} {weapon:?} {bearing}: {e}");
                             "walk".into()
                         }
@@ -5556,26 +5663,58 @@ mod script_selection_tests {
     #[test]
     #[ignore]
     fn census_creature_actions() {
-        let Some(root) = tor_vfs::Install::find() else { return };
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
         let install = tor_vfs::Install::open(&root).unwrap();
         let bodies = include_str!("../../../data/anim/bodies.txt");
-        let actions = ["Attack", "Attack2", "Attack4", "Attack5", "Attack6", "KillBlow", "RangeShoot", "RangeFire", "Damage", "OverlayDamage", "Parry", "Dodge"];
+        let actions = [
+            "Attack",
+            "Attack2",
+            "Attack4",
+            "Attack5",
+            "Attack6",
+            "KillBlow",
+            "RangeShoot",
+            "RangeFire",
+            "Damage",
+            "OverlayDamage",
+            "Parry",
+            "Dodge",
+        ];
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
-        for line in bodies.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        for line in bodies
+            .lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        {
             let mut parts = line.split_whitespace();
-            let (Some(body), Some(folder)) = (parts.next(), parts.next()) else { continue };
+            let (Some(body), Some(folder)) = (parts.next(), parts.next()) else {
+                continue;
+            };
             if folder.starts_with("humanoid") {
                 continue;
             }
-            let Some(table) = swtor_combat_data::actions::cached_table_for_body(&install, body) else {
+            let Some(table) = swtor_combat_data::actions::cached_table_for_body(&install, body)
+            else {
                 println!("{body}: no action table");
                 continue;
             };
             let anim_path = format!("/resources/anim/{folder}");
             let mut row = Vec::new();
             for action in actions {
-                let inputs = viewer_bodies::driven::reaction_inputs(swtor_world::clipset::Weapon::Unarmed, false, 0.0);
-                let r = swtor_combat_data::actions::resolve_action(&install, &anim_path, &table, action, &inputs, &mut |_| 0);
+                let inputs = viewer_bodies::driven::reaction_inputs(
+                    swtor_world::clipset::Weapon::Unarmed,
+                    false,
+                    0.0,
+                );
+                let r = swtor_combat_data::actions::resolve_action(
+                    &install,
+                    &anim_path,
+                    &table,
+                    action,
+                    &inputs,
+                    &mut |_| 0,
+                );
                 match r {
                     Ok(r) => {
                         *counts.entry(format!("{action} ok")).or_default() += 1;
@@ -5583,7 +5722,10 @@ mod script_selection_tests {
                     }
                     Err(e) => {
                         *counts.entry(format!("{action} fails")).or_default() += 1;
-                        row.push(format!("{action}: {}", e.chars().take(90).collect::<String>()));
+                        row.push(format!(
+                            "{action}: {}",
+                            e.chars().take(90).collect::<String>()
+                        ));
                     }
                 }
             }
@@ -5599,24 +5741,51 @@ mod script_selection_tests {
     #[test]
     fn live_npc_swings_face_their_target_and_guns_fire_the_standing_shot() {
         use swtor_world::clipset::Weapon;
-        let Some(root) = tor_vfs::Install::find() else { return };
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
         let install = tor_vfs::Install::open(&root).unwrap();
-        let table =
-            swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap();
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
         let folder = "/resources/anim/humanoid/bmanew";
         let resolve = |action: &str, weapon: Weapon, swing: u32| {
             let inputs = viewer_bodies::driven::caster_inputs(weapon, 0.0, swing);
-            swtor_combat_data::actions::resolve_action(&install, folder, &table, action, &inputs, &mut |_| 0)
-                .map(|r| r.clip)
-                .unwrap()
+            swtor_combat_data::actions::resolve_action(
+                &install,
+                folder,
+                &table,
+                action,
+                &inputs,
+                &mut |_| 0,
+            )
+            .map(|r| r.clip)
+            .unwrap()
         };
         // The NPC flurry's `Attack` with two lightsabers swings forward with
         // each hand in turn.
-        let swings: Vec<String> = (0..4).map(|n| resolve("Attack", Weapon::DualSaber, n)).collect();
+        let swings: Vec<String> = (0..4)
+            .map(|n| resolve("Attack", Weapon::DualSaber, n))
+            .collect();
         println!("dual saber swings: {swings:?}");
-        assert!(swings.iter().all(|c| c.starts_with("cb_2saber_attack_right_")), "{swings:?}");
-        assert!(swings.iter().any(|c| c.ends_with("_1") || c.ends_with("_2") || c.ends_with("_3")));
-        assert!(swings.iter().any(|c| c.ends_with("_6") || c.ends_with("_7") || c.ends_with("_8")));
+        assert!(
+            swings
+                .iter()
+                .all(|c| c.starts_with("cb_2saber_attack_right_")),
+            "{swings:?}"
+        );
+        assert!(
+            swings
+                .iter()
+                .any(|c| c.ends_with("_1") || c.ends_with("_2") || c.ends_with("_3"))
+        );
+        assert!(
+            swings
+                .iter()
+                .any(|c| c.ends_with("_6") || c.ends_with("_7") || c.ends_with("_8"))
+        );
         let single = resolve("Attack", Weapon::Saber, 0);
         assert!(single.starts_with("cb_saber_attack_right_"), "{single}");
         // A gun's shots play the standing shot, not the one made on the move.
@@ -5625,7 +5794,11 @@ mod script_selection_tests {
             ("RangeFireRapid", Weapon::Pistol, "cb_pistol_fire_3"),
             ("RangeShoot", Weapon::Rifle, "cb_rifle_fire_1"),
         ] {
-            assert_eq!(resolve(action, weapon, 0), clip, "{action} with a {weapon:?}");
+            assert_eq!(
+                resolve(action, weapon, 0),
+                clip,
+                "{action} with a {weapon:?}"
+            );
         }
     }
 
@@ -5638,13 +5811,22 @@ mod script_selection_tests {
     fn live_flurries_play_their_swings_in_order() {
         use swtor_combat_data::appearance_script::Start;
         use swtor_combat_data::effect_program::{State, flurry_blows, flurry_spacing_ms};
-        let Some(root) = tor_vfs::Install::find() else { return };
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
         let install = tor_vfs::Install::open(&root).unwrap();
         let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
-        let table =
-            swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap();
-        let mut names: Vec<(String, &str)> = vec![("abl.flurry.jedi_knight.strike_optimize".into(), "Saber")];
+        let source = swtor_world::catalog::InstallSource {
+            install: &install,
+            catalog: &catalog,
+        };
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
+        let mut names: Vec<(String, &str)> =
+            vec![("abl.flurry.jedi_knight.strike_optimize".into(), "Saber")];
         for (prefix, weapon) in [
             ("abl.flurry.", "Saber"),
             ("abl.jedi_knight.", "Saber"),
@@ -5656,12 +5838,18 @@ mod script_selection_tests {
             ("abl.smuggler.", "Pistol"),
             ("abl.agent.", "Rifle"),
         ] {
-            names.extend(catalog.names_starting_with(prefix).into_iter().map(|n| (n, weapon)));
+            names.extend(
+                catalog
+                    .names_starting_with(prefix)
+                    .into_iter()
+                    .map(|n| (n, weapon)),
+            );
         }
         let mut strike = None;
         let mut found = 0;
         for (name, weapon) in &names {
-            let plans = ability_script_plans(&install, &catalog, &source, Some(&table), name, weapon);
+            let plans =
+                ability_script_plans(&install, &catalog, &source, Some(&table), name, weapon);
             let mut sites = Vec::new();
             let mut program = None;
             for p in plans.iter().filter(|p| p.start == Start::Hit) {
@@ -5705,17 +5893,28 @@ mod script_selection_tests {
                     let mut inputs = viewer_bodies::driven::reaction_inputs(w, false, 0.0);
                     inputs.set("ChainCounter", &chain.to_string());
                     let c = swtor_combat_data::actions::resolve_action(
-                        &install, "/resources/anim/humanoid/bmanew", &table, action, &inputs, &mut |_| 0,
+                        &install,
+                        "/resources/anim/humanoid/bmanew",
+                        &table,
+                        action,
+                        &inputs,
+                        &mut |_| 0,
                     )
                     .map(|r| r.clip)
-                    .unwrap_or_else(|e| format!("none ({})", e.chars().take(60).collect::<String>()));
+                    .unwrap_or_else(|e| {
+                        format!("none ({})", e.chars().take(60).collect::<String>())
+                    });
                     clips.push(c);
                 }
             }
             println!(
                 "{name}: {blows} blows {site_blows:?}, {} ms apart, action {action:?}, {}: {clips:?}",
                 flurry_spacing_ms(blows),
-                if changes { "a swing per blow" } else { "one clip" }
+                if changes {
+                    "a swing per blow"
+                } else {
+                    "one clip"
+                }
             );
             if name.ends_with("strike_optimize") || name.ends_with("assault_optimize") {
                 assert!(changes, "{name} plays a swing per blow");
@@ -5744,14 +5943,18 @@ mod script_selection_tests {
         ] {
             let (book, _) = swtor_combat_data::abilities::Catalog::read(&source, &[n.to_string()]);
             let a = book.by_name(n).expect(n);
-            let def = swtor_combat_data::combat::definition_from_record(a, &tables, &keys, caster).unwrap();
+            let def = swtor_combat_data::combat::definition_from_record(a, &tables, &keys, caster)
+                .unwrap();
             println!(
                 "{n}: flurry {:?}; first hit {} with formula percent {:?}; follow-ups {:?} at percent {:?}",
                 a.flurry,
                 def.damage,
                 def.formula.map(|f| f.percent),
                 def.follow_ups,
-                def.follow_up_formulas.iter().map(|f| f.percent).collect::<Vec<_>>()
+                def.follow_up_formulas
+                    .iter()
+                    .map(|f| f.percent)
+                    .collect::<Vec<_>>()
             );
             assert_eq!(def.follow_ups.len(), follow_ups, "{n}");
         }
@@ -5759,7 +5962,11 @@ mod script_selection_tests {
         assert_eq!(blows, 3);
         assert_eq!(
             clips,
-            ["cb_knight_saber_slash_1", "cb_knight_saber_slash_2", "cb_knight_saber_slash_3"]
+            [
+                "cb_knight_saber_slash_1",
+                "cb_knight_saber_slash_2",
+                "cb_knight_saber_slash_3"
+            ]
         );
     }
 
@@ -5769,12 +5976,20 @@ mod script_selection_tests {
     #[test]
     #[ignore]
     fn census_caster_actions_by_phase() {
-        let Some(root) = tor_vfs::Install::find() else { return };
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
         let install = tor_vfs::Install::open(&root).unwrap();
         let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
-        let source = swtor_world::catalog::InstallSource { install: &install, catalog: &catalog };
-        let table =
-            swtor_combat_data::actions::table(&install, swtor_combat_data::actions::HUMANOID_ACTIONS).unwrap();
+        let source = swtor_world::catalog::InstallSource {
+            install: &install,
+            catalog: &catalog,
+        };
+        let table = swtor_combat_data::actions::table(
+            &install,
+            swtor_combat_data::actions::HUMANOID_ACTIONS,
+        )
+        .unwrap();
         let mut counts = std::collections::BTreeMap::<String, usize>::new();
         let names: Vec<String> = std::env::var("CENSUS_ABILITIES")
             .map(|v| v.split(',').map(str::to_string).collect())
@@ -5785,7 +6000,8 @@ mod script_selection_tests {
                     .collect()
             });
         for name in names {
-            for p in ability_script_plans(&install, &catalog, &source, Some(&table), &name, "Saber") {
+            for p in ability_script_plans(&install, &catalog, &source, Some(&table), &name, "Saber")
+            {
                 for (i, a) in p.script.actions.iter().enumerate() {
                     if a.who != fmt_swtor::gom::epp::Who::Caster || a.overlay {
                         continue;
@@ -5793,7 +6009,9 @@ mod script_selection_tests {
                     let choices = &p.action_clips[i];
                     let looped = choices.first().is_some_and(|c| c.looped);
                     let loop_name = a.action.to_ascii_lowercase().contains("loop")
-                        || choices.iter().any(|c| c.clip.to_ascii_lowercase().contains("loop"));
+                        || choices
+                            .iter()
+                            .any(|c| c.clip.to_ascii_lowercase().contains("loop"));
                     let key = format!(
                         "{:?} step1={} looped={looped} loop_name={loop_name} choices={}",
                         p.start,
@@ -5821,7 +6039,9 @@ mod script_selection_tests {
 
     #[test]
     fn force_lightning_loops_on_use_and_ends_on_removal() {
-        let Some(p) = plans("abl.sith_inquisitor.force_lightning") else { return };
+        let Some(p) = plans("abl.sith_inquisitor.force_lightning") else {
+            return;
+        };
         let looped = find(&p, "epp.sith_inquisitor.force_lightning.channel_loop").expect("loop");
         assert_eq!(looped.start, Start::Use);
         let end = find(&p, "epp.sith_inquisitor.force_lightning.channel_end").expect("end");
@@ -5831,22 +6051,38 @@ mod script_selection_tests {
 
     #[test]
     fn mortar_volley_picks_its_band_by_distance() {
-        let Some(p) = plans("abl.trooper.mortar_volley") else { return };
+        let Some(p) = plans("abl.trooper.mortar_volley") else {
+            return;
+        };
         let band = |d: f32| -> Vec<String> {
-            let s = State { distance: Some(d), ..Default::default() };
+            let s = State {
+                distance: Some(d),
+                ..Default::default()
+            };
             p.iter()
                 .filter(|x| x.name.contains("tick_") && plays(x, &s, 1))
                 .map(|x| x.name.clone())
                 .collect()
         };
-        assert_eq!(band(50.0), vec!["epp.trooper.mortar_volley.tick_long_range_new"]);
-        assert_eq!(band(15.0), vec!["epp.trooper.mortar_volley.tick_mid_range_new"]);
-        assert_eq!(band(5.0), vec!["epp.trooper.mortar_volley.tick_short_range_new"]);
+        assert_eq!(
+            band(50.0),
+            vec!["epp.trooper.mortar_volley.tick_long_range_new"]
+        );
+        assert_eq!(
+            band(15.0),
+            vec!["epp.trooper.mortar_volley.tick_mid_range_new"]
+        );
+        assert_eq!(
+            band(5.0),
+            vec!["epp.trooper.mortar_volley.tick_short_range_new"]
+        );
     }
 
     #[test]
     fn force_leap_leaps_and_roots_only_on_a_landed_hit() {
-        let Some(p) = plans("abl.jedi_knight.force_leap") else { return };
+        let Some(p) = plans("abl.jedi_knight.force_leap") else {
+            return;
+        };
         let s = State::default();
         let leap = find(&p, "epp.jedi_knight.force_leap.force_leap").expect("leap");
         assert!(plays(leap, &s, 1));
@@ -5864,18 +6100,26 @@ mod script_selection_tests {
 
     #[test]
     fn ravage_slows_only_with_its_talent() {
-        let Some(p) = plans("abl.sith_warrior.ravage") else { return };
+        let Some(p) = plans("abl.sith_warrior.ravage") else {
+            return;
+        };
         let s = State::default();
-        assert!(p.iter().any(|x| x.name.contains("ravage.cast") && plays(x, &s, 1)));
         assert!(
-            !p.iter()
-                .any(|x| x.name.eq_ignore_ascii_case("epp.agent.leg_shot.debuff") && plays(x, &s, 1))
+            p.iter()
+                .any(|x| x.name.contains("ravage.cast") && plays(x, &s, 1))
+        );
+        assert!(
+            !p.iter().any(
+                |x| x.name.eq_ignore_ascii_case("epp.agent.leg_shot.debuff") && plays(x, &s, 1)
+            )
         );
     }
 
     #[test]
     fn full_auto_exits_on_removal() {
-        let Some(p) = plans("abl.trooper.full_auto") else { return };
+        let Some(p) = plans("abl.trooper.full_auto") else {
+            return;
+        };
         let exit = find(&p, "epp.trooper.full_auto.exit").expect("exit");
         assert_eq!(exit.start, Start::End);
         let damage = find(&p, "epp.trooper.full_auto.damage").expect("damage");
@@ -5892,8 +6136,14 @@ mod script_selection_tests {
             (&'static str, String, u8, [u8; 8]),
             &'static str,
         > = std::collections::HashMap::new();
-        cache.insert((guardian.advanced, "defense".into(), 80, [255; 8]), "guardian");
-        cache.insert((sentinel.advanced, "combat".into(), 80, [255; 8]), "sentinel");
+        cache.insert(
+            (guardian.advanced, "defense".into(), 80, [255; 8]),
+            "guardian",
+        );
+        cache.insert(
+            (sentinel.advanced, "combat".into(), 80, [255; 8]),
+            "sentinel",
+        );
         assert_eq!(cache.len(), 2);
         assert_eq!(
             cache.get(&(guardian.advanced, "defense".into(), 80, [255; 8])),
@@ -5910,10 +6160,16 @@ mod script_selection_tests {
         use fmt_swtor::gom::known::{ARMOR_HEAVY_STANDARD, ARMOR_LIGHT, ARMOR_MEDIUM};
 
         assert_eq!(player_armor_weight(0, "defense"), ARMOR_HEAVY_STANDARD);
-        assert_eq!(player_armor_weight(0, "Defense (Guardian)"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(
+            player_armor_weight(0, "Defense (Guardian)"),
+            ARMOR_HEAVY_STANDARD
+        );
         assert_eq!(player_armor_weight(0, "combat"), ARMOR_MEDIUM);
         assert_eq!(player_armor_weight(0, "Combat (Sentinel)"), ARMOR_MEDIUM);
-        assert_eq!(player_armor_weight(1, "shield_specialist"), ARMOR_HEAVY_STANDARD);
+        assert_eq!(
+            player_armor_weight(1, "shield_specialist"),
+            ARMOR_HEAVY_STANDARD
+        );
         assert_eq!(player_armor_weight(1, "gunnery"), ARMOR_HEAVY_STANDARD);
         assert_eq!(player_armor_weight(2, "immortal"), ARMOR_HEAVY_STANDARD);
         assert_eq!(player_armor_weight(2, "carnage"), ARMOR_MEDIUM);
@@ -5948,7 +6204,10 @@ mod script_selection_tests {
 
         let mut me = sim::Unit::new(PLAYER, 100, [0, 0, 0], false);
         apply_sheet(&mut me, &bare);
-        assert_eq!(me.hp, me.max_hp, "a new sheet on a full unit leaves it full");
+        assert_eq!(
+            me.hp, me.max_hp,
+            "a new sheet on a full unit leaves it full"
+        );
         assert_eq!(me.pace, 100);
         assert_eq!(me.stats.armour, 0);
         let bare_max = me.max_hp;
@@ -5961,7 +6220,11 @@ mod script_selection_tests {
         assert_eq!(me.max_hp - bare_max, 1_000 * 14 * 100);
         assert_eq!(me.hp, me.max_hp / 2, "health keeps its share");
         assert!(me.stats.crit > bare_crit, "{} {bare_crit}", me.stats.crit);
-        assert!(me.stats.surge > bare_surge, "{} {bare_surge}", me.stats.surge);
+        assert!(
+            me.stats.surge > bare_surge,
+            "{} {bare_surge}",
+            me.stats.surge
+        );
         assert!(me.pace > 100, "{}", me.pace);
         assert_eq!(me.stats.armour, sim::resolve::armour_reduction(6_000, 75));
         assert!(me.stats.armour > 0);
@@ -5981,7 +6244,14 @@ mod script_selection_tests {
         let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
             &install,
         ));
-        let prep = prepare_arm(install.clone(), catalog.clone(), 0, String::new(), Some(10), [255; 8]);
+        let prep = prepare_arm(
+            install.clone(),
+            catalog.clone(),
+            0,
+            String::new(),
+            Some(10),
+            [255; 8],
+        );
         let armory = &prep.armory;
         // The practice foes, built from their real records.
         let mut foes: Vec<_> = armory.foes.iter().collect();
@@ -6017,7 +6287,10 @@ mod script_selection_tests {
                 me.pace
             );
             assert_eq!(me.hp, me.max_hp);
-            assert!(me.stats.bonus_damage > 0, "the weapon's power and base Mastery");
+            assert!(
+                me.stats.bonus_damage > 0,
+                "the weapon's power and base Mastery"
+            );
         }
         // The shipped level 80 gear, which carries stats of its own.
         let shipped = include_str!("../../../data/combat/loadout.txt");
@@ -6092,14 +6365,31 @@ mod script_selection_tests {
             AttenuatedSoundEvent::stop_only_for(name.into(), 0.0, Some(EntityId(id)))
         };
         let all = Some(StoppedEarly::All);
-        assert_eq!(stops_early(&stop("stop_crackle_loop", 1), &[], &sound, none()), all);
-        assert_eq!(stops_early(&stop("stop_crackle_loop", 2), &[], &sound, none()), None);
-        assert_eq!(stops_early(&stop("stop_other", 1), &[], &sound, none()), None);
+        assert_eq!(
+            stops_early(&stop("stop_crackle_loop", 1), &[], &sound, none()),
+            all
+        );
+        assert_eq!(
+            stops_early(&stop("stop_crackle_loop", 2), &[], &sound, none()),
+            None
+        );
+        assert_eq!(
+            stops_early(&stop("stop_other", 1), &[], &sound, none()),
+            None
+        );
         // By the object the bank's stop event names.
-        let target = [swtor_world::sfx::StopTarget { target: 7, fade_ms: 0 }];
+        let target = [swtor_world::sfx::StopTarget {
+            target: 7,
+            fade_ms: 0,
+        }];
         let path: &[u32] = &[3, 7];
         assert_eq!(
-            stops_early(&stop("stop_other", 1), &target, &sound, std::iter::once(path)),
+            stops_early(
+                &stop("stop_other", 1),
+                &target,
+                &sound,
+                std::iter::once(path)
+            ),
             all
         );
         // The end of its own effect ends only what loops.
@@ -6491,7 +6781,10 @@ mod script_selection_tests {
         let (vol_at_start, despawn, _) =
             eval_fx_sound_fade_step(Some(&mut fade_copy), None, Some(scale), 1.0, 0.0);
         assert!(!despawn);
-        assert!((vol_at_start - 1.0).abs() < 1e-5, "vol_at_start={vol_at_start}");
+        assert!(
+            (vol_at_start - 1.0).abs() < 1e-5,
+            "vol_at_start={vol_at_start}"
+        );
     }
 
     #[test]

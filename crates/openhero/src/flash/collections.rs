@@ -70,12 +70,7 @@ pub(super) fn load(
         bytes
             .as_deref()
             .and_then(|b| fmt_swtor::stb::read(b).ok())
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|e| (e.id, e.text.to_string()))
-                    .collect()
-            })
+            .map(|entries| entries.iter().map(|e| (e.id, e.text.to_string())).collect())
             .unwrap_or_default()
     };
     let mut collection = Collections::parse(&categories, &items, &|id| names.get(&id).cloned());
@@ -123,8 +118,7 @@ pub(crate) fn take_command(name: &str, args: &[Value]) -> bool {
         // The claim button: a copy of the item into the bag.
         "cmdReclaimCollectionItems" => &CLAIM,
         // The store is not in the game.
-        "cmdOpenCollectionsPurchaseReclaimDialog"
-        | "cmdsMTXSRequestWindowAtItem" => return true,
+        "cmdOpenCollectionsPurchaseReclaimDialog" | "cmdsMTXSRequestWindowAtItem" => return true,
         _ => return false,
     };
     if let (Some(id), Ok(mut q)) = (id(), queue.lock()) {
@@ -181,13 +175,19 @@ pub(super) fn drive(
     let Some(collection) = LOADED.lock().ok().and_then(|l| l.clone()) else {
         return;
     };
-    let open: Vec<u32> = OPEN.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    let open: Vec<u32> = OPEN
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default();
     for id in open {
         if let Some(item) = collection.item(id) {
             thread.invoke("openCollectionItemDetails", collection.details(item));
         }
     }
-    let claims: Vec<u32> = CLAIM.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    let claims: Vec<u32> = CLAIM
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default();
     if !claims.is_empty() {
         // Read once, so the HUD side can print it without the install.
         let full_text = super::inventory_ui::inventory_full_text(Some(install));
@@ -323,13 +323,7 @@ mod tests {
         for slot in inv.bag.iter_mut().skip(2) {
             *slot = Some(ItemEntry::default());
         }
-        assert_eq!(
-            claim_fits(&inv, 3),
-            Claim::BagFull {
-                needed: 3,
-                free: 2
-            }
-        );
+        assert_eq!(claim_fits(&inv, 3), Claim::BagFull { needed: 3, free: 2 });
         assert_eq!(claim_fits(&inv, 2), Claim::Claimed(Vec::new()));
     }
 }

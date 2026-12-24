@@ -194,10 +194,7 @@ pub(super) fn build_dialog(g: &crate::Game) -> flash_hud::dialog::DialogState {
     }
 }
 
-pub(super) fn options_fingerprint(
-    g: &crate::Game,
-    display: &viewer::display::Display,
-) -> u64 {
+pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Display) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let kb = &g.mapper.profiles[input::options::KEYBOARD];
@@ -205,8 +202,16 @@ pub(super) fn options_fingerprint(
     g.menu.hud_layout_name().hash(&mut h);
     g.menu.hud_scale_value().to_bits().hash(&mut h);
     g.menu.action_style.hash(&mut h);
-    g.menu.gameplay.action_shoulder_offset.to_bits().hash(&mut h);
-    g.menu.gameplay.action_vertical_offset.to_bits().hash(&mut h);
+    g.menu
+        .gameplay
+        .action_shoulder_offset
+        .to_bits()
+        .hash(&mut h);
+    g.menu
+        .gameplay
+        .action_vertical_offset
+        .to_bits()
+        .hash(&mut h);
     g.menu.gameplay.action_shoulder_left.hash(&mut h);
     g.menu.gameplay.action_dynamic_fov.hash(&mut h);
     g.menu.gameplay.action_free_orbit_ooc.hash(&mut h);
@@ -214,7 +219,11 @@ pub(super) fn options_fingerprint(
     g.menu.gameplay.action_double_tap_dodge.hash(&mut h);
     g.menu.gameplay.action_hold_repeat_light.hash(&mut h);
     format!("{:?}", g.menu.gameplay.action_bar_style).hash(&mut h);
-    g.menu.gameplay.action_reticle_opacity.to_bits().hash(&mut h);
+    g.menu
+        .gameplay
+        .action_reticle_opacity
+        .to_bits()
+        .hash(&mut h);
     g.menu.gameplay.action_interact_prompt.hash(&mut h);
     g.menu.gameplay.action_minimal_hud.hash(&mut h);
     g.menu.gameplay.action_top_compass.hash(&mut h);
@@ -631,7 +640,9 @@ fn step_codex_task(
     codex_task: &mut CodexTask,
     last_codex_area: &mut Option<String>,
     wanted_area_name: &str,
-    spawn_task: impl FnOnce(&str) -> bevy::tasks::Task<(
+    spawn_task: impl FnOnce(
+        &str,
+    ) -> bevy::tasks::Task<(
         Vec<flash_hud::panels::CodexCategoryEntry>,
         Vec<flash_hud::panels::CodexEntry>,
     )>,
@@ -740,10 +751,7 @@ fn map_markers_input_key(
     h.finish()
 }
 
-fn map_markers_output_hash(
-    world: &[panel_data::MapMarker],
-    mini: &[panel_data::MapMarker],
-) -> u64 {
+fn map_markers_output_hash(world: &[panel_data::MapMarker], mini: &[panel_data::MapMarker]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for m in world.iter().chain(mini) {
@@ -772,10 +780,15 @@ type MapPictureKey = (String, usize);
 pub(super) struct SyncPanelsLocals {
     icons_task: Option<bevy::tasks::Task<inventory_ui::GearIcons>>,
     npc_icons: (Option<u64>, Vec<panel_data::MapMarker>),
-    map_pictures:
-        Option<(MapPictureKey, bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>)>,
-    scaled_map_cache:
-        std::collections::VecDeque<(MapPictureKey, flash_hud::game::Image, flash_hud::game::Image)>,
+    map_pictures: Option<(
+        MapPictureKey,
+        bevy::tasks::Task<(flash_hud::game::Image, flash_hud::game::Image)>,
+    )>,
+    scaled_map_cache: std::collections::VecDeque<(
+        MapPictureKey,
+        flash_hud::game::Image,
+        flash_hud::game::Image,
+    )>,
     codex_task: CodexTask,
     marker_cache: CachedMapMarkers,
     last_world_map_page: Option<usize>,
@@ -840,18 +853,14 @@ pub(super) fn sync_panels(
 
     // 1. Inventory capacity, wallet currencies, and quickbar unlock (once after HUD is ready).
     if !overlay.inventory_init_sent {
-        overlay
-            .thread
-            .invoke(
-                "setInventoryCapacity",
-                vec![Value::Number(inventory.bag_used() as f64)],
-            );
-        overlay
-            .thread
-            .invoke(
-                "setInventoryMaxCapacity",
-                vec![Value::Number(inventory.bag_capacity as f64)],
-            );
+        overlay.thread.invoke(
+            "setInventoryCapacity",
+            vec![Value::Number(inventory.bag_used() as f64)],
+        );
+        overlay.thread.invoke(
+            "setInventoryMaxCapacity",
+            vec![Value::Number(inventory.bag_capacity as f64)],
+        );
         let credits = taxis
             .as_deref()
             .map_or(crate::taxi::START_CREDITS, |t| t.credits());
@@ -958,9 +967,7 @@ pub(super) fn sync_panels(
                         let level = m.level.unwrap_or(1).max(1);
                         let mut player =
                             super::mission_reward::RewardPlayer::new(&game, player_class(&game));
-                        if let (Some(inst), Some(cat)) =
-                            (install.as_deref(), catalog.as_deref())
-                        {
+                        if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
                             player = player.with_inventory(&inventory, &inst.0, &cat.0);
                             if let Some(arm) = armory.as_deref() {
                                 let ids = super::mission_reward::player_abilities(
@@ -1250,7 +1257,10 @@ pub(super) fn sync_panels(
             // re-opens and page switches.
             Some((page_idx, view)) => {
                 let key = (overlay.last_map_info.area_id.clone(), *page_idx);
-                if let Some(pos) = locals.scaled_map_cache.iter().position(|(k, _, _)| *k == key)
+                if let Some(pos) = locals
+                    .scaled_map_cache
+                    .iter()
+                    .position(|(k, _, _)| *k == key)
                     && let Some(entry) = locals.scaled_map_cache.remove(pos)
                 {
                     overlay
@@ -1434,7 +1444,9 @@ pub(super) fn sync_panels(
                     .thread
                     .set_variable("as.VariablesPlayer.alignmentData", field, value);
             }
-            overlay.thread.invoke("onChangedPlayerAlignment", Vec::new());
+            overlay
+                .thread
+                .invoke("onChangedPlayerAlignment", Vec::new());
             overlay
                 .thread
                 .invoke("onChangedPlayerAlignmentTier", Vec::new());
@@ -1547,9 +1559,7 @@ pub(super) fn sync_panels(
         // sheet's GEAR header); the origin is `getsOriginClassName`'s.
         let style = game.menu.gameplay.chosen().advanced_name;
         let name = crate::story::player_name();
-        if !crate::charselect::active()
-            && overlay.last_origin_answer.as_deref() != Some(class)
-        {
+        if !crate::charselect::active() && overlay.last_origin_answer.as_deref() != Some(class) {
             overlay.last_origin_answer = Some(class.to_string());
             flash_hud::set_answer("getsOriginClassName", Value::String(class.to_string()));
         }
@@ -1686,15 +1696,18 @@ pub(super) fn sync_panels(
                 use swtor_world::combat::{Attacker, Kind};
                 let key = armory.keys.key(Attacker::Player);
                 let at = i64::from(level.clamp(1, 100));
-                inputs.standard_damage =
-                    armory.tables.at(Kind::Damage, key, at).map(|v| v as f64);
+                inputs.standard_damage = armory.tables.at(Kind::Damage, key, at).map(|v| v as f64);
                 inputs.standard_healing =
                     armory.tables.at(Kind::Healing, key, at).map(|v| v as f64);
             }
             let rated = super::char_stats::numbers(&inputs);
             overlay.sheet_inputs = Some(inputs);
-            let [damage_tooltip, survivability_tooltip, support_tooltip, item_rating_tooltip] =
-                super::char_stats::tooltips(&inputs, avg_rating);
+            let [
+                damage_tooltip,
+                survivability_tooltip,
+                support_tooltip,
+                item_rating_tooltip,
+            ] = super::char_stats::tooltips(&inputs, avg_rating);
             let player_weight = crate::armory::player_armor_weight(
                 game.menu.gameplay.loadout,
                 &game.menu.gameplay.discipline_label(),
@@ -1709,7 +1722,11 @@ pub(super) fn sync_panels(
                 1u8
             };
             let has_armor_proficiency = inventory.equipped.iter().flatten().all(|entry| {
-                match inventory.item_armor_types.get(&entry.id).map(String::as_str) {
+                match inventory
+                    .item_armor_types
+                    .get(&entry.id)
+                    .map(String::as_str)
+                {
                     Some("Heavy Armor") => max_tier >= 3,
                     Some("Medium Armor") => max_tier >= 2,
                     _ => true,
@@ -1795,15 +1812,11 @@ pub(super) fn sync_panels(
                     Value::Number(f64::from(pos.1)),
                 ],
             );
-            overlay
-                .thread
-                .invoke(
+            overlay.thread.invoke(
                 "setInventoryCapacity",
                 vec![Value::Number(inventory.bag_used() as f64)],
             );
-            overlay
-                .thread
-                .invoke(
+            overlay.thread.invoke(
                 "setInventoryMaxCapacity",
                 vec![Value::Number(inventory.bag_capacity as f64)],
             );
@@ -1835,8 +1848,7 @@ pub(super) fn sync_panels(
         && let Some(roster) = super::discipline::roster(&inst.0, &cat.0)
     {
         overlay.last_discipline_loadout = Some(game.menu.gameplay.loadout);
-        let list =
-            panel_data::build_discipline_entries(roster, game.menu.gameplay.loadout_key());
+        let list = panel_data::build_discipline_entries(roster, game.menu.gameplay.loadout_key());
         overlay.thread.set_disciplines(list);
     }
     if let Some(cat) = catalog.as_deref()
@@ -2035,21 +2047,21 @@ pub(super) fn sync_panels(
                 .iter()
                 .chain(locals.marker_cache.world.iter())
                 .map(|m| {
-                let (title, detail) = m.tooltip.clone().unwrap_or_else(|| {
+                    let (title, detail) = m.tooltip.clone().unwrap_or_else(|| {
+                        (
+                            note_labels.get(&m.id).cloned().unwrap_or_default(),
+                            String::new(),
+                        )
+                    });
                     (
-                        note_labels.get(&m.id).cloned().unwrap_or_default(),
-                        String::new(),
+                        format!("getsMapNoteData:{}", m.id),
+                        Value::List(vec![
+                            Value::String(title),
+                            Value::String(detail),
+                            Value::Number(0.0),
+                        ]),
                     )
                 });
-                (
-                    format!("getsMapNoteData:{}", m.id),
-                    Value::List(vec![
-                        Value::String(title),
-                        Value::String(detail),
-                        Value::Number(0.0),
-                    ]),
-                )
-            });
             let text_entries = note_labels.iter().map(|(id, label)| {
                 (
                     format!("getsMapNoteText:{id}"),
@@ -2122,40 +2134,115 @@ mod r4_tests {
     #[test]
     fn map_markers_input_key_invalidates_on_foe_death_movement_spawner_and_taxi_gen() {
         let (mut game, walk, foe_idx, spawner_idx) = test_game_and_walk();
-        let base = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let base = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
 
         // Identical state keeps identical key.
         assert_eq!(
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk),
+            map_markers_input_key(
+                false,
+                false,
+                false,
+                Some(0),
+                Some(0),
+                1,
+                2,
+                Some(0),
+                &game,
+                &walk
+            ),
             base
         );
 
         // Sub-quantized (<1 m) jitter keeps key stable.
         game.world.units[foe_idx].position[0] = 1020; // +0.2 m
         assert_eq!(
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk),
+            map_markers_input_key(
+                false,
+                false,
+                false,
+                Some(0),
+                Some(0),
+                1,
+                2,
+                Some(0),
+                &game,
+                &walk
+            ),
             base
         );
 
         // Foe movement past quantized boundary invalidates key.
         game.world.units[foe_idx].position[0] = 1500; // +5 m
-        let moved = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let moved = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         assert_ne!(moved, base);
 
         // Foe death invalidates key.
         game.world.units[foe_idx].hp = 0;
-        let dead = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let dead = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         assert_ne!(dead, moved);
 
         // Spawner unit death/change invalidates key.
         game.world.units[spawner_idx].hp = 0;
-        let spawner_dead =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let spawner_dead = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         assert_ne!(spawner_dead, dead);
 
         // Taxi generation bump invalidates key.
-        let taxi_bumped =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(1), &game, &walk);
+        let taxi_bumped = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(1),
+            &game,
+            &walk,
+        );
         assert_ne!(taxi_bumped, spawner_dead);
     }
 
@@ -2171,10 +2258,7 @@ mod r4_tests {
             let area = area.to_string();
             bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                 let _ = rx_a.recv_timeout(std::time::Duration::from_millis(200));
-                panel_data::build_codex_from_names(
-                    &["cdx.locations.tython.gnarls".into()],
-                    &area,
-                )
+                panel_data::build_codex_from_names(&["cdx.locations.tython.gnarls".into()], &area)
             })
         });
         assert!(out.is_none());
@@ -2306,12 +2390,35 @@ mod r4_tests {
 
         // Quantization uses `(x * 0.5).round()`, which switches at x = 1.0 m (0.495 -> 0, 0.505 -> 1).
         game.world.units[foe_idx].position = [98, 0, 0]; // x = 0.98 m -> qx = 0
-        let k_before =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let k_before = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         game.world.units[foe_idx].position = [102, 0, 0]; // x = 1.02 m -> qx = 1
-        let k_after =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
-        assert_ne!(k_before, k_after, "crossing x*0.5 rounding threshold must invalidate");
+        let k_after = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
+        assert_ne!(
+            k_before, k_after,
+            "crossing x*0.5 rounding threshold must invalidate"
+        );
 
         // walk.foes overrides u.position and invalidates across threshold.
         walk.foes.insert(
@@ -2324,25 +2431,80 @@ mod r4_tests {
                 ..Default::default()
             },
         );
-        let k_walk_a =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
-        walk.foes.get_mut(&play::EntityId(10_000)).unwrap().motion.feet.x = 5.0;
-        let k_walk_b =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let k_walk_a = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
+        walk.foes
+            .get_mut(&play::EntityId(10_000))
+            .unwrap()
+            .motion
+            .feet
+            .x = 5.0;
+        let k_walk_b = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         assert_ne!(k_walk_a, k_walk_b);
 
         // Spawner unit movement past threshold invalidates key.
         game.world.units[spawner_idx].position = [98, 0, 0];
-        let k_spn_a =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let k_spn_a = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         game.world.units[spawner_idx].position = [102, 0, 0];
-        let k_spn_b =
-            map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let k_spn_b = map_markers_input_key(
+            false,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         assert_ne!(k_spn_a, k_spn_b);
 
         // Area switch with same interactables.len() sets area_changed=true (distinct key + direct gate).
-        let k_area_switched =
-            map_markers_input_key(true, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+        let k_area_switched = map_markers_input_key(
+            true,
+            false,
+            false,
+            Some(0),
+            Some(0),
+            1,
+            2,
+            Some(0),
+            &game,
+            &walk,
+        );
         assert_ne!(k_spn_b, k_area_switched);
 
         // output hash is never 0 so last_map_notes_hash == 0 always replays.
@@ -2435,7 +2597,18 @@ mod r4_tests {
         let t_steady = std::time::Instant::now();
         let mut acc = 0u64;
         for _ in 0..100 {
-            acc ^= map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+            acc ^= map_markers_input_key(
+                false,
+                false,
+                false,
+                Some(0),
+                Some(0),
+                1,
+                2,
+                Some(0),
+                &game,
+                &walk,
+            );
         }
         let steady_us = (t_steady.elapsed().as_secs_f64() * 1e6) / 100.0;
         assert_ne!(acc, 1);
@@ -2490,7 +2663,9 @@ mod r4_tests {
             (0..200).map(|i| (format!("r4BenchKey:{i}"), Value::Number(f64::from(i + 1)))),
         );
         let batch_us = t_batch.elapsed().as_secs_f64() * 1e6;
-        flash_hud::set_answers_batch((0..200).map(|i| (format!("r4BenchKey:{i}"), Value::Undefined)));
+        flash_hud::set_answers_batch(
+            (0..200).map(|i| (format!("r4BenchKey:{i}"), Value::Undefined)),
+        );
 
         eprintln!(
             "R4 benchmarks: map_markers dirty={dirty_us:.1} us steady_gate={steady_us:.2} us | collections clone={clone_us:.1} us arc={arc_us:.3} us | codex_sync(3000)={codex_us:.1} us | answers(200) loop={loop_us:.1} us batch={batch_us:.1} us"
@@ -2529,7 +2704,10 @@ mod r4_tests {
             let t_leg_q = std::time::Instant::now();
             let mut leg_hits = 0usize;
             for f in &folders {
-                if missions.find(f).is_some_and(|m| m.name.eq_ignore_ascii_case(f)) {
+                if missions
+                    .find(f)
+                    .is_some_and(|m| m.name.eq_ignore_ascii_case(f))
+                {
                     leg_hits += 1;
                 }
             }
@@ -2567,7 +2745,18 @@ mod r4_tests {
             let dirty_ms = t_dirty.elapsed().as_secs_f64() * 1000.0;
 
             let t_gate = std::time::Instant::now();
-            let _ = map_markers_input_key(false, false, false, Some(0), Some(0), 1, 2, Some(0), &game, &walk);
+            let _ = map_markers_input_key(
+                false,
+                false,
+                false,
+                Some(0),
+                Some(0),
+                1,
+                2,
+                Some(0),
+                &game,
+                &walk,
+            );
             let gate_us = t_gate.elapsed().as_secs_f64() * 1e6;
 
             eprintln!(

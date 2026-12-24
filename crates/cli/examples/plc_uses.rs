@@ -14,11 +14,15 @@ fn main() {
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
     let all = std::env::args().any(|a| a == "--all");
-    let mut ids: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--")).collect();
-    let names: BTreeMap<String, String> = swtor_world::arealist::discover_from_gom(&install, &catalog)
-        .into_iter()
-        .map(|a| (a.id, a.name))
+    let mut ids: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
         .collect();
+    let names: BTreeMap<String, String> =
+        swtor_world::arealist::discover_from_gom(&install, &catalog)
+            .into_iter()
+            .map(|a| (a.id, a.name))
+            .collect();
     if ids.is_empty() {
         ids = names.keys().cloned().collect();
     }
@@ -35,7 +39,11 @@ fn main() {
         let area = names.get(id).cloned().unwrap_or_default();
         for info in swtor_story::placeables::placeable_infos(&source, &spawners) {
             let ability = info.use_ability.clone().unwrap_or_default();
-            let script = info.script.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+            let script = info
+                .script
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
             if all {
                 println!(
                     "{id} [{area}] {} at ({:.1}, {:.1}, {:.1}) ability {ability} script {script}",
@@ -51,6 +59,9 @@ fn main() {
         }
     }
     for ((ability, script), (n, ex)) in pairs {
-        println!("{n:5} ability {ability:?} script {script:?}: {}", ex.join(" | "));
+        println!(
+            "{n:5} ability {ability:?} script {script:?}: {}",
+            ex.join(" | ")
+        );
     }
 }

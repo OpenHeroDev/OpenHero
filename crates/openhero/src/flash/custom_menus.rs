@@ -576,10 +576,7 @@ fn flush_mod_bridge_commands(o: &mut Overlay, bridge: &mut ModUiBridge) {
 }
 
 /// Registers the built-in menus once and drains custom menu events every frame.
-pub(super) fn sync_and_drain(
-    mut overlay: ResMut<Overlay>,
-    mut state: ResMut<CustomMenusState>,
-) {
+pub(super) fn sync_and_drain(mut overlay: ResMut<Overlay>, mut state: ResMut<CustomMenusState>) {
     let o = &mut *overlay;
     if !state.initialized {
         state.initialized = true;
@@ -883,7 +880,10 @@ mod tests {
         let spec = wardrobe_shell_spec(None);
         assert_eq!(spec.id, WARDROBE_ID);
         assert!(spec.children.is_empty());
-        assert!(spec.validate().is_ok(), "wardrobe shell spec must validate cleanly");
+        assert!(
+            spec.validate().is_ok(),
+            "wardrobe shell spec must validate cleanly"
+        );
     }
 
     #[test]

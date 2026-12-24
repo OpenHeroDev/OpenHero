@@ -8,12 +8,6 @@
 //! composite (`hologram_post.wgsl`) is kept below but not scheduled: its
 //! composite never reached the frame.
 
-use bevy::asset::embedded_asset;
-use bevy::camera::visibility::RenderLayers;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
-use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
-use bevy::shader::ShaderRef;
 use crate::atlas_char::AtlasCharMaterial;
 use crate::creature::CreatureMaterial;
 use crate::eye::EyeMaterial;
@@ -22,6 +16,12 @@ use crate::garment_scrolling::GarmentScrollingMaterial;
 use crate::hair::HairMaterial;
 use crate::skin::SkinMaterial;
 use crate::uber_hueable::UberHueableMaterial;
+use bevy::asset::embedded_asset;
+use bevy::camera::visibility::RenderLayers;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
 
 /// Dedicated render layer used by the offscreen hologram capture camera.
 pub const HOLOGRAM_RENDER_LAYER: usize = 12;
@@ -597,4 +597,3 @@ fn sync_hologram_settings(
         }
     }
 }
-

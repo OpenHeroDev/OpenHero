@@ -777,7 +777,12 @@ fn live_the_menubar_keeps_its_own_items_after_a_conversation() {
         let list = format!("{bar}.m_pulldownCharacter.m_pulldownOptions");
         let len = hud
             .get(&list, "length")
-            .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+            .and_then(|s| {
+                s.strip_prefix("Number(")?
+                    .strip_suffix(')')?
+                    .parse::<f64>()
+                    .ok()
+            })
             .unwrap_or(0.0) as usize;
         (0..len)
             .map(|i| {
@@ -800,7 +805,11 @@ fn live_the_menubar_keeps_its_own_items_after_a_conversation() {
         for _ in 0..30 {
             hud.tick(dt);
         }
-        assert_eq!(hud.get(bar, "m_loaded").as_deref(), Some("Bool(false)"), "{round}");
+        assert_eq!(
+            hud.get(bar, "m_loaded").as_deref(),
+            Some("Bool(false)"),
+            "{round}"
+        );
         assert!(!hud.menubar_was_refilled(), "hidden, {round}");
         hud.call(manager, "setFilter", vec![Value::Number(1.0)]);
         hud.call(bar, "awake", vec![]);
@@ -813,7 +822,8 @@ fn live_the_menubar_keeps_its_own_items_after_a_conversation() {
         assert_eq!(shown(&mut hud), wanted, "{round}");
         assert!(!hud.menubar_was_refilled(), "{round}");
         assert_eq!(
-            hud.get(&format!("{bar}.m_pulldownCartel"), "m_visible").as_deref(),
+            hud.get(&format!("{bar}.m_pulldownCartel"), "m_visible")
+                .as_deref(),
             Some("Bool(false)")
         );
     }
@@ -1078,8 +1088,8 @@ fn value_marshaling_preserves_movieclip_path_and_empty_string() {
     let movie = SwfMovieData::from_data(&bytes, "file:///test_marshaling.swf".into(), None, None)
         .expect("parse SWF");
     let executor = NullExecutor::new();
-    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), &executor)
-        .expect("navigator");
+    let navigator =
+        NullNavigatorBackend::with_base_path(&std::env::temp_dir(), &executor).expect("navigator");
     let player = PlayerBuilder::new()
         .with_navigator(navigator)
         .with_movie(movie)
@@ -1132,7 +1142,10 @@ fn bridge_routes_custom_menu_events_without_polluting_commands() {
         ],
     );
     assert_eq!(res, Value::Undefined);
-    assert!(bridge.commands.is_empty(), "cmdOpenHeroCustomEvent must not enter generic commands");
+    assert!(
+        bridge.commands.is_empty(),
+        "cmdOpenHeroCustomEvent must not enter generic commands"
+    );
 
     let events = bridge.drain_custom_menu_events();
     assert_eq!(events.len(), 1);
@@ -1197,16 +1210,8 @@ fn avm2_menu_host_pauses_when_hidden_and_resizes() {
     let game = GameData::new(install);
     let swf_bytes = crate::manifest_swf::build_widget_manifest_swf();
 
-    let mut host = crate::Avm2MenuHost::new(
-        "test_avm2",
-        &swf_bytes,
-        game,
-        320,
-        200,
-        1.0,
-        None,
-    )
-    .expect("create Avm2MenuHost");
+    let mut host = crate::Avm2MenuHost::new("test_avm2", &swf_bytes, game, 320, 200, 1.0, None)
+        .expect("create Avm2MenuHost");
     assert!(host.is_visible());
     assert_eq!(host.size(), (320, 200));
     assert!(host.tick(Duration::from_millis(16)));
@@ -1328,10 +1333,7 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
             WidgetSpec::ScrollingList {
                 id: "list_items".into(),
                 rect: Rect::new(340.0, 48.0, 340.0, 160.0),
-                rows: vec![
-                    ListRow::new("r1", "Row One"),
-                    ListRow::new("r2", "Row Two"),
-                ],
+                rows: vec![ListRow::new("r1", "Row One"), ListRow::new("r2", "Row Two")],
                 item_renderer: "longListItem".into(),
             },
             WidgetSpec::GridView {
@@ -1402,9 +1404,21 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     // Verify all 15 widget clips attached under _root.openheroMenuHost.openhero_test_menu.__ohContent.
     let host_prefix = "_root.openheroMenuHost.openhero_test_menu.__ohContent";
     for wid in [
-        "hdr", "btn_ok", "chk_opt", "rad_mode", "sld_vol", "dd_prof", "txt_name",
-        "srch_box", "tabs_main", "list_items", "grid_stats", "bar_prog", "slot_ico",
-        "div_rule", "grp_box",
+        "hdr",
+        "btn_ok",
+        "chk_opt",
+        "rad_mode",
+        "sld_vol",
+        "dd_prof",
+        "txt_name",
+        "srch_box",
+        "tabs_main",
+        "list_items",
+        "grid_stats",
+        "bar_prog",
+        "slot_ico",
+        "div_rule",
+        "grp_box",
     ] {
         let name = hud.get(&format!("{host_prefix}.{wid}"), "_name");
         assert!(
@@ -1422,7 +1436,10 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     );
 
     // Verify window title, non-stretched Dropdown/Checkbox labels, SearchBar, RadioGroup, and ScrollingList.
-    let title_text = hud.get("_root.openheroMenuHost.openhero_test_menu.__ohTitle", "text");
+    let title_text = hud.get(
+        "_root.openheroMenuHost.openhero_test_menu.__ohTitle",
+        "text",
+    );
     assert_eq!(title_text.as_deref(), Some("String(\"TEST MENU\")"));
 
     let dd_label = hud.get(&format!("{host_prefix}.dd_prof"), "label");
@@ -1431,7 +1448,8 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
         .get(&format!("{host_prefix}.dd_prof"), "dropdown")
         .unwrap_or_default();
     assert!(
-        dd_dropdown == "String(\"dropDownList\")" || dd_dropdown.contains("movieclip ref -> resolves"),
+        dd_dropdown == "String(\"dropDownList\")"
+            || dd_dropdown.contains("movieclip ref -> resolves"),
         "expected Dropdown.dropdown to be dropDownList or a resolved popup MovieClip, got {dd_dropdown:?}"
     );
     assert_eq!(
@@ -1441,9 +1459,17 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     );
     if let Some(h) = hud
         .get(&format!("{host_prefix}.dd_prof"), "_height")
-        .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+        .and_then(|s| {
+            s.strip_prefix("Number(")?
+                .strip_suffix(')')?
+                .parse::<f64>()
+                .ok()
+        })
     {
-        assert!(h <= 36.0, "expected non-stretched Dropdown height <= 36, got {h}");
+        assert!(
+            h <= 36.0,
+            "expected non-stretched Dropdown height <= 36, got {h}"
+        );
     }
 
     let chk_label = hud.get(&format!("{host_prefix}.chk_opt"), "label");
@@ -1457,7 +1483,12 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     assert_eq!(chk_sel.as_deref(), Some("Bool(true)"));
     if let Some(h) = hud
         .get(&format!("{host_prefix}.chk_opt"), "_height")
-        .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+        .and_then(|s| {
+            s.strip_prefix("Number(")?
+                .strip_suffix(')')?
+                .parse::<f64>()
+                .ok()
+        })
     {
         assert!(
             (28.0..=32.0).contains(&h),
@@ -1466,7 +1497,12 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     }
     if let Some(ys) = hud
         .get(&format!("{host_prefix}.chk_opt"), "_yscale")
-        .and_then(|s| s.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok())
+        .and_then(|s| {
+            s.strip_prefix("Number(")?
+                .strip_suffix(')')?
+                .parse::<f64>()
+                .ok()
+        })
     {
         assert!(
             ys >= 99.0,
@@ -1482,7 +1518,10 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
 
     // Verify Dropdown and its popup list render at a higher depth than ScrollingList.
     let parse_num = |s: Option<String>| -> Option<f64> {
-        s?.strip_prefix("Number(")?.strip_suffix(')')?.parse::<f64>().ok()
+        s?.strip_prefix("Number(")?
+            .strip_suffix(')')?
+            .parse::<f64>()
+            .ok()
     };
     let val_num = |v: Option<Value>| -> Option<f64> {
         match v {
@@ -1507,9 +1546,11 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
         Some(220.0),
         "expected Dropdown.dropdownWidth to match full button width (220)"
     );
-    if let Some(pop_depth) =
-        val_num(hud.call(&format!("{host_prefix}.dd_prof._dropdown"), "getDepth", vec![]))
-    {
+    if let Some(pop_depth) = val_num(hud.call(
+        &format!("{host_prefix}.dd_prof._dropdown"),
+        "getDepth",
+        vec![],
+    )) {
         assert!(
             pop_depth > list_depth,
             "expected Dropdown popup depth ({pop_depth}) > ScrollingList depth ({list_depth})"
@@ -1586,17 +1627,28 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
         hud.tick(dt);
     }
     let _ = hud.drain_custom_menu_events();
-    let menu_x = parse_num(hud.get("_root.openheroMenuHost.openhero_test_menu", "_x"))
-        .unwrap_or(600.0);
-    let menu_y = parse_num(hud.get("_root.openheroMenuHost.openhero_test_menu", "_y"))
-        .unwrap_or(260.0);
+    let menu_x =
+        parse_num(hud.get("_root.openheroMenuHost.openhero_test_menu", "_x")).unwrap_or(600.0);
+    let menu_y =
+        parse_num(hud.get("_root.openheroMenuHost.openhero_test_menu", "_y")).unwrap_or(260.0);
     let row0_x = menu_x + 340.0 + 60.0;
     let row0_y = menu_y + 48.0 + 12.0;
     for click_i in 0..4 {
-        hud.mouse(Mouse::Move { x: row0_x, y: row0_y });
-        hud.mouse(Mouse::Down { x: row0_x, y: row0_y, right: false });
+        hud.mouse(Mouse::Move {
+            x: row0_x,
+            y: row0_y,
+        });
+        hud.mouse(Mouse::Down {
+            x: row0_x,
+            y: row0_y,
+            right: false,
+        });
         hud.tick(dt);
-        hud.mouse(Mouse::Up { x: row0_x, y: row0_y, right: false });
+        hud.mouse(Mouse::Up {
+            x: row0_x,
+            y: row0_y,
+            right: false,
+        });
         hud.tick(dt);
         let evs = hud.drain_custom_menu_events();
         let row0_evs: Vec<_> = evs
@@ -1679,10 +1731,21 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
         ))
         .unwrap_or(10.0)
         + 10.0;
-    hud.mouse(Mouse::Move { x: close_x, y: close_y });
-    hud.mouse(Mouse::Down { x: close_x, y: close_y, right: false });
+    hud.mouse(Mouse::Move {
+        x: close_x,
+        y: close_y,
+    });
+    hud.mouse(Mouse::Down {
+        x: close_x,
+        y: close_y,
+        right: false,
+    });
     hud.tick(dt);
-    hud.mouse(Mouse::Up { x: close_x, y: close_y, right: false });
+    hud.mouse(Mouse::Up {
+        x: close_x,
+        y: close_y,
+        right: false,
+    });
     hud.tick(dt);
     let close_evs = hud.drain_custom_menu_events();
     assert!(
@@ -1767,9 +1830,17 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     let chk_x = menu_x + 24.0 + 12.0;
     let chk_y = menu_y + 80.0 + 12.0;
     hud.mouse(Mouse::Move { x: chk_x, y: chk_y });
-    hud.mouse(Mouse::Down { x: chk_x, y: chk_y, right: false });
+    hud.mouse(Mouse::Down {
+        x: chk_x,
+        y: chk_y,
+        right: false,
+    });
     hud.tick(dt);
-    hud.mouse(Mouse::Up { x: chk_x, y: chk_y, right: false });
+    hud.mouse(Mouse::Up {
+        x: chk_x,
+        y: chk_y,
+        right: false,
+    });
     hud.tick(dt);
     let chk_evs: Vec<_> = hud
         .drain_custom_menu_events()
@@ -1790,11 +1861,22 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     let txt_x = menu_x + 24.0 + 40.0;
     let txt_y = menu_y + 244.0 + 14.0;
     hud.mouse(Mouse::Move { x: txt_x, y: txt_y });
-    hud.mouse(Mouse::Down { x: txt_x, y: txt_y, right: false });
+    hud.mouse(Mouse::Down {
+        x: txt_x,
+        y: txt_y,
+        right: false,
+    });
     hud.tick(dt);
-    hud.mouse(Mouse::Up { x: txt_x, y: txt_y, right: false });
+    hud.mouse(Mouse::Up {
+        x: txt_x,
+        y: txt_y,
+        right: false,
+    });
     hud.tick(dt);
-    assert!(hud.text_focused(), "expected text_focused() true while TextInput focused");
+    assert!(
+        hud.text_focused(),
+        "expected text_focused() true while TextInput focused"
+    );
     hud.set_custom_menu_visible("openhero_test_menu", false);
     for _ in 0..3 {
         hud.tick(dt);
@@ -1834,7 +1916,10 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
 
     // Verify mouse_hits_stage() over the mounted window center.
     hud.mouse(Mouse::Move { x: 960.0, y: 540.0 });
-    assert!(hud.mouse_hits_stage(), "expected mouse_hits_stage() true over custom window");
+    assert!(
+        hud.mouse_hits_stage(),
+        "expected mouse_hits_stage() true over custom window"
+    );
 
     // Verify keyboard routing to focused TextInput and ExternalInterface.addCallback.
     hud.call(&format!("{host_prefix}.txt_name"), "setFocus", vec![]);
@@ -1847,10 +1932,8 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     hud.tick(dt);
 
     // Verify ExternalInterface.addCallback round-trip on an already-registered HUD callback.
-    let cb_res = hud.call_external_callback(
-        "onCustomFunctionsReady",
-        vec![Value::String(String::new())],
-    );
+    let cb_res =
+        hud.call_external_callback("onCustomFunctionsReady", vec![Value::String(String::new())]);
     let _ = cb_res;
 
     // Verify Scaleform TextField.verticalAlign getter/setter on Label.
@@ -1859,29 +1942,17 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
         hud.get(&hdr_path, "verticalAlign").as_deref(),
         Some("String(\"top\")")
     );
-    assert!(hud.set(
-        &hdr_path,
-        "verticalAlign",
-        Value::String("CENTER".into())
-    ));
+    assert!(hud.set(&hdr_path, "verticalAlign", Value::String("CENTER".into())));
     assert_eq!(
         hud.get(&hdr_path, "verticalAlign").as_deref(),
         Some("String(\"center\")")
     );
-    assert!(hud.set(
-        &hdr_path,
-        "verticalAlign",
-        Value::String("bottom".into())
-    ));
+    assert!(hud.set(&hdr_path, "verticalAlign", Value::String("bottom".into())));
     assert_eq!(
         hud.get(&hdr_path, "verticalAlign").as_deref(),
         Some("String(\"bottom\")")
     );
-    assert!(hud.set(
-        &hdr_path,
-        "verticalAlign",
-        Value::String("none".into())
-    ));
+    assert!(hud.set(&hdr_path, "verticalAlign", Value::String("none".into())));
     assert_eq!(
         hud.get(&hdr_path, "verticalAlign").as_deref(),
         Some("String(\"top\")")
@@ -1960,16 +2031,14 @@ fn live_custom_menu_manifest_widgets_hit_test_keys_and_callbacks() {
     for _ in 0..3 {
         hud.tick(dt);
     }
-    let row_pop_y =
-        parse_num(hud.get(&format!("{align_prefix}.row_dd._dropdown"), "_y"))
-            .expect("row_dd._dropdown._y");
+    let row_pop_y = parse_num(hud.get(&format!("{align_prefix}.row_dd._dropdown"), "_y"))
+        .expect("row_dd._dropdown._y");
     assert!(
         (row_pop_y - (row_dd_y + 28.0)).abs() <= 1.0,
         "expected row_dd._dropdown._y flush below aligned button ({}), got {row_pop_y}",
         row_dd_y + 28.0
     );
 }
-
 
 /// The frame of our docked panels has SWTOR's black title on the bare blue
 /// header, no box of its own behind the panel, and a working close button.
@@ -2006,8 +2075,16 @@ fn a_docked_panel_has_swtors_header() {
         let id = format!("openhero_dock_{n}");
         hud.open_custom_menu(MenuSpec {
             id: id.clone(),
-            title: if titled { "Inventory".into() } else { String::new() },
-            chrome: if titled { WindowChrome::DockedPanel } else { WindowChrome::ModernWindow },
+            title: if titled {
+                "Inventory".into()
+            } else {
+                String::new()
+            },
+            chrome: if titled {
+                WindowChrome::DockedPanel
+            } else {
+                WindowChrome::ModernWindow
+            },
             size,
             anchor: MenuAnchor::top_left(40.0, 60.0),
             draggable: true,
@@ -2036,7 +2113,10 @@ fn a_docked_panel_has_swtors_header() {
             let mut at = |k: &str| {
                 let mut read = |path: String| {
                     let v = hud.get(&path, k).unwrap_or_default();
-                    v.trim_start_matches("Number(").trim_end_matches(')').parse::<f64>().ok()
+                    v.trim_start_matches("Number(")
+                        .trim_end_matches(')')
+                        .parse::<f64>()
+                        .ok()
                 };
                 let own = read(format!("{chrome}.content.textField"));
                 let of = read(format!("{chrome}.content"));
@@ -2055,11 +2135,21 @@ fn a_docked_panel_has_swtors_header() {
         assert!((back[0] + shift).abs() < 1.0 && back[1].abs() < 1.0);
         assert!((back[2] - (w - shift)).abs() < 4.0, "{back:?}");
         assert!((back[3] - h).abs() < 4.0, "{back:?}");
-        assert!(close[2] < w && close[0] > w - 60.0 && close[3] < 42.0, "{close:?}");
+        assert!(
+            close[2] < w && close[0] > w - 60.0 && close[3] < 42.0,
+            "{close:?}"
+        );
         if titled {
-            assert!(header[0] > 10.0 && header[1] > 20.0 && header[3] <= 62.0, "{header:?}");
-            let text = |hud: &mut FlashHud, k: &str| hud.get(&format!("{chrome}.content.textField"), k);
-            assert_eq!(text(&mut hud, "text").as_deref(), Some("String(\"INVENTORY\")"));
+            assert!(
+                header[0] > 10.0 && header[1] > 20.0 && header[3] <= 62.0,
+                "{header:?}"
+            );
+            let text =
+                |hud: &mut FlashHud, k: &str| hud.get(&format!("{chrome}.content.textField"), k);
+            assert_eq!(
+                text(&mut hud, "text").as_deref(),
+                Some("String(\"INVENTORY\")")
+            );
             assert_eq!(text(&mut hud, "textColor").as_deref(), Some("Number(0.0)"));
             for part in ["contentbg", "contentbgrounded"] {
                 let shown = hud.get(&format!("{chrome}.{part}"), "_visible");
@@ -2068,13 +2158,19 @@ fn a_docked_panel_has_swtors_header() {
         } else {
             // The strip the tabs stand in, 41 to 86 from the top.
             assert!(header[0] < 20.0 && header[2] > w - 40.0, "{header:?}");
-            assert!(header[1] < 41.0 && header[3] > 77.0 && header[3] < 90.0, "{header:?}");
+            assert!(
+                header[1] < 41.0 && header[3] > 77.0 && header[3] < 90.0,
+                "{header:?}"
+            );
             assert_eq!(hud.get(&format!("{menu}.__ohTitle"), "text"), None);
             let wallet = hud.get(&format!("{chrome}.wallet"), "_visible");
             assert_eq!(wallet.as_deref(), Some("Bool(false)"));
         }
         let _ = hud.drain_custom_menu_events();
-        let (x, y) = (40.0 + (close[0] + close[2]) * 0.5, 60.0 + (close[1] + close[3]) * 0.5);
+        let (x, y) = (
+            40.0 + (close[0] + close[2]) * 0.5,
+            60.0 + (close[1] + close[3]) * 0.5,
+        );
         hud.mouse(Mouse::Move { x, y });
         hud.mouse(Mouse::Down { x, y, right: false });
         hud.tick(dt);
@@ -2082,7 +2178,9 @@ fn a_docked_panel_has_swtors_header() {
         hud.tick(dt);
         let events = hud.drain_custom_menu_events();
         assert!(
-            events.iter().any(|e| e.menu_id == id && e.kind == CustomMenuEventKind::Close),
+            events
+                .iter()
+                .any(|e| e.menu_id == id && e.kind == CustomMenuEventKind::Close),
             "{events:?}"
         );
         hud.unmount_custom_menu(&id);
@@ -2105,9 +2203,7 @@ fn the_tutorials_event_opens_the_window() {
         }
     }
     assert_eq!(hud.stage(), Stage::Ready);
-    let open = |hud: &mut FlashHud| {
-        hud.inspect_ui(Some("tutorial")).len()
-    };
+    let open = |hud: &mut FlashHud| hud.inspect_ui(Some("tutorial")).len();
     let before = open(&mut hud);
     hud.invoke("onRequestOpenTutorialWindow", vec![]);
     for _ in 0..60 {

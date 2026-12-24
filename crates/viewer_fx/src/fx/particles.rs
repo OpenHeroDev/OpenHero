@@ -36,7 +36,8 @@ pub struct FxTimedMesh {
     pub(super) material: Option<Handle<StandardMaterial>>,
     pub(super) anim_vfx_material: Option<Handle<viewer::animated_vfx::AnimatedVfxMaterial>>,
     pub(super) anim_uv_material: Option<Handle<viewer::animated_uv::AnimatedUvMaterial>>,
-    pub(super) anim_flipbook_material: Option<Handle<viewer::animated_flipbook::AnimatedFlipbookMaterial>>,
+    pub(super) anim_flipbook_material:
+        Option<Handle<viewer::animated_flipbook::AnimatedFlipbookMaterial>>,
     pub(super) decal_material: Option<Handle<ProjectorDecalMaterial>>,
 }
 

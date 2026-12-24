@@ -42,13 +42,19 @@ fn field(fields: &[Field], id: u64) -> Option<&Value> {
 }
 
 /// The items of `style`'s package and how many there are of each.
-pub fn package(install: &tor_vfs::Install, catalog: &PrototypeCatalog, style: &str) -> Vec<(u64, i64)> {
+pub fn package(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    style: &str,
+) -> Vec<(u64, i64)> {
     let read = || {
         let class = catalog
             .fields_by_name(install, &format!("class.pc.advanced.{style}"))
             .ok()?;
         let wanted = field(&class.fields, STYLE_PACKAGE)?;
-        let table = catalog.fields_by_name(install, "itmSetTablePrototype").ok()?;
+        let table = catalog
+            .fields_by_name(install, "itmSetTablePrototype")
+            .ok()?;
         let Value::Map(packages) = field(&table.fields, PACKAGES)? else {
             return None;
         };

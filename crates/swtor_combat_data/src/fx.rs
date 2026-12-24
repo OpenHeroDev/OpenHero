@@ -136,13 +136,16 @@ impl Placement {
         // The client builds an emitter's mover when it has a speed and a
         // target. A facing emitter with a target but no speed only turns
         // toward the target when it starts.
-        let mover = (emitter && (p.speed > 0.0 || p.facing) && target != NodeRef::None).then(|| NodeMover {
-            speed: p.speed.max(0.0) * FX_TO_METRES,
-            target: target.clone(),
-            target_bones: bone_list(&p.target_bone_name),
-            offset: m(p.offset),
-            facing: p.facing,
-        });
+        let mover =
+            (emitter && (p.speed > 0.0 || p.facing) && target != NodeRef::None).then(|| {
+                NodeMover {
+                    speed: p.speed.max(0.0) * FX_TO_METRES,
+                    target: target.clone(),
+                    target_bones: bone_list(&p.target_bone_name),
+                    offset: m(p.offset),
+                    facing: p.facing,
+                }
+            });
         Placement {
             attach: NodeRef::parse(&p.attach_to),
             attach_bones: bone_list(&p.attach_bone),
@@ -1338,7 +1341,9 @@ impl ResolvedFx {
                 | ImplicitVar::SecondaryMeleeData
                 | ImplicitVar::PrimaryRangedData
                 | ImplicitVar::SecondaryRangedData => {
-                    let col = weapon_color.map(str::to_ascii_uppercase).unwrap_or_default();
+                    let col = weapon_color
+                        .map(str::to_ascii_uppercase)
+                        .unwrap_or_default();
                     resolved_params.push((name.clone(), col));
                 }
                 ImplicitVar::ResultNumber => {
@@ -1571,7 +1576,11 @@ pub fn resolve_projectile_fallback(
         ..Default::default()
     };
     out.dummies.push(ResolvedDummy {
-        place: Placement { attach: NodeRef::Caster, attach_bones: bone_list(source_bone), ..Placement::default() },
+        place: Placement {
+            attach: NodeRef::Caster,
+            attach_bones: bone_list(source_bone),
+            ..Placement::default()
+        },
         gate: fxspec::StartGate::default(),
         name: "epp_proj".to_string(),
         owner_name: "epp_proj_master".to_string(),
@@ -1635,7 +1644,10 @@ pub fn resolve_projectile_fallback(
         particle_fx: None,
         particle_model_materials: Vec::new(),
         tint: [1.0; 4],
-        place: Placement { attach: NodeRef::Node("epp_proj".to_string()), ..Placement::default() },
+        place: Placement {
+            attach: NodeRef::Node("epp_proj".to_string()),
+            ..Placement::default()
+        },
         gate: fxspec::StartGate::default(),
         name: "epp_proj_glow".to_string(),
         owner_name: "epp_proj_master".to_string(),
@@ -2273,10 +2285,16 @@ where
         let file = fxspec::read(&bytes).ok()?;
         let spec = fmt_swtor::fxparticle::ParticleSpec::from_properties(&file.properties);
         let child = match (&spec.particle_type, &spec.emit_spec) {
-            (fmt_swtor::fxparticle::ParticleType::BasicEmitter, Some(next)) => go(next, read_file, seen),
+            (fmt_swtor::fxparticle::ParticleType::BasicEmitter, Some(next)) => {
+                go(next, read_file, seen)
+            }
             _ => None,
         };
-        Some(std::sync::Arc::new(ParticleTree { path: norm, spec, child }))
+        Some(std::sync::Arc::new(ParticleTree {
+            path: norm,
+            spec,
+            child,
+        }))
     }
     go(path, read_file, &mut Vec::new())
 }
@@ -2623,7 +2641,6 @@ where
             leaf_prt = next_prt;
         }
         let particle = &leaf_prt;
-
 
         let count_range = prop(&emitter_prt, ".NumberToEmit")
             .and_then(fxspec::parse_range)
@@ -3432,7 +3449,13 @@ where
             f.name.clone()
         };
         out.dummies.push(ResolvedDummy {
-            place: Placement { attach: NodeRef::parse(&f.attach_to), attach_bones: bone_list(&f.attach_bone), start: NodeRef::parse(&f.start_loc), start_bones: bone_list(&f.start_loc_bone), ..Placement::default() },
+            place: Placement {
+                attach: NodeRef::parse(&f.attach_to),
+                attach_bones: bone_list(&f.attach_bone),
+                start: NodeRef::parse(&f.start_loc),
+                start_bones: bone_list(&f.start_loc_bone),
+                ..Placement::default()
+            },
             gate: f.gate.clone(),
             name: dummy_name,
             owner_name: f.owner_name.clone(),
@@ -4010,7 +4033,11 @@ mod tests {
                 ids.insert(u64::from_be_bytes(w[1..9].try_into().unwrap()));
             }
         }
-        assert!(ids.len() > 1000, "only {} script ids in the list", ids.len());
+        assert!(
+            ids.len() > 1000,
+            "only {} script ids in the list",
+            ids.len()
+        );
         let (mut parsed, mut missing, mut functions) = (0, 0, 0);
         for id in &ids {
             let path = format!("/resources/systemgenerated/compilednative/{id}");
@@ -4027,7 +4054,10 @@ mod tests {
                 assert!(m.name_hash(name).is_some() && (sig as usize) < m.signatures.len());
             }
             for f in &m.functions {
-                assert!(m.name_hash(f.name).is_some(), "0x{id:016x} function name index");
+                assert!(
+                    m.name_hash(f.name).is_some(),
+                    "0x{id:016x} function name index"
+                );
                 assert!((f.signature as usize) < m.signatures.len());
             }
             functions += m.functions.len();
@@ -4035,7 +4065,10 @@ mod tests {
         }
         eprintln!("compiled scripts: {parsed} parsed, {missing} missing, {functions} functions");
         assert_eq!(missing, 0, "{missing} listed scripts have no file");
-        assert!(parsed >= 1196 && functions > 0, "{parsed} parsed, {functions} functions");
+        assert!(
+            parsed >= 1196 && functions > 0,
+            "{parsed} parsed, {functions} functions"
+        );
     }
 
     #[test]
@@ -4075,7 +4108,9 @@ mod tests {
         };
         let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
         let hue_table = crate::fx_hue::FxHueTable::load(&install);
-        let amethyst = hue_table.get("AMETHYST").expect("AMETHYST in fxhuecolors.tbl");
+        let amethyst = hue_table
+            .get("AMETHYST")
+            .expect("AMETHYST in fxhuecolors.tbl");
         let params = vec![
             ("ON".to_string(), "TRUE".to_string()),
             ("TRAILS".to_string(), "TRUE".to_string()),
@@ -4090,20 +4125,39 @@ mod tests {
         )
         .expect("all_lightsaber_dynamic resolves");
 
-        assert!(fx.groups.iter().any(|g| g.name == "lightsaber_turn_on" && g.gate.passes(&fx.condition_values)));
-        assert!(fx.groups.iter().any(|g| g.name == "lightsaber_loop" && g.gate.passes(&fx.condition_values)));
-        assert!(!fx.groups.iter().any(|g| g.name == "lightsaber_turn_off" && g.gate.passes(&fx.condition_values)));
+        assert!(
+            fx.groups
+                .iter()
+                .any(|g| g.name == "lightsaber_turn_on" && g.gate.passes(&fx.condition_values))
+        );
+        assert!(
+            fx.groups
+                .iter()
+                .any(|g| g.name == "lightsaber_loop" && g.gate.passes(&fx.condition_values))
+        );
+        assert!(
+            !fx.groups
+                .iter()
+                .any(|g| g.name == "lightsaber_turn_off" && g.gate.passes(&fx.condition_values))
+        );
 
         let core_emitters: Vec<_> = fx
             .emitters
             .iter()
-            .filter(|e| e.tree.as_ref().is_some_and(|t| t.path.contains("saber_core_alpha_blended")))
+            .filter(|e| {
+                e.tree
+                    .as_ref()
+                    .is_some_and(|t| t.path.contains("saber_core_alpha_blended"))
+            })
             .collect();
         assert!(!core_emitters.is_empty());
         for e in core_emitters {
             assert!(!e.facing, "saber blade planes must not camera-face");
             assert!(e.emitter_use_hue, "saber blade emitter uses hue");
-            assert!(e.hue_ramp.is_some(), "hue_ramp populated from fxhuecolors.tbl");
+            assert!(
+                e.hue_ramp.is_some(),
+                "hue_ramp populated from fxhuecolors.tbl"
+            );
             assert!((e.particle_hues[0][0] - 0.222).abs() < 1e-3);
         }
 
@@ -4120,7 +4174,10 @@ mod tests {
             peak_intensity > 0.5,
             "lightsaber_light intensity or fade_in must exceed 0.5"
         );
-        assert!(saber_light.duration.is_infinite(), "lightsaber_light must persist until stopped");
+        assert!(
+            saber_light.duration.is_infinite(),
+            "lightsaber_light must persist until stopped"
+        );
         let light_col = saber_light.color.sample(0.5);
         assert!(light_col[0] > 0.1 || light_col[2] > 0.1);
     }
@@ -4135,7 +4192,10 @@ mod tests {
             return;
         };
         let xml = fxspec::read_fxspec_xml(&bytes).expect("parse live AnimatedVFX fxspec");
-        assert!(!xml.models.is_empty(), "expected models in AnimatedVFX fxspec");
+        assert!(
+            !xml.models.is_empty(),
+            "expected models in AnimatedVFX fxspec"
+        );
         let mut found_anim_vfx = false;
         for m in &xml.models {
             let Some(gr2_path) = fxspec::normalize_fx_path(&m.resource, "/resources") else {
@@ -4152,12 +4212,16 @@ mod tests {
                 }
             }
         }
-        assert!(found_anim_vfx, "expected at least one AnimatedVFXAlphaBlend material");
+        assert!(
+            found_anim_vfx,
+            "expected at least one AnimatedVFXAlphaBlend material"
+        );
     }
 
     #[test]
     fn preserves_unclamped_lifetimes_curves_ambient_and_hue_across_all_nodes() {
-        let fxspec_xml = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+        let fxspec_xml =
+            br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
             <f name='_fxMasterGroup'>
                 <f name='_fxTimeOut'>0:00:02.0</f>
                 <f name='_fxMultiTargetBehavior'>CHAINED</f>
@@ -4230,7 +4294,8 @@ mod tests {
         </node></marshalData></nodeWClasses>"#;
         let zero_prt = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=0\n.DoChildEmitter=true\n.EmitAtDeathSpec=\\art\\fx\\particles\\burst.prt\n.XScale2D=[0:4.0:L][1:8.0:L]O\n.UseParticleHueing=true\n.ParticleHueColors=[0:#1,0,0,1:L][1:#0,1,0,1:L]O\n.RowSize=1\n.ColumnSize=1\n.TextureName=\\art\\fx\\texture\\flare_4x4.dds\n";
         let long_prt = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=20.0\n";
-        let burst_prt = b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=0.6\n.NumberToEmit=8\n";
+        let burst_prt =
+            b"!\n! Particle Specification\n[SETTINGS]\n.LifeSpan=0.6\n.NumberToEmit=8\n";
 
         let mut fx = resolve_with("abilities/test/m2_parity", |path| match path {
             "/resources/art/fx/fxspec/abilities/test/m2_parity.fxspec" => Some(fxspec_xml.to_vec()),
@@ -4270,8 +4335,14 @@ mod tests {
         assert!(fx.models[0].fade_out_on_fx_stop);
         assert_eq!(fx.models[0].how_to_start, "FADE_IN");
         assert_eq!(fx.models[0].how_to_stop, "FADE_OUT");
-        assert!((fx.models[0].tint[0] - 1.0).abs() < 1e-6, "STAGE must not multiply _fxAmbientColor");
-        assert!((fx.models[1].tint[0] - 0.25).abs() < 1e-6, "CUSTOM must apply _fxAmbientColor");
+        assert!(
+            (fx.models[0].tint[0] - 1.0).abs() < 1e-6,
+            "STAGE must not multiply _fxAmbientColor"
+        );
+        assert!(
+            (fx.models[1].tint[0] - 0.25).abs() < 1e-6,
+            "CUSTOM must apply _fxAmbientColor"
+        );
 
         // Projectors: infinite duration, Curve color_intensity, hue_stops after apply_hue.
         assert!(fx.projectors[0].duration.is_infinite());
@@ -4292,7 +4363,10 @@ mod tests {
         assert_eq!(fx.lights[0].how_to_stop, "FADE_OUT");
 
         // Lightning: multi_target_mode preserved.
-        assert_eq!(fx.lightning[0].multi_target_mode, fxspec::MultiTargetBehavior::Chained);
+        assert_eq!(
+            fx.lightning[0].multi_target_mode,
+            fxspec::MultiTargetBehavior::Chained
+        );
 
         // apply_hue updates projectors, lights, lightning, and hueable emitters.
         let hue_curve = fxspec::parse_color_curve(
@@ -4302,23 +4376,38 @@ mod tests {
         fx.apply_hue(&hue_curve);
         let p0_stops = fx.projectors[0].hue_stops.expect("projector hue_stops");
         assert!((p0_stops[0][3] - (-0.999)).abs() < 1e-5);
-        assert!(fx.projectors[0].layer1.as_ref().unwrap().hue_stops.is_some());
+        assert!(
+            fx.projectors[0]
+                .layer1
+                .as_ref()
+                .unwrap()
+                .hue_stops
+                .is_some()
+        );
         assert!(fx.lightning[0].hue_stops.is_some());
         assert!((fx.lights[0].color.sample(0.5)[2] - 0.9).abs() < 0.05);
 
         // Ranged implicit bindings forward weapon_color.
         fx.apply_implicit_bindings(
-            &[("WEAPONCOLOR".into(), fmt_swtor::gom::epp::ImplicitVar::PrimaryRangedData)],
+            &[(
+                "WEAPONCOLOR".into(),
+                fmt_swtor::gom::epp::ImplicitVar::PrimaryRangedData,
+            )],
             None,
             None,
             Some("purple"),
         );
-        assert!(fx.condition_values.iter().any(|(k, v)| k == "WEAPONCOLOR" && v == "PURPLE"));
+        assert!(
+            fx.condition_values
+                .iter()
+                .any(|(k, v)| k == "WEAPONCOLOR" && v == "PURPLE")
+        );
     }
 
     #[test]
     fn emit_fx_spec_inherits_hue_but_isolates_params_and_projectile_fallback_unclamped() {
-        let parent_xml = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+        let parent_xml =
+            br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
             <f name='_fxEmitterList'>
                 <e>
                     <f name='_fxName'>e_sub</f>
@@ -4376,10 +4465,8 @@ mod tests {
         )
         .expect("parent resolves");
 
-        let hue_curve = fxspec::parse_color_curve(
-            "[0.0:#0.1,0.2,0.8,1.0:L][1.0:#1.0,1.0,1.0,1.0:L]O",
-        )
-        .unwrap();
+        let hue_curve =
+            fxspec::parse_color_curve("[0.0:#0.1,0.2,0.8,1.0:L][1.0:#1.0,1.0,1.0,1.0:L]O").unwrap();
         fx.apply_hue(&hue_curve);
 
         // Parent receives params, while EmitFXSpec child stays isolated on params

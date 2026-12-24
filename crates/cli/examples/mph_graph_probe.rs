@@ -45,7 +45,11 @@ fn main() {
             println!("{net_name}: not read");
             continue;
         };
-        println!("== {net_name} ({} records, graph {})", net.records.len(), net.graph.is_some());
+        println!(
+            "== {net_name} ({} records, graph {})",
+            net.records.len(),
+            net.graph.is_some()
+        );
         for state in [
             "Attack|Normal|Action|Parry",
             "Attack|Normal|Action|Block",

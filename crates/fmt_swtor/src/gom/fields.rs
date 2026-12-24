@@ -302,10 +302,7 @@ pub struct RawField<'a> {
 impl<'a> RawField<'a> {
     /// Decodes this field's value into an owned [`Value`].
     pub fn decode(&self) -> Result<Value, Error> {
-        let mut r = R {
-            b: self.raw,
-            at: 0,
-        };
+        let mut r = R { b: self.raw, at: 0 };
         r.value(self.kind)
     }
 
@@ -314,10 +311,7 @@ impl<'a> RawField<'a> {
         if !matches!(self.kind, 2 | 5) {
             return None;
         }
-        let mut r = R {
-            b: self.raw,
-            at: 0,
-        };
+        let mut r = R { b: self.raw, at: 0 };
         r.signed().ok()
     }
 
@@ -326,10 +320,7 @@ impl<'a> RawField<'a> {
         if !matches!(self.kind, 1 | 0x0f) {
             return None;
         }
-        let mut r = R {
-            b: self.raw,
-            at: 0,
-        };
+        let mut r = R { b: self.raw, at: 0 };
         r.unsigned().ok()
     }
 
@@ -338,10 +329,7 @@ impl<'a> RawField<'a> {
         if self.kind != 6 {
             return None;
         }
-        let mut r = R {
-            b: self.raw,
-            at: 0,
-        };
+        let mut r = R { b: self.raw, at: 0 };
         let n = r.count().ok()?;
         let bytes = r.take(n).ok()?;
         std::str::from_utf8(bytes).ok()
@@ -352,10 +340,7 @@ impl<'a> RawField<'a> {
         if self.kind != 6 {
             return None;
         }
-        let mut r = R {
-            b: self.raw,
-            at: 0,
-        };
+        let mut r = R { b: self.raw, at: 0 };
         let n = r.count().ok()?;
         let bytes = r.take(n).ok()?;
         Some(String::from_utf8_lossy(bytes))
@@ -366,10 +351,7 @@ impl<'a> RawField<'a> {
         if self.kind != 7 {
             return Ok(());
         }
-        let mut r = R {
-            b: self.raw,
-            at: 0,
-        };
+        let mut r = R { b: self.raw, at: 0 };
         let element = r.byte()?;
         let n = r.count()?;
         let _again = r.count()?;
@@ -729,6 +711,10 @@ mod sketch_tests {
         assert!(find_fields(&stream, 3, 2, &[]).unwrap().is_empty());
 
         // Requesting absent fields returns empty without error.
-        assert!(find_fields(&stream, 3, 2, &[0xdead_beef]).unwrap().is_empty());
+        assert!(
+            find_fields(&stream, 3, 2, &[0xdead_beef])
+                .unwrap()
+                .is_empty()
+        );
     }
 }

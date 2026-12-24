@@ -83,7 +83,8 @@ fn play_fx_stub(step: usize) -> PlayFx {
 
 #[test]
 fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
-    let fxspec_xml = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+    let fxspec_xml =
+        br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
         <f name='_fxMasterGroup'>
             <f name='_fxTimeOut'>0:00:02.5</f>
             <f name='_fxMultiTargetBehavior'>CHAINED</f>
@@ -214,9 +215,18 @@ fn resolve_with_preserves_unclamped_lifetimes_curves_ambient_grid_and_hue() {
     assert!(fx.models[0].fade_out_on_fx_stop);
     assert_eq!(fx.models[0].how_to_start, "FADE_IN");
     assert_eq!(fx.models[0].how_to_stop, "FADE_OUT");
-    assert!((fx.models[0].tint[0] - 1.0).abs() < 1e-6, "STAGE must not darken tint");
-    assert!((fx.models[1].tint[0] - 1.0).abs() < 1e-6, "empty ambient type must not darken tint");
-    assert!((fx.models[2].tint[0] - 0.2).abs() < 1e-6, "CUSTOM must apply _fxAmbientColor");
+    assert!(
+        (fx.models[0].tint[0] - 1.0).abs() < 1e-6,
+        "STAGE must not darken tint"
+    );
+    assert!(
+        (fx.models[1].tint[0] - 1.0).abs() < 1e-6,
+        "empty ambient type must not darken tint"
+    );
+    assert!(
+        (fx.models[2].tint[0] - 0.2).abs() < 1e-6,
+        "CUSTOM must apply _fxAmbientColor"
+    );
 
     // Projectors: infinite duration, animated Curve<f32> intensity and falloff angles on layer 0 and layer 1.
     let p = &fx.projectors[0];
@@ -277,7 +287,9 @@ fn appearance_script_resolves_hue_overrides_vars_and_weapon_slots() {
     let table = FxHueTable::parse(tbl_xml);
 
     let mut fx_var = play_fx_stub(1);
-    fx_var.params.push(("fxHueOverride".into(), "$chosen_hue".into()));
+    fx_var
+        .params
+        .push(("fxHueOverride".into(), "$chosen_hue".into()));
 
     let mut fx_melee = play_fx_stub(2);
     fx_melee
@@ -325,14 +337,26 @@ fn appearance_script_resolves_hue_overrides_vars_and_weapon_slots() {
     let mut run = Run::new(&script);
     run.start(&script, &ctx);
 
-    assert_eq!(run.resolve_play_fx_hue(&fx_var, &ctx).as_deref(), Some("purple"));
-    assert_eq!(run.resolve_play_fx_hue(&fx_melee, &ctx).as_deref(), Some("red"));
-    assert_eq!(run.resolve_play_fx_hue(&fx_ranged, &ctx).as_deref(), Some("blue"));
+    assert_eq!(
+        run.resolve_play_fx_hue(&fx_var, &ctx).as_deref(),
+        Some("purple")
+    );
+    assert_eq!(
+        run.resolve_play_fx_hue(&fx_melee, &ctx).as_deref(),
+        Some("red")
+    );
+    assert_eq!(
+        run.resolve_play_fx_hue(&fx_ranged, &ctx).as_deref(),
+        Some("blue")
+    );
     assert_eq!(
         run.resolve_play_fx_hue(&fx_offhand, &ctx).as_deref(),
         Some("purple")
     );
-    assert_eq!(run.resolve_play_fx_hue(&fx_ctx, &ctx).as_deref(), Some("red"));
+    assert_eq!(
+        run.resolve_play_fx_hue(&fx_ctx, &ctx).as_deref(),
+        Some("red")
+    );
 
     let curve = run
         .play_fx_hue_curve(&fx_var, &ctx, &table)
@@ -361,8 +385,14 @@ fn materials_library_resolves_animated_flipbook_and_expanded_anim_layers() {
         .file("resources/art/fb_add.mat", fb_add)
         .file("resources/art/fb_blend.mat", fb_blend)
         .file("resources/art/uv_blend.mat", uv_blend)
-        .file("resources/art/fb_d.dds", solid_dds(2, 2, [255, 255, 255, 255]))
-        .file("resources/art/uv_d.dds", solid_dds(2, 2, [180, 180, 180, 255]));
+        .file(
+            "resources/art/fb_d.dds",
+            solid_dds(2, 2, [255, 255, 255, 255]),
+        )
+        .file(
+            "resources/art/uv_d.dds",
+            solid_dds(2, 2, [180, 180, 180, 255]),
+        );
 
     let mut lib = Library::default();
 
@@ -374,14 +404,21 @@ fn materials_library_resolves_animated_flipbook_and_expanded_anim_layers() {
     assert!(!fb.is_alpha_blend && fb.is_hueable);
     assert!(fb.particle_hues.is_some());
 
-    let r_fb_blend = lib.named(&files, r"\art\fb_blend").expect("resolve fb_blend");
+    let r_fb_blend = lib
+        .named(&files, r"\art\fb_blend")
+        .expect("resolve fb_blend");
     assert_eq!(r_fb_blend.shader, ShaderKind::AnimatedFlipbook);
     assert_eq!(r_fb_blend.alpha, Alpha::Blend);
     assert!(r_fb_blend.anim_flipbook.as_ref().unwrap().is_alpha_blend);
 
-    let r_uv_blend = lib.named(&files, r"\art\uv_blend").expect("resolve uv_blend");
+    let r_uv_blend = lib
+        .named(&files, r"\art\uv_blend")
+        .expect("resolve uv_blend");
     assert_eq!(r_uv_blend.alpha, Alpha::Blend);
     let layers = r_uv_blend.layers.as_ref().expect("anim_layers");
     assert!(layers.params.is_alpha_blend && layers.params.is_hueable);
-    assert_eq!(layers.params.particle_hues.unwrap()[1], [0.2, 0.5, 0.9, 0.5]);
+    assert_eq!(
+        layers.params.particle_hues.unwrap()[1],
+        [0.2, 0.5, 0.9, 0.5]
+    );
 }

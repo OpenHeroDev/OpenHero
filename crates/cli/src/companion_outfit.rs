@@ -2,11 +2,11 @@
 //! name, slot count, each slot, equipped item, and whether appearance resolved.
 
 use swtor_story::companion_gear::appearance_for_companion;
-use swtor_world::catalog::PrototypeCatalog;
 use swtor_story::companion_gear::{
     EquipmentContainer, EquippedSlotReport, read_companion_gear_info, read_equipment_container,
 };
 use swtor_story::companions::{Companion, Roster, read as read_roster};
+use swtor_world::catalog::PrototypeCatalog;
 use tor_vfs::Install;
 
 use crate::json;
@@ -30,10 +30,11 @@ fn resolve_companion<'a>(roster: &'a Roster, spec: &str) -> Option<&'a Companion
         .iter()
         .find(|c| c.record.eq_ignore_ascii_case(trimmed))
         .or_else(|| {
-            roster
-                .companions
-                .iter()
-                .find(|c| c.short.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(trimmed)))
+            roster.companions.iter().find(|c| {
+                c.short
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(trimmed))
+            })
         })
         .or_else(|| roster.by_name(trimmed))
 }
@@ -80,13 +81,7 @@ fn parse_equip_pairs(
 /// Runs `tor companion --outfit <spec>`, printing the companion's equipment
 /// container name, slot count, each slot, equipped item, and whether each
 /// item's appearance resolved.
-pub fn run_outfit(
-    install: &Install,
-    spec: &str,
-    equip: &[String],
-    language: &str,
-    as_json: bool,
-) {
+pub fn run_outfit(install: &Install, spec: &str, equip: &[String], language: &str, as_json: bool) {
     let catalog = PrototypeCatalog::new(install);
     let roster = read_roster(install, &catalog, language);
     for warning in &roster.warnings {
@@ -107,7 +102,10 @@ pub fn run_outfit(
     };
 
     let Some(container_id) = gear_info.equipment_container_id else {
-        eprintln!("{}: companion has no _Equipment_Container", companion.record);
+        eprintln!(
+            "{}: companion has no _Equipment_Container",
+            companion.record
+        );
         std::process::exit(1);
     };
 
@@ -198,11 +196,7 @@ fn text_report(
 ) -> String {
     let mut out = format!(
         "{} (spec {:016x}, body {}, {} base/layered appearance slots, block_gear_reclaim={})\n",
-        companion.record,
-        companion.spec,
-        body_type,
-        appearance_slots,
-        block_gear_reclaim
+        companion.record, companion.spec, body_type, appearance_slots, block_gear_reclaim
     );
     out.push_str(&format!(
         "container: {} ({} slots)\n",

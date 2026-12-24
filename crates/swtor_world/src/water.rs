@@ -130,7 +130,11 @@ impl WaterShading {
                 f(wtr::KNEE_POSITION_2),
                 f(wtr::KNEE_POSITION_3),
             ],
-            knee_value: [f(wtr::KNEE_VALUE_1), f(wtr::KNEE_VALUE_2), f(wtr::KNEE_VALUE_3)],
+            knee_value: [
+                f(wtr::KNEE_VALUE_1),
+                f(wtr::KNEE_VALUE_2),
+                f(wtr::KNEE_VALUE_3),
+            ],
             knee_value_at_1: f(wtr::KNEE_VALUE_AT_1),
             surface_knee_position: [
                 f(wtr::SURFACE_KNEE_POSITION_1),

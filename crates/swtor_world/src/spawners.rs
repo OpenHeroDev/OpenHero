@@ -117,9 +117,11 @@ pub fn area_spawners_from(
     let (mut out, mut problems) = (vec![], vec![]);
     for (room, instances) in &parsed.rooms {
         match instances {
-            Some(Ok(instances)) => {
-                out.extend(spawners_in_room_with_assets_and_events(&assets, instances, &event_refs))
-            }
+            Some(Ok(instances)) => out.extend(spawners_in_room_with_assets_and_events(
+                &assets,
+                instances,
+                &event_refs,
+            )),
             Some(Err(e)) => problems.push(format!("{room}: {e}")),
             None => problems.push(format!("{room}: no .dat")),
         }
@@ -282,9 +284,7 @@ mod event_tests {
         assert!(is_event_content(
             "spn.dynamic_events.hutta.jiguuna_cleanup.droid_console"
         ));
-        assert!(is_event_content(
-            "plc.event.rakghoul.canister"
-        ));
+        assert!(is_event_content("plc.event.rakghoul.canister"));
         assert!(is_event_content(
             "hyd.dynamic_events.coruscant.holding_the_line_2.trig_catwalk"
         ));

@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
-use swtor_world::elevators::{self, Marker};
 use swtor_story::hydra::{self, Action, Condition, Script};
+use swtor_world::elevators::{self, Marker};
 
 use crate::Game;
 
@@ -275,7 +275,13 @@ pub fn enqueue_actions_with_ctx(
 /// selecting the matching group inside [`run`]). Supports both `"On Custom:<event>"`
 /// suffixes and direct event names such as `"On Death"` or `"On Enter Combat"`.
 pub fn enqueue_custom(script_fqn: &str, event: &str, area: &str, hold_player: bool) {
-    enqueue_event(script_fqn, event, area, hold_player, ActorContext::default());
+    enqueue_event(
+        script_fqn,
+        event,
+        area,
+        hold_player,
+        ActorContext::default(),
+    );
 }
 
 /// Enqueues running `script_fqn`'s `event` in `area` with full [`ActorContext`].
@@ -381,7 +387,9 @@ pub fn select_group_with_ctx<'a>(
     event: &'a hydra::Event,
     ctx: &EvalContext,
 ) -> Option<&'a hydra::Group> {
-    select_groups_with_ctx(script, event, ctx).into_iter().next()
+    select_groups_with_ctx(script, event, ctx)
+        .into_iter()
+        .next()
 }
 
 /// Selects one or more groups of `event` according to three-valued condition
@@ -654,8 +662,7 @@ fn apply_placeable_state(
                 .or_else(|| ps.0.placeable_states.get(target).cloned())
         });
     {
-        let mut ps =
-            world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+        let mut ps = world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
         for key in &keys {
             ps.set_placeable_state(key.clone(), state_trimmed);
         }
@@ -746,12 +753,7 @@ fn play_conversation_action(
             Some(&install),
             Some(&catalog),
         ),
-        None => viewer_talk::open_conversation_with(
-            &mut game,
-            cnv,
-            Some(&install),
-            Some(&catalog),
-        ),
+        None => viewer_talk::open_conversation_with(&mut game, cnv, Some(&install), Some(&catalog)),
     }
     if game.talk.is_some()
         && let Some(record) = talk_object
@@ -766,9 +768,7 @@ pub fn run(world: &mut World) {
         .get_resource::<viewer::AreaPlay>()
         .map(|a| a.id.clone())
         .unwrap_or_default();
-    let dt = world
-        .get_resource::<Time>()
-        .map_or(0.0, |t| t.delta_secs());
+    let dt = world.get_resource::<Time>().map_or(0.0, |t| t.delta_secs());
 
     // Always tick callback timers and phase timed runs, even if no HydraRun is active.
     for fire in timers::advance_timers(dt, &here) {
@@ -1022,13 +1022,7 @@ pub fn run(world: &mut World) {
                 "start phase timed run" => {
                     let dur = action.arg.trim().parse::<f32>().unwrap_or(60.0).max(1.0);
                     if let Some(script) = thread.script_name.as_deref() {
-                        timers::start_phase_timed_run(
-                            script,
-                            &here,
-                            dur,
-                            1.0,
-                            thread.ctx.clone(),
-                        );
+                        timers::start_phase_timed_run(script, &here, dur, 1.0, thread.ctx.clone());
                     }
                     queues::push_world(WorldCommand::StartPhaseTimedRun {
                         arg: action.arg.trim().to_string(),
@@ -1146,9 +1140,7 @@ pub fn run(world: &mut World) {
                     }
                 }
                 "play conversation" | "play ambush conversation" | "play transmission" => {
-                    let subj = resolved_subj
-                        .as_deref()
-                        .or(raw_subj);
+                    let subj = resolved_subj.as_deref().or(raw_subj);
                     play_conversation_action(
                         world,
                         action.arg.trim(),
@@ -1176,10 +1168,7 @@ pub fn run(world: &mut World) {
                     commands::apply_active_state(world, target, false);
                 }
                 "set state" | "set dynamic placeable state" | "transition to state" => {
-                    let target = resolved_subj
-                        .as_deref()
-                        .or(raw_subj)
-                        .unwrap_or("");
+                    let target = resolved_subj.as_deref().or(raw_subj).unwrap_or("");
                     apply_placeable_state(
                         world,
                         target,
@@ -1206,10 +1195,7 @@ pub fn run(world: &mut World) {
                 }
                 "broadcast string" => {
                     let raw = action.arg.trim();
-                    let msg = match (
-                        raw.is_empty(),
-                        action.options_str.as_deref().map(str::trim),
-                    ) {
+                    let msg = match (raw.is_empty(), action.options_str.as_deref().map(str::trim)) {
                         (false, Some(table))
                             if !table.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) =>
                         {
@@ -1358,14 +1344,26 @@ mod tests {
             ..Default::default()
         };
         let log = sim::quests::Log::default();
-        assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(false));
+        assert_eq!(
+            test_for_player(&script, &tag(false), &log, None),
+            Some(false)
+        );
         assert_eq!(test_for_player(&script, &tag(true), &log, None), Some(true));
 
         set_actor_tag("player", "tag.x.is_polymorphed", true);
-        assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(true));
-        assert_eq!(test_for_player(&script, &tag(true), &log, None), Some(false));
+        assert_eq!(
+            test_for_player(&script, &tag(false), &log, None),
+            Some(true)
+        );
+        assert_eq!(
+            test_for_player(&script, &tag(true), &log, None),
+            Some(false)
+        );
         set_actor_tag("player", "tag.x.is_polymorphed", false);
-        assert_eq!(test_for_player(&script, &tag(false), &log, None), Some(false));
+        assert_eq!(
+            test_for_player(&script, &tag(false), &log, None),
+            Some(false)
+        );
     }
 
     #[test]
@@ -1419,11 +1417,19 @@ mod tests {
         };
 
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(None, "Has Ability", "abl.jedi_knight.strike"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(None, "Has Ability", "abl.jedi_knight.strike"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(None, "Has Active Companion Character", "true"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(None, "Has Active Companion Character", "true"),
+                &ctx
+            ),
             Some(true)
         );
         actors::update_contact("contact add at status", "nco.kira_carsen", "unlocked");
@@ -1432,7 +1438,11 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(None, "Has Effect", "eff.buff.force_might"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(None, "Has Effect", "eff.buff.force_might"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
@@ -1440,19 +1450,35 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(None, "Has Item Equipped", "itm.saber.training"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(None, "Has Item Equipped", "itm.saber.training"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(None, "Has Item Equipped", "itm.medpac.basic"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(None, "Has Item Equipped", "itm.medpac.basic"),
+                &ctx
+            ),
             Some(false)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("enc.bridge"), "Has Max Alive", "true"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("enc.bridge"), "Has Max Alive", "true"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("spn.guard.01"), "Is Active", "true"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("spn.guard.01"), "Is Active", "true"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
@@ -1465,7 +1491,11 @@ mod tests {
         );
         set_encounter_cleared("enc.bridge", true);
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("enc.bridge"), "Is Encounter Cleared", "true"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("enc.bridge"), "Is Encounter Cleared", "true"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
@@ -1486,7 +1516,11 @@ mod tests {
         );
         set_actor_state("plc.door.council", "Open");
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("OBJECT SELF"), "Is In State", "open"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("OBJECT SELF"), "Is In State", "open"),
+                &ctx
+            ),
             Some(true)
         );
         register_trigger_membership("hyd.trig.hall", "player", true);
@@ -1524,11 +1558,19 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("npc.sith.acolyte"), "Is Not Enemy", "INSTIGATOR"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("npc.sith.acolyte"), "Is Not Enemy", "INSTIGATOR"),
+                &ctx
+            ),
             Some(false)
         );
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("OBJECT SELF"), "Is Object", "council"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("OBJECT SELF"), "Is Object", "council"),
+                &ctx
+            ),
             Some(true)
         );
         assert_eq!(
@@ -1544,7 +1586,11 @@ mod tests {
         conditions::set_counter("cnt.waves", 3);
         conditions::add_counter("cnt.waves", 2);
         assert_eq!(
-            test_condition_with_ctx(&script, &cond(Some("cnt.waves"), "Is Counter >=", "5"), &ctx),
+            test_condition_with_ctx(
+                &script,
+                &cond(Some("cnt.waves"), "Is Counter >=", "5"),
+                &ctx
+            ),
             Some(true)
         );
         ctx.in_combat = false;
@@ -1594,14 +1640,38 @@ mod tests {
             phase_owner: Some("player.leader".into()),
             ..Default::default()
         };
-        assert_eq!(actors::resolve_actor(Some("SELF"), &ctx, None).as_deref(), Some("npc.self"));
-        assert_eq!(actors::resolve_actor(Some("OBJECT SELF"), &ctx, None).as_deref(), Some("plc.obj"));
-        assert_eq!(actors::resolve_actor(Some("INSTIGATOR"), &ctx, None).as_deref(), Some("player.hero"));
-        assert_eq!(actors::resolve_actor(Some("INSTIGATOR GROUP"), &ctx, None).as_deref(), Some("player.hero"));
-        assert_eq!(actors::resolve_actor(Some("PHASE OWNER"), &ctx, None).as_deref(), Some("player.leader"));
-        assert_eq!(actors::resolve_actor(Some("PHASE OWNER GROUP"), &ctx, None).as_deref(), Some("player.leader"));
-        assert_eq!(actors::resolve_actor(Some("EFFECT TARGET"), &ctx, None).as_deref(), Some("npc.victim"));
-        assert_eq!(actors::resolve_actor(Some("CURRENT"), &ctx, Some("npc.target")).as_deref(), Some("npc.target"));
+        assert_eq!(
+            actors::resolve_actor(Some("SELF"), &ctx, None).as_deref(),
+            Some("npc.self")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("OBJECT SELF"), &ctx, None).as_deref(),
+            Some("plc.obj")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("INSTIGATOR"), &ctx, None).as_deref(),
+            Some("player.hero")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("INSTIGATOR GROUP"), &ctx, None).as_deref(),
+            Some("player.hero")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("PHASE OWNER"), &ctx, None).as_deref(),
+            Some("player.leader")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("PHASE OWNER GROUP"), &ctx, None).as_deref(),
+            Some("player.leader")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("EFFECT TARGET"), &ctx, None).as_deref(),
+            Some("npc.victim")
+        );
+        assert_eq!(
+            actors::resolve_actor(Some("CURRENT"), &ctx, Some("npc.target")).as_deref(),
+            Some("npc.target")
+        );
     }
 
     #[test]
@@ -1714,13 +1784,21 @@ mod tests {
     fn enqueue_custom_and_event_names_resolve_cleanly() {
         let _guard = test_guard();
         clear_area_state();
-        assert_eq!(resolve_event_name("chose_dest_Cor"), "On Custom:chose_dest_Cor");
+        assert_eq!(
+            resolve_event_name("chose_dest_Cor"),
+            "On Custom:chose_dest_Cor"
+        );
         assert_eq!(resolve_event_name("On Death"), "On Death");
         assert_eq!(
             resolve_event_name("On Custom:go_defeat_vokk"),
             "On Custom:go_defeat_vokk"
         );
-        enqueue_custom("hyd.test.qst_events", "go_defeat_vokk", "4611686033507370314", false);
+        enqueue_custom(
+            "hyd.test.qst_events",
+            "go_defeat_vokk",
+            "4611686033507370314",
+            false,
+        );
         let q = pending().lock().unwrap().drain(..).collect::<Vec<_>>();
         assert_eq!(q.len(), 1);
         match &q[0].payload {
@@ -1803,7 +1881,10 @@ mod tests {
         );
 
         push_system_message("Airlock breached!".into());
-        assert_eq!(take_system_messages(), vec!["Airlock breached!".to_string()]);
+        assert_eq!(
+            take_system_messages(),
+            vec!["Airlock breached!".to_string()]
+        );
         assert!(take_system_messages().is_empty());
     }
 
@@ -1847,8 +1928,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let picked = select_group(&phase_controller, &phase_controller.events[0], &log, None)
-            .unwrap();
+        let picked =
+            select_group(&phase_controller, &phase_controller.events[0], &log, None).unwrap();
         assert_eq!(
             picked.actions[0].arg,
             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
@@ -1901,7 +1982,10 @@ mod tests {
                 saw_b += 1;
             }
         }
-        assert!(saw_a > 0 && saw_b > saw_a, "expected weighted draw: a={saw_a}, b={saw_b}");
+        assert!(
+            saw_a > 0 && saw_b > saw_a,
+            "expected weighted draw: a={saw_a}, b={saw_b}"
+        );
 
         // fire_all_passing_blocks returns every passing group.
         let all_ev = hydra::Event {
@@ -2056,9 +2140,7 @@ mod tests {
                         !a.ignored
                             && matches!(
                                 a.name.trim().to_ascii_lowercase().as_str(),
-                                "set dynamic placeable state"
-                                    | "set state"
-                                    | "transition to state"
+                                "set dynamic placeable state" | "set state" | "transition to state"
                             )
                             && a.subject.is_some()
                             && !a.arg.trim().is_empty()
@@ -2106,8 +2188,7 @@ mod tests {
                     {
                         found_timed = Some((script.name.clone(), ev.name.clone(), delay));
                     } else if let Some(sec) = group.actions.iter().find_map(|a| {
-                        (!a.ignored
-                            && a.name.trim().eq_ignore_ascii_case("set callback timer"))
+                        (!a.ignored && a.name.trim().eq_ignore_ascii_case("set callback timer"))
                             .then(|| a.arg.trim().parse::<f32>().ok())
                             .flatten()
                             .filter(|&s| s > 0.0 && s <= 10.0)
@@ -2153,7 +2234,10 @@ mod tests {
         // Trace (a): quest trigger volume On Enter.
         clear_area_state();
         world.remove_resource::<HydraRun>();
-        world.resource_mut::<viewer_bodies::fx::FxSoundQueue>().0.clear();
+        world
+            .resource_mut::<viewer_bodies::fx::FxSoundQueue>()
+            .0
+            .clear();
         enqueue_event(&trig_s, &trig_e, "", false, ActorContext::default());
         step_world(&mut world, 0.05);
         let trig_outputs = take_system_messages().len()
@@ -2171,8 +2255,13 @@ mod tests {
         enqueue_event(&plc_s, &plc_e, "", false, ActorContext::default());
         step_world(&mut world, 0.05);
         let epoch_after = placeable_state_epoch();
-        eprintln!("[live trace b] placeable {plc_s} ({plc_e}) -> epoch {epoch_before} -> {epoch_after}");
-        assert!(epoch_after > epoch_before, "expected placeable state transition");
+        eprintln!(
+            "[live trace b] placeable {plc_s} ({plc_e}) -> epoch {epoch_before} -> {epoch_after}"
+        );
+        assert!(
+            epoch_after > epoch_before,
+            "expected placeable state transition"
+        );
 
         // Trace (c): combat/encounter script.
         clear_area_state();
@@ -2201,12 +2290,18 @@ mod tests {
         eprintln!(
             "[live trace d] timed {tim_s} ({tim_e}, delay={tim_delay:.2}s) -> active_or_timer={had_active_or_timer}"
         );
-        assert!(had_active_or_timer, "expected delayed ActionBlock or callback timer");
+        assert!(
+            had_active_or_timer,
+            "expected delayed ActionBlock or callback timer"
+        );
 
         // Trace (e): presentation commands.
         clear_area_state();
         world.remove_resource::<HydraRun>();
-        world.resource_mut::<viewer_bodies::fx::FxSoundQueue>().0.clear();
+        world
+            .resource_mut::<viewer_bodies::fx::FxSoundQueue>()
+            .0
+            .clear();
         enqueue_event(&prs_s, &prs_e, "", false, ActorContext::default());
         step_world(&mut world, 0.05);
         let pres_outputs = take_vfx_commands().len()

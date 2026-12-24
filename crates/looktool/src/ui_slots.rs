@@ -8,9 +8,9 @@
 use eframe::egui;
 use swtor_world::designer_catalog::DesignerCatalog;
 
+use crate::ui_browser::{ThumbnailManager, crystal_swatch_colors, dye_swatch_colors};
 use looktool::designer_state::DesignerState;
 use looktool::url::{BrowseMode, Gender, OutfitBase, OutfitSlot};
-use crate::ui_browser::{ThumbnailManager, crystal_swatch_colors, dye_swatch_colors};
 
 /// Draws the equipment slots list and outfit options in the left column,
 /// returning true when the outfit state changed.
@@ -28,7 +28,10 @@ pub fn show_slots_panel(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut unify = state.displayed_query().outfit.unify_colors;
             if ui
-                .add_enabled(!compare_active, egui::Checkbox::new(&mut unify, "Unify Colors"))
+                .add_enabled(
+                    !compare_active,
+                    egui::Checkbox::new(&mut unify, "Unify Colors"),
+                )
                 .on_hover_text("Matches non-chest armor colors to the chest slot.")
                 .changed()
             {
@@ -38,7 +41,10 @@ pub fn show_slots_panel(
 
             let mut hide_head = state.displayed_query().outfit.hide_head;
             if ui
-                .add_enabled(!compare_active, egui::Checkbox::new(&mut hide_head, "Hide Head"))
+                .add_enabled(
+                    !compare_active,
+                    egui::Checkbox::new(&mut hide_head, "Hide Head"),
+                )
                 .on_hover_text("Hides equipped headgear while keeping character head and hair.")
                 .changed()
             {
@@ -54,7 +60,10 @@ pub fn show_slots_panel(
         ui.horizontal_wrapped(|ui| {
             let base_label = match base {
                 OutfitBase::Set(set_id) => catalog
-                    .and_then(|cat| cat.collection_set(set_id).and_then(|s| cat.collection_set_name(s)))
+                    .and_then(|cat| {
+                        cat.collection_set(set_id)
+                            .and_then(|s| cat.collection_set_name(s))
+                    })
                     .map(|name| format!("Set: {name}"))
                     .unwrap_or_else(|| format!("Set: s{set_id}")),
                 OutfitBase::Npc(npc_id) => catalog
@@ -101,7 +110,8 @@ pub fn show_slots_panel(
         Gender::Female => ["bfs", "bfn", "bfa", "bfb"][body_idx],
         Gender::Male => ["bms", "bmn", "bma", "bmf"][body_idx],
     };
-    let class_id = catalog.and_then(|cat| cat.class_id(state.displayed_query().origin.background_key()));
+    let class_id =
+        catalog.and_then(|cat| cat.class_id(state.displayed_query().origin.background_key()));
 
     for slot in OutfitSlot::ALL {
         let eff = effective.slot(slot);
@@ -113,7 +123,10 @@ pub fn show_slots_panel(
                 .unwrap_or_else(|| format!("Item {id}")),
             (Some(id), None) => format!("Item {id}"),
             (None, _) => {
-                if matches!(base_npc_slot_present(catalog, active_base, slot), Some(true)) {
+                if matches!(
+                    base_npc_slot_present(catalog, active_base, slot),
+                    Some(true)
+                ) {
                     "NPC Gear".to_string()
                 } else {
                     "Empty".to_string()
@@ -134,9 +147,8 @@ pub fn show_slots_panel(
                 // Item thumbnail or empty placeholder.
                 let thumb_size = egui::vec2(34.0, 34.0);
                 let tex = eff.item_id.and_then(|id| {
-                    catalog.and_then(|cat| {
-                        thumb_mgr.item_texture(&ctx, cat, body_type, class_id, id)
-                    })
+                    catalog
+                        .and_then(|cat| thumb_mgr.item_texture(&ctx, cat, body_type, class_id, id))
                 });
                 if let Some(tex) = tex {
                     ui.add(
@@ -153,7 +165,10 @@ pub fn show_slots_panel(
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         if ui
-                            .selectable_label(is_active, egui::RichText::new(slot.display_name()).strong())
+                            .selectable_label(
+                                is_active,
+                                egui::RichText::new(slot.display_name()).strong(),
+                            )
                             .clicked()
                         {
                             state.set_slot(slot);
@@ -268,7 +283,12 @@ pub fn show_slots_panel(
                 // Right-aligned quick action buttons.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let can_clear = eff.item_id.is_some()
-                        || state.displayed_query().outfit.slots.get(&slot).is_some_and(|&v| v != 0);
+                        || state
+                            .displayed_query()
+                            .outfit
+                            .slots
+                            .get(&slot)
+                            .is_some_and(|&v| v != 0);
                     if can_clear
                         && ui
                             .add_enabled(!compare_active, egui::Button::new("×").small())
@@ -318,5 +338,9 @@ fn base_npc_slot_present(
     let cat = catalog?;
     let (app, _) = cat.npc_appearance(npc_id)?;
     let app_name = slot.app_slot_name();
-    Some(app.slots.iter().any(|s| s.slot.eq_ignore_ascii_case(app_name)))
+    Some(
+        app.slots
+            .iter()
+            .any(|s| s.slot.eq_ignore_ascii_case(app_name)),
+    )
 }

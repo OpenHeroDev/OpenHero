@@ -149,7 +149,11 @@ fn bevy_submesh(
         // Bevy computes flat normals only on unshared vertices.
         mesh.duplicate_vertices();
         mesh.compute_flat_normals();
-    } else if needs_tangents && used_vertices.iter().any(|&i| m.vertices[i].uv[0] != [0.0, 0.0]) {
+    } else if needs_tangents
+        && used_vertices
+            .iter()
+            .any(|&i| m.vertices[i].uv[0] != [0.0, 0.0])
+    {
         // Generate MikkTSpace tangents only when the piece has UVs and a
         // material that can sample normal maps.
         let _ = mesh.generate_tangents();
@@ -259,7 +263,10 @@ fn bevy_submesh_static(
         .iter()
         .map(|&i| m.vertices[i].position.map(|x| x * GR2_TO_METRES))
         .collect();
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     if used_vertices.iter().any(|&i| m.vertices[i].colour[1] != 0) {
         let sway: Vec<f32> = used_vertices
@@ -297,7 +304,11 @@ fn bevy_submesh_static(
     if m.vertex_size < 24 {
         mesh.duplicate_vertices();
         mesh.compute_flat_normals();
-    } else if needs_tangents && used_vertices.iter().any(|&i| m.vertices[i].uv != [0.0, 0.0]) {
+    } else if needs_tangents
+        && used_vertices
+            .iter()
+            .any(|&i| m.vertices[i].uv != [0.0, 0.0])
+    {
         let _ = mesh.generate_tangents();
     }
     mesh
@@ -318,12 +329,8 @@ pub fn static_submeshes(model: &gr2::StaticModel) -> Vec<ModelMesh> {
             }
             let counter_clockwise = swtor_world::models::winds_static(m, &part.indices);
             let bounds = swtor_world::models::part_bounds_static(m, &part.indices);
-            let mesh = bevy_submesh_static(
-                m,
-                &part.indices,
-                counter_clockwise,
-                part.material.is_some(),
-            );
+            let mesh =
+                bevy_submesh_static(m, &part.indices, counter_clockwise, part.material.is_some());
             out.push(ModelMesh {
                 name: if i == 0 {
                     m.name.clone()
@@ -2607,10 +2614,7 @@ mod tests {
                 "attribute {attr:?} mismatch"
             );
         }
-        assert_eq!(
-            static_parts[0].mesh.indices(),
-            full_parts[0].mesh.indices()
-        );
+        assert_eq!(static_parts[0].mesh.indices(), full_parts[0].mesh.indices());
         // Verify single-UV static props also match when UV1/UV2 are absent.
         for v in &mut model.meshes[0].vertices {
             v.uv[1] = [0.0, 0.0];
@@ -2620,7 +2624,12 @@ mod tests {
         assert!(single_uv.meshes[0].uv1.is_empty());
         assert!(single_uv.meshes[0].uv2.is_empty());
         let single_parts = static_submeshes(&single_uv);
-        assert!(single_parts[0].mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
+        assert!(
+            single_parts[0]
+                .mesh
+                .attribute(Mesh::ATTRIBUTE_UV_1)
+                .is_none()
+        );
         assert!(
             single_parts[0]
                 .mesh

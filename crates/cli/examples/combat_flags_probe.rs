@@ -134,7 +134,17 @@ fn timers(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
     );
     let multi: Vec<_> = by_timer.iter().filter(|(_, v)| v.len() > 1).collect();
     println!("timers listed by more than one ability: {}", multi.len());
-    for (t, names) in multi.iter().filter(|(_, v)| v.iter().any(|n| n.starts_with("abl.agent.") || n.starts_with("abl.jedi_knight.") || n.starts_with("abl.sith_warrior."))).take(25) {
+    for (t, names) in multi
+        .iter()
+        .filter(|(_, v)| {
+            v.iter().any(|n| {
+                n.starts_with("abl.agent.")
+                    || n.starts_with("abl.jedi_knight.")
+                    || n.starts_with("abl.sith_warrior.")
+            })
+        })
+        .take(25)
+    {
         println!("{t:#x}: {}", names.join(", "));
     }
 }
@@ -173,7 +183,16 @@ fn params(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, k
             }
             let e = by_kind.entry(a.kind).or_default();
             e.0 += 1;
-            let player = ["abl.jedi_knight.", "abl.sith_warrior.", "abl.trooper.", "abl.bounty_hunter.", "abl.jedi_consular.", "abl.sith_inquisitor.", "abl.smuggler.", "abl.agent."];
+            let player = [
+                "abl.jedi_knight.",
+                "abl.sith_warrior.",
+                "abl.trooper.",
+                "abl.bounty_hunter.",
+                "abl.jedi_consular.",
+                "abl.sith_inquisitor.",
+                "abl.smuggler.",
+                "abl.agent.",
+            ];
             if e.1.len() < 6 && player.iter().any(|p| name.starts_with(p)) {
                 e.1.push(format!(
                     "{name}: floats {:?} ints {:?} flags {:?} triggers {:?} dur {:?}",
@@ -219,7 +238,8 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                 continue;
             }
         };
-        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let a =
+            swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
         match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) {
             Err(e) => println!("{name}: {e}"),
             Ok(d) => {
@@ -239,7 +259,11 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                 println!("    stacks cost {:?} gain {:?}", d.stack_cost, d.stack_gain);
                 println!("    off-hand actions {:?}", a.off_hand);
                 for f in &d.off_hand {
-                    println!("    off-hand strike {}..{}", f.amount(0, 0), f.amount(0, 1000));
+                    println!(
+                        "    off-hand strike {}..{}",
+                        f.amount(0, 0),
+                        f.amount(0, 1000)
+                    );
                 }
                 println!("    follow-ups {:?}", d.follow_ups);
                 if let Some(f) = d.formula {
@@ -254,22 +278,48 @@ fn defs(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, nam
                 for u in &d.auras {
                     println!(
                         "    aura {:?} stacks {} ignore_alacrity {} knockback {} knockdown {:?} stacking {:?}",
-                        u.aura.id, u.aura.max_stacks, u.aura.ignore_alacrity, u.aura.knockback, u.aura.knockdown, u.aura.stacking
+                        u.aura.id,
+                        u.aura.max_stacks,
+                        u.aura.ignore_alacrity,
+                        u.aura.knockback,
+                        u.aura.knockdown,
+                        u.aura.stacking
                     );
                     println!(
                         "        stealth {} speed {:?} stats {:?} runtime {:?} requires {:?}",
-                        u.aura.stealth, u.aura.speed.or(u.aura.slow), u.aura.stats, u.aura.runtime, u.aura.requires
+                        u.aura.stealth,
+                        u.aura.speed.or(u.aura.slow),
+                        u.aura.stats,
+                        u.aura.runtime,
+                        u.aura.requires
                     );
                     println!(
                         "        on_self {} whom {:?} hidden {} tick {:?} absorb {:?} redirect {:?} knockback_ms {} reactions {}",
-                        u.on_self, u.whom, u.aura.hidden, u.aura.tick, u.aura.absorb, u.aura.redirect, u.aura.knockback_ms, u.aura.reactions.len()
+                        u.on_self,
+                        u.whom,
+                        u.aura.hidden,
+                        u.aura.tick,
+                        u.aura.absorb,
+                        u.aura.redirect,
+                        u.aura.knockback_ms,
+                        u.aura.reactions.len()
                     );
                     println!(
                         "        root {} immune {:?} tags {:?} immune_tags {:?} out_of_range {:?} looks {:?} channel_bound {} duration {}",
-                        u.aura.root, u.aura.immune, u.aura.tags, u.aura.immune_tags, u.aura.out_of_range, u.aura.looks, u.aura.channel_bound, u.aura.duration
+                        u.aura.root,
+                        u.aura.immune,
+                        u.aura.tags,
+                        u.aura.immune_tags,
+                        u.aura.out_of_range,
+                        u.aura.looks,
+                        u.aura.channel_bound,
+                        u.aura.duration
                     );
                     for r in &u.aura.reactions {
-                        println!("            on {:?} every {} to {:?} checks {:?} deeds {:?}", r.on, r.every, r.to, r.checks, r.deeds);
+                        println!(
+                            "            on {:?} every {} to {:?} checks {:?} deeds {:?}",
+                            r.on, r.every, r.to, r.checks, r.deeds
+                        );
                     }
                 }
             }
@@ -305,8 +355,10 @@ fn stealth(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, 
                 continue;
             }
         };
-        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
-        let d = match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) {
+        let a =
+            swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let d = match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster)
+        {
             Ok(d) => d,
             Err(e) => {
                 println!("{name}: {e}");
@@ -325,7 +377,13 @@ fn stealth(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, 
         // Uses it, prints any refusal, then waits 3 seconds, past the
         // global cooldown.
         let use_it = |w: &mut World| {
-            w.step(&[(ME, Intent::Use { ability: id, aim: play::Aim::None })]);
+            w.step(&[(
+                ME,
+                Intent::Use {
+                    ability: id,
+                    aim: play::Aim::None,
+                },
+            )]);
             for e in &w.events {
                 if matches!(e, sim::Event::Refused { .. }) {
                     println!("    {e:?}");
@@ -382,7 +440,11 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
                 "key {player_key} level {level}: sheet health {:.0}, standard enemy health {}, standard healing {:?}, bonus damage {:.1}, crit {:.2}%, surge {:.2}%",
                 s.max_health,
                 arsenal::npc_base_health(&tables, &keys, &practice, level),
-                tables.at(swtor_combat_data::combat::Kind::Healing, player_key, i64::from(level)),
+                tables.at(
+                    swtor_combat_data::combat::Kind::Healing,
+                    player_key,
+                    i64::from(level)
+                ),
                 s.bonus_damage,
                 s.crit_percent,
                 s.surge_percent,
@@ -398,16 +460,14 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
     }
     for (spec, name) in [(0xe000_34eb_16dd_a0f6u64, "lightsaber")] {
         for level in [10i64, 50, 75, 80] {
-            println!("{name} q3 level {level}: {:?}", tables.weapon.damage(spec, 3, level));
+            println!(
+                "{name} q3 level {level}: {:?}",
+                tables.weapon.damage(spec, 3, level)
+            );
         }
     }
     for class in ["jedi_knight", "jedi_consular", "smuggler", "agent"] {
-        let w = arsenal::player_weapon(
-            &source,
-            &tables,
-            arsenal::class_kit(class),
-            10,
-        );
+        let w = arsenal::player_weapon(&source, &tables, arsenal::class_kit(class), 10);
         println!("{class} level 10 weapon: {w:?}");
     }
     let shipped = std::fs::read_to_string("data/combat/loadout.txt").unwrap_or_default();
@@ -424,7 +484,12 @@ fn sheets(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
         player: 7,
         ..Default::default()
     };
-    let s = arsenal::player_sheet(&tables, &keys, &practice, &arsenal::player_ratings(80, gear, 0.0));
+    let s = arsenal::player_sheet(
+        &tables,
+        &keys,
+        &practice,
+        &arsenal::player_ratings(80, gear, 0.0),
+    );
     println!("level 80 shipped gear: {s:?}");
 }
 
@@ -527,15 +592,27 @@ fn channels(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog)
                 shape = format!(
                     "{}x{} apply {}",
                     whole / tick.max(1),
-                    if whole % tick.max(1) == 0 { "even" } else { "uneven" },
+                    if whole % tick.max(1) == 0 {
+                        "even"
+                    } else {
+                        "uneven"
+                    },
                     on_apply == ticking.len()
                 );
             }
         }
         *shapes.entry(shape).or_insert(0) += 1;
-        if ["abl.jedi_", "abl.sith_", "abl.trooper.", "abl.bounty_", "abl.smuggler.", "abl.agent.", "abl.imperial_agent."]
-            .iter()
-            .any(|p| name.starts_with(p))
+        if [
+            "abl.jedi_",
+            "abl.sith_",
+            "abl.trooper.",
+            "abl.bounty_",
+            "abl.smuggler.",
+            "abl.agent.",
+            "abl.imperial_agent.",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
         {
             println!("{line}");
         }
@@ -598,9 +675,16 @@ fn pushback(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog)
         };
         *counts.entry(format!("{kind} pushback {flag}")).or_insert(0) += 1;
         if (cast || channel || flag)
-            && ["abl.jedi_", "abl.sith_", "abl.trooper.", "abl.bounty_", "abl.smuggler.", "abl.agent."]
-                .iter()
-                .any(|p| name.starts_with(p))
+            && [
+                "abl.jedi_",
+                "abl.sith_",
+                "abl.trooper.",
+                "abl.bounty_",
+                "abl.smuggler.",
+                "abl.agent.",
+            ]
+            .iter()
+            .any(|p| name.starts_with(p))
         {
             println!("{name}: {kind} pushback {flag}");
         }
@@ -612,8 +696,14 @@ fn pushback(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog)
 /// kind `n`, with that action's parameters and its sub-effect's triggers.
 fn kind(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, kind: i64) {
     const PLAYER: [&str; 8] = [
-        "abl.jedi_knight.", "abl.sith_warrior.", "abl.trooper.", "abl.bounty_hunter.",
-        "abl.jedi_consular.", "abl.sith_inquisitor.", "abl.smuggler.", "abl.agent.",
+        "abl.jedi_knight.",
+        "abl.sith_warrior.",
+        "abl.trooper.",
+        "abl.bounty_hunter.",
+        "abl.jedi_consular.",
+        "abl.sith_inquisitor.",
+        "abl.smuggler.",
+        "abl.agent.",
     ];
     let records = catalog.records_starting_with(install, "abl.");
     for (_, name, fields) in &records {
@@ -627,7 +717,14 @@ fn kind(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, kin
             }
             println!(
                 "{name}: floats {:?} ints {:?} flags {:?} tags {} triggers {:?} dur {:?} tick {:?} hidden {}",
-                a.floats, a.ints, a.flags, a.tags.len(), sub.triggers, r.duration_ms, r.tick_ms, r.hidden
+                a.floats,
+                a.ints,
+                a.flags,
+                a.tags.len(),
+                sub.triggers,
+                r.duration_ms,
+                r.tick_ms,
+                r.hidden
             );
         }
     }
@@ -638,8 +735,14 @@ fn kind(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, kin
 /// two builds.
 fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
     const PLAYER: [&str; 8] = [
-        "abl.jedi_knight.", "abl.sith_warrior.", "abl.trooper.", "abl.bounty_hunter.",
-        "abl.jedi_consular.", "abl.sith_inquisitor.", "abl.smuggler.", "abl.agent.",
+        "abl.jedi_knight.",
+        "abl.sith_warrior.",
+        "abl.trooper.",
+        "abl.bounty_hunter.",
+        "abl.jedi_consular.",
+        "abl.sith_inquisitor.",
+        "abl.smuggler.",
+        "abl.agent.",
     ];
     let source = swtor_world::catalog::InstallSource { catalog, install };
     let (tables, _) = swtor_combat_data::combat::Tables::read(&source);
@@ -658,8 +761,10 @@ fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
         if name.contains('/') || !PLAYER.iter().any(|p| name.starts_with(p)) {
             continue;
         }
-        let a = swtor_combat_data::abilities::Ability::from_record(name, fields).with_effects(&source);
-        let Ok(d) = swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) else {
+        let a =
+            swtor_combat_data::abilities::Ability::from_record(name, fields).with_effects(&source);
+        let Ok(d) = swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster)
+        else {
             continue;
         };
         n += 1;
@@ -667,8 +772,23 @@ fn census(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog) {
             let x = &u.aura;
             println!(
                 "{name} {:?} self={} whom={:?} dur={} stats={:?} slow={:?} speed={:?} tick={:?} absorb={:?} redirect={:?} kb={}/{} kd={:?} stun={} root={} runtime={:?} reactions={}",
-                x.id, u.on_self, u.whom, x.duration, x.stats, x.slow, x.speed, x.tick, x.absorb, x.redirect,
-                x.knockback, x.knockback_ms, x.knockdown, x.stun, x.root, x.runtime, x.reactions.len()
+                x.id,
+                u.on_self,
+                u.whom,
+                x.duration,
+                x.stats,
+                x.slow,
+                x.speed,
+                x.tick,
+                x.absorb,
+                x.redirect,
+                x.knockback,
+                x.knockback_ms,
+                x.knockdown,
+                x.stun,
+                x.root,
+                x.runtime,
+                x.reactions.len()
             );
         }
     }
@@ -705,7 +825,8 @@ fn interrupt_trace(
     };
     let def_of = |name: &str| {
         let fields = catalog.fields_by_name(install, name).ok()?;
-        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let a =
+            swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
         swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster).ok()
     };
     const ME: EntityId = EntityId(1);
@@ -756,11 +877,23 @@ fn interrupt_trace(
             }
             None => "no ward",
         };
-        w.step(&[(FOE, Intent::Use { ability: zap_id, aim: Aim::Target(ME) })]);
+        w.step(&[(
+            FOE,
+            Intent::Use {
+                ability: zap_id,
+                aim: Aim::Target(ME),
+            },
+        )]);
         for _ in 0..10 {
             w.step(&[]);
         }
-        w.step(&[(ME, Intent::Use { ability: kick.id, aim: Aim::Target(FOE) })]);
+        w.step(&[(
+            ME,
+            Intent::Use {
+                ability: kick.id,
+                aim: Aim::Target(FOE),
+            },
+        )]);
         let broke = w
             .events
             .iter()
@@ -800,8 +933,10 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
             println!("{name}: not found");
             continue;
         };
-        let a = swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
-        let d = match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster) {
+        let a =
+            swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(&source);
+        let d = match swtor_combat_data::combat::definition_from_record(&a, &tables, &keys, caster)
+        {
             Ok(d) => d,
             Err(e) => {
                 println!("{name}: {e}");
@@ -836,7 +971,8 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
             w.abilities = vec![d.clone(), hit];
             let aim = Aim::Target(if friendly { ALLY } else { FOE });
             w.step(&[(ME, Intent::Use { ability: id, aim })]);
-            let mut events: Vec<(u64, Event)> = w.events.iter().map(|e| (w.now, e.clone())).collect();
+            let mut events: Vec<(u64, Event)> =
+                w.events.iter().map(|e| (w.now, e.clone())).collect();
             let start = w.unit(FOE).unwrap().position;
             let mut thrown = w.unit(FOE).unwrap().leaping;
             for _ in 0..1_000 / sim::TICK {
@@ -859,10 +995,20 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
                 for by in [FOE, RIVAL] {
                     let (ally0, me0) = (w.unit(ALLY).unwrap().hp, w.unit(ME).unwrap().hp);
                     w.units.iter_mut().find(|u| u.id == by).unwrap().target = Some(ALLY);
-                    w.step(&[(by, Intent::Use { ability: hit_id, aim: Aim::Target(ALLY) })]);
+                    w.step(&[(
+                        by,
+                        Intent::Use {
+                            ability: hit_id,
+                            aim: Aim::Target(ALLY),
+                        },
+                    )]);
                     println!(
                         "  {name}: {} hits the ward for 10000: ward loses {}, guardian loses {}",
-                        if by == FOE { "an enemy" } else { "an enemy player" },
+                        if by == FOE {
+                            "an enemy"
+                        } else {
+                            "an enemy player"
+                        },
                         ally0 - w.unit(ALLY).unwrap().hp,
                         me0 - w.unit(ME).unwrap().hp
                     );
@@ -889,7 +1035,9 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
                     Event::Stunned { who, until, .. } => {
                         println!("    {t} ms: stunned {who:?} until {until}")
                     }
-                    Event::AuraApplied { who, aura, until, .. } => {
+                    Event::AuraApplied {
+                        who, aura, until, ..
+                    } => {
                         let def = d.auras.iter().find(|u| u.aura.id == *aura).map(|u| &u.aura);
                         println!(
                             "    {t} ms: aura {aura:?} on {who:?} until {until} {}",
@@ -899,8 +1047,17 @@ fn trace(install: &Install, catalog: &swtor_world::catalog::PrototypeCatalog, na
                             ))
                         );
                     }
-                    Event::Hit { by, on, ability, amount, absorbed, .. } if *ability != hit_id => {
-                        println!("    {t} ms: hit {by:?} -> {on:?} {ability:?} for {amount} (absorbed {absorbed})")
+                    Event::Hit {
+                        by,
+                        on,
+                        ability,
+                        amount,
+                        absorbed,
+                        ..
+                    } if *ability != hit_id => {
+                        println!(
+                            "    {t} ms: hit {by:?} -> {on:?} {ability:?} for {amount} (absorbed {absorbed})"
+                        )
                     }
                     Event::Refused { .. } => println!("    {t} ms: {e:?}"),
                     _ => {}
@@ -979,7 +1136,10 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--enums") {
-        let want = std::env::args().nth(2).unwrap_or_default().to_ascii_lowercase();
+        let want = std::env::args()
+            .nth(2)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let bytes = install
             .read("/resources/systemgenerated/client.gom")
             .expect("client.gom")
@@ -1013,12 +1173,18 @@ fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--kind") {
-        let k: i64 = std::env::args().nth(2).and_then(|k| k.parse().ok()).expect("kind");
+        let k: i64 = std::env::args()
+            .nth(2)
+            .and_then(|k| k.parse().ok())
+            .expect("kind");
         kind(&install, &catalog, k);
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--param") {
-        let key: i64 = std::env::args().nth(2).and_then(|k| k.parse().ok()).expect("key");
+        let key: i64 = std::env::args()
+            .nth(2)
+            .and_then(|k| k.parse().ok())
+            .expect("key");
         params(&install, &catalog, key);
         return;
     }
@@ -1034,7 +1200,10 @@ fn main() {
         return;
     }
     let records = catalog.records_starting_with(&install, "abl.");
-    let mut seen: BTreeMap<u64, Seen> = FIELDS.iter().map(|(id, _)| (*id, Seen::default())).collect();
+    let mut seen: BTreeMap<u64, Seen> = FIELDS
+        .iter()
+        .map(|(id, _)| (*id, Seen::default()))
+        .collect();
     for (_, name, fields) in &records {
         walk(&fields.fields, 0, name, &mut seen);
     }

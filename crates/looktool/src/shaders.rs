@@ -1421,7 +1421,10 @@ mod tests {
                     f_full.starts_with(expected_prefix),
                     "{kind:?} fragment missing header"
                 );
-                assert!(v_full.contains("void main()"), "{kind:?} vertex missing main()");
+                assert!(
+                    v_full.contains("void main()"),
+                    "{kind:?} vertex missing main()"
+                );
                 assert!(
                     f_full.contains("void main()"),
                     "{kind:?} fragment missing main()"

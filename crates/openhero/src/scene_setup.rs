@@ -890,9 +890,9 @@ mod tests {
         let mut saw_ramp = false;
 
         for &(area_id, target_room) in targets {
-            let parsed = parsed_cache
-                .entry(area_id)
-                .or_insert_with(|| swtor_world::areas::ParsedArea::read(&install, area_id).unwrap());
+            let parsed = parsed_cache.entry(area_id).or_insert_with(|| {
+                swtor_world::areas::ParsedArea::read(&install, area_id).unwrap()
+            });
             let r_lamps: Vec<_> = swtor_world::lighting::lamps_from(parsed)
                 .into_iter()
                 .filter(|l| l.room.eq_ignore_ascii_case(target_room))
@@ -1093,7 +1093,10 @@ mod tests {
             target_fade: 1.0,
         };
         let proj_gpu = proj_src.to_gpu(Vec3::new(1.0, 2.0, 3.0), 1.0, true, 8);
-        assert_eq!(proj_gpu.meta.x, viewer::swtor_lights::SWTOR_LIGHT_TYPE_PROJECTED);
+        assert_eq!(
+            proj_gpu.meta.x,
+            viewer::swtor_lights::SWTOR_LIGHT_TYPE_PROJECTED
+        );
         assert!((proj_gpu.proj_right_cos_inner.xyz().length() - 1.0).abs() < 1e-4);
         assert!((proj_gpu.proj_up_tan_outer.xyz().length() - 1.0).abs() < 1e-4);
         assert_eq!(
@@ -1108,7 +1111,10 @@ mod tests {
         assert!(traced_rooms >= 3);
         assert!(saw_omni, "expected at least one Omni lamp");
         assert!(saw_spot, "expected at least one Spot lamp");
-        assert!(saw_no_chars, "expected at least one DoCharacters=false lamp");
+        assert!(
+            saw_no_chars,
+            "expected at least one DoCharacters=false lamp"
+        );
         assert!(saw_no_spec, "expected at least one DoSpecular=false lamp");
         assert!(saw_gobo, "expected packed gobo atlas entries");
         assert!(saw_falloff, "expected packed falloff atlas entries");
@@ -1131,7 +1137,10 @@ mod tests {
 
         // Near plane at screen center should have ~0 clip-space fog distance.
         let at_near = viewer::uber::swtor_clip_fog_distance(proj, Vec3::new(0.0, 0.0, -near));
-        assert!(at_near.abs() < 1e-3, "expected ~0 at near plane, got {at_near}");
+        assert!(
+            at_near.abs() < 1e-3,
+            "expected ~0 at near plane, got {at_near}"
+        );
 
         // Off-center world point at the same view depth has larger clip-space distance.
         let edge_100 = viewer::uber::swtor_clip_fog_distance(proj, Vec3::new(50.0, 0.0, -100.0));
@@ -1154,7 +1163,9 @@ mod tests {
     #[test]
     fn lamp_half_extents_and_omni_rear_falloff_pack_cleanly() {
         use fmt_swtor::area::{Instance, POSITION, Prop, SCALE};
-        use swtor_world::lighting::{LAMP_LIGHT_TYPE, LAMP_RANGE, LAMP_SOURCE_OFFSET, LIGHT_ASSET, Lamp};
+        use swtor_world::lighting::{
+            LAMP_LIGHT_TYPE, LAMP_RANGE, LAMP_SOURCE_OFFSET, LIGHT_ASSET, Lamp,
+        };
 
         // 1. Both SCALE and LAMP_RANGE present: per-axis |scale| * range * 10.0.
         let both = Instance {
@@ -1224,15 +1235,18 @@ mod tests {
         let Ok(install) = tor_vfs::Install::open(&root) else {
             return;
         };
-        let parsed =
-            swtor_world::areas::ParsedArea::read(&install, "4611686051284476033").unwrap();
+        let parsed = swtor_world::areas::ParsedArea::read(&install, "4611686051284476033").unwrap();
         let ship_lamps = swtor_world::lighting::lamps_from(&parsed);
         assert_eq!(ship_lamps.len(), 121);
         let non_uniform = ship_lamps
             .iter()
             .filter(|l| {
-                let min_e = l.half_extents[0].min(l.half_extents[1]).min(l.half_extents[2]);
-                let max_e = l.half_extents[0].max(l.half_extents[1]).max(l.half_extents[2]);
+                let min_e = l.half_extents[0]
+                    .min(l.half_extents[1])
+                    .min(l.half_extents[2]);
+                let max_e = l.half_extents[0]
+                    .max(l.half_extents[1])
+                    .max(l.half_extents[2]);
                 max_e - min_e > 0.5
             })
             .count();
@@ -1261,9 +1275,18 @@ mod tests {
             "JEDI SHIP: total={} non_uniform_boxes={non_uniform} with_source_offset={with_offset} dir_down={dir_down} directional={directional_count} spot={spot_count}",
             ship_lamps.len()
         );
-        assert!(dir_down > 100, "expected majority of ship lamps to point downward");
-        assert_eq!(directional_count, 1, "expected 1 directional box lamp on Jedi ship");
-        assert_eq!(spot_count, 3, "expected 3 non-uniform spot lamps on Jedi ship");
+        assert!(
+            dir_down > 100,
+            "expected majority of ship lamps to point downward"
+        );
+        assert_eq!(
+            directional_count, 1,
+            "expected 1 directional box lamp on Jedi ship"
+        );
+        assert_eq!(
+            spot_count, 3,
+            "expected 3 non-uniform spot lamps on Jedi ship"
+        );
         assert!(
             non_uniform > 0,
             "expected non-uniform light box extents on the Jedi ship"
@@ -1347,9 +1370,7 @@ mod tests {
             1024
         );
         assert_eq!(
-            app.world()
-                .resource::<viewer_lighting::LampShadowLimit>()
-                .0,
+            app.world().resource::<viewer_lighting::LampShadowLimit>().0,
             Some(1)
         );
         assert_eq!(
@@ -1361,7 +1382,11 @@ mod tests {
             3
         );
 
-        app.world_mut().resource_mut::<Game>().menu.gameplay.set_shadow_quality(1); // Medium
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .set_shadow_quality(1); // Medium
         app.update();
         assert_eq!(
             app.world()
@@ -1370,9 +1395,7 @@ mod tests {
             1024
         );
         assert_eq!(
-            app.world()
-                .resource::<viewer_lighting::LampShadowLimit>()
-                .0,
+            app.world().resource::<viewer_lighting::LampShadowLimit>().0,
             Some(2)
         );
         assert_eq!(
@@ -1384,7 +1407,11 @@ mod tests {
             4
         );
 
-        app.world_mut().resource_mut::<Game>().menu.gameplay.set_shadow_quality(2); // High
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .set_shadow_quality(2); // High
         app.update();
         assert_eq!(
             app.world()
@@ -1393,9 +1420,7 @@ mod tests {
             2048
         );
         assert_eq!(
-            app.world()
-                .resource::<viewer_lighting::LampShadowLimit>()
-                .0,
+            app.world().resource::<viewer_lighting::LampShadowLimit>().0,
             Some(4)
         );
         assert_eq!(
@@ -1408,7 +1433,11 @@ mod tests {
         );
 
         // Switching back to Low and spawning a new DirectionalLight updates the new light too.
-        app.world_mut().resource_mut::<Game>().menu.gameplay.set_shadow_quality(0);
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .set_shadow_quality(0);
         let second_sun = app
             .world_mut()
             .spawn((

@@ -172,7 +172,13 @@ pub fn load(
         // When `ParentMapTag` is absent, fall back to `mpnMapTags`.
         let parse_tags = |raw: &str| {
             raw.split(',')
-                .map(|t| t.trim().split('.').next().unwrap_or("").to_ascii_lowercase())
+                .map(|t| {
+                    t.trim()
+                        .split('.')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                })
                 .filter(|t| !t.is_empty())
                 .collect::<Vec<String>>()
         };
@@ -209,10 +215,12 @@ pub fn load(
             taxi,
             link_area: mpn.link_area_id,
             link_map: mpn.link_map,
-            metadata_int: fields.as_ref().and_then(|f| match field(f, MPN_METADATA_INT) {
-                Some(fmt_swtor::gom::fields::Value::Int(n)) => Some(*n),
-                _ => None,
-            }),
+            metadata_int: fields
+                .as_ref()
+                .and_then(|f| match field(f, MPN_METADATA_INT) {
+                    Some(fmt_swtor::gom::fields::Value::Int(n)) => Some(*n),
+                    _ => None,
+                }),
             metadata_id: fields
                 .as_ref()
                 .and_then(|f| field(f, MPN_METADATA_ID))

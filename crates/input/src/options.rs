@@ -193,7 +193,11 @@ pub const ROWS: &[Row] = &[
     Row::Bind(Action::Walk, Action::Walk, "Walk"),
     Row::Bind(Action::Holster, Action::Holster, "Draw/put away weapon"),
     Row::Bind(Action::Sit, Action::Sit, "Sit"),
-    Row::Bind(Action::FreeCursor, Action::FreeCursor, "Free the cursor (action camera)"),
+    Row::Bind(
+        Action::FreeCursor,
+        Action::FreeCursor,
+        "Free the cursor (action camera)",
+    ),
     Row::Bind(Action::Interact, Action::Interact, "Interact"),
     Row::Reset,
 ];
@@ -921,7 +925,9 @@ impl Gameplay {
         g.grass_quality = v.grass_quality;
         g.grass_distance = v.grass_distance;
         self.shadow_quality = v.shadow_quality.min(SHADOW_QUALITY.len() - 1);
-        self.shadow_distance = v.shadow_distance.clamp(SHADOW_DISTANCE_MIN, SHADOW_DISTANCE_MAX);
+        self.shadow_distance = v
+            .shadow_distance
+            .clamp(SHADOW_DISTANCE_MIN, SHADOW_DISTANCE_MAX);
         self.prop_detail = v.prop_detail.min(PROP_DETAIL.len() - 1);
     }
 
@@ -1347,11 +1353,7 @@ pub struct SubtitleStyle {
 }
 
 /// Skin normal map strength multipliers: `("Off", 1.0)`, `("2x", 2.0)`, `("4x", 4.0)`.
-pub const SKIN_NORMAL_STRENGTH: [(&str, f32); 3] = [
-    ("Off", 1.0),
-    ("2x", 2.0),
-    ("4x", 4.0),
-];
+pub const SKIN_NORMAL_STRENGTH: [(&str, f32); 3] = [("Off", 1.0), ("2x", 2.0), ("4x", 4.0)];
 
 impl Default for SubtitleStyle {
     fn default() -> Self {
@@ -1578,7 +1580,8 @@ impl Menu {
                 self.gameplay.loadout = (self.gameplay.loadout as isize + sign as isize)
                     .rem_euclid(n as isize) as usize;
                 let disciplines = disciplines_for(self.gameplay.loadout).len();
-                self.gameplay.discipline = self.gameplay.discipline.min(disciplines.saturating_sub(1));
+                self.gameplay.discipline =
+                    self.gameplay.discipline.min(disciplines.saturating_sub(1));
                 self.gameplay.reset_utilities();
                 self.dirty = true;
                 self.note = format!(
@@ -1815,14 +1818,24 @@ impl Menu {
                         );
                     }
                     Row::ActionShoulderOffset => {
-                        step(&mut self.gameplay.action_shoulder_offset, 0.05 * sign, 0.0, 1.0);
+                        step(
+                            &mut self.gameplay.action_shoulder_offset,
+                            0.05 * sign,
+                            0.0,
+                            1.0,
+                        );
                         self.note = format!(
                             "Action shoulder offset: {:.2} m.",
                             self.gameplay.action_shoulder_offset
                         );
                     }
                     Row::ActionVerticalOffset => {
-                        step(&mut self.gameplay.action_vertical_offset, 0.05 * sign, -0.5, 0.5);
+                        step(
+                            &mut self.gameplay.action_vertical_offset,
+                            0.05 * sign,
+                            -0.5,
+                            0.5,
+                        );
                         self.note = format!(
                             "Action vertical offset: {:.2} m.",
                             self.gameplay.action_vertical_offset
@@ -1901,7 +1914,12 @@ impl Menu {
                         );
                     }
                     Row::ActionReticleOpacity => {
-                        step(&mut self.gameplay.action_reticle_opacity, 0.1 * sign, 0.1, 1.0);
+                        step(
+                            &mut self.gameplay.action_reticle_opacity,
+                            0.1 * sign,
+                            0.1,
+                            1.0,
+                        );
                         self.note = format!(
                             "Reticle opacity: {:.0}%.",
                             self.gameplay.action_reticle_opacity * 100.0
@@ -2529,11 +2547,7 @@ mod tests {
         assert_eq!(bound(&p[KEYBOARD], Action::Block), "E");
         // A pad button replaces what it was bound to.
         m.nav(Nav::Select, &mut p);
-        m.capture(
-            Source::Pad(PadButton::North),
-            Modifiers::default(),
-            &mut p,
-        );
+        m.capture(Source::Pad(PadButton::North), Modifiers::default(), &mut p);
         assert_eq!(bound(&p[PAD], Action::Block), "Y");
         // Y was ability 2 (slot 0 1): it is now unbound, and the note says so.
         assert!(m.note.contains("unbound"));
@@ -2741,7 +2755,11 @@ mod tests {
 
     #[test]
     fn shadow_quality_round_trips_and_handles_legacy_or_unknown_text() {
-        for (idx, key, name) in [(0, "low", "Low"), (1, "medium", "Medium"), (2, "high", "High")] {
+        for (idx, key, name) in [
+            (0, "low", "Low"),
+            (1, "medium", "Medium"),
+            (2, "high", "High"),
+        ] {
             let g = Gameplay {
                 shadow_quality: idx,
                 ..Gameplay::default()
@@ -2765,9 +2783,16 @@ mod tests {
 
     #[test]
     fn a_file_without_a_graphics_preset_reads_custom_when_it_differs() {
-        assert_eq!(Gameplay::from_text("loadout trooper\n").graphics.preset_name(), "High");
         assert_eq!(
-            Gameplay::from_text("shadow_quality high\n").graphics.preset_name(),
+            Gameplay::from_text("loadout trooper\n")
+                .graphics
+                .preset_name(),
+            "High"
+        );
+        assert_eq!(
+            Gameplay::from_text("shadow_quality high\n")
+                .graphics
+                .preset_name(),
             "Custom"
         );
         let mut ultra = Gameplay::default();
@@ -2788,7 +2813,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(m.gameplay.shadow_quality_name(), "Medium");
-        assert_eq!(m.row_text(shadow_idx, &p), ("Shadow quality".into(), "Medium".into()));
+        assert_eq!(
+            m.row_text(shadow_idx, &p),
+            ("Shadow quality".into(), "Medium".into())
+        );
 
         assert_eq!(m.nav(Nav::Right, &mut p), Outcome::ShadowQualityChanged);
         assert_eq!(m.gameplay.shadow_quality, 2);

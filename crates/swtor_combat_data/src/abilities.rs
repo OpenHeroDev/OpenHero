@@ -19,11 +19,11 @@
 //! `tor ability <name>` reads one ability this way, so a real install can
 //! check the whole chain before anything is built on it.
 
-use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
 use fmt_swtor::gom::fields::Fields;
 use fmt_swtor::gom::known::{self, Damage};
 use play::AbilityId;
 use std::collections::BTreeMap;
+use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
 
 /// One placeholder token from an ability's `ablDescriptionTokens` GOM list.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -438,7 +438,10 @@ fn walk_appearances(
         }
     }
     fn push(out: &mut Vec<AppearanceSource>, script: &str, origin: AppearanceOrigin) {
-        let src = AppearanceSource { script: script.to_string(), origin };
+        let src = AppearanceSource {
+            script: script.to_string(),
+            origin,
+        };
         if !out.contains(&src) {
             out.push(src);
         }
@@ -961,7 +964,10 @@ mod appearance_source_tests {
     fn sources_keep_triggers_and_the_on_apply_flag() {
         let trigger = |n| Value::Object(vec![f(EFF_TRIGGER_NAME, Value::Enum(n))]);
         let sub_effect = Value::Object(vec![
-            f(0x4000_0004_e251_d1bb, Value::List(vec![Value::Str("epp.x.tick".into())])),
+            f(
+                0x4000_0004_e251_d1bb,
+                Value::List(vec![Value::Str("epp.x.tick".into())]),
+            ),
             f(EFF_TRIGGERS, Value::List(vec![trigger(2), trigger(30)])),
         ]);
         let record = vec![
@@ -988,7 +994,10 @@ mod appearance_source_tests {
                 },
                 AppearanceSource {
                     script: "epp.x.loop".into(),
-                    origin: AppearanceOrigin::AppearanceList { key: 1, on_apply: true },
+                    origin: AppearanceOrigin::AppearanceList {
+                        key: 1,
+                        on_apply: true
+                    },
                 },
                 AppearanceSource {
                     script: "epp.x.other".into(),
@@ -1362,7 +1371,8 @@ mod tests {
                 },
             ],
         };
-        let uninterruptible = Ability::from_record("abl.test.boss_cast/1/0", &uninterruptible_fields);
+        let uninterruptible =
+            Ability::from_record("abl.test.boss_cast/1/0", &uninterruptible_fields);
         assert!(uninterruptible.uninterruptible);
         assert!(!uninterruptible.derived_shape().interruptible);
 
@@ -1405,10 +1415,18 @@ mod tests {
             fields: vec![],
         };
         let mut source = MockSource(HashMap::new());
-        source.0.insert(101, ("abl.jedi_knight.slash".into(), empty_fields()));
-        source.0.insert(102, ("abl.jedi_knight.blade_storm".into(), empty_fields()));
-        source.0.insert(103, ("abl.jedi_knight.dispatch".into(), empty_fields()));
-        source.0.insert(104, ("abl.legacy.unity".into(), empty_fields()));
+        source
+            .0
+            .insert(101, ("abl.jedi_knight.slash".into(), empty_fields()));
+        source
+            .0
+            .insert(102, ("abl.jedi_knight.blade_storm".into(), empty_fields()));
+        source
+            .0
+            .insert(103, ("abl.jedi_knight.dispatch".into(), empty_fields()));
+        source
+            .0
+            .insert(104, ("abl.legacy.unity".into(), empty_fields()));
 
         let pkg = Fields {
             header_ids: vec![],
@@ -1434,7 +1452,8 @@ mod tests {
             }],
         };
 
-        let table = AbilityLevelTable::parse(include_str!("../../../data/combat/ability_levels.txt"));
+        let table =
+            AbilityLevelTable::parse(include_str!("../../../data/combat/ability_levels.txt"));
         let resolved = resolve_package_unlock_levels(&source, &[pkg], &table);
         assert_eq!(resolved.len(), 4);
         assert!(resolved.contains(&(101, "abl.jedi_knight.slash".into(), 1)));

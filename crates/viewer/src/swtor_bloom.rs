@@ -37,7 +37,9 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use bevy::ui_render::render_pass::ui_pass;
 
-use crate::colorcube::{ColorCube, ColorCubeParams, ColorCubePass, identity_cube, lut_trace, no_grade};
+use crate::colorcube::{
+    ColorCube, ColorCubeParams, ColorCubePass, identity_cube, lut_trace, no_grade,
+};
 
 /// Per-camera SWTOR 3-tier bloom settings, updated smoothly per room by
 /// `viewer_lighting::update_room_lighting`.
@@ -74,7 +76,9 @@ struct BloomPassUniform {
 
 /// The Graphics page's post-processing switches, copied to the render world
 /// every frame.
-#[derive(Resource, Clone, Copy, Debug, PartialEq, bevy::render::extract_resource::ExtractResource)]
+#[derive(
+    Resource, Clone, Copy, Debug, PartialEq, bevy::render::extract_resource::ExtractResource,
+)]
 pub struct PostProcessSettings {
     /// When false, the bloom tiers are skipped on every camera.
     pub bloom: bool,
@@ -402,11 +406,7 @@ impl ViewBloomCache {
             lut_b.id(),
             buf_id,
         );
-        let slot = if let Some(idx) = self
-            .composite_bgs
-            .iter()
-            .position(|(k, _)| *k == Some(key))
-        {
+        let slot = if let Some(idx) = self.composite_bgs.iter().position(|(k, _)| *k == Some(key)) {
             idx
         } else {
             let idx = self.composite_next;
@@ -504,7 +504,9 @@ fn apply_swtor_bloom(
     let raw_grade_strength = cube_params.map_or(0.0, |p| p.strength).clamp(0.0, 1.0);
     let blend = cube_params.map_or(0.0, |p| p.blend).clamp(0.0, 1.0);
     let cb_mode = cube_params.map_or(0, |p| p.colorblind_mode);
-    let cb_strength = cube_params.map_or(0.0, |p| p.colorblind_strength).clamp(0.0, 1.0);
+    let cb_strength = cube_params
+        .map_or(0.0, |p| p.colorblind_strength)
+        .clamp(0.0, 1.0);
     let cb_active = cb_mode != 0 && cb_strength > 0.001;
 
     let luts = if let Some(cube) = cube
@@ -613,7 +615,11 @@ fn apply_swtor_bloom(
         None
     };
 
-    let effective_grade_strength = if grade_active { raw_grade_strength } else { 0.0 };
+    let effective_grade_strength = if grade_active {
+        raw_grade_strength
+    } else {
+        0.0
+    };
     let off_comp = cache.uniforms.push(&BloomPassUniform {
         step_and_cutoff: Vec4::new(
             0.0,

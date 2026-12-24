@@ -18,8 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
-use swtor_world::elevators::{self, Marker, Package};
 use swtor_story::hydra::{self, Action, Script};
+use swtor_world::elevators::{self, Marker, Package};
 
 use crate::Game;
 use crate::hydra_runner;
@@ -221,7 +221,12 @@ pub fn read(
 ) -> Vec<(usize, Panel)> {
     let all = packages(install, catalog);
     let strings = elevator_strings(install);
-    let found: Vec<(usize, &swtor_story::placeables::PlaceableInfo, &Package, Arc<Script>)> = infos
+    let found: Vec<(
+        usize,
+        &swtor_story::placeables::PlaceableInfo,
+        &Package,
+        Arc<Script>,
+    )> = infos
         .iter()
         .enumerate()
         .filter_map(|(i, info)| {
@@ -255,12 +260,8 @@ pub fn read(
             .iter()
             .flat_map(|(_, _, _, script)| floor_teleports(script))
             .collect();
-        let extra = elevators::resolve_targets(
-            parsed,
-            &names,
-            &notes,
-            args.iter().map(String::as_str),
-        );
+        let extra =
+            elevators::resolve_targets(parsed, &names, &notes, args.iter().map(String::as_str));
         names.extend(extra);
     }
     info!("elevators: {} markers in {here}", names.len());
@@ -442,11 +443,7 @@ pub fn player_is_republic() -> Option<bool> {
 
 /// The first group of `script`'s event `event` whose conditions hold for
 /// the player.
-fn group_for(
-    script: &Script,
-    event: &str,
-    log: &sim::quests::Log,
-) -> Option<hydra::Group> {
+fn group_for(script: &Script, event: &str, log: &sim::quests::Log) -> Option<hydra::Group> {
     let republic = player_is_republic();
     script
         .event_named(event)?
@@ -726,8 +723,6 @@ pub fn choose(
     }
 }
 
-
-
 /// Starts floor `n`'s event of `panel`'s script.
 fn start_floor(
     _commands: &mut Commands,
@@ -840,9 +835,7 @@ mod tests {
                 path: None,
             })
         };
-        let names = |id: &str| {
-            (id == esseles).then(|| "The Esseles".to_string())
-        };
+        let names = |id: &str| (id == esseles).then(|| "The Esseles".to_string());
         assert_eq!(
             destination_area_name_with(&script, 2, fleet, &resolve, &names).as_deref(),
             Some("The Esseles")
@@ -973,12 +966,7 @@ mod tests {
         );
         assert_eq!(
             resolved,
-            vec![
-                "Trooper Airlock",
-                "Command Deck",
-                "The Esseles",
-                "Floor 4",
-            ]
+            vec!["Trooper Airlock", "Command Deck", "The Esseles", "Floor 4",]
         );
     }
 

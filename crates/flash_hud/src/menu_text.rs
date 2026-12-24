@@ -389,8 +389,7 @@ where
                     format!("only `Container` widgets may contain nested child `{sub_header}`"),
                 ));
             }
-            let child =
-                parse_widget_block(sub_header.trim(), line_no, lines, cursor, resolve_loc)?;
+            let child = parse_widget_block(sub_header.trim(), line_no, lines, cursor, resolve_loc)?;
             children.push(child);
             continue;
         }
@@ -437,11 +436,9 @@ where
                     grid_selected = if trimmed == "none" || trimmed == "null" {
                         None
                     } else {
-                        Some(
-                            trimmed
-                                .parse::<i32>()
-                                .map_err(|_| err(line_no, format!("invalid index for `selected`: `{val}`")))?,
-                        )
+                        Some(trimmed.parse::<i32>().map_err(|_| {
+                            err(line_no, format!("invalid index for `selected`: `{val}`"))
+                        })?)
                     };
                 } else {
                     selected = parse_usize(val, line_no, "selected")?;
@@ -813,31 +810,32 @@ fn parse_kv_fields(val: &str, line: usize) -> Result<Vec<(String, String)>, Menu
         };
         let key = k.trim().to_string();
         let after_eq = after_eq.trim_start();
-        let (raw_val, next_rest) = if let Some(q) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
-            let mut end = None;
-            let mut escaped = false;
-            for (idx, ch) in after_eq[1..].char_indices() {
-                if escaped {
-                    escaped = false;
-                    continue;
+        let (raw_val, next_rest) =
+            if let Some(q) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') {
+                let mut end = None;
+                let mut escaped = false;
+                for (idx, ch) in after_eq[1..].char_indices() {
+                    if escaped {
+                        escaped = false;
+                        continue;
+                    }
+                    if ch == '\\' {
+                        escaped = true;
+                    } else if ch == q {
+                        end = Some(idx + 1);
+                        break;
+                    }
                 }
-                if ch == '\\' {
-                    escaped = true;
-                } else if ch == q {
-                    end = Some(idx + 1);
-                    break;
+                let Some(end_idx) = end else {
+                    return Err(err(line, format!("unterminated string for `{key}`")));
+                };
+                (&after_eq[..=end_idx], after_eq[end_idx + 1..].trim_start())
+            } else {
+                match after_eq.find(char::is_whitespace) {
+                    Some(idx) => (&after_eq[..idx], after_eq[idx..].trim_start()),
+                    None => (after_eq, ""),
                 }
-            }
-            let Some(end_idx) = end else {
-                return Err(err(line, format!("unterminated string for `{key}`")));
             };
-            (&after_eq[..=end_idx], after_eq[end_idx + 1..].trim_start())
-        } else {
-            match after_eq.find(char::is_whitespace) {
-                Some(idx) => (&after_eq[..idx], after_eq[idx..].trim_start()),
-                None => (after_eq, ""),
-            }
-        };
         fields.push((key, unquote(raw_val)));
         rest = next_rest;
     }
@@ -919,7 +917,12 @@ fn parse_grid_column(
     Ok(col)
 }
 
-fn parse_f32_list(val: &str, expected: usize, line: usize, name: &str) -> Result<Vec<f32>, MenuTextError> {
+fn parse_f32_list(
+    val: &str,
+    expected: usize,
+    line: usize,
+    name: &str,
+) -> Result<Vec<f32>, MenuTextError> {
     let nums: Vec<f32> = val
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
@@ -1115,7 +1118,9 @@ Button btn_close {
         assert_eq!(spec.children.len(), 4);
 
         match &spec.children[0] {
-            WidgetSpec::Label { id, text, style, .. } => {
+            WidgetSpec::Label {
+                id, text, style, ..
+            } => {
                 assert_eq!(id, "header_lbl");
                 assert_eq!(text, "Current Encounter");
                 assert_eq!(*style, LabelStyle::HeaderSmall);
@@ -1167,7 +1172,10 @@ Button btn_close {
         ));
         assert!(matches!(
             &spec.children[3],
-            WidgetSpec::Divider { style: DividerStyle::FadeBoth, .. }
+            WidgetSpec::Divider {
+                style: DividerStyle::FadeBoth,
+                ..
+            }
         ));
     }
 
@@ -1225,10 +1233,15 @@ Container nested_box {
 }
 "#;
         let spec = parse_menu_text(all).expect("all widget variants");
-        assert_eq!(spec.chrome, WindowChrome::DialogShell(DialogKind::InputDialog));
+        assert_eq!(
+            spec.chrome,
+            WindowChrome::DialogShell(DialogKind::InputDialog)
+        );
         assert_eq!(spec.children.len(), 7);
         match &spec.children[6] {
-            WidgetSpec::Container { visible, children, .. } => {
+            WidgetSpec::Container {
+                visible, children, ..
+            } => {
                 assert!(!visible);
                 assert_eq!(children.len(), 1);
             }
@@ -1241,7 +1254,8 @@ Container nested_box {
         let missing_id = parse_menu_text("size 100 100\n").unwrap_err();
         assert_eq!(missing_id.line, 0);
 
-        let bad_rect = parse_menu_text("id x\nsize 100 100\nLabel l {\nrect 1 2 3\n}\n").unwrap_err();
+        let bad_rect =
+            parse_menu_text("id x\nsize 100 100\nLabel l {\nrect 1 2 3\n}\n").unwrap_err();
         assert_eq!(bad_rect.line, 4);
 
         let bad_img = normalize_img_url("img://../secret.dds").unwrap_err();
@@ -1250,7 +1264,8 @@ Container nested_box {
         // Non-finite floats must be rejected.
         let inf_size = parse_menu_text("id x\nsize inf 100\n").unwrap_err();
         assert!(inf_size.message.contains("non-finite"), "{inf_size}");
-        let nan_rect = parse_menu_text("id x\nsize 100 100\nLabel l {\nrect NaN 0 10 10\n}\n").unwrap_err();
+        let nan_rect =
+            parse_menu_text("id x\nsize 100 100\nLabel l {\nrect NaN 0 10 10\n}\n").unwrap_err();
         assert!(nan_rect.message.contains("non-finite"), "{nan_rect}");
 
         // Quoted row labels containing '=' must parse as bare labels.
@@ -1284,7 +1299,10 @@ Container nested_box {
         assert_eq!(quoted_hex.title, "Dmg:units");
         assert!(matches!(
             &quoted_hex.children[0],
-            WidgetSpec::ProgressBar { tint_rgb: Some(0x3A8CE8), .. }
+            WidgetSpec::ProgressBar {
+                tint_rgb: Some(0x3A8CE8),
+                ..
+            }
         ));
 
         // New Wardrobe widgets & properties.

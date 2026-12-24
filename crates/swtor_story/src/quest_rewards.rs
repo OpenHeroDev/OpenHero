@@ -80,12 +80,7 @@ pub struct RewardItem {
 impl RewardItem {
     /// Whether a player of `class` at `level` gets it, `met` telling
     /// whether a condition holds.
-    pub fn is_for(
-        &self,
-        class: Option<u64>,
-        level: i64,
-        mut met: impl FnMut(u64) -> bool,
-    ) -> bool {
+    pub fn is_for(&self, class: Option<u64>, level: i64, mut met: impl FnMut(u64) -> bool) -> bool {
         (self.classes.is_empty() || class.is_some_and(|c| self.classes.contains(&c)))
             && (self.min_level <= 0 || level >= self.min_level)
             && (self.max_level <= 0 || level <= self.max_level)

@@ -24,24 +24,41 @@ fn results_of(conds: &[epp::StepCondition]) -> Vec<String> {
                 vals.extend(list.iter().copied());
             }
         }
-        let label = if c.kind == IF_EFF_RESULT { "result" } else { "cond" };
-        out.push(format!("{label}{}:{vals:?}", if c.kind == IF_EFF_RESULT { String::new() } else { c.kind.to_string() }));
+        let label = if c.kind == IF_EFF_RESULT {
+            "result"
+        } else {
+            "cond"
+        };
+        out.push(format!(
+            "{label}{}:{vals:?}",
+            if c.kind == IF_EFF_RESULT {
+                String::new()
+            } else {
+                c.kind.to_string()
+            }
+        ));
     }
     out
 }
 
 fn main() {
-    let words: Vec<String> = std::env::args().skip(1).map(|w| w.to_ascii_lowercase()).collect();
+    let words: Vec<String> = std::env::args()
+        .skip(1)
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
     let names = catalog.names_starting_with("epp.");
     // (who, overlay, action) -> (script count, gate labels with counts)
-    let mut tally: BTreeMap<(String, bool, String), (usize, BTreeMap<String, usize>)> = BTreeMap::new();
+    let mut tally: BTreeMap<(String, bool, String), (usize, BTreeMap<String, usize>)> =
+        BTreeMap::new();
     let mut scripts = 0usize;
     let mut detail = Vec::new();
     for name in &names {
-        let Ok(fields) = catalog.fields_by_name(&install, name) else { continue };
+        let Ok(fields) = catalog.fields_by_name(&install, name) else {
+            continue;
+        };
         let s = epp::read(&fields.fields);
         scripts += 1;
         let conds: BTreeMap<usize, &Vec<epp::StepCondition>> =
@@ -60,14 +77,20 @@ fn main() {
                 e.0 += 1;
             }
             *e.1.entry(gate).or_default() += 1;
-            if words.iter().any(|w| a.action.to_ascii_lowercase().contains(w.as_str())) {
+            if words
+                .iter()
+                .any(|w| a.action.to_ascii_lowercase().contains(w.as_str()))
+            {
                 hit = true;
             }
         }
         if hit {
             let mut lines = vec![format!("{name}")];
             for a in &s.actions {
-                let gate = conds.get(&a.step).map(|c| results_of(c).join(" ")).unwrap_or_default();
+                let gate = conds
+                    .get(&a.step)
+                    .map(|c| results_of(c).join(" "))
+                    .unwrap_or_default();
                 lines.push(format!(
                     "    step {} {:?}{} {} trigger {:?} {gate}",
                     a.step,
@@ -80,13 +103,26 @@ fn main() {
             detail.push(lines.join("\n"));
         }
     }
-    println!("{scripts} scripts, {} distinct (who, overlay, action)", tally.len());
+    println!(
+        "{scripts} scripts, {} distinct (who, overlay, action)",
+        tally.len()
+    );
     for ((who, overlay, action), (n, gates)) in &tally {
         let g: Vec<String> = gates
             .iter()
-            .map(|(k, v)| if k.is_empty() { format!("ungated x{v}") } else { format!("[{k}] x{v}") })
+            .map(|(k, v)| {
+                if k.is_empty() {
+                    format!("ungated x{v}")
+                } else {
+                    format!("[{k}] x{v}")
+                }
+            })
             .collect();
-        println!("{n:6}  {who}{} {action}  {}", if *overlay { " overlay" } else { "" }, g.join(", "));
+        println!(
+            "{n:6}  {who}{} {action}  {}",
+            if *overlay { " overlay" } else { "" },
+            g.join(", ")
+        );
     }
     if !detail.is_empty() {
         println!("\n=== scripts matching {words:?}: {} ===", detail.len());
