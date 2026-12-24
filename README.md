@@ -145,8 +145,9 @@ cargo run -p openhero --release
 
 ### Running a release (Linux, including Bazzite)
 
-Download `openhero-linux-x64.zip` from the Releases page, unzip it, and
-run the viewer from its folder:
+Download the `linux-x64` zip from the Releases page (its name carries the
+build, as in `openhero-build-18-linux-x64.zip`), unzip it, and run the
+viewer from its folder:
 
 ```bash
 ./openhero

@@ -15,7 +15,30 @@ permissions:
   contents: write
 
 jobs:
+  # The release's tag, which the zips carry in their names too, so two
+  # downloads can be told apart.
+  name:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.name.outputs.tag }}
+      pre: ${{ steps.name.outputs.pre }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name the release
+        id: name
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref_name }}" = "release" ]; then
+            v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/viewer/Cargo.toml | head -1)
+            echo "tag=v$v" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=build-${{ github.run_number }}" >> "$GITHUB_OUTPUT"; echo "pre=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: name
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -45,7 +68,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          dir="openhero-${{ matrix.target }}"
+          dir="openhero-${{ needs.name.outputs.tag }}-${{ matrix.target }}"
           mkdir -p "$dir"
           cp "target/release/openhero${{ matrix.exe }}" "target/release/tor${{ matrix.exe }}" "$dir/"
           # Every data file the binaries read at run time: the control
@@ -66,25 +89,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: openhero-${{ matrix.target }}
-          path: openhero-${{ matrix.target }}.zip
+          path: openhero-${{ needs.name.outputs.tag }}-${{ matrix.target }}.zip
 
   release:
-    needs: build
+    needs: [name, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Name the release
-        id: name
-        shell: bash
-        run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "release" ]; then
-            v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/viewer/Cargo.toml | head -1)
-            echo "tag=v$v" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=build-${{ github.run_number }}" >> "$GITHUB_OUTPUT"; echo "pre=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -92,7 +103,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
-          tag_name: ${{ steps.name.outputs.tag }}
+          tag_name: ${{ needs.name.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          prerelease: ${{ steps.name.outputs.pre == 'true' }}
+          prerelease: ${{ needs.name.outputs.pre == 'true' }}
           generate_release_notes: true
