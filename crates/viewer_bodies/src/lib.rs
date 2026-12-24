@@ -275,6 +275,30 @@ pub struct OutfitMeshCache {
         (String, String),
         std::sync::Arc<swtor_physics::cloth::BoundCloth>,
     >,
+    /// Cloth models' meshes a worker built for the player, each good only
+    /// for the joints it was built with ([`cloth_joints`]).
+    cloth_pieces: std::collections::HashMap<(String, String), (ClothJoints, Vec<PieceMesh>)>,
+}
+
+/// What [`cloth_joints`] answers.
+type ClothJoints = Vec<Option<usize>>;
+
+/// The joint each of `model`'s bones that the skeleton lacks has in
+/// `cloth_at`. A built mesh holds these numbers, and they depend on the cloth
+/// worn before it, so the mesh fits another outfit only while they are the
+/// same.
+fn cloth_joints(
+    model: &fmt_swtor::gr2::Model,
+    set: &AnimationSet,
+    cloth_at: &std::collections::HashMap<String, usize>,
+) -> ClothJoints {
+    model
+        .meshes
+        .iter()
+        .flat_map(|mesh| &mesh.bones)
+        .filter(|bone| set.compiled.index_of(bone).is_none())
+        .map(|bone| cloth_at.get(bone).copied())
+        .collect()
 }
 
 impl OutfitMeshCache {
@@ -292,6 +316,19 @@ impl OutfitMeshCache {
 
     pub fn mesh_keys(&self) -> std::collections::HashSet<(String, String)> {
         self.pieces.keys().cloned().collect()
+    }
+
+    /// The meshes a worker built for the cloth model `key`, if they were
+    /// built with the joints it has now.
+    fn cloth_pieces_for(
+        &self,
+        key: &(String, String),
+        model: &fmt_swtor::gr2::Model,
+        set: &AnimationSet,
+        cloth_at: &std::collections::HashMap<String, usize>,
+    ) -> Option<Vec<PieceMesh>> {
+        let (joints, pieces) = self.cloth_pieces.get(key)?;
+        (*joints == cloth_joints(model, set, cloth_at)).then(|| pieces.clone())
     }
 }
 
@@ -743,7 +780,9 @@ fn outfit_assets_cached_with_models(
                     &mut assets.notes,
                 );
                 let at = std::time::Instant::now();
-                let pieces = skinned_pieces(model_ref, set, meshes, &cloth_at);
+                let pieces = mesh_cache
+                    .cloth_pieces_for(&cache_key, model_ref, set, &cloth_at)
+                    .unwrap_or_else(|| skinned_pieces(model_ref, set, meshes, &cloth_at));
                 mesh_ms += at.elapsed().as_secs_f64() * 1000.0;
                 if !is_cloth {
                     mesh_cache.pieces.insert(cache_key, pieces.clone());
@@ -789,7 +828,9 @@ fn outfit_assets_cached_with_models(
                 &mut assets.cloth,
                 &mut assets.notes,
             );
-            let pieces = skinned_pieces(model_ref, set, meshes, &cloth_at);
+            let pieces = mesh_cache
+                .cloth_pieces_for(&cache_key, model_ref, set, &cloth_at)
+                .unwrap_or_else(|| skinned_pieces(model_ref, set, meshes, &cloth_at));
             if !is_cloth {
                 mesh_cache.pieces.insert(cache_key, pieces.clone());
             }
@@ -3519,18 +3560,43 @@ pub struct PlayerPrefetch {
 #[derive(Default)]
 pub struct PreparedModels {
     models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
-    /// Keyed as [`OutfitMeshCache`] keys them. Cloth models are left out, as
-    /// their meshes depend on the whole outfit's cloth joints.
-    pieces: std::collections::HashMap<(String, String), Vec<PreparedMesh>>,
-    cloth: std::collections::HashMap<
-        (String, String),
-        std::sync::Arc<swtor_physics::cloth::BoundCloth>,
-    >,
+    /// Keyed as [`OutfitMeshCache`] keys them, without the ones the cache
+    /// was given before.
+    pieces: std::collections::HashMap<(String, String), PreparedPieces>,
+    cloth: ClothCache,
+    /// The cache these go to starts over: what it was given before is no
+    /// longer counted on.
+    start_over: bool,
+}
+
+type ClothCache =
+    std::collections::HashMap<(String, String), std::sync::Arc<swtor_physics::cloth::BoundCloth>>;
+
+/// One model's meshes, built on a worker.
+struct PreparedPieces {
+    is_cloth: bool,
+    joints: ClothJoints,
+    meshes: Vec<PreparedMesh>,
+}
+
+/// What [`PreparedModels`] made for one [`OutfitMeshCache`] so far.
+#[derive(Default)]
+struct MadeMeshes {
+    /// The models whose meshes the cache has, and the joints they were built
+    /// with.
+    pieces: std::collections::HashMap<(String, String), ClothJoints>,
+    cloth: ClothCache,
 }
 
 impl PreparedModels {
-    /// Reads and builds `look`'s models on the calling (worker) thread.
-    fn build(install: &tor_vfs::Install, look: &mut AreaLook, set: &AnimationSet) -> Self {
+    /// Reads and builds `look`'s models on the calling (worker) thread,
+    /// without the meshes `before` says are built. What is made here joins it.
+    fn build(
+        install: &tor_vfs::Install,
+        look: &mut AreaLook,
+        set: &AnimationSet,
+        before: &mut MadeMeshes,
+    ) -> Self {
         prefetch_look_models(install, look);
         let read = |path: &str| -> Result<Vec<u8>, String> {
             install
@@ -3541,12 +3607,14 @@ impl PreparedModels {
         };
         let mut made = PreparedModels {
             models: look.prefetched_models.clone(),
+            cloth: std::mem::take(&mut before.cloth),
             ..Default::default()
         };
         // In the outfit's own order, so each mesh finds the cloth joints the
-        // dressing would give it. Only the bound cloth is kept: its joints
-        // and simulation are the dressing's to make.
+        // dressing would give it. The cloth's joints and simulation are the
+        // dressing's to make.
         let mut cloth_at = std::collections::HashMap::new();
+        let mut worn = std::collections::HashSet::new();
         let (mut binds, mut cloth, mut notes) = (vec![], vec![], vec![]);
         for part in &look.outfit.parts {
             let own = (!part.mesh.is_empty()).then_some(&part.mesh);
@@ -3564,7 +3632,8 @@ impl PreparedModels {
                 let Some(prefetched) = made.models.get(&lower) else {
                     continue;
                 };
-                if prefetched.model.kind == fmt_swtor::gr2::Kind::Cloth {
+                let is_cloth = prefetched.model.kind == fmt_swtor::gr2::Kind::Cloth;
+                if is_cloth {
                     take_cloth_with(
                         &prefetched.model,
                         path,
@@ -3578,69 +3647,79 @@ impl PreparedModels {
                         &mut cloth,
                         &mut notes,
                     );
-                    continue;
                 }
                 let npc_head =
                     !attached && look.outfit.player && is_npc_head(&part.slot, &part.mesh);
                 let mut key = (set.folder.clone(), lower);
+                let mut model = std::borrow::Cow::Borrowed(&prefetched.model);
                 if npc_head {
                     key.1.push_str("#player");
+                    tails_follow_the_neck(model.to_mut());
                 }
-                if made.pieces.contains_key(&key) {
+                // A model worn twice is drawn as it was worn first.
+                if !worn.insert(key.clone()) {
                     continue;
                 }
-                let built = if npc_head {
-                    let mut model = prefetched.model.clone();
-                    tails_follow_the_neck(&mut model);
-                    prepared_piece_meshes(&model, set, &cloth_at)
-                } else {
-                    prepared_piece_meshes(&prefetched.model, set, &cloth_at)
-                };
-                made.pieces.insert(key, built);
+                let joints = cloth_joints(&model, set, &cloth_at);
+                if before.pieces.get(&key) == Some(&joints) {
+                    continue;
+                }
+                let meshes = prepared_piece_meshes(&model, set, &cloth_at);
+                before.pieces.insert(key.clone(), joints.clone());
+                made.pieces.insert(
+                    key,
+                    PreparedPieces {
+                        is_cloth,
+                        joints,
+                        meshes,
+                    },
+                );
             }
         }
+        before.cloth.clone_from(&made.cloth);
         made
     }
 
-    /// Hands the built meshes to the renderer, as the cache
-    /// [`outfit_assets_cached_with_models`] looks in, and the read models.
-    fn into_cache(
-        self,
-        meshes: &mut Assets<Mesh>,
-    ) -> (
-        OutfitMeshCache,
-        std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
-    ) {
-        let pieces = self
-            .pieces
-            .into_iter()
-            .map(|(key, built)| {
-                let built = built
-                    .into_iter()
-                    .map(|part| PieceMesh {
-                        mesh: meshes.add(part.mesh),
-                        has_skin: part.has_skin,
-                        group: part.group,
-                        used_bones: part.used_bones,
-                    })
-                    .collect();
-                (key, built)
-            })
-            .collect();
-        let cache = OutfitMeshCache {
-            pieces,
-            cloth: self.cloth,
-        };
-        (cache, self.models)
+    /// Hands the built meshes to the renderer and to `cache`, which
+    /// [`outfit_assets_cached_with_models`] looks in, and answers the read
+    /// models.
+    fn give(self, meshes: &mut Assets<Mesh>, cache: &mut OutfitMeshCache) -> ReadModels {
+        if self.start_over {
+            *cache = OutfitMeshCache::default();
+        }
+        cache.cloth.extend(self.cloth);
+        for (key, built) in self.pieces {
+            let pieces = built
+                .meshes
+                .into_iter()
+                .map(|part| PieceMesh {
+                    mesh: meshes.add(part.mesh),
+                    has_skin: part.has_skin,
+                    group: part.group,
+                    used_bones: part.used_bones,
+                })
+                .collect();
+            if built.is_cloth {
+                cache.cloth_pieces.insert(key, (built.joints, pieces));
+            } else {
+                cache.pieces.insert(key, pieces);
+            }
+        }
+        self.models
     }
 }
 
+/// Models read ahead, by lower-case path.
+type ReadModels = std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>;
+
 /// What looks made one after another for one [`viewer::materials::Library`]
-/// share, so the next look only reads what the last ones did not. It goes
-/// with that library: start a new one when the library is replaced.
+/// and one [`OutfitMeshCache`] share, so the next look only reads and builds
+/// what the last ones did not. It goes with those two: start a new one when
+/// either is replaced, or when a look made with it is not dressed.
 #[derive(Default)]
 pub struct LookCache {
-    models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
+    models: ReadModels,
+    meshes: MadeMeshes,
     /// The materials the library was given decoded.
     materials: Vec<MaterialJob>,
     /// The skins it was given painted, by [`viewer::materials::dressed_key`].
@@ -3650,7 +3729,8 @@ pub struct LookCache {
     skin_textures: Option<swtor_world::materials::Library>,
 }
 
-/// How many models a [`LookCache`] keeps before it starts over.
+/// How many models a [`LookCache`] keeps before it starts over with them and
+/// their meshes.
 const LOOK_CACHE_MODELS: usize = 64;
 
 /// How many texels a [`LookCache`] reads for skins alone before it starts
@@ -3675,14 +3755,17 @@ pub fn prefetch_player_beyond(
         .map(|(lib, _)| lib)
         .collect();
     let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
-    if cache.models.len() > LOOK_CACHE_MODELS {
+    let start_over = cache.models.len().max(cache.meshes.pieces.len()) > LOOK_CACHE_MODELS;
+    if start_over {
         cache.models.clear();
+        cache.meshes = Default::default();
     }
     look.prefetched_models
         .extend(cache.models.iter().map(|(k, m)| (k.clone(), m.clone())));
-    let models = cached_body_set(install, &look.outfit.body_type)
-        .map(|set| PreparedModels::build(install, look, &set))
+    let mut models = cached_body_set(install, &look.outfit.body_type)
+        .map(|set| PreparedModels::build(install, look, &set, &mut cache.meshes))
         .unwrap_or_default();
+    models.start_over = start_over;
     cache.models.clone_from(&look.prefetched_models);
     let mut textures = cache
         .skin_textures
@@ -3731,12 +3814,17 @@ mod look_cache_tests {
 }
 
 impl PlayerPrefetch {
-    /// Gives `library` the decoded maps, images and skins, and answers the
-    /// models, for the dressing that follows.
-    fn give(self, library: &mut viewer::materials::Library) -> PreparedModels {
+    /// Gives `library` the decoded maps, images and skins, and `mesh_cache`
+    /// the meshes, and answers the models, for the dressing that follows.
+    fn give(
+        self,
+        library: &mut viewer::materials::Library,
+        meshes: &mut Assets<Mesh>,
+        mesh_cache: &mut OutfitMeshCache,
+    ) -> ReadModels {
         library.absorb_with_images(self.libraries, self.images);
         library.add_prepared(self.skins);
-        self.models
+        self.models.give(meshes, mesh_cache)
     }
 }
 
@@ -3878,7 +3966,8 @@ pub fn dress_player(
         materials,
         images,
         name,
-        PreparedModels::default(),
+        &mut OutfitMeshCache::default(),
+        &ReadModels::new(),
     )
 }
 
@@ -3896,7 +3985,8 @@ fn dress_player_with(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     name: &str,
-    prepared: PreparedModels,
+    mesh_cache: &mut OutfitMeshCache,
+    models: &ReadModels,
 ) -> Option<Entity> {
     let appearance = match player_appearance(install, catalog, name) {
         Ok(appearance) => appearance,
@@ -3921,7 +4011,8 @@ fn dress_player_with(
         name,
         &appearance,
         PLAYER,
-        prepared,
+        mesh_cache,
+        models,
     )
 }
 
@@ -4096,11 +4187,14 @@ pub fn dress_player_as(
     name: &str,
     appearance: &fmt_swtor::appearance::Appearance,
     made: Option<PlayerPrefetch>,
+    mesh_cache: &mut OutfitMeshCache,
 ) -> Option<Entity> {
-    let prepared = made.map(|made| made.give(library)).unwrap_or_default();
+    let models = made
+        .map(|made| made.give(library, meshes, mesh_cache))
+        .unwrap_or_default();
     dress_unit_with(
         commands, game, install, catalog, sets, clip_names, library, meshes, materials, images,
-        name, appearance, PLAYER, prepared,
+        name, appearance, PLAYER, mesh_cache, &models,
     )
 }
 
@@ -4212,7 +4306,8 @@ pub fn dress_unit(
         name,
         appearance,
         id,
-        PreparedModels::default(),
+        &mut OutfitMeshCache::default(),
+        &ReadModels::new(),
     )
 }
 
@@ -4233,7 +4328,8 @@ fn dress_unit_with(
     name: &str,
     appearance: &fmt_swtor::appearance::Appearance,
     id: EntityId,
-    prepared: PreparedModels,
+    mesh_cache: &mut OutfitMeshCache,
+    models: &ReadModels,
 ) -> Option<Entity> {
     let who = if id == PLAYER {
         "player".to_string()
@@ -4255,7 +4351,6 @@ fn dress_unit_with(
     step.mark("outfit, skin, dyes, face");
     let set = body_set(install, game, sets, clip_names, &outfit.body_type)?;
     step.mark("body set");
-    let (mut mesh_cache, models) = prepared.into_cache(meshes);
     let mut assets = outfit_assets_cached_with_models(
         install,
         &outfit,
@@ -4264,9 +4359,9 @@ fn dress_unit_with(
         skin_palette,
         &dyes,
         &face,
-        Some(&models),
+        Some(models),
         library,
-        &mut mesh_cache,
+        mesh_cache,
         meshes,
         materials,
         images,
@@ -4567,8 +4662,9 @@ pub fn dress_env_player(
     // The player's maps, skins, images and meshes, made on the loading
     // screen's worker: dressing the player took about a second of the
     // arrival's frame otherwise.
-    let prepared = prefetched
-        .map(|made| made.give(&mut library))
+    let mut mesh_cache = OutfitMeshCache::default();
+    let models = prefetched
+        .map(|made| made.give(&mut library, meshes, &mut mesh_cache))
         .unwrap_or_default();
     let mut active = None;
     if let Some(name) = &from_env
@@ -4584,7 +4680,8 @@ pub fn dress_env_player(
             materials,
             images,
             name,
-            prepared,
+            &mut mesh_cache,
+            &models,
         )
     {
         slots[0].body = Some(entity);
@@ -11205,18 +11302,35 @@ mod m1_tests {
         assert_eq!(cloth_assets_1.cloth[0].cloth, cloth_assets_2.cloth[0].cloth);
 
         // The player's models made on a worker dress into the same meshes and
-        // cloth as ones built here, and only the cloth mesh is built here.
-        let made = PreparedModels::build(&install, &mut look.clone(), &set);
-        assert_eq!(made.pieces.len(), 2, "chest and head, without the cloth");
+        // cloth as ones built here, and none is left to build here.
+        let mut before = MadeMeshes::default();
+        let made = PreparedModels::build(&install, &mut look.clone(), &set, &mut before);
+        assert_eq!(made.pieces.len(), 3, "chest, its cloth, and head");
+        // The next look builds none of them again, unless a cloth joint one
+        // of them holds has moved.
+        let again = PreparedModels::build(&install, &mut look.clone(), &set, &mut before);
+        assert!(again.pieces.is_empty());
+        assert_eq!(again.cloth.len(), 1);
+        let (moved, joints) = before
+            .pieces
+            .iter_mut()
+            .find(|(_, joints)| joints.iter().any(Option::is_some))
+            .expect("the cloth hangs from its own joints");
+        joints.iter_mut().flatten().for_each(|at| *at += 1);
+        let moved = moved.clone();
+        let rebuilt = PreparedModels::build(&install, &mut look.clone(), &set, &mut before);
+        assert_eq!(rebuilt.pieces.keys().collect::<Vec<_>>(), [&moved]);
         // A part whose own model is missing is left out, its cloth too.
         let mut broken = look.clone();
         broken.outfit.parts[0].mesh = "/resources/missing.gr2".into();
-        let without = PreparedModels::build(&install, &mut broken, &set);
+        let without = PreparedModels::build(&install, &mut broken, &set, &mut Default::default());
         assert_eq!(without.pieces.len(), 1, "only the head");
         assert!(without.cloth.is_empty());
-        let mut dress = |made: PreparedModels, models: &std::collections::HashMap<_, _>| {
-            let mut meshes = Assets::<Mesh>::default();
-            let (mut cache, made_models) = made.into_cache(&mut meshes);
+        let mut dress = |made: PreparedModels,
+                         models: &ReadModels,
+                         meshes: &mut Assets<Mesh>,
+                         cache: &mut OutfitMeshCache| {
+            let made_models = made.give(meshes, cache);
             let handed = meshes.len();
             let assets = outfit_assets_cached_with_models(
                 &install,
@@ -11232,21 +11346,49 @@ mod m1_tests {
                     &made_models
                 }),
                 &mut sync_lib,
-                &mut cache,
-                &mut meshes,
+                cache,
+                meshes,
                 &mut Assets::<StandardMaterial>::default(),
                 &mut Assets::<Image>::default(),
             );
-            (assets, handed, meshes)
+            (assets, handed)
         };
-        let (here, _, here_meshes) = dress(PreparedModels::default(), &look.prefetched_models);
-        let (ahead, handed, ahead_meshes) = dress(made, &Default::default());
-        assert_eq!(ahead_meshes.len(), here_meshes.len());
-        assert_eq!(
-            ahead_meshes.len() - handed,
-            1,
-            "only the cloth mesh is left"
+        let (mut here_meshes, mut ahead_meshes) = (Assets::default(), Assets::default());
+        let (here, _) = dress(
+            PreparedModels::default(),
+            &look.prefetched_models,
+            &mut here_meshes,
+            &mut OutfitMeshCache::default(),
         );
+        let none = ReadModels::new();
+        let mut cache = OutfitMeshCache::default();
+        let (ahead, handed) = dress(made, &none, &mut ahead_meshes, &mut cache);
+        assert_eq!(ahead_meshes.len(), here_meshes.len());
+        assert_eq!(ahead_meshes.len(), handed, "no mesh is left");
+        // The next look wears the very same meshes, and still has its cloth.
+        let (next, _) = dress(again, &none, &mut ahead_meshes, &mut cache);
+        assert_eq!(ahead_meshes.len(), handed, "nothing is built or added");
+        assert_eq!(next.cloth[0].joints, here.cloth[0].joints);
+        assert_eq!(next.cloth_inverse_binds, here.cloth_inverse_binds);
+        assert_eq!(next.parts.len(), ahead.parts.len());
+        for (a, b) in next.parts.iter().zip(&ahead.parts) {
+            assert_eq!(a.pieces.len(), b.pieces.len());
+            for (a, b) in a.pieces.iter().zip(&b.pieces) {
+                assert_eq!(a.mesh, b.mesh);
+            }
+        }
+        // A cloth mesh whose joints have moved is not worn.
+        for (joints, _) in cache.cloth_pieces.values_mut() {
+            joints.iter_mut().flatten().for_each(|at| *at += 1);
+        }
+        let _ = dress(
+            PreparedModels::default(),
+            &look.prefetched_models,
+            &mut ahead_meshes,
+            &mut cache,
+        );
+        assert_eq!(ahead_meshes.len(), handed + 1, "the cloth is built here");
+
         assert_eq!(ahead.cloth_inverse_binds, here.cloth_inverse_binds);
         assert_eq!(ahead.cloth.len(), 1);
         assert_eq!(ahead.cloth[0].joints, here.cloth[0].joints);
