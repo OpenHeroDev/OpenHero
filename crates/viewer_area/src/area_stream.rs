@@ -6622,6 +6622,7 @@ pub fn stream_area_npcs(
                 .collect();
             let known_keys: std::collections::HashSet<String> = sets.keys().cloned().collect();
             let names = shared_clip_names.clone();
+            let built_skins = look_library.built_skins();
             let cached_keys = cached_mesh_keys.clone();
             reading.insert(
                 key,
@@ -6641,7 +6642,14 @@ pub fn stream_area_npcs(
                     );
                     let skins = look
                         .as_ref()
-                        .map(|l| viewer_bodies::prepare_look_skins(&install, l))
+                        .map(|l| {
+                            viewer_bodies::prepare_look_skins(
+                                &install,
+                                l,
+                                libraries.iter().map(|(lib, _)| lib),
+                                &built_skins,
+                            )
+                        })
                         .unwrap_or_default();
                     let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
                     let images = viewer::materials::prebuild_images(&maps);

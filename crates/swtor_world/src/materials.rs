@@ -2204,6 +2204,33 @@ impl Library {
         self.failed.append(&mut other.failed);
     }
 
+    /// Has this library find what `other` resolved, without taking it: both
+    /// hold the same pixels afterwards. None of it counts against this
+    /// library's budget.
+    ///
+    /// A library that shrank textures to fit its own budget shares nothing,
+    /// so the ones read here keep their full size.
+    pub fn share(&mut self, other: &Library) {
+        if other.shrunk > 0 {
+            return;
+        }
+        for (key, made) in &other.materials {
+            if !self.materials.contains_key(key) {
+                self.materials.insert(key.clone(), made.clone());
+            }
+        }
+        for (key, made) in &other.textures {
+            if !self.textures.contains_key(key) {
+                self.textures.insert(key.clone(), made.clone());
+            }
+        }
+        for (key, made) in &other.samplers {
+            if !self.samplers.contains_key(key) {
+                self.samplers.insert(key.clone(), *made);
+            }
+        }
+    }
+
     /// What the library did, for the run's log: how many materials and
     /// textures it read, what that cost, and what it could not read, so a
     /// wrong path or a changed format is named rather than silently missing.

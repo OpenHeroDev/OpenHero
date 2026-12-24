@@ -430,6 +430,7 @@ fn build_pop_npc_worker(
     need_decode: bool,
     known_bodies: HashSet<String>,
     shared_clip_names: Option<Arc<String>>,
+    built_skins: viewer::materials::BuiltSkins,
 ) -> Option<BuiltPopNpc> {
     let mut rng = seed | 1;
     let templates = data.templates_by_pool.get(&pool_tag)?;
@@ -445,7 +446,12 @@ fn build_pop_npc_worker(
         // The same cap the dressing asks for (`Library::at_dressed`), so
         // the dressing finds these materials instead of decoding them again.
         let libs = decode_look_materials_capped(&install, &jobs, viewer::materials::HEAD_MAX_SIDE);
-        let skins = prepare_look_skins(&install, &look);
+        let skins = prepare_look_skins(
+            &install,
+            &look,
+            libs.iter().map(|(lib, _)| lib),
+            &built_skins,
+        );
         let maps: Vec<_> = libs.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
         (libs, skins, images)
@@ -875,6 +881,7 @@ pub fn update_sim_pop(
             let install = Arc::clone(&pending_npcs.install);
             let known_bodies: HashSet<String> = pending_npcs.sets.keys().cloned().collect();
             let shared_clip_names = pending_npcs.shared_clip_names.clone();
+            let built_skins = pending_npcs.look_library.built_skins();
             let seed = next_rand(&mut pop_area.rng) ^ ((zone_idx as u64) << 16 | slot as u64);
             let data_arc = Arc::clone(&data);
             let zone_clone = zone_def.clone();
@@ -895,6 +902,7 @@ pub fn update_sim_pop(
                         need_decode,
                         known_bodies,
                         shared_clip_names,
+                        built_skins,
                     )
                 }));
             queued += 1;
