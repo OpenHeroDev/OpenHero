@@ -301,6 +301,8 @@ pub struct Library {
     /// Skins painted on a worker ([`prepare_skin`]), by material key, used
     /// once when the material is built.
     prepared: HashMap<String, PreparedSkin>,
+    /// The skins worn by materials already built.
+    built_skins: BuiltSkins,
     /// Images a worker built for maps this library absorbed
     /// ([`prebuild_images`]), by the same key as `images`, added when a
     /// material first asks for them.
@@ -335,6 +337,7 @@ impl Default for Library {
             gpu_images: HashMap::new(),
             scarred: HashMap::new(),
             prepared: HashMap::new(),
+            built_skins: BuiltSkins::default(),
             prebuilt: HashMap::new(),
             animated: Vec::new(),
             track_upscale: false,
@@ -510,6 +513,12 @@ impl Library {
             }
             self.prepared.insert(skin.key.clone(), skin);
         }
+    }
+
+    /// The skins this library needs no painting for any more, kept up to date
+    /// as it builds materials, for a worker to look in.
+    pub fn built_skins(&self) -> BuiltSkins {
+        self.built_skins.clone()
     }
 
     /// Whether the library holds decoded textures or images that have not
@@ -1277,6 +1286,9 @@ impl Library {
                 viewer_at.elapsed().as_secs_f64() * 1000.0
             );
         }
+        if skin.is_some() || skin_palette.is_some() {
+            self.built_skins.add(key.clone());
+        }
         self.materials.insert(key, made.clone());
         made
     }
@@ -1542,6 +1554,25 @@ pub struct PreparedSkin {
     /// A `SkinB` head's gloss map recoloured with its skin palette (about
     /// 100 ms a head on the main thread otherwise).
     gloss: Option<Image>,
+}
+
+/// The [`dressed_key`] of every skin a [`Library`] has built a material for.
+/// It keeps those materials, so painting one of these again is wasted.
+/// Clones share one list.
+#[derive(Clone, Default)]
+pub struct BuiltSkins(Arc<Mutex<std::collections::HashSet<String>>>);
+
+impl BuiltSkins {
+    pub fn contains(&self, key: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    fn add(&self, key: String) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    }
 }
 
 /// What a [`Library`] keeps the material `path` under when it is worn in

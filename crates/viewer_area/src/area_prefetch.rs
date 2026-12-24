@@ -336,12 +336,19 @@ pub fn start_look_prefetch(
         // Their heads and hands painted, and their maps' images built, here
         // too, as the streamer's worker does for the NPCs it reads: painting a
         // head took about 300 ms of the arrival's frame.
-        // Each look on a core of its own.
+        // Each look on a core of its own, a skin several of them share once,
+        // and all of them from the textures just decoded.
         let read_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let skins: Vec<_> = each_on_a_core(
-            looks.values().filter_map(|l| l.as_ref().ok()).collect(),
-            |look| viewer_bodies::prepare_look_skins(&install, look),
-        )
+        let mut painted = std::collections::HashSet::new();
+        let to_paint: Vec<_> = looks
+            .values()
+            .filter_map(|l| l.as_ref().ok())
+            .map(|look| viewer_bodies::LookSkins::of(look, &mut painted))
+            .filter(|skins| !skins.is_empty())
+            .collect();
+        let skins: Vec<_> = each_on_a_core(to_paint, |skins| {
+            skins.paint(&install, libraries.iter().map(|(lib, _)| lib))
+        })
         .into_iter()
         .flatten()
         .collect();

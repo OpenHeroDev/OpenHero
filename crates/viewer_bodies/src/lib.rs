@@ -2383,85 +2383,118 @@ impl AreaLook {
 
 /// The skins a look's head, hands, and hair-slot attachments wear, painted on
 /// the calling (worker) thread with the same dress [`dress_part_shapes`] will
-/// ask for, so the material it builds finds them done.
-pub fn prepare_look_skins(
+/// ask for, so the material it builds finds them done. The textures `decoded`
+/// holds are not read again, and the skins `built` names are left out.
+pub fn prepare_look_skins<'l>(
     install: &tor_vfs::Install,
     look: &AreaLook,
+    decoded: impl IntoIterator<Item = &'l swtor_world::materials::Library>,
+    built: &viewer::materials::BuiltSkins,
 ) -> Vec<viewer::materials::PreparedSkin> {
-    prepare_look_skins_beyond(install, look, &mut Default::default())
+    let mut skins = LookSkins::of(look, &mut Default::default());
+    skins
+        .0
+        .retain(|(path, dress)| !built.contains(&viewer::materials::dressed_key(path, dress)));
+    skins.paint(install, decoded)
 }
 
-/// [`prepare_look_skins`] without the skins `painted` names (by
-/// [`viewer::materials::dressed_key`]). The ones looked at here join it.
-fn prepare_look_skins_beyond(
-    install: &tor_vfs::Install,
-    look: &AreaLook,
-    painted: &mut std::collections::HashSet<String>,
-) -> Vec<viewer::materials::PreparedSkin> {
-    if look.skin.is_none() && look.skin_palette.is_none() {
-        return vec![];
-    }
-    let mut inner =
-        swtor_world::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET * 4);
-    let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut out = vec![];
-    for part in &look.outfit.parts {
-        let is_hair_slot = part.slot == "hair"
-            || (part.slot == "facehair"
-                && !part.mesh.to_ascii_lowercase().contains("cyber")
-                && !part
-                    .material
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .contains("cyber"));
-        let part_dye = if is_hair_slot {
-            None
-        } else {
-            look.dyes.get(&part.slot).copied()
-        };
-        let part_hair = is_hair_slot
-            .then(|| look.dyes.get("hair").copied())
-            .flatten();
-        let takes_slot_skin = SKIN_SLOTS.contains(&part.slot.as_str()) || part.slot == "hair";
-        let skin_by_shader = part.slot == "hair";
-        let face = (part.slot == "head").then_some(&look.face);
-        // A head's, hand's, or hair slot's own material (such as Zabrak
-        // horns), and a garment's bare-skin group (which wears no dye).
-        let own = takes_slot_skin
-            .then(|| part.material.as_deref().map(|p| (p, part_dye)))
-            .flatten();
-        let bare = part.skin_group.and_then(|group| {
-            viewer::appearance::chosen_material(Some(group), &part.overrides, None)
-                .map(|p| (p, None))
-        });
-        for (path, dye) in [own, bare].into_iter().flatten() {
-            let face_active = face.is_some_and(|f| !f.is_empty());
-            if !done.insert(format!(
-                "{}:{dye:?}:{part_hair:?}:{skin_by_shader}:{face_active}",
-                path.to_ascii_lowercase()
-            )) {
-                continue;
-            }
-            let dress = viewer::materials::Dress {
-                dye,
-                skin: look.skin,
-                skin_palette: look.skin_palette,
-                hair: part_hair,
-                face,
-                skin_by_shader,
+/// The skins one look wears that are still to be painted: each material's
+/// install path and how it is worn.
+pub struct LookSkins<'a>(Vec<(&'a str, viewer::materials::Dress<'a>)>);
+
+impl<'a> LookSkins<'a> {
+    /// What `look` wears without the skins `painted` names (by
+    /// [`viewer::materials::dressed_key`]). The ones found here join it, so
+    /// looks that share a skin and are asked with one `painted` have it
+    /// painted once.
+    pub fn of(look: &'a AreaLook, painted: &mut std::collections::HashSet<String>) -> Self {
+        if look.skin.is_none() && look.skin_palette.is_none() {
+            return Self(vec![]);
+        }
+        let mut out = vec![];
+        for part in &look.outfit.parts {
+            let is_hair_slot = part.slot == "hair"
+                || (part.slot == "facehair"
+                    && !part.mesh.to_ascii_lowercase().contains("cyber")
+                    && !part
+                        .material
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains("cyber"));
+            let part_dye = if is_hair_slot {
+                None
+            } else {
+                look.dyes.get(&part.slot).copied()
             };
-            if !painted.insert(viewer::materials::dressed_key(path, &dress)) {
-                continue;
-            }
-            if let Some(prepared) =
-                viewer::materials::prepare_skin(&mut inner, install, path, dress)
-            {
-                out.push(prepared);
+            let part_hair = is_hair_slot
+                .then(|| look.dyes.get("hair").copied())
+                .flatten();
+            let takes_slot_skin = SKIN_SLOTS.contains(&part.slot.as_str()) || part.slot == "hair";
+            // A head's, hand's, or hair slot's own material (such as Zabrak
+            // horns), and a garment's bare-skin group (which wears no dye).
+            let own = takes_slot_skin
+                .then(|| part.material.as_deref().map(|p| (p, part_dye)))
+                .flatten();
+            let bare = part.skin_group.and_then(|group| {
+                viewer::appearance::chosen_material(Some(group), &part.overrides, None)
+                    .map(|p| (p, None))
+            });
+            for (path, dye) in [own, bare].into_iter().flatten() {
+                let dress = viewer::materials::Dress {
+                    dye,
+                    skin: look.skin,
+                    skin_palette: look.skin_palette,
+                    hair: part_hair,
+                    face: (part.slot == "head").then_some(&look.face),
+                    skin_by_shader: part.slot == "hair",
+                };
+                if painted.insert(viewer::materials::dressed_key(path, &dress)) {
+                    out.push((path, dress));
+                }
             }
         }
+        Self(out)
     }
-    out
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Paints them on the calling (worker) thread, without reading the
+    /// textures `decoded` holds again.
+    pub fn paint<'l>(
+        &self,
+        install: &tor_vfs::Install,
+        decoded: impl IntoIterator<Item = &'l swtor_world::materials::Library>,
+    ) -> Vec<viewer::materials::PreparedSkin> {
+        if self.is_empty() {
+            return vec![];
+        }
+        let mut inner = skin_textures();
+        for library in decoded {
+            inner.share(library);
+        }
+        self.paint_with(install, &mut inner)
+    }
+
+    fn paint_with(
+        &self,
+        install: &tor_vfs::Install,
+        inner: &mut swtor_world::materials::Library,
+    ) -> Vec<viewer::materials::PreparedSkin> {
+        self.0
+            .iter()
+            .filter_map(|(path, dress)| {
+                viewer::materials::prepare_skin(inner, install, path, *dress)
+            })
+            .collect()
+    }
+}
+
+/// A library to read the textures of skins with.
+fn skin_textures() -> swtor_world::materials::Library {
+    swtor_world::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET * 4)
 }
 
 /// The material each weapon model names, as an install path, the way
@@ -3612,10 +3645,17 @@ pub struct LookCache {
     materials: Vec<MaterialJob>,
     /// The skins it was given painted, by [`viewer::materials::dressed_key`].
     skins: std::collections::HashSet<String>,
+    /// The textures the last skins were painted from, so another skin colour
+    /// or face paint does not read the head again.
+    skin_textures: Option<swtor_world::materials::Library>,
 }
 
 /// How many models a [`LookCache`] keeps before it starts over.
 const LOOK_CACHE_MODELS: usize = 64;
+
+/// How many texels a [`LookCache`] reads for skins alone before it starts
+/// over (96 MB).
+const LOOK_CACHE_SKIN_TEXELS: usize = 24 * 1024 * 1024;
 
 /// [`PlayerPrefetch`] for a player's look, on the calling (worker) thread.
 pub fn prefetch_player(install: &tor_vfs::Install, look: &mut AreaLook) -> PlayerPrefetch {
@@ -3644,9 +3684,19 @@ pub fn prefetch_player_beyond(
         .map(|set| PreparedModels::build(install, look, &set))
         .unwrap_or_default();
     cache.models.clone_from(&look.prefetched_models);
+    let mut textures = cache
+        .skin_textures
+        .take()
+        .filter(|held| held.texels <= LOOK_CACHE_SKIN_TEXELS)
+        .unwrap_or_else(skin_textures);
+    for library in &libraries {
+        textures.share(library);
+    }
+    let skins = LookSkins::of(look, &mut cache.skins).paint_with(install, &mut textures);
+    cache.skin_textures = Some(textures);
     PlayerPrefetch {
         images: viewer::materials::prebuild_images(&maps),
-        skins: prepare_look_skins_beyond(install, look, &mut cache.skins),
+        skins,
         models,
         libraries,
     }
@@ -3779,7 +3829,7 @@ pub fn prefetch_cast_looks(
                 let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
                 let made = PlayerPrefetch {
                     images: viewer::materials::prebuild_images(&maps),
-                    skins: prepare_look_skins(&install, &look),
+                    skins: prepare_look_skins(&install, &look, &libraries, &Default::default()),
                     models: Default::default(),
                     libraries,
                 };
@@ -11582,7 +11632,7 @@ mod m1_tests {
                     .into_iter()
                     .map(|(l, _)| l)
                     .collect();
-            let skins_leg = prepare_look_skins(&install, &look);
+            let skins_leg = prepare_look_skins(&install, &look, &[], &Default::default());
             let maps_leg: Vec<_> = mat_libs_leg.iter().flat_map(|l| l.maps()).collect();
             let prebuilt_imgs_leg = viewer::materials::prebuild_images(&maps_leg);
 
@@ -11591,7 +11641,7 @@ mod m1_tests {
                     .into_iter()
                     .map(|(l, _)| l)
                     .collect();
-            let skins_prep = prepare_look_skins(&install, &look);
+            let skins_prep = prepare_look_skins(&install, &look, &[], &Default::default());
             let maps_prep: Vec<_> = mat_libs_prep.iter().flat_map(|l| l.maps()).collect();
             let prebuilt_imgs_prep = viewer::materials::prebuild_images(&maps_prep);
 
@@ -11867,7 +11917,26 @@ mod m1_tests {
             placement: ([0.0; 3], [0.0; 3]),
         };
 
-        let skins = prepare_look_skins(&install_worker, &look);
+        // Painted from what the look's materials were decoded into: the other
+        // install has none of the files, so nothing can be read again.
+        let decoded = decode_look_materials(&install_worker, &look.material_jobs());
+        let empty_dir = base_tmp.join("empty");
+        std::fs::create_dir_all(empty_dir.join("Assets")).unwrap();
+        std::fs::write(
+            empty_dir.join("Assets/main_test_1.tor"),
+            tor_vfs::myp::build(&[]),
+        )
+        .unwrap();
+        let mut install_empty = tor_vfs::Install::open(&empty_dir).unwrap();
+        install_empty.set_override_dir(None);
+        let none_built = Default::default();
+        assert!(prepare_look_skins(&install_empty, &look, &[], &none_built).is_empty());
+        let skins = prepare_look_skins(
+            &install_empty,
+            &look,
+            decoded.iter().map(|(library, _)| library),
+            &none_built,
+        );
         assert_eq!(
             skins.len(),
             2,
@@ -11982,6 +12051,21 @@ mod m1_tests {
             images.get(hand_tex).unwrap().data.as_ref().unwrap(),
             &worker_hair_bytes,
             "hand-slot SkinB must also hit its own PreparedSkin without deduplication collision"
+        );
+
+        // A second look in the same skins has nothing left to paint, and
+        // neither has one whose materials are built.
+        let mut painted = Default::default();
+        assert!(!LookSkins::of(&look, &mut painted).is_empty());
+        assert!(LookSkins::of(&look, &mut painted).is_empty());
+        let built = lib_prepared.built_skins();
+        assert!(prepare_look_skins(&install_worker, &look, &[], &built).is_empty());
+        let mut other = look.clone();
+        other.skin_palette.as_mut().unwrap().hue = 0.5;
+        assert_eq!(
+            prepare_look_skins(&install_worker, &other, &[], &built).len(),
+            2,
+            "another skin colour is still painted"
         );
 
         let _ = std::fs::remove_dir_all(&base_tmp);
@@ -12593,7 +12677,7 @@ mod m1_tests {
             placement: ([0.0; 3], [0.0; 3]),
         };
 
-        let skins = prepare_look_skins(&install_worker, &look);
+        let skins = prepare_look_skins(&install_worker, &look, &[], &Default::default());
         assert_eq!(
             skins.len(),
             3,
