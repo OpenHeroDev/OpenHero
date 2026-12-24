@@ -57,6 +57,10 @@ winit = { version = "0.30", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 bevy = { workspace = true, features = ["dlss"] }
 
+[dev-dependencies]
+# Checks the shaders the shader test assembles; Bevy's own version of it.
+naga = "29.0.4"
+
 [features]
 # SWTOR's own HUD, run in Ruffle. Built by default; shown when
 # OPENHERO_FLASH_HUD is set.

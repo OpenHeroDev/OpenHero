@@ -1494,7 +1494,7 @@ pub fn upscale_image_2x(src: &Image) -> Option<Image> {
         return None;
     }
     let (mip_data, levels) = crate::mips::chain(up.width, up.height, &up.rgba, false);
-    let mut out = Image::new(
+    let mut out = crate::mips::image(
         Extent3d {
             width: up.width,
             height: up.height,
@@ -1504,8 +1504,8 @@ pub fn upscale_image_2x(src: &Image) -> Option<Image> {
         mip_data,
         src.texture_descriptor.format,
         RenderAssetUsages::RENDER_WORLD,
+        levels,
     );
-    out.texture_descriptor.mip_level_count = levels;
     out.sampler = src.sampler.clone();
     Some(out)
 }
@@ -2000,7 +2000,7 @@ fn build_image_with_usages(
     } else {
         (rgba_data, TextureFormat::Rgba8UnormSrgb)
     };
-    let mut image = Image::new(
+    let mut image = crate::mips::image(
         Extent3d {
             width: decoded.width,
             height: decoded.height,
@@ -2010,8 +2010,8 @@ fn build_image_with_usages(
         data,
         format,
         usages,
+        levels,
     );
-    image.texture_descriptor.mip_level_count = levels;
     image
 }
 

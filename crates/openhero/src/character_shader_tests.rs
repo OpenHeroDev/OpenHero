@@ -18,11 +18,17 @@ fn load_stub(
     source: ShaderCacheSource<'_>,
     _: &ValidateShader,
 ) -> Result<(), ShaderCacheError> {
-    match source {
-        ShaderCacheSource::Naga(_) | ShaderCacheSource::Wgsl(_) | ShaderCacheSource::SpirV(_) => {
-            Ok(())
-        }
-    }
+    // What the graphics API would check when the game loads the shader.
+    let ShaderCacheSource::Naga(module) = source else {
+        panic!("the cache is expected to hand over assembled modules");
+    };
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("invalid shader: {}", e.emit_to_string("")));
+    Ok(())
 }
 
 fn register_bevy_pbr_stubs(cache: &mut ShaderCache<(), ()>) {

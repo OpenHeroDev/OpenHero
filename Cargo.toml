@@ -85,3 +85,11 @@ memmap2 = "0.9"
 # Bevy is unusably slow unoptimised; our own crates stay quick to build.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Bevy's shader cache re-checks every imported shader module when it is built
+# with debug assertions, and that check wrongly refuses a type alias over a
+# texture (`SwtorTexture`). Release builds never run it, so debug builds and
+# tests do not either; the assembled shaders are still checked.
+[profile.dev.package.bevy_shader]
+debug-assertions = false
+opt-level = 2

@@ -1286,7 +1286,7 @@ fn terrain_image_inner(
                 bevy::render::render_resource::TextureFormat::Rgba8Unorm,
             )
         };
-        let mut img = Image::new(
+        let mut img = viewer::mips::image(
             bevy::render::render_resource::Extent3d {
                 width: decoded.width,
                 height: decoded.height,
@@ -1296,8 +1296,8 @@ fn terrain_image_inner(
             final_data,
             format,
             bevy::asset::RenderAssetUsages::RENDER_WORLD,
+            levels,
         );
-        img.texture_descriptor.mip_level_count = levels;
         img.sampler = sampler;
         return Some(img);
     }
@@ -1309,7 +1309,7 @@ fn terrain_image_inner(
     // Mipped (`viewer::mips`); grass and other cut-outs keep coverage.
     let keep = srgb && viewer::mips::is_cutout(&decoded.rgba);
     let (data, levels) = viewer::mips::chain(decoded.width, decoded.height, &decoded.rgba, keep);
-    let mut img = Image::new(
+    let mut img = viewer::mips::image(
         bevy::render::render_resource::Extent3d {
             width: decoded.width,
             height: decoded.height,
@@ -1319,8 +1319,8 @@ fn terrain_image_inner(
         data,
         format,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        levels,
     );
-    img.texture_descriptor.mip_level_count = levels;
     img.sampler = sampler;
     Some(img)
 }

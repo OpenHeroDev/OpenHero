@@ -149,7 +149,7 @@ pub fn compressed_layer_array(
     for layer in layers {
         data.extend_from_slice(layer);
     }
-    let mut image = Image::new(
+    let mut image = crate::mips::image(
         Extent3d {
             width: side,
             height: side,
@@ -159,8 +159,8 @@ pub fn compressed_layer_array(
         data,
         format,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        mip_count.max(1),
     );
-    image.texture_descriptor.mip_level_count = mip_count.max(1);
     image.texture_view_descriptor = Some(array_view());
     image.data_order = TextureDataOrder::LayerMajor;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -229,7 +229,7 @@ pub fn layer_array(side: u32, layers: &[Vec<u8>], srgb: bool) -> Image {
             s = half;
         }
     }
-    let mut image = Image::new(
+    let mut image = crate::mips::image(
         Extent3d {
             width: side,
             height: side,
@@ -243,8 +243,8 @@ pub fn layer_array(side: u32, layers: &[Vec<u8>], srgb: bool) -> Image {
             TextureFormat::Rgba8Unorm
         },
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        levels,
     );
-    image.texture_descriptor.mip_level_count = levels;
     image.texture_view_descriptor = Some(array_view());
     image.data_order = TextureDataOrder::LayerMajor;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {

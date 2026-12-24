@@ -5135,6 +5135,7 @@ dependencies = [
  "input",
  "mimalloc",
  "movie",
+ "naga 29.0.4",
  "openhero_state",
  "play",
  "png",

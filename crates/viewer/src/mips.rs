@@ -230,6 +230,22 @@ pub fn chain(width: u32, height: u32, rgba: &[u8], keep_coverage: bool) -> (Vec<
     (out, levels)
 }
 
+/// An image whose `data` holds every mip level, largest first. `Image::new`
+/// refuses that in debug builds: it checks the length against one level.
+pub fn image(
+    size: bevy::render::render_resource::Extent3d,
+    dimension: bevy::render::render_resource::TextureDimension,
+    data: Vec<u8>,
+    format: bevy::render::render_resource::TextureFormat,
+    usages: bevy::asset::RenderAssetUsages,
+    levels: u32,
+) -> bevy::prelude::Image {
+    let mut image = bevy::prelude::Image::new_uninit(size, dimension, format, usages);
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
