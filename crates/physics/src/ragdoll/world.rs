@@ -2145,7 +2145,8 @@ mod tests {
         );
 
         // Also check `World::step` wrappers (`asleep` + `settle`) once bodies are asleep: must be 0 allocs!
-        for _ in 0..800 {
+        // Each is put to sleep within `LIMP_AT_MOST`, and one can wake the other.
+        for _ in 0..(2.0 * LIMP_AT_MOST / STEP) as u32 {
             world.step(1.0 / 120.0);
             if world.resting(id_a) && world.resting(id_b) {
                 break;

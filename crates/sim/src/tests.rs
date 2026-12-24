@@ -528,8 +528,9 @@ fn faithful_rolls_against_a_standard_enemy() {
     let mut w = world();
     w.units[0].stats = Stats::PLAYER;
     w.units[1].stats = Stats::STANDARD_ENEMY;
-    w.units[1].hp = i64::MAX / 4;
-    w.units[1].max_hp = i64::MAX / 4;
+    // Far more than the hits take, with room for the sim's percentages.
+    w.units[1].hp = i64::MAX / 1_000;
+    w.units[1].max_hp = i64::MAX / 1_000;
     let mut zap = AbilityDef::instant(ability("t.zap"), 100, 3_000);
     zap.attack = crate::resolve::Attack::Force;
     zap.on_gcd = false;
@@ -1842,7 +1843,7 @@ fn dual_wield_offhand_hit_and_damage() {
         w.units[0].gcd_until = 0;
         for e in use_(&mut w, "t.slash") {
             match e {
-                Event::Hit { amount, .. } if amount == 2_000 => main += 1,
+                Event::Hit { amount: 2_000, .. } => main += 1,
                 Event::Hit { amount, .. } => {
                     assert!((10_017..=15_039).contains(&amount), "{amount}");
                     off += 1;

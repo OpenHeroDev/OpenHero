@@ -408,6 +408,7 @@ fn tree_contains_alpha_ref_emitter_life(tree: &ParticleTree) -> bool {
 // Trace 1: Force Barrier (ModelsInFxOnly + geo_sphere + world_to_proj + curve + SoundBanks)
 // ---------------------------------------------------------------------------
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_1_force_barrier_projector_and_looping_sound() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -647,6 +648,7 @@ fn trace_1_force_barrier_projector_and_looping_sound() {
 // Trace 2: Saber blade glow & weapon FX (all_lightsaber_dynamic + live saber .gr2)
 // ---------------------------------------------------------------------------
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_2_saber_blade_glow_and_weapon_fx() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -866,6 +868,7 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
 // Trace 3: Particles, trails & sub-effects (force_leap, full_auto, EmitFXSpec, DoChildEmitter, AlphaRefUsesEmitterLifeSpan)
 // ---------------------------------------------------------------------------
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_3_particles_trails_and_sub_effects() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -1230,6 +1233,7 @@ fn trace_3_particles_trails_and_sub_effects() {
 // Trace 4: Lightning (force_lightning + chain_lightning)
 // ---------------------------------------------------------------------------
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_4_lightning_force_lightning_and_chain() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -1435,6 +1439,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
 // Trace 5: Creature ability (Driven::ask Role::Attack fallback + FX/sound phase)
 // ---------------------------------------------------------------------------
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_5_creature_ability_fallback_and_fx() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -1619,6 +1624,7 @@ fn trace_5_creature_ability_fallback_and_fx() {
 }
 
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_6_humanoid_roll_dodge_clips() {
     let _guard = TEST_SERIAL.lock().unwrap();
     let env = live_env();
@@ -1673,6 +1679,7 @@ fn trace_6_humanoid_roll_dodge_clips() {
 }
 
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_7_blaster_combat_pipeline() {
     let _guard = TEST_SERIAL.lock().unwrap();
     let env = live_env();
@@ -1902,6 +1909,7 @@ fn trace_7_blaster_combat_pipeline() {
 /// and its white core and its glow sort from the same point wherever the
 /// saber is in the world, so the core is always drawn last.
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_8_saber_lit_at_once_and_core_over_glow() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -1998,6 +2006,7 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
 /// level and on the heading of the parked one that takes its place. The marks
 /// and the 13.25 degree turn are the film's own (nodes 1017 and 911).
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_9_the_landing_shuttle_rests_as_the_parked_one() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -2070,6 +2079,7 @@ fn trace_9_the_landing_shuttle_rests_as_the_parked_one() {
 /// It takes one ability in eight. `OPENHERO_TRACE_SHARD=0` to `7` picks which,
 /// so eight runs side by side cover every ability.
 #[test]
+#[ignore = "needs the SWTOR install"]
 fn trace_10_no_finished_attack_leaves_an_effect() {
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();

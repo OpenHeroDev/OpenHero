@@ -13,3 +13,6 @@ rapier3d.workspace = true
 
 [features]
 probes = []
+
+[lints]
+workspace = true
