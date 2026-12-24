@@ -100,6 +100,12 @@ memmap2 = "0.9"
 [profile.dev.package."*"]
 opt-level = 2
 
+# Optimise across crates: slower to build, meant to run faster. The quick
+# scripts (`scripts/viewer-quick.sh`, `scripts/test-quick.sh`) turn it off.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # Bevy's shader cache re-checks every imported shader module when it is built
 # with debug assertions, and that check wrongly refuses a type alias over a
 # texture (`SwtorTexture`). Release builds never run it, so debug builds and

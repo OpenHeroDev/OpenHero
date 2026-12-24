@@ -316,6 +316,15 @@ fn get_world_from_local(instance_index: u32) -> mat4x4<f32> {
         vec4<f32>(0.0, 0.0, 0.0, 1.0),
     );
 }
+fn mesh_position_local_to_world(m: mat4x4<f32>, p: vec4<f32>) -> vec4<f32> { return m * p; }
+fn mesh_normal_local_to_world(n: vec3<f32>, instance_index: u32) -> vec3<f32> { return n; }
+fn mesh_tangent_local_to_world(m: mat4x4<f32>, t: vec4<f32>, instance_index: u32) -> vec4<f32> { return t; }
+"#,
+        ),
+        (
+            "bevy_pbr::skinning",
+            r#"
+#define_import_path bevy_pbr::skinning
 "#,
         ),
         (
@@ -357,6 +366,7 @@ fn orthonormalize(z_basis: vec3<f32>) -> mat3x3<f32> {
             r#"
 #define_import_path bevy_pbr::view_transformations
 fn depth_ndc_to_view_z(ndc_depth: f32) -> f32 { return -1.0; }
+fn position_world_to_clip(p: vec3<f32>) -> vec4<f32> { return vec4<f32>(p, 1.0); }
 "#,
         ),
     ];
@@ -596,6 +606,40 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
     for (variant_idx, defs) in prepass_defs.iter().enumerate() {
         if let Err(err) = cache.get(0, prepass_id, defs) {
             panic!("WGSL prepass validation failed (variant {variant_idx}): {err:?}");
+        }
+    }
+
+    // The foliage vertex shader, for a tree (sway alone) and for a grass card
+    // (sway and foot), with bind groups shared and not.
+    let vertex_id = test_asset_id(114);
+    cache.set_shader(
+        vertex_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/vegetation_vertex.wgsl"),
+            "viewer/vegetation_vertex.wgsl",
+        ),
+    );
+    for foot in [false, true] {
+        for bindless in [false, true] {
+            let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)];
+            for (name, on) in [
+                ("VERTEX_POSITIONS", true),
+                ("VERTEX_NORMALS", true),
+                ("VERTEX_UVS_A", true),
+                ("VERTEX_OUTPUT_INSTANCE_INDEX", true),
+                ("VEGETATION_SWAY", true),
+                ("VEGETATION_FOOT", foot),
+                ("BINDLESS", bindless),
+            ] {
+                if on {
+                    defs.push(ShaderDefVal::Bool(name.into(), true));
+                }
+            }
+            if let Err(err) = cache.get(0, vertex_id, &defs) {
+                panic!(
+                    "WGSL validation failed for the foliage vertex shader (foot {foot}, shared {bindless}): {err:?}"
+                );
+            }
         }
     }
 

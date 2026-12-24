@@ -33,7 +33,7 @@
     swtor_light_cell,
     swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_reaches_surface,
+    swtor_listed_light_near,
     swtor_set_local_specular_aa,
     swtor_read_lighting,
     SWTOR_MIN_RETURN_COLOR,
@@ -448,15 +448,16 @@ fn fragment(
     let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
     for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
         let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-        if !swtor_listed_light_reaches_surface(
+        let near = swtor_listed_light_near(
             swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_CHARACTER,
-        ) {
+        );
+        if !near.reaches {
             continue;
         }
         lit_srgb = lit_srgb + swtor_eval_skin_local_light_one(
             pbr_input, N, geom_N, V, skin_diffuse, diffuse_srgb,
             flush_srgb, flush_mod, skin_ext.flesh_brightness, gloss, view_z,
-            swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
+            swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
         );
     }
 

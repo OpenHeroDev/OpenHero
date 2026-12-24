@@ -277,39 +277,53 @@ fn swtor_listed_light_reaches(lights: SwtorTexture, index: u32, world_position: 
     return swtor_local_light_reaches(light, world_position);
 }
 
+/// What [`swtor_listed_light_near`] read of a light, kept so that
+/// [`swtor_listed_light`] loads only the rows that are left.
+struct SwtorListedLightNear {
+    reaches: bool,
+    index: i32,
+    pos_range: vec4<f32>,
+    extents_rear: vec4<f32>,
+    flags: vec4<f32>,
+}
+
 /// Fast pre-check combining the per-surface flag bit (row 8) with the
-/// bounding-sphere reach test (rows 0 and 7) before loading all 9 rows.
-fn swtor_listed_light_reaches_surface(
+/// bounding-sphere reach test (rows 0 and 7) before loading the other rows.
+fn swtor_listed_light_near(
     lights: SwtorTexture,
     index: u32,
     world_position: vec3<f32>,
     surface_bit: u32,
-) -> bool {
-    let x = i32(index);
-    let flags_y = u32(tex_load(lights, vec2<i32>(x, 8)).y);
-    if (flags_y & surface_bit) == 0u {
-        return false;
+) -> SwtorListedLightNear {
+    var near: SwtorListedLightNear;
+    near.index = i32(index);
+    near.flags = tex_load(lights, vec2<i32>(near.index, 8));
+    if (u32(near.flags.y) & surface_bit) == 0u {
+        return near;
     }
+    near.pos_range = tex_load(lights, vec2<i32>(near.index, 0));
+    near.extents_rear = tex_load(lights, vec2<i32>(near.index, 7));
     var light: GpuSwtorLocalLight;
-    light.pos_range = tex_load(lights, vec2<i32>(x, 0));
-    light.extents_rear = tex_load(lights, vec2<i32>(x, 7));
-    return swtor_local_light_reaches(light, world_position);
+    light.pos_range = near.pos_range;
+    light.extents_rear = near.extents_rear;
+    near.reaches = swtor_local_light_reaches(light, world_position);
+    return near;
 }
 
-/// Light `index` of the light texture.
-fn swtor_listed_light(lights: SwtorTexture, index: u32) -> GpuSwtorLocalLight {
-    let x = i32(index);
-    let flags = tex_load(lights, vec2<i32>(x, 8));
+/// The whole of a light [`swtor_listed_light_near`] found to reach.
+fn swtor_listed_light(lights: SwtorTexture, near: SwtorListedLightNear) -> GpuSwtorLocalLight {
+    let x = near.index;
+    let flags = near.flags;
     let shadow_idx = select(0xFFFFFFFFu, u32(flags.w), flags.w >= 0.0);
     return GpuSwtorLocalLight(
-        tex_load(lights, vec2<i32>(x, 0)),
+        near.pos_range,
         tex_load(lights, vec2<i32>(x, 1)),
         tex_load(lights, vec2<i32>(x, 2)),
         tex_load(lights, vec2<i32>(x, 3)),
         tex_load(lights, vec2<i32>(x, 4)),
         tex_load(lights, vec2<i32>(x, 5)),
         tex_load(lights, vec2<i32>(x, 6)),
-        tex_load(lights, vec2<i32>(x, 7)),
+        near.extents_rear,
         vec4<u32>(u32(flags.x), u32(flags.y), u32(flags.z), shadow_idx),
     );
 }

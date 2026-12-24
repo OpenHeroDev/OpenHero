@@ -396,6 +396,37 @@ pub fn stream(
     }
 }
 
+/// Hides each grass chunk that is all past its fade distance: every blade of it
+/// is invisible there, and chunks stay loaded a while behind the camera. Runs
+/// after the camera has moved and before Bevy works out what is visible.
+pub fn hide_faded(
+    camera: Query<&Transform, With<viewer::MainCamera>>,
+    mut chunks: Query<
+        (
+            &bevy::camera::primitives::Aabb,
+            &viewer::vegetation::VegetationDistanceFade,
+            &mut Visibility,
+        ),
+        With<viewer::vegetation::VegetationMesh>,
+    >,
+) {
+    let Ok(cam) = camera.single() else { return };
+    for (aabb, fade, mut visibility) in &mut chunks {
+        visibility.set_if_neq(if chunk_has_faded(aabb, cam.translation, fade.end) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+}
+
+/// Whether the nearest point of a chunk's box (world space, as its mesh) is
+/// past `fade_end`, with a metre to spare for the sway.
+fn chunk_has_faded(aabb: &bevy::camera::primitives::Aabb, eye: Vec3, fade_end: f32) -> bool {
+    let gap = (Vec3::from(aabb.center) - eye).abs() - Vec3::from(aabb.half_extents);
+    gap.max(Vec3::ZERO).length() > fade_end + 1.0
+}
+
 /// Scatters and meshes every kind in one chunk of one tile.
 fn build_chunk(
     tile: &PlacedTile,
@@ -445,6 +476,7 @@ fn blade_mesh(
     let mut uvs = Vec::with_capacity(n);
     let mut colours = Vec::with_capacity(n);
     let mut sways = Vec::with_capacity(n);
+    let mut feet = Vec::with_capacity(n);
     let mut indices = Vec::with_capacity(blades.len() * cards * 6);
     let mut min_pt = Vec3::splat(f32::INFINITY);
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
@@ -487,6 +519,7 @@ fn blade_mesh(
                 [shade, shade, shade, 1.0],
             ]);
             sways.extend([0.0f32, 0.0, 1.0, 1.0]);
+            feet.extend([[foot.x, foot.z]; 4]);
             indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
@@ -504,6 +537,7 @@ fn blade_mesh(
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
     mesh.insert_attribute(viewer::vegetation::ATTRIBUTE_SWAY, sways);
+    mesh.insert_attribute(viewer::vegetation::ATTRIBUTE_FOOT, feet);
     if n <= u16::MAX as usize {
         let u16_indices: Vec<u16> = indices.into_iter().map(|i| i as u16).collect();
         mesh.insert_indices(bevy::mesh::Indices::U16(u16_indices));
@@ -613,6 +647,78 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("grass build task did not finish in time");
+    }
+
+    #[test]
+    fn a_chunk_hides_only_once_all_of_it_has_faded() {
+        let mut app = App::new();
+        app.add_systems(Update, hide_faded);
+        let cam = app
+            .world_mut()
+            .spawn((viewer::MainCamera, Transform::default()))
+            .id();
+        // Its nearest blade stands 10 m along x.
+        let chunk = app
+            .world_mut()
+            .spawn((
+                bevy::camera::primitives::Aabb::from_min_max(
+                    Vec3::new(10.0, 0.0, -16.0),
+                    Vec3::new(42.0, 1.0, 16.0),
+                ),
+                viewer::vegetation::VegetationMesh,
+                viewer::vegetation::VegetationDistanceFade {
+                    start: 40.0,
+                    end: 50.0,
+                },
+                Visibility::default(),
+            ))
+            .id();
+        // Gaps of 0, 49.5, 50.5 (within the slack), 52 m, and back again.
+        for (x, hidden) in [
+            (20.0, false),
+            (-39.5, false),
+            (-40.5, false),
+            (-42.0, true),
+            (0.0, false),
+        ] {
+            app.world_mut()
+                .get_mut::<Transform>(cam)
+                .unwrap()
+                .translation
+                .x = x;
+            app.update();
+            let shown = app.world().get::<Visibility>(chunk).unwrap();
+            assert_eq!(*shown == Visibility::Hidden, hidden, "camera at x = {x}");
+        }
+    }
+
+    #[test]
+    fn every_corner_of_a_card_is_as_far_from_its_foot() {
+        let (field, _) = test_field();
+        let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0, 3);
+        let (_, mesh, _) = &built.meshes[0];
+        let floats = |a| mesh.attribute(a).unwrap();
+        let (
+            bevy::mesh::VertexAttributeValues::Float32x3(positions),
+            bevy::mesh::VertexAttributeValues::Float32x2(feet),
+        ) = (
+            floats(Mesh::ATTRIBUTE_POSITION),
+            floats(viewer::vegetation::ATTRIBUTE_FOOT),
+        )
+        else {
+            panic!("grass attributes have other formats");
+        };
+        assert!(!feet.is_empty() && feet.len() == positions.len());
+        let reach =
+            |i: usize| Vec2::new(positions[i][0], positions[i][2]).distance(Vec2::from(feet[i]));
+        for i in (0..feet.len()).step_by(4) {
+            assert!(reach(i) > 0.0);
+            for k in 1..4 {
+                assert_eq!(feet[i], feet[i + k]);
+                // Well inside the vertex shader's 0.25 m slack.
+                assert!((reach(i) - reach(i + k)).abs() < 0.001);
+            }
+        }
     }
 
     #[test]

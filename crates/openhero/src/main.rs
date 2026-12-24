@@ -811,6 +811,10 @@ fn main() {
         mission_markers::face_mission_markers
             .after(bevy::transform::TransformSystems::Propagate),
     )
+    .add_systems(
+        PostUpdate,
+        grass::hide_faded.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    )
     .add_systems(Update, sync.in_set(Stage::World))
     .add_systems(
         Update,

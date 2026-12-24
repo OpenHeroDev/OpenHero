@@ -20,6 +20,12 @@ use bevy::shader::ShaderRef;
 pub const ATTRIBUTE_SWAY: MeshVertexAttribute =
     MeshVertexAttribute::new("Vertex_Sway", 0x5357_7203, VertexFormat::Float32);
 
+/// Where a grass card stands, as world x and z, on each of its corners. The
+/// vertex shader drops a card whose foot is past the fade distance. Only a mesh
+/// built in world space, with [`ATTRIBUTE_SWAY`], may carry it.
+pub const ATTRIBUTE_FOOT: MeshVertexAttribute =
+    MeshVertexAttribute::new("Vertex_Foot", 0x5357_7204, VertexFormat::Float32x2);
+
 /// Each vegetation material's `vegetationParams1` and `vegetationParams2`.
 static WIND: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, ([f32; 4], [f32; 4])>>> =
     LazyLock::new(Default::default);
@@ -144,6 +150,10 @@ impl MaterialExtension for VegetationMaterialExt {
             }
         }
         attributes.push(ATTRIBUTE_SWAY.at_shader_location(8));
+        if layout.0.contains(ATTRIBUTE_FOOT) {
+            attributes.push(ATTRIBUTE_FOOT.at_shader_location(9));
+            descriptor.vertex.shader_defs.push("VEGETATION_FOOT".into());
+        }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
         descriptor.vertex.shader_defs.push("VEGETATION_SWAY".into());
         Ok(())

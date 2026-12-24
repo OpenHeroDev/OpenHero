@@ -1,7 +1,7 @@
 // SWTOR terrain painting: a tile's up to 16 layers, each one of its area's
 // terrain materials, blended by the weights the tile stores per point.
 
-#import viewer::swtor_tex::{tex_array_grad, tex_array_sample, tex_load}
+#import viewer::swtor_tex::{tex_array_grad, tex_array_level}
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
@@ -20,15 +20,15 @@
 }
 #import viewer::swtor_lighting::{
     apply_swtor_uber_lighting_with_lamps,
-    swtor_eval_fog,
     swtor_extract_gloss,
+    swtor_is_fully_fogged,
     swtor_linear_to_srgb,
 }
 #import viewer::swtor_char_lighting::{
     swtor_light_cell,
     swtor_light_cell_index,
     swtor_listed_light,
-    swtor_listed_light_reaches_surface,
+    swtor_listed_light_near,
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
 }
@@ -178,6 +178,12 @@ fn fragment(
     let normal_dxt5nm = (flags & 4u) != 0u;
     let near_detail = cam_dist < 100.0;
 
+    // Ground the fog hides completely ends as the fog's colour whatever it is
+    // painted with, so neither its layers nor its lamps are worked out.
+    let unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u;
+    let fully_fogged = !unlit
+        && swtor_is_fully_fogged(vertex_output.world_position.xyz, ramp_texture);
+
     var albedo = vec3<f32>(0.0);
     var total = 0.0;
     var gloss_accum = vec4<f32>(0.0);
@@ -185,10 +191,12 @@ fn fragment(
     var normal_xy_accum = vec2<f32>(0.0);
     var normal_total = 0.0;
     for (var g = 0; g < 4; g = g + 1) {
-        if g * 4 >= slots {
+        if fully_fogged || g * 4 >= slots {
             break;
         }
-        let w = tex_array_sample(weight_texture, weight_sampler, wuv, g);
+        // The weights have one mip level. Naming it keeps this valid after the
+        // fog check, which differs between neighbouring pixels.
+        let w = tex_array_level(weight_texture, weight_sampler, wuv, g, 0.0);
         let ids = splat.layer[g];
         let sc = splat.scale[g];
         for (var c = 0; c < 4; c = c + 1) {
@@ -268,22 +276,9 @@ fn fragment(
 #endif
 
     var out: FragmentOutput;
-    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
+    if unlit {
         out.color = pbr_input.material.base_color;
     } else {
-        // Skip the local-light loop on fully fogged distant terrain pixels.
-        var fully_fogged = false;
-        let t6 = tex_load(ramp_texture, vec2<i32>(6, 3));
-        if t6.y >= 0.5 {
-            let t4 = tex_load(ramp_texture, vec2<i32>(4, 3));
-            if t4.w >= 0.999 {
-                let t2 = tex_load(ramp_texture, vec2<i32>(2, 3));
-                let t3 = tex_load(ramp_texture, vec2<i32>(3, 3));
-                let t5 = tex_load(ramp_texture, vec2<i32>(5, 3));
-                fully_fogged = swtor_eval_fog(pbr_input.world_position.xyz, t2, t3, t4, t5, t6).w >= 0.999;
-            }
-        }
-
         // The placed lamps, each through its own ramp, falloff and projected
         // map, as the characters take them.
         var lamps = vec3<f32>(0.0);
@@ -302,18 +297,19 @@ fn fragment(
             let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
             for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
                 let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
-                if !swtor_listed_light_reaches_surface(
+                let near = swtor_listed_light_near(
                     swtor_local_lights,
                     li,
                     pbr_input.world_position.xyz,
                     SWTOR_SURFACE_HEIGHTMAP,
-                ) {
+                );
+                if !near.reaches {
                     continue;
                 }
                 lamps = lamps + swtor_eval_uber_local_light_one(
                     pbr_input, N, WN, V, diffuse_srgb, gloss, view_z,
                     63.0, true, SWTOR_SURFACE_HEIGHTMAP,
-                    swtor_listed_light(swtor_local_lights, li), swtor_gobo_atlas_texture,
+                    swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
                     swtor_falloff_ramp_texture, ramp_sampler,
                 );
             }

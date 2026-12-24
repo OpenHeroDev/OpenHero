@@ -15,13 +15,16 @@
 //   p += w * 0.001
 //   normal = normalize(normal + (w.x, w.y, w.y) * 0.0065)
 //
+// A grass card (`VEGETATION_FOOT`) that stands wholly past its fade distance,
+// where the fragment shader would discard all of it, is clipped here.
+//
 // The shadow pass does not run this shader, so shadows stay still.
 
 #import bevy_pbr::{
     mesh_functions,
     skinning,
     forward_io::VertexOutput,
-    mesh_view_bindings::globals,
+    mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
 }
 
@@ -77,7 +80,26 @@ struct Vertex {
 #ifdef VEGETATION_SWAY
     @location(8) sway: f32,
 #endif
+#ifdef VEGETATION_FOOT
+    @location(9) foot: vec2<f32>,
+#endif
 };
+
+#ifdef VEGETATION_FOOT
+// Whether the card on `foot` (world x and z) is all past the fade's end. Every
+// corner of a card is as far from the foot across the ground, so they agree
+// and the card goes whole. Height only adds to the distance the fragment
+// shader fades by; the slack covers the sway and rounding.
+fn card_has_faded(position: vec3<f32>, foot: vec2<f32>, instance_index: u32) -> bool {
+#ifdef BINDLESS
+    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let veg_ext = bound_materials[bound_indices[slot].material];
+#endif
+    return veg_ext.fade_end > veg_ext.fade_start
+        && distance(view.world_position.xz, foot)
+            > veg_ext.fade_end + distance(position.xz, foot) + 0.25;
+}
+#endif
 
 // The sway, in metres, of a vertex at `position` (metres, model space).
 fn wind_offset(position: vec3<f32>, weight: f32, instance_index: u32) -> vec3<f32> {
@@ -138,6 +160,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 #ifdef VERTEX_POSITIONS
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+#ifdef VEGETATION_FOOT
+    if card_has_faded(vertex_in.position, vertex_in.foot, vertex_in.instance_index) {
+        // Outside the view on every axis, so the whole card is clipped.
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+#endif
 #endif
 
 #ifdef VERTEX_UVS_A

@@ -47,6 +47,8 @@ WORKSPACE_CRATES = {
 }
 
 QUICK_CONFIG_FLAGS = [
+    "--config", "profile.release.lto=false",
+    "--config", "profile.release.codegen-units=16",
     "--config", "profile.release.package.openhero.incremental=true",
     "--config", "profile.release.package.viewer.incremental=true",
     "--config", "profile.release.package.viewer_lighting.incremental=true",

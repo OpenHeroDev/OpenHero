@@ -27,13 +27,14 @@ fn tex_load(tex: u32, at: vec2<i32>) -> vec4<f32> {
     return textureLoad(bindless_textures_2d[tex], at, 0);
 }
 
-fn tex_array_sample(tex: u32, samp: u32, uv: vec2<f32>, layer: i32) -> vec4<f32> {
-    return textureSample(
-        bindless_textures_2d_array[tex],
-        bindless_samplers_filtering[samp],
-        uv,
-        layer,
-    );
+fn tex_array_level(
+    tex: u32,
+    samp: u32,
+    uv: vec2<f32>,
+    layer: i32,
+    level: f32,
+) -> vec4<f32> {
+    return textureSampleLevel(bindless_textures_2d_array[tex], bindless_samplers_filtering[samp], uv, layer, level);
 }
 
 fn tex_array_grad(
@@ -66,13 +67,14 @@ fn tex_load(tex: texture_2d<f32>, at: vec2<i32>) -> vec4<f32> {
     return textureLoad(tex, at, 0);
 }
 
-fn tex_array_sample(
+fn tex_array_level(
     tex: texture_2d_array<f32>,
     samp: sampler,
     uv: vec2<f32>,
     layer: i32,
+    level: f32,
 ) -> vec4<f32> {
-    return textureSample(tex, samp, uv, layer);
+    return textureSampleLevel(tex, samp, uv, layer, level);
 }
 
 fn tex_array_grad(

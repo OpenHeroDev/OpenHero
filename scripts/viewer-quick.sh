@@ -2,21 +2,21 @@
 # Builds the OpenHero program quickly while a feature is being worked on.
 #
 # The build runs in the kjk-dev container, into this checkout's own
-# target-box folder, with the release profile. The only difference from a
-# normal release build is that the program's own crates (openhero, viewer and
-# the viewer plugin crates) are compiled incrementally. Incremental
-# compilation keeps the parts of a crate that did not change since the last
-# build, so a small change rebuilds in seconds instead of about 20 to 24.
-# Bevy, Ruffle and the other outside crates are compiled exactly as before, so
-# a target-box copied from another checkout is reused as it is and nothing is
-# compiled from scratch.
+# target-box folder, with the release profile. It differs from a normal release
+# build in two ways. Optimisation across crates (LTO) is off, because it redoes
+# the whole program at every link. And the program's own crates (openhero,
+# viewer and the viewer plugin crates) are compiled incrementally, which keeps
+# the parts of a crate that did not change since the last build, so a small
+# change rebuilds in seconds instead of about 20 to 24.
+# Bevy, Ruffle and the other outside crates are compiled once and then reused,
+# also from a target-box copied from another checkout.
 #
 # The program built this way runs a little slower than a normal release
 # build, because the compiler optimises across fewer of its parts. Use a
 # normal `cargo build --release -p openhero` for the release folder.
 #
-# Switching between this script and a normal release build in the same
-# target-box rebuilds the program's own crates once, and nothing else.
+# A normal release build in the same target-box keeps its own copies of every
+# crate, so the first of each kind compiles everything.
 #
 # A new plugin crate needs its own `--config` line below.
 #
@@ -28,6 +28,8 @@ cd "$(dirname "$0")/.."
 
 quick=(
     cargo build --release -p openhero
+    --config profile.release.lto=false
+    --config profile.release.codegen-units=16
     --config profile.release.package.openhero.incremental=true
     --config profile.release.package.openhero_state.incremental=true
     --config profile.release.package.viewer_area.incremental=true

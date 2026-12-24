@@ -607,9 +607,10 @@ beside the built program. The Windows build leaves DLSS out.
 While working on the viewer, `scripts/viewer-quick.sh` builds it in the
 kjk-dev container with incremental compilation turned on for the program's
 own crates only. A small change to the viewer then rebuilds in seconds instead
-of about 20 to 24 seconds. Every other crate, Bevy included, is
-compiled exactly as in a normal release build, so an existing `target-box`
-folder is reused without recompiling anything else. The viewer it builds runs
+of about 20 to 24 seconds. It also turns off the optimisation across crates
+(LTO) that a normal release build does and that makes one slow to link. The two
+kinds of build keep separate copies of every crate in `target-box`, so the first
+of each compiles everything. The viewer it builds runs
 a little slower than a normal release build, so the release folder is still
 built with `cargo build --release`. `scripts/test-quick.sh` runs tests the same
 way, for example `scripts/test-quick.sh -p sim --lib`.
