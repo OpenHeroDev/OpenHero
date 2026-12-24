@@ -238,7 +238,8 @@ pub struct LookPrefetch {
     /// Worker-built skinned meshes, cloth simulations, and weapon meshes for
     /// the arrival's looks, keyed by spawner name.
     pub prepared: std::collections::HashMap<String, viewer_bodies::PreparedNpcGeometry>,
-    /// The saved character's materials, skins and images, for the player.
+    /// The player's materials, skins, images and meshes: the saved
+    /// character's, or the default model's until there is one.
     pub player: Option<viewer_bodies::PlayerPrefetch>,
 }
 
@@ -320,7 +321,9 @@ pub fn start_look_prefetch(
             .filter_map(|l| l.as_ref().ok())
             .map(|look| look.outfit.body_type.clone())
             .collect();
-        body_types.extend(viewer_bodies::saved_player_body_type(&install));
+        // The saved character, or the model shown until there is one.
+        let mut player_look = viewer_bodies::arriving_player_look(&install, &catalog);
+        body_types.extend(player_look.iter().map(|look| look.outfit.body_type.clone()));
         body_types.sort();
         body_types.dedup();
         viewer_bodies::prefetch_body_sets(install.clone(), body_types);
@@ -345,7 +348,9 @@ pub fn start_look_prefetch(
         let skins_ms = started.elapsed().as_secs_f64() * 1000.0;
         let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
-        let player = viewer_bodies::prefetch_saved_player(&install, &catalog);
+        let player = player_look
+            .as_mut()
+            .map(|look| viewer_bodies::prefetch_player(&install, look));
         let empty_mesh_keys = std::collections::HashSet::new();
         let player_ms = started.elapsed().as_secs_f64() * 1000.0;
         let prepared: std::collections::HashMap<_, _> = each_on_a_core(

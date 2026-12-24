@@ -3398,22 +3398,42 @@ pub fn body_sets_building() -> bool {
     BODY_SETS_BUILDING.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
-/// The body type of the look the player wears when it is the saved
-/// character (`character.look`); `None` for any other player choice.
-/// The saved character's look, read off the main thread with the colours
-/// [`dress_unit`] dresses it in, so a worker can decode its materials and
-/// paint its skin before the arrival asks for them.
-pub fn saved_player_look(
+/// The player an area dresses, from `OPENHERO_PLAYER` (`env`) and the file the
+/// creator saves to: a record's name, or a saved look's `look:<file>`. `None`
+/// when the setting asks for no player. The loading screen's worker and
+/// [`dress_env_player`] both ask here, so the look made ahead is the one worn.
+fn chosen_player(env: Option<&str>, saved: Option<std::path::PathBuf>) -> Option<String> {
+    // Without the setting: the player's own character, once the creator has
+    // saved one, and until then the default test model.
+    let list = env.map_or("character", str::trim);
+    if list.is_empty() || list.eq_ignore_ascii_case("none") || list.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    // `OPENHERO_PLAYER=character` asks for the saved character by name. A
+    // list separated by commas is tried in order, so
+    // `character,npc.companion.jedi_knight.kira_carsen` is the saved
+    // character when there is one and Kira until then.
+    Some(pick_player(list, saved))
+}
+
+/// [`chosen_player`] for this run.
+fn env_player() -> Option<String> {
+    chosen_player(
+        viewer::run_env::var("OPENHERO_PLAYER").ok().as_deref(),
+        character_file(),
+    )
+}
+
+/// The look the arriving player will wear, saved character or test model,
+/// read off the main thread with the colours [`dress_unit`] dresses it in, so
+/// a worker can make it before the arrival asks for it.
+pub fn arriving_player_look(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
 ) -> Option<AreaLook> {
-    let path = character_file().filter(|path| path.is_file())?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut appearance = fmt_swtor::appearance::parse(&text)
-        .ok()?
-        .appearance()
-        .ok()?;
-    filter_player_look(install, catalog, &mut appearance);
+    let appearance = player_appearance(install, catalog, &env_player()?).ok()?;
+    let mut outfit = viewer::appearance::outfit_for_appearance(install, &appearance);
+    outfit.player = true;
     Some(AreaLook {
         skin: viewer::appearance::skin_colour(install, &appearance),
         skin_palette: viewer::appearance::skin_palette_with_catalog(install, catalog, &appearance),
@@ -3422,7 +3442,7 @@ pub fn saved_player_look(
         weapon_materials: vec![],
         weapons: Default::default(),
         prefetched_models: Default::default(),
-        outfit: viewer::appearance::outfit_for_appearance(install, &appearance),
+        outfit,
         scale: 1.0,
         placement: ([0.0; 3], [0.0; 3]),
     })
@@ -3435,35 +3455,141 @@ pub struct PlayerPrefetch {
     pub libraries: Vec<swtor_world::materials::Library>,
     pub images: Vec<((usize, bool), Image)>,
     pub skins: Vec<viewer::materials::PreparedSkin>,
+    /// The look's models, for the player only.
+    pub models: PreparedModels,
 }
 
-/// [`PlayerPrefetch`] for the saved character, on the calling (worker)
-/// thread; `None` without a saved character.
-pub fn prefetch_saved_player(
-    install: &tor_vfs::Install,
-    catalog: &viewer::talk::PrototypeCatalog,
-) -> Option<PlayerPrefetch> {
-    let look = saved_player_look(install, catalog)?;
+/// A look's models read, and their meshes and cloth built, on a worker.
+#[derive(Default)]
+pub struct PreparedModels {
+    models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
+    /// Keyed as [`OutfitMeshCache`] keys them. Cloth models are left out, as
+    /// their meshes depend on the whole outfit's cloth joints.
+    pieces: std::collections::HashMap<(String, String), Vec<PreparedMesh>>,
+    cloth: std::collections::HashMap<
+        (String, String),
+        std::sync::Arc<swtor_physics::cloth::BoundCloth>,
+    >,
+}
+
+impl PreparedModels {
+    /// Reads and builds `look`'s models on the calling (worker) thread.
+    fn build(install: &tor_vfs::Install, look: &mut AreaLook, set: &AnimationSet) -> Self {
+        prefetch_look_models(install, look);
+        let read = |path: &str| -> Result<Vec<u8>, String> {
+            install
+                .read(path)
+                .ok_or_else(|| format!("{} is not in the install", file_name(path)))?
+                .map(|bytes| bytes.to_vec())
+                .map_err(|e| e.to_string())
+        };
+        let mut made = PreparedModels {
+            models: look.prefetched_models.clone(),
+            ..Default::default()
+        };
+        // In the outfit's own order, so each mesh finds the cloth joints the
+        // dressing would give it. Only the bound cloth is kept: its joints
+        // and simulation are the dressing's to make.
+        let mut cloth_at = std::collections::HashMap::new();
+        let (mut binds, mut cloth, mut notes) = (vec![], vec![], vec![]);
+        for part in &look.outfit.parts {
+            let own = (!part.mesh.is_empty()).then_some(&part.mesh);
+            for (path, attached) in own
+                .map(|path| (path, false))
+                .into_iter()
+                .chain(part.attachments.iter().map(|path| (path, true)))
+            {
+                let lower = path.to_ascii_lowercase();
+                let Some(prefetched) = made.models.get(&lower) else {
+                    continue;
+                };
+                if prefetched.model.kind == fmt_swtor::gr2::Kind::Cloth {
+                    take_cloth_with(
+                        &prefetched.model,
+                        path,
+                        &read,
+                        prefetched.cloth.as_ref(),
+                        &set.skeleton,
+                        &set.folder,
+                        Some(&mut made.cloth),
+                        &mut cloth_at,
+                        &mut binds,
+                        &mut cloth,
+                        &mut notes,
+                    );
+                    continue;
+                }
+                let npc_head =
+                    !attached && look.outfit.player && is_npc_head(&part.slot, &part.mesh);
+                let mut key = (set.folder.clone(), lower);
+                if npc_head {
+                    key.1.push_str("#player");
+                }
+                if made.pieces.contains_key(&key) {
+                    continue;
+                }
+                let built = if npc_head {
+                    let mut model = prefetched.model.clone();
+                    tails_follow_the_neck(&mut model);
+                    prepared_piece_meshes(&model, set, &cloth_at)
+                } else {
+                    prepared_piece_meshes(&prefetched.model, set, &cloth_at)
+                };
+                made.pieces.insert(key, built);
+            }
+        }
+        made
+    }
+
+    /// Hands the built meshes to the renderer, as the cache
+    /// [`outfit_assets_cached_with_models`] looks in, and the read models.
+    fn into_cache(
+        self,
+        meshes: &mut Assets<Mesh>,
+    ) -> (
+        OutfitMeshCache,
+        std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
+    ) {
+        let pieces = self
+            .pieces
+            .into_iter()
+            .map(|(key, built)| {
+                let built = built
+                    .into_iter()
+                    .map(|part| PieceMesh {
+                        mesh: meshes.add(part.mesh),
+                        has_skin: part.has_skin,
+                        group: part.group,
+                        used_bones: part.used_bones,
+                    })
+                    .collect();
+                (key, built)
+            })
+            .collect();
+        let cache = OutfitMeshCache {
+            pieces,
+            cloth: self.cloth,
+        };
+        (cache, self.models)
+    }
+}
+
+/// [`PlayerPrefetch`] for the look [`arriving_player_look`] read, on the
+/// calling (worker) thread.
+pub fn prefetch_player(install: &tor_vfs::Install, look: &mut AreaLook) -> PlayerPrefetch {
     let libraries: Vec<_> = decode_look_materials(install, &look.material_jobs())
         .into_iter()
         .map(|(lib, _)| lib)
         .collect();
     let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
-    Some(PlayerPrefetch {
+    PlayerPrefetch {
         images: viewer::materials::prebuild_images(&maps),
-        skins: prepare_look_skins(install, &look),
+        skins: prepare_look_skins(install, look),
+        models: cached_body_set(install, &look.outfit.body_type)
+            .map(|set| PreparedModels::build(install, look, &set))
+            .unwrap_or_default(),
         libraries,
-    })
-}
-
-pub fn saved_player_body_type(install: &tor_vfs::Install) -> Option<String> {
-    let path = character_file().filter(|path| path.is_file())?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let appearance = fmt_swtor::appearance::parse(&text)
-        .ok()?
-        .appearance()
-        .ok()?;
-    Some(viewer::appearance::outfit_for_appearance(install, &appearance).body_type)
+    }
 }
 
 /// A cutscene-only cast member's look, read from its record the way
@@ -3556,6 +3682,7 @@ pub fn prefetch_cast_looks(
                 let made = PlayerPrefetch {
                     images: viewer::materials::prebuild_images(&maps),
                     skins: prepare_look_skins(&install, &look),
+                    models: Default::default(),
                     libraries,
                 };
                 if let Ok(mut ready) = CAST_PREFETCH.lock() {
@@ -3591,6 +3718,38 @@ pub fn dress_player(
     images: &mut Assets<Image>,
     name: &str,
 ) -> Option<Entity> {
+    dress_player_with(
+        commands,
+        game,
+        install,
+        catalog,
+        sets,
+        clip_names,
+        library,
+        meshes,
+        materials,
+        images,
+        name,
+        PreparedModels::default(),
+    )
+}
+
+/// As [`dress_player`], with the models a worker made ahead.
+#[allow(clippy::too_many_arguments)]
+fn dress_player_with(
+    commands: &mut Commands,
+    game: &mut Game,
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    sets: &mut std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    clip_names: &mut Option<String>,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    name: &str,
+    prepared: PreparedModels,
+) -> Option<Entity> {
     let appearance = match player_appearance(install, catalog, name) {
         Ok(appearance) => appearance,
         Err(e) => {
@@ -3600,7 +3759,7 @@ pub fn dress_player(
             return None;
         }
     };
-    dress_player_as(
+    dress_unit_with(
         commands,
         game,
         install,
@@ -3613,6 +3772,8 @@ pub fn dress_player(
         images,
         name,
         &appearance,
+        PLAYER,
+        prepared,
     )
 }
 
@@ -3886,6 +4047,43 @@ pub fn dress_unit(
     appearance: &fmt_swtor::appearance::Appearance,
     id: EntityId,
 ) -> Option<Entity> {
+    dress_unit_with(
+        commands,
+        game,
+        install,
+        catalog,
+        sets,
+        clip_names,
+        library,
+        meshes,
+        materials,
+        images,
+        name,
+        appearance,
+        id,
+        PreparedModels::default(),
+    )
+}
+
+/// As [`dress_unit`], with the models a worker made ahead. Whatever is not
+/// among them is read here.
+#[allow(clippy::too_many_arguments)]
+fn dress_unit_with(
+    commands: &mut Commands,
+    game: &mut Game,
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    sets: &mut std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    clip_names: &mut Option<String>,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    name: &str,
+    appearance: &fmt_swtor::appearance::Appearance,
+    id: EntityId,
+    prepared: PreparedModels,
+) -> Option<Entity> {
     let who = if id == PLAYER {
         "player".to_string()
     } else {
@@ -3906,7 +4104,8 @@ pub fn dress_unit(
     step.mark("outfit, skin, dyes, face");
     let set = body_set(install, game, sets, clip_names, &outfit.body_type)?;
     step.mark("body set");
-    let mut assets = outfit_assets(
+    let (mut mesh_cache, models) = prepared.into_cache(meshes);
+    let mut assets = outfit_assets_cached_with_models(
         install,
         &outfit,
         &set,
@@ -3914,7 +4113,9 @@ pub fn dress_unit(
         skin_palette,
         &dyes,
         &face,
+        Some(&models),
         library,
+        &mut mesh_cache,
         meshes,
         materials,
         images,
@@ -4107,6 +4308,9 @@ pub fn dress_unit(
     );
     apply_weapon_sound_types(commands, root, &weapons);
     step.mark("attach");
+    if id == PLAYER {
+        bevy::log::info!("perf: player dressed ({})", step.taken.join("; "));
+    }
     say(
         game,
         format!(
@@ -4135,9 +4339,12 @@ pub fn dress_unit(
 
 /// With `OPENHERO_HITCHES=1`, the steps of dressing one unit that took over
 /// 20 ms, so a slow area load names the part of a look that costs it.
+///
+/// The player's steps are kept as well, for one line in every run's log.
 struct DressSteps<'a> {
     who: &'a str,
     last: std::time::Instant,
+    taken: Vec<String>,
 }
 
 impl<'a> DressSteps<'a> {
@@ -4145,6 +4352,7 @@ impl<'a> DressSteps<'a> {
         DressSteps {
             who,
             last: std::time::Instant::now(),
+            taken: vec![],
         }
     }
 
@@ -4154,6 +4362,7 @@ impl<'a> DressSteps<'a> {
         if ms > 20.0 && hitch_log() {
             eprintln!("slow: dressing {}: {what} took {ms:.0} ms", self.who);
         }
+        self.taken.push(format!("{what} {ms:.0} ms"));
         self.last = now;
     }
 }
@@ -4176,30 +4385,7 @@ pub fn dress_env_player(
     images: &mut Assets<Image>,
     prefetched: Option<PlayerPrefetch>,
 ) -> viewer::materials::Library {
-    let from_env = match viewer::run_env::var("OPENHERO_PLAYER") {
-        Ok(name) => {
-            let trimmed = name.trim();
-            if trimmed.is_empty()
-                || trimmed.eq_ignore_ascii_case("none")
-                || trimmed.eq_ignore_ascii_case("off")
-            {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        // The player's own character, once the creator has saved one;
-        // until then the default test model.
-        Err(_) => Some(character_file().filter(|path| path.is_file()).map_or_else(
-            || DEFAULT_PLAYER_MODEL.to_string(),
-            |path| format!("{LOOK_PREFIX}{}", path.display()),
-        )),
-    };
-    // `OPENHERO_PLAYER=character` asks for the saved character by name. A
-    // list separated by commas is tried in order, so
-    // `character,npc.companion.jedi_knight.kira_carsen` is the saved
-    // character when there is one and Kira until then.
-    let from_env = from_env.map(|name| pick_player(&name, character_file()));
+    let from_env = env_player();
     let mut slots: Vec<TestSlot> = vec![];
     if let Some(name) = &from_env {
         slots.push(TestSlot {
@@ -4219,16 +4405,18 @@ pub fn dress_env_player(
     }
     let mut library = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
     library.track_upscale = false;
-    // The saved character's maps, skins and images, made on the loading
+    // The player's maps, skins, images and meshes, made on the loading
     // screen's worker: dressing the player took about a second of the
     // arrival's frame otherwise.
+    let mut prepared = PreparedModels::default();
     if let Some(prefetched) = prefetched {
         library.absorb_with_images(prefetched.libraries, prefetched.images);
         library.add_prepared(prefetched.skins);
+        prepared = prefetched.models;
     }
     let mut active = None;
     if let Some(name) = &from_env
-        && let Some(entity) = dress_player(
+        && let Some(entity) = dress_player_with(
             commands,
             game,
             install,
@@ -4240,6 +4428,7 @@ pub fn dress_env_player(
             materials,
             images,
             name,
+            prepared,
         )
     {
         slots[0].body = Some(entity);
@@ -8489,6 +8678,25 @@ mod tests {
     }
 
     #[test]
+    fn a_new_player_s_default_model_is_chosen_ahead() {
+        // No setting and no saved character: a new player's first run.
+        assert_eq!(chosen_player(None, None).as_deref(), Some(DEFAULT_PLAYER_MODEL));
+        assert_eq!(
+            chosen_player(Some("character"), None).as_deref(),
+            Some(DEFAULT_PLAYER_MODEL)
+        );
+        assert_eq!(chosen_player(Some(" npc.a "), None).as_deref(), Some("npc.a"));
+        for off in ["", "  ", "none", "OFF"] {
+            assert_eq!(chosen_player(Some(off), None), None, "{off:?}");
+        }
+        let saved = std::env::temp_dir().join(format!("openhero-chosen-{}", std::process::id()));
+        std::fs::write(&saved, "key player\nbody bfn\n").unwrap();
+        let look = format!("{LOOK_PREFIX}{}", saved.display());
+        assert_eq!(chosen_player(None, Some(saved.clone())), Some(look));
+        let _ = std::fs::remove_file(&saved);
+    }
+
+    #[test]
     fn the_player_list_falls_back_until_a_character_is_saved() {
         let dir = std::env::temp_dir().join(format!("openhero-pick-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -10804,6 +11012,50 @@ mod m1_tests {
             cloth_assets_1.cloth[0].cloth,
             cloth_assets_2.cloth[0].cloth
         );
+
+        // The player's models made on a worker dress into the same meshes and
+        // cloth as ones built here, and only the cloth mesh is built here.
+        let made = PreparedModels::build(&install, &mut look.clone(), &set);
+        assert_eq!(made.pieces.len(), 2, "chest and head, without the cloth");
+        let mut dress = |made: PreparedModels, models: &std::collections::HashMap<_, _>| {
+            let mut meshes = Assets::<Mesh>::default();
+            let (mut cache, made_models) = made.into_cache(&mut meshes);
+            let handed = meshes.len();
+            let assets = outfit_assets_cached_with_models(
+                &install,
+                &look.outfit,
+                &set,
+                look.skin,
+                look.skin_palette,
+                &look.dyes,
+                &look.face,
+                Some(if made_models.is_empty() { models } else { &made_models }),
+                &mut sync_lib,
+                &mut cache,
+                &mut meshes,
+                &mut Assets::<StandardMaterial>::default(),
+                &mut Assets::<Image>::default(),
+            );
+            (assets, handed, meshes)
+        };
+        let (here, _, here_meshes) = dress(PreparedModels::default(), &look.prefetched_models);
+        let (ahead, handed, ahead_meshes) = dress(made, &Default::default());
+        assert_eq!(ahead_meshes.len(), here_meshes.len());
+        assert_eq!(ahead_meshes.len() - handed, 1, "only the cloth mesh is left");
+        assert_eq!(ahead.cloth_inverse_binds, here.cloth_inverse_binds);
+        assert_eq!(ahead.cloth.len(), 1);
+        assert_eq!(ahead.cloth[0].joints, here.cloth[0].joints);
+        assert_eq!(ahead.cloth[0].cloth, here.cloth[0].cloth);
+        assert_eq!(ahead.parts.len(), here.parts.len());
+        for (a, b) in ahead.parts.iter().zip(&here.parts) {
+            assert_eq!(a.pieces.len(), b.pieces.len());
+            for (a, b) in a.pieces.iter().zip(&b.pieces) {
+                assert_meshes_bit_identical(
+                    ahead_meshes.get(a.mesh.as_ref().unwrap()).unwrap(),
+                    here_meshes.get(b.mesh.as_ref().unwrap()).unwrap(),
+                );
+            }
+        }
 
         // 5. Verify ClothInstance::step parity between legacy and prepared paths.
         let mut leg_sim = world_legacy
