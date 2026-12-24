@@ -3494,6 +3494,11 @@ impl PreparedModels {
         let (mut binds, mut cloth, mut notes) = (vec![], vec![], vec![]);
         for part in &look.outfit.parts {
             let own = (!part.mesh.is_empty()).then_some(&part.mesh);
+            // The dressing leaves out a part whose own model cannot be read,
+            // attachments and all, so its cloth takes no joints here either.
+            if own.is_some_and(|path| !made.models.contains_key(&path.to_ascii_lowercase())) {
+                continue;
+            }
             for (path, attached) in own
                 .map(|path| (path, false))
                 .into_iter()
@@ -4362,7 +4367,9 @@ impl<'a> DressSteps<'a> {
         if ms > 20.0 && hitch_log() {
             eprintln!("slow: dressing {}: {what} took {ms:.0} ms", self.who);
         }
-        self.taken.push(format!("{what} {ms:.0} ms"));
+        if self.who == "player" {
+            self.taken.push(format!("{what} {ms:.0} ms"));
+        }
         self.last = now;
     }
 }
@@ -11017,6 +11024,12 @@ mod m1_tests {
         // cloth as ones built here, and only the cloth mesh is built here.
         let made = PreparedModels::build(&install, &mut look.clone(), &set);
         assert_eq!(made.pieces.len(), 2, "chest and head, without the cloth");
+        // A part whose own model is missing is left out, its cloth too.
+        let mut broken = look.clone();
+        broken.outfit.parts[0].mesh = "/resources/missing.gr2".into();
+        let without = PreparedModels::build(&install, &mut broken, &set);
+        assert_eq!(without.pieces.len(), 1, "only the head");
+        assert!(without.cloth.is_empty());
         let mut dress = |made: PreparedModels, models: &std::collections::HashMap<_, _>| {
             let mut meshes = Assets::<Mesh>::default();
             let (mut cache, made_models) = made.into_cache(&mut meshes);
