@@ -33,12 +33,38 @@ When the month ends, my contribution to this project ends and it's in everybody 
 
 OpenHero is still in development. There is no multiplayer or space combat,
 most of crafting is missing, and many features have not been checked fully in
-the running game. [Project status](docs/STATUS.md) has the details and what
-comes next.
+the running game.
 
 | Classic camera, tab target | Action camera, reticle target |
 |---|---|
 | ![Classic camera](docs/images/viewer-classic.png) | ![Action camera](docs/images/viewer-action.png) |
+
+## Roadmap
+
+OpenHero is being built in fifteen steps, each one a small piece of the real
+game working from end to end. The bars are rough estimates.
+
+**Overall:** `██████████████░░░░░░` 68%
+
+| # | Milestone | Progress | What's left |
+|---|---|---|---|
+| 1 | **Walk the Republic ship** | `███████████████████░` 98% | Moving space effects and the planet outside the ship's windows |
+| 2 | **Meet the ship's droid** | `████████████████████` 100% | Done |
+| 3 | **The player character** | `████████████████████` 100% | Done |
+| 4 | **One fight on the Esseles** | `██████████████████░░` 90% | Checking a live fight inside the Esseles flashpoint |
+| 5 | **The interface** | `███████████████████░` 97% | Achievements, and more checks on screen |
+| 6 | **One fight that ends** | `██████████████░░░░░░` 70% | Enemy accuracy and critical hits, and checking damage against the live game |
+| 7 | **A mission that advances** | `██████████████████░░` 88% | Playing whole planet storylines from start to finish |
+| 8 | **Gear and the character sheet** | `██████████████████░░` 88% | Checking item stats against the live game |
+| 9 | **The class's own abilities** | `█████████████████░░░` 85% | Ability trainers, the rest of stealth and cover, and checking every advanced class |
+| 10 | **Two areas and the way between them** | `████████████████░░░░` 80% | Checking full round trips between areas |
+| 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Playing both flashpoints from start to finish |
+| 12 | **The starting planet** | `██████████████░░░░░░` 70% | The full chain of class missions, and outdoor fights |
+| 13 | **The content pipeline** | `██░░░░░░░░░░░░░░░░░░` 10% | Reports on what works on each planet, and what each game patch changes |
+| 14 | **Companions and groups** | `█████████░░░░░░░░░░░` 45% | Checking companions in every class story, and group play with other people |
+| 15 | **The rest of the game** | `░░░░░░░░░░░░░░░░░░░░` 0% | All eight class stories across the planets, full addon support and co-op |
+
+[Project status](docs/STATUS.md) has the details and recent changes.
 
 ## Getting started
 

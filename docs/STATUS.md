@@ -83,6 +83,9 @@ looked at it.
 
 Together the fifteen slices come to 68%.
 
+The [README](../README.md#roadmap) shows a short version of this table. When a
+percentage changes here, change it there too.
+
 `██████████████░░░░░░`
 
 | # | Milestone | Progress | Where it stands |
