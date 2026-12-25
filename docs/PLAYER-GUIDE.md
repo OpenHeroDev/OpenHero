@@ -1,0 +1,108 @@
+# Player guide
+
+Controls, settings and addons. To install OpenHero, see the
+[README](../README.md#getting-started).
+
+## Controls
+
+Keyboard and mouse and a gamepad work at the same time.
+
+| Classic style (default) | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Move | W and S move, A and D turn, Q and E strafe | left stick |
+| Look | right mouse (A and D strafe while it is held) | right stick |
+| Sprint (toggle) | Shift | left stick click |
+| Walk (toggle) | / | |
+| Draw or put away the weapon | Z | |
+| Sit | X | |
+| Take cover | C | |
+| Target yourself | F1 | |
+| Swap the focus target and the target | Alt+F | |
+| Abilities | 1 to 0, minus and equals (the last one is the interrupt) | A, B, X, Y; hold LT, RT or both for more bars |
+| One-button rotation | R | D-pad up |
+| Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
+| Interact | F | |
+| Escape menu | Esc | Menu |
+
+**Action style** adds an action camera, aimed attacks, blocking and dodging,
+which SWTOR does not have. Turn it on under Combat Style on the Testing page of
+Preferences.
+
+| Action style | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Attack (hold to repeat) | left mouse | right trigger |
+| Abilities | 1-6 | A, B, X, Y (hold left trigger: blast, kick) |
+| Block (hold) | Q or right mouse | left bumper |
+| Lock target | | right stick click |
+| Action camera on/off | V | View / Select |
+| Free the mouse cursor | B (toggle) or Alt | |
+| Dodge | Shift | right bumper |
+| Run (toggle) | right Shift | left stick click |
+
+## Settings
+
+Press Esc (Menu on a gamepad) and open Preferences. As well as the game's own
+pages, OpenHero adds:
+
+- **Testing:** combat style, class loadout, god mode, the enemy spawner and the
+  map picker, which loads any area.
+- **Camera & Controls:** mouse and stick sensitivity, and inverted look.
+- **Subtitles & Visuals:** subtitle position, size and colours.
+- **Nameplates:** who has a nameplate and a health bar.
+- **Menubar:** which icons the menu bar shows, and in what order.
+
+### Graphics
+
+The Graphics page has the usual quality options, plus FSR 1.0 and DLSS
+upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
+use FSR 1.0 instead. Each option is explained in
+[Configuration](CONFIGURATION.md#graphics-settings).
+
+### Settings folder
+
+Settings are saved as text files in:
+
+- Windows: `%APPDATA%\OpenHero\settings`
+- Linux: `~/.local/share/OpenHero/settings`
+
+[Configuration](CONFIGURATION.md) covers demos, tuning files and every
+environment variable.
+
+## Addons
+
+Files in the override folder replace the game's own without changing your
+install. Remove a file to bring the original back. The folder is:
+
+- Windows: `%APPDATA%\OpenHero\override`
+- Linux: `~/.local/share/OpenHero/override`
+
+| Name a file by | Example | Use it when |
+|---|---|---|
+| File name | `override/x.dds` | Only one game file has that name. |
+| Full path | `override/resources/art/.../x.dds` | Several files share the name, or you are adding a new file. |
+| Hash | `override/0123456789abcdef.dds` | The file's name is not known. |
+
+A folder with an `addon.txt` inside is an addon package. The Mod Manager in the
+Escape menu does not control these yet, so use the `tor` program that comes with
+OpenHero (`tor.exe` on Windows):
+
+```bash
+./tor addon
+```
+
+```bash
+./tor addon off <id>
+```
+
+```bash
+./tor addon on <id>
+```
+
+The first lists your addons, and the others turn one off or on from the next
+start. `./tor check` reports problems and conflicts. To make an addon, see
+[Addons](MODS.md).
+
+## Reporting a crash
+
+If OpenHero crashes or freezes, it writes `crash.txt` or `hang.txt` to the
+newest folder under `runs` in the [settings folder](#settings-folder). Include that file when you report a problem.

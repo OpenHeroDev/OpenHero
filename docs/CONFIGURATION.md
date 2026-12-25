@@ -1,0 +1,257 @@
+# Configuration
+
+Demos, area presets, tuning files and environment variables. The everyday
+options are in the game's Preferences window ([player guide](PLAYER-GUIDE.md#settings)).
+
+## Folders
+
+The settings folder is `OPENHERO_SETTINGS` if set, and the override folder is
+`OPENHERO_OVERRIDE` if set. Otherwise they are `settings` and `override` inside:
+
+- Windows: `%APPDATA%\OpenHero`
+- macOS: `~/Library/Application Support/OpenHero`
+- Linux: `$XDG_DATA_HOME/OpenHero`, else `~/.local/share/OpenHero`
+
+## Graphics settings
+
+The Graphics page of the game's own Preferences window changes OpenHero's
+graphics. It covers the quality preset, window mode, resolution, vertical
+sync, frame rate, gamma, anti-aliasing, texture anisotropy, shadows, bloom,
+view distance, ground clutter, grass and the colour-blind filter. Every
+option applies at once except Texture Anisotropy, which applies to textures
+loaded after the change. The distances and amounts behind each choice are
+OpenHero's own, because the game's numbers are not known.
+
+The same page has four options that SWTOR does not have:
+
+- **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
+  DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
+  run DLSS uses FSR 1.0 instead.
+- **Upscaling Quality** sets the share of the window's width and height that
+  the 3D world is drawn at. Native is 100%, Quality is 67%, Balanced is 59%,
+  Performance is 50% and Ultra Performance is 33%. The interface is always
+  drawn at full resolution.
+- **Upscaling Sharpness** sets the sharpening after upscaling, from 0 to 1.
+- **Lightsaber Marks** turns the marks on walls and floors and the cuts on
+  characters on or off. It is on by default. Marks and cuts disappear after
+  10 seconds.
+
+## OpenHero's own options screen
+
+With the game's interface turned off (`OPENHERO_FLASH_HUD=0`), Esc opens
+OpenHero's own options screen instead of the game's Escape menu.
+
+## Default settings
+
+The settings every run starts with are in `data/defaults.txt`. They read
+NPC records as a Jedi Knight sees them, put the quests a conversation
+checks at step 1, show each line's text and speaker, and dress the player in
+the character saved by the character creator, or in Kira Carsen's look until
+one is saved. An environment variable or a preset file wins over a line in
+that file.
+
+## Demos
+
+```bash
+./openhero --demo
+```
+
+`--demo` plays a captioned tour on its own, looping: SWTOR's own combat
+with the one-button rotation, the opt-in action style with block and
+stagger, and the options screen. With an install (`OPENHERO_GAME_DIR`) it
+also animates the player, area NPCs and an original mannequin from real
+clips in your files: `OPENHERO_IDLE_CLIP=<path or hash>` and
+`OPENHERO_WALK_CLIP=<path or hash>`, or `OPENHERO_CLIP` for one clip used
+for both. Leave out `--demo` to play yourself.
+
+### The ship demo: milestones 1 and 2 in one command
+
+`data/demo/ship.txt` keeps a demo's settings in one file, and
+
+```bash
+./openhero --demo-ship
+```
+
+plays the first two milestones: the Jedi Knight's Republic ship, the ship's
+droid's conversation opened at the quest step where the droid has something
+to say, and the Jedi Knight class. Each line is `<key> <value>`, and a
+variable already set in the environment wins over the file, so
+`OPENHERO_QUEST_STEP=1 ./openhero --demo-ship` steps back; `--preset <path>`
+reads another file. The clips are named rather than hashed: a value that
+starts with `find:` is searched for among the install's own file names from
+a hash dictionary (the file `tor ls --names` takes), so
+`idle_clip find:cb_unarmed_idle find:ps_stand_reference` plays whichever of
+those the install has and a patch that renames one does not need a new
+preset. Point the run at a dictionary with `names <path>` in the file or
+`OPENHERO_NAMES`; `dict.txt` and `hashes.txt`, beside the viewer or in
+`tor-artifacts/`, are tried when neither names one. The viewer prints which
+clip it picked, and what to do if nothing matches. A path or 16-hex hash
+still works as it did. To settle a guessed name without the viewer, `tor clip
+<find:name|path|hash>` measures the clip: its length and rate, how many of
+the humanoid skeleton's bones it drives by name, and whether its last frame
+comes back to its first (within 3 degrees and 3 cm, both reported). `tor
+probe` runs that on the demo's two clips and writes each to its own JSON.
+
+## Choosing a map
+
+The area picker is a list of the areas in your install. Open it with
+"Map Picker" in the Debug group of the game's menu bar, or from the Preferences
+window. The program
+also opens on it when character select is turned off:
+
+```bash
+OPENHERO_CHARSELECT=0 ./openhero
+```
+
+The cursor starts on the first row. The arrow keys, PageUp, PageDown, Home and
+End move it, and Enter loads the map under the cursor. Esc quits. The map
+loads in the same window. A loading screen with the area's name comes up
+first, and it stays until the area has been built and drawn, so the window
+never shows a half-built scene. Nothing from the install is read until a map
+is picked, and the fight simulation does not run while the list is open.
+
+Runtime area switching is now implemented through area doors, area exits,
+elevator panels, the galaxy map and the front end, so players can travel between areas without
+restarting the viewer.
+
+Typing part of an area's name narrows the list to the areas whose name holds
+it, ignoring case. Backspace erases a letter, and Esc clears the whole filter
+rather than quitting while one is set. The heading counts what the filter
+leaves, so "3 of 267 maps match" says how far the list has been cut down.
+
+The list is `data/areas.txt`, one `id<TAB>name` line per area. The archives
+keep their file names hashed and the install ships no hash dictionary, so the
+area folders cannot be listed by reading the install. `tor areas` prints the
+same list without a window. `tor areas --all` also names the listed areas the
+install does not have, which are the beta lobbies and the unfinished maps.
+Each id is checked by reading its `area.dat`, so an area the install does not
+hold is left out rather than offered and then failed on. `OPENHERO_AREAS`
+points a run at another list, and a hash dictionary (`OPENHERO_NAMES` or
+`--names`) adds any area folder a patch brought in.
+
+### Carrick Station
+
+`data/demo/carrick.txt` loads the Republic Fleet's station, the area the game
+calls `republic_fleet`:
+
+```bash
+./openhero --preset data/demo/carrick.txt
+```
+
+The station has 133 rooms and about 24,000 placements. With instanced two-level
+collision, static prop bounding boxes, two-tier chunk streaming, and the
+completed `RW-01` through `RW-10` runtime optimizations (including worker NPC
+skinning, cached occlusion, GPU-compressed textures, and staged uploads), large
+areas such as Carrick Station and Tython load in roughly 8 to 13 seconds and run
+at 52 to 60 frames per second on an RTX 3060. Carrick Station also populates
+ambient Fleet civilian crowds. Measured loading costs are recorded in
+[`LOADING-OPTIMIZATION.md`](LOADING-OPTIMIZATION.md), and the full
+22-crate performance and rewrite audit is in
+[`OPTIMIZATION-AUDIT.md`](OPTIMIZATION-AUDIT.md).
+
+## Tuning files
+
+Some of the viewer's numbers live in text files in `data/tuning`, so they can
+be changed while the viewer runs. There are six files:
+
+- `lighting.txt` holds how bright the room lights, lamps, cubemaps, bloom and
+  the practice arena are, and how fast lights ease between rooms.
+- `movement.txt` holds classic/action movement rates, sprint/backpedal ratios,
+  how the body turns while strafing, jump speed and gravity, camera
+  zoom/follow tuning, and the ability queue and auto-target settings.
+- `action.txt` holds the action style's camera offsets, field of view,
+  targeting and melee settings.
+- `animation.txt` holds the timings of cutscene gestures and how far the
+  player's chest turns to aim.
+- `talk.txt` holds how long a line without voice-over stays up and how near
+  the player must be to start a conversation.
+- `music.txt` holds the music volume, how much quieter it plays during a
+  conversation, and how long it takes to fade.
+
+Every line is a setting's name followed by its value, and a line that starts
+with `#` is a comment. Each file explains each of its settings. The viewer
+checks the files twice a second. When a file changes, the viewer applies the
+new values to the scene that is already running and logs every value that
+changed. A line it cannot read is logged with its line number and keeps its
+built-in value. A missing file or line also keeps the built-in value.
+
+The viewer finds the folder in the working folder first and beside the
+program second, so a release folder needs its own `data/tuning`.
+`OPENHERO_TUNING=<folder>` points the viewer at another folder, which is
+useful for trying values without changing the checked-in files. The older
+environment variables, such as `OPENHERO_LAMP_LIGHT` and
+`OPENHERO_LIGHT_SCALE`, still multiply on top of the file's values.
+`OPENHERO_MUSIC_VOLUME` and `OPENHERO_LAMP_SHADOWS` still win over the file
+when they are set.
+
+## Environment variables
+
+Every run-time setting has an environment variable, so a check or a demo is
+one command. The area, conversation, class, clips, names, appearance,
+skeleton and occlusion settings also have a key in a demo preset
+(`data/demo/*.txt`, above); a variable the environment already sets wins over
+the preset, so a one-off change stays a prefix away.
+
+**The install, and where OpenHero keeps things**
+
+| Variable | What it sets |
+|---|---|
+| `OPENHERO_GAME_DIR` | The install to read. Without it, the usual Steam folder is used. |
+| `OPENHERO_OVERRIDE` | The override folder ([Addons](PLAYER-GUIDE.md#addons)). |
+| `OPENHERO_SETTINGS` | OpenHero's settings folder: control schemes, `quests.txt`, a `motions.txt`. |
+| `OPENHERO_CACHE` | Where the archives' file tables are cached. Defaults to the platform's cache folder. |
+| `OPENHERO_NO_CACHE` | Set it (to any value) to skip that cache: every table is parsed and nothing is written. |
+| `OPENHERO_NAMES` | A hash dictionary (one path a line) for naming files the install's hashes do not name. |
+| `OPENHERO_AREAS` | The area list the picker shows, instead of `data/areas.txt` ([Choosing a map](#choosing-a-map)). |
+| `OPENHERO_PICKER_CHOOSE` | For test runs. On the picker's 30th frame, the program types this text into the filter and loads the first row it leaves. |
+| `OPENHERO_STANDARD_KEYS` | The `[verify]` attacker-key setting `tor combat` reads, instead of `data/combat/standard_keys.txt`. |
+| `OPENHERO_MOTIONS` | The motion vocabulary file, instead of `motions.txt` in the settings folder. |
+
+**The viewer**
+
+| Variable | What it sets |
+|---|---|
+| `OPENHERO_DEMO=1` | The same as `--demo`. |
+| `OPENHERO_DEMO_SHIP=1` | The same as `--demo-ship`. |
+| `OPENHERO_PRESET` | The preset file to read, instead of the named demo's own. `tor probe` reads it too. |
+| `OPENHERO_AREA` | An area id to assemble from the install. Without it the viewer opens on character select. |
+| `OPENHERO_CHARSELECT` | Set it to `0` to skip character select and open on the area picker ([Choosing a map](#choosing-a-map)). |
+| `OPENHERO_FLASH_HUD` | Enabled by default. The game's own HUD program runs over the view in place of the viewer's combat panels, with its movies and texture sheets read from the install. Set `OPENHERO_FLASH_HUD=0` to disable it. |
+| `OPENHERO_CNV` | A conversation to start. `OPENHERO_CNV_TEXT=1` shows its lines' text and speakers, and `OPENHERO_QUEST_STEP=<n>` puts the saved quests at step n first. |
+| `OPENHERO_CLASS` | The class an NPC's records are read for (a Jedi Knight by default). |
+| `OPENHERO_APPEARANCE` | An `npc.…` or `npp.…` record whose look the stand-in beside the mannequin wears. |
+| `OPENHERO_LOADOUT` | The loadout to start with, in place of the saved one: `jedi_knight`, `trooper`, `sith_warrior`, `bounty_hunter`, `jedi_consular`, `smuggler`, `sith_inquisitor` or `agent`. |
+| `OPENHERO_PRACTICE_FOES` | Set it to `1` to bring back the old practice foes when an area loads. |
+| `OPENHERO_SPAWN` | Words of an enemy record: a test run places the first enemy whose record holds them all, 120 frames after start. `OPENHERO_SPAWN_EVERY=<frames>` places another every so many frames. |
+| `OPENHERO_FOES` | Set it to `0` to load an area without the practice foes. |
+| `OPENHERO_FOES_AT_START` | Set it to `1` and the practice foes wait beside the player rather than in the middle of a warzone. |
+| `OPENHERO_CLOTH_PHYSICS` | `0` turns hair and cloth physics off, and `1` turns them on, in place of the saved setting. |
+| `OPENHERO_PLAYER` | An `npc.…` or `npp.…` record the player wears in an area, skinned to its body type and playing that body type's idle, walk, run and backward clips. The options screen's Player model row switches to Kira Carsen, Vette, Doc or Scourge after the area loads. |
+| `OPENHERO_CLIP`, `OPENHERO_IDLE_CLIP`, `OPENHERO_WALK_CLIP` | A `.jba` clip, or a `find:` name to search for, to play on the mannequin and the placeholder player. Without the idle and walk ones, `OPENHERO_CLIP` is used for both. A dressed player uses its own body type's clips instead. |
+| `OPENHERO_SKELETON` | The skeleton the clips are played on, instead of the built-in one. |
+| `OPENHERO_OCCLUSION=1` | Turns the occlusion pass on (`1`, `on`, `true` or `yes`). It is off by default, and every prop then draws and is decoded as the area is built. |
+| `OPENHERO_LIGHT_PROFILE` | The room lighting profile to light the area with, instead of the one belonging to the room the arrival point stands in. `tor lights <area id>` prints the profiles an area carries. |
+| `OPENHERO_LIGHT_SCALE` | A multiplier on the lights a room's profile makes, so two runs can be compared without a build. |
+| `OPENHERO_LAMP_LIGHT` | A multiplier on the lights an area places in its rooms, so their share of the light can be tried without a build. |
+| `OPENHERO_ENV_LIGHT` | A multiplier on the area's environment map, which lights and reflects in the room it belongs to. |
+| `OPENHERO_MODEL` | A `.gr2` model (a path or a 16-hex hash) to show on a stand, checker-textured. |
+| `OPENHERO_SHOT` | A PNG path: run a short scripted fight, save a screenshot and exit. `OPENHERO_SHOT_ACTION=1` uses the action style, `OPENHERO_SHOT_MENU=1` leaves the options screen open at the end, `OPENHERO_SHOT_WALK=1` holds the player walking away from the camera, `OPENHERO_SHOT_RUN=1` does the same with the sprint toggle on, `OPENHERO_SHOT_BACK=1` holds the player moving toward the camera for the backward clip, `OPENHERO_SHOT_STRAFE=1` walks out of the doorway and then strafes right, and `OPENHERO_SHOT_DIAGONAL=1` walks out and then moves forward and right at once. `OPENHERO_SHOT_JUMP=<frame>` makes the player jump on that frame. `OPENHERO_SHOT_KEYS="<forward> <turn> <strafe>"` holds the classic camera's steering keys, each from -1 to 1, so `"-1 0 0"` backpedals and `"1 1 0"` runs in a circle to the right. `OPENHERO_STEER_LOG=1` logs the facing, the camera yaw, the movement and the position every frame. `OPENHERO_AIM=<degrees>` forces the player's chest turn, for seeing the aim layer without a hostile target. |
+| `OPENHERO_DRIVER` | Set it to `0` to turn the animation driver off. Bodies then play only their idle, walk, run and backward clips, as before the driver existed. |
+| `OPENHERO_DRIVER_LOG` | Set it to `1` and each body that runs the animation driver prints its stance and the clips on its layers whenever they change. |
+| `OPENHERO_PROP_BUDGET`, `OPENHERO_TERRAIN_DISTANCE` | Override the visible prop budget and terrain draw distance. |
+| `OPENHERO_GRASS_DENSITY`, `OPENHERO_GRASS_DISTANCE` | Override terrain billboard grass density and streaming radius. |
+| `OPENHERO_SPAWN_AT`, `OPENHERO_SPAWN_TURN`, `OPENHERO_TAXI` | Start at `x,y,z[,yaw]` (metres), an initial heading in degrees, or an area's taxi point. |
+| `OPENHERO_NPC_STREAM_ALL`, `OPENHERO_NPC_STREAM_RADIUS`, `OPENHERO_SYNC_MATERIALS` | Opt-in NPC look streaming controls and synchronous material decode fallback. |
+| `OPENHERO_DRAW_DISTANCE` | How far away placed props are drawn, in metres, in place of the View Distance setting. |
+| `OPENHERO_SHADOW_CASCADES` | The number of sun shadow cascades, from 1 to 4, in place of the saved setting. |
+| `OPENHERO_COLLECTIONS_UNLOCKED` | Every Collections item counts as collected by default. Set it to `0` to turn that off. |
+| `OPENHERO_CONTROL_SOCKET` | A socket path that lets `scripts/openhero-ctl.py` inspect and control the running program. |
+| `OPENHERO_STORY` | Starts the game at the beginning of a class's story. The value is a class, such as `jedi_knight`. |
+| `OPENHERO_GOD_MODE` | `1` turns god mode on, in place of the saved setting. |
+| `OPENHERO_XP_RATE` | The experience multiplier, in place of the saved setting: `1x`, `2x` or `12x`, where `12x` is for class story missions. |
+| `OPENHERO_REQUIRE_TRAINER` | `1` makes the player learn abilities from a class trainer, in place of the Require Class Trainer setting in Preferences. By default the character learns them when they gain a level. |
+| `OPENHERO_SIM_POP` | How many simulated players an area has: `low`, `medium` or `high`, or `0` for none. |
+| `OPENHERO_PERF_OVERLAY` | `1` shows the performance overlay and `0` hides it. |
+| `OPENHERO_MOD_DEV` | Set it to `1` and changed mod menus load again while the program runs. |
+| `OPENHERO_DISCIPLINE`, `OPENHERO_HUD_SCALE`, `OPENHERO_LANG`, `OPENHERO_NO_VSYNC` | Override discipline, HUD scale, localization language, and vsync. |
+| `OPENHERO_HITCHES`, `OPENHERO_RENDER_STATS`, `OPENHERO_FPS_LOG` | Log slow systems (`> 12 ms`), GPU pass/draw stats, and per-frame FPS timings. |
