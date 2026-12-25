@@ -4,6 +4,8 @@ Building, the `tor` command, the crate layout and the design documents.
 
 ## Design documents
 
+[How combat and movement work](GAMEPLAY.md) explains the rules behind the game.
+
 The design rules are in [`DESIGN.md`](DESIGN.md). Sources and checks against real game files are in [`REFERENCES.md`](REFERENCES.md). Ability data sources are in [`ABILITIES.md`](ABILITIES.md). The lighting and shader findings are in [`LIGHTING-AUDIT.md`](LIGHTING-AUDIT.md) and [`SHADERS-COMPLETE-SPEC.md`](SHADERS-COMPLETE-SPEC.md). The combat visual effects reference and parity audit are in [`COMBAT-VFX-REFERENCE.md`](COMBAT-VFX-REFERENCE.md) and [`FX-PARITY-AUDIT.md`](FX-PARITY-AUDIT.md). The Scaleform and ActionScript host interface specification is in [`SCALEFORM-INTERFACE-SPEC.md`](SCALEFORM-INTERFACE-SPEC.md). Elevator panel behavior is specified in [`ELEVATOR-PANELS-SPEC.md`](ELEVATOR-PANELS-SPEC.md), and companion data is documented in [`COMPANIONS.md`](COMPANIONS.md). The galaxy map is described in [`GALAXY-MAP-SPEC.md`](GALAXY-MAP-SPEC.md), and custom menus in the game's interface are described in [`FLASH-MENU-INJECTION-REFERENCE.md`](FLASH-MENU-INJECTION-REFERENCE.md). The 22-crate performance audit is in [`OPTIMIZATION-AUDIT.md`](OPTIMIZATION-AUDIT.md), and all ten major runtime rewrites (`RW-01` through `RW-10`) are now complete.
 
 ## Building

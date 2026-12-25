@@ -87,8 +87,7 @@ To run it from source instead, see [Development](docs/DEVELOPMENT.md#building).
 ## Contributing
 
 [Development](docs/DEVELOPMENT.md) covers building, the code layout and the
-design documents. [How combat and movement work](docs/GAMEPLAY.md) explains the
-rules behind the game. Some pieces are adapted from
+design documents. Some pieces are adapted from
 [kjk](https://github.com/kjk-engine/kjk) (MIT).
 
 ## Licence
