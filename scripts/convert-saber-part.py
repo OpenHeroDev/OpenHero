@@ -61,7 +61,7 @@ DETAIL = {
              "triangles": 5000},
     # Closer to SWTOR's own hilts: about 1,200 triangles for a round hilt.
     "low": {"segments": 32, "texture_size": 512, "groove": 5.0, "tolerance": 0.12,
-            "triangles": 1500},
+            "triangles": 1800},
 }
 
 
@@ -249,6 +249,36 @@ def build_round(name, outline, segments):
     return built
 
 
+def narrowest(outline, low, high):
+    """The smallest radius of the outline between two heights."""
+    radii = [r for r, z in outline if low <= z <= high]
+    for (r0, z0), (r1, z1) in zip(outline, outline[1:]):
+        for z in (low, high):
+            if z0 < z1 and z0 <= z <= z1:
+                radii.append(r0 + (r1 - r0) * (z - z0) / (z1 - z0))
+    return min(radii)
+
+
+def add_backing(part, outline, smallest):
+    """Puts a dark tube behind a round part's openings.
+
+    Without it the baking finds nothing there, and fills them with the colours
+    around them.
+    """
+    # It follows the narrowest point nearby, or it would poke out of thin discs.
+    bottom, top = outline[0][1], outline[-1][1]
+    heights = [bottom + (top - bottom) * k / 100 for k in range(101)]
+    path = [(max(narrowest(outline, z - 4, z + 4) - 3.5, smallest), z) for z in heights]
+    tube = build_round("backing", path, 48)
+    marks = tube.data.attributes.new("opening", "FLOAT", "POINT")
+    marks.data.foreach_set("value", [1.0] * len(marks.data))
+    bpy.ops.object.select_all(action="DESELECT")
+    tube.select_set(True)
+    part.select_set(True)
+    bpy.context.view_layer.objects.active = part
+    bpy.ops.object.join()
+
+
 def build_free(name, part, length, overlap, kind, triangles):
     """Thins out the part as it is, and drops what a built hilt hides."""
     mesh = part.data.copy()
@@ -396,7 +426,7 @@ def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, 
     patches = noise(0.12)
     brushed = noise(1.0, (0.12, 0.12, 3.0), 3)
     lines = noise(0.9, (1.0, 1.0, 0.07), 2)
-    scratches = scaled(n.ramp(lines, 0.69, 0.73), n.ramp(patches, 0.45, 0.6))
+    scratches = scaled(n.ramp(lines, 0.66, 0.71), n.ramp(patches, 0.4, 0.55))
     narrow, wide = openness(1.5), openness(7)
     shade = scaled(n.ramp(narrow, 0.4, 0.85, 0.08, 1.0), n.ramp(wide, 0.2, 0.8, 0.5, 1.0))
     grime = scaled(n.ramp(wide, 0.95, 0.55), n.ramp(patches, 0.35, 0.6))
@@ -410,14 +440,18 @@ def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, 
     n.put(rounded.outputs[0], same.inputs[0])
     n.put(geometry.outputs["Normal"], same.inputs[1])
     edges = scaled(n.ramp(same.outputs["Value"], 0.997, 0.95), n.ramp(narrow, 0.7, 0.9))
-    wear = scaled(edges, n.ramp(patches, 0.35, 0.55, 0.55, 1.0))
-    wear = scaled(n.math("MAXIMUM", wear, scaled(scratches, 0.5)), weathering)
+    wear = scaled(edges, n.ramp(patches, 0.35, 0.55, 0.7, 1.0))
+    wear = scaled(n.math("MAXIMUM", wear, scaled(scratches, 0.65)), weathering)
 
-    shade = scaled(shade, less(grime, 0.45 * weathering))
-    shade = scaled(shade, less(stains, 0.1 * weathering))
-    shade = scaled(shade, n.ramp(brushed, 0.3, 0.7, 1 - 0.1 * weathering, 1.0))
+    shade = scaled(shade, less(grime, 0.6 * weathering))
+    shade = scaled(shade, less(stains, 0.16 * weathering))
+    shade = scaled(shade, n.ramp(brushed, 0.3, 0.7, 1 - 0.16 * weathering, 1.0))
+    # Small pits and specks, so that wide plain areas are not empty.
+    specks = scaled(n.ramp(noise(1.1, detail=2), 0.66, 0.72), n.ramp(patches, 0.4, 0.55))
+    shade = scaled(shade, less(specks, 0.35 * weathering))
     height = n.math("ADD", scaled(brushed, 0.012 * weathering),
-                    scaled(scratches, -0.05 * weathering))
+                    n.math("ADD", scaled(scratches, -0.05 * weathering),
+                                  scaled(specks, -0.05 * weathering)))
     if weave != "none":
         # 80 cords around the hilt, each about 1.4 mm wide, on the slant.
         turn = n.math("ARCTAN2", xyz.outputs[1], xyz.outputs[0])
@@ -431,6 +465,8 @@ def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, 
     ends = n.math("MINIMUM", n.math("ABSOLUTE", xyz.outputs[2]),
                   n.math("ABSOLUTE", n.math("SUBTRACT", xyz.outputs[2], length)))
     shade = scaled(shade, n.ramp(ends, 0.2, 1.3, 0.25, 1.0))
+    opening = n.new("ShaderNodeAttribute", attribute_name="opening").outputs["Fac"]
+    shade = scaled(shade, less(opening, 0.95))
     # The engine reads exactly zero as "no shading", so stay above it.
     shade = n.math("MAXIMUM", shade, 0.03)
 
@@ -517,6 +553,8 @@ def main(args: argparse.Namespace) -> None:
         built = build_free(args.name, original, length, args.overlap, args.kind, args.triangles)
     else:
         outer = max(r for r, _ in outline)
+        # An emitter's backing stays inside its wall, clear of the bore.
+        add_backing(original, outline, 13.2 if args.kind == "emitter" else 1.0)
         if args.kind == "emitter":
             # Turn the open top inward and down, so the player can look into it.
             inside = 12.7 if outer > 13.5 else outer * 0.72
