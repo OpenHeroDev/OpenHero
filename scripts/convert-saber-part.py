@@ -79,10 +79,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--trim-bottom", type=float, default=0.0, help="the same at the other end")
     parser.add_argument("--overlap", type=float, default=0.0,
                         help="how far the part hangs down over the one below it (mm)")
-    parser.add_argument("--accent-depth", type=float, default=0.5,
+    parser.add_argument("--accent-depth", type=float, default=0.4,
                         help="how far below the outer surface an accent starts (mm)")
     parser.add_argument("--accent-raised", action="store_true",
                         help="pieces that stick out, such as claws, are accents too")
+    parser.add_argument("--weathering", type=float, default=1.0,
+                        help="strength of the painted grime, scratches and worn edges, 0 to 1")
+    parser.add_argument("--weave", choices=("none", "main", "accent"), default="none",
+                        help="paint a cord wrap on this area, for a sword-style grip")
     parser.add_argument("--shape", choices=("auto", "round", "free"), default="auto",
                         help="how to rebuild the part (default: round if it is round)")
     parser.add_argument("--triangles", type=int,
@@ -104,6 +108,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--segments must be at least 3")
     if not args.stl.is_file():
         parser.error(f"no such file: {args.stl}")
+    if not 0 <= args.weathering <= 1:
+        parser.error("--weathering goes from 0 to 1")
     if args.overlap and args.shape == "round":
         parser.error("--overlap needs a free shape")
     args.name = args.name or args.kind
@@ -342,7 +348,7 @@ class Nodes:
         return node.outputs[0]
 
 
-def surface_maps(outer_radius, accent_depth, accent_raised):
+def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, weave):
     """A material on the original part that works out each map to bake."""
     n = Nodes("source")
     position = n.new("ShaderNodeTexCoord").outputs["Object"]
@@ -362,36 +368,93 @@ def surface_maps(outer_radius, accent_depth, accent_raised):
     if accent_raised:
         accent = n.math("MAXIMUM", accent, n.ramp(radius, outer_radius + 0.2, outer_radius + 0.35))
 
-    noise = n.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 0.35
-    noise.inputs["Detail"].default_value = 8
-    n.put(position, noise.inputs["Vector"])
-    noise = noise.outputs[0]
-    shade = n.new("ShaderNodeAmbientOcclusion", samples=8)
-    shade.inputs["Distance"].default_value = 4
-    # The engine reads exactly zero as "no shading", so stay above it.
-    shade = n.ramp(shade.outputs["AO"], 0.15, 0.85, 0.05, 1.0)
-    # Edges show up where a rounded normal differs from the real one.
-    rounded = n.new("ShaderNodeBevel", samples=6)
-    rounded.inputs["Radius"].default_value = 0.4
+    def noise(scale, stretch=(1, 1, 1), detail=8):
+        """Noise in the part's own space. A small stretch draws it out."""
+        spread = n.new("ShaderNodeVectorMath", operation="MULTIPLY")
+        n.put(position, spread.inputs[0])
+        spread.inputs[1].default_value = stretch
+        texture = n.new("ShaderNodeTexNoise")
+        texture.inputs["Scale"].default_value = scale
+        texture.inputs["Detail"].default_value = detail
+        n.put(spread.outputs[0], texture.inputs["Vector"])
+        return texture.outputs[0]
+
+    def openness(distance):
+        """1 on open surfaces, lower in recesses up to about this size (mm)."""
+        node = n.new("ShaderNodeAmbientOcclusion", samples=4)
+        node.inputs["Distance"].default_value = distance
+        return node.outputs["AO"]
+
+    def scaled(value, amount):
+        return n.math("MULTIPLY", value, amount)
+
+    def less(value, amount=1.0):
+        return n.math("SUBTRACT", 1.0, scaled(value, amount))
+
+    # SWTOR paints most of a hilt's detail: near-black grooves, bright worn
+    # edges, fine lathe lines, scratches and grime.
+    patches = noise(0.12)
+    brushed = noise(1.0, (0.12, 0.12, 3.0), 3)
+    lines = noise(0.9, (1.0, 1.0, 0.07), 2)
+    scratches = scaled(n.ramp(lines, 0.69, 0.73), n.ramp(patches, 0.45, 0.6))
+    narrow, wide = openness(1.5), openness(7)
+    shade = scaled(n.ramp(narrow, 0.4, 0.85, 0.08, 1.0), n.ramp(wide, 0.2, 0.8, 0.5, 1.0))
+    grime = scaled(n.ramp(wide, 0.95, 0.55), n.ramp(patches, 0.35, 0.6))
+    stains = n.ramp(patches, 0.5, 0.75)
+
+    # Edges show up where a rounded normal differs from the real one. Those at
+    # the bottom of a groove collect dirt instead of wearing bright.
+    rounded = n.new("ShaderNodeBevel", samples=4)
+    rounded.inputs["Radius"].default_value = 0.6
     same = n.new("ShaderNodeVectorMath", operation="DOT_PRODUCT")
     n.put(rounded.outputs[0], same.inputs[0])
     n.put(geometry.outputs["Normal"], same.inputs[1])
-    wear = n.math("MULTIPLY", n.ramp(same.outputs["Value"], 0.995, 0.9), n.ramp(noise, 0.45, 0.6))
+    edges = scaled(n.ramp(same.outputs["Value"], 0.997, 0.95), n.ramp(narrow, 0.7, 0.9))
+    wear = scaled(edges, n.ramp(patches, 0.35, 0.55, 0.55, 1.0))
+    wear = scaled(n.math("MAXIMUM", wear, scaled(scratches, 0.5)), weathering)
 
-    kept = n.math("SUBTRACT", 1.0, n.math("MULTIPLY", wear, 0.85))
-    main = n.math("MULTIPLY", n.math("SUBTRACT", 1.0, accent), kept)
-    metal = n.ramp(noise, 0.3, 0.7, 0.42, 0.62)
-    rough = n.math("SUBTRACT", n.ramp(noise, 0.3, 0.7, 0.32, 0.5), n.math("MULTIPLY", wear, 0.12))
+    shade = scaled(shade, less(grime, 0.45 * weathering))
+    shade = scaled(shade, less(stains, 0.1 * weathering))
+    shade = scaled(shade, n.ramp(brushed, 0.3, 0.7, 1 - 0.1 * weathering, 1.0))
+    height = n.math("ADD", scaled(brushed, 0.012 * weathering),
+                    scaled(scratches, -0.05 * weathering))
+    if weave != "none":
+        # 80 cords around the hilt, each about 1.4 mm wide, on the slant.
+        turn = n.math("ARCTAN2", xyz.outputs[1], xyz.outputs[0])
+        slant = n.math("ADD", scaled(turn, 40.0), scaled(xyz.outputs[2], math.pi / 1.4))
+        cord = n.math("ABSOLUTE", n.math("SINE", slant))
+        area = accent if weave == "accent" else less(accent)
+        shade = scaled(shade, less(scaled(area, n.ramp(cord, 0.75, 0.0)), 0.7))
+        height = n.math("ADD", height, scaled(scaled(area, cord), 0.35))
+        wear = scaled(wear, less(area, 0.7))
+    # A dark seam where this part meets the next.
+    ends = n.math("MINIMUM", n.math("ABSOLUTE", xyz.outputs[2]),
+                  n.math("ABSOLUTE", n.math("SUBTRACT", xyz.outputs[2], length)))
+    shade = scaled(shade, n.ramp(ends, 0.2, 1.3, 0.25, 1.0))
+    # The engine reads exactly zero as "no shading", so stay above it.
+    shade = n.math("MAXIMUM", shade, 0.03)
+
+    kept = less(wear, 0.9)
+    main = scaled(less(accent), kept)
+    metal = n.math("ADD", n.ramp(patches, 0.3, 0.7, 0.36, 0.5), scaled(wear, 0.45))
+    rough = n.math("ADD", n.ramp(brushed, 0.3, 0.7, 0.3, 0.48), scaled(grime, 0.3 * weathering))
+    rough = n.math("ADD", rough, scaled(stains, 0.15 * weathering))
+    rough = n.math("SUBTRACT", rough, scaled(wear, 0.15))
     maps = {
-        "mask": n.color(main, n.math("MULTIPLY", accent, kept), shade),
+        "mask": n.color(main, scaled(accent, kept), shade),
         "base": n.color(metal, metal, metal),
         "rough_metal": n.color(1.0, rough, 1.0),
     }
-    return n, maps
+    # The fine lines and cords also go in the normal map, to catch the light.
+    bump = n.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value = 1.0
+    n.put(height, bump.inputs["Height"])
+    relief = n.new("ShaderNodeBsdfDiffuse")
+    n.put(bump.outputs[0], relief.inputs["Normal"])
+    return n, maps, relief.outputs[0]
 
 
-def bake(original, built, maps_material, maps, size, shape):
+def bake(original, built, maps_material, maps, relief, size, shape):
     """Bakes each map, and the normals, from the original onto the new shape."""
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
@@ -416,7 +479,9 @@ def bake(original, built, maps_material, maps, size, shape):
         target.tree.nodes.active = textures[name]
         if name in maps:
             maps_material.put(maps[name], emission.inputs["Color"])
-        scene.cycles.samples = 8 if name in ("mask", "rough_metal") else 4
+        else:
+            maps_material.put(relief, output.inputs["Surface"])
+        scene.cycles.samples = 8
         bpy.ops.object.bake(
             type="NORMAL" if name == "normal" else "EMIT",
             use_selected_to_active=True,
@@ -465,8 +530,9 @@ def main(args: argparse.Namespace) -> None:
             face.use_smooth = True
         item.data.set_sharp_from_angle(angle=math.radians(angle))
 
-    material, maps = surface_maps(outer, args.accent_depth, args.accent_raised)
-    mask = bake(original, built, material, maps, args.texture_size, shape)
+    material, maps, relief = surface_maps(
+        outer, length, args.accent_depth, args.accent_raised, args.weathering, args.weave)
+    mask = bake(original, built, material, maps, relief, args.texture_size, shape)
     mask.filepath_raw = str(out / f"{args.name}_mask.png")
     mask.file_format = "PNG"
     mask.save()
