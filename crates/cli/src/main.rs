@@ -37,10 +37,10 @@ use tor_vfs::{Install, hash};
 /// The commands and the shape of their arguments: `tor --help` prints it on
 /// stdout, a bad command line on stderr.
 fn usage_text() -> &'static str {
-    "usage:\n  tor hash <path>\n  tor ls [glob-substring] [--names dict.txt]\n  tor extract <path|hash> [--out dir] (copies one file out, for inspection only)\n  tor check                         (every archive table read; patch, version, mod and format-change report)\n  tor gom [name-prefix] [--show name|id] [--all] [--find number] (game objects by name; decodes and checks their fields)\n  tor area <area id>                (an area's rooms, assets and placed instances)\n  tor areas [--all] [--names dict.txt] (every area the install holds, by folder id and the name its data carries, which is the viewer's picker; --all also names the listed ones this install lacks)\n  tor lights <area id> [--json]     (what the area's files carry for lighting: its settings text, its rooms' properties, its models' texture coordinate sets and the material inputs not read yet)\n  tor lights --areas [--names dict.txt] [--json] (the same across every area the install names, each finding once with the areas it appears in; reads model material names only)\n  tor water <area id>               (every water body its rooms place, with each property by the game's name for it; no window)\n  tor lamps <area id>               (the lights its rooms place: each one's colour, strength, ramp and falloff, and where it hangs; no window)\n  tor materials <area id> [--json] [--budget Mtexels] (its models' materials and maps, priced at the viewer's caps; no window)\n  tor occlusion <area id> [--eye x,y,z] [--look x,y,z] [--fov deg] [--sweep [--step deg]] [--json] (what one frame would hide, which structures cover it and what the pass costs, or a sweep round and up and down; no window)\n  tor spawners <area id> [--json]   (every spawner its rooms place, the record each names, and its anchor)\n  tor arena <area id> [--json]      (where the player enters, and the enemies its spawners post: each spawner, its npc record and anchor, with what could not be read)\n  tor walk <area id> [--steps n] [--heading deg] [--stride m] [--json] (the capsule walks from the arrival point; where it ends up; no window)\n  tor terrain <area id> [--tiles] [--json] (the area's heightmap tiles decoded and placed: samples, triangles, heights and world box; no window)\n  tor coverage <area id> [--json]   (which spawners wear a head, link to a conversation and are voiced)\n  tor outfit <npc.…|npp.…> [--json] (the whole look a record assembles to: each slot's mesh and material from its own art/dynamic index; no window)\n  tor creator [--body bfn] [--species Chiss] (what the character creator offers each body type and species: heads, colours, hair and face paint per part, and the undersuit; no window)\n  tor palette <mat name|path>       (a recolourable material's palette numbers, mask and resulting hue; no window)\n  tor palette --area <area id> [--all] (every recolourable material the area places, one line each; --all to dump each)\n  tor palette --areas [--all] [--names dict.txt] (every named area in the install, and the materials that raise a doubt)\n  tor dds <path>                    (a texture's size, format and whether the reader decodes it)\n  tor ui [hash] [--json] [--sheet file.ppm] [--numbered] [--tile n] [--columns n] [--skip n] [--limit n] [--check] (the interface's own pictures from the main_gfx archives, by hash, or drawn into one contact sheet so a person can name them; --check reads data/ui/pictures.txt against the install; no window)\n  tor gfx [hash|name] [--json] [--images] [--layout] [--link] [--check] (the interface's Scaleform movies from the main_gfx archives: each one's own name, its stage, and the pictures it asks the player for, found by hash or by a part of its name; --images lists every picture once with its size and how many movies ask for it, --layout prints where each movie puts each cut of a picture on its stage and the exported symbol that paints each region, --link joins a picture name to the archive picture when only one picture has the size the movie declares, --check reads every movie and reports the ones that would not read; no window)\n  tor envmats <area id> [--areas]   (the environment blends an area names, in the order its settings count them, with each one's two textures and numbers; no window)\n  tor ability <abl.…|short name|id> [--json] [--actions] [--fields] (one ability's cooldown, costs, range, animation and damage, from your install; --actions prints every effect action's type and parameters, --fields the record's own fields, id by id)\n  tor loadout <class[.advanced]|npc.…|apc.…|apn.…> [--all] [--sim [--discipline key]] (the abilities a player class or an NPC fights with (a class alone gets its first advanced class, and `jedi_knight.sentinel` picks one), from its ability package: each one's learned level, priority, range, cooldown and damage; --all also lists the ones that do not strike; --sim prints the bar the viewer builds from it, with each ability's damage at the practice level; --discipline picks one of the class's disciplines, defense for the Knight and plasmatech for the Trooper by default; no window)\n  tor combat [<abl.…|short name|id>] [--level n] [--bonus n] [--json] [--definition] (the install's standard damage and healing tables, the key each attacker reads and the alacrity tiers; with an ability, its range and every table key at the level it trains at, so a tooltip settles the key; --definition prints the sim::AbilityDef built from it)\n  tor companions [--json] [--check] [--lang en-us] [--character <save>] (every companion row, the origin class that owns it, the contact it appears under and its on-screen name; --check reports what did not resolve; --character prints saved companion state beside the roster)
+    "usage:\n  tor hash <path>\n  tor ls [glob-substring] [--names dict.txt]\n  tor extract <path|hash> [--out dir] (copies one file out, for inspection only)\n  tor check                         (every archive table read; patch, version, addon and format-change report)\n  tor addon                         (every addon in the override folder, and whether it is on)\n  tor addon on|off <id>             (turns one on or off, for the game too; saved in OpenHero's settings folder)\n  tor gom [name-prefix] [--show name|id] [--all] [--find number] (game objects by name; decodes and checks their fields)\n  tor area <area id>                (an area's rooms, assets and placed instances)\n  tor areas [--all] [--names dict.txt] (every area the install holds, by folder id and the name its data carries, which is the viewer's picker; --all also names the listed ones this install lacks)\n  tor lights <area id> [--json]     (what the area's files carry for lighting: its settings text, its rooms' properties, its models' texture coordinate sets and the material inputs not read yet)\n  tor lights --areas [--names dict.txt] [--json] (the same across every area the install names, each finding once with the areas it appears in; reads model material names only)\n  tor water <area id>               (every water body its rooms place, with each property by the game's name for it; no window)\n  tor lamps <area id>               (the lights its rooms place: each one's colour, strength, ramp and falloff, and where it hangs; no window)\n  tor materials <area id> [--json] [--budget Mtexels] (its models' materials and maps, priced at the viewer's caps; no window)\n  tor occlusion <area id> [--eye x,y,z] [--look x,y,z] [--fov deg] [--sweep [--step deg]] [--json] (what one frame would hide, which structures cover it and what the pass costs, or a sweep round and up and down; no window)\n  tor spawners <area id> [--json]   (every spawner its rooms place, the record each names, and its anchor)\n  tor arena <area id> [--json]      (where the player enters, and the enemies its spawners post: each spawner, its npc record and anchor, with what could not be read)\n  tor walk <area id> [--steps n] [--heading deg] [--stride m] [--json] (the capsule walks from the arrival point; where it ends up; no window)\n  tor terrain <area id> [--tiles] [--json] (the area's heightmap tiles decoded and placed: samples, triangles, heights and world box; no window)\n  tor coverage <area id> [--json]   (which spawners wear a head, link to a conversation and are voiced)\n  tor outfit <npc.…|npp.…> [--json] (the whole look a record assembles to: each slot's mesh and material from its own art/dynamic index; no window)\n  tor creator [--body bfn] [--species Chiss] (what the character creator offers each body type and species: heads, colours, hair and face paint per part, and the undersuit; no window)\n  tor palette <mat name|path>       (a recolourable material's palette numbers, mask and resulting hue; no window)\n  tor palette --area <area id> [--all] (every recolourable material the area places, one line each; --all to dump each)\n  tor palette --areas [--all] [--names dict.txt] (every named area in the install, and the materials that raise a doubt)\n  tor dds <path>                    (a texture's size, format and whether the reader decodes it)\n  tor ui [hash] [--json] [--sheet file.ppm] [--numbered] [--tile n] [--columns n] [--skip n] [--limit n] [--check] (the interface's own pictures from the main_gfx archives, by hash, or drawn into one contact sheet so a person can name them; --check reads data/ui/pictures.txt against the install; no window)\n  tor gfx [hash|name] [--json] [--images] [--layout] [--link] [--check] (the interface's Scaleform movies from the main_gfx archives: each one's own name, its stage, and the pictures it asks the player for, found by hash or by a part of its name; --images lists every picture once with its size and how many movies ask for it, --layout prints where each movie puts each cut of a picture on its stage and the exported symbol that paints each region, --link joins a picture name to the archive picture when only one picture has the size the movie declares, --check reads every movie and reports the ones that would not read; no window)\n  tor envmats <area id> [--areas]   (the environment blends an area names, in the order its settings count them, with each one's two textures and numbers; no window)\n  tor ability <abl.…|short name|id> [--json] [--actions] [--fields] (one ability's cooldown, costs, range, animation and damage, from your install; --actions prints every effect action's type and parameters, --fields the record's own fields, id by id)\n  tor loadout <class[.advanced]|npc.…|apc.…|apn.…> [--all] [--sim [--discipline key]] (the abilities a player class or an NPC fights with (a class alone gets its first advanced class, and `jedi_knight.sentinel` picks one), from its ability package: each one's learned level, priority, range, cooldown and damage; --all also lists the ones that do not strike; --sim prints the bar the viewer builds from it, with each ability's damage at the practice level; --discipline picks one of the class's disciplines, defense for the Knight and plasmatech for the Trooper by default; no window)\n  tor combat [<abl.…|short name|id>] [--level n] [--bonus n] [--json] [--definition] (the install's standard damage and healing tables, the key each attacker reads and the alacrity tiers; with an ability, its range and every table key at the level it trains at, so a tooltip settles the key; --definition prints the sim::AbilityDef built from it)\n  tor companions [--json] [--check] [--lang en-us] [--character <save>] (every companion row, the origin class that owns it, the contact it appears under and its on-screen name; --check reports what did not resolve; --character prints saved companion state beside the roster)
   tor companion --sim [--role tank|dps|heal] [--stance follow|active|passive] [--rank n] [--ticks n] (runs a scripted encounter and prints CompanionBrain decisions)
   tor companion --outfit <spec> [--equip slot=item] [--lang en-us] [--json] (prints a companion's equipment container, slots, equipped items, and appearance resolution)\n  tor clips [--folder humanoid/bmanew] [--weapon saber] [--list text] (which of one animation folder's clips plays each movement and combat role, stance by stance, which roles have none, and the death clips; --list prints every clip whose name holds the text; no window)\n  tor plays <abl.…|short name|id> [--weapon Saber] (what its effect scripts make the caster and the target play: each action, the script trigger that starts it, and the clip, network state or request the humanoid action table gives it; no window)\n  tor motions [--json] [--all] (every animation your install's abilities name, the abilities that play it and the motion bound to it)\n  tor clip <clip.jba|hash|find:name> [--skeleton <skeleton.gr2|hash>] [--json] [--names dict.txt] (a clip's length and rate, how many of the humanoid skeleton's bones it drives, and whether its last frame comes back to its first; no window)\n  tor probe [<area id>] [--preset data/demo/ship.txt] [--cnv <name>] [--out dir] [--names dict.txt] (a session's headless checks in one go: the area, its lighting, materials, an occlusion sweep, the walk, its spawners and coverage, its palette, and the preset's conversation, head and whole look; each report written to <dir>, with the clips the demo will play and its command in index.json; no window)\n  tor cnv <cnv name | --check> [--text] [--step n | --at value] (a conversation's nodes, links and camera instructions; its lines with --text)\n  tor face <npc.… | head.gr2 | actor.fxa | bundle.tor[:/path/inside.gr2]> [--actor body|.fxa|bundle.tor:/path] [--json] (a head's fc_* bones and the actor's bones it lacks; loose files need no install)\n  tor skin <npc.… | head.gr2> [--json] (a head's vertices mapped onto the body skeleton: the joints they use, the bones it lacks, and the rest pose drawn back; no window)\n  tor cloth <model.gr2> [--skeleton <skeleton.gr2>] [--seconds n] (the particle bones a hair or skirt moves on: their rest places against the mesh, the bone each hangs from, and a short simulation; no window)\n  tor quest <qst.…|id>             (a mission: its title, level, flags and credits, then every step's tasks with their line, count, tick records and log key; no window)\n  tor quest --list [text] [--limit n] (missions whose name or title holds the text; every one when none is given)\n  tor quest --tick <npc.…|plc.…|id> (each mission task a kill or an interaction with that record ticks)\n  tor quest --check [--lang en-us]  (every mission read, with how many titles, task lines and tick records resolved)\n  tor quest <qst.…|id> --walk [--at n] [--kill <npc.…|plc.…>]… (take the mission at step 1, or at --at, apply each kill in turn, and print its quest log; no window)\n  tor story [class] [--steps] [--lang en-us] (a class story's missions in order: where each is given and ended, from the conversations that grant and end them, and the class's intro script; jedi_knight by default, also jedi_wizard, trooper, smuggler, sith_warrior, sith_sorcerer, bounty_hunter, spy; --steps lists each mission's task lines; no window)\n  tor str <str.table#id | table> [--lang en-us] (one string from your install, or a table's check)\n  tor grep <text>                   (every file holding the text, as bytes or UTF-16; reads the whole install, minutes; no window)\n  tor scan [--names dict.txt]       (kinds of file by magic; runs the format readers on each)\n  tor scpt <path|hash|0xd000...> [--strings] [--gom] (decodes a compiled HeroScript SCPT container: strings, FNV-1a function hashes, GOM IDs, and AOT code summary)\n\
-  tor phase-trace [--all | <1..5>] [--lang en-us] (runs the five live-archive phasing visibility traces)\n  tor faction-trace [--all | <1..4>] [--lang en-us] (runs the three live-archive faction combat traces)\n\nThe install is $OPENHERO_GAME_DIR or the usual Steam folder.\nMods: loose files in $OPENHERO_OVERRIDE or OpenHero's override folder win over the archives.\nA folder there with a mod.txt is a mod package; check lists them in load order."
+  tor phase-trace [--all | <1..5>] [--lang en-us] (runs the five live-archive phasing visibility traces)\n  tor faction-trace [--all | <1..4>] [--lang en-us] (runs the three live-archive faction combat traces)\n\nThe install is $OPENHERO_GAME_DIR or the usual Steam folder.\nAddons: loose files in $OPENHERO_OVERRIDE or OpenHero's override folder win over the archives.\nA folder there with an addon.txt is an addon; check lists them in load order."
 }
 
 /// The usage lines that describe one command, for `tor <command> --help`:
@@ -2559,7 +2559,78 @@ fn open(names: Option<&str>) -> Install {
     i
 }
 
-/// What `tor check` says the mods carry: how many record overlays and look
+/// `tor addon`: lists the addons in the override folder, or turns one on or
+/// off. It reads only that folder and the saved profile, not the game.
+fn addon(args: &[String]) -> Result<String, String> {
+    let dir = tor_vfs::overrides::default_dir().ok_or("there is no override folder here")?;
+    let path = tor_vfs::profile::default_path().ok_or("there is no settings folder here")?;
+    addon_in(&dir, &path, args)
+}
+
+fn addon_in(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    args: &[String],
+) -> Result<String, String> {
+    use tor_vfs::{package, profile::Profile};
+    let (mut profile, problems) = Profile::load(path);
+    let found = package::scan(dir, &profile);
+    match args {
+        [] => {
+            let mut out = String::new();
+            for p in &problems {
+                out += &format!(
+                    "notice: {}: line {}: {}\n",
+                    path.display(),
+                    p.line,
+                    p.message
+                );
+            }
+            for n in &found.notices {
+                let kind = if n.is_warning() { "notice" } else { "note" };
+                out += &format!("{kind}: {}\n", n.describe());
+            }
+            for (state, list) in [("on", &found.packages), ("off", &found.off)] {
+                for p in list {
+                    out += &format!("{state:>3}  {}  {}\n", p.id(), p.manifest.name);
+                }
+            }
+            if found.packages.is_empty() && found.off.is_empty() {
+                out += &format!("no addons to play with in {}\n", dir.display());
+            }
+            Ok(out)
+        }
+        [state, id] if state == "on" || state == "off" => {
+            let on = state == "on";
+            // One that is on but left out (something it needs is missing) is
+            // there too, so ask with everything on.
+            let there = package::scan(dir, &{
+                let mut only = Profile::default();
+                only.set(id, false);
+                only
+            });
+            if !there.off.iter().any(|p| p.id() == id) {
+                return Err(format!("no addon {id} in {}", dir.display()));
+            }
+            profile.set(id, on);
+            profile
+                .save(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut out = format!("{id} is now {state}\n");
+            // Turning one off can take others with it, and one turned on may
+            // still not load.
+            for n in package::scan(dir, &profile).notices {
+                if n.is_warning() {
+                    out += &format!("notice: {}\n", n.describe());
+                }
+            }
+            Ok(out)
+        }
+        _ => usage(),
+    }
+}
+
+/// What `tor check` says the addons carry: how many record overlays and look
 /// files were read, or nothing at all when they carry neither.
 fn mod_files(overlays: usize, looks: usize) -> Option<String> {
     if overlays == 0 && looks == 0 {
@@ -3483,19 +3554,34 @@ fn main() {
         Some("scan") => {
             scan(&open(flag("--names")));
         }
+        Some("addon") => match addon(&args[1..]) {
+            Ok(said) => print!("{said}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         Some("check") => {
             let i = open(None);
             for n in &i.notices {
                 let kind = if n.is_warning() { "notice" } else { "note" };
                 println!("{kind}: {}", n.describe());
             }
-            if !i.mods().is_empty() {
+            if !i.addons().is_empty() {
                 let shown: Vec<String> = i
-                    .mods()
+                    .addons()
                     .iter()
                     .map(|(id, fp)| format!("{id} ({fp:016x})"))
                     .collect();
-                println!("{} mods, in load order: {}", shown.len(), shown.join(", "));
+                println!(
+                    "{} addons on, in load order: {}",
+                    shown.len(),
+                    shown.join(", ")
+                );
+            }
+            if !i.packages_off().is_empty() {
+                let shown: Vec<&str> = i.packages_off().iter().map(|p| p.id()).collect();
+                println!("{} addons off: {}", shown.len(), shown.join(", "));
             }
             let look_files = i.looks().iter().map(|(_, files)| files.len()).sum();
             if let Some(line) = mod_files(i.overlays().len(), look_files) {
@@ -4984,6 +5070,38 @@ fn creator(install: &tor_vfs::Install, body: Option<&str>, species: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::mod_files;
+
+    #[test]
+    fn addons_are_listed_and_turned_on_and_off() {
+        let root = std::env::temp_dir().join(format!("tor_addon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, profile) = (
+            root.join("override"),
+            root.join("settings/addons/default.txt"),
+        );
+        for (id, more) in [("base", "name The Base"), ("needy", "requires base")] {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            std::fs::write(dir.join(id).join("addon.txt"), format!("id {id}\n{more}\n")).unwrap();
+        }
+        let run = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            super::addon_in(&dir, &profile, &args)
+        };
+        assert_eq!(
+            run(&[]).unwrap(),
+            " on  base  The Base\n on  needy  needy\n"
+        );
+        let said = run(&["off", "base"]).unwrap();
+        assert!(said.starts_with("base is now off\n"), "{said}");
+        assert!(said.contains("needy: needs base"), "{said}");
+        assert!(run(&[]).unwrap().ends_with("off  base  The Base\n"));
+        // One left out for want of another is still there to turn off.
+        run(&["off", "needy"]).unwrap();
+        run(&["on", "needy"]).unwrap();
+        assert_eq!(run(&["on", "base"]).unwrap(), "base is now on\n");
+        assert!(run(&["off", "nothing"]).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_mod_summary_counts_look_files_and_is_quiet_when_there_are_none() {

@@ -798,7 +798,7 @@ the preset, so a one-off change stays a prefix away.
 | Variable | What it sets |
 |---|---|
 | `OPENHERO_GAME_DIR` | The install to read. Without it, the usual Steam folder is used. |
-| `OPENHERO_OVERRIDE` | The override folder ([Mods](#mods-the-override-folder)). |
+| `OPENHERO_OVERRIDE` | The override folder ([Addons](#addons-the-override-folder)). |
 | `OPENHERO_SETTINGS` | OpenHero's settings folder: control schemes, `quests.txt`, a `motions.txt`. |
 | `OPENHERO_CACHE` | Where the archives' file tables are cached. Defaults to the platform's cache folder. |
 | `OPENHERO_NO_CACHE` | Set it (to any value) to skip that cache: every table is parsed and nothing is written. |
@@ -857,7 +857,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_DISCIPLINE`, `OPENHERO_HUD_SCALE`, `OPENHERO_LANG`, `OPENHERO_NO_VSYNC` | Override discipline, HUD scale, localization language, and vsync. |
 | `OPENHERO_HITCHES`, `OPENHERO_RENDER_STATS`, `OPENHERO_FPS_LOG` | Log slow systems (`> 12 ms`), GPU pass/draw stats, and per-frame FPS timings. |
 
-## Mods: the override folder
+## Addons: the override folder
 
 Put loose files in OpenHero's override folder and they replace the game's
 own, as an `Override` folder does in older BioWare games. The folder is
@@ -875,9 +875,9 @@ A file can say what it replaces in three ways:
 | Nested | `override/resources/art/.../x.dds` | The same path as in the game's archives. Always exact. A path the game doesn't have adds a new file. |
 | By hash | `override/0123456789abcdef.dds` | The file's name hash in 16 hex digits, for files with no known name. |
 
-A folder in there with a `mod.txt` is a mod package. Its `files/` hold
+A folder in there with an `addon.txt` is an addon package. Its `files/` hold
 replacements, named as above from the package's own root, and the manifest
-names the mod and says whether it can change the sim (`affects sim`), what it
+names the addon and says whether it can change the sim (`affects sim`), what it
 needs (`requires`) and what it loads after (`after`). `tor check` lists the
 packages in load order with each one's fingerprint, and reports a broken,
 duplicated, renamed, unmet or circular one. Field-level `records/` edits to
@@ -888,16 +888,23 @@ side of [`docs/MODS.md`](docs/MODS.md) is still being built. `tor check` also
 counts what it read — `N record overlays, M look files` — so a package's
 text files are known to have been found.
 
-A mod package can also add windows to the game's interface. The `ui_menus` line
-in its `mod.txt` names the text files that describe them. The format is described in
+An addon package can also add windows to the game's interface. The `ui_menus` line
+in its `addon.txt` names the text files that describe them. The format is described in
 [`docs/FLASH-MENU-INJECTION-REFERENCE.md`](docs/FLASH-MENU-INJECTION-REFERENCE.md).
 
 The Mod Manager in the Escape menu is not connected yet. It shows four example
-entries, and its switches do not change any installed mod. Use `tor check` to
+entries, and its switches do not change any installed addon. Use `tor check` to
 list the real packages.
 
+`tor addon` lists the packages and says which are on. `tor addon off <id>`
+turns one off without moving it, and `tor addon on <id>` turns it back on. The
+choice is saved in `addons/default.txt` in OpenHero's settings folder and
+counts from the next start. `tor check` also says when two addons replace the
+same file, and which one wins. Addons used to be called mods: a package whose
+manifest is still named `mod.txt` loads as before.
+
 Removing a file from the folder brings the original back. Co-op players are
-told when their mods differ.
+told when their addons differ.
 
 A saved look — the player's own face or a restyle for an NPC — is an appearance
 record: the shared `Appearance` (a body type and its slots) as text, where

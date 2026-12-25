@@ -10,8 +10,8 @@
 //! A `look` line names a file in its package's `looks/`: an appearance record
 //! (`docs/MODS.md` §4.5) whose text this crate reads and only
 //! `fmt_swtor::appearance` parses, because a slot is the format's business.
-//! Each look file also folds into its package's number, so a mod that only
-//! restyles a face is a mod like any other.
+//! Each look file also folds into its package's number, so an addon that only
+//! restyles a face is an addon like any other.
 
 use crate::overrides::Row;
 use std::fmt;
@@ -187,7 +187,7 @@ impl Value {
 }
 
 /// What a layer asks for. `unset` never reaches a record: it cancels every
-/// earlier write of a path in the plan — a lower mod's as well as its own —
+/// earlier write of a path in the plan — a lower addon's as well as its own —
 /// so the base shows through (§4.2).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
@@ -218,7 +218,7 @@ pub struct Stmt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
     /// The package folder the line was read from: its `looks/` sits beside
-    /// that `records/`, and two mods may each own a file of the same name.
+    /// that `records/`, and two addons may each own a file of the same name.
     pub package: PathBuf,
     pub line: usize,
     /// The file's name inside `looks/`, never a path.
@@ -234,7 +234,7 @@ pub struct Layer {
     pub ops: Vec<Stmt>,
     /// `look` lines, in the order the file writes them.
     pub looks: Vec<Look>,
-    /// `disable`: the record is absent for this mod set.
+    /// `disable`: the record is absent for this addon set.
     pub disabled: bool,
 }
 
@@ -267,6 +267,35 @@ impl Layer {
     }
 }
 
+/// The record fields more than one addon writes, from every layer beside the
+/// id of its addon in load order: `(<record> <path>, winner's id, loser's
+/// id)`. The last to `set` a path wins, as in [`Plan::build`]. An `add` or a
+/// `remove` changes a list beside what others do to it, so it is no conflict.
+pub fn overlaps(layers: &[(String, Layer)]) -> Vec<(String, String, String)> {
+    let mut writers: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+    for (id, layer) in layers {
+        for stmt in &layer.ops {
+            let (Op::Set(path, _) | Op::Unset(path)) = &stmt.op else {
+                continue;
+            };
+            let ids = writers
+                .entry(format!("{} {path}", layer.record))
+                .or_default();
+            ids.retain(|i| i != id);
+            ids.push(id);
+        }
+    }
+    let mut out = vec![];
+    for (target, ids) in writers {
+        if let Some((winner, losers)) = ids.split_last() {
+            for loser in losers {
+                out.push((target.clone(), winner.to_string(), loser.to_string()));
+            }
+        }
+    }
+    out
+}
+
 /// Something to tell the player, and where: `line` 0 is the whole file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -283,7 +312,7 @@ pub struct Parsed {
 }
 
 /// Reads one overlay file. A line that cannot be read is reported and
-/// skipped: one broken line must not cost the player the mod (§4.3).
+/// skipped: one broken line must not cost the player the addon (§4.3).
 pub fn parse(file: &Path, text: &str) -> Parsed {
     let mut problems = vec![];
     let mut record: Option<String> = None;
@@ -413,7 +442,7 @@ pub fn parse(file: &Path, text: &str) -> Parsed {
 }
 
 /// A `look` line names one file inside the package's own `looks/`: a bare
-/// name, not a path, so a mod cannot reach a file outside its own folder.
+/// name, not a path, so an addon cannot reach a file outside its own folder.
 fn look_file(name: &str) -> Result<String, String> {
     if name.is_empty() {
         return Err("`look` needs the name of a file in `looks/`".into());
@@ -440,7 +469,7 @@ fn txt_files(dir: &Path) -> Vec<PathBuf> {
 
 /// A package's `records/`, read in one pass: a [`Parsed`] per file, and the
 /// rows that fold into its package's number beside its `files/`
-/// (`overrides::scan`). A mod that only changes records is then a mod like
+/// (`overrides::scan`). An addon that only changes records is then an addon like
 /// any other instead of reading as the stock game.
 #[derive(Debug, Default)]
 pub struct Scan {
@@ -500,7 +529,7 @@ pub fn looks(dir: &Path) -> LookScan {
         let name = file.file_name().unwrap_or(file.as_os_str());
         let name = name.to_string_lossy().into_owned();
         // An unreadable look still says a file is there, with no contents to
-        // tell apart: the mod differs from one without the file at all.
+        // tell apart: the addon differs from one without the file at all.
         let (len, checksum) = match &text {
             Ok(text) => (text.len() as u32, crate::overrides::fnv32(text.as_bytes())),
             Err(_) => (0, crate::overrides::fnv32(&[])),
@@ -890,8 +919,8 @@ set ablRange 0.4
         assert_eq!(plan.apply(&mut record), []);
         assert_eq!(record.get_str("cooldown"), Some(&Value::Int(9000)));
 
-        // `unset` in the last layer cancels the lower mod's write too: the
-        // path goes back to the base, not to the earlier mod.
+        // `unset` in the last layer cancels the lower addon's write too: the
+        // path goes back to the base, not to the earlier addon.
         let three = layer("record abl.one\nunset cooldown\n");
         let (plan, _) = Plan::build("abl.one", &[&one, &two, &three], &base);
         assert!(plan.ops.is_empty());
@@ -946,11 +975,11 @@ set ablRange 0.4
         assert_eq!(number(&dir), None, "only .txt is an overlay");
         std::fs::write(dir.join("a.txt"), "record abl.a\nset cooldown 1\n").unwrap();
         let one = number(&dir).unwrap();
-        // Another overlay file is another mod.
+        // Another overlay file is another addon.
         std::fs::write(dir.join("b.txt"), "record abl.b\n").unwrap();
         let two = number(&dir).unwrap();
         assert_ne!(one, two);
-        // The same file name with another value is another mod too.
+        // The same file name with another value is another addon too.
         std::fs::write(dir.join("b.txt"), "record abl.b\nset cooldown 2\n").unwrap();
         assert_ne!(two, number(&dir).unwrap());
         // Written back as it was, the number comes back.

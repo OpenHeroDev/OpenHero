@@ -1,4 +1,4 @@
-//! The mod folder, after KOTOR's `Override`: loose files that replace the
+//! The addon folder, after KOTOR's `Override`: loose files that replace the
 //! game's own. Three ways to name what a file replaces, tried in order:
 //!
 //! 1. **By hash:** a file named by the 16 hex digits of a name hash, with
@@ -12,13 +12,15 @@
 //!    name ends that way; otherwise it is reported and ignored. Flat
 //!    matching needs a loaded hash dictionary.
 //!
-//! A folder in there with a `mod.txt` is a package (`package`): only its
+//! A folder in there with an `addon.txt` is a package (`package`): only its
 //! `files/` holds replacements, and each package's files are folded into a
-//! number of their own, so co-op can name the mod that differs.
+//! number of their own, so co-op can name the addon that differs. Packages
+//! apply in load order and loose files last, so the last one to replace a
+//! file wins; one that is off or left out replaces nothing.
 //!
 //! A bare `records/` or `looks/` at the folder's own root is a package's
-//! business, not the game's: those folders are skipped there, so a mod
-//! missing its `mod.txt` does not add a made-up game file.
+//! business, not the game's: those folders are skipped there, so an addon
+//! missing its manifest does not add a made-up game file.
 //!
 //! The folder belongs to OpenHero, not to the game: `OPENHERO_OVERRIDE`,
 //! else the platform's data folder (`%APPDATA%\OpenHero\override`,
@@ -26,6 +28,7 @@
 //! `~/.local/share/OpenHero/override`). Files are read from disk when
 //! asked for; nothing is copied.
 
+use crate::package::Package;
 use crate::{Notice, hash};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +38,7 @@ use std::path::{Path, PathBuf};
 pub struct Loose {
     pub path: PathBuf,
     pub size: u32,
-    /// FNV-1a of the contents, so caches and co-op peers see a changed mod.
+    /// FNV-1a of the contents, so caches and co-op peers see a changed addon.
     pub checksum: u32,
 }
 
@@ -61,6 +64,11 @@ pub fn default_dir() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("OPENHERO_OVERRIDE") {
         return Some(PathBuf::from(p));
     }
+    Some(data_dir()?.join("override"))
+}
+
+/// OpenHero's own folder in the platform's data folder.
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
@@ -70,7 +78,7 @@ pub fn default_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     };
-    base.map(|b| b.join("OpenHero").join("override"))
+    base.map(|b| b.join("OpenHero"))
 }
 
 pub(crate) fn fnv32(bytes: &[u8]) -> u32 {
@@ -81,7 +89,7 @@ pub(crate) fn fnv32(bytes: &[u8]) -> u32 {
 
 /// Every file, with its path relative to the folder its names are measured
 /// from. A package (`package::is_package`) is walked for its `files/` only:
-/// the rest of it is mod data, not game files.
+/// the rest of it is addon data, not game files.
 fn walk(
     dir: &Path,
     base: &Path,
@@ -93,8 +101,8 @@ fn walk(
     };
     let mut entries: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
-    // The mod folder's own root, not a package's `files/`: the folders of a
-    // mod's own data live there and are never game paths.
+    // The addon folder's own root, not a package's `files/`: the folders of a
+    // addon's own data live there and are never game paths.
     let at_root = dir == base && owner.is_none();
     for p in entries {
         let hidden = p
@@ -115,7 +123,7 @@ fn walk(
                     Some("records" | "looks")
                 )
             {
-                // A mod's own folders, read by `overlay`, not files it
+                // An addon's own folders, read by `overlay`, not files it
                 // replaces: only the game's tree is a replacement.
             } else {
                 walk(&p, base, owner, out)
@@ -181,13 +189,13 @@ fn hash_name(p: &Path) -> Option<u64> {
         .flatten()
 }
 
-/// What a scan of the mod folder found.
+/// What a scan of the addon folder found.
 #[derive(Debug, Default)]
 pub struct Scan {
     /// Every file replaced or added, by the hash it replaces.
     pub files: HashMap<u64, Loose>,
     /// Each package's own `files/`: the rows it won, to fold with its
-    /// `records/` into one number, so co-op can name the mods that differ
+    /// `records/` into one number, so co-op can name the addons that differ
     /// instead of only saying the sets do. Sorted.
     pub packages: Vec<(PathBuf, Vec<Row>)>,
     /// The same for loose files directly in the folder: the anonymous edit
@@ -197,12 +205,30 @@ pub struct Scan {
     pub notices: Vec<Notice>,
 }
 
-/// Scans `dir`: what each file replaces, what each package changes, and
-/// anything to tell the player. A folder that doesn't exist is no mods,
-/// not an error.
-pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, Box<str>, S>) -> Scan {
+/// Scans `dir`: what each file replaces, what each of `loading` (the packages
+/// to play with, in load order) changes, and anything to tell the player. A
+/// folder that doesn't exist is no addons, not an error.
+pub fn scan<S: std::hash::BuildHasher>(
+    dir: &Path,
+    names: &HashMap<u64, Box<str>, S>,
+    loading: &[Package],
+) -> Scan {
     let mut files = vec![];
     walk(dir, dir, None, &mut files);
+    // Packages in their load order, then the loose files, over everything.
+    let rank = |owner: &Option<PathBuf>| match owner {
+        Some(p) => loading.iter().position(|l| &l.dir == p),
+        None => Some(loading.len()),
+    };
+    // A package nested deeper than the folder's root is none (`package::scan`):
+    // its files are loose ones.
+    for (_, _, owner) in &mut files {
+        if owner.as_ref().is_some_and(|p| p.parent() != Some(dir)) {
+            *owner = None;
+        }
+    }
+    files.retain(|(_, _, owner)| rank(owner).is_some());
+    files.sort_by_key(|(_, _, owner)| rank(owner));
     if files.is_empty() {
         return Scan::default();
     }
@@ -221,6 +247,8 @@ pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, Box<str>
     let mut map = HashMap::new();
     // Who won each hash: a package, or the folder's own loose files.
     let mut winner: HashMap<u64, Option<PathBuf>> = HashMap::new();
+    // Each file a package replaced and something later replaced again.
+    let mut beaten: Vec<(u64, PathBuf)> = vec![];
     let mut notices = vec![];
     for (f, rel, owner) in files {
         let flat = rel.components().count() == 1;
@@ -256,8 +284,9 @@ pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, Box<str>
         let Ok(bytes) = std::fs::read(&f) else {
             continue;
         };
-        // An exact (nested or hash) file beats a flat one for the same target.
-        if flat && map.contains_key(&h) {
+        // Of one package's own files (or the loose ones), an exact (nested
+        // or hash) file beats a flat one for the same target.
+        if flat && winner.get(&h) == Some(&owner) {
             continue;
         }
         map.insert(
@@ -268,8 +297,27 @@ pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, Box<str>
                 checksum: fnv32(&bytes),
             },
         );
-        winner.insert(h, owner);
+        if let Some(Some(before)) = winner.insert(h, owner.clone())
+            && owner.as_ref() != Some(&before)
+        {
+            beaten.push((h, before));
+        }
     }
+    let id_of = |owner: Option<&PathBuf>| {
+        loading
+            .iter()
+            .find(|p| Some(&p.dir) == owner)
+            .map_or(LOCAL, Package::id)
+            .to_string()
+    };
+    let replaced = beaten.into_iter().map(|(h, loser)| {
+        let name = names
+            .get(&h)
+            .map_or_else(|| format!("{h:016x}"), |n| n.to_string());
+        let winner = winner.get(&h).and_then(Option::as_ref);
+        (name, id_of(winner), id_of(Some(&loser)))
+    });
+    notices.extend(conflicts(replaced));
     // Per owner, over the files it actually won: a flat file that lost to an
     // exact one is not part of what its package changes.
     let mut rows: std::collections::BTreeMap<Option<PathBuf>, Vec<Row>> = Default::default();
@@ -295,7 +343,33 @@ pub fn scan<S: std::hash::BuildHasher>(dir: &Path, names: &HashMap<u64, Box<str>
     }
 }
 
-/// One number for the whole mod set, for the manifest and co-op checks.
+/// What the loose files at the folder's own root are called beside the
+/// packages' ids.
+pub const LOCAL: &str = "_local";
+
+/// One notice for each pair of addons that change the same things, from each
+/// `(thing, winner's id, loser's id)`: a texture pack over another may share
+/// thousands of files with it.
+pub(crate) fn conflicts(found: impl Iterator<Item = (String, String, String)>) -> Vec<Notice> {
+    let mut pairs: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+    for (target, winner, loser) in found {
+        pairs.entry((winner, loser)).or_default().push(target);
+    }
+    pairs
+        .into_iter()
+        .map(|((winner, loser), mut targets)| {
+            targets.sort();
+            targets.dedup();
+            Notice::PackageConflict {
+                targets,
+                winner,
+                loser,
+            }
+        })
+        .collect()
+}
+
+/// One number for the whole addon set, for the manifest and co-op checks.
 pub fn fingerprint(map: &HashMap<u64, Loose>) -> u64 {
     let mut rows: Vec<_> = map.iter().map(|(h, l)| (*h, l.size, l.checksum)).collect();
     rows.sort();

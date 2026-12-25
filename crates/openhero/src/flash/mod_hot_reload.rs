@@ -133,11 +133,13 @@ impl ModHotReloadState {
         );
     }
 
-    /// Scans `mods_dir` packages for `ui_menus` (`.menu.txt`), `scripts/*.lua`,
+    /// Scans the `mods_dir` packages that are on for `ui_menus` (`.menu.txt`), `scripts/*.lua`,
     /// and `files/*.swf` / `files/*.gfx` assets.
     pub(crate) fn discover_mod_packages(&mut self, mods_dir: &Path) {
-        let (packages, _notices) = tor_vfs::package::scan(mods_dir);
-        for pkg in packages {
+        let profile = tor_vfs::profile::default_path()
+            .map(|p| tor_vfs::profile::Profile::load(&p).0)
+            .unwrap_or_default();
+        for pkg in tor_vfs::package::scan(mods_dir, &profile).packages {
             for rel_menu in &pkg.manifest.ui_menus {
                 let path = pkg.dir.join(rel_menu);
                 if path.is_file() {
@@ -504,7 +506,7 @@ mod tests {
         std::fs::create_dir_all(pkg.join("scripts")).unwrap();
         std::fs::create_dir_all(pkg.join("files/nested")).unwrap();
         std::fs::write(
-            pkg.join("mod.txt"),
+            pkg.join("addon.txt"),
             "id dps-mod\nui_menus = [\"ui/dps_meter.menu.txt\"]\n",
         )
         .unwrap();

@@ -1,9 +1,10 @@
-//! Mod packages: a folder of the override folder with a `mod.txt`
-//! (`docs/MODS.md`).
+//! Addon packages: a folder of the override folder with an `addon.txt`
+//! (`docs/MODS.md`). Addons were called mods, and a package that still has
+//! the old `mod.txt` loads the same.
 //!
 //! The folder on its own only substitutes files (`overrides`). A manifest
-//! says what the mod is, so a half-written one is reported instead of
-//! silently half-applied, and two mods that touch one file have a stated
+//! says what the addon is, so a half-written one is reported instead of
+//! silently half-applied, and two addons that touch one file have a stated
 //! order instead of whichever the file system hands over first.
 //!
 //! Reading follows the project's other text formats: one `key value` per
@@ -15,18 +16,31 @@
 //! `data/` is described in `docs/MODS.md` and nothing applies it yet.
 
 use crate::Notice;
+use crate::profile::Profile;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The file that makes a folder a package.
-pub const MANIFEST: &str = "mod.txt";
+pub const MANIFEST: &str = "addon.txt";
 
-/// Whether `dir` is a mod package.
-pub fn is_package(dir: &Path) -> bool {
-    dir.join(MANIFEST).is_file()
+/// The manifest's name from when addons were called mods. Read when a folder
+/// has no [`MANIFEST`].
+pub const OLD_MANIFEST: &str = "mod.txt";
+
+/// The manifest of the package in `dir`, if it is one.
+pub fn manifest_path(dir: &Path) -> Option<PathBuf> {
+    [MANIFEST, OLD_MANIFEST]
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
 }
 
-/// Whether a mod can make two players' simulations differ.
+/// Whether `dir` is an addon package.
+pub fn is_package(dir: &Path) -> bool {
+    manifest_path(dir).is_some()
+}
+
+/// Whether an addon can make two players' simulations differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Affects {
     /// Textures, meshes, sounds: never changes what the sim does.
@@ -36,7 +50,7 @@ pub enum Affects {
     Sim,
 }
 
-/// A package's `mod.txt`, read.
+/// A package's manifest, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     pub id: String,
@@ -49,7 +63,7 @@ pub struct Manifest {
     pub requires: Vec<String>,
     /// Ids this package loads after. Ordering only: not a requirement.
     pub after: Vec<String>,
-    /// Relative paths to `.menu.txt` UI definitions declared by this mod.
+    /// Relative paths to `.menu.txt` UI definitions declared by this addon.
     pub ui_menus: Vec<String>,
 }
 
@@ -81,10 +95,10 @@ impl std::fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// Reads a `mod.txt`:
+/// Reads an `addon.txt`:
 ///
 /// ```text
-/// # sith-tuning/mod.txt
+/// # sith-tuning/addon.txt
 /// id sith-tuning
 /// name Sith Tuning
 /// version 0.3
@@ -258,13 +272,13 @@ fn id_problem(id: &str) -> Option<String> {
     None
 }
 
-/// A package found in the mod folder.
+/// A package found in the addon folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     pub dir: PathBuf,
     pub manifest: Manifest,
     /// What this package's own `files/` replace and `records/` say, folded
-    /// into one number, so a mod can be recognised on its own: co-op names
+    /// into one number, so an addon can be recognised on its own: co-op names
     /// the ids that differ instead of only saying the sets do. 0 only when
     /// the package changes nothing.
     pub fingerprint: u64,
@@ -276,8 +290,8 @@ impl Package {
     }
 }
 
-/// Which mods differ between two players: the ids whose fingerprint is not
-/// the same on both sides, including a mod only one of them has. Sorted, so
+/// Which addons differ between two players: the ids whose fingerprint is not
+/// the same on both sides, including an addon only one of them has. Sorted, so
 /// both read the same list.
 pub fn differing(a: &[(&str, u64)], b: &[(&str, u64)]) -> Vec<String> {
     let of = |list: &[(&str, u64)], id: &str| list.iter().find(|(i, _)| *i == id).map(|(_, f)| *f);
@@ -292,28 +306,49 @@ pub fn differing(a: &[(&str, u64)], b: &[(&str, u64)]) -> Vec<String> {
         .collect()
 }
 
-/// Reads every package directly under `dir`, in load order, and what is
-/// wrong with them. A folder nested deeper is not a package: it is a loose
-/// file's path, as before (`overrides`). Problems are `Notice`s and a broken
-/// package is simply left out; the game still runs.
-pub fn scan(dir: &Path) -> (Vec<Package>, Vec<Notice>) {
+/// What a scan of the override folder's packages found.
+#[derive(Debug, Default)]
+pub struct Scan {
+    /// The packages to play with, in load order.
+    pub packages: Vec<Package>,
+    /// The ones the player has turned off, by folder name. Nothing of theirs
+    /// is used, and nothing is said about what may be wrong with them.
+    pub off: Vec<Package>,
+    /// Anything to tell the player. Never fatal.
+    pub notices: Vec<Notice>,
+}
+
+/// Reads every package directly under `dir`: those `profile` has on, in load
+/// order, those it has off, and what is wrong with them. A folder nested
+/// deeper is not a package: it is a loose file's path, as before
+/// (`overrides`). Problems are `Notice`s and a broken package is simply left
+/// out; the game still runs.
+pub fn scan(dir: &Path, profile: &Profile) -> Scan {
     let mut notices = vec![];
     let mut found: Vec<Package> = vec![];
+    let mut off: Vec<Package> = vec![];
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return (found, notices);
+        return Scan::default();
     };
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     for path in entries {
-        if !path.is_dir() || !is_package(&path) {
+        if !path.is_dir() {
             continue;
         }
-        let manifest = match std::fs::read_to_string(path.join(MANIFEST)) {
+        let Some(manifest_file) = manifest_path(&path) else {
+            continue;
+        };
+        let file = manifest_file
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let manifest = match std::fs::read_to_string(&manifest_file) {
             Ok(text) => match parse(&text) {
                 Ok(m) => m,
                 Err(e) => {
                     notices.push(Notice::PackageBroken {
                         dir: path.clone(),
+                        file,
                         line: e.line,
                         message: e.message,
                     });
@@ -323,14 +358,23 @@ pub fn scan(dir: &Path) -> (Vec<Package>, Vec<Notice>) {
             Err(e) => {
                 notices.push(Notice::PackageBroken {
                     dir: path.clone(),
+                    file,
                     line: 0,
-                    message: format!("{MANIFEST}: {e}"),
+                    message: format!("cannot be read ({e})"),
                 });
                 continue;
             }
         };
+        if !profile.is_on(&manifest.id) {
+            off.push(Package {
+                dir: path,
+                manifest,
+                fingerprint: 0,
+            });
+            continue;
+        }
         // The folder may be renamed; the id is the identity, so a mismatch
-        // is worth saying and not worth breaking the mod over.
+        // is worth saying and not worth breaking the addon over.
         if let Some(folder) = path.file_name().map(|n| n.to_string_lossy().into_owned())
             && folder != manifest.id
         {
@@ -363,29 +407,46 @@ pub fn scan(dir: &Path) -> (Vec<Package>, Vec<Notice>) {
         }
     }
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let kept: Vec<Package> = found
+    let mut kept: Vec<Package> = found
         .into_iter()
         .filter(|p| seen.insert(p.id().to_string()))
         .collect();
-    // What is present, for `requires`. A package left out for a duplicate id
-    // still counts, so one mod's absence does not cascade by accident.
-    let present: BTreeSet<String> = by_id.keys().cloned().collect();
+    // What is in the folder at all, on or off: a needed addon that is not
+    // here is a different thing to fix from one that is turned off.
+    let present: BTreeSet<String> = by_id
+        .into_keys()
+        .chain(off.iter().map(|p| p.id().to_string()))
+        .collect();
+    // Leaving one out may leave out what needs it in turn, so go round until
+    // everything left has what it needs.
+    loop {
+        let loading: BTreeSet<String> = kept.iter().map(|p| p.id().to_string()).collect();
+        let before = kept.len();
+        kept.retain(|p| {
+            let (inactive, missing): (Vec<String>, Vec<String>) = p
+                .manifest
+                .requires
+                .iter()
+                .filter(|r| !loading.contains(*r))
+                .cloned()
+                .partition(|r| present.contains(r));
+            let id = p.id().to_string();
+            if !missing.is_empty() {
+                notices.push(Notice::PackageMissingRequires { id, missing });
+                return false;
+            }
+            if !inactive.is_empty() {
+                notices.push(Notice::PackageRequiresInactive { id, inactive });
+                return false;
+            }
+            true
+        });
+        if kept.len() == before {
+            break;
+        }
+    }
     let mut enabled: Vec<Package> = vec![];
     for p in kept {
-        let missing: Vec<String> = p
-            .manifest
-            .requires
-            .iter()
-            .filter(|r| !present.contains(*r))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            notices.push(Notice::PackageMissingRequires {
-                id: p.id().to_string(),
-                missing,
-            });
-            continue;
-        }
         if p.manifest.affects == Affects::Cosmetic && p.manifest.carries_sim(&p.dir) {
             notices.push(Notice::PackageCosmeticButSim {
                 id: p.id().to_string(),
@@ -393,8 +454,12 @@ pub fn scan(dir: &Path) -> (Vec<Package>, Vec<Notice>) {
         }
         enabled.push(p);
     }
-    let ordered = order(enabled, &mut notices);
-    (ordered, notices)
+    let packages = order(enabled, &mut notices);
+    Scan {
+        packages,
+        off,
+        notices,
+    }
 }
 
 /// The load order: `after` edges first, then what is unrelated by `id`
@@ -448,8 +513,15 @@ fn order(mut packages: Vec<Package>, notices: &mut Vec<Notice>) -> Vec<Package> 
 mod tests {
     use super::*;
 
+    /// Every package of a folder nobody has turned anything off in.
+    fn scan(dir: &Path) -> (Vec<Package>, Vec<Notice>) {
+        let found = super::scan(dir, &Profile::default());
+        assert!(found.off.is_empty());
+        (found.packages, found.notices)
+    }
+
     const TUNING: &str = "\
-# a mod, as a player would write one
+# an addon, as a player would write one
 id sith-tuning
 name Sith Tuning
 version 0.3
@@ -590,6 +662,67 @@ after core-hud
             n,
             Notice::PackageMissingRequires { id, missing } if id == "needy" && missing == &["not-here"]
         )));
+    }
+
+    #[test]
+    fn the_old_manifest_name_still_loads() {
+        let d = crate::tests::tempdir::Dir::new();
+        for (dir, file, text) in [
+            ("old", OLD_MANIFEST, "id old\n"),
+            // Both, as an addon that loads in older versions too has.
+            ("both", MANIFEST, "id both\nname New\n"),
+            ("both", OLD_MANIFEST, "id both\nname Old\n"),
+        ] {
+            std::fs::create_dir_all(d.0.join(dir)).unwrap();
+            std::fs::write(d.0.join(dir).join(file), text).unwrap();
+        }
+        let (packages, notices) = scan(&d.0);
+        let names: Vec<&str> = packages.iter().map(|p| p.manifest.name.as_str()).collect();
+        assert_eq!(names, ["New", "old"], "the new name is the one read");
+        assert!(notices.is_empty(), "{notices:?}");
+        // A problem names the file it is in.
+        std::fs::write(d.0.join("old").join(OLD_MANIFEST), "id old\nspeed 1\n").unwrap();
+        assert!(scan(&d.0).1[0].describe().contains("mod.txt, line 2"));
+    }
+
+    #[test]
+    fn an_addon_turned_off_takes_what_needs_it_with_it() {
+        let d = crate::tests::tempdir::Dir::new();
+        folder(&d.0, "base", "id base\n");
+        folder(&d.0, "middle", "id middle\nrequires base\n");
+        folder(&d.0, "top", "id top\nrequires middle\n");
+        folder(&d.0, "alone", "id alone\nafter base\n");
+        let ids =
+            |list: &[Package]| -> Vec<String> { list.iter().map(|p| p.id().to_string()).collect() };
+        let mut profile = Profile::default();
+        let found = super::scan(&d.0, &profile);
+        assert_eq!(ids(&found.packages), ["base", "alone", "middle", "top"]);
+        assert!(found.notices.is_empty());
+
+        profile.set("base", false);
+        let found = super::scan(&d.0, &profile);
+        assert_eq!(ids(&found.packages), ["alone"], "`after` needs nothing");
+        assert_eq!(ids(&found.off), ["base"]);
+        let said: Vec<(&str, &[String])> = found
+            .notices
+            .iter()
+            .filter_map(|n| match n {
+                Notice::PackageRequiresInactive { id, inactive } => {
+                    Some((id.as_str(), inactive.as_slice()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("middle", &["base".to_string()][..]),
+                ("top", &["middle".to_string()][..])
+            ]
+        );
+
+        profile.set("base", true);
+        assert_eq!(super::scan(&d.0, &profile).packages.len(), 4);
     }
 
     #[test]

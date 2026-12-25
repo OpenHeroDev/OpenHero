@@ -147,7 +147,7 @@ Not a priority, but keep the UI and bars shaped so it can be added.
 - Build the HUD with this in mind: element positions as data (anchor,
   offset, scale), not code, so an import is a file, as profiles are.
 
-## 6. Mods: the override folder
+## 6. Addons: the override folder
 
 Loose files in OpenHero's own override folder win over every archive
 (`tor_vfs::overrides`; the folder and naming rules are in the README).
@@ -156,19 +156,19 @@ Loose files in OpenHero's own override folder win over every archive
 - Flat files (KOTOR style) are matched by file name only when exactly one
   game file has that name; nested paths and hash names are exact. Problems
   are `Notice`s, shown by `tor check`, never fatal.
-- Mods enter the manifest (`override` line), so caches rebuild and co-op
-  peers can be told their mods differ before the sim could diverge.
-- `Install::rescan_overrides` reads the folder again, for an in-game mod
+- Addons enter the manifest (`override` line), so caches rebuild and co-op
+  peers can be told their addons differ before the sim could diverge.
+- `Install::rescan_overrides` reads the folder again, for an in-game addon
   list or reloading while modding.
 
-**The design rule: mods are packages; the folder is storage.** A directory
-in the override folder with a `mod.txt` is one mod. The manifest is read today
+**The design rule: addons are packages; the folder is storage.** A directory
+in the override folder with an `addon.txt` is one addon. The manifest is read today
 (`tor_vfs::package`); record overlays are read and merged into a plan
 (`tor_vfs::overlay`) but nothing hands them a record yet; `data/` patches are
 still design. The whole format is in [`docs/MODS.md`](MODS.md):
 
 - **A package says what it is** (`id`, `version`, whether it can change the
-  sim, what it needs, what it loads after). Two mods that touch one file are
+  sim, what it needs, what it loads after). Two addons that touch one file are
   then reported with a winner and a loser, in a fixed order — never ordered
   by the file system, which would make the same folder play differently
   twice. A loose file at the folder's root stays an anonymous edit and wins
@@ -181,10 +181,10 @@ still design. The whole format is in [`docs/MODS.md`](MODS.md):
   §2 looks things up (`abl.*`, `npp.*`), applied when that record is read
   and guarded against the values the overlay was written for — a mismatch is
   skipped and reported, not applied. A new record, or a new rule, is still
-  engine Rust; the mod supplies the values it is tuned with, and an extra is
+  engine Rust; the addon supplies the values it is tuned with, and an extra is
   switched on by an option (`sim::Rules`), as §7 does.
-- **Each package is fingerprinted on its own**, so co-op names the mod that
-  differs instead of only saying the sets differ, and a mod that declares it
+- **Each package is fingerprinted on its own**, so co-op names the addon that
+  differs instead of only saying the sets differ, and an addon that declares it
   can change the sim is called out before play.
 - **Extras are built this way first** (§0: anything beyond the original's
   features). A feature added later ships as a package, so it is both a
