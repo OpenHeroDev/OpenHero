@@ -287,18 +287,29 @@ pub(crate) fn set_require_class_trainer_in(dir: &std::path::Path, enabled: bool)
     );
 }
 
+/// The saved Require Class Trainer choice, once it has been read or set.
+static REQUIRE_TRAINER: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
 /// Returns whether the opt-in Require Class Trainer option is enabled.
 /// Defaults to `false` (auto-grant abilities on level-up).
 pub(crate) fn require_class_trainer() -> bool {
     if let Ok(v) = std::env::var("OPENHERO_REQUIRE_TRAINER") {
         return v == "1" || v.eq_ignore_ascii_case("true");
     }
-    input::settings_dir().is_some_and(|d| require_class_trainer_in(&d))
+    // The interface asks every frame, so the file is read once.
+    let Ok(mut saved) = REQUIRE_TRAINER.lock() else {
+        return false;
+    };
+    *saved
+        .get_or_insert_with(|| input::settings_dir().is_some_and(|d| require_class_trainer_in(&d)))
 }
 
 /// Persists the opt-in Require Class Trainer option toggle.
 #[allow(dead_code)]
 pub(crate) fn set_require_class_trainer(enabled: bool) {
+    if let Ok(mut saved) = REQUIRE_TRAINER.lock() {
+        *saved = Some(enabled);
+    }
     if let Some(dir) = input::settings_dir() {
         set_require_class_trainer_in(&dir, enabled);
     }
