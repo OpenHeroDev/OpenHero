@@ -42,6 +42,10 @@ the window and audio libraries are not installed, saying so. `scripts/windows-bu
 cross-compiles Windows builds locally, and `scripts/openhero-ctl.py` /
 `scripts/ui-usability-test.py` drive automated control-socket and UI checks.
 
+`scripts/convert-saber-part.py` turns a 3D-print lightsaber part into a light,
+textured model whose colours can be chosen in the game. It needs Blender's
+Python module (`pip install bpy`).
+
 ## The `tor` command
 
 `check` reads every archive's file table and reports patches, unknown
