@@ -43,6 +43,13 @@ BORE_DEPTH = 30.0
 # inside the simplified one (mm).
 BAKE_OUTSIDE = 0.9
 BAKE_REACH = 5.0
+# How much shape to keep. Ring grooves narrower than `groove` (mm) are left to
+# the textures, and the outline may stray by `tolerance` (mm).
+DETAIL = {
+    "high": {"segments": 32, "texture_size": 1024, "groove": 0.0, "tolerance": 0.12},
+    # Closer to SWTOR's own hilts: about 1,200 triangles for a whole hilt.
+    "low": {"segments": 32, "texture_size": 512, "groove": 5.0, "tolerance": 0.12},
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -59,9 +66,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--trim-bottom", type=float, default=0.0, help="the same at the other end")
     parser.add_argument("--accent-depth", type=float, default=0.5,
                         help="how far below the outer surface an accent starts (mm)")
-    parser.add_argument("--segments", type=int, default=32, help="sides around the hilt")
-    parser.add_argument("--texture-size", type=int, default=1024)
+    parser.add_argument("--detail", choices=DETAIL, default="high",
+                        help="low draws narrow grooves in the textures instead of the shape, "
+                             "closer to SWTOR's own hilts (default: high)")
+    parser.add_argument("--segments", type=int, help="sides around the hilt (default: from --detail)")
+    parser.add_argument("--texture-size", type=int, help="pixels (default: from --detail)")
     args = parser.parse_args()
+    detail = DETAIL[args.detail]
+    args.groove, args.tolerance = detail["groove"], detail["tolerance"]
+    args.segments = detail["segments"] if args.segments is None else args.segments
+    args.texture_size = detail["texture_size"] if args.texture_size is None else args.texture_size
     if args.trim_top is None:
         args.trim_top = LOCKING_TAB if args.kind == "pommel" else 0.0
     if args.segments < 3:
@@ -123,7 +137,25 @@ def simplify(points, tolerance):
     return simplify(points[: split + 1], tolerance)[:-1] + simplify(points[split:], tolerance)
 
 
-def measure_outline(part, length, step=0.2, rays=72):
+def fill_grooves(outline, width):
+    """Raises dips narrower than `width` to the level of their edges."""
+    if width <= 0:
+        return outline
+    step = (outline[-1][1] - outline[0][1]) / (len(outline) - 1)
+    reach = max(round(width / step / 2), 1)
+
+    def spread(values, pick):
+        return [pick(values[max(i - reach, 0): i + reach + 1]) for i in range(len(values))]
+
+    # Widening every ridge and then narrowing it again closes the gaps between.
+    # The empty space past each end keeps bevelled ends as they are.
+    beyond = [0.0] * reach
+    # A groove deeper than baking can reach has to stay in the shape.
+    filled = spread(spread(beyond + [r for r, _ in outline] + beyond, max), min)[reach:-reach]
+    return [(f if f - r < BAKE_REACH - 0.5 else r, z) for f, (r, z) in zip(filled, outline)]
+
+
+def measure_outline(part, length, groove, tolerance, step=0.2, rays=72):
     """The part's usual radius at each height, and how much sticks out past it."""
     tree = BVHTree.FromObject(part, bpy.context.evaluated_depsgraph_get())
     start = max(part.dimensions) * 2
@@ -149,7 +181,7 @@ def measure_outline(part, length, step=0.2, rays=72):
         outline.append((usual, height))
     if len(outline) < 2:
         sys.exit("No surface found around the axis. Check --axis.")
-    return simplify(outline, 0.12), sticking_out / total
+    return simplify(fill_grooves(outline, groove), tolerance), sticking_out / total
 
 
 def build_round(name, outline, segments):
@@ -315,7 +347,7 @@ def main(args: argparse.Namespace) -> None:
     out = args.out.resolve()
     original, length = load_part(args)
     before = sum(len(p.vertices) - 2 for p in original.data.polygons)
-    outline, sticking_out = measure_outline(original, length)
+    outline, sticking_out = measure_outline(original, length, args.groove, args.tolerance)
     outer = max(r for r, _ in outline)
     if args.kind == "emitter":
         # Turn the open top inward and down, so the player can look into it.
