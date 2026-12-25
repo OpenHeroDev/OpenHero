@@ -459,12 +459,7 @@ fn player_context(
         equipped_items: ids(&ctx.equipped_items),
         inventory_items: ids(&ctx.inventory_items),
         abilities: ids(&ctx.abilities),
-        completed_quests: ctx
-            .log
-            .iter()
-            .filter(|(_, p)| *p == Progress::Done)
-            .map(|(id, _)| id)
-            .collect(),
+        completed_quests: ctx.log.finished().collect(),
         active_quests: ctx
             .log
             .iter()

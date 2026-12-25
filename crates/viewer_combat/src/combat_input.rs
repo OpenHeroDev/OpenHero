@@ -980,14 +980,10 @@ pub fn interact_mailbox(
     let mut stb_cache = std::collections::HashMap::new();
     let now_secs = g.world.now / 1000;
     let mut delivered_any = false;
-    for (quest_id, progress) in g.world.quests.iter() {
-        let (completed, step) = match progress {
-            sim::quests::Progress::Done => (true, 1u32),
-            sim::quests::Progress::At(s) => (false, s.max(1) as u32),
-        };
-        if !completed {
-            continue;
-        }
+    // A mission's mail is filed under step 1 and sent once, the first time
+    // the mission is finished.
+    let step = 1u32;
+    for quest_id in g.world.quests.finished() {
         let mission_fqn = install
             .zip(catalog)
             .and_then(|(inst, cat)| cat.name_by_id(inst, quest_id))

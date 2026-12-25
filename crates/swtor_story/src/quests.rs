@@ -463,7 +463,7 @@ impl Mission {
                 let progress = log.progress(quest);
                 return Some(match n {
                     qst::QUEST_TERM_HELD => i64::from(matches!(progress, Some(Progress::At(_)))),
-                    _ => i64::from(progress == Some(Progress::Done)),
+                    _ => i64::from(log.has_finished(quest)),
                 });
             }
             if let Some(v) = self.starting_value(r) {
@@ -1422,6 +1422,32 @@ impl Missions {
             .as_deref()
     }
 
+    /// Whether the character could be given `quest` now: they don't hold it,
+    /// and have not finished it unless it is repeatable.
+    pub fn can_take(&self, log: &Log, quest: u64) -> bool {
+        match log.progress(quest) {
+            None => true,
+            Some(Progress::At(_)) => false,
+            Some(Progress::Done) => self.get(quest).is_some_and(|m| m.repeatable),
+        }
+    }
+
+    /// Gives the character `quest` at the step a grant puts it at, and
+    /// answers that step. A finished repeatable mission starts again with
+    /// its tasks and choices cleared. `None`, and nothing changes, when they
+    /// can't take it ([`Self::can_take`]).
+    pub fn grant(&self, log: &mut Log, quest: u64) -> Option<i64> {
+        if !self.can_take(log, quest) {
+            return None;
+        }
+        if !log.retake(quest) {
+            log.take(quest);
+        }
+        let step = self.get(quest).map_or(1, Mission::granted_step);
+        log.set_step(quest, step);
+        Some(step)
+    }
+
     /// Take a mission at its first step.
     pub fn take(&self, log: &mut Log, mission: usize) {
         if let Some(m) = self.by_index(mission) {
@@ -1639,16 +1665,9 @@ impl Missions {
                     if !inner.areas.contains(&area_id) {
                         continue;
                     }
-                    let eligible = match log.progress(inner_id) {
-                        None => true,
-                        Some(Progress::Done) => inner.repeatable,
-                        Some(Progress::At(_)) => false,
-                    };
-                    if !eligible {
+                    let Some(mut start_step) = self.grant(log, inner_id) else {
                         continue;
-                    }
-                    log.take(inner_id);
-                    let mut start_step = inner.granted_step();
+                    };
                     if is_entry_step(inner, start_step, false)
                         && let Some(next) = inner.next_step_for_log(start_step, log, None, false)
                     {
@@ -4464,6 +4483,14 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(log.step(ARC), Some(3));
+
+        // Finished, the repeatable flashpoint can be run again: it is held
+        // at its first interior step, not only reported as given.
+        log.finish(ARC);
+        let granted = missions.grant_entered_area_quests(&mut log, ESSELES_AREA);
+        assert_eq!(granted, vec![(ARC, 3)]);
+        assert_eq!(log.step(ARC), Some(3));
+        assert!(log.has_finished(ARC));
     }
 
     #[test]

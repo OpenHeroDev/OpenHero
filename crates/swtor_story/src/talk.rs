@@ -26,6 +26,21 @@ pub fn quests_checked(c: &Conversation) -> Vec<u64> {
     out
 }
 
+/// Every quest whose record says who the conversation can be had with and
+/// what it offers: those it checks ([`quests_checked`]) and those it grants.
+pub fn quests_named(c: &Conversation) -> Vec<u64> {
+    let mut out = quests_checked(c);
+    out.extend(c.nodes.iter().flat_map(|n| n.grants.iter().copied()));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether `quest` is known to be repeatable.
+fn is_repeatable(quest: u64, quests: &HashMap<u64, Quest>) -> bool {
+    quests.get(&quest).is_some_and(|q| q.repeatable)
+}
+
 /// Where the conversation starts for a player of `class` with this quest
 /// log: its quest steps, and the quest variables earlier choices saved
 /// ([`fmt_swtor::cnv::Conversation::start_with`]).
@@ -51,8 +66,16 @@ pub fn start(
                     .unwrap_or_default(),
             ),
             // A finished quest is in the shared state of a quest's last
-            // step, as the game shows it to conversations.
-            sim::quests::Progress::Done => Some(vec![fmt_swtor::qst::FINAL_STATE]),
+            // step, as the game shows it to conversations. One that can be
+            // taken again is also in the state the nodes that grant it test
+            // for [verify: the two together].
+            sim::quests::Progress::Done => {
+                let mut states = vec![fmt_swtor::qst::FINAL_STATE];
+                if is_repeatable(q, quests) {
+                    states.push(fmt_swtor::qst::UNSTARTED_STATE);
+                }
+                Some(states)
+            }
         },
         &value,
     )
@@ -62,7 +85,8 @@ pub fn start(
 /// The missions a conversation would offer this player now: from the start
 /// it opens on ([`start`]), every node reachable through branches this
 /// player could take (condition not false, quest steps holding, class and
-/// gender allowed) that grants a quest they don't hold. A quest granted and
+/// gender allowed) that grants a quest they don't hold, and have not finished
+/// unless `quests` says it is repeatable. A quest granted and
 /// ended on the same node is a reward or a flag, not an offer. How the
 /// game's map knows a mission giver (`QuestNpcGrant`).
 pub fn offers(
@@ -89,6 +113,9 @@ pub fn offers(
     let holds = |q: &fmt_swtor::cnv::QuestCondition| {
         let states = match log.progress(q.quest) {
             None => None,
+            Some(sim::quests::Progress::Done) if is_repeatable(q.quest, quests) => {
+                Some(vec![fmt_swtor::qst::UNSTARTED_STATE])
+            }
             Some(sim::quests::Progress::Done) => Some(vec![]),
             Some(sim::quests::Progress::At(step)) => Some(
                 quests
@@ -114,7 +141,12 @@ pub fn offers(
             continue;
         };
         for q in &node.grants {
-            if log.progress(*q).is_none() && !node.ends.contains(q) && !out.contains(q) {
+            let open = match log.progress(*q) {
+                None => true,
+                Some(sim::quests::Progress::At(_)) => false,
+                Some(sim::quests::Progress::Done) => is_repeatable(*q, quests),
+            };
+            if open && !node.ends.contains(q) && !out.contains(q) {
                 out.push(*q);
             }
         }
@@ -137,8 +169,8 @@ pub fn offers(
 
 /// The value of a quest term the game works out rather than saves
 /// (`fmt_swtor::qst::QUEST_TERM_*`): whether the character holds the quest,
-/// has completed it, or may be given it (neither, and its prerequisite
-/// holds). A conversation start that hands out A New Master asks for its
+/// has ever completed it, or may be given it (not held, not completed
+/// unless it is repeatable, and its prerequisite holds). A conversation start that hands out A New Master asks for its
 /// eligibility, which Slaying the Beast's completion gives; taken as
 /// unknown it opened Overseer Tremel's talk at A New Master for a Sith
 /// Warrior still on Arm Yourself. `None` for a variable the quest declares
@@ -162,9 +194,11 @@ pub fn quest_term(
     let progress = log.progress(quest);
     Some(match n {
         QUEST_TERM_HELD => i64::from(matches!(progress, Some(sim::quests::Progress::At(_)))),
-        QUEST_TERM_COMPLETED => i64::from(progress == Some(sim::quests::Progress::Done)),
+        QUEST_TERM_COMPLETED => i64::from(log.has_finished(quest)),
         _ => {
-            if progress.is_some() {
+            let again = progress == Some(sim::quests::Progress::Done)
+                && record.is_some_and(|q| q.repeatable);
+            if progress.is_some() && !again {
                 0
             } else {
                 let q = record?;
@@ -789,6 +823,19 @@ mod tests {
             "held already"
         );
         assert_eq!(quest_term(term(master, 0x10f), &quests, &log, 0), None);
+        log.finish(master);
+        assert_eq!(quest_term(eligible, &quests, &log, 0), Some(0), "done");
+        if let Some(q) = quests.get_mut(&master) {
+            q.repeatable = true;
+        }
+        assert_eq!(quest_term(eligible, &quests, &log, 0), Some(1), "again");
+        assert!(log.retake(master));
+        assert_eq!(quest_term(eligible, &quests, &log, 0), Some(0), "held");
+        assert_eq!(
+            quest_term(term(master, 2), &quests, &log, 0),
+            Some(1),
+            "completed before still counts"
+        );
     }
 
     use super::*;
@@ -1769,6 +1816,66 @@ mod tests {
             offers(&conv, &quests, &log, "jedi_knight", false).is_empty(),
             "a mission held is no longer offered"
         );
+        log.finish(offered);
+        assert!(
+            offers(&conv, &quests, &log, "jedi_knight", false).is_empty(),
+            "nor a one-time mission finished"
+        );
+        assert_eq!(quests_named(&conv), [offered, instant, barred]);
+        let quests = HashMap::from([(
+            offered,
+            Quest {
+                repeatable: true,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            offers(&conv, &quests, &log, "jedi_knight", false),
+            [offered],
+            "a repeatable one is offered again"
+        );
+    }
+
+    #[test]
+    fn a_finished_repeatable_mission_opens_on_the_node_that_grants_it() {
+        const DAILY: u64 = 0xe000_0000_0000_0001;
+        let mut give = Node {
+            id: 1,
+            grants: vec![DAILY],
+            ..Default::default()
+        };
+        give.quests = vec![QuestCondition {
+            quest: DAILY,
+            steps: vec![fmt_swtor::qst::UNSTARTED_STATE],
+            ..Default::default()
+        }];
+        let greet = Node {
+            id: 2,
+            plain_start: true,
+            line: Some((String::new(), 1)),
+            ..Default::default()
+        };
+        let conv = Conversation {
+            nodes: vec![give, greet],
+            root: vec![1, 2],
+            ..Default::default()
+        };
+        let mut log = sim::quests::Log::default();
+        log.take(DAILY);
+        log.finish(DAILY);
+        for (repeatable, opens_on) in [(false, 2), (true, 1)] {
+            let quests = HashMap::from([(
+                DAILY,
+                Quest {
+                    repeatable,
+                    ..Default::default()
+                },
+            )]);
+            assert_eq!(
+                start(&conv, &quests, &log, "jedi_knight", false),
+                Some(opens_on)
+            );
+        }
     }
 
     fn talk() -> Conversation {

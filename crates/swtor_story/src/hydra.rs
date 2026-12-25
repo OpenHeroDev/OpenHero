@@ -1032,7 +1032,7 @@ pub fn quest_value(t: &Term, log: &sim::quests::Log) -> Option<i64> {
     let progress = log.progress(quest);
     Some(match var.to_ascii_lowercase().as_str() {
         "is_on_quest" => i64::from(matches!(progress, Some(sim::quests::Progress::At(_)))),
-        "has_completed_quest" => i64::from(progress == Some(sim::quests::Progress::Done)),
+        "has_completed_quest" => i64::from(log.has_finished(quest)),
         "is_eligible_for_quest" => return None,
         _ => log.variable(quest, id).unwrap_or(0),
     })

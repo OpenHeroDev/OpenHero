@@ -160,10 +160,11 @@ pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
         };
         match op {
             "set quest granted" => {
-                game.world.quests.take(mission.id);
-                game.log
-                    .push(format!("mission {}: granted", mission.label()));
-                (openhero_state::hooks().save_quests)(&mut game);
+                if missions.grant(&mut game.world.quests, mission.id).is_some() {
+                    game.log
+                        .push(format!("mission {}: granted", mission.label()));
+                    (openhero_state::hooks().save_quests)(&mut game);
+                }
             }
             "set quest failed" | "set quest removed" => {
                 game.world.quests.abandon(mission.id);

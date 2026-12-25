@@ -5620,6 +5620,10 @@ impl World {
                 quests::Progress::Done => i64::MIN,
             });
         }
+        for q in self.quests.finished_before() {
+            eat(q as i64);
+            eat(i64::MAX);
+        }
         for c in self.quests.companions().iter() {
             eat(c.spec_id as i64);
             eat(i64::from(c.unlocked));
