@@ -1,25 +1,30 @@
-# Mods: packages over the override folder
+# Addons: packages over the override folder
 
-**Status: the manifest is read; the rest is design.**
-`crates/tor_vfs/src/package.rs` reads a `mod.txt`, puts the packages it finds
+OpenHero's mods are now called addons. A package that still has the older
+`mod.txt` loads the same as one with an `addon.txt`; with both, `addon.txt`
+is the one read.
+
+**Status: the manifest is read, addons can be turned on and off, and the rest
+is design.**
+`crates/tor_vfs/src/package.rs` reads an `addon.txt`, puts the packages it finds
 in load order and reports what is wrong with them (`tor check` lists them,
-with each mod's fingerprint); `overrides::scan` reads a package's `files/`,
+with each addon's fingerprint); `overrides::scan` reads a package's `files/`,
 leaves the rest of the folder alone, and folds each package's own changes —
 its files and its `records/*.txt` — into a number of its own. **Nothing
 applies `records/`, `looks/` or `data/` yet**, so sections
 4, 5 and 7 are still a draft — written down so the next piece has a shape to
-fit, and so a mod author can read where this is going.
+fit, and so an addon author can read where this is going.
 
 The override folder stays what it is: OpenHero's own folder of loose files,
 matched to game files by name hash, read in place, never written back into
 the install (`docs/DESIGN.md` §6, `crates/tor_vfs/src/overrides.rs`). That
 layer can only *substitute a file*. It cannot change behaviour, cannot edit a
 record inside a bucket of a thousand objects, and cannot reach `data/`, which
-is compiled in. So a **mod is a package** that lives in the folder and is
+is compiled in. So a **addon is a package** that lives in the folder and is
 allowed to say more than "replace this file".
 
 - [1. A package](#1-a-package)
-- [2. `mod.txt`](#2-modtxt)
+- [2. `addon.txt`](#2-addontxt)
 - [3. Order, conflicts, fingerprints](#3-order-conflicts-fingerprints)
 - [4. Record overlays](#4-record-overlays)
 - [5. Data patches](#5-data-patches)
@@ -30,12 +35,12 @@ allowed to say more than "replace this file".
 
 ## 1. A package
 
-A directory in the override folder that contains a `mod.txt` is one mod:
+A directory in the override folder that contains an `addon.txt` is one addon:
 
 ```
 override/
   sith-tuning/
-    mod.txt                     # the manifest (section 2)
+    addon.txt                     # the manifest (section 2)
     files/                      # optional: replacements, today's three rules
       resources/art/.../x.dds   #   nested path
       0123456789abcdef.dds      #   by name hash
@@ -51,9 +56,9 @@ override/
 - **Paths under `files/` resolve exactly as they do today**, with the same
   three naming rules and the same `Notice`s, only measured from the package
   root instead of the override root.
-- **Everything else in a package is mod data**, not a game file. A `data/`
+- **Everything else in a package is addon data**, not a game file. A `data/`
   folder in a package is *not* the same thing as paths under `files/data/`.
-- **A folder without `mod.txt` is not a package.** It keeps working the way
+- **A folder without `addon.txt` is not a package.** It keeps working the way
   it does now: its paths are nested paths, so `override/x/resources/…` is a
   new game path, as it is today. Nothing in players' existing folders
   changes meaning.
@@ -61,10 +66,10 @@ override/
   over every package (section 3). That is the quick hand-fix that should not
   need a manifest.
 
-A package's own folder name is not part of its identity once `mod.txt`
+A package's own folder name is not part of its identity once `addon.txt`
 exists; the manifest's `id` is (section 2), and a mismatch is a notice.
 
-## 2. `mod.txt`
+## 2. `addon.txt`
 
 Same shape as the project's other text formats (a `Profile`, a rotation, an
 appearance `Record`): one key per line, the first word is the key, `#` to the
@@ -75,9 +80,9 @@ the line) rather than guessing at half a manifest; the other packages load,
 and the game still runs.
 
 ```text
-# sith-tuning/mod.txt
+# sith-tuning/addon.txt
 id sith-tuning                           # stable identity; [a-z0-9][a-z0-9._-]*
-name Sith Tuning                         # what the mod list shows
+name Sith Tuning                         # what the addon list shows
 version 0.3                              # free text, for the list
 author nobody                            # free text
 description Shortens Force Lightning and widens its zap.
@@ -88,13 +93,13 @@ after core-hud                           # ordering only (section 3)
 
 | key | required | holds |
 |---|---|---|
-| `id` | yes | The mod's identity. Lower case, `[a-z0-9][a-z0-9._-]*`. Not the folder name (that may be renamed); a mismatch is a notice. |
+| `id` | yes | The addon's identity. Lower case, `[a-z0-9][a-z0-9._-]*`. Not the folder name (that may be renamed); a mismatch is a notice. |
 | `name` | no | Display name; `id` if absent. |
-| `version` | no | Free text. Compared only for a human reading the mod list. |
+| `version` | no | Free text. Compared only for a human reading the addon list. |
 | `author` | no | Free text. |
-| `description` | no | One line, for the mod list. |
-| `affects` | no | `cosmetic` (default) or `sim`. Says whether this mod can make two players' simulations differ. |
-| `requires` | no | Comma- or space-separated ids that must also be present; a missing one disables this package with a notice. |
+| `description` | no | One line, for the addon list. |
+| `affects` | no | `cosmetic` (default) or `sim`. Says whether this addon can make two players' simulations differ. |
+| `requires` | no | Comma- or space-separated ids that must also be present; a missing one, or one that is turned off, leaves this package out with a notice. |
 | `after` | no | Comma- or space-separated ids this package must load after. Ordering only: it does not imply `requires`. |
 | `ui_menus` | no | Paths to `.menu.txt` custom menu files relative to the package directory, written as a bracketed list or space/comma-separated list and deduplicated in declared order. |
 
@@ -110,16 +115,41 @@ Deliberately absent for now:
 - **No engine or game version range.** Patches are handled by content, not
   by location (`docs/DESIGN.md` §2): records are named, not numbered, and
   overlays are guarded against the values they were written for (4.4).
-- **No `enabled` key.** Being in the folder is being on. A disabled mod is
-  moved out of the folder, which is also how it is removed (the README's
-  rule, unchanged).
-- **No dependencies with versions.** An id is either present or not; mod
+- **No `enabled` key.** Whether an addon is on is the player's choice, not
+  its author's, so it is saved outside the package (2.1).
+- **No dependencies with versions.** An id is either present or not; addon
   packaging is not a solver.
 - **No script block.** See section 8.
 
+### 2.1 Turning an addon off
+
+Being in the folder is being on, until the player says otherwise. The choice is
+saved in a profile, `addons/default.txt` in OpenHero's settings folder
+(`tor_vfs::profile`), one line for each addon chosen about:
+
+```text
+on core-hud
+off sith-tuning
+```
+
+An addon with no line is on, and with no file every addon is. `tor addon` lists
+them, `tor addon off sith-tuning` and `tor addon on sith-tuning` change one,
+and `Install::set_addon_on` is what a window would call. The running game reads
+the choice when it opens the install, so a change made with `tor` counts from
+the next start. The addon list in the game does not do this yet.
+
+An addon that is off is left out of everything: its replaced files, records,
+looks, interface windows and fingerprint, so co-op players compare only what is
+on. One that `requires` it is left out too, with a notice, and so is what needs
+that one in turn. Moving an addon out of the folder still removes it.
+
+There is one profile. Several, to switch between, are designed in
+[MODDING-SUPPORT-DESIGN.md](MODDING-SUPPORT-DESIGN.md#2-virtual-profiles-overlays--virtual-records).
+
 ## 3. Order, conflicts, fingerprints
 
-**Order** is implemented (`package::scan`), and it is what `tor check` prints.
+**Order** is implemented (`package::scan`, and `overrides::scan` for the files),
+and it is what `tor check` prints.
 A package's effect is applied in a fixed order, so the same folder always
 produces the same game:
 
@@ -129,41 +159,43 @@ produces the same game:
 4. Loose files at the folder root last, over everything.
 
 Only the last writer for a given target wins, and "later" is this order, not
-directory-listing order. `overrides::walk` already sorts entries; the point
-is that the rule must stay stated, because a mod set whose result depends on
+directory-listing order, because an addon set whose result depends on
 the file system is not reproducible.
 
 **Conflicts** are reported, not resolved silently: two packages replacing
 the same file hash, or setting the same record field, produce one
-`PackageConflict` naming the target, the winner and the loser. Overlapping
-is sometimes intended (a patch on a patch), so it stays allowed — the notice
-is so the player can see why their edit did nothing. Not implemented yet:
-today a later package simply wins in load order.
+`PackageConflict` naming the winner, the loser and everything they share.
+Overlapping is sometimes intended (a patch on a patch), so it stays allowed —
+the notice is so the player can see why their edit did nothing, and
+`tor check` still exits 0. A loose file at the folder's root that wins over a
+package is named `_local`. An `add` or `remove` on the same list is no
+conflict: both take effect. For record fields this says which edit will win
+once records are applied (section 4).
 
-**Fingerprints are per mod, and built.** `overrides::fingerprint` folds
+**Fingerprints are per addon, and built.** `overrides::fingerprint` folds
 `(hash, size, checksum)` for every replaced file into one number: the whole
 set's, which is the manifest's `override` line and the cheap co-op compare.
 Each package folds the rows for the files it won in its own `files/`
 (`overrides::Scan::packages`) together with one row per `records/*.txt`,
 keyed by its name and hashed by its contents (`overlay::scan`), into one
-`Package::fingerprint` — one number over everything that mod changes, so an
-overlay-only mod is a mod like any other and never reads as the stock game.
-A `files/`-only mod's rows did not change, so its number stays what it was.
+`Package::fingerprint` — one number over everything that addon changes, so an
+overlay-only addon is an addon like any other and never reads as the stock game.
+A `files/`-only addon's rows did not change, so its number stays what it was.
 Loose files at the folder's own root get a number too, named `_local` — the
 package order's last entry:
 
 - Co-op compares the set first (one number).
-- When it differs, each side compares per-mod numbers (`Install::mods`,
-  `package::differing`) and names the ids that differ, including a mod only
+- When it differs, each side compares per-addon numbers (`Install::addons`,
+  `package::differing`) and names the ids that differ, including an addon only
   one player has.
-- The manifest carries one line per mod (`mod.<id>` and a hex number), so the
+- The manifest carries one line per addon (`addon.<id>` and a hex number), so the
   same naming works between runs and in a log.
-- A mod declaring `affects sim` is the one to look at first when they differ.
+- An addon declaring `affects sim` is the one to look at first when they differ.
   Nothing calls that out in play yet.
-- Caches are still keyed by content (`ContentKey`, §1), so a changed mod
+- Caches are still keyed by content (`ContentKey`, §1), so a changed addon
   invalidates exactly what it changed.
 - The number is over the overlay files as written, not over what they do:
-  two mods whose text differs but which end up setting the same value still
+  two addons whose text differs but which end up setting the same value still
   differ. Comparing the effect instead needs the records read, which is the
   record-side hook.
 
@@ -213,9 +245,9 @@ disable                                   # treat the record as absent instead
 | `set <path> <value>` | Replace the field at `path`. |
 | `add <path> <value>` | Append to the list at `path`. |
 | `remove <path> <value>` | Remove the list entry at `path` matching `value`. |
-| `unset <path>` | Cancel every earlier write of `path` in the plan — a lower-loading mod's as well as this one's — so the base record shows through. It does not restore another mod's value: a later package that disagrees with a value removes it for the whole set, which is the same rule as a later `set` winning. |
+| `unset <path>` | Cancel every earlier write of `path` in the plan — a lower-loading addon's as well as this one's — so the base record shows through. It does not restore another addon's value: a later package that disagrees with a value removes it for the whole set, which is the same rule as a later `set` winning. |
 | `look <file>` | Wear the appearance record at `looks/<file>` over the record's own slots (4.5). A bare name, never a path. |
-| `disable` | The engine treats the record as absent for this mod set. Overlay-level, so nothing in an archive moves. |
+| `disable` | The engine treats the record as absent for this addon set. Overlay-level, so nothing in an archive moves. |
 
 `disable` with a `set` or a `look` in the same file is a `Notice`: a disabled
 record has no fields to set and no look to wear.
@@ -254,7 +286,7 @@ Values are written as text and typed by the field they land in:
 
 A field that does not exist, a type that does not fit, or a reference that
 does not resolve is a notice and the line is skipped — the rest of the file
-still applies. One broken line must not cost the player the mod. The parser
+still applies. One broken line must not cost the player the addon. The parser
 holds to that: an unreadable line is an `OverlayBroken` with its line number
 and the good lines still become a layer.
 
@@ -274,15 +306,15 @@ can guess.
   whichever layer wrote it, so the base comes back — a layer sees the merged
   plan, not its own history, and the load order's last word deciding is the
   same rule that makes a later `set` win.
-- **Guards are how a mod survives a patch.** `check ablCooldownMs 15000`
+- **Guards are how an addon survives a patch.** `check ablCooldownMs 15000`
   says "I was written against this". If the game now says 16000, the file is
   skipped whole, and `tor check` reports `OverlayStale` with the path, the
   expected and the found value. That is the same rule as everywhere else in
   the project: notice, don't guess — a silently applied stale overlay is a
-  mod quietly changing the wrong number.
+  addon quietly changing the wrong number.
 - **Guards are optional, and a guardless overlay is honest about it**: it
   applies whatever the value is. `tor check` lists overlay files with no
-  `check` line so a player knows which mods will follow a patch blindly.
+  `check` line so a player knows which addons will follow a patch blindly.
 - **The merge is implemented.** `overlay::Plan::build` takes the layers for
   one record and the base record, skips a stale layer whole, lets a later
   `set` replace an earlier one for the same path, and drops a path an `unset`
@@ -314,13 +346,13 @@ It names only what it changes, which is exactly `Record::apply`. The same
 §17's NPC restyle share one format and one reader.
 
 The reading is implemented. `tor_vfs::overlay` parses the `look` line, which
-names one file — a bare name, never a path, so a mod cannot reach outside its
+names one file — a bare name, never a path, so an addon cannot reach outside its
 own folder — and `overlay::looks` reads the package's `looks/*.txt`, folding
 each file into the package's fingerprint beside its `files/` and `records/`,
-so a mod that only restyles a face is a mod like any other. `Plan::build`
+so an addon that only restyles a face is an addon like any other. `Plan::build`
 carries the record's looks in load order and skips a stale file whole, the way
 it does the field edits. `swtor_world::looks::apply` wears them over a base
-appearance: a `look` names a file in its **own** package, so two mods may each
+appearance: a `look` names a file in its **own** package, so two addons may each
 own a `face.txt`, and a file that is missing, unreadable or does not parse is
 reported at its `look` line and skipped, the rest still applying. `tor check`
 names a `look` whose file is not there (`LookMissing`) or cannot be read
@@ -344,13 +376,13 @@ replacement file.**
 
 The grammar is the overlay grammar with different targets (`record` becomes
 the entry being patched: an ability id, a motion, a rotation name),
-so a mod changes an ability's group or a rotation's priority order in a few
+so an addon changes an ability's group or a rotation's priority order in a few
 lines, and a stale patch is noticed instead of replacing the default
 outright. Not specified field by field here; it waits until the combat
 catalog is settled enough to say what is safe to patch (`docs/DESIGN.md` §16
 wants the catalog's groups kept for this).
 
-Worth saying plainly: this section is the one that makes a *feature* a mod.
+Worth saying plainly: this section is the one that makes a *feature* an addon.
 A rotation is already text, and an ability's numbers are the install's own and
 are patched at the record (with an overlay), never copied into `data/`; once
 `data/` patches exist, such a feature ships as a package and is an example of
@@ -365,21 +397,23 @@ Following `tor_vfs::Notice`, reported by `tor check`, never fatal:
 
 `OverlayStale`, `OverlayRecordMissing`, `OverlayFieldMissing` and
 `OverlayBadValue` need a record to judge, so they arrive with the record-side
-hook, not with the parser. Every row that says **planned** is a shape the
-code is written to emit, not one it emits yet: those four, and
-`PackageConflict` (section 3). The reader's own archive notices
+hook, not with the parser. Those four rows say **planned**: they are shapes
+the code is written to emit, not ones it emits yet. The reader's own archive
+notices
 (`UnknownArchiveVersion`, `Unreadable`, `Incomplete`) are about the install
-rather than a mod, and the loose files outside a package
+rather than an addon, and the loose files outside a package
 (`OverrideAmbiguous`, `OverrideUnmatched`) are about the override folder
 rather than a package, so neither is repeated here.
 
 | notice | when |
 |---|---|
-| `PackageBroken { dir, line, message }` | `mod.txt` unreadable, unknown key, bad `id` |
-| `PackageDuplicateId { id, dirs }` | two packages claim one `id`; the first by path loads and the second is disabled |
-| `PackageMissingRequires { id, missing }` | a `requires` id is absent; the package is disabled |
+| `PackageBroken { dir, file, line, message }` | `addon.txt` unreadable, unknown key, bad `id` |
+| `PackageDuplicateId { id, dirs }` | two packages claim one `id`; the first by path loads and the second is left out |
+| `PackageMissingRequires { id, missing }` | a `requires` id is absent; the package is left out |
+| `PackageRequiresInactive { id, inactive }` | a `requires` id is in the folder but turned off, or left out itself; the package is left out |
 | `PackageOrderCycle { ids }` | `after` cycles; members are ordered by `id` and play continues |
-| `PackageConflict { target, winner, loser }` (**planned**) | two packages write one file hash or one record path |
+| `PackageConflict { targets, winner, loser }` | two addons write the same file hashes or record paths. Informational: `tor check` exits 0 |
+| `ProfileBroken { file, line, message }` | a line of the profile (2.1) that is not `on <id>` or `off <id>`; that line is skipped |
 | `PackageCosmeticButSim { id }` | declares `affects cosmetic` but carries `records/` or `data/` |
 | `PackageIdMismatch { dir, id, folder }` | the `id` is not the folder's name; the id is the identity and the package still loads. Informational: `tor check` exits 0 |
 | `OverlayBroken { file, line, message }` | a `records/` line that cannot be read; that line is skipped |
@@ -395,14 +429,14 @@ The manifest and `files/` work today; `records/` and `looks/` do not.
 
 ```
 override/sith-tuning/
-  mod.txt
+  addon.txt
   files/resources/art/dynamic/hair/index.xml     # a replacement, as today
   records/force_lightning.txt
   looks/jaesadark.txt
 ```
 
 ```text
-# mod.txt
+# addon.txt
 id sith-tuning
 name Sith Tuning
 version 0.3
@@ -435,7 +469,7 @@ slot head 1000970 1583915
 remove facepaint
 ```
 
-What the player sees: `tor check` lists one mod, no notices, and co-op tells
+What the player sees: `tor check` lists one addon, no notices, and co-op tells
 a peer on the stock game that `sith-tuning` can change the sim.
 
 ## 8. What this still cannot do
@@ -451,7 +485,7 @@ a peer on the stock game that `sith-tuning` can change the sim.
   needs logic the engine genuinely cannot express; the manifest has no
   script block on purpose, and adding one later is a new key, not a redesign.
 - **Ship game content.** No extracted meshes, textures, audio or data in a
-  package, ever (README). Examples shipped as mods contain only
+  package, ever (README). Examples shipped as addons contain only
   OpenHero-authored text.
 - **Work without a hash dictionary for flat files.** Unchanged from today:
   flat matching needs names, so `check` says so and nested or hash names are
@@ -466,7 +500,7 @@ a peer on the stock game that `sith-tuning` can change the sim.
   (`base`, `content`, `patch`) instead of only pairwise `after`, once more
   than a handful of packages exist.
 - Whether `look` should also cover the player's own appearance record from
-  a package, which would make a saved face shareable as a mod.
+  a package, which would make a saved face shareable as an addon.
 - How eagerly overlays apply: on every record lookup (simple, and content
-  keying keeps the cost in the read) or cached per mod set (faster, one more
+  keying keeps the cost in the read) or cached per addon set (faster, one more
   thing to invalidate).

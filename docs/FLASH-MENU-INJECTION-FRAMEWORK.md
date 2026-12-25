@@ -300,7 +300,7 @@ The framework supports both extending shipped game screens and opening standalon
 
 The custom menu framework integrates directly with [MODDING-SUPPORT-DESIGN.md](MODDING-SUPPORT-DESIGN.md) so mod authors can add menus without recompiling OpenHero.
 
-- A mod package declares `ui_menus = ["ui/dps_meter.menu.txt"]` in `mod.txt`. OpenHero parses the plain-text definition into a `MenuSpec`, resolves `loc:` keys through the mod's additive `strings/<lang>.txt` table, and resolves `img://` textures through `tor_vfs` overrides and the `GameData` custom asset overlay (`FA-15`).
+- An addon package declares `ui_menus = ["ui/dps_meter.menu.txt"]` in `addon.txt`. OpenHero parses the plain-text definition into a `MenuSpec`, resolves `loc:` keys through the mod's additive `strings/<lang>.txt` table, and resolves `img://` textures through `tor_vfs` overrides and the `GameData` custom asset overlay (`FA-15`).
 - Client-side Lua scripts in `crates/mod_lua` (cosmetic and safe when co-op peers differ) call `ui.register_menu(spec)`, `ui.open_menu(id)`, `ui.patch_menu(id, patches)`, and `ui.on_menu_event(id, callback)`. Every Lua callback runs under the per-callback instruction and memory budget defined in `MODDING-SUPPORT-DESIGN.md`.
 - Rust mods compiled to WebAssembly in `crates/mod_wasm` access the same `MenuSpec`, `MenuPatch`, and `CustomMenuEvent` API through the versioned `openhero-mod-sdk` WIT interface.
 - When `OPENHERO_MOD_DEV=1` is set and a `.menu.txt`, `.lua`, or custom `.swf` file changes on disk, OpenHero unmounts the affected menu, invalidates its entry in the custom asset overlay, and remounts it in place without restarting the viewer.

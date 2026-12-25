@@ -83,7 +83,7 @@ fn evaluate_gateway_eligibility(
         && !gw
             .access_quest_ids
             .iter()
-            .any(|&qid| log.progress(qid).is_some())
+            .any(|&qid| log.progress(qid).is_some() || log.has_finished(qid))
     {
         return Err(format!("{}: requires an active phase mission", gw.name));
     }
@@ -545,13 +545,7 @@ pub fn walk_into_triggers(
         let pctx = swtor_combat_data::conditions::PlayerContext {
             class_id,
             level: game.player_level.max(1),
-            completed_quests: game
-                .world
-                .quests
-                .iter()
-                .filter(|(_, p)| *p == sim::quests::Progress::Done)
-                .map(|(q, _)| q)
-                .collect(),
+            completed_quests: game.world.quests.finished().collect(),
             active_quests: game
                 .world
                 .quests

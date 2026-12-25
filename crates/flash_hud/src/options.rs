@@ -129,6 +129,7 @@ pub struct OpenHeroOptions {
     pub god_mode: bool,
     pub autoplay: bool,
     pub unlock_all_appearances: bool,
+    pub require_class_trainer: bool,
     pub cloth_physics: bool,
     pub sim_pop: bool,
     pub show_perf_overlay: bool,
@@ -177,6 +178,7 @@ impl Default for OpenHeroOptions {
             god_mode: false,
             autoplay: false,
             unlock_all_appearances: false,
+            require_class_trainer: false,
             cloth_physics: true,
             sim_pop: false,
             show_perf_overlay: false,
@@ -801,6 +803,16 @@ pub(crate) fn option_description_data_with_root(
         &mut out,
         &mut count,
         "Testing",
+        "openhero_require_class_trainer",
+        "Require Class Trainer",
+        "Buy new abilities from a class trainer instead of auto-granting them on level-up.",
+        false,
+        opts.require_class_trainer,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
         "openhero_cloth_physics",
         "Hair and Cloth Physics",
         "Move hair, skirts, and robes with physics.",
@@ -1411,5 +1423,63 @@ mod tests {
         assert_eq!(default_val, "Medium");
         assert_eq!(current_val, "High");
         assert_eq!(items, vec!["Off", "Low", "Medium", "High"]);
+    }
+
+    #[test]
+    fn option_description_data_emits_require_class_trainer_bool() {
+        let opts = OpenHeroOptions {
+            require_class_trainer: true,
+            ..OpenHeroOptions::default()
+        };
+        let Value::List(stream) = option_description_data_with_root(None, &opts) else {
+            panic!("option_description_data_with_root must return a Value::List");
+        };
+
+        let mut i = 1usize;
+        let mut found = None;
+        while i < stream.len() {
+            let Value::Number(kind) = stream[i] else {
+                panic!("expected option kind at index {i}");
+            };
+            let Value::String(ref id) = stream[i + 1] else {
+                panic!("expected option id at index {}", i + 1);
+            };
+            let Value::String(ref name) = stream[i + 2] else {
+                panic!("expected option name at index {}", i + 2);
+            };
+            let Value::String(ref page) = stream[i + 3] else {
+                panic!("expected option page at index {}", i + 3);
+            };
+            let base = i + 12;
+            match kind as u32 {
+                1 => {
+                    if id == "openhero_require_class_trainer" {
+                        let Value::Bool(default_val) = stream[base] else {
+                            panic!("expected bool default");
+                        };
+                        let Value::Bool(current_val) = stream[base + 1] else {
+                            panic!("expected bool current");
+                        };
+                        found = Some((name.clone(), page.clone(), default_val, current_val));
+                    }
+                    i = base + 3;
+                }
+                2 => i = base + 6,
+                4 => {
+                    let Value::Number(item_count) = stream[base + 3] else {
+                        panic!("expected enum item count");
+                    };
+                    i = base + 4 + item_count as usize;
+                }
+                other => panic!("unexpected option kind {other}"),
+            }
+        }
+
+        let (name, page, default_val, current_val) =
+            found.expect("openhero_require_class_trainer must be emitted");
+        assert_eq!(name, "Require Class Trainer");
+        assert_eq!(page, "Testing");
+        assert!(!default_val);
+        assert!(current_val);
     }
 }

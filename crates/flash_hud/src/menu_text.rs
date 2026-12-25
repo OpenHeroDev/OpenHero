@@ -1,6 +1,6 @@
 //! Plain-text `.menu.txt` parser for declarative custom Flash menus.
 //!
-//! Mod packages declare `ui_menus = ["ui/dps_meter.menu.txt"]` in `mod.txt`.
+//! Addon packages declare `ui_menus = ["ui/dps_meter.menu.txt"]` in `addon.txt`.
 //! Each `.menu.txt` file describes a [`MenuSpec`] tree with native SWTOR
 //! chrome, [`WidgetSpec`] children, `loc:<id>:<table>` localization keys, and
 //! `img://` asset references.

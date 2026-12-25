@@ -349,13 +349,14 @@ pub fn apply_node_in(
     let defer_grants = conversation.is_some_and(|c| is_deferred_multi_grant_opener(c, node));
     if !defer_grants {
         for q in &node.grants {
-            if log.progress(*q).is_some() {
+            // Granted and ended on one node it is a reward or a flag, given
+            // once however often the conversation is played.
+            if log.progress(*q).is_some() && node.ends.contains(q) {
                 continue;
             }
-            log.take(*q);
-            let step = missions.get(*q).map_or(1, |m| m.granted_step());
-            log.set_step(*q, step);
-            events.push(Event::Granted { quest: *q, step });
+            if let Some(step) = missions.grant(log, *q) {
+                events.push(Event::Granted { quest: *q, step });
+            }
         }
     }
     if let Some((q, expression)) = &node.action
@@ -399,21 +400,20 @@ pub fn apply_node_in(
             events.extend(set_variable(missions, log, *q, variable));
         }
     }
-    // The quest hook it fires: either a start hook for an unstarted mission
+    // The quest hook it fires: either a start hook for a mission not held
     // (for example, choosing a Flashpoint difficulty on a branch node) or
     // the held step's tasks on that hook.
     if let Some((q, hook, count)) = node.hook {
-        let is_start_hook = log.progress(q).is_none()
+        let is_start_hook = missions.can_take(log, q)
             && (hook == fmt_swtor::qst::UNSTARTED_STATE
                 || missions
                     .get(q)
                     .and_then(|m| m.steps.first())
                     .is_some_and(|s| s.tasks.iter().any(|t| t.state == Some(hook))));
         if is_start_hook {
-            log.take(q);
-            let step = missions.get(q).map_or(1, |m| m.granted_step());
-            log.set_step(q, step);
-            events.push(Event::Granted { quest: q, step });
+            if let Some(step) = missions.grant(log, q) {
+                events.push(Event::Granted { quest: q, step });
+            }
         } else {
             for change in missions.record_node_hook(log, q, hook, count) {
                 events.push(match change {
@@ -902,6 +902,56 @@ mod tests {
         assert_eq!(log.step(2), Some(2));
         // Granting again does nothing.
         assert!(apply_node(&missions, &mut log, &give).is_empty());
+    }
+
+    #[test]
+    fn only_a_repeatable_mission_is_given_and_finished_twice() {
+        use crate::quests::{Mission, Missions};
+        const DAILY: u64 = 7;
+        const STORY: u64 = 8;
+        let missions = Missions::from_list(vec![
+            Mission {
+                id: DAILY,
+                repeatable: true,
+                ..Default::default()
+            },
+            Mission {
+                id: STORY,
+                ..Default::default()
+            },
+        ]);
+        let mut give = node(1, &[]);
+        give.grants = vec![DAILY, STORY];
+        let mut turn_in = node(2, &[]);
+        turn_in.ends = vec![DAILY, STORY];
+        let mut log = Log::default();
+        apply_node(&missions, &mut log, &give);
+        apply_node(&missions, &mut log, &turn_in);
+        log.set_variable(DAILY, 0x7_0005, 1);
+        log.set_variable(STORY, 0x8_0005, 1);
+
+        assert_eq!(
+            apply_node(&missions, &mut log, &give),
+            vec![Event::Granted {
+                quest: DAILY,
+                step: 1
+            }]
+        );
+        assert_eq!(log.variable(DAILY, 0x7_0005), None, "its choices are open");
+        assert_eq!(log.progress(STORY), Some(Progress::Done));
+        assert_eq!(log.variable(STORY, 0x8_0005), Some(1), "a story is kept");
+        // The event the rewards are paid on comes again.
+        assert_eq!(
+            apply_node(&missions, &mut log, &turn_in),
+            vec![Event::Completed { quest: DAILY }]
+        );
+
+        // A repeatable flag granted and ended at once is not a mission taken
+        // again.
+        let mut flag = node(3, &[]);
+        flag.grants = vec![DAILY];
+        flag.ends = vec![DAILY];
+        assert!(apply_node(&missions, &mut log, &flag).is_empty());
     }
 
     #[test]

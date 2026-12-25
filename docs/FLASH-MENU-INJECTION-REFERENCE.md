@@ -379,7 +379,7 @@ When a draggable window's titlebar is released, `titlebar_drag_release` calls `s
 
 Mod authors can build custom menus without recompiling OpenHero using `.menu.txt` files, client-side scripting, live hot reload, or isolated AVM2 SWFs.
 
-### `mod.txt` `ui_menus` declaration
+### `addon.txt` `ui_menus` declaration
 
 In `crates/tor_vfs/src/package.rs`, `Manifest` accepts a `ui_menus` key in either bracketed array form (`ui_menus = ["ui/dps_meter.menu.txt", "ui/other.menu.txt"]`) or comma/space-separated form (`ui_menus ui/dps_meter.menu.txt`). Paths are relative to the mod package directory, deduplicated in declared order, and discovered automatically by `tor_vfs::package::scan`.
 

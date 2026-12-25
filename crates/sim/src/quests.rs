@@ -12,12 +12,16 @@
 //! `<id in hex> done`. A line without counts is a quest no task has ticked,
 //! which is how the setting `OPENHERO_QUEST_STEP` writes one.
 //!
+//! A repeatable quest taken again after it was finished keeps a line of its
+//! own (`finished <quest>`), so what asks whether it was ever done still
+//! hears yes.
+//!
 //! The log also keeps what the character's choices left behind: every quest
 //! variable a conversation set (`var <quest> <variable> <value>`, in hex
 //! then decimal), the light and dark side points (`alignment <light>
 //! <dark>`) and each companion's influence (`influence <companion> <points>`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
@@ -28,6 +32,9 @@ pub enum Progress {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Log {
     quests: BTreeMap<u64, Progress>,
+    /// Quests finished at least once whose progress no longer says so: taken
+    /// again since ([`Log::retake`]), and perhaps abandoned after that.
+    finished_before: BTreeSet<u64>,
     /// Quest -> task key -> how many of the task's objects are done.
     tasks: BTreeMap<u64, BTreeMap<u32, i64>>,
     /// Quest -> variable -> value, for every variable a choice set.
@@ -50,10 +57,46 @@ pub fn alignment_tier(points: i64) -> usize {
 }
 
 impl Log {
-    /// Take a quest at its first step (1). Taking one already held does
-    /// nothing.
+    /// Take a quest at its first step (1). Taking one already held or
+    /// finished does nothing; [`Log::retake`] starts a finished one again.
     pub fn take(&mut self, quest: u64) {
         self.quests.entry(quest).or_insert(Progress::At(1));
+    }
+
+    /// Take a finished quest again at its first step, with no task done and
+    /// none of its choices made. The log keeps that it was finished before
+    /// ([`Log::has_finished`]). False, and nothing changes, unless the quest
+    /// is finished. Whether a quest may be repeated is the caller's to know.
+    pub fn retake(&mut self, quest: u64) -> bool {
+        if self.progress(quest) != Some(Progress::Done) {
+            return false;
+        }
+        self.quests.insert(quest, Progress::At(1));
+        self.tasks.remove(&quest);
+        self.variables.remove(&quest);
+        self.finished_before.insert(quest);
+        true
+    }
+
+    /// Whether the quest was ever finished, even if it is held again now.
+    pub fn has_finished(&self, quest: u64) -> bool {
+        self.progress(quest) == Some(Progress::Done) || self.finished_before.contains(&quest)
+    }
+
+    /// Every quest finished at least once, in id order.
+    pub fn finished(&self) -> impl Iterator<Item = u64> + '_ {
+        let done = self.iter().filter(|(_, p)| *p == Progress::Done);
+        let all: BTreeSet<u64> = done
+            .map(|(q, _)| q)
+            .chain(self.finished_before.iter().copied())
+            .collect();
+        all.into_iter()
+    }
+
+    /// The quests [`Log::has_finished`] knows only from an earlier time
+    /// through, in id order (for the world hash).
+    pub fn finished_before(&self) -> impl Iterator<Item = u64> + '_ {
+        self.finished_before.iter().copied()
     }
 
     /// Move a held quest to `step`. False if the quest isn't held or is done.
@@ -70,6 +113,7 @@ impl Log {
     pub fn finish(&mut self, quest: u64) {
         self.quests.insert(quest, Progress::Done);
         self.tasks.remove(&quest);
+        self.finished_before.remove(&quest);
     }
 
     pub fn abandon(&mut self, quest: u64) {
@@ -127,7 +171,7 @@ impl Log {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.quests.is_empty() && self.companions.is_empty()
+        self.quests.is_empty() && self.finished_before.is_empty() && self.companions.is_empty()
     }
 
     pub fn companions(&self) -> &crate::companions::CompanionRoster {
@@ -205,6 +249,9 @@ impl Log {
             }
             out.push('\n');
         }
+        for quest in &self.finished_before {
+            out += &format!("finished {quest:016x}\n");
+        }
         for (quest, vars) in &self.variables {
             for (variable, value) in vars {
                 out += &format!("var {quest:016x} {variable:016x} {value}\n");
@@ -239,6 +286,16 @@ impl Log {
                     match (hex(parts.next()), hex(parts.next()), num(parts.next())) {
                         (Some(q), Some(v), Some(n)) => log.set_variable(q, v, n),
                         _ => bad.push(line.to_string()),
+                    }
+                    continue;
+                }
+                Some("finished") => {
+                    parts.next();
+                    match hex(parts.next()) {
+                        Some(q) => {
+                            log.finished_before.insert(q);
+                        }
+                        None => bad.push(line.to_string()),
                     }
                     continue;
                 }
@@ -314,6 +371,43 @@ mod tests {
         log.set_variable(Q, 0xdde9_0a0f_0005, 1);
         log.abandon(Q);
         assert_eq!(log.variable(Q, 0xdde9_0a0f_0005), None);
+    }
+
+    #[test]
+    fn a_finished_quest_taken_again_starts_clean_but_is_remembered() {
+        let mut log = Log::default();
+        assert!(!log.retake(Q), "never taken");
+        log.take(Q);
+        assert!(!log.retake(Q), "held already");
+        log.set_step(Q, 3);
+        log.add_task(Q, 7, 2);
+        log.set_variable(Q, 0xdde9_0a0f_0005, 1);
+        log.finish(Q);
+        log.take(Q);
+        assert_eq!(log.progress(Q), Some(Progress::Done), "take leaves it done");
+
+        assert!(log.retake(Q));
+        assert_eq!(log.step(Q), Some(1));
+        assert_eq!(log.task_count(Q, 7), 0);
+        assert_eq!(log.variable(Q, 0xdde9_0a0f_0005), None);
+        assert!(log.has_finished(Q));
+        assert_eq!(log.finished().collect::<Vec<_>>(), [Q]);
+
+        let (back, bad) = Log::from_text(&log.to_text());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, log);
+
+        // Giving up the second time through doesn't undo the first.
+        log.abandon(Q);
+        assert_eq!(log.progress(Q), None);
+        assert!(log.has_finished(Q) && !log.is_empty());
+
+        // Finished twice reads and saves as finished once does.
+        log.take(Q);
+        log.finish(Q);
+        assert_eq!(log.finished().collect::<Vec<_>>(), [Q]);
+        assert_eq!(log.finished_before().count(), 0);
+        assert_eq!(Log::from_text("finished nonsense").1.len(), 1);
     }
 
     #[test]

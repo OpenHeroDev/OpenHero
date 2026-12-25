@@ -86,7 +86,7 @@ pub(crate) fn update_mission_givers(
                     .find_conversation(&install, &spec)
                     .ok()
                     .map(|(_, c)| {
-                        let wanted = swtor_world::talk::quests_checked(&c);
+                        let wanted = swtor_world::talk::quests_named(&c);
                         let quests = catalog.objects(&install, &wanted).quests;
                         Read {
                             conversation: c,

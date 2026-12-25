@@ -9,7 +9,7 @@
 //!   files (converted models, shader caches) is keyed by content, not by
 //!   where an entry sat in an archive (`ContentKey`).
 //!
-//! - **Override folder for mods** (as KOTOR's `Override`): a loose file
+//! - **Override folder for addons** (as KOTOR's `Override`): a loose file
 //!   there wins over every archive. It lives in OpenHero's own data folder,
 //!   never inside the game's install, which stays read-only. See `overrides`.
 //!
@@ -23,6 +23,7 @@ pub mod overlay;
 pub mod overrides;
 pub mod package;
 pub mod priority;
+pub mod profile;
 
 use memmap2::Mmap;
 use std::borrow::Cow;
@@ -94,10 +95,12 @@ pub enum Notice {
     OverrideUnmatched {
         file: PathBuf,
     },
-    /// A `mod.txt` this reader cannot make sense of: a bad line, or no `id`.
+    /// A manifest this reader cannot make sense of: a bad line, or no `id`.
     /// That package is left out, and the others still load.
     PackageBroken {
         dir: PathBuf,
+        /// The manifest's file name: `addon.txt`, or the older `mod.txt`.
+        file: String,
         /// 1-based line, or 0 when the whole file is at fault.
         line: usize,
         message: String,
@@ -112,6 +115,30 @@ pub enum Notice {
         id: String,
         missing: Vec<String>,
     },
+    /// A package needs one that is in the folder but not playing: turned off,
+    /// or left out itself. It is left out too.
+    PackageRequiresInactive {
+        id: String,
+        inactive: Vec<String>,
+    },
+    /// Two addons change the same things. The later in load order wins, and
+    /// loose files (`_local`) win over every package. Often intended, so it
+    /// is said and not failed on.
+    PackageConflict {
+        /// The game files, by name (by hash when no name is known), and the
+        /// record fields, as `<record> <path>`.
+        targets: Vec<String>,
+        winner: String,
+        loser: String,
+    },
+    /// A line of the profile that says which addons are on cannot be read.
+    /// The other lines still count.
+    ProfileBroken {
+        file: PathBuf,
+        /// 1-based line, or 0 when the whole file is at fault.
+        line: usize,
+        message: String,
+    },
     /// `after` edges that go round in a circle. Those packages are then
     /// ordered by id, so the same folder still plays the same.
     PackageOrderCycle {
@@ -124,7 +151,7 @@ pub enum Notice {
     },
     /// A package's `id` is not its folder's name. The id is the identity and
     /// the package loads; the notice names both, so a renamed folder is
-    /// noticed rather than silently splitting one mod into two.
+    /// noticed rather than silently splitting one addon into two.
     PackageIdMismatch {
         dir: PathBuf,
         id: String,
@@ -167,18 +194,20 @@ pub enum Notice {
 
 impl Notice {
     /// Whether this is something to fix before playing. A folder renamed
-    /// away from its mod id, and an overlay that is honest about having no
-    /// guard, are said and not failed on: `tor check` prints them as notes
+    /// away from its addon id, two addons that change the same thing, and an
+    /// overlay that is honest about having no guard, are said and not failed on: `tor check` prints them as notes
     /// and exits 0.
     pub fn is_warning(&self) -> bool {
         !matches!(
             self,
-            Notice::PackageIdMismatch { .. } | Notice::OverlayUnguarded { .. }
+            Notice::PackageIdMismatch { .. }
+                | Notice::PackageConflict { .. }
+                | Notice::OverlayUnguarded { .. }
         )
     }
 
     /// The notice as one line of prose, for `tor check` to print. It is read
-    /// by a mod author, not by this crate's tests, so nothing here shows a
+    /// by an addon author, not by this crate's tests, so nothing here shows a
     /// Rust field name: the file (and line) comes first, then what is wrong,
     /// then what happens because of it.
     pub fn describe(&self) -> String {
@@ -206,12 +235,16 @@ impl Notice {
             ),
             Notice::PackageBroken {
                 dir,
+                file,
                 line: 0,
                 message,
-            } => format!("{}: mod.txt: {message}", dir.display()),
-            Notice::PackageBroken { dir, line, message } => {
-                format!("{}: mod.txt, line {line}: {message}", dir.display())
-            }
+            } => format!("{}: {file}: {message}", dir.display()),
+            Notice::PackageBroken {
+                dir,
+                file,
+                line,
+                message,
+            } => format!("{}: {file}, line {line}: {message}", dir.display()),
             Notice::PackageDuplicateId { id, dirs } => {
                 let folders: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
                 format!(
@@ -224,6 +257,40 @@ impl Notice {
                 "{id}: needs {}, which is not present; left out",
                 missing.join(", ")
             ),
+            Notice::PackageRequiresInactive { id, inactive } => format!(
+                "{id}: needs {}, which is turned off or left out; left out too",
+                inactive.join(", ")
+            ),
+            Notice::PackageConflict {
+                targets,
+                winner,
+                loser,
+            } => {
+                const SHOWN: usize = 3;
+                let mut what = targets
+                    .iter()
+                    .take(SHOWN)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if targets.len() > SHOWN {
+                    what += &format!(" and {} more", targets.len() - SHOWN);
+                }
+                format!("{winner} wins over {loser}: both change {what}")
+            }
+            Notice::ProfileBroken {
+                file,
+                line: 0,
+                message,
+            } => format!("{}: {message}", file.display()),
+            Notice::ProfileBroken {
+                file,
+                line,
+                message,
+            } => format!(
+                "{}: line {line}: {message}; the line is skipped",
+                file.display()
+            ),
             Notice::PackageOrderCycle { ids } => format!(
                 "{}: `after` edges form a circle, so these are ordered by id",
                 ids.join(", ")
@@ -232,7 +299,7 @@ impl Notice {
                 format!("{id}: cosmetic, but carries records/ or data/ that the sim reads")
             }
             Notice::PackageIdMismatch { dir, id, folder } => format!(
-                "{}: mod id {id} does not match its folder name {folder}",
+                "{}: addon id {id} does not match its folder name {folder}",
                 dir.display()
             ),
             Notice::OverlayBroken {
@@ -278,12 +345,17 @@ pub struct Install {
     pub notices: Vec<Notice>,
     index: hash::U64Map<Located>,
     names: hash::U64Map<Box<str>>,
-    /// The mod folder, if any, and what it replaces (by name hash).
+    /// The addon folder, if any, and what it replaces (by name hash).
     pub override_dir: Option<PathBuf>,
     overrides: HashMap<u64, overrides::Loose>,
     override_notices: Vec<Notice>,
-    /// Packages in the folder that hold a `mod.txt`, in load order.
+    /// The file that says which addons are on, if any (`profile`).
+    profile_path: Option<PathBuf>,
+    profile: profile::Profile,
+    /// The packages in the folder that are on, in load order.
     packages: Vec<package::Package>,
+    /// The packages in the folder that are off.
+    packages_off: Vec<package::Package>,
     /// What loose files at the folder's own root replace (`_local`): the
     /// anonymous edit, fingerprinted like a package so co-op can name it.
     local_overrides: Option<u64>,
@@ -464,7 +536,10 @@ impl Install {
             override_dir: overrides::default_dir(),
             overrides: HashMap::new(),
             override_notices: vec![],
+            profile_path: profile::default_path(),
+            profile: profile::Profile::default(),
             packages: vec![],
+            packages_off: vec![],
             local_overrides: None,
             overlays: vec![],
             kinds: std::sync::Mutex::new(cache::Kinds::lazy(root)),
@@ -543,13 +618,33 @@ impl Install {
         Ok(me)
     }
 
-    /// Uses `dir` as the mod folder (or none), and scans it.
+    /// Uses `dir` as the addon folder (or none), and scans it.
     pub fn set_override_dir(&mut self, dir: Option<PathBuf>) {
         self.override_dir = dir;
         self.rescan_overrides();
     }
 
-    /// Reads the mod folder again: after a player adds or removes mods, or
+    /// Uses the file at `path` to say which addons are on (or none: all are),
+    /// and scans the folder with it.
+    pub fn set_profile_path(&mut self, path: Option<PathBuf>) {
+        self.profile_path = path;
+        self.rescan_overrides();
+    }
+
+    /// Turns the addon `id` on or off, saves the choice, and scans the folder
+    /// with it. When it cannot be saved, nothing changes.
+    pub fn set_addon_on(&mut self, id: &str, on: bool) -> std::io::Result<()> {
+        let mut chosen = self.profile.clone();
+        chosen.set(id, on);
+        if let Some(path) = &self.profile_path {
+            chosen.save(path)?;
+        }
+        self.profile = chosen;
+        self.rescan_overrides();
+        Ok(())
+    }
+
+    /// Reads the addon folder again: after a player adds or removes addons, or
     /// after loading names (flat files are matched by name). Cheap enough
     /// to call whenever the folder changes.
     pub fn rescan_overrides(&mut self) {
@@ -561,6 +656,9 @@ impl Install {
                     | Notice::PackageBroken { .. }
                     | Notice::PackageDuplicateId { .. }
                     | Notice::PackageMissingRequires { .. }
+                    | Notice::PackageRequiresInactive { .. }
+                    | Notice::PackageConflict { .. }
+                    | Notice::ProfileBroken { .. }
                     | Notice::PackageOrderCycle { .. }
                     | Notice::PackageCosmeticButSim { .. }
                     | Notice::PackageIdMismatch { .. }
@@ -570,24 +668,39 @@ impl Install {
                     | Notice::LookUnreadable { .. }
             )
         });
-        let (scanned, mut packages, package_notices) = match &self.override_dir {
+        let mut profile_notices = vec![];
+        if let Some(path) = &self.profile_path {
+            let (profile, problems) = profile::Profile::load(path);
+            self.profile = profile;
+            profile_notices.extend(problems.into_iter().map(|p| Notice::ProfileBroken {
+                file: path.clone(),
+                line: p.line,
+                message: p.message,
+            }));
+        }
+        let (scanned, found) = match &self.override_dir {
             Some(d) => {
-                let scanned = overrides::scan(d, &self.names);
-                let (packages, notices) = package::scan(d);
-                (scanned, packages, notices)
+                let found = package::scan(d, &self.profile);
+                (overrides::scan(d, &self.names, &found.packages), found)
             }
-            None => (overrides::Scan::default(), vec![], vec![]),
+            None => Default::default(),
         };
+        let package::Scan {
+            mut packages,
+            off,
+            notices: package_notices,
+        } = found;
         let overrides::Scan {
             files,
             local,
             mut notices,
             packages: file_rows,
         } = scanned;
+        notices.extend(profile_notices);
         notices.extend(package_notices);
         // Each package read once: its `files/` rows and its `records/*.txt`
         // fold into the number co-op compares, and its overlays are what
-        // `tor check` reports. An overlay-only mod is a mod like any other.
+        // `tor check` reports. An overlay-only addon is an addon like any other.
         let mut overlays = vec![];
         let mut look_files = vec![];
         for p in &mut packages {
@@ -645,25 +758,38 @@ impl Install {
             if !looks.files.is_empty() {
                 look_files.push((p.dir.clone(), looks.files));
             }
-            overlays.extend(found.files.into_iter().filter_map(|parsed| parsed.layer));
+            let layers = found.files.into_iter().filter_map(|parsed| parsed.layer);
+            overlays.extend(layers.map(|layer| (p.id().to_string(), layer)));
         }
+        notices.extend(overrides::conflicts(
+            overlay::overlaps(&overlays).into_iter(),
+        ));
+        let overlays = overlays.into_iter().map(|(_, layer)| layer).collect();
         self.overrides = files;
         self.local_overrides = local;
         self.packages = packages;
+        self.packages_off = off;
         self.overlays = overlays;
         self.look_files = look_files;
         self.override_notices = notices.clone();
         self.notices.extend(notices);
     }
 
-    /// Every file the mod folder replaces or adds: (hash, the loose file).
+    /// Every file the addon folder replaces or adds: (hash, the loose file).
     pub fn overridden(&self) -> impl Iterator<Item = (&u64, &overrides::Loose)> {
         self.overrides.iter()
     }
 
-    /// The mod folder's packages, in load order (`package::scan`).
+    /// The addon folder's packages that are on, in load order
+    /// (`package::scan`).
     pub fn packages(&self) -> &[package::Package] {
         &self.packages
+    }
+
+    /// The addon folder's packages the player has turned off. Nothing of
+    /// theirs is used.
+    pub fn packages_off(&self) -> &[package::Package] {
+        &self.packages_off
     }
 
     /// The `records/*.txt` layers, in package load order. They are read but
@@ -681,24 +807,24 @@ impl Install {
         &self.look_files
     }
 
-    /// Each mod and what it changes: packages in load order, then `_local`
+    /// Each addon and what it changes: packages in load order, then `_local`
     /// for loose files at the folder's own root. This is the comparison co-op
-    /// needs to name the mods that differ (`package::differing`) instead of
+    /// needs to name the addons that differ (`package::differing`) instead of
     /// only saying the sets do.
-    pub fn mods(&self) -> Vec<(&str, u64)> {
+    pub fn addons(&self) -> Vec<(&str, u64)> {
         let mut out: Vec<(&str, u64)> = self
             .packages
             .iter()
             .map(|p| (p.id(), p.fingerprint))
             .collect();
         if let Some(fp) = self.local_overrides {
-            out.push(("_local", fp));
+            out.push((overrides::LOCAL, fp));
         }
         out
     }
 
-    /// What a hash holds, from the mod folder if a mod replaces it. Key
-    /// caches by this, so removing a mod brings the original back.
+    /// What a hash holds, from the addon folder if an addon replaces it. Key
+    /// caches by this, so removing an addon brings the original back.
     pub fn content_key(&self, h: u64) -> Option<ContentKey> {
         if let Some(o) = self.overrides.get(&h) {
             return Some(ContentKey {
@@ -738,7 +864,11 @@ impl Install {
         let parse = |t: &str| -> HashMap<String, String> {
             t.lines()
                 .filter_map(|l| l.split_once('\t'))
-                .map(|(a, b)| (a.to_string(), b.to_string()))
+                // Lines from when addons were called mods.
+                .map(|(a, b)| match a.strip_prefix("mod.") {
+                    Some(id) => (format!("addon.{id}"), b.to_string()),
+                    None => (a.to_string(), b.to_string()),
+                })
                 .collect()
         };
         let (before, now) = (parse(old), parse(&self.manifest()));
@@ -760,7 +890,7 @@ impl Install {
         out
     }
 
-    /// One line per archive (and one for the mod folder, if it holds
+    /// One line per archive (and one for the addon folder, if it holds
     /// anything): name, tab, fingerprint. Save it after a run.
     pub fn manifest(&self) -> String {
         let mut out: String = self
@@ -768,17 +898,17 @@ impl Install {
             .iter()
             .map(|a| format!("{}\t{}\n", a.name, fingerprint_text(&a.fingerprint)))
             .collect();
-        // Mods change what the game reads too: co-op peers and caches must see it.
+        // Addons change what the game reads too: co-op peers and caches must see it.
         if !self.overrides.is_empty() {
             out += &format!(
                 "override\t{:016x}\n",
                 overrides::fingerprint(&self.overrides)
             );
         }
-        // One line per mod, so a peer (or a saved run) can name what differs
-        // and an added or removed mod is a change like any other.
-        for (id, fp) in self.mods() {
-            out += &format!("mod.{id}\t{fp:016x}\n");
+        // One line per addon, so a peer (or a saved run) can name what differs
+        // and an added or removed addon is a change like any other.
+        for (id, fp) in self.addons() {
+            out += &format!("addon.{id}\t{fp:016x}\n");
         }
         out
     }
@@ -819,7 +949,7 @@ impl Install {
             .filter(|h| !self.names.contains_key(h))
     }
 
-    /// Files in the game's archives (mods that only add files not counted).
+    /// Files in the game's archives (addons that only add files not counted).
     pub fn len(&self) -> usize {
         self.index.len()
     }
@@ -858,7 +988,7 @@ impl Install {
         self.index.get(&hash::game_path_hash(path))
     }
 
-    /// A file's contents: the mod folder's copy if there is one, else the
+    /// A file's contents: the addon folder's copy if there is one, else the
     /// archives', read in place.
     pub fn read_hash(&self, h: u64) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
         if let Some(o) = self.overrides.get(&h) {
@@ -876,7 +1006,7 @@ impl Install {
     pub fn read(&self, path: &str) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
         self.read_hash(hash::game_path_hash(path))
     }
-    /// The first `n` bytes of a file by hash (the mod folder's copy first).
+    /// The first `n` bytes of a file by hash (the addon folder's copy first).
     ///
     /// A sweep only wants to know what a file starts with. Those four bytes
     /// are remembered, so the second sweep over 800,000 entries reads the
@@ -1150,7 +1280,7 @@ pub(crate) mod tests {
                 .contains(&"added override".to_string())
         );
         let modded = i.content_key(hash::file_hash("/resources/art/a.dds"));
-        // Removing the mod brings the original back, with its own cache key.
+        // Removing the addon brings the original back, with its own cache key.
         std::fs::remove_file(ov.join("a.dds")).unwrap();
         i.rescan_overrides();
         assert_eq!(read(&i, "/resources/art/a.dds"), b"original a");
@@ -1230,6 +1360,143 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_addon_turned_off_changes_nothing_and_comes_back() {
+        let (d, mut i) = install(&[
+            ("/resources/a.dds", b"original a", false),
+            ("/resources/b.dds", b"original b", false),
+        ]);
+        let ov = d.0.join("override");
+        for (id, file, data) in [
+            ("one", "a.dds", b"addon one"),
+            ("two", "b.dds", b"addon two"),
+        ] {
+            let files = ov.join(id).join("files/resources");
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::write(files.join(file), data).unwrap();
+            std::fs::write(ov.join(id).join("addon.txt"), format!("id {id}\n")).unwrap();
+        }
+        let one = ov.join("one");
+        for (dir, text) in [
+            ("records", "record abl.one\nlook face.txt\nbad line\n"),
+            ("looks", "body bfn\n"),
+        ] {
+            std::fs::create_dir_all(one.join(dir)).unwrap();
+            std::fs::write(one.join(dir).join("face.txt"), text).unwrap();
+        }
+        let profile = d.0.join("settings/addons/default.txt");
+        i.set_profile_path(Some(profile.clone()));
+        let stock = (i.manifest(), i.notices.len());
+        i.set_override_dir(Some(ov.clone()));
+        let read = |i: &Install, p: &str| i.read(p).unwrap().unwrap().into_owned();
+        let ids = |i: &Install| -> Vec<String> {
+            i.addons().iter().map(|(id, _)| id.to_string()).collect()
+        };
+        assert!(!profile.exists(), "looking saves nothing");
+        assert_eq!(ids(&i), ["one", "two"], "no profile: every addon is on");
+        assert_eq!((i.overlays().len(), i.looks().len()), (1, 1));
+        let all_on = i.manifest();
+
+        i.set_addon_on("one", false).unwrap();
+        assert_eq!(read(&i, "/resources/a.dds"), b"original a");
+        assert_eq!(read(&i, "/resources/b.dds"), b"addon two");
+        assert_eq!(ids(&i), ["two"], "co-op peers don't see it either");
+        assert_eq!(i.packages_off()[0].id(), "one");
+        assert_eq!((i.overlays().len(), i.looks().len()), (0, 0));
+        assert!(i.notices.is_empty(), "{:?}", i.notices);
+
+        i.set_addon_on("two", false).unwrap();
+        assert_eq!(
+            (i.manifest(), i.notices.len()),
+            stock,
+            "the game's own again"
+        );
+
+        // A restart: the choice is read back from the file.
+        let mut again = Install::open(&d.0).unwrap();
+        again.set_override_dir(Some(ov));
+        again.set_profile_path(Some(profile));
+        assert!(ids(&again).is_empty());
+        again.set_addon_on("one", true).unwrap();
+        again.set_addon_on("two", true).unwrap();
+        assert_eq!(again.manifest(), all_on);
+        assert_eq!(read(&again, "/resources/a.dds"), b"addon one");
+    }
+
+    #[test]
+    fn addons_that_change_the_same_thing_are_reported_with_the_winner() {
+        const NAME: &str = "/resources/a.dds";
+        let (d, mut i) = install(&[(NAME, b"original", false)]);
+        let ov = d.0.join("override");
+        // By folder name `aaa` comes first; it asks to load after `zzz`.
+        for (id, manifest) in [("aaa", "id aaa\nafter zzz\n"), ("zzz", "id zzz\n")] {
+            let files = ov.join(id).join("files/resources");
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::create_dir_all(ov.join(id).join("records")).unwrap();
+            std::fs::write(files.join("a.dds"), id).unwrap();
+            std::fs::write(
+                ov.join(id).join("records/x.txt"),
+                "record abl.one\ncheck rank 1\nset cooldown 9\nadd rank 2\n",
+            )
+            .unwrap();
+            std::fs::write(
+                ov.join(id).join("addon.txt"),
+                format!("{manifest}affects sim\n"),
+            )
+            .unwrap();
+        }
+        i.set_profile_path(None);
+        i.set_override_dir(Some(ov.clone()));
+        i.load_names(NAME);
+        let read = |i: &Install| i.read(NAME).unwrap().unwrap().into_owned();
+        let said =
+            |i: &Install| -> Vec<String> { i.notices.iter().map(Notice::describe).collect() };
+        assert_eq!(read(&i), b"aaa", "the later in load order wins");
+        assert_eq!(
+            said(&i),
+            [
+                "aaa wins over zzz: both change /resources/a.dds",
+                "aaa wins over zzz: both change abl.one cooldown",
+            ]
+        );
+        assert!(!i.notices.iter().any(Notice::is_warning));
+
+        // A loose file is the last word over both.
+        std::fs::create_dir_all(ov.join("resources")).unwrap();
+        std::fs::write(ov.join("resources/a.dds"), "by hand").unwrap();
+        i.rescan_overrides();
+        assert_eq!(read(&i), b"by hand");
+        assert_eq!(
+            said(&i)[..2],
+            [
+                "_local wins over aaa: both change /resources/a.dds",
+                "_local wins over zzz: both change /resources/a.dds",
+            ]
+        );
+
+        // With one turned off there is nothing to disagree about.
+        std::fs::remove_file(ov.join("resources/a.dds")).unwrap();
+        i.set_addon_on("aaa", false).unwrap();
+        assert_eq!(read(&i), b"zzz");
+        assert!(said(&i).is_empty(), "{:?}", said(&i));
+    }
+
+    #[test]
+    fn an_addon_left_out_replaces_no_files() {
+        let (d, mut i) = install(&[("/resources/a.dds", b"original", false)]);
+        let ov = d.0.join("override");
+        let files = ov.join("needy/files/resources");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("a.dds"), b"modded").unwrap();
+        std::fs::write(ov.join("needy/addon.txt"), "id needy\nrequires gone\n").unwrap();
+        i.set_profile_path(None);
+        i.set_override_dir(Some(ov));
+        assert_eq!(
+            i.read("/resources/a.dds").unwrap().unwrap().as_ref(),
+            b"original"
+        );
+    }
+
+    #[test]
     fn each_mod_has_its_own_fingerprint() {
         let (d, mut i) = install(&[
             ("/resources/a.dds", b"original a", false),
@@ -1252,7 +1519,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         i.set_override_dir(Some(ov.clone()));
-        let mods = i.mods();
+        let mods = i.addons();
         let ids: Vec<&str> = mods.iter().map(|(id, _)| *id).collect();
         assert_eq!(
             ids,
@@ -1271,13 +1538,13 @@ pub(crate) mod tests {
             mods.iter().map(|(id, fp)| (id.to_string(), *fp)).collect();
         assert!(
             i.manifest()
-                .contains(&format!("mod.one\t{:016x}", i.packages()[0].fingerprint))
+                .contains(&format!("addon.one\t{:016x}", i.packages()[0].fingerprint))
         );
-        // Changing one mod changes that mod's number, and names it for co-op.
+        // Changing one addon changes that addon's number, and names it for co-op.
         package("one", "a.dds", b"mod a, second take");
         i.rescan_overrides();
         let after: Vec<(String, u64)> = i
-            .mods()
+            .addons()
             .iter()
             .map(|(id, fp)| (id.to_string(), *fp))
             .collect();
@@ -1288,7 +1555,7 @@ pub(crate) mod tests {
             package::differing(&borrow(&before), &borrow(&after)),
             ["one"]
         );
-        // The other mod still reads as its own file, untouched.
+        // The other addon still reads as its own file, untouched.
         let read = |i: &Install, p: &str| i.read(p).unwrap().unwrap().into_owned();
         assert_eq!(read(&i, "/resources/b.dds"), b"mod b");
         assert_eq!(read(&i, "/resources/a.dds"), b"mod a, second take");
@@ -1308,7 +1575,7 @@ pub(crate) mod tests {
         .unwrap();
         i.set_override_dir(Some(ov));
         let mods = |i: &Install| -> Vec<(String, u64)> {
-            i.mods()
+            i.addons()
                 .iter()
                 .map(|(id, fp)| (id.to_string(), *fp))
                 .collect()
@@ -1317,7 +1584,7 @@ pub(crate) mod tests {
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].0, "tuning");
         assert_ne!(before[0].1, 0, "a record edit is a mod like any other");
-        // Editing the overlay is a different mod, and co-op names it.
+        // Editing the overlay is a different addon, and co-op names it.
         std::fs::write(
             p.join("records/x.txt"),
             "record abl.one\nset cooldown 9000\n",
@@ -1337,7 +1604,7 @@ pub(crate) mod tests {
         // A package carrying neither is still no change at all.
         std::fs::remove_dir_all(p.join("records")).unwrap();
         i.rescan_overrides();
-        assert_eq!(i.mods()[0].1, 0);
+        assert_eq!(i.addons()[0].1, 0);
     }
 
     #[test]
@@ -1399,12 +1666,12 @@ pub(crate) mod tests {
         assert_eq!(looks.len(), 1, "{looks:?}");
         assert_eq!(looks[0].0, p, "by the folder its records/ is read from");
         assert_eq!(looks[0].1[0].name, "jaesadark.txt", ".md is not a look");
-        let before = i.mods()[0].1;
+        let before = i.addons()[0].1;
         assert_ne!(before, 0, "a look-only mod is a mod like any other");
         // The look's text is what the package's number is keyed by.
         std::fs::write(p.join("looks/jaesadark.txt"), "body bfn\nslot head 2 -\n").unwrap();
         i.rescan_overrides();
-        assert_ne!(i.mods()[0].1, before);
+        assert_ne!(i.addons()[0].1, before);
         assert_eq!(
             i.looks()[0].1[0].text.as_deref(),
             Ok("body bfn\nslot head 2 -\n")
@@ -1564,14 +1831,39 @@ pub(crate) mod tests {
             (
                 Notice::PackageBroken {
                     dir: dir.clone(),
+                    file: "addon.txt".to_string(),
                     line: 0,
                     message: "no `id` line".to_string(),
                 },
-                "/mods/restyle: mod.txt: no `id` line",
+                "/mods/restyle: addon.txt: no `id` line",
+            ),
+            (
+                Notice::PackageRequiresInactive {
+                    id: "needy".to_string(),
+                    inactive: vec!["base".to_string()],
+                },
+                "needy: needs base, which is turned off or left out; left out too",
+            ),
+            (
+                Notice::PackageConflict {
+                    targets: ["/a", "/b", "/c", "/d", "/e"].map(String::from).to_vec(),
+                    winner: "two".to_string(),
+                    loser: "one".to_string(),
+                },
+                "two wins over one: both change /a, /b, /c and 2 more",
+            ),
+            (
+                Notice::ProfileBroken {
+                    file: PathBuf::from("/settings/addons/default.txt"),
+                    line: 2,
+                    message: "`maybe x` is not `on <id>` or `off <id>`".to_string(),
+                },
+                "/settings/addons/default.txt: line 2: `maybe x` is not `on <id>` or `off <id>`; the line is skipped",
             ),
             (
                 Notice::PackageBroken {
                     dir: dir.clone(),
+                    file: "mod.txt".to_string(),
                     line: 3,
                     message: "not a mod line".to_string(),
                 },
@@ -1609,7 +1901,7 @@ pub(crate) mod tests {
                     id: "other".to_string(),
                     folder: "restyle".to_string(),
                 },
-                "/mods/restyle: mod id other does not match its folder name restyle",
+                "/mods/restyle: addon id other does not match its folder name restyle",
             ),
             (
                 Notice::OverlayBroken {

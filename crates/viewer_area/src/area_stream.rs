@@ -3370,13 +3370,7 @@ pub fn build_player_phase_context(
             }
         }
     }
-    let completed_quests = game
-        .world
-        .quests
-        .iter()
-        .filter(|(_, p)| *p == sim::quests::Progress::Done)
-        .map(|(q, _)| q)
-        .collect();
+    let completed_quests = game.world.quests.finished().collect();
     let active_quests = game
         .world
         .quests
