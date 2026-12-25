@@ -39,9 +39,7 @@ The same page has four options that SWTOR does not have:
 ## OpenHero's own options screen
 
 With the game's interface turned off (`OPENHERO_FLASH_HUD=0`), Esc opens
-this screen instead of the game's Escape menu:
-
-![Options screen](images/viewer-options.png)
+OpenHero's own options screen instead of the game's Escape menu.
 
 ## Default settings
 

@@ -35,10 +35,6 @@ OpenHero is still in development. There is no multiplayer or space combat,
 most of crafting is missing, and many features have not been checked fully in
 the running game.
 
-| Classic camera, tab target | Action camera, reticle target |
-|---|---|
-| ![Classic camera](docs/images/viewer-classic.png) | ![Action camera](docs/images/viewer-action.png) |
-
 ## Roadmap
 
 OpenHero is being built in fifteen steps, each one a small piece of the real
