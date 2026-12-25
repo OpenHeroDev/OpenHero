@@ -991,7 +991,7 @@ the one standard set; the standard-damage key is settled against one
 
 ### Where each slice stands
 
-The README gives each slice one short line. What those lines leave out is
+[`STATUS.md`](STATUS.md) gives each slice one short line. What those lines leave out is
 below, grouped by slice. The numbered work list above and
 `docs/REFERENCES.md` hold the longer arguments.
 
@@ -1053,8 +1053,8 @@ conversations, and companion gear are all done and verified.
 character creator (`character.look`) or a record's whole look in an area,
 skinned to its body type, and moves with that body type's idle, walk, run and
 backward clips. The character creator supports body type, species, heads, skin
-and hair colours, scars, cybernetics and face attachments. The README's viewer
-section describes the blend between those clips and the side steps built from
+and hair colours, scars, cybernetics and face attachments. [`GAMEPLAY.md`](GAMEPLAY.md)
+describes the blend between those clips and the side steps built from
 the forward walk. The record's skin, hair and eye colours are read from the
 colour tables beside the art indexes, and the hair and skirt are simulated as
 cloth. Hair opacity has been verified against `HeroEngine_Shaders.expr.txt`,
