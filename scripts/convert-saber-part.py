@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Turn a 3D-print lightsaber part (STL) into a light, textured game model.
 
-Print models have hundreds of thousands of triangles, no colours and no
-texture coordinates. This measures the part's outline at each height, builds
-a clean round shape from it, and bakes the fine detail into textures. See
-issue #174.
+Print models have up to hundreds of thousands of triangles, no colours and no
+texture coordinates. A round part is rebuilt from its outline, measured at
+each height. Any other part, such as one with claws, a crossguard or flat
+sides, is thinned out as it is. The fine detail is baked into textures either
+way. See issue #174.
 
 It writes two files per part:
 
@@ -14,7 +15,7 @@ It writes two files per part:
                  This is the layout `UberHueable` reads (`paletteMaskMap`).
                  Worn edges are in neither area, so bare metal shows there.
 
-The bottom of each part sits at the origin and the part points up (+Y), in
+The lower joint of each part sits at the origin and the part points up (+Y), in
 metres. `saber_length` in the glTF node's extras is the height at which the
 next part goes: pommel, shroud, core, then emitter.
 
@@ -24,8 +25,7 @@ Needs Blender's Python module, whose version must match the Python version:
   python3 scripts/convert-saber-part.py emitter Emitter.STL --out converted
 
 Only convert models whose licence allows changing and sharing them, and record
-the author and licence. Check every result by eye. The method assumes a mostly
-round part, and warns when pieces such as fins stick out from the body.
+the author and licence. Check every result by eye.
 """
 
 from __future__ import annotations
@@ -37,18 +37,31 @@ from pathlib import Path
 
 # S.A.B.E.R. parts lock together with a tab this long (mm), hidden once built.
 LOCKING_TAB = 12.7
+# Outer radius where S.A.B.E.R. parts meet (mm).
+JOINT_RADIUS = 17.78
 # How deep an emitter's bore is modelled (mm). The blade hides the rest.
 BORE_DEPTH = 30.0
-# Baking looks for the original surface from this far outside to this far
-# inside the simplified one (mm).
-BAKE_OUTSIDE = 0.9
-BAKE_REACH = 5.0
+# Baking looks for the original surface from this far outside the simplified
+# one, over this distance (mm). A free shape follows the original more closely,
+# and looking further would find the far side of a thin claw.
+BAKE_OUTSIDE = {"round": 0.9, "free": 0.4}
+BAKE_REACH = {"round": 5.0, "free": 1.6}
+# A part is round when no more than this share of its surface is out of reach
+# of its outline, or rises above it.
+ROUND_LIMIT = 0.02
+# Small openings are fine on a round part, up to this share.
+ROUND_OPENINGS = 0.075
+# Flat sides and lopsided grooves rise this far above the outline (mm).
+ROUND_BUMP = 0.4
 # How much shape to keep. Ring grooves narrower than `groove` (mm) are left to
-# the textures, and the outline may stray by `tolerance` (mm).
+# the textures, and the outline may stray by `tolerance` (mm). `triangles` is
+# the most a free shape starts with, before its hidden faces go.
 DETAIL = {
-    "high": {"segments": 32, "texture_size": 1024, "groove": 0.0, "tolerance": 0.12},
-    # Closer to SWTOR's own hilts: about 1,200 triangles for a whole hilt.
-    "low": {"segments": 32, "texture_size": 512, "groove": 5.0, "tolerance": 0.12},
+    "high": {"segments": 32, "texture_size": 1024, "groove": 0.0, "tolerance": 0.12,
+             "triangles": 5000},
+    # Closer to SWTOR's own hilts: about 1,200 triangles for a round hilt.
+    "low": {"segments": 32, "texture_size": 512, "groove": 5.0, "tolerance": 0.12,
+            "triangles": 1500},
 }
 
 
@@ -64,8 +77,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--flip", action="store_true", help="the blade end points down")
     parser.add_argument("--trim-top", type=float, help="hidden length to drop at the blade end (mm)")
     parser.add_argument("--trim-bottom", type=float, default=0.0, help="the same at the other end")
+    parser.add_argument("--overlap", type=float, default=0.0,
+                        help="how far the part hangs down over the one below it (mm)")
     parser.add_argument("--accent-depth", type=float, default=0.5,
                         help="how far below the outer surface an accent starts (mm)")
+    parser.add_argument("--accent-raised", action="store_true",
+                        help="pieces that stick out, such as claws, are accents too")
+    parser.add_argument("--shape", choices=("auto", "round", "free"), default="auto",
+                        help="how to rebuild the part (default: round if it is round)")
+    parser.add_argument("--triangles", type=int,
+                        help="limit for a free shape (default: from --detail)")
     parser.add_argument("--detail", choices=DETAIL, default="high",
                         help="low draws narrow grooves in the textures instead of the shape, "
                              "closer to SWTOR's own hilts (default: high)")
@@ -75,6 +96,7 @@ def parse_args() -> argparse.Namespace:
     detail = DETAIL[args.detail]
     args.groove, args.tolerance = detail["groove"], detail["tolerance"]
     args.segments = detail["segments"] if args.segments is None else args.segments
+    args.triangles = detail["triangles"] if args.triangles is None else args.triangles
     args.texture_size = detail["texture_size"] if args.texture_size is None else args.texture_size
     if args.trim_top is None:
         args.trim_top = LOCKING_TAB if args.kind == "pommel" else 0.0
@@ -82,6 +104,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--segments must be at least 3")
     if not args.stl.is_file():
         parser.error(f"no such file: {args.stl}")
+    if args.overlap and args.shape == "round":
+        parser.error("--overlap needs a free shape")
     args.name = args.name or args.kind
     return args
 
@@ -91,6 +115,7 @@ ARGS = parse_args() if __name__ == "__main__" else None
 
 try:
     import bpy
+    import bmesh
     from mathutils import Matrix, Vector
     from mathutils.bvhtree import BVHTree
 except ImportError:
@@ -98,7 +123,7 @@ except ImportError:
 
 
 def load_part(args: argparse.Namespace):
-    """Loads the STL standing on Z, centred, with its visible bottom at 0."""
+    """Loads the STL standing on Z, centred, with its lower joint at 0."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     # Blender's own axes, so the file's coordinates arrive unchanged.
     bpy.ops.wm.stl_import(filepath=str(args.stl.resolve()), forward_axis="Y", up_axis="Z")
@@ -112,12 +137,16 @@ def load_part(args: argparse.Namespace):
         turn = Matrix.Rotation(math.pi, 4, "X") @ turn
     part.data.transform(turn)
     points = [v.co for v in part.data.vertices]
-    low = [min(p[i] for p in points) for i in range(3)]
-    high = [max(p[i] for p in points) for i in range(3)]
-    part.data.transform(Matrix.Translation(
-        (-(low[0] + high[0]) / 2, -(low[1] + high[1]) / 2, -(low[2] + args.trim_bottom))
-    ))
-    length = high[2] - low[2] - args.trim_top - args.trim_bottom
+    bottom, top = min(p.z for p in points), max(p.z for p in points)
+    # The joint is round and centred on the hilt, even when claws are not.
+    floor = bottom + args.trim_bottom + args.overlap
+    joint = top if args.kind == "pommel" else floor
+    ring = [p for p in points if abs(p.z - joint) < 0.05]
+    if not ring:
+        sys.exit("No joint found at the end of the part. Check --overlap and the trims.")
+    centre = [(min(p[i] for p in ring) + max(p[i] for p in ring)) / 2 for i in range(2)]
+    part.data.transform(Matrix.Translation((-centre[0], -centre[1], -floor)))
+    length = top - floor - args.trim_top
     if length <= 0:
         sys.exit("The trims are longer than the part.")
     return part, length
@@ -152,15 +181,15 @@ def fill_grooves(outline, width):
     beyond = [0.0] * reach
     # A groove deeper than baking can reach has to stay in the shape.
     filled = spread(spread(beyond + [r for r, _ in outline] + beyond, max), min)[reach:-reach]
-    return [(f if f - r < BAKE_REACH - 0.5 else r, z) for f, (r, z) in zip(filled, outline)]
+    return [(f if f - r < BAKE_REACH["round"] - 0.5 else r, z) for f, (r, z) in zip(filled, outline)]
 
 
 def measure_outline(part, length, groove, tolerance, step=0.2, rays=72):
-    """The part's usual radius at each height, and how much sticks out past it."""
+    """The part's usual radius at each height, and how much of it does not fit."""
     tree = BVHTree.FromObject(part, bpy.context.evaluated_depsgraph_get())
     start = max(part.dimensions) * 2
     steps = max(int(length / step), 1)
-    outline, sticking_out, total = [], 0, 0
+    outline, misfits, openings, total = [], 0, 0, 0
     for i in range(steps + 1):
         height = length * i / steps
         # Just inside the ends, where a ray would otherwise graze a flat face.
@@ -176,12 +205,16 @@ def measure_outline(part, length, groove, tolerance, step=0.2, rays=72):
             continue
         radii.sort()
         usual = radii[int(len(radii) * 0.6)]
-        sticking_out += sum(r > usual + BAKE_OUTSIDE for r in radii)
-        total += len(radii)
+        openings += rays - len(radii)
+        misfits += sum(
+            not usual - BAKE_REACH["round"] + 0.5 < r < usual + ROUND_BUMP for r in radii)
+        total += rays
         outline.append((usual, height))
     if len(outline) < 2:
         sys.exit("No surface found around the axis. Check --axis.")
-    return simplify(fill_grooves(outline, groove), tolerance), sticking_out / total
+    # Openings count only past the few that a round part may have.
+    misfit = max(misfits, openings - ROUND_OPENINGS * total) / total
+    return simplify(fill_grooves(outline, groove), tolerance), misfit
 
 
 def build_round(name, outline, segments):
@@ -207,6 +240,66 @@ def build_round(name, outline, segments):
         layer.data[i].uv = uv
     built = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(built)
+    return built
+
+
+def build_free(name, part, length, overlap, kind, triangles):
+    """Thins out the part as it is, and drops what a built hilt hides."""
+    mesh = part.data.copy()
+    built = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(built)
+    work = bmesh.new()
+    work.from_mesh(mesh)
+    bmesh.ops.remove_doubles(work, verts=work.verts, dist=0.001)
+    for height, up in ((-overlap, -1), (length, 1)):
+        bmesh.ops.bisect_plane(work, geom=work.verts[:] + work.edges[:] + work.faces[:],
+                               plane_co=(0, 0, height), plane_no=(0, 0, up), clear_outer=True)
+    bmesh.ops.triangulate(work, faces=work.faces)
+    work.to_mesh(mesh)
+    count = len(work.faces)
+    work.free()
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.context.view_layer.objects.active = built
+    built.select_set(True)
+    if count > triangles:
+        thin = built.modifiers.new("thin", "DECIMATE")
+        thin.ratio = triangles / count
+        bpy.ops.object.modifier_apply(modifier="thin")
+
+    # The neighbouring parts, as discs that close the joints.
+    vertices = [v.co.copy() for v in mesh.vertices]
+    faces = [tuple(p.vertices) for p in mesh.polygons]
+    ends = {"emitter": (0.05,), "pommel": (length - 0.05,)}.get(kind, (0.05, length - 0.05))
+    for height in ends:
+        first = len(vertices)
+        vertices += [Vector((JOINT_RADIUS * math.cos(math.tau * k / 24), JOINT_RADIUS * math.sin(math.tau * k / 24), height))
+                     for k in range(24)]
+        faces.append(tuple(range(first, first + 24)))
+    tree = BVHTree.FromPolygons(vertices, faces)
+    views = []
+    for i in range(128):
+        z = 1 - 2 * (i + 0.5) / 128
+        turn = i * math.pi * (3 - math.sqrt(5))
+        views.append(Vector((math.sqrt(1 - z * z) * math.cos(turn), math.sqrt(1 - z * z) * math.sin(turn), z)))
+
+    def seen(face):
+        middle = face.calc_center_median()
+        for spot in (middle, *(middle.lerp(v.co, 0.8) for v in face.verts)):
+            start = spot + face.normal * 0.02
+            for view in views:
+                if view.dot(face.normal) > 0.02 and tree.ray_cast(start, view)[0] is None:
+                    return True
+        return False
+
+    work = bmesh.new()
+    work.from_mesh(mesh)
+    bmesh.ops.delete(work, geom=[f for f in work.faces if not seen(f)], context="FACES")
+    work.to_mesh(mesh)
+    work.free()
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0.006)
+    bpy.ops.object.mode_set(mode="OBJECT")
     return built
 
 
@@ -249,7 +342,7 @@ class Nodes:
         return node.outputs[0]
 
 
-def surface_maps(outer_radius, accent_depth):
+def surface_maps(outer_radius, accent_depth, accent_raised):
     """A material on the original part that works out each map to bake."""
     n = Nodes("source")
     position = n.new("ShaderNodeTexCoord").outputs["Object"]
@@ -266,6 +359,8 @@ def surface_maps(outer_radius, accent_depth):
     accent = n.math("MULTIPLY", n.ramp(radius, edge + 0.07, edge - 0.08),
                     n.ramp(radius, outer_radius - 3.2, outer_radius - 3.0))
     accent = n.math("MULTIPLY", accent, n.ramp(n.math("ABSOLUTE", facing.outputs[2]), 0.8, 0.6))
+    if accent_raised:
+        accent = n.math("MAXIMUM", accent, n.ramp(radius, outer_radius + 0.2, outer_radius + 0.35))
 
     noise = n.new("ShaderNodeTexNoise")
     noise.inputs["Scale"].default_value = 0.35
@@ -296,7 +391,7 @@ def surface_maps(outer_radius, accent_depth):
     return n, maps
 
 
-def bake(original, built, maps_material, maps, size):
+def bake(original, built, maps_material, maps, size, shape):
     """Bakes each map, and the normals, from the original onto the new shape."""
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
@@ -325,8 +420,8 @@ def bake(original, built, maps_material, maps, size):
         bpy.ops.object.bake(
             type="NORMAL" if name == "normal" else "EMIT",
             use_selected_to_active=True,
-            cage_extrusion=BAKE_OUTSIDE,
-            max_ray_distance=BAKE_REACH,
+            cage_extrusion=BAKE_OUTSIDE[shape],
+            max_ray_distance=BAKE_REACH[shape],
             margin=10,
         )
 
@@ -347,23 +442,31 @@ def main(args: argparse.Namespace) -> None:
     out = args.out.resolve()
     original, length = load_part(args)
     before = sum(len(p.vertices) - 2 for p in original.data.polygons)
-    outline, sticking_out = measure_outline(original, length, args.groove, args.tolerance)
-    outer = max(r for r, _ in outline)
-    if args.kind == "emitter":
-        # Turn the open top inward and down, so the player can look into it.
-        inside = 12.7 if outer > 13.5 else outer * 0.72
-        outline += [(inside, length), (inside, length - min(BORE_DEPTH, length * 0.9))]
-        outline.append((0.2, outline[-1][1]))
-    elif args.kind == "pommel":
-        outline.insert(0, (0.2, 0.0))
-    built = build_round(args.name, outline, args.segments)
+    outline, misfit = measure_outline(original, length, args.groove, args.tolerance)
+    shape = args.shape
+    if shape == "auto":
+        shape = "round" if misfit <= ROUND_LIMIT and not args.overlap else "free"
+    if shape == "free":
+        # Every S.A.B.E.R. joint is this wide, whatever sticks out elsewhere.
+        outer = JOINT_RADIUS
+        built = build_free(args.name, original, length, args.overlap, args.kind, args.triangles)
+    else:
+        outer = max(r for r, _ in outline)
+        if args.kind == "emitter":
+            # Turn the open top inward and down, so the player can look into it.
+            inside = 12.7 if outer > 13.5 else outer * 0.72
+            outline += [(inside, length), (inside, length - min(BORE_DEPTH, length * 0.9))]
+            outline.append((0.2, outline[-1][1]))
+        elif args.kind == "pommel":
+            outline.insert(0, (0.2, 0.0))
+        built = build_round(args.name, outline, args.segments)
     for item, angle in ((original, 25), (built, 40)):
         for face in item.data.polygons:
             face.use_smooth = True
         item.data.set_sharp_from_angle(angle=math.radians(angle))
 
-    material, maps = surface_maps(outer, args.accent_depth)
-    mask = bake(original, built, material, maps, args.texture_size)
+    material, maps = surface_maps(outer, args.accent_depth, args.accent_raised)
+    mask = bake(original, built, material, maps, args.texture_size, shape)
     mask.filepath_raw = str(out / f"{args.name}_mask.png")
     mask.file_format = "PNG"
     mask.save()
@@ -375,10 +478,10 @@ def main(args: argparse.Namespace) -> None:
     model = out / f"{args.name}.glb"
     bpy.ops.export_scene.gltf(filepath=str(model), use_selection=True, export_extras=True)
     after = sum(len(p.vertices) - 2 for p in built.data.polygons)
-    print(f"{model}: {before} -> {after} triangles, {length:.1f} mm long")
-    if sticking_out > 0.02:
-        print(f"warning: {sticking_out:.0%} of the surface sticks out past the round body, "
-              "so fins or similar pieces are missing. They need modelling separately.")
+    print(f"{model}: {shape} shape, {before} -> {after} triangles, {length:.1f} mm long")
+    if shape == "round" and misfit > ROUND_LIMIT:
+        print(f"warning: {misfit:.0%} of the surface does not fit a round shape. "
+              "Try --shape free.")
 
 
 if __name__ == "__main__":
