@@ -2,7 +2,7 @@
 
 The rules behind the viewer: where abilities come from, how enemies choose
 them, and how the player moves. The controls are in the
-[README](../README.md#controls).
+[player guide](PLAYER-GUIDE.md#controls).
 
 ## Combat
 

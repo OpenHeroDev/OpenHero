@@ -38,7 +38,7 @@ These changes are on `main`. The combat work follows the plan in [`combat-parity
 - **Combat animation.** OpenHero now reads the game's animation networks to choose clips. Parries, deflections, dodges and glancing hits play when the attacker's script asks for them. Basic attacks land as several blows, and each blow has its own swing. Defeated characters fall as ragdolls.
 - **Combat interface.** The HUD shows Resolve bars, focus target and party frames, live cooldown and charge timers, combat log chat, and a red message that explains why an ability was refused.
 - **Combat audio.** Fights have their own music, enemies call out during combat, and walls muffle sounds.
-- **Graphics settings.** The game's Preferences window now changes OpenHero's graphics settings, and it offers FSR 1.0 and DLSS upscaling ([Graphics settings](../README.md#graphics)).
+- **Graphics settings.** The game's Preferences window now changes OpenHero's graphics settings, and it offers FSR 1.0 and DLSS upscaling ([Graphics settings](PLAYER-GUIDE.md#graphics)).
 - **Companions.** A companion follows the player, fights as a tank, a healer or a damage dealer, wears gear and gains influence.
 - **Mission scripts.** The runner for the game's Hydra scripts now covers their triggers, conditions and commands. [`HYDRA-PARITY-SPEC.md`](HYDRA-PARITY-SPEC.md) lists each one, along with the ones that depend on game modes OpenHero does not have.
 - **Performance.** Local lights are looked up through a grid, more texture formats stay compressed on the graphics card, and NPC textures are freed from system memory once the NPCs are dressed.

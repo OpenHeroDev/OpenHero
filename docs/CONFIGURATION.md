@@ -1,7 +1,7 @@
 # Configuration
 
 Demos, area presets, tuning files and environment variables. The everyday
-options are in the game's Preferences window ([README](../README.md#settings)).
+options are in the game's Preferences window ([player guide](PLAYER-GUIDE.md#settings)).
 
 ## Folders
 
@@ -197,7 +197,7 @@ the preset, so a one-off change stays a prefix away.
 | Variable | What it sets |
 |---|---|
 | `OPENHERO_GAME_DIR` | The install to read. Without it, the usual Steam folder is used. |
-| `OPENHERO_OVERRIDE` | The override folder ([Addons](../README.md#addons)). |
+| `OPENHERO_OVERRIDE` | The override folder ([Addons](PLAYER-GUIDE.md#addons)). |
 | `OPENHERO_SETTINGS` | OpenHero's settings folder: control schemes, `quests.txt`, a `motions.txt`. |
 | `OPENHERO_CACHE` | Where the archives' file tables are cached. Defaults to the platform's cache folder. |
 | `OPENHERO_NO_CACHE` | Set it (to any value) to skip that cache: every table is parsed and nothing is written. |

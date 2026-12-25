@@ -150,7 +150,7 @@ Not a priority, but keep the UI and bars shaped so it can be added.
 ## 6. Addons: the override folder
 
 Loose files in OpenHero's own override folder win over every archive
-(`tor_vfs::overrides`; the folder and naming rules are in the README).
+(`tor_vfs::overrides`; the folder and naming rules are in [`PLAYER-GUIDE.md`](PLAYER-GUIDE.md#addons)).
 
 - The game's install is never written to; the folder is OpenHero's.
 - Flat files (KOTOR style) are matched by file name only when exactly one
