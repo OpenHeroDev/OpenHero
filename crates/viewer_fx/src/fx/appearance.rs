@@ -475,6 +475,14 @@ pub(super) fn end_loops(ent: Entity, inst: &mut FxInstance, sound_queue: &mut Fx
 mod tests {
     use super::*;
 
+    /// Held by each test here. An update takes every ended caster animation
+    /// from one shared list, so tests side by side take each other's.
+    static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     impl FxAppearances {
         fn update_t(&mut self, now: f32, game: Option<&Game>) -> Vec<(u64, bool)> {
             self.update(now, game, &Default::default())
@@ -495,6 +503,7 @@ mod tests {
 
     #[test]
     fn an_appearance_with_no_hold_ends_at_once() {
+        let _guard = serial();
         let mut a = FxAppearances::default();
         let k = a.begin(
             0.0,
@@ -510,6 +519,7 @@ mod tests {
 
     #[test]
     fn a_projectile_hit_holds_for_one_second() {
+        let _guard = serial();
         let mut a = FxAppearances::default();
         let hold = AppearanceHold {
             known: true,
@@ -523,6 +533,7 @@ mod tests {
 
     #[test]
     fn an_animation_hold_follows_the_caster_animation() {
+        let _guard = serial();
         let mut a = FxAppearances::default();
         let c = cue(false);
         let hold = AppearanceHold {
@@ -547,6 +558,7 @@ mod tests {
 
     #[test]
     fn end_look_hold_releases_only_look_appearances() {
+        let _guard = serial();
         let mut a = FxAppearances::default();
         let hold = AppearanceHold {
             known: true,
