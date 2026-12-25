@@ -11541,7 +11541,8 @@ mod m1_tests {
         let (moved, joints) = before
             .pieces
             .iter_mut()
-            .find(|(_, joints)| joints.iter().any(Option::is_some))
+            // `before` holds the other skeleton's meshes too.
+            .find(|((rig, _), joints)| *rig == set.rig && joints.iter().any(Option::is_some))
             .expect("the cloth hangs from its own joints");
         joints.iter_mut().flatten().for_each(|at| *at += 1);
         let moved = moved.clone();
