@@ -44,6 +44,9 @@ the running game.
 OpenHero is being built in fifteen steps, each one a small piece of the real
 game working from end to end. The bars are rough estimates.
 
+**Want to help, or see what comes next?** The [full roadmap on GitHub](https://github.com/OpenHeroDev/OpenHero/issues/106)
+ranks the open issues by priority and suggests good places to start.
+
 **Overall:** `████████████░░░░░░░░` 61%
 
 | # | Milestone | Progress | What's left |
@@ -64,10 +67,11 @@ game working from end to end. The bars are rough estimates.
 | 14 | **Companions and groups** | `███████░░░░░░░░░░░░░` 35% | More natural companions ([#107](https://github.com/OpenHeroDev/OpenHero/issues/107)), the contact list ([#82](https://github.com/OpenHeroDev/OpenHero/issues/82)), companion abilities ([#165](https://github.com/OpenHeroDev/OpenHero/issues/165)), gifts ([#98](https://github.com/OpenHeroDev/OpenHero/issues/98)), and co-op ([#31](https://github.com/OpenHeroDev/OpenHero/issues/31)) |
 | 15 | **The rest of the game** | `░░░░░░░░░░░░░░░░░░░░` 0% | Later class, planet and expansion stories ([#93](https://github.com/OpenHeroDev/OpenHero/issues/93)), the Alliance ([#117](https://github.com/OpenHeroDev/OpenHero/issues/117)), romances ([#120](https://github.com/OpenHeroDev/OpenHero/issues/120)), crafting ([#29](https://github.com/OpenHeroDev/OpenHero/issues/29)), difficulty choice ([#116](https://github.com/OpenHeroDev/OpenHero/issues/116)), and full addon support ([#44](https://github.com/OpenHeroDev/OpenHero/issues/44)) |
 
-The table shows the main open work. [Issue 106](https://github.com/OpenHeroDev/OpenHero/issues/106) ranks the open issues
-by priority, including [bugs](https://github.com/OpenHeroDev/OpenHero/issues?q=is%3Aopen+label%3Abug), [optional addons](https://github.com/OpenHeroDev/OpenHero/issues?q=is%3Aopen+label%3Aaddon) and later
-features such as space combat and PvP. [Project status](docs/STATUS.md) has the
-details and recent changes.
+The table shows the main open work. The full roadmap also covers
+[bugs](https://github.com/OpenHeroDev/OpenHero/issues?q=is%3Aopen+label%3Abug),
+[optional addons](https://github.com/OpenHeroDev/OpenHero/issues?q=is%3Aopen+label%3Aaddon) and
+later features such as space combat and PvP. [Project status](docs/STATUS.md)
+has the details and recent changes.
 
 ## Getting started
 
