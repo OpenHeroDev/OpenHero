@@ -11375,10 +11375,11 @@ mod m1_tests {
         other.rig.push_str("_b");
         let other = PreparedModels::build(&install, &mut look.clone(), &other, &mut before);
         assert_eq!(other.pieces.len(), 3);
+        // One of the first skeleton's, as `before` holds the other's too.
         let (moved, joints) = before
             .pieces
             .iter_mut()
-            .find(|(_, joints)| joints.iter().any(Option::is_some))
+            .find(|((rig, _), joints)| *rig == set.rig && joints.iter().any(Option::is_some))
             .expect("the cloth hangs from its own joints");
         joints.iter_mut().flatten().for_each(|at| *at += 1);
         let moved = moved.clone();
