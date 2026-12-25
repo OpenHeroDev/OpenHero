@@ -82,8 +82,8 @@ carries a `[verify]` note and stays out of the count until someone has
 looked at it.
 
 The [README](../README.md#roadmap) shows a short version of this table, with the
-open issues for each slice. When a percentage changes here, change it there too.
-The figures were revised on 25 December 2026 to count those issues, which is why
+main open issues for each slice. When a percentage changes here, change it there too.
+The figures were revised on 25 December 2026 to count the open issues, which is why
 most are lower than before.
 
 Together the fifteen slices come to 61%.
