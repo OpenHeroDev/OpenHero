@@ -169,6 +169,26 @@ pub const ROWS: &[Row] = &[
     Row::Bind(Action::BreakFree, Action::BreakFree, "Break free"),
     Row::Bind(Action::SwapShoulder, Action::SwapShoulder, "Swap shoulder"),
     Row::Bind(Action::BarSwap, Action::BarSwap, "Bar swap"),
+    Row::Bind(
+        Action::TacticalPause,
+        Action::TacticalPause,
+        "Pause (tactical)",
+    ),
+    Row::Bind(
+        Action::OrderCancel,
+        Action::OrderCancel,
+        "Cancel last action (tactical)",
+    ),
+    Row::Bind(
+        Action::OrderClear,
+        Action::OrderClear,
+        "Cancel all actions (tactical)",
+    ),
+    Row::Bind(
+        Action::OrderFirst,
+        Action::OrderFirst,
+        "Last action first (tactical)",
+    ),
     Row::Bind(Action::Rotation, Action::Rotation, "One-button rotation"),
     Row::Bind(slot(0, 0), slot(0, 0), "Ability 1"),
     Row::Bind(slot(0, 1), slot(0, 1), "Ability 2"),
@@ -1446,6 +1466,57 @@ impl SubtitleStyle {
     }
 }
 
+/// How the player fights. Only the first is SWTOR's own; the others are
+/// OpenHero's, and each keeps its own controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CombatStyle {
+    #[default]
+    Classic,
+    /// The action camera, aiming, block and dodge.
+    Action,
+    /// Classic combat with a pause and a line of actions.
+    Tactical,
+}
+
+impl CombatStyle {
+    pub const ALL: [CombatStyle; 3] = [Self::Classic, Self::Action, Self::Tactical];
+
+    /// The name the options show.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Action => "Action",
+            Self::Tactical => "Tactical",
+        }
+    }
+
+    /// The style of that name in any case, as `style.txt` and the options
+    /// keep it; SWTOR's own for anything else.
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.name().eq_ignore_ascii_case(name.trim()))
+            .unwrap_or_default()
+    }
+
+    /// The style saved in the settings folder.
+    pub fn saved() -> Self {
+        crate::settings_dir()
+            .and_then(|d| std::fs::read_to_string(d.join("style.txt")).ok())
+            .map_or(Self::Classic, |s| Self::from_name(&s))
+    }
+
+    /// The control files' names in the settings folder: keyboard and mouse,
+    /// then gamepad.
+    pub fn profile_files(self) -> [&'static str; 2] {
+        match self {
+            Self::Classic => ["keyboard_mouse.txt", "gamepad.txt"],
+            Self::Action => ["keyboard_action.txt", "gamepad_action.txt"],
+            Self::Tactical => ["keyboard_tactical.txt", "gamepad_tactical.txt"],
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Menu {
     pub open: bool,
@@ -1456,8 +1527,8 @@ pub struct Menu {
     pub note: String,
     /// Something changed since the menu opened: save on close.
     pub dirty: bool,
-    /// The opt-in action style is on (the viewer keeps this in step).
-    pub action_style: bool,
+    /// The combat style chosen (the viewer keeps this in step).
+    pub style: CombatStyle,
     /// The player models the viewer built, and the one shown. Empty when no
     /// area with test models is loaded.
     pub players: Vec<String>,
@@ -1562,13 +1633,19 @@ impl Menu {
                 return Outcome::Closed;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::Style => {
-                self.action_style = !self.action_style;
-                self.note = if self.action_style {
-                    "Action style: action camera, aiming, block and stagger. Not in the original."
-                        .into()
-                } else {
-                    "SWTOR style: the original's combat.".into()
-                };
+                let n = CombatStyle::ALL.len() as isize;
+                self.style =
+                    CombatStyle::ALL[(self.style as isize + sign as isize).rem_euclid(n) as usize];
+                self.note = match self.style {
+                    CombatStyle::Classic => "SWTOR style: the original's combat.",
+                    CombatStyle::Action => {
+                        "Action style: action camera, aiming, block and stagger. Not in the original."
+                    }
+                    CombatStyle::Tactical => {
+                        "Tactical style: pause and line up actions. Not in the original."
+                    }
+                }
+                .into();
                 return Outcome::StyleChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::Loadout => {
@@ -2017,7 +2094,7 @@ impl Menu {
                     return Outcome::RemoveEnemies;
                 }
                 Row::Reset => {
-                    let (keys, pad) = defaults(self.action_style);
+                    let (keys, pad) = defaults(self.style);
                     profiles[KEYBOARD] = keys;
                     profiles[PAD] = pad;
                     self.dirty = true;
@@ -2070,10 +2147,10 @@ impl Menu {
         match &ROWS[row] {
             Row::Style => (
                 "Combat style".into(),
-                if self.action_style {
-                    "Action (opt-in)"
-                } else {
-                    "SWTOR (original)"
+                match self.style {
+                    CombatStyle::Classic => "SWTOR (original)",
+                    CombatStyle::Action => "Action (opt-in)",
+                    CombatStyle::Tactical => "Tactical (opt-in)",
                 }
                 .into(),
             ),
@@ -2289,11 +2366,11 @@ impl Menu {
 }
 
 /// A style's default controls: (keyboard and mouse, pad).
-pub fn defaults(action_style: bool) -> (Profile, Profile) {
-    if action_style {
-        (Profile::keyboard_action(), Profile::gamepad_action())
-    } else {
-        (Profile::keyboard_mouse(), Profile::gamepad())
+pub fn defaults(style: CombatStyle) -> (Profile, Profile) {
+    match style {
+        CombatStyle::Classic => (Profile::keyboard_mouse(), Profile::gamepad()),
+        CombatStyle::Action => (Profile::keyboard_action(), Profile::gamepad_action()),
+        CombatStyle::Tactical => (Profile::keyboard_tactical(), Profile::gamepad_tactical()),
     }
 }
 
@@ -2374,7 +2451,7 @@ mod tests {
 
     /// The action style's controls (block and the LT bar live there).
     fn profiles() -> Vec<Profile> {
-        let (k, p) = defaults(true);
+        let (k, p) = defaults(CombatStyle::Action);
         vec![k, p]
     }
 
@@ -2469,7 +2546,7 @@ mod tests {
     fn every_row_shows_its_label_and_its_value() {
         let profiles = profiles();
         let mut changed = Menu {
-            action_style: true,
+            style: CombatStyle::Action,
             players: vec!["Doc".into()],
             note: "God mode on.".into(),
             awaiting: Some(0),
@@ -2566,7 +2643,7 @@ mod tests {
     /// Ability 5 is bar 0 slot 4 on the keyboard but bar 1 slot 0 on the classic pad.
     #[test]
     fn rows_know_each_devices_action() {
-        let (k, pad) = defaults(false);
+        let (k, pad) = defaults(CombatStyle::Classic);
         let mut p = vec![k, pad];
         let cursor = bind_row(Action::Slot { bar: 0, slot: 4 });
         let mut m = Menu {
@@ -2634,8 +2711,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(m.nav(Nav::Select, &mut p), Outcome::StyleChanged);
-        assert!(m.action_style);
-        let (keys, _) = defaults(false);
+        assert_eq!(m.style, CombatStyle::Action);
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(m.style, CombatStyle::Tactical);
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(m.style, CombatStyle::Classic);
+        m.nav(Nav::Left, &mut p);
+        assert_eq!(m.style, CombatStyle::Tactical);
+        for s in CombatStyle::ALL {
+            assert_eq!(CombatStyle::from_name(&s.name().to_lowercase()), s);
+        }
+        assert_eq!(CombatStyle::from_name("???"), CombatStyle::Classic);
+        let (keys, _) = defaults(CombatStyle::Classic);
         assert!(
             !keys.binds.values().any(|a| *a == Action::Block),
             "SWTOR has no block"

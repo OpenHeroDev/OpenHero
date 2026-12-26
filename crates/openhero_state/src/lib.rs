@@ -491,7 +491,7 @@ pub struct OpenHeroHooks {
     pub refusal_message: fn(sim::Refusal, swtor_combat_data::arsenal::Resource) -> &'static str,
     pub set_proc_abilities_from_kit: fn(&swtor_combat_data::arsenal::Kit),
     pub set_player_interrupt: fn(Option<play::AbilityId>),
-    pub set_style: fn(&mut Game, bool, bool),
+    pub set_style: fn(&mut Game, viewer::options::CombatStyle, bool),
     pub save_gameplay: fn(&mut Game),
     pub save_profiles: fn(&mut Game),
     pub has_pending_intro: fn(&str) -> bool,
@@ -655,11 +655,14 @@ pub const STUDIO_ORIGIN: Vec3 = Vec3::new(0.0, -500.0, 0.0);
 
 /// Builds a fresh `Game` resource for startup or unit tests.
 pub fn new_game(scripted: bool) -> Game {
+    use viewer::options::CombatStyle;
     let mut log = vec![];
-    let action = input::settings_dir()
-        .and_then(|d| std::fs::read_to_string(d.join("style.txt")).ok())
-        .is_some_and(|s| s.trim() == "action")
-        || (scripted && std::env::var("OPENHERO_SHOT_ACTION").is_ok_and(|v| v == "1"));
+    let style = if scripted && std::env::var("OPENHERO_SHOT_ACTION").is_ok_and(|v| v == "1") {
+        CombatStyle::Action
+    } else {
+        CombatStyle::saved()
+    };
+    let action = style == CombatStyle::Action;
     let (mut world, rotation) = viewer::demo_world();
     world.rules.action = action;
     if scripted {
@@ -670,17 +673,10 @@ pub fn new_game(scripted: bool) -> Game {
         .iter()
         .find(|u| u.id == PLAYER)
         .map_or([0, 0, 0], |u| u.position);
-    let (keys, pad) = viewer::options::defaults(action);
+    let (keys, pad) = viewer::options::defaults(style);
     let defaults = [keys, pad];
     let profiles = if let Some(dir) = input::settings_dir() {
-        let paths = if action {
-            [
-                dir.join("keyboard_action.txt"),
-                dir.join("gamepad_action.txt"),
-            ]
-        } else {
-            [dir.join("keyboard_mouse.txt"), dir.join("gamepad.txt")]
-        };
+        let paths = style.profile_files().map(|f| dir.join(f));
         paths
             .iter()
             .zip(defaults)
@@ -779,6 +775,8 @@ pub fn new_game(scripted: bool) -> Game {
         },
         repeat: play::repeat::Repeater::default(),
         queue: play::queue::Queue::default(),
+        style,
+        tactical: Default::default(),
         queued: vec![],
         movement: (0.0, 0.0),
         frame: input::Frame::default(),
@@ -868,7 +866,7 @@ pub fn new_game(scripted: bool) -> Game {
         flash_prefs_open: false,
         flash_window_open: false,
         menu: viewer::options::Menu {
-            action_style: action,
+            style,
             subtitle,
             gameplay,
             hud_scale,

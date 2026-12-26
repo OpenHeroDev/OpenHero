@@ -42,7 +42,8 @@ keeping exactly as it is.
   `MENU_ROWS` (the row count plus four) text lines on top (`menu_frame`). The
   viewer rebuilds `hud::Menu { rows }` every frame from `Menu::lines`.
 - Saving is `Menu::dirty` on close, into `input::settings_dir()`:
-  `keyboard_mouse.txt` and `gamepad.txt` (or the `_action` pair), `style.txt`,
+  `keyboard_mouse.txt` and `gamepad.txt` (or the `_action` or `_tactical`
+  pair), `style.txt`,
   `subtitles.txt`, `gameplay.txt`.
 
 Two properties of that list matter. Every value is already owned somewhere

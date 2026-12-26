@@ -6,8 +6,10 @@ fn main() {
     for (name, p) in [
         ("keyboard_mouse", input::Profile::keyboard_mouse()),
         ("keyboard_action", input::Profile::keyboard_action()),
+        ("keyboard_tactical", input::Profile::keyboard_tactical()),
         ("gamepad_classic", input::Profile::gamepad()),
         ("gamepad_action", input::Profile::gamepad_action()),
+        ("gamepad_tactical", input::Profile::gamepad_tactical()),
     ] {
         std::fs::write(dir.join(format!("{name}.txt")), p.to_text()).unwrap();
     }

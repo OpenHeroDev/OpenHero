@@ -39,6 +39,28 @@ Preferences.
 | Dodge | Shift | right bumper |
 | Run (toggle) | right Shift | left stick click |
 
+**Tactical style** adds a pause and a line of up to six actions, like *Knights
+of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same
+place. It is new and has only its first part: the automatic pauses, the party
+and the ability selector are still to come.
+
+| Tactical style | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Pause and resume | Space | D-pad left |
+| Line up an ability | its usual key or button | its usual button |
+| Cancel one action | click it | |
+| Cancel the last action | Backspace | LT + D-pad left |
+| Move the last action to the front | End | RT + D-pad left |
+| Cancel all of them | Alt+Backspace, or Cancel Combat | LT + RT + D-pad left |
+| Jump | V | |
+
+You can turn the camera and change targets while paused. Each action is used on
+the target you had when you lined it up. An action that cannot be used yet, for
+example because the target is out of range, waits up to five seconds and is then
+skipped. An action whose target is dead, or whose cooldown has longer than five
+seconds left, is skipped at once. The game says why. A conversation or your
+defeat ends the pause. Everything else is played as in SWTOR's own style.
+
 **Steam Deck:** Game Mode uses the controller layout that Steam gives each game,
 not the desktop one. If the triggers or the trackpad do not click, open the
 game's controller settings in Steam and set one of them to Left Mouse Click. A

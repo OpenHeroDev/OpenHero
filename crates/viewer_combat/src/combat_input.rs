@@ -22,10 +22,16 @@ pub fn read_input(
         Res<AccumulatedMouseMotion>,
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
     ),
-    (pads, time): (Query<&Gamepad>, Res<Time>),
+    (pads, time, real): (Query<&Gamepad>, Res<Time>, Res<Time<Real>>),
     flash_input: Option<Res<openhero_state::FlashInputState>>,
 ) {
     let g = &mut *game;
+    // A tactical pause stops the game's clock, but not the camera.
+    let dt = if g.tactical.paused {
+        real.delta_secs().min(0.25)
+    } else {
+        time.delta_secs()
+    };
     // Keep the ability queue window synced to the options menu (`gameplay.txt`).
     g.queue
         .set_window(u64::from(g.menu.gameplay.ability_queue_ms.min(1000)));
@@ -253,7 +259,7 @@ pub fn read_input(
         g.orbit = right;
         g.mouse_run = false;
     }
-    let frame = g.mapper.finish(time.delta_secs());
+    let frame = g.mapper.finish(dt);
     act(g, &frame);
     // A slot clicked on the SWTOR HUD fires like its key. The HUD already
     // played the press, so it is not sent back as a key.
@@ -274,7 +280,15 @@ pub fn read_input(
             g.world.cancel_aura(PLAYER, id);
         }
     }
-    steer(g, &frame, time.delta_secs());
+    if g.tactical.paused {
+        // The camera still moves; the character holds still.
+        let (facing, autorun) = (g.facing, g.autorun);
+        steer(g, &frame, dt);
+        (g.facing, g.autorun) = (facing, autorun);
+        g.movement = (0.0, 0.0);
+    } else {
+        steer(g, &frame, dt);
+    }
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
@@ -385,8 +399,8 @@ pub fn menu_input(
                 return;
             }
             Outcome::StyleChanged => {
-                let action = g.menu.action_style;
-                (openhero_state::hooks().set_style)(g, action, true);
+                let style = g.menu.style;
+                (openhero_state::hooks().set_style)(g, style, true);
             }
             Outcome::PlayerChanged => {
                 switch_test_player(
@@ -2596,9 +2610,20 @@ pub fn act(g: &mut Game, f: &Frame) {
                         sync_attack_charge_tunables(g);
                         g.attack_charge.press(g.world.now, is_ranged_basic(g));
                     }
+                } else if g.tactical.paused {
+                    press(g, Press::Ability(g.basic));
                 } else {
                     g.repeat.press();
                 }
+            }
+            Action::TacticalPause => crate::tactical::toggle_pause(g),
+            Action::OrderCancel => {
+                g.tactical.orders.remove_last();
+            }
+            Action::OrderClear => crate::tactical::cancel_all(g),
+            Action::OrderFirst => {
+                let last = g.tactical.orders.len().saturating_sub(1);
+                g.tactical.orders.move_to(last, 0);
             }
             Action::Slot { bar, slot } => {
                 g.action_weapon_drawn = true;
@@ -3036,6 +3061,10 @@ pub fn busy_until_for(w: &World, p: Press) -> u64 {
 /// ability off it (an interrupt pressed as a cast finishes). A ground
 /// ability goes straight to its reticle.
 pub fn press(g: &mut Game, p: Press) {
+    if g.style == viewer::options::CombatStyle::Tactical {
+        crate::tactical::press(g, p);
+        return;
+    }
     if let Press::Ability(id) = p
         && g.world.ability(id).is_some_and(is_ground_ability)
     {
@@ -3180,9 +3209,11 @@ pub fn fire(g: &mut Game, p: Press) {
             });
             return;
         }
-        let double = g
-            .ground_last_press
-            .is_some_and(|(a, t)| a == ability && now.saturating_sub(t) <= 450);
+        // The clock stands still in a tactical pause, so there every second
+        // press would look like a quick one.
+        let double = !g.tactical.paused
+            && g.ground_last_press
+                .is_some_and(|(a, t)| a == ability && now.saturating_sub(t) <= 450);
         g.ground_last_press = Some((ability, now));
         if double
             && let Some(t) = g
@@ -4172,7 +4203,7 @@ pub fn step(
         Local<GatheringRuntime>,
     ),
 ) {
-    if pending.is_some() {
+    if pending.is_some() || game.tactical.paused {
         return;
     }
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
@@ -4223,6 +4254,9 @@ pub fn step(
     let held_busy = g.queue.held().map_or(busy, |p| busy_until_for(&g.world, p));
     if let Some(p) = g.queue.ready(now, held_busy) {
         fire(g, p);
+    }
+    if !defeated {
+        crate::tactical::use_next(g);
     }
     if g.menu.gameplay.autoplay {
         autoplay(g, locked.0);
@@ -5457,6 +5491,7 @@ pub fn step(
             });
             g.repeat.release();
             g.queued.clear();
+            g.tactical.reset();
         }
     }
     // Dispatch Hydra spawn, idle, combat, damage, death, ability-hook, and encounter lifecycle hooks.

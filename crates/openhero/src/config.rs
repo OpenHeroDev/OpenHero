@@ -1,6 +1,7 @@
 //! Startup defaults, preset loading, foe placement, and persisted settings.
 
 use super::*;
+use viewer::options::CombatStyle;
 
 /// `--demo-ship` (or `OPENHERO_DEMO_SHIP=1`): fills the run's settings from
 /// `data/demo/ship.txt`, so milestones 1 and 2 are one command. `--preset
@@ -88,32 +89,17 @@ pub(crate) fn preset_path() -> std::path::PathBuf {
 
 /// Where a combat style's control schemes are saved: keyboard first, pad
 /// second. Each style keeps its own.
-pub(crate) fn profile_paths(action: bool) -> Option<[std::path::PathBuf; 2]> {
+pub(crate) fn profile_paths(style: CombatStyle) -> Option<[std::path::PathBuf; 2]> {
     let dir = input::settings_dir()?;
-    Some(if action {
-        [
-            dir.join("keyboard_action.txt"),
-            dir.join("gamepad_action.txt"),
-        ]
-    } else {
-        [dir.join("keyboard_mouse.txt"), dir.join("gamepad.txt")]
-    })
-}
-
-/// The saved combat style: SWTOR's own unless the player chose otherwise.
-#[allow(dead_code)]
-pub(crate) fn load_style() -> bool {
-    input::settings_dir()
-        .and_then(|d| std::fs::read_to_string(d.join("style.txt")).ok())
-        .is_some_and(|s| s.trim() == "action")
+    Some(style.profile_files().map(|f| dir.join(f)))
 }
 
 /// The saved control schemes, or the defaults. A broken file is noted and
 /// replaced by the default for this run (the file itself is left alone).
-pub(crate) fn load_profiles(action: bool, log: &mut Vec<String>) -> Vec<Profile> {
-    let (keys, pad) = viewer::options::defaults(action);
+pub(crate) fn load_profiles(style: CombatStyle, log: &mut Vec<String>) -> Vec<Profile> {
+    let (keys, pad) = viewer::options::defaults(style);
     let defaults = [keys, pad];
-    let Some(paths) = profile_paths(action) else {
+    let Some(paths) = profile_paths(style) else {
         return defaults.to_vec();
     };
     paths
@@ -157,7 +143,7 @@ pub(crate) fn save_subtitles(g: &mut Game) {
 }
 
 pub(crate) fn save_profiles(g: &mut Game) {
-    let Some(paths) = profile_paths(g.world.rules.action) else {
+    let Some(paths) = profile_paths(g.style) else {
         return;
     };
     for (p, path) in g.mapper.profiles.iter().zip(&paths) {
@@ -348,17 +334,22 @@ pub(crate) fn set_xp_rate_multiplier(rate: sim::progression::XpRateMultiplier) {
     let _ = std::fs::write(dir.join("xp_rate.txt"), format!("{}\n", rate.as_str()));
 }
 
-/// Switches between SWTOR's own combat and the opt-in action style: the
-/// sim's rules, the camera and the controls together.
-pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
+/// Switches between SWTOR's own combat and the opt-in styles: the sim's
+/// rules, the camera and the controls together. The tactical style plays by
+/// SWTOR's own rules.
+pub(crate) fn set_style(g: &mut Game, style: CombatStyle, persist: bool) {
+    let action = style == CombatStyle::Action;
     if std::mem::take(&mut g.menu.dirty) {
         save_profiles(g);
     }
     g.world.rules.action = action;
-    g.menu.action_style = action;
+    g.style = style;
+    g.menu.style = style;
+    g.tactical.reset();
+    g.queue.clear();
     let mut log = vec![];
     g.mapper.release_all();
-    g.mapper.profiles = load_profiles(action, &mut log);
+    g.mapper.profiles = load_profiles(style, &mut log);
     g.log.extend(log);
     g.queued.push(Intent::Block(false));
     g.queued.push(Intent::Sprint(false));
@@ -382,7 +373,7 @@ pub(crate) fn set_style(g: &mut Game, action: bool, persist: bool) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(
             dir.join("style.txt"),
-            if action { "action\n" } else { "classic\n" },
+            format!("{}\n", style.name().to_ascii_lowercase()),
         );
     }
 }

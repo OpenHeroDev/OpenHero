@@ -1321,9 +1321,8 @@ pub(super) fn drain_hud_commands(
                         super::graphics_opts::apply(game, &mut ctx.display, id, val);
                     }
                     "openhero_combat_style" => {
-                        let action = val == "Action";
-                        game.menu.action_style = action;
-                        crate::set_style(game, action, true);
+                        let style = input::options::CombatStyle::from_name(val);
+                        crate::set_style(game, style, true);
                     }
                     "openhero_action_shoulder_offset" => {
                         if let Ok(v) = val.parse::<f32>() {
@@ -1483,7 +1482,7 @@ pub(super) fn drain_hud_commands(
                         grant_starter_companion(o, game, ctx);
                     }
                     "openhero_reset_controls" => {
-                        let (kb, pad) = input::options::defaults(game.menu.action_style);
+                        let (kb, pad) = input::options::defaults(game.style);
                         game.mapper.profiles[input::options::KEYBOARD] = kb;
                         game.mapper.profiles[input::options::PAD] = pad;
                         crate::save_profiles(game);

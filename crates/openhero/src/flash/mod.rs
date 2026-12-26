@@ -48,6 +48,7 @@ mod render;
 pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
+mod tactical_ui;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
@@ -845,6 +846,8 @@ pub(crate) struct Overlay {
     /// The same for the Abilities and vendor windows: a text box takes the
     /// keys, and an icon is being dragged.
     pub(super) panel_typing: bool,
+    /// Where the tactical style's strip is drawn, as shares of the screen.
+    pub(super) tactical_strip: Option<[f32; 4]>,
     pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,
@@ -1026,7 +1029,13 @@ impl Plugin for FlashHudPlugin {
                     .after(bevy::transform::TransformSystems::Propagate)
                     .in_set(FlashSet),
             )
-            .add_systems(PostUpdate, apply_game_ui_font);
+            .add_systems(PostUpdate, apply_game_ui_font)
+            .add_systems(
+                Update,
+                tactical_ui::update
+                    .in_set(viewer::Stage::Hud)
+                    .after(FlashSet),
+            );
         if render::flash_hud_disabled() {
             return;
         }

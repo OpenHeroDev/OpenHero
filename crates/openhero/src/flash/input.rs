@@ -317,6 +317,7 @@ pub(super) fn pointer(
         || in_char_select_play_dock
         || in_modern_dock
         || in_sheet_dock
+        || (!modal_open && super::tactical_ui::covers(o, nx, ny))
         || super::game_windows::covers(o, nx, ny);
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)

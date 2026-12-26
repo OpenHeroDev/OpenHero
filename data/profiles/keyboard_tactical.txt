@@ -1,0 +1,37 @@
+dead_zone 0
+look_speed 1
+mouse_speed 1
+invert_y false
+chord none
+bind key:Alt+Backspace = order_clear
+bind key:Alt+KeyF = focus_target
+bind key:Backspace = order_cancel
+bind key:Digit0 = slot 0 9
+bind key:Digit1 = slot 0 0
+bind key:Digit2 = slot 0 1
+bind key:Digit3 = slot 0 2
+bind key:Digit4 = slot 0 3
+bind key:Digit5 = slot 0 4
+bind key:Digit6 = slot 0 5
+bind key:Digit7 = slot 0 6
+bind key:Digit8 = slot 0 7
+bind key:Digit9 = slot 0 8
+bind key:End = order_first
+bind key:Equal = slot 0 11
+bind key:Escape = menu
+bind key:F1 = target_self
+bind key:Home = camera_reset
+bind key:KeyC = take_cover
+bind key:KeyF = interact
+bind key:KeyI = inventory
+bind key:KeyM = map
+bind key:KeyR = rotation
+bind key:KeyV = jump
+bind key:KeyX = sit
+bind key:KeyZ = holster
+bind key:Minus = slot 0 10
+bind key:NumLock = autorun
+bind key:ShiftLeft = sprint
+bind key:Slash = walk
+bind key:Space = tactical_pause
+bind key:Tab = target_next

@@ -10340,6 +10340,8 @@ mod m1_tests {
             soft: play::targeting::Soft::default(),
             repeat: play::repeat::Repeater::default(),
             queue: play::queue::Queue::default(),
+            style: Default::default(),
+            tactical: Default::default(),
             queued: vec![],
             movement: (0.0, 0.0),
             frame: input::Frame::default(),
