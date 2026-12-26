@@ -499,6 +499,9 @@ pub struct Npc {
 pub struct CutsceneState {
     pub active: bool,
     pub conversation: String,
+    /// The scene's director is still being read: who says a line is not
+    /// known yet.
+    pub loading: bool,
     pub primary_npc: Option<Entity>,
     pub player_pose: Option<swtor_story::cutscene::ActorPose>,
     pub saved_player: Option<([i32; 3], f32)>,
@@ -540,6 +543,14 @@ pub struct CutsceneState {
     pub hidden_dyn_groups: Vec<String>,
     /// Characters whose movement foley the scene turned off.
     pub foley_off: Vec<String>,
+}
+
+impl CutsceneState {
+    /// Whether the scene of the open conversation `name` has been set up, so
+    /// each line's speaker can be told.
+    pub fn knows_speakers(&self, name: &str) -> bool {
+        self.active && self.conversation == name && !self.loading
+    }
 }
 
 /// A scene's own character lighting on top of the cutscene default.
