@@ -464,7 +464,7 @@ OpenHero moves every placeable on an open path that is back and forth or a circu
 - A one-way or random path leaves its object standing still, because what happens at the end is not known.
 - A fixed model is solid. The models of a `dyn.` record are solid only where `plcPathfindingBehavior` is 3.
 
-The platforms' clock starts when the area loads, and stops during a conversation. A player who leaves the area partway up comes back to the place they left, not to the platform. A platform that a mission hides is still solid.
+The platforms' clock starts when the area loads, and stops during a conversation. A player who leaves the area partway up comes back to the place they left, not to the platform.
 
 ## 9. Player systems
 

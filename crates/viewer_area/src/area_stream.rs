@@ -3320,13 +3320,14 @@ pub fn walk_collision(
 
 /// Adds the lifts and moving platforms that can be stood on to `collision`.
 /// `models` are the placeables' models, which each platform model's index is
-/// among.
+/// among. Returns each one's index there with its collider's.
 fn add_platforms(
     files: &dyn swtor_world::materials::Files,
     collision: &mut viewer::collision::Collision,
     models: &[viewer::model::Placed],
     platforms: &[swtor_story::placeables::PlatformModel],
-) {
+) -> Vec<(usize, usize)> {
+    let mut added: Vec<(usize, usize)> = Vec::new();
     for platform in platforms.iter().filter(|p| p.solid) {
         let Some(placed) = models.get(platform.index) else {
             continue;
@@ -3343,13 +3344,17 @@ fn add_platforms(
             .filter(|name| swtor_world::materials::flags(files, name).is_some_and(|f| !f.collides))
             .cloned()
             .collect();
-        collision.add_platform(
+        let collider: Option<usize> = collision.add_platform(
             swtor_world::collision::from_model_skipping(&placed.model, &passable),
             platform.path.clone(),
             platform.local,
             fmt_swtor::math::V3::from_array(placed.scale),
         );
+        if let Some(collider) = collider {
+            added.push((platform.index, collider));
+        }
     }
+    added
 }
 
 /// and placed as the game places them, with each placement's rotation.
@@ -3953,7 +3958,7 @@ pub fn show_area(
             marks.mark("area models and parts");
             let parts_ms = parts_started.elapsed().as_secs_f64() * 1000.0;
             let coll_started = std::time::Instant::now();
-            let (mut collision, collider_map, terrain_collided) = match made_collision {
+            let (mut collision, mut collider_map, terrain_collided) = match made_collision {
                 Some(made) => made,
                 None => {
                     let (c, map) = walk_collision(&*install, &placed, &parts, &|room| {
@@ -3963,12 +3968,16 @@ pub fn show_area(
                 }
             };
             if !platform_models.is_empty() {
-                add_platforms(
+                // With a collider like any other placeable's, a platform's
+                // doors open and a mission can hide it.
+                for (index, collider) in add_platforms(
                     &*install,
                     &mut collision,
                     &placed[first_placeable..],
                     &platform_models,
-                );
+                ) {
+                    collider_map[first_placeable + index] = Some(collider);
+                }
             }
             let mut walk = Walk {
                 collision: std::sync::Arc::new(collision),
@@ -4056,6 +4065,7 @@ pub fn show_area(
                         item.restricted = true;
                     }
                     let col_idx_opt = collider_map.get(placed_idx).copied().flatten();
+                    let is_platform: bool = platform_models.iter().any(|m| m.index == i);
                     if let Some(pp) = phased_placeables.as_deref_mut() {
                         let entry_idx = if let Some(&idx) = entry_by_interactable.get(&item.id) {
                             idx
@@ -4068,7 +4078,9 @@ pub fn show_area(
                                 marker_entity: None,
                                 meta: meta.clone(),
                                 collision_instances: Vec::new(),
-                                blocks_walking: decision.blocks_collision,
+                                // A platform is stood on whether or not
+                                // anything of it is closed.
+                                blocks_walking: is_platform || decision.blocks_collision,
                                 door_lock: if item.kind == play::interact::InteractableKind::Door
                                     && item.restricted
                                 {
@@ -4081,7 +4093,11 @@ pub fn show_area(
                             idx
                         };
                         if let Some(col_idx) = col_idx_opt {
-                            if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                            // A platform's door leaf opens on its own, while
+                            // the rest stays solid.
+                            let own_door = is_platform
+                                && p.role == swtor_story::placeables::VisualRole::ClosedOnly;
+                            if !own_door && let Some(entry) = pp.entries.get_mut(entry_idx) {
                                 entry.collision_instances.push(col_idx);
                             }
                             if !decision.visible {
@@ -4462,6 +4478,15 @@ pub fn show_area(
                         None
                     }
                 });
+                let platform_mover: Option<PlatformMover> = part
+                    .placement
+                    .checked_sub(first_placeable)
+                    .and_then(|index| platform_models.iter().find(|p| p.index == index))
+                    .map(|platform| PlatformMover {
+                        path: platform.path.clone(),
+                        local: platform.local,
+                        scale: Vec3::from(placement.scale),
+                    });
                 // A placeable the player can destroy is drawn on its own, so
                 // its use takes it out of the scene.
                 if part.placement >= first_placeable
@@ -4480,6 +4505,9 @@ pub fn show_area(
                         transform,
                         openhero_state::DestroyablePart(*spot),
                     ));
+                    if let Some(mover) = platform_mover {
+                        ent.insert(mover);
+                    }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
@@ -4502,11 +4530,7 @@ pub fn show_area(
                 // A placeable that moves is drawn on its own, outside
                 // the prop budget and streaming, which assume a fixed place.
                 let path_loop = movers.get(&part.placement);
-                let platform = part
-                    .placement
-                    .checked_sub(first_placeable)
-                    .and_then(|index| platform_models.iter().find(|p| p.index == index));
-                if path_loop.is_some() || platform.is_some() {
+                if path_loop.is_some() || platform_mover.is_some() {
                     let material = part
                         .material
                         .as_deref()
@@ -4522,12 +4546,23 @@ pub fn show_area(
                             path: path_loop.clone(),
                             scale: Vec3::from(placement.scale),
                         });
-                    } else if let Some(platform) = platform {
-                        ent.insert(PlatformMover {
-                            path: platform.path.clone(),
-                            local: platform.local,
-                            scale: Vec3::from(placement.scale),
-                        });
+                    } else if let Some(mover) = platform_mover {
+                        ent.insert(mover);
+                    }
+                    if let Some(&(interactable_id, show_when_closed, visible)) =
+                        placement_visuals.get(&part.placement)
+                    {
+                        ent.insert((
+                            if visible {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            DynamicPlaceableVisual {
+                                interactable_id,
+                                show_when_closed,
+                            },
+                        ));
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));

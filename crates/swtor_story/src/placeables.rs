@@ -435,13 +435,15 @@ pub fn placeable_loops(
 }
 
 /// An area's closed or open paths by name. Several paths can share a name.
+/// One without a name is left out: a spawner whose path name is blank stands
+/// where it is placed.
 fn paths_by_name(
     paths: &[fmt_swtor::area::Path],
     circular: bool,
 ) -> HashMap<String, Vec<&fmt_swtor::area::Path>> {
     let mut out: HashMap<String, Vec<&fmt_swtor::area::Path>> = HashMap::new();
     for path in paths {
-        if path.circular == circular && path.points.len() >= 2 {
+        if path.circular == circular && path.points.len() >= 2 && !path.fqn.is_empty() {
             out.entry(path.fqn.to_ascii_lowercase())
                 .or_default()
                 .push(path);
@@ -1659,6 +1661,27 @@ mod tests {
         assert!(
             placeable_loops(&source, &[lift_spawner([10.0, 0.0, 0.0], 0.0)], &paths).is_empty()
         );
+    }
+
+    #[test]
+    fn a_blank_path_name_moves_nothing() {
+        let mut source = lift_records(Some(3), true);
+        let row = object(vec![(
+            SPAWN_ROW_PATHS,
+            Value::List(vec![Value::Str(String::new())]),
+        )]);
+        source.0.insert(
+            "spn.lift".into(),
+            record(vec![(SPAWNER_ROWS, Value::List(vec![row]))]),
+        );
+        let spawners = [lift_spawner([10.0, 0.0, 0.0], 0.0)];
+        for circular in [false, true] {
+            let mut path = lift_path(1.0, circular);
+            path.fqn.clear();
+            let paths = [path];
+            assert!(placeable_platforms(&source, &spawners, &paths).is_empty());
+            assert!(placeable_loops(&source, &spawners, &paths).is_empty());
+        }
     }
 
     #[test]

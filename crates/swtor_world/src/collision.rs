@@ -470,6 +470,14 @@ struct MovingCollider {
     scale: V3,
     /// Everything the model can touch on its whole round.
     reach: Aabb3,
+    active: bool,
+}
+
+impl MovingCollider {
+    /// Whether the model may touch `query` at some moment of its round.
+    fn may_touch(&self, query: &Aabb3) -> bool {
+        self.active && self.reach.overlaps(query)
+    }
 }
 
 impl MovingCollider {
@@ -694,20 +702,20 @@ impl Collision {
     }
 
     /// Adds a lift or moving platform: a model's own triangles, where the
-    /// model sits on the platform, and the way the platform goes.
+    /// model sits on the platform, and the way the platform goes. Returns
+    /// its index for [`Self::set_instance_active`], after those of every
+    /// placed model, or `None` where there is nothing to stand on.
     pub fn add_platform(
         &mut self,
         triangles: Vec<Triangle>,
         path: Arc<PlatformPath>,
         local: Transform,
         scale: V3,
-    ) {
+    ) -> Option<usize> {
         if scale.x.abs() < 1e-6 || scale.y.abs() < 1e-6 || scale.z.abs() < 1e-6 {
-            return;
+            return None;
         }
-        let Some(model) = ModelBvh::build(triangles) else {
-            return;
-        };
+        let model = ModelBvh::build(triangles)?;
         // The platform may turn on its way, so a stop's box is as wide as
         // the model's farthest corner from the platform's middle.
         let on_platform = model
@@ -727,7 +735,9 @@ impl Collision {
             local,
             scale,
             reach,
+            active: true,
         });
+        Some(self.instance_map.len() + self.platforms.len() - 1)
     }
 
     /// Whether anything here moves.
@@ -756,7 +766,7 @@ impl Collision {
         let feet = motion.feet;
         let near = V3::new(RIDE_REACH, RIDE_HEIGHT, RIDE_REACH);
         let query = Aabb3::from_min_max(feet - near, feet + near);
-        if !self.platforms.iter().any(|p| p.reach.overlaps(&query)) {
+        if !self.platforms.iter().any(|p| p.may_touch(&query)) {
             return None;
         }
         let mut fixed = f32::INFINITY;
@@ -817,8 +827,16 @@ impl Collision {
 
     /// Toggles a placed collider instance active/inactive without rebuilding
     /// the top-level BVH (used by dynamic doors and phase gates). `index` is
-    /// the placement's original index in the input slice.
+    /// the placement's original index in the input slice, or what
+    /// [`Self::add_platform`] returned.
     pub fn set_instance_active(&mut self, index: usize, active: bool) {
+        if let Some(platform) = index
+            .checked_sub(self.instance_map.len())
+            .and_then(|i| self.platforms.get_mut(i))
+        {
+            platform.active = active;
+            return;
+        }
         if let Some(&bvh_idx) = self.instance_map.get(index)
             && let Some(inst) = self.instances.get_mut(bvh_idx as usize)
         {
@@ -932,10 +950,10 @@ impl Collision {
         {
             return false;
         }
-        if self.platforms.iter().any(|p| p.reach.overlaps(query)) {
+        if self.platforms.iter().any(|p| p.may_touch(query)) {
             let now = self.platform_secs();
             for (i, platform) in self.platforms.iter().enumerate() {
-                if platform.reach.overlaps(query)
+                if platform.may_touch(query)
                     && !platform
                         .placed(now)
                         .visit(&platform.model, query, &mut |s| {
@@ -1518,7 +1536,7 @@ impl Collision {
         match surface {
             Surface::Terrain | Surface::Fixed => true,
             Surface::Placed(i) => self.instances.get(i as usize).is_some_and(|p| p.active),
-            Surface::Moving(i) => (i as usize) < self.platforms.len(),
+            Surface::Moving(i) => self.platforms.get(i as usize).is_some_and(|p| p.active),
         }
     }
 
@@ -2369,6 +2387,43 @@ mod tests {
             c.step(&Body::default(), &mut beside, V3::ZERO, 1.0 / 60.0);
             assert_eq!(beside.feet.y, 0.0);
         }
+    }
+
+    #[test]
+    fn a_hidden_platform_holds_nobody_and_leaves_placed_models_alone() {
+        let model = Arc::new(floor_model());
+        let placed = Placed {
+            room: "room".into(),
+            path: "/art/floor.gr2".into(),
+            position: [0.0, 5.0, 0.0],
+            scale: [1.0; 3],
+            rotation: [0.0; 3],
+            model,
+            tint: None,
+            env_blend: None,
+        };
+        let mut c = Collision::from_placed(std::slice::from_ref(&placed));
+        let lift = lift_shaft().platforms.remove(0);
+        let index = c.add_platform(
+            floor(0.0, 2.0),
+            lift.path,
+            Transform::IDENTITY,
+            V3::new(1.0, 1.0, 1.0),
+        );
+        assert_eq!(index, Some(1));
+        let on_lift = Motion {
+            grounded: true,
+            ..Motion::default()
+        };
+        assert_eq!(c.platform_under(&on_lift), Some(0));
+        c.set_instance_active(1, false);
+        assert_eq!(c.platform_under(&on_lift), None);
+        assert!(!c.surface_active(Surface::Moving(0)));
+        assert!(c.instances[0].active);
+        c.set_instance_active(0, false);
+        c.set_instance_active(1, true);
+        assert_eq!(c.platform_under(&on_lift), Some(0));
+        assert!(!c.instances[0].active);
     }
 
     #[test]
