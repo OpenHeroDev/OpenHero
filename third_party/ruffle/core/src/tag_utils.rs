@@ -3,7 +3,7 @@
 use swf::{CharacterId, TagCode};
 use thiserror::Error;
 
-pub use ruffle_common::tag_utils::{SwfMovie, SwfMovieData, SwfMovieWeak, SwfSlice, SwfStream};
+pub use ruffle_common::tag_utils::{SwfMovie, SwfMovieData, SwfMovieWeak, SwfSlice, SwfStream, UnpackedSwf};
 
 #[derive(Error, Debug)]
 pub enum Error {

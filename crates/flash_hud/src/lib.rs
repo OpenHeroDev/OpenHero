@@ -43,6 +43,8 @@ pub mod ttf;
 
 mod backends;
 mod bridge;
+#[cfg(test)]
+mod import_tests;
 pub mod options;
 #[cfg(test)]
 mod redraw_tests;
@@ -226,10 +228,10 @@ pub(crate) fn make_player_hooks(
             if let Some(idx) = full.find("/gfx/")
                 && let Some(bytes) = files.movie(&full[idx..])
             {
-                return Some(Arc::from(bytes.as_slice()));
+                return Some(bytes);
             }
             let name = path.file_name()?.to_str()?;
-            files.movie(name).map(|bytes| Arc::from(bytes.as_slice()))
+            files.movie(name)
         });
 
     let translator_game = game.clone();

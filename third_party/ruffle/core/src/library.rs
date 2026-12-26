@@ -3,6 +3,7 @@ use crate::avm2::{Class as Avm2Class, Domain as Avm2Domain};
 use crate::backend::audio::SoundHandle;
 use crate::character::Character;
 use crate::display_object::{Bitmap, DisplayObject, Graphic, MorphShape, Text};
+use crate::import_cache::ImportCache;
 use crate::font::{Font, FontDescriptor, FontLike, FontQuery, FontType};
 use crate::string::AvmString;
 use crate::tag_utils::{SwfMovie, SwfSlice};
@@ -451,6 +452,10 @@ pub struct Library<'gc> {
     /// Stack of currently-preloading local `ImportAssets` URLs to break cycles.
     #[collect(require_static)]
     in_progress_imports: Vec<String>,
+
+    /// The contents of the files local `ImportAssets` read. (OpenHero patch.)
+    #[collect(require_static)]
+    import_cache: ImportCache,
 }
 
 impl<'gc> Library<'gc> {
@@ -465,6 +470,7 @@ impl<'gc> Library<'gc> {
             default_font_cache: Default::default(),
             avm2_class_registry: Default::default(),
             in_progress_imports: Vec::new(),
+            import_cache: ImportCache::default(),
         }
     }
 
@@ -476,6 +482,19 @@ impl<'gc> Library<'gc> {
         }
         self.in_progress_imports.push(url_key.to_string());
         true
+    }
+
+    /// Whether the import begun last is part of another one.
+    pub fn is_nested_import(&self) -> bool {
+        self.in_progress_imports.len() > 1
+    }
+
+    pub fn import_cache(&self) -> &ImportCache {
+        &self.import_cache
+    }
+
+    pub fn import_cache_mut(&mut self) -> &mut ImportCache {
+        &mut self.import_cache
     }
 
     pub fn end_import(&mut self, url_key: &str) {
