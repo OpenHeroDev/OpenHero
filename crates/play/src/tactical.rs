@@ -137,6 +137,16 @@ impl Picker {
             .unwrap_or(0)
     }
 
+    /// What `card` was turned to, whether or not it is still there.
+    pub fn shown(&self, card: usize) -> Option<Press> {
+        self.shown[card]
+    }
+
+    /// Turns a card to `press`.
+    pub fn turn_to(&mut self, card: usize, press: Press) {
+        self.shown[card] = Some(press);
+    }
+
     /// Turns a card by some entries, round past either end.
     pub fn cycle(&mut self, card: usize, list: &[Press], by: i8) {
         if list.is_empty() {

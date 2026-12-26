@@ -120,6 +120,8 @@ pub fn next(
     };
     let Some(why) = refusal else {
         if moving && ability.is_some_and(|a| world.needs_standing(who, a)) {
+            // It could be used, so what held it up before is over.
+            orders.unstick();
             return Next::Wait;
         }
         orders.remove(0);
@@ -476,6 +478,22 @@ mod tests {
         let cast = w.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
         cast.flags.cast_while_moving = true;
         assert!(!w.needs_standing(ME, HIT));
+    }
+
+    #[test]
+    fn a_cast_held_back_by_moving_has_its_whole_patience_again() {
+        let mut w = world();
+        let cast = w.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
+        cast.activation = Some(crate::Activation::Cast { ms: 1_500 });
+        let mut t = Tactical::default();
+        line_up(&w, &mut t.orders, HIT);
+        let near = w.unit(FOE).unwrap().position;
+        let far = [0, 5_000, 0];
+        for (at, wait) in [(far, 0), (near, PATIENCE_MS + 1_000), (far, 0)] {
+            unit(&mut w, FOE).position = at;
+            w.now += wait;
+            assert_eq!(next(&w, ME, &mut t.orders, true, || None), Next::Wait);
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ The interface has the arrangement of KOTOR's combat interface in OpenHero's own 
   - It stands where the target's name plate would, and that plate is hidden while it does. It holds still while the mouse is on it, and stays on the screen between the pause notice and the strip. It shows for a living hostile target, and for a friendly one in a fight or a pause.
   - A cooldown shows its seconds. An ability that cannot be used from here is dimmed, but can still be lined up.
   - An item waits in line like an ability and is then used by the bag's own rules, with the same messages. It is never sold, even with a vendor window open. When its stack is used up, another stack of the same item is used. A medpac, stim or adrenal clicked in the bag during a pause waits in line too. OpenHero has no rules for thrown items such as grenades yet, so the card leaves them out.
+  - SWTOR's quickbars are hidden while the selector is up (`crates/openhero/src/flash/tactical_bars.rs`), through the `enabled` switch each has in the interface layout. The player's layout is not changed. They come back three quarters of a second after the selector goes, because without a target they are the only place to click an ability, and at once for the Abilities window and the Interface Editor. Their keys go on working. Not yet checked in the running game: that the switch hides and restores the bars cleanly.
   - Not yet checked in the running game: how it sits with SWTOR's own target frame, which stays up, and with the name plates of others nearby.
 
 ---

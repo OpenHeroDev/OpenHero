@@ -902,6 +902,8 @@ fn choose(entry: Entry, o: &mut Overlay, game: &mut crate::Game) {
         Entry::Preferences => super::preferences_ui::open(o, game),
         Entry::Editor => {
             o.layout_editor_open = true;
+            // Before it reads which elements are on.
+            super::tactical_bars::sync(o);
             o.thread
                 .invoke("asInvokeOnToggleEditMode", vec![Value::Bool(true)]);
         }
