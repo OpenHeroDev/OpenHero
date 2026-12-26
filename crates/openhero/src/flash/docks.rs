@@ -244,10 +244,10 @@ pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
 
 /// Computes the docked Bevy interior rectangle in screen fractions
 /// `[left, top, right, bottom]` (`0.0..=1.0`) from the live Flash custom
-/// `DockedPanel` bounds published in `window_hit_rects()`.
+/// `DockedPanel` bounds in the HUD frame being shown, so the interior moves
+/// in the same frame as the window around it.
 pub(crate) fn modern_window_dock_frac(overlay: &Overlay, menu_id: &str) -> Option<[f32; 4]> {
-    let rects = overlay.thread.window_hit_rects();
-    let r = rects.iter().find(|r| r.name == menu_id)?;
+    let r = overlay.frame_rects.iter().find(|r| r.name == menu_id)?;
     let [left, top, right, bottom] = insets(menu_id);
     let sf = overlay.scale_factor.max(0.1);
     let stage_w = (f64::from(overlay.frame_size.0.max(1)) / sf) as f32;
