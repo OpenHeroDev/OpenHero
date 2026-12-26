@@ -945,6 +945,7 @@ impl Overlay {
             panel_typing: false,
             tactical_strip: None,
             tactical_picker: None,
+            tactical_plate: false,
             panel_drag: false,
             map_open: false,
             galaxy_map_open: false,

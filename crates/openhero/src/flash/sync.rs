@@ -1176,6 +1176,8 @@ pub(super) fn sync_nameplates(
             continue;
         }
         let (viewport_pos, visible) = placed(&mut scratch, u.id.0 as u64, head);
+        // The tactical style's selector shows the same in the plate's place.
+        let visible = visible && !(selected && overlay.tactical_plate);
         let health_ratio = if u.max_hp > 0 {
             (u.hp as f32 / u.max_hp as f32).clamp(0.0, 1.0)
         } else {

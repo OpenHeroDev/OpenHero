@@ -32,12 +32,12 @@ The interface has the arrangement of KOTOR's combat interface in OpenHero's own 
 
 - **The queue (built).** A bar of waiting actions points right into a larger box with the next action. The nearest action is the next one. A wide CANCEL COMBAT button is underneath.
   The slots are drawn like SWTOR's quickbar slots in a steel tray, the next action's name stands beside its box in gold, and the pause is a gold notice on a band that fades at both sides. Clicking an action cancels it. Not yet checked in the running game: how the strip sits beside SWTOR's own cast bar and quickbars (its height is one number, `FROM_BOTTOM`).
-- **The ability selector (built).** The target's name, level and health stand over three tall rounded cards side by side. Each card has an icon in the middle and an arrow above and below to turn it, and the chosen card has a bright border. A name under the cards says what the chosen one shows.
-  - The first card holds weapon attacks that deal damage. The second holds every other ability on the player's bar, heals and defences included, and is called Force or Tech. Passive abilities are left out. The third holds the medpacs, stims and adrenals in the bag, one entry for each kind.
-  - It stands over the target's name plate, holds still while the mouse is on it, and stays on the screen between the pause notice and the strip. It shows for a living hostile target, and for a friendly one in a fight or a pause.
+- **The ability selector (built).** The target's name and health stand over three cards side by side. They are drawn as SWTOR's name plates are: outlined text with nothing behind it over a thin bar, both in the plate's own colour (red for an enemy, yellow for one that fights only when attacked, green for the companion, blue for another friend). The bar's size and shine are estimates. A card is an icon with an arrow above and below to turn it, with no panel behind. The chosen icon has a glowing gold rim, and its name is under the cards.
+  - The first card holds weapon attacks that deal damage. The second holds every other ability on the player's bar, heals and defences included. Passive abilities are left out. The third holds the medpacs, stims and adrenals in the bag, one entry for each kind.
+  - It stands where the target's name plate would, and that plate is hidden while it does. It holds still while the mouse is on it, and stays on the screen between the pause notice and the strip. It shows for a living hostile target, and for a friendly one in a fight or a pause.
   - A cooldown shows its seconds. An ability that cannot be used from here is dimmed, but can still be lined up.
   - An item waits in line like an ability and is then used with `cmdUseItem`, as a click in the bag is, so the bag's rules and messages are the same. OpenHero has no rules for thrown items such as grenades yet, so the card leaves them out.
-  - Not yet checked in the running game: how it sits with SWTOR's name plates and its own target frame, which both stay up.
+  - Not yet checked in the running game: how it sits with SWTOR's own target frame, which stays up, and with the name plates of others nearby.
 
 ---
 
