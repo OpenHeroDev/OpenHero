@@ -1,0 +1,337 @@
+//! The tactical style in the running game: presses go into the line of
+//! actions (`play::tactical`), and each sim tick sends the next one that can
+//! be used (`sim::tactical`).
+//!
+//! A pause stops Bevy's virtual clock ([`run_clock`]), so the sim, the
+//! bodies, the effects and the walking people all stop together. The camera
+//! reads the real clock (`combat_input::read_input`), and SWTOR's interface
+//! has a clock of its own.
+
+use super::*;
+use sim::tactical::{Next, next, order};
+use viewer::options::CombatStyle;
+
+/// Whether the pause may hold: not in a conversation, a defeat, a loading
+/// screen or a menu that needs the clock to go on.
+fn may_pause(g: &Game) -> bool {
+    g.style == CombatStyle::Tactical && g.talk.is_none() && g.defeat.is_none() && !g.creating
+}
+
+pub fn toggle_pause(g: &mut Game) {
+    g.tactical.paused = !g.tactical.paused && may_pause(g);
+}
+
+/// Cancels every lined-up action, and stops a held attack.
+pub fn cancel_all(g: &mut Game) {
+    g.tactical.orders.clear();
+    g.repeat.release();
+}
+
+/// The ability the quickbar marks as waiting: the first lined up, or the
+/// press held for the end of the global cooldown in the other styles.
+pub fn queued_ability(g: &Game) -> Option<AbilityId> {
+    if g.style != CombatStyle::Tactical {
+        return g.queue.queued_ability();
+    }
+    match g.tactical.orders.first()?.press {
+        Press::Ability(a) => Some(a),
+        Press::Rotation | Press::Item(_) => None,
+    }
+}
+
+/// A key or button for the ability selector. The interface knows what the
+/// cards hold, so it is left for it to act on.
+pub(crate) fn pick(g: &mut Game, pick: play::tactical::Pick) {
+    if g.style == CombatStyle::Tactical && g.tactical.picks.len() < 8 {
+        g.tactical.picks.push(pick);
+    }
+}
+
+/// A press in the tactical style. The one-button rotation and an item wait
+/// as themselves; an ability is aimed as in the classic style, and [`collect`] lines it up.
+pub fn press(g: &mut Game, p: Press) {
+    match p {
+        Press::Rotation | Press::Item(_) => line_up(g, p, Aim::None, None),
+        Press::Ability(_) => {
+            apply_targets(g);
+            fire(g, p);
+            collect(g);
+        }
+    }
+}
+
+/// Makes a target picked since the last tick count now, so what follows is
+/// aimed at it.
+fn apply_targets(g: &mut Game) {
+    let Game { world, queued, .. } = g;
+    let me = world.units.iter_mut().find(|u| u.id == PLAYER);
+    let Some(me) = me else { return };
+    queued.retain(|intent| {
+        if let Intent::SetTarget(t) = intent {
+            me.target = *t;
+        }
+        !matches!(intent, Intent::SetTarget(_))
+    });
+}
+
+fn line_up(g: &mut Game, press: Press, aim: Aim, target: Option<EntityId>) {
+    let order = order(&g.world, PLAYER, press, aim, target);
+    if !g.tactical.orders.push(order) {
+        g.log.push("no room for another action".into());
+    }
+}
+
+/// Takes the uses out of the player's intents and lines them up, each for
+/// the target it had when it was asked for. The other intents stay.
+pub(crate) fn collect(g: &mut Game) {
+    if g.style != CombatStyle::Tactical {
+        return;
+    }
+    let mut target = g.world.unit(PLAYER).and_then(|u| u.target);
+    for intent in std::mem::take(&mut g.queued) {
+        match intent {
+            Intent::Use { ability, aim } => line_up(g, Press::Ability(ability), aim, target),
+            other => {
+                if let Intent::SetTarget(t) = other {
+                    target = t;
+                }
+                g.queued.push(other);
+            }
+        }
+    }
+}
+
+/// One sim tick of the line: the first action goes out if it can be used,
+/// and one that never can be is dropped. `walking` is whether the player takes
+/// a step this tick. Returns the game's own refusal message for a dropped
+/// action, which the caller adds to the world's events.
+pub(crate) fn use_next(g: &mut Game, walking: bool) -> Option<Event> {
+    collect(g);
+    let first = g.tactical.orders.first()?;
+    let moving = (walking && !g.world.rooted(PLAYER)) || g.queued.contains(&Intent::Jump);
+    // A classic press turns the player to the target as it is used. The
+    // facing is checked first here, so turn before asking.
+    if let (Press::Ability(a), Aim::Target(t)) = (first.press, first.aim)
+        && t != PLAYER
+        && g.menu.gameplay.auto_face_target
+        && viewer::tune::Movement::current().auto_face_target > 0.5
+        && g.world.check_aim(PLAYER, a, first.aim) == Err(Refusal::OutOfArc)
+    {
+        let at = |id| {
+            g.world
+                .unit(id)
+                .map_or([0.0; 3], |u| u.position.map(|v| v as f32))
+        };
+        g.facing = targeting::face_yaw(at(PLAYER), at(t));
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+            me.facing_deg = g.facing.to_degrees().rem_euclid(360.0).round() as i32;
+        }
+    }
+    let Game {
+        world,
+        rotation,
+        tactical,
+        ..
+    } = g;
+    let next = next(world, PLAYER, &mut tactical.orders, moving, || {
+        rotation.next(&world.view(PLAYER))
+    });
+    match next {
+        Next::Empty | Next::Wait => {}
+        Next::Item(item) => g.tactical.items.push(item),
+        Next::Use { ability, aim } => g.queued.push(Intent::Use { ability, aim }),
+        Next::Skipped { ability, why } => {
+            g.log.push(format!(
+                "skipped {}: {why:?}",
+                ability.map_or_else(|| "an action".into(), armory::name_of)
+            ));
+            return ability.map(|ability| Event::Refused {
+                by: PLAYER,
+                ability,
+                why,
+            });
+        }
+    }
+    None
+}
+
+/// While paused: a new target counts at once, new uses are lined up, and a
+/// jump or a dodge is forgotten instead of happening when the fight goes on.
+fn paused_input(g: &mut Game) {
+    collect(g);
+    apply_targets(g);
+    g.queued
+        .retain(|i| !matches!(i, Intent::Jump | Intent::Dodge { .. } | Intent::Move { .. }));
+}
+
+/// Stops and starts the game's clock with the pause, and ends a pause that
+/// something else has overtaken. Runs after the frame's input.
+pub fn run_clock(
+    mut game: ResMut<Game>,
+    mut clock: ResMut<Time<Virtual>>,
+    loading: Option<Res<PendingAreaBuild>>,
+    area_load: Option<Res<AreaLoad>>,
+    picking: Option<Res<Picking>>,
+    flash_input: Option<Res<FlashInputState>>,
+) {
+    let busy = loading.is_some()
+        || area_load.is_some()
+        || picking.is_some()
+        || flash_input.is_some_and(|f| f.charselect_active);
+    if game.tactical.paused {
+        if busy || !may_pause(&game) {
+            game.tactical.paused = false;
+        } else {
+            paused_input(&mut game);
+        }
+    }
+    let paused = game.tactical.paused;
+    if paused && !clock.is_paused() {
+        clock.pause();
+    } else if !paused && clock.is_paused() {
+        clock.unpause();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FOE: EntityId = EntityId(900);
+    const OTHER: EntityId = EntityId(901);
+    const HIT: AbilityId = AbilityId(77);
+
+    fn game(style: CombatStyle) -> Game {
+        let mut g = openhero_state::new_game(false);
+        g.style = style;
+        g.world.rules.action = false;
+        g.rig.mode = Mode::Classic;
+        g.world.units.retain(|u| u.id == PLAYER);
+        g.world
+            .abilities
+            .push(sim::AbilityDef::instant(HIT, 100, 1_000));
+        let at = g.world.unit(PLAYER).unwrap().position;
+        for (id, dx) in [(FOE, 200), (OTHER, -200)] {
+            let mut foe = sim::Unit::new(id, 1_000_000, [at[0] + dx, at[1], at[2]], true);
+            foe.speed = 0;
+            g.world.units.push(foe);
+        }
+        g.queued.clear();
+        g.queued.push(Intent::SetTarget(Some(FOE)));
+        g
+    }
+
+    fn aims(g: &Game) -> Vec<Aim> {
+        g.tactical.orders.iter().map(|o| o.aim).collect()
+    }
+
+    #[test]
+    fn a_press_waits_in_line_for_the_target_of_its_moment() {
+        let mut g = game(CombatStyle::Tactical);
+        press(&mut g, Press::Ability(HIT));
+        g.queued.push(Intent::SetTarget(Some(OTHER)));
+        press(&mut g, Press::Ability(HIT));
+        assert_eq!(aims(&g), [Aim::Target(FOE), Aim::Target(OTHER)]);
+        assert!(!g.queued.iter().any(|i| matches!(i, Intent::Use { .. })));
+        assert_eq!(queued_ability(&g), Some(HIT));
+    }
+
+    #[test]
+    fn the_other_styles_keep_their_presses() {
+        for style in [CombatStyle::Classic, CombatStyle::Action] {
+            let mut g = game(style);
+            combat_input::press(&mut g, Press::Ability(HIT));
+            let before = g.queued.clone();
+            assert!(before.iter().any(|i| matches!(i, Intent::Use { .. })));
+            use_next(&mut g, false);
+            assert_eq!(g.queued, before);
+            assert!(g.tactical.orders.is_empty());
+            toggle_pause(&mut g);
+            assert!(!g.tactical.paused);
+        }
+    }
+
+    #[test]
+    fn a_pause_takes_targets_and_actions_but_not_jumps() {
+        let mut g = game(CombatStyle::Tactical);
+        toggle_pause(&mut g);
+        assert!(g.tactical.paused);
+        g.queued.push(Intent::Jump);
+        combat_input::press(&mut g, Press::Ability(HIT));
+        paused_input(&mut g);
+        assert_eq!(g.world.unit(PLAYER).unwrap().target, Some(FOE));
+        assert_eq!(aims(&g), [Aim::Target(FOE)]);
+        assert!(g.queued.is_empty());
+    }
+
+    #[test]
+    fn the_next_action_turns_the_player_and_goes_out() {
+        let mut g = game(CombatStyle::Tactical);
+        let def = g.world.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
+        def.target_arc_deg = 60;
+        for t in [FOE, OTHER] {
+            g.queued.push(Intent::SetTarget(Some(t)));
+            g.tactical.orders.clear();
+            press(&mut g, Press::Ability(HIT));
+            g.queued.clear();
+            use_next(&mut g, false);
+            assert_eq!(
+                g.queued,
+                [Intent::Use {
+                    ability: HIT,
+                    aim: Aim::Target(t)
+                }]
+            );
+            g.queued.clear();
+        }
+    }
+
+    #[test]
+    fn a_skipped_action_says_why() {
+        let mut g = game(CombatStyle::Tactical);
+        press(&mut g, Press::Ability(HIT));
+        g.world.units.retain(|u| u.id != FOE);
+        let said = use_next(&mut g, false);
+        assert!(g.tactical.orders.is_empty());
+        assert!(matches!(
+            said,
+            Some(Event::Refused {
+                why: Refusal::NoTarget,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_step_or_a_jump_holds_a_cast_back() {
+        let mut g = game(CombatStyle::Tactical);
+        let def = g.world.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
+        def.activation = Some(swtor_prep::combat::Activation::Cast { ms: 1_500 });
+        press(&mut g, Press::Ability(HIT));
+        g.queued.clear();
+        use_next(&mut g, true);
+        assert!(g.queued.is_empty());
+        g.queued.push(Intent::Jump);
+        use_next(&mut g, false);
+        assert_eq!(g.queued, [Intent::Jump]);
+        g.queued.clear();
+        use_next(&mut g, false);
+        assert!(matches!(g.queued[..], [Intent::Use { .. }]));
+    }
+
+    #[test]
+    fn the_clock_stops_with_the_pause_and_a_conversation_ends_it() {
+        let mut app = App::new();
+        let mut g = game(CombatStyle::Tactical);
+        toggle_pause(&mut g);
+        app.insert_resource(g)
+            .insert_resource(Time::<Virtual>::default())
+            .add_systems(Update, run_clock);
+        app.update();
+        assert!(app.world().resource::<Time<Virtual>>().is_paused());
+        app.world_mut().resource_mut::<Game>().creating = true;
+        app.update();
+        assert!(!app.world().resource::<Time<Virtual>>().is_paused());
+        assert!(!app.world().resource::<Game>().tactical.paused);
+    }
+}

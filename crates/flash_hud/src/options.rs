@@ -694,10 +694,10 @@ pub(crate) fn option_description_data_with_root(
         "Testing",
         "openhero_combat_style",
         "Combat Style",
-        "Classic SWTOR combat or opt-in Action style.",
+        "Classic SWTOR combat, or the opt-in Action or Tactical style. Tactical can pause a fight and line up actions.",
         "Classic",
         &opts.combat_style,
-        &["Classic", "Action"],
+        &["Classic", "Action", "Tactical"],
     );
     let default_loadouts = [
         "Jedi Knight",

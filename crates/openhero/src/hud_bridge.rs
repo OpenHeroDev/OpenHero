@@ -850,7 +850,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 slots,
             });
         }
-        let queued_ability = g.queue.queued_ability();
+        let queued_ability = viewer_combat::tactical::queued_ability(g);
         let active_cast_id = me
             .caster
             .activating
@@ -1374,7 +1374,7 @@ pub(crate) fn hud(
                 .map(|a| (a.ability, a.started as i64, a.ends as i64)),
             focus_target: g.focus_target,
             picked_npc: g.picked_npc,
-            queued: g.queue.queued_ability(),
+            queued: viewer_combat::tactical::queued_ability(g),
             loadout: g.menu.gameplay.loadout,
             discipline: g.menu.gameplay.discipline,
             stats_level: g.stats_level,

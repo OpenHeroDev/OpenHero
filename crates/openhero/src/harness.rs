@@ -1,6 +1,7 @@
 //! Screenshot, console, crash breadcrumb, demo, scripted run, and animation tests.
 
 use super::*;
+use viewer::options::CombatStyle;
 
 #[derive(Resource)]
 pub(crate) struct Shot {
@@ -326,7 +327,7 @@ pub(crate) fn demo(
         g.caption = DEMO_PARTS[part].to_string();
         match part {
             0 => {
-                set_style(g, false, false);
+                set_style(g, CombatStyle::Classic, false);
                 act(
                     g,
                     &Frame {
@@ -336,12 +337,12 @@ pub(crate) fn demo(
                 );
             }
             1 => {
-                set_style(g, true, false);
+                set_style(g, CombatStyle::Action, false);
                 g.rig.pitch = -0.12;
                 g.repeat.press();
             }
             2 => {
-                set_style(g, false, false);
+                set_style(g, CombatStyle::Classic, false);
                 if !g.menu.open {
                     g.menu.toggle();
                 }

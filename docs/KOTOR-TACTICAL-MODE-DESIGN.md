@@ -1,6 +1,45 @@
 # Optional KOTOR-Style Tactical Mode Design
 
-Design plan for an optional, opt-in **KOTOR-style real-time-with-pause (RTwP) tactical mode** (`docs/DESIGN.md §8`) built as an alternative front end over OpenHero's existing deterministic `play` → `sim` pipeline, with its HUD constructed directly from SWTOR's own `main_gfx` sprite slices and nine-slices (`data/ui/*.txt`, `crates/viewer_hud/src/uiart.rs`) rather than Bevy's `bevy_ui` / Taffy layout engine.
+Design plan for an optional, opt-in **KOTOR-style real-time-with-pause (RTwP) tactical mode** (`docs/DESIGN.md §8`), built as another front end over OpenHero's existing deterministic `play` → `sim` pipeline.
+
+## Status
+
+Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pause and the queue, is built, and so is the ability selector of step 4. Steps 2 (auto-pauses) and 3 (party), and the party portraits of step 4, are not. Where the plan below differs from this section, this section is right.
+
+| Part | Where |
+| :--- | :--- |
+| The line of up to six orders, and the pause | `crates/play/src/tactical.rs` |
+| Which order goes next, and when one is skipped | `crates/sim/src/tactical.rs` |
+| Presses, the pause's clock, turning to the target | `crates/viewer_combat/src/tactical.rs` |
+| The style and its controls | `CombatStyle` in `crates/input/src/options.rs`, `Profile::keyboard_tactical` and `gamepad_tactical` |
+| The banner and the strip | `crates/openhero/src/flash/tactical_ui.rs` |
+| The ability selector | `crates/openhero/src/flash/tactical_picker.rs` |
+
+**The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump or dodge pressed while paused is forgotten. SWTOR's interface counts its cooldowns, cast bars and buffs by the real clock, so the time left of each is sent to it again ten times a second during a pause (`crates/openhero/src/flash/tactical_timers.rs`). Not yet checked in the running game: whether those timers look still.
+
+**Blocked orders.** Each order keeps the target it was given. The first order is checked on every sim tick:
+
+- The global cooldown, a cast of your own, a stagger and a silence hold the line for as long as they last.
+- An order with a cast or channel that moving would break off waits until you stand still.
+- An order is skipped at once if its target or its user is dead or gone, if the ability is unknown, or if it cannot be used in combat.
+- An order whose cooldown has more than five seconds left is skipped at once.
+- Anything else, such as range, line of sight or resources, waits up to five seconds of game time and is then skipped. A stun or silence in between starts those five seconds again.
+
+A skipped order shows the game's own message for that refusal. These rules are OpenHero's choice, not KOTOR's or SWTOR's.
+
+### The interface's look
+
+The interface has the arrangement of KOTOR's combat interface in OpenHero's own Bevy theme (`docs/DOCKED-BEVY-PANELS.md`, `crates/openhero/src/flash/ui_theme.rs`). It uses plain Bevy UI, not the sprites that part 2B planned. KOTOR's art and colours are not copied, and ability icons come from the player's SWTOR files.
+
+- **The queue (built).** A bar of waiting actions points right into a larger box with the next action. The nearest action is the next one. A wide CANCEL COMBAT button is underneath.
+  The slots are drawn like SWTOR's quickbar slots in a steel tray, the next action's name stands beside its box in gold, and the pause is a gold notice on a band that fades at both sides. Clicking an action cancels it. Not yet checked in the running game: how the strip sits beside SWTOR's own cast bar and quickbars (its height is one number, `FROM_BOTTOM`).
+- **The ability selector (built).** The target's name and health stand over three cards side by side. They are drawn as SWTOR's name plates are: outlined text with nothing behind it over a thin bar, both in the plate's own colour (red for an enemy, yellow for one that fights only when attacked, green for the companion, blue for another friend). The bar's size and shine are estimates. A card is an icon with an arrow above and below to turn it, with no panel behind. The chosen icon has a glowing gold rim, and its name is under the cards.
+  - The first card holds weapon attacks that deal damage. The second holds every other ability on the player's bar, heals and defences included. Passive abilities are left out. The third holds the medpacs, stims and adrenals in the bag, one entry for each kind.
+  - It stands where the target's name plate would, and that plate is hidden while it does. It holds still while the mouse is on it, and stays on the screen between the pause notice and the strip. It shows for a living hostile target, and for a friendly one in a fight or a pause.
+  - A cooldown shows its seconds. An ability that cannot be used from here is dimmed, but can still be lined up.
+  - An item waits in line like an ability and is then used by the bag's own rules, with the same messages. It is never sold, even with a vendor window open. When its stack is used up, another stack of the same item is used. A medpac, stim or adrenal clicked in the bag during a pause waits in line too. OpenHero has no rules for thrown items such as grenades yet, so the card leaves them out.
+  - SWTOR's quickbars are hidden while the selector is up (`crates/openhero/src/flash/tactical_bars.rs`), through the `enabled` switch each has in the interface layout. The player's layout is not changed. They come back three quarters of a second after the selector goes, because without a target they are the only place to click an ability, and at once for the Abilities window and the Interface Editor. Their keys go on working. Not yet checked in the running game: that the switch hides and restores the bars cleanly.
+  - Not yet checked in the running game: how it sits with SWTOR's own target frame, which stays up, and with the name plates of others nearby.
 
 ---
 
@@ -36,6 +75,9 @@ Selectable in Options under **Combat style** (`Classic / Action / KOTOR Tactical
   - Route `input` intents to `party.active`, and let `ai::act` skip any party member that currently has a non-empty `TacticalQueue` (or is `party.active`).
 
 ### B. Sprite-Slice HUD (Minimal Bevy UI)
+
+> Replaced: the interface uses Bevy UI and the shared theme instead. See "The interface's look" above. The table's party portraits are still to be built.
+
 Instead of building a nested `bevy_ui` / Taffy flexbox hierarchy, render the KOTOR tactical interface on a dedicated 2D overlay camera (`Camera2d` + HUD `RenderLayer`) using **`Sprite` + `TextureSlicer` (nine-slice) quads** backed by the SWTOR UI art already loaded by `crates/viewer_hud/src/uiart.rs` from `data/ui/sprites.txt`, `data/ui/slices.txt`, and `data/ui/pictures.txt`:
 
 | KOTOR HUD Element | Existing SWTOR Art Slice (`data/ui/*.txt`) | Layout & Interaction |

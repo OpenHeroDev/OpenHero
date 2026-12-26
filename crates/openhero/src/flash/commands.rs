@@ -117,6 +117,10 @@ fn vendor_use_route(
     }
 }
 
+/// Uses a bag item whose turn has come in the tactical style's line. Unlike
+/// `cmdUseItem`, a click in the bag, it never sells, loots, gives or equips.
+pub(super) const USE_LINED_UP_ITEM: &str = "openheroUseLinedUpItem";
+
 /// Tells the player in chat why something did not happen.
 pub(super) fn warn_player(o: &Overlay, text: impl Into<String>) {
     o.thread.invoke(
@@ -756,9 +760,16 @@ pub(super) fn drain_hud_commands(
                     Some(item_id as u32),
                 ));
             }
-            ("cmdUseItem", Some(id)) => {
-                let item_id = id as u32;
-                if super::gifts::start(
+            (command @ ("cmdUseItem" | USE_LINED_UP_ITEM), Some(id)) => {
+                let lined_up = command == USE_LINED_UP_ITEM;
+                let mut item_id = id as u32;
+                if lined_up {
+                    let Some(stack) = inventory.stack_like(item_id) else {
+                        warn_player(o, "You have no more of that item.");
+                        continue;
+                    };
+                    item_id = stack;
+                } else if super::gifts::start(
                     &mut ctx.giving,
                     game,
                     inventory,
@@ -777,6 +788,11 @@ pub(super) fn drain_hud_commands(
                     .map_or(1, |u| u.level.max(1));
                 let cap = game.area_level_cap.filter(|cap| *cap < game.player_level);
                 if let Some(consumable) = inventory.peek_consumable(item_id, player_level, cap) {
+                    // The fight stands still: it waits its turn, as an ability does.
+                    if game.tactical.paused && !lined_up {
+                        viewer_combat::tactical::press(game, play::queue::Press::Item(item_id));
+                        continue;
+                    }
                     match consumable {
                         inventory_ui::UseItemOutcome::ConsumedMedpac {
                             item_name,
@@ -895,7 +911,7 @@ pub(super) fn drain_hud_commands(
                         }
                         _ => {}
                     }
-                } else {
+                } else if !lined_up {
                     match inventory.use_item_by_id(item_id) {
                         inventory_ui::UseItemOutcome::Equipped { item_name, .. } => {
                             o.thread.invoke(
@@ -1351,9 +1367,8 @@ pub(super) fn drain_hud_commands(
                         super::graphics_opts::apply(game, &mut ctx.display, id, val);
                     }
                     "openhero_combat_style" => {
-                        let action = val == "Action";
-                        game.menu.action_style = action;
-                        crate::set_style(game, action, true);
+                        let style = input::options::CombatStyle::from_name(val);
+                        crate::set_style(game, style, true);
                     }
                     "openhero_action_shoulder_offset" => {
                         if let Ok(v) = val.parse::<f32>() {
@@ -1526,7 +1541,7 @@ pub(super) fn drain_hud_commands(
                         }
                     }
                     "openhero_reset_controls" => {
-                        let (kb, pad) = input::options::defaults(game.menu.action_style);
+                        let (kb, pad) = input::options::defaults(game.style);
                         game.mapper.profiles[input::options::KEYBOARD] = kb;
                         game.mapper.profiles[input::options::PAD] = pad;
                         crate::save_profiles(game);
@@ -1610,6 +1625,7 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdToggleLayoutWindow", _) => {
                 o.layout_editor_open = !o.layout_editor_open;
+                super::tactical_bars::sync(o);
                 o.thread.invoke(
                     "asInvokeOnToggleEditMode",
                     vec![Value::Bool(o.layout_editor_open)],
@@ -1988,6 +2004,7 @@ pub(super) fn drain_hud_commands(
                     "galaxy_map" => super::galaxy_map_ui::toggle(),
                     "interface_editor" => {
                         o.layout_editor_open = !o.layout_editor_open;
+                        super::tactical_bars::sync(o);
                         o.thread.invoke(
                             "asInvokeOnToggleEditMode",
                             vec![Value::Bool(o.layout_editor_open)],

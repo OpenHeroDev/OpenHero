@@ -202,7 +202,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     let pad = &g.mapper.profiles[input::options::PAD];
     g.menu.hud_layout_name().hash(&mut h);
     g.menu.hud_scale_value().to_bits().hash(&mut h);
-    g.menu.action_style.hash(&mut h);
+    g.style.hash(&mut h);
     g.menu
         .gameplay
         .action_shoulder_offset
@@ -338,11 +338,7 @@ pub(super) fn build_options(
     flash_hud::OpenHeroOptions {
         hud_layout: g.menu.hud_layout_name().to_string(),
         hud_scale: f64::from(g.menu.hud_scale_value()),
-        combat_style: if g.menu.action_style {
-            "Action".to_string()
-        } else {
-            "Classic".to_string()
-        },
+        combat_style: g.style.name().to_string(),
         loadouts: input::options::LOADOUTS
             .iter()
             .map(|(_, name)| (*name).to_string())

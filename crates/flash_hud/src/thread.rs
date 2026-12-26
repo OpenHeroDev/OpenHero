@@ -60,6 +60,7 @@ enum Command {
     Key(crate::KeyInput),
     Profile(Option<String>),
     Scale(f64),
+    HideQuickbars(bool),
     Options(crate::OpenHeroOptions),
     Menubar(crate::menubar::MenubarConfig),
     Dialog(crate::dialog::DialogState),
@@ -912,6 +913,11 @@ impl HudThread {
         self.try_send_command(Command::Profile(xml));
     }
 
+    /// Hide the quickbars, or bring back those the player's layout has on.
+    pub fn set_quickbars_hidden(&self, hidden: bool) {
+        self.try_send_command(Command::HideQuickbars(hidden));
+    }
+
     /// Change the HUD's `GlobalScale` (`1.0` = 100%).
     pub fn set_scale(&self, scale: f64) {
         self.try_send_command(Command::Scale(scale));
@@ -1537,6 +1543,10 @@ fn run(
                     hud.set_global_scale(scale);
                     discrete_event = true;
                 }
+                Ok(Command::HideQuickbars(hidden)) => {
+                    hud.set_quickbars_hidden(hidden);
+                    discrete_event = true;
+                }
                 Ok(Command::Options(opts)) => {
                     hud.set_options(opts);
                     discrete_event = true;
@@ -1645,7 +1655,9 @@ fn run(
                         clipboard.clone(),
                     ) {
                         Ok(next) => {
+                            let hidden = hud.quickbars_hidden;
                             hud = next;
+                            hud.set_quickbars_hidden(hidden);
                             if let Some(scale) = global_scale {
                                 hud.set_global_scale(scale);
                             }

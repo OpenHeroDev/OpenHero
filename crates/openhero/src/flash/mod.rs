@@ -49,6 +49,10 @@ mod render;
 pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
+mod tactical_bars;
+mod tactical_picker;
+mod tactical_timers;
+mod tactical_ui;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
@@ -846,6 +850,17 @@ pub(crate) struct Overlay {
     /// The same for the Abilities and vendor windows: a text box takes the
     /// keys, and an icon is being dragged.
     pub(super) panel_typing: bool,
+    /// Where the tactical style's strip is drawn, as shares of the screen.
+    pub(super) tactical_strip: Option<[f32; 4]>,
+    /// The same for its ability selector.
+    pub(super) tactical_picker: Option<[f32; 4]>,
+    /// The selector stands where the target's name plate would, and shows the
+    /// same, so that plate is not drawn.
+    pub(super) tactical_plate: bool,
+    /// Keeps SWTOR's own timers still through a pause.
+    timer_hold: tactical_timers::Hold,
+    /// Puts the quickbars away while the selector is up.
+    tactical_bars: tactical_bars::Bars,
     pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,
@@ -1025,7 +1040,14 @@ impl Plugin for FlashHudPlugin {
                     .after(bevy::transform::TransformSystems::Propagate)
                     .in_set(FlashSet),
             )
-            .add_systems(PostUpdate, apply_game_ui_font);
+            .add_systems(PostUpdate, apply_game_ui_font)
+            .add_systems(
+                Update,
+                (tactical_picker::update, tactical_ui::update)
+                    .chain()
+                    .in_set(viewer::Stage::Hud)
+                    .after(FlashSet),
+            );
         if render::flash_hud_disabled() {
             return;
         }

@@ -1,0 +1,912 @@
+//! The tactical style's ability selector: the target's name and health over
+//! three cards, for attacks, Force or tech powers, and items.
+//!
+//! The arrangement is KOTOR's: each card shows one entry, arrows over and
+//! under it turn the card, and the chosen one is bright. The name and health
+//! are drawn as SWTOR's name plates are, and it stands where the target's own
+//! plate would. What a card shows is lined up when it is clicked, and is then used
+//! by the same rules as a quickbar press (`viewer_combat::tactical`) or a
+//! click in the bag (`commands::USE_LINED_UP_ITEM`). The look is the strip's (`tactical_ui`).
+
+use bevy::input::mouse::AccumulatedMouseScroll;
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use play::queue::Press;
+use play::tactical::{CARDS, Pick, Picker};
+use play::{Aim, EntityId};
+use sim::consumables::ConsumableKind;
+use sim::demo::PLAYER;
+
+use super::inventory_ui::PlayerInventory;
+use super::kit::{Middle, Paint, Parent};
+use super::tactical_ui::{self, Icons, Point, layout as strip};
+use super::{Feed, GameUiFont, Overlay, ui_theme};
+
+/// Every position, in the strip's design units.
+mod layout {
+    use super::CARDS;
+
+    pub const CARD: (f32, f32) = (82.0, 130.0);
+    pub const GAP: f32 = 8.0;
+    pub const ARROW: f32 = 30.0;
+    pub const ICON: f32 = 66.0;
+    pub const NAME: f32 = 26.0;
+    pub const BAR: (f32, f32) = (170.0, 9.0);
+    pub const CARDS_TOP: f32 = NAME + BAR.1 + 6.0;
+    pub const CAPTION: f32 = 26.0;
+
+    pub const WIDTH: f32 = CARDS as f32 * CARD.0 + (CARDS - 1) as f32 * GAP;
+    pub const HEIGHT: f32 = CARDS_TOP + CARD.1 + 6.0 + CAPTION;
+
+    /// How far over the place of the target's name plate the selector ends.
+    pub const OVER_TARGET: f32 = 14.0;
+    pub const MARGIN: f32 = 8.0;
+
+    pub fn card_left(n: usize) -> f32 {
+        n as f32 * (CARD.0 + GAP)
+    }
+}
+
+/// How high over its feet a target's name plate stands, in metres
+/// (`sync::sync_nameplates`).
+const PLATE_HEIGHT: f32 = 2.45;
+
+#[derive(Component)]
+pub(super) struct Root;
+
+#[derive(Component)]
+pub(super) struct HealthFill;
+
+/// What a click does.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub(super) enum Click {
+    Cycle(usize, i8),
+    Use(usize),
+}
+
+/// One bag item the third card can show: all of its stacks together.
+#[derive(Debug, Clone, PartialEq)]
+struct Item {
+    id: u32,
+    name: String,
+    icon: String,
+    count: u32,
+    /// What kind of item it is; every stack of it has the same.
+    record: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Card {
+    name: String,
+    icon: Option<Handle<Image>>,
+    /// Of an item, how many there are.
+    count: Option<u32>,
+    /// Seconds until it is ready.
+    cooldown: Option<u64>,
+    /// It could not be used from here now.
+    dim: bool,
+    /// There is something to turn to.
+    turns: bool,
+}
+
+/// What one drawing shows, but for the health, which changes in place.
+#[derive(Debug, Clone, PartialEq)]
+struct View {
+    screen: Vec2,
+    name: String,
+    /// The colour of its name and bar.
+    tone: Color,
+    chosen: usize,
+    cards: [Option<Card>; CARDS],
+}
+
+#[derive(Default)]
+pub(super) struct Drawn {
+    view: Option<View>,
+    root: Option<Entity>,
+    at: Vec2,
+    /// In thousandths.
+    health: u32,
+    items: Vec<Item>,
+    icons: Icons,
+}
+
+type Lists = [Vec<Press>; CARDS];
+
+/// The card that holds the bag's items.
+const ITEMS: usize = 2;
+
+/// What each card can show: weapon attacks, everything else the player can
+/// use, and the items a character uses on themselves.
+fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Lists {
+    let mut out: Lists = default();
+    let known = std::iter::once((usize::MAX, g.basic)).chain(g.bar.iter().copied().enumerate());
+    for (n, id) in known {
+        let Some(def) = g.world.ability(id) else {
+            continue;
+        };
+        let strikes = def.damage > 0 || def.formula.is_some();
+        let card = usize::from(!(def.attack.is_weapon() && strikes));
+        let press = Press::Ability(id);
+        if (n == usize::MAX || !passive(n)) && !out[card].contains(&press) {
+            out[card].push(press);
+        }
+    }
+    out[ITEMS] = items.iter().map(|i| Press::Item(i.id)).collect();
+    out
+}
+
+/// The bag's medpacs, stims and adrenals, each kind of item once. Stacks count
+/// as one kind when their records say so, as `PlayerInventory::stack_like` does.
+fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for it in inventory.bag.iter().flatten().filter(|it| it.is_consumable) {
+        let record = inventory.item_records.get(&it.id).map(String::as_str);
+        if ConsumableKind::of(record, &it.name).is_none() {
+            continue;
+        }
+        let count = it.stack_count.max(1);
+        let same = |i: &&mut Item| record.is_some() && i.record.as_deref() == record;
+        match out.iter_mut().find(same) {
+            Some(same) => same.count += count,
+            None => out.push(Item {
+                id: it.id,
+                name: it.name.clone(),
+                icon: it.icon.clone(),
+                count,
+                record: record.map(str::to_string),
+            }),
+        }
+    }
+    out
+}
+
+/// Keeps the item card on the kind of item it shows when the stack it stood
+/// for is used up, sold or moved.
+fn follow_item(picker: &mut Picker, old: &[Item], new: &[Item]) {
+    let Some(Press::Item(id)) = picker.shown(ITEMS) else {
+        return;
+    };
+    if new.iter().any(|i| i.id == id) {
+        return;
+    }
+    let was = old
+        .iter()
+        .find(|i| i.id == id)
+        .filter(|i| i.record.is_some());
+    if let Some(now) = was.and_then(|was| new.iter().find(|i| i.record == was.record)) {
+        picker.turn_to(ITEMS, Press::Item(now.id));
+    }
+}
+
+/// Acts on a key, a button or a click, whichever asked.
+fn apply(g: &mut crate::Game, lists: &Lists, pick: Pick) {
+    let filled = std::array::from_fn(|n| !lists[n].is_empty());
+    let picker = &mut g.tactical.picker;
+    if !filled[picker.card] {
+        picker.step(1, filled);
+    }
+    match pick {
+        Pick::Card(by) => picker.step(by, filled),
+        Pick::Cycle(by) => picker.cycle(picker.card, &lists[picker.card], by),
+        Pick::Use => {
+            let list = &lists[picker.card];
+            if let Some(press) = list.get(picker.at(picker.card, list)) {
+                viewer_combat::tactical::press(g, *press);
+            }
+        }
+    }
+}
+
+/// The target the selector stands over, if it is up.
+fn target(g: &crate::Game) -> Option<EntityId> {
+    let me = g.world.unit(PLAYER)?;
+    let t = g.world.unit(me.target?)?;
+    let shows = t.id != PLAYER && t.alive() && (t.hostile || me.in_combat || g.tactical.paused);
+    shows.then_some(t.id)
+}
+
+/// Whether an entry is cooling down, and whether it can't be used from here.
+/// `None` while the global cooldown or a cast hides the answer.
+fn state(g: &crate::Game, press: Press, target: EntityId) -> (Option<u64>, Option<bool>) {
+    let Press::Ability(id) = press else {
+        return (None, Some(false));
+    };
+    let now = g.world.now;
+    if let Some((ready, _)) = g.world.cooldown_of(PLAYER, id)
+        && ready > now
+    {
+        return (Some((ready - now).div_ceil(1_000)), Some(true));
+    }
+    let order = sim::tactical::order(&g.world, PLAYER, press, Aim::None, Some(target));
+    let dim = match g.world.check_aim(PLAYER, id, order.aim) {
+        // The player turns to the target as the action is used.
+        Ok(_) | Err(sim::Refusal::OutOfArc) => Some(false),
+        Err(sim::Refusal::Gcd | sim::Refusal::Busy) => None,
+        Err(_) => Some(true),
+    };
+    (None, dim)
+}
+
+type Clicked = (Changed<Interaction>, With<Click>);
+
+/// Answers clicks, the wheel and the selector's keys, then draws it if what it
+/// shows has changed, and moves it with the target.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn update(
+    mut commands: Commands,
+    mut game: ResMut<crate::Game>,
+    mut overlay: Option<ResMut<Overlay>>,
+    (feed, inventory): (Res<Feed>, Res<PlayerInventory>),
+    (windows, ui_scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
+    cameras: Query<(&Camera, &GlobalTransform), With<viewer::MainCamera>>,
+    wheel: Res<AccumulatedMouseScroll>,
+    install: Option<Res<viewer::SharedInstall>>,
+    mut images: ResMut<Assets<Image>>,
+    fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
+    mut buttons: Query<(&Interaction, &Click, &mut BackgroundColor), Clicked>,
+    mut nodes: Query<&mut Node>,
+    fills: Query<Entity, With<HealthFill>>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    mut drawn: Local<Drawn>,
+) {
+    let g = &mut *game;
+    let drawn = &mut *drawn;
+    if inventory.is_changed() {
+        let items = usable_items(&inventory);
+        follow_item(&mut g.tactical.picker, &drawn.items, &items);
+        drawn.items = items;
+    }
+    // Items whose turn has come are used by the bag's rules.
+    for item in std::mem::take(&mut g.tactical.items) {
+        if let Some(o) = overlay.as_deref_mut() {
+            let args = vec![flash_hud::Value::Number(f64::from(item))];
+            let command = super::commands::USE_LINED_UP_ITEM;
+            o.local_commands.push((command.into(), args));
+        }
+    }
+    let picks = std::mem::take(&mut g.tactical.picks);
+    let up = tactical_ui::may_show(g, overlay.as_deref(), &loading);
+    let window = windows.single().ok();
+    let (Some(target), Some(window)) = (target(g).filter(|_| up), window) else {
+        if let Some(root) = drawn.root.take() {
+            commands.entity(root).despawn();
+        }
+        drawn.view = None;
+        if let Some(o) = overlay
+            .as_deref_mut()
+            .filter(|o| o.tactical_picker.is_some())
+        {
+            (o.tactical_picker, o.tactical_plate) = (None, false);
+        }
+        return;
+    };
+    let ui = ui_scale.0.max(0.01);
+    let screen = Vec2::new(window.width(), window.height()) / ui;
+    let scale = strip::scale(screen.x, screen.y);
+
+    // What the player asked for.
+    let lists = lists(
+        g,
+        |n| feed.bar.get(n).is_some_and(|s| s.ability.is_passive),
+        &drawn.items,
+    );
+    for pick in picks {
+        apply(g, &lists, pick);
+    }
+    for (interaction, click, mut fill) in &mut buttons {
+        let hovered = *interaction != Interaction::None;
+        fill.set_if_neq(fill_of(*click, hovered));
+        if *interaction == Interaction::Pressed {
+            let (card, pick) = match *click {
+                Click::Cycle(card, by) => (card, Pick::Cycle(by)),
+                Click::Use(card) => (card, Pick::Use),
+            };
+            if !lists[card].is_empty() {
+                g.tactical.picker.card = card;
+                apply(g, &lists, pick);
+            }
+        }
+    }
+    let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * scale;
+    let mouse = window.cursor_position().map(|p| p / ui);
+    let over = mouse
+        .filter(|_| drawn.root.is_some())
+        .map(|m| m - drawn.at)
+        .filter(|m| Rect::from_corners(Vec2::ZERO, size).contains(*m));
+    if let Some(m) = over
+        && wheel.delta.y != 0.0
+        && let Some(card) = card_under(m / scale).filter(|c| !lists[*c].is_empty())
+    {
+        g.tactical.picker.card = card;
+        apply(
+            g,
+            &lists,
+            Pick::Cycle(if wheel.delta.y > 0.0 { -1 } else { 1 }),
+        );
+    }
+
+    // What it shows.
+    let Some(unit) = g.world.unit(target) else {
+        return;
+    };
+    let share = (unit.hp.max(0) as f64 / unit.max_hp.max(1) as f64).clamp(0.0, 1.0);
+    let head = crate::to_bevy(unit.position) + Vec3::Y * PLATE_HEIGHT;
+    let picker = shown_picker(&g.tactical.picker, &lists);
+    let before = drawn.view.take();
+    let cards = std::array::from_fn(|n| {
+        let list = &lists[n];
+        let press = *list.get(picker.at(n, list))?;
+        let (name, icon, count) = match press {
+            Press::Item(id) => {
+                let item = drawn.items.iter().find(|i| i.id == id)?;
+                (item.name.clone(), item.icon.clone(), Some(item.count))
+            }
+            Press::Ability(id) => {
+                let text = crate::armory::effect_text(id);
+                (text.name.to_string(), text.icon.to_string(), None)
+            }
+            Press::Rotation => return None,
+        };
+        let (cooldown, dim) = state(g, press, target);
+        let same = before.as_ref().and_then(|v| v.cards[n].as_ref());
+        Some(Card {
+            dim: dim.unwrap_or_else(|| same.is_some_and(|c| c.name == name && c.dim)),
+            icon: drawn.icons.get(&icon, install.as_deref(), &mut images),
+            name,
+            count,
+            cooldown,
+            turns: list.len() > 1,
+        })
+    });
+    let view = View {
+        screen,
+        name: crate::hud_bridge::unit_name(unit, &g.foe_names),
+        tone: tone_of(g, unit),
+        chosen: picker.card,
+        cards,
+    };
+
+    // Where it stands: over the target, and still while the mouse is on it.
+    let spot = cameras
+        .single()
+        .ok()
+        .and_then(|(camera, at)| camera.world_to_viewport(at, head).ok())
+        .map(|p| p / ui);
+    let (at, over_target) = place(screen, spot);
+    let moved = drawn.root.is_none() || (over.is_none() && at != drawn.at);
+    if moved {
+        drawn.at = at;
+    }
+
+    let health = (share * 1_000.0).ceil() as u32;
+    if before.as_ref() != Some(&view) || drawn.root.is_none() {
+        if let Some(root) = drawn.root.take() {
+            commands.entity(root).despawn();
+        }
+        let paint = Paint {
+            scale,
+            font: fonts.0.0.clone(),
+            bold: fonts.1.0.clone(),
+            ..default()
+        };
+        drawn.root = Some(draw(&mut commands, &paint, &view, drawn.at, health));
+    } else {
+        if moved && let Some(mut node) = drawn.root.and_then(|r| nodes.get_mut(r).ok()) {
+            (node.left, node.top) = (Val::Px(at.x), Val::Px(at.y));
+        }
+        if drawn.health != health {
+            for fill in &fills {
+                if let Ok(mut node) = nodes.get_mut(fill) {
+                    node.width = Val::Percent(health as f32 * 0.1);
+                }
+            }
+        }
+    }
+    drawn.health = health;
+    drawn.view = Some(view);
+    if let Some(o) = overlay.as_deref_mut() {
+        let (a, b) = (drawn.at / screen, (drawn.at + size) / screen);
+        o.tactical_picker = Some([a.x, a.y, b.x, b.y]);
+        // Held still under the mouse, it may stand elsewhere.
+        o.tactical_plate = over_target && drawn.at == at;
+    }
+}
+
+/// The picker as it is drawn: a card with nothing on it is never the chosen
+/// one, unless they are all empty.
+fn shown_picker(picker: &Picker, lists: &Lists) -> Picker {
+    let mut p = picker.clone();
+    if lists[p.card].is_empty() {
+        p.step(1, std::array::from_fn(|n| !lists[n].is_empty()));
+    }
+    p
+}
+
+fn card_under(at: Vec2) -> Option<usize> {
+    let (w, h) = layout::CARD;
+    (0..CARDS).find(|n| {
+        let x = at.x - layout::card_left(*n);
+        (0.0..=w).contains(&x) && (0.0..=h).contains(&(at.y - layout::CARDS_TOP))
+    })
+}
+
+/// The selector's left top corner: over the target's name plate, but between
+/// the pause notice and the strip, and on the screen. With the target out of
+/// view it waits at the top. Also whether it is just over the target, where
+/// it stands in for the name plate.
+fn place(screen: Vec2, target: Option<Vec2>) -> (Vec2, bool) {
+    let s = strip::scale(screen.x, screen.y);
+    let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
+    let margin = layout::MARGIN * s;
+    let top = (strip::BANNER_TOP + strip::BANNER.1) * s + margin;
+    let bottom = tactical_ui::strip_rect(screen)[1] * screen.y - margin;
+    let spot = target.unwrap_or(Vec2::new(screen.x * 0.5, 0.0));
+    let wanted = spot - Vec2::new(size.x * 0.5, layout::OVER_TARGET * s + size.y);
+    let at = Vec2::new(
+        wanted.x.clamp(margin, screen.x - size.x - margin),
+        wanted.y.clamp(top, bottom - size.y),
+    );
+    (at.round(), target.is_some() && at == wanted)
+}
+
+/// The colour SWTOR's name plates give a character's name and bar, as the
+/// interface sets it (`external::sync_nameplate`): red for an enemy, yellow
+/// for one that fights only when attacked, green for the player's companion and
+/// blue for any other friend.
+fn tone_of(g: &crate::Game, u: &sim::Unit) -> Color {
+    let companion = g.world.unit(PLAYER).and_then(|me| me.companion);
+    match (u.hostile, u.brain.as_ref().is_some_and(|b| b.aggro <= 0)) {
+        (true, true) => Color::srgb(1.0, 0.85, 0.15),
+        (true, false) => Color::srgb(1.0, 0.15, 0.15),
+        (false, _) if companion == Some(u.id) => Color::srgb(0.15, 1.0, 0.2),
+        (false, _) => Color::srgb(0.25, 0.5, 1.0),
+    }
+}
+
+fn fill_of(click: Click, hovered: bool) -> BackgroundColor {
+    BackgroundColor(match (click, hovered) {
+        (Click::Cycle(..), true) => ui_theme::ROW_HOVER_BG.with_alpha(0.45),
+        (Click::Cycle(..), false) => Color::NONE,
+        (Click::Use(_), true) => ui_theme::ROW_SELECTED_BG,
+        (Click::Use(_), false) => ui_theme::INPUT_BG,
+    })
+}
+
+fn draw(commands: &mut Commands, paint: &Paint, v: &View, at: Vec2, health: u32) -> Entity {
+    let node = Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(at.x),
+        top: Val::Px(at.y),
+        width: paint.px(layout::WIDTH),
+        height: paint.px(layout::HEIGHT),
+        ..default()
+    };
+    commands
+        // Over SWTOR's interface, under the strip and the windows.
+        .spawn((Root, node, GlobalZIndex(3)))
+        .with_children(|b| {
+            frame(b, paint, v, health);
+            for n in 0..CARDS {
+                card(b, paint, v, n);
+            }
+            caption(b, paint, v);
+        })
+        .id()
+}
+
+/// Bold text in the middle of a place, with a thin black edge all round so
+/// that it can be read with nothing behind it.
+fn outlined(
+    to: &mut Parent,
+    paint: &Paint,
+    (x, y, w): (f32, f32, f32),
+    text: &str,
+    size: f32,
+    tone: Color,
+) {
+    let edge = 1.0 / paint.scale.min(1.0);
+    let black = Color::BLACK.with_alpha(0.9);
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = (x + dx * edge, y + dy * edge, w);
+        paint.write(to, at, Middle, text, size, black, true);
+    }
+    paint.write(to, (x, y, w), Middle, text, size, tone, true);
+}
+
+/// The target's name and health, as SWTOR's name plates have them: the name
+/// with nothing behind it over a thin bar in the same colour.
+fn frame(to: &mut Parent, paint: &Paint, v: &View, health: u32) {
+    use layout::*;
+    let at = (WIDTH * 0.5, NAME * 0.5, WIDTH);
+    outlined(to, paint, at, &v.name, 18.0, v.tone);
+    let (w, h) = BAR;
+    to.spawn((
+        Node {
+            border: UiRect::all(Val::Px(paint.scale.max(1.0))),
+            ..paint.place((WIDTH - w) * 0.5, NAME, w, h)
+        },
+        BackgroundColor(Color::BLACK.with_alpha(0.8)),
+        BorderColor::all(Color::BLACK),
+    ))
+    .with_children(|b| {
+        // Lit along the top, as the game's bars are.
+        let lit = v.tone.mix(&Color::WHITE, 0.35);
+        let deep = v.tone.mix(&Color::BLACK, 0.45);
+        b.spawn((
+            HealthFill,
+            Node {
+                width: Val::Percent(health as f32 * 0.1),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                ColorStop::percent(lit, 0.0),
+                ColorStop::percent(v.tone, 40.0),
+                ColorStop::percent(deep, 100.0),
+            ])),
+        ));
+    });
+}
+
+/// One card: an arrow, the entry's icon and another arrow, with nothing
+/// behind them. The chosen one's icon has a gold rim that glows.
+fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
+    use layout::*;
+    let (x, y) = (card_left(n), CARDS_TOP);
+    let (w, h) = CARD;
+    let node = tactical_ui::slot_node(paint, x + (w - ICON) * 0.5, y + (h - ICON) * 0.5, ICON);
+    let click = Click::Use(n);
+    let Some(shown) = &v.cards[n] else {
+        to.spawn((
+            node,
+            BackgroundColor(ui_theme::INPUT_BG.with_alpha(0.5)),
+            BorderColor::all(ui_theme::BORDER_SUBTLE),
+        ));
+        return;
+    };
+    if shown.turns {
+        for (by, top, point) in [(-1, y, Point::Up), (1, y + h - ARROW, Point::Down)] {
+            let click = Click::Cycle(n, by);
+            to.spawn((
+                Button,
+                click,
+                Node {
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_LG * paint.scale),
+                    ..paint.place(x, top, w, ARROW)
+                },
+                fill_of(click, false),
+            ))
+            .with_children(|b| {
+                let middle = ARROW * 0.5 - 3.0 * f32::from(by);
+                for (off, tone) in [
+                    (1.5, Color::BLACK.with_alpha(0.8)),
+                    (0.0, ui_theme::BORDER_ACCENT.with_alpha(1.0)),
+                ] {
+                    let at = (w * 0.5 + off, middle + off);
+                    tactical_ui::chevron(b, paint, at, 16.0, point, tone);
+                }
+            });
+        }
+    }
+
+    let (rim, glow) = if v.chosen == n {
+        (ui_theme::BORDER_GOLD, ui_theme::gold_glow())
+    } else {
+        (ui_theme::BORDER_PANEL, ui_theme::card_shadow())
+    };
+    to.spawn((
+        Button,
+        click,
+        node,
+        fill_of(click, false),
+        BorderColor::all(rim),
+        glow,
+    ))
+    .with_children(|b| {
+        let light = if shown.dim { 0.38 } else { 1.0 };
+        tactical_ui::slot_face(b, paint, ICON, &shown.name, shown.icon.as_ref(), light);
+        if let Some(count) = shown.count {
+            tactical_ui::corner(b, paint, count.to_string(), 14.0);
+        }
+        if let Some(left) = shown.cooldown {
+            b.spawn((
+                Text::new(left.to_string()),
+                ui_theme::text_font(tactical_ui::bold(paint), 26.0 * paint.scale),
+                TextColor(ui_theme::TEXT_PRIMARY),
+                tactical_ui::shadow(paint),
+            ));
+        }
+    });
+}
+
+/// The name of what the chosen card shows.
+fn caption(to: &mut Parent, paint: &Paint, v: &View) {
+    use layout::*;
+    if let Some(shown) = &v.cards[v.chosen] {
+        let at = (WIDTH * 0.5, HEIGHT - CAPTION * 0.5, WIDTH);
+        let gold = ui_theme::TEXT_HEADER_GOLD;
+        outlined(to, paint, at, &shown.name, 15.0, gold);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use play::AbilityId;
+
+    const HIT: AbilityId = AbilityId(77);
+    const PUSH: AbilityId = AbilityId(78);
+    const PASSIVE: AbilityId = AbilityId(79);
+
+    fn game() -> crate::Game {
+        let mut g = openhero_state::new_game(false);
+        g.style = input::options::CombatStyle::Tactical;
+        g.world.rules.action = false;
+        let mut push = sim::AbilityDef::instant(PUSH, 100, 1_000);
+        push.attack = sim::resolve::Attack::Force;
+        g.world.abilities.extend([
+            sim::AbilityDef::instant(HIT, 100, 1_000),
+            push,
+            sim::AbilityDef::instant(PASSIVE, 100, 1_000),
+        ]);
+        g.bar = vec![HIT, PUSH, PASSIVE, HIT];
+        g
+    }
+
+    fn medpac() -> Item {
+        Item {
+            id: 41,
+            name: "Medpac".into(),
+            icon: String::new(),
+            count: 3,
+            record: Some("itm.medpac".into()),
+        }
+    }
+
+    #[test]
+    fn abilities_and_items_are_sorted_onto_their_cards() {
+        let g = game();
+        let l = lists(&g, |n| n == 2, &[medpac()]);
+        assert_eq!(
+            l[0].iter().filter(|p| **p == Press::Ability(HIT)).count(),
+            1
+        );
+        assert!(l[1].contains(&Press::Ability(PUSH)));
+        assert!(!l[0].contains(&Press::Ability(PUSH)));
+        assert!(!l.concat().contains(&Press::Ability(PASSIVE)));
+        assert_eq!(l[2], [Press::Item(41)]);
+    }
+
+    #[test]
+    fn stacks_of_one_item_are_one_entry() {
+        let mut inv = PlayerInventory::default();
+        let records = [Some("itm.potion.medpac"), Some("itm.potion.medpac"), None];
+        for (n, record) in records.into_iter().enumerate() {
+            let id = 5001 + n as u32;
+            inv.bag[n] = Some(flash_hud::panels::ItemEntry {
+                id,
+                name: "Medpac".into(),
+                is_consumable: true,
+                stack_count: 2,
+                ..default()
+            });
+            if let Some(record) = record {
+                inv.item_records.insert(id, record.into());
+            }
+        }
+        let got = usable_items(&inv).into_iter().map(|i| (i.id, i.count));
+        assert_eq!(got.collect::<Vec<_>>(), [(5001, 4), (5003, 2)]);
+    }
+
+    #[test]
+    fn the_item_card_stays_on_its_kind_of_item() {
+        let stim = |id| Item {
+            id,
+            record: Some("itm.stim".into()),
+            ..medpac()
+        };
+        let mut p = Picker::default();
+        p.turn_to(ITEMS, Press::Item(50));
+        follow_item(&mut p, &[medpac(), stim(50)], &[medpac(), stim(51)]);
+        assert_eq!(p.shown(ITEMS), Some(Press::Item(51)));
+        // None left: the first entry shows instead.
+        follow_item(&mut p, &[medpac(), stim(51)], &[medpac()]);
+        assert_eq!(p.at(ITEMS, &[Press::Item(41)]), 0);
+    }
+
+    #[test]
+    fn keys_choose_turn_and_line_up() {
+        let mut g = game();
+        g.world.units.retain(|u| u.id == PLAYER);
+        let l = [
+            vec![Press::Ability(HIT), Press::Ability(PASSIVE)],
+            vec![],
+            vec![Press::Item(41)],
+        ];
+        apply(&mut g, &l, Pick::Cycle(1));
+        apply(&mut g, &l, Pick::Card(1));
+        assert_eq!(g.tactical.picker.card, 2, "past the empty card");
+        apply(&mut g, &l, Pick::Use);
+        apply(&mut g, &l, Pick::Card(1));
+        apply(&mut g, &l, Pick::Use);
+        let lined: Vec<_> = g.tactical.orders.iter().map(|o| o.press).collect();
+        assert_eq!(lined, [Press::Item(41), Press::Ability(PASSIVE)]);
+    }
+
+    #[test]
+    fn it_stays_between_the_notice_and_the_strip() {
+        for (w, h) in [
+            (1280, 720),
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (1280, 800),
+        ] {
+            let screen = Vec2::new(w as f32, h as f32);
+            let s = strip::scale(screen.x, screen.y);
+            let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
+            let spots = [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (-3.0, 9.0), (0.5, 0.45)];
+            let spots = spots.map(|(x, y)| Some(screen * Vec2::new(x, y)));
+            for spot in spots.into_iter().chain([None]) {
+                let (at, over) = place(screen, spot);
+                let end = at + size;
+                let free = spot == spots[1] || spot == spots[4];
+                assert_eq!(over, free, "{w}x{h} {spot:?}");
+                assert!(at.x >= 0.0 && end.x <= screen.x, "{w}x{h} {spot:?}");
+                assert!(at.y >= (strip::BANNER_TOP + strip::BANNER.1) * s);
+                assert!(end.y <= tactical_ui::strip_rect(screen)[1] * screen.y);
+            }
+        }
+    }
+
+    #[test]
+    fn the_target_shows_only_when_it_matters() {
+        let mut g = game();
+        g.world.units.retain(|u| u.id == PLAYER);
+        let id = EntityId(900);
+        g.world
+            .units
+            .push(sim::Unit::new(id, 1_000, [200, 0, 0], true));
+        assert_eq!(target(&g), None);
+        g.world.units[0].target = Some(id);
+        assert_eq!(target(&g), Some(id));
+        g.world.units[1].hostile = false;
+        assert_eq!(target(&g), None, "a friend, out of a fight");
+        g.tactical.paused = true;
+        assert_eq!(target(&g), Some(id));
+        g.world.units[1].hp = 0;
+        assert_eq!(target(&g), None);
+    }
+
+    fn view() -> View {
+        let card = |name: &str, turns| {
+            Some(Card {
+                name: name.into(),
+                icon: None,
+                count: None,
+                cooldown: None,
+                dim: false,
+                turns,
+            })
+        };
+        View {
+            screen: Vec2::new(1920.0, 1080.0),
+            name: "Sith Warrior".into(),
+            tone: Color::srgb(1.0, 0.15, 0.15),
+            chosen: 0,
+            cards: [card("Slash", true), card("Force Push", false), None],
+        }
+    }
+
+    #[test]
+    fn a_card_has_arrows_only_when_it_turns() {
+        let mut world = World::new();
+        let paint = Paint {
+            scale: 1.0,
+            ..default()
+        };
+        draw(&mut world.commands(), &paint, &view(), Vec2::ZERO, 500);
+        world.flush();
+        let mut q = world.query::<&Click>();
+        let clicks: Vec<_> = q.iter(&world).copied().collect();
+        let want = [
+            Click::Cycle(0, -1),
+            Click::Cycle(0, 1),
+            Click::Use(0),
+            Click::Use(1),
+        ];
+        assert_eq!(clicks.len(), want.len());
+        assert!(want.iter().all(|c| clicks.contains(c)), "{clicks:?}");
+        let middle = |n| Vec2::new(layout::card_left(n) + 5.0, layout::CARDS_TOP + 5.0);
+        assert_eq!(
+            [0, 1, 2].map(|n| card_under(middle(n))),
+            [0, 1, 2].map(Some)
+        );
+        assert_eq!(card_under(Vec2::ZERO), None);
+    }
+
+    /// Both of the style's systems as the game runs them, in a fight.
+    fn app() -> App {
+        let mut g = game();
+        g.basic = HIT;
+        g.bar = vec![HIT, PASSIVE, PUSH];
+        g.world.units.retain(|u| u.id == PLAYER);
+        let foe = sim::Unit::new(EntityId(900), 1_000, [200, 0, 0], true);
+        g.world.units.push(foe);
+        g.world.units[0].target = Some(EntityId(900));
+        let mut app = App::new();
+        app.insert_resource(g)
+            .init_resource::<Feed>()
+            .init_resource::<PlayerInventory>()
+            .init_resource::<UiScale>()
+            .init_resource::<GameUiFont>()
+            .init_resource::<crate::flash::render::GameUiFontBold>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, (update, tactical_ui::update).chain());
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app
+    }
+
+    fn roots(app: &mut App) -> usize {
+        app.world_mut().query::<&Root>().iter(app.world()).count()
+    }
+
+    fn lined(app: &App) -> Vec<Press> {
+        let g = app.world().resource::<crate::Game>();
+        g.tactical.orders.iter().map(|o| o.press).collect()
+    }
+
+    #[test]
+    fn keys_and_clicks_line_up_what_the_cards_show() {
+        let mut app = app();
+        app.update();
+        assert_eq!(roots(&mut app), 1);
+
+        let mut g = app.world_mut().resource_mut::<crate::Game>();
+        g.tactical.paused = true;
+        g.tactical.picks = vec![Pick::Cycle(1), Pick::Use];
+        app.update();
+        assert_eq!(lined(&app), [Press::Ability(PASSIVE)]);
+
+        let mut q = app.world_mut().query::<(Entity, &Click)>();
+        let power = q.iter(app.world()).find(|(_, c)| **c == Click::Use(1));
+        let power = power.unwrap().0;
+        app.world_mut()
+            .entity_mut(power)
+            .insert(Interaction::Pressed);
+        app.update();
+        app.update();
+        let want = [Press::Ability(PASSIVE), Press::Ability(PUSH)];
+        assert_eq!(lined(&app), want, "one click lines up one action");
+    }
+
+    #[test]
+    fn it_goes_with_the_target_and_in_the_other_styles() {
+        let mut app = app();
+        app.update();
+        app.world_mut().resource_mut::<crate::Game>().world.units[1].hp = 0;
+        app.update();
+        assert_eq!(roots(&mut app), 0);
+        let mut g = app.world_mut().resource_mut::<crate::Game>();
+        g.world.units[1].hp = 1_000;
+        g.style = input::options::CombatStyle::Classic;
+        app.update();
+        assert_eq!(roots(&mut app), 0);
+    }
+
+    #[test]
+    fn health_changes_without_drawing_again() {
+        let mut app = app();
+        app.update();
+        let mut q = app.world_mut().query_filtered::<Entity, With<Root>>();
+        let before = q.single(app.world()).unwrap();
+        app.world_mut().resource_mut::<crate::Game>().world.units[1].hp = 250;
+        app.update();
+        assert_eq!(q.single(app.world()).unwrap(), before);
+        let mut fill = app.world_mut().query_filtered::<&Node, With<HealthFill>>();
+        let width = fill.single(app.world()).unwrap().width;
+        assert_eq!(width, Val::Percent(25.0));
+    }
+}

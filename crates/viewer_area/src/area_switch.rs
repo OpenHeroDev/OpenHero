@@ -255,6 +255,7 @@ pub fn unload_area(world: &mut World) -> usize {
         let player = sim::demo::PLAYER;
         game.world.units.retain(|u| u.id == player);
         game.queued.clear();
+        game.tactical.reset();
         game.talk = None;
         game.respawn.clear();
         game.defeat = None;

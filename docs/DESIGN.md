@@ -234,9 +234,11 @@ All numbers are placeholders to tune in play.
 does draw some, red circles and cones for many enemy area attacks and boss
 mechanics, so they match the original when we come back to them.
 
-## 8. Later: a KOTOR-style tactical mode
+## 8. The opt-in tactical style: pause and line up actions
 
-Not a priority; recorded so the rest stays compatible.
+The third combat style, off by default. The pause and the player's own line of
+actions are built; `KOTOR-TACTICAL-MODE-DESIGN.md` has the details and what
+comes next (auto-pauses and the party). The whole plan:
 
 - **Pause** at any time; the sim simply isn't stepped, so this costs the
   deterministic sim nothing. In co-op, a pause would need everyone's
