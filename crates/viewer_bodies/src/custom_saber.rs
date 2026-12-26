@@ -284,40 +284,53 @@ fn made<'a>(
     pieces: impl Iterator<Item = &'a Piece>,
     catalog: &Catalog,
 ) -> Result<Vec<Arc<Made>>, String> {
-    let mut kept = MADE.lock().unwrap_or_else(|e| e.into_inner());
     let keys: Vec<MadeKey> = pieces
         .map(|p| (p.part.clone(), p.main.clone(), p.accent.clone()))
         .collect();
-    let mut new: Vec<&MadeKey> = keys
-        .iter()
-        .filter(|key| !kept.iter().any(|(k, _)| k == *key))
-        .collect();
-    new.sort();
-    new.dedup();
-    // Each is a few textures' work, so they are made side by side.
-    let new = std::thread::scope(|scope| {
-        let making: Vec<_> = new
+    let mut wanted = keys.clone();
+    wanted.sort();
+    wanted.dedup();
+    let kept = |kept: &[(MadeKey, Arc<Made>)], key: &MadeKey| {
+        kept.iter().find(|(k, _)| k == key).map(|(_, m)| m.clone())
+    };
+    let have: Vec<Option<Arc<Made>>> = {
+        let all = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        wanted.iter().map(|key| kept(&all, key)).collect()
+    };
+    // Each is a few textures' work, so they are made side by side. The list
+    // is free meanwhile: a frame must not wait for the workbench's worker.
+    let mut ready: Vec<(MadeKey, Arc<Made>)> = std::thread::scope(|scope| {
+        let making: Vec<_> = wanted
             .into_iter()
-            .map(|key| (key, scope.spawn(move || make(catalog, key))))
+            .zip(have)
+            .map(|(key, have)| match have {
+                Some(made) => (key, Ok(made)),
+                None => {
+                    let of = key.clone();
+                    (key, Err(scope.spawn(move || make(catalog, &of))))
+                }
+            })
             .collect();
         making
             .into_iter()
             .map(|(key, made)| {
-                let made = made.join().map_err(|_| format!("{} failed", key.0))??;
-                Ok((key.clone(), Arc::new(made)))
+                let made = match made {
+                    Ok(made) => made,
+                    Err(making) => {
+                        Arc::new(making.join().map_err(|_| format!("{} failed", key.0))??)
+                    }
+                };
+                Ok((key, made))
             })
             .collect::<Result<Vec<_>, String>>()
     })?;
-    kept.extend(new);
-    let out = keys
-        .iter()
-        .filter_map(|key| kept.iter().find(|(k, _)| k == key))
-        .map(|(_, made)| made.clone())
-        .collect();
-    let extra = kept.len().saturating_sub(MADE_KEPT);
-    // The parts asked for now are the ones to keep.
-    kept.sort_by_key(|(k, _)| keys.contains(k));
-    kept.drain(..extra);
+    let out = keys.iter().filter_map(|key| kept(&ready, key)).collect();
+    // The parts asked for now are the last to be dropped.
+    let mut all = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(k, _)| !keys.contains(k));
+    all.append(&mut ready);
+    let extra = all.len().saturating_sub(MADE_KEPT);
+    all.drain(..extra);
     Ok(out)
 }
 

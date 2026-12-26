@@ -423,7 +423,7 @@ pub(super) fn redress(
     if applied.as_ref() == Some(&worn) && !rebuilt_saber {
         return;
     }
-    if applied.is_none() {
+    if applied.is_none() && !rebuilt_saber {
         // The body was not dressed through the filter (a test model built
         // before it was set): take it as it is.
         if let Ok(mut a) = APPLIED.lock() {

@@ -463,10 +463,8 @@ impl View<'_> {
                 theme::TEXT_DANGER,
             );
         }
-        match &s.said {
-            Some(Ok(done)) => return ((*done).to_string(), theme::TEXT_SUCCESS),
-            Some(Err(e)) => return (e.clone(), theme::TEXT_DANGER),
-            None => {}
+        if let Some(Err(e)) = &s.said {
+            return (e.clone(), theme::TEXT_DANGER);
         }
         let double = s.bench.as_ref().is_some_and(|b| b.double);
         let needs = if double {
@@ -474,7 +472,17 @@ impl View<'_> {
         } else {
             "a single-bladed saber"
         };
-        if s.carried.blades != if double { 2 } else { 1 } {
+        let fits = s.carried.blades == if double { 2 } else { 1 };
+        if let Some(Ok(done)) = s.said {
+            // The hilt is saved either way, but only seen on what it fits.
+            let words = if fits || s.saved.is_none() {
+                done.to_string()
+            } else {
+                format!("{done}. You need {needs} equipped to see it")
+            };
+            return (words, theme::TEXT_SUCCESS);
+        }
+        if !fits {
             return (format!("This needs {needs}"), theme::TEXT_COUNT);
         }
         let saved = if s.unsaved() {

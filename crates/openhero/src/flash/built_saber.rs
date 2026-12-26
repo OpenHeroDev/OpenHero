@@ -29,6 +29,12 @@ fn path() -> Option<PathBuf> {
 /// Whether the design was changed since the body was last dressed.
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
+/// Has the character's body dressed again with the design now in their save
+/// folder: after it is saved here, or a save slot is loaded.
+pub(crate) fn mark_changed() {
+    CHANGED.store(true, Ordering::Relaxed);
+}
+
 pub(super) fn take_changed() -> bool {
     CHANGED.swap(false, Ordering::Relaxed)
 }
@@ -65,7 +71,7 @@ pub(super) fn save(design: Option<&Design>) -> Result<(), String> {
         },
     };
     done.map_err(|e| format!("{}: {e}", path.display()))?;
-    CHANGED.store(true, Ordering::Relaxed);
+    mark_changed();
     Ok(())
 }
 

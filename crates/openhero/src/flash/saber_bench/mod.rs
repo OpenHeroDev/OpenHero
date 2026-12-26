@@ -43,6 +43,12 @@ pub(crate) fn is_open(o: &Overlay) -> bool {
     o.windows.is_open(ID)
 }
 
+/// Whether the window takes the keys and the gamepad from the game. Behind a
+/// window that is on top of everything it does not: Escape must close that.
+pub(crate) fn takes_keys(o: &Overlay) -> bool {
+    is_open(o) && !o.modal_open()
+}
+
 /// Whether there is a folder of parts, OpenHero's own or an addon's.
 pub(crate) fn has_parts() -> bool {
     if catalog::built_in().is_some() {
@@ -289,7 +295,7 @@ pub(crate) struct World<'w, 's> {
     root: Query<'w, 's, (&'static mut Node, &'static mut Visibility), With<BenchRoot>>,
     buttons: Pressed<'w, 's>,
     viewport: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<Viewport>>,
-    blades: Query<'w, 's, (Entity, &'static WeaponFxAnchor)>,
+    blades: Blades<'w, 's>,
     parents: Query<'w, 's, &'static ChildOf>,
     bodies: Query<'w, 's, &'static Body>,
     install: Option<Res<'w, viewer::SharedInstall>>,
@@ -297,25 +303,29 @@ pub(crate) struct World<'w, 's> {
     font: Option<Res<'w, GameUiFont>>,
 }
 
-impl World<'_, '_> {
-    /// The blades of the lightsaber in the player's main hand, and their
-    /// colour.
-    fn carried(&self) -> (Carried, [f32; 3]) {
-        let mut carried = Carried::default();
-        let mut colour = None;
-        for (entity, blade) in &self.blades {
-            let players = self
-                .parents
-                .iter_ancestors(entity)
-                .find_map(|e| self.bodies.get(e).ok())
-                .is_some_and(|b| b.0 == viewer::PLAYER);
-            if players && blade.hand == "mainhand" {
-                carried.blades += 1;
-                colour = swtor_world::appearance::saber_colour_from_name(&blade.weapon_color);
-            }
+type Blades<'w, 's> = Query<'w, 's, (Entity, &'static WeaponFxAnchor)>;
+
+/// The blades of the lightsaber in the player's main hand, and their colour.
+fn carried(
+    blades: &Blades,
+    parents: &Query<&'static ChildOf>,
+    bodies: &Query<&'static Body>,
+) -> (Carried, [f32; 3]) {
+    let main = viewer_bodies::driven::hand_of("mainhand");
+    let mut carried = Carried::default();
+    let mut colour = None;
+    // One body's only: while it is dressed again there can be two.
+    let mut of = None;
+    for (entity, blade) in blades {
+        let body = parents
+            .iter_ancestors(entity)
+            .find(|e| bodies.get(*e).is_ok_and(|b| b.0 == viewer::PLAYER));
+        if body.is_some() && blade.hand == main && *of.get_or_insert(body) == body {
+            carried.blades += 1;
+            colour = swtor_world::appearance::saber_colour_from_name(&blade.weapon_color);
         }
-        (carried, colour.unwrap_or([0.25, 0.45, 1.0]))
     }
+    (carried, colour.unwrap_or([0.25, 0.45, 1.0]))
 }
 
 /// Runs the window: opens and closes it, does what is pressed, and draws it
@@ -335,6 +345,8 @@ pub(super) fn update(
     if open
         && (!overlay.shown
             || overlay.char_sheet_open
+            || overlay.inventory_open
+            || overlay.windows.is_open(super::wardrobe_ui::WARDROBE_ID)
             || game.talk.is_some()
             || game.creating
             || crate::ccs::active()
@@ -357,11 +369,11 @@ pub(super) fn update(
     let (Some(install), Ok(window)) = (world.install.as_deref(), hands.windows.single()) else {
         return;
     };
+    let (carried, colour) = carried(&world.blades, &world.parents, &world.bodies);
+    (state.carried, state.colour) = (carried, colour);
     let root = match state.root {
         Some(root) => root,
         None => {
-            let (carried, colour) = world.carried();
-            state.colour = colour;
             state.open(
                 super::inventory_ui::seed_key(),
                 viewer_bodies::custom_saber::catalog(&install.0),

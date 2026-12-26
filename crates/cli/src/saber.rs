@@ -46,7 +46,7 @@ fn run_in(
             let path = character(settings, who)?;
             let hilt = catalog
                 .random(seed, double)
-                .ok_or("no addon that is on supplies enough parts to build a saber")?;
+                .ok_or("there are not enough parts to build a saber")?;
             let mut out = format!("{who} now carries (seed {seed}):\n");
             for piece in hilt.pieces.iter().rev() {
                 let name = catalog.get(&piece.part).map_or("", |p| &p.name);

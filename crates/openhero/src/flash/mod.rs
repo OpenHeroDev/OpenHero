@@ -12,7 +12,7 @@
 //! viewer's own.
 
 mod alignment;
-mod built_saber;
+pub(crate) mod built_saber;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;

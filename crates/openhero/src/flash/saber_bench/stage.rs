@@ -47,6 +47,12 @@ fn shell(i: usize) -> (f32, f32) {
     (1.08 + 2.2 * out * out, 0.34 * (1.0 - out).powi(2) + 0.006)
 }
 
+/// How much shorter a shell is than the blade, so that the lower ends of all
+/// of them meet: the glow must not reach back over the hilt.
+fn shorter(wide: f32) -> f32 {
+    BLADE_RADIUS * (wide - 1.0)
+}
+
 /// What the stage is to show.
 #[derive(Clone, PartialEq)]
 pub(super) struct Wanted {
@@ -250,6 +256,11 @@ impl Stage {
                 }
             }
         }
+        if self.shown.as_ref() == Some(&wanted) {
+            // Back from a hilt that could not be shown to the one that is.
+            self.problem = None;
+            self.failed = None;
+        }
         if self.making.is_none()
             && self.shown.as_ref() != Some(&wanted)
             && self.failed.as_ref() != Some(&wanted)
@@ -339,7 +350,11 @@ impl Stage {
                     let radius = BLADE_RADIUS * wide;
                     commands
                         .spawn((
-                            Mesh3d(stores.meshes.add(Capsule3d::new(radius, BLADE_LENGTH))),
+                            Mesh3d(
+                                stores
+                                    .meshes
+                                    .add(Capsule3d::new(radius, BLADE_LENGTH - shorter(wide))),
+                            ),
                             MeshMaterial3d(stores.materials.add(StandardMaterial {
                                 base_color: colour.into(),
                                 unlit: true,
@@ -412,11 +427,13 @@ impl Stage {
         let rods = self.blade.chunks(SHELLS + 1);
         for ((at, up), rods) in wanted.show.blades.iter().zip(rods) {
             let half = BLADE_LENGTH / 2.0 - BLADE_SUNK;
-            let half = if *up { half } else { -half };
-            for rod in rods {
+            let wide = std::iter::once(1.0).chain((0..SHELLS).map(|i| shell(i).0));
+            for (rod, wide) in rods.iter().zip(wide) {
+                let out = half + shorter(wide) / 2.0;
+                let out = if *up { out } else { -out };
                 commands
                     .entity(*rod)
-                    .insert(Transform::from_xyz(0.0, at + half - middle, 0.0));
+                    .insert(Transform::from_xyz(0.0, at + out - middle, 0.0));
             }
         }
     }

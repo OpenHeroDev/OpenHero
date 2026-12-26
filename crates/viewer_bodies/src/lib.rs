@@ -1100,7 +1100,7 @@ fn prepare_weapon_part(
         })
         .collect();
     if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
-        let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
+        let hand = driven::hand_of(slot);
         for attachment in &model.attachments {
             let lower_name = attachment.name.to_ascii_lowercase();
             let Some(suffix) = lower_name.strip_prefix("fx_saber") else {
@@ -1226,7 +1226,7 @@ fn weapon_assets_with_model(
     // A lightsaber's blade is driven by the weapon's `.fxspec` (such as
     // `all_lightsaber_dynamic`) anchored at each `fx_saber` attachment point.
     if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
-        let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
+        let hand = driven::hand_of(slot);
         for attachment in &model.attachments {
             let lower_name = attachment.name.to_ascii_lowercase();
             let Some(suffix) = lower_name.strip_prefix("fx_saber") else {

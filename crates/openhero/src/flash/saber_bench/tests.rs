@@ -1,4 +1,5 @@
 use super::*;
+use bevy::ecs::world::World;
 use saber_parts::design::Hilt;
 
 fn plain(name: &str) -> Hilt {
@@ -61,6 +62,38 @@ fn keys_and_gamepad_do_the_same() {
     assert_eq!(
         key_press(Tab::Materials, true, K::ArrowDown),
         Some(Press::Bench(Act::Accents(false)))
+    );
+}
+
+#[test]
+fn the_players_own_main_hand_saber_is_the_one_carried() {
+    use bevy::ecs::system::RunSystemOnce;
+    use viewer_bodies::driven::hand_of;
+    let mut world = World::new();
+    let mut arm = |id: play::EntityId, slot: &str, blades: usize, colour: &str| {
+        let body = world.spawn(Body(id)).id();
+        let hand = world.spawn(ChildOf(body)).id();
+        for _ in 0..blades {
+            let blade = WeaponFxAnchor::new("saber".into(), None, colour.into(), hand_of(slot));
+            world.spawn((blade, ChildOf(hand)));
+        }
+    };
+    arm(play::EntityId(viewer::PLAYER.0 + 1), "mainhand", 1, "red");
+    arm(viewer::PLAYER, "offhand", 1, "red");
+    arm(viewer::PLAYER, "mainhand", 2, "green");
+    // The same body, being dressed again.
+    arm(viewer::PLAYER, "mainhand", 2, "green");
+    let (has, colour) = world
+        .run_system_once(
+            |blades: Blades, parents: Query<&'static ChildOf>, bodies: Query<&'static Body>| {
+                carried(&blades, &parents, &bodies)
+            },
+        )
+        .unwrap();
+    assert_eq!(has.blades, 2);
+    assert_eq!(
+        Some(colour),
+        swtor_world::appearance::saber_colour_from_name("green")
     );
 }
 

@@ -1,6 +1,6 @@
 //! Reads the one-mesh binary glTF files `scripts/convert-saber-part.py`
 //! writes: Y up, in metres, the lower joint at the origin. This is not a
-//! general glTF reader. Parts come from addons, so every offset is checked.
+//! general glTF reader. Parts can come from addons, so every offset is checked.
 
 use serde_json::Value;
 
@@ -240,8 +240,7 @@ pub fn read(bytes: &[u8]) -> Result<Model, String> {
     })
 }
 
-/// A one-triangle part, in the layout the converter writes: for tests, as
-/// OpenHero ships no parts.
+/// A one-triangle part, in the layout the converter writes, for tests.
 #[doc(hidden)]
 pub fn sample(kind: &str, length: f32) -> Vec<u8> {
     let mut bin = Vec::new();
