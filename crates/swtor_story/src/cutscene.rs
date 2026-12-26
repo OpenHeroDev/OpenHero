@@ -6,7 +6,8 @@
 //! room placements, so a placed `.stg` instance from an area's room `.dat`
 //! lands on the exact floor spot the game authored for it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use fmt_swtor::cnv::{
     ACTOR_CC_1, ACTOR_CC_2, ACTOR_CC_3, ACTOR_CC_4, ACTOR_LISTENER, ACTOR_PLAYER, ACTOR_PLAYER_2,
@@ -789,6 +790,133 @@ pub enum ActorTarget {
     Companion(u8),
 }
 
+/// The name an actor goes by, from its record (`npc.….overseer_harkun`) or
+/// its spawner (`Overseer_Harkun`): the last part, letters and digits only.
+pub fn actor_name(record: &str) -> String {
+    record
+        .rsplit('.')
+        .next()
+        .unwrap_or(record)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Whether a body called `body` may stand in for the actor `wanted` though
+/// its name says more (a stage's own variant, `overseer_harkun_intro` for
+/// `overseer_harkun`). One that is itself in the `cast` under its whole name
+/// is someone else (`guard_captain` is not `guard`). All are [`actor_name`]s.
+pub fn is_variant(body: &str, wanted: &str, cast: &HashSet<String>) -> bool {
+    !wanted.is_empty() && body != wanted && body.contains(wanted) && !cast.contains(body)
+}
+
+/// The body that plays the record `wanted`: the first of exactly its name,
+/// else the first variant of it.
+pub fn body_of<'a, T>(
+    wanted: &str,
+    cast: &HashSet<String>,
+    bodies: impl IntoIterator<Item = (&'a str, T)>,
+) -> Option<T> {
+    let wanted = actor_name(wanted);
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut variant = None;
+    for (name, body) in bodies {
+        let name = actor_name(name);
+        if name == wanted {
+            return Some(body);
+        }
+        if variant.is_none() && is_variant(&name, &wanted, cast) {
+            variant = Some(body);
+        }
+    }
+    variant
+}
+
+/// Every actor name a conversation knows, from its cast list and speakers.
+pub fn cast_names<'a>(records: impl IntoIterator<Item = &'a String>) -> HashSet<String> {
+    records
+        .into_iter()
+        .map(|r| actor_name(r))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// The records of those who speak in the scene that starts at node `at`,
+/// the nearest first. A conversation can hold a story's every scene, so its
+/// first speaker need not be in this one. Every speaker, in the file's
+/// order, when nobody is named from `at` on.
+pub fn scene_speakers(
+    conversation: &Conversation,
+    at: Option<i64>,
+    records: &HashMap<u64, String>,
+) -> Vec<String> {
+    let mut ids: Vec<u64> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut queue: std::collections::VecDeque<i64> = at.into_iter().collect();
+    while let Some(id) = queue.pop_front() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(node) = conversation.resolve(id) {
+            ids.extend(node.speaker);
+            queue.extend(node.next.iter().copied());
+        }
+    }
+    if !ids.iter().any(|id| records.contains_key(id)) {
+        ids = conversation
+            .nodes
+            .iter()
+            .filter_map(|n| n.speaker)
+            .collect();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for record in ids.iter().filter_map(|id| records.get(id)) {
+        if !out.contains(record) {
+            out.push(record.clone());
+        }
+    }
+    out
+}
+
+/// The record the scene's main NPC plays, so its lines are the ones that
+/// record speaks and no one else's. `names` are what its body goes by (its
+/// spawner's name, then the spawner's record). A body no speaker or cast
+/// member is named after is taken for the first of `speakers` who has no body
+/// of their own (`has_body`).
+pub fn main_record(
+    names: &[&str],
+    speakers: &[String],
+    cast: &[String],
+    has_body: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let names: Vec<String> = names
+        .iter()
+        .map(|n| actor_name(n))
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let records = || speakers.iter().chain(cast).map(|r| (actor_name(r), r));
+    names
+        .iter()
+        .find_map(|name| records().find(|(r, _)| r == name))
+        .or_else(|| {
+            names.iter().find_map(|name| {
+                records()
+                    .filter(|(r, _)| !r.is_empty() && (name.contains(r) || r.contains(name)))
+                    // The one that says the most of the name, the first of equals.
+                    .min_by_key(|(r, _)| r.len().abs_diff(name.len()))
+            })
+        })
+        .map(|(_, record)| record)
+        .or_else(|| speakers.iter().find(|r| !has_body(r)))
+        .cloned()
+}
+
 const INFO_ROWS_FIELD: u64 = 0x4000_000a_4e63_e822;
 const EXCLUDE_FROM_CINEMATICS_FIELD: u64 = 0x4000_0042_a56b_f083;
 
@@ -1344,6 +1472,8 @@ pub struct Director {
     active_keyframes: Vec<fmt_swtor::cnv::Keyframe>,
     speaker_is_player: bool,
     cast: Vec<(i64, String)>,
+    /// The names in the conversation's cast ([`cast_names`]).
+    pub cast_names: Arc<HashSet<String>>,
     primary_npc_fqn: Option<String>,
     /// The game's conversation camera table, which frames `auto.<TYPE>`
     /// shots. Without it the hand-tuned `auto_camera_shot` frames them.
@@ -1464,11 +1594,16 @@ impl Director {
                 director.speaker_names.insert(id, name);
             }
         }
+        let named = cast_names(
+            director
+                .speaker_names
+                .values()
+                .chain(director.group_npcs.values()),
+        );
+        Arc::make_mut(&mut director.cast_names).extend(named);
         director
     }
 
-    /// The actor a node's speaker or listener id names: the primary NPC when
-    /// it is the primary's record, else that cast member.
     /// The actor a speaker or listener record stands for in this scene:
     /// the primary NPC when it is the conversation's own, else that cast
     /// member.
@@ -1491,6 +1626,32 @@ impl Director {
         Some(ActorTarget::CastNpc(name.clone()))
     }
 
+    /// Who says a line spoken by the record `id`. A record the install does
+    /// not name is the primary NPC, unless the primary speaks under its own
+    /// name in this conversation: then it is someone unknown.
+    pub fn speaker_of(&self, id: u64) -> Option<ActorTarget> {
+        if let Some(target) = self.named_target(id) {
+            return Some(target);
+        }
+        let primary = actor_name(self.primary_npc_fqn.as_deref()?);
+        self.speaker_names
+            .values()
+            .any(|name| actor_name(name) == primary)
+            .then(|| ActorTarget::CastNpc(format!("unknown:{id}")))
+    }
+
+    /// The record of a cast member or companion, to find its body by.
+    pub fn record_of<'a>(&'a self, target: &'a ActorTarget) -> Option<&'a str> {
+        match target {
+            ActorTarget::CastNpc(record) => Some(record),
+            ActorTarget::Companion(slot) => self
+                .companion_fqns
+                .get(usize::from(slot.checked_sub(1)?))?
+                .as_deref(),
+            _ => None,
+        }
+    }
+
     /// Records the NPC record FQNs assigned to companion slots `CC 1..=4`.
     pub fn set_companion_fqns(&mut self, fqns: [Option<String>; 4]) {
         self.companion_fqns = fqns;
@@ -1502,9 +1663,11 @@ impl Director {
             Some(ActorTarget::CastNpc(name)) => {
                 self.cast_poses.get(name).copied().unwrap_or(self.npc_pose)
             }
-            Some(ActorTarget::Companion(slot)) => self
+            // A stage group or cast list places a companion by its record.
+            Some(target @ ActorTarget::Companion(slot)) => self
                 .companion_poses
                 .get(slot)
+                .or_else(|| self.cast_poses.get(self.record_of(target)?))
                 .copied()
                 .unwrap_or(self.npc_pose),
             _ => self.npc_pose,
@@ -1584,6 +1747,7 @@ impl Director {
         primary_npc_fqn: Option<String>,
     ) -> Self {
         Self {
+            cast_names: Arc::new(cast_names(cast.iter().map(|(_, record)| record))),
             holocall: None,
             holograms: Vec::new(),
             group_npcs: HashMap::new(),
@@ -1769,7 +1933,7 @@ impl Director {
         let mut events = self.flush_remaining_state();
         self.active_node = Some(node.id);
         self.speaker_is_player = node.speaker.is_none();
-        self.speaker_target = node.speaker.and_then(|id| self.named_target(id));
+        self.speaker_target = node.speaker.and_then(|id| self.speaker_of(id));
         self.listener_target = node.listener.and_then(|id| self.named_target(id));
         self.node_time = 0.0;
         self.next_keyframe = 0;
@@ -2294,8 +2458,17 @@ impl Director {
                     .clone()
                     .unwrap_or(ActorTarget::PrimaryNpc)
             } else {
+                // One NPC speaking to another, whichever is the primary.
                 match &self.listener_target {
                     Some(t @ ActorTarget::CastNpc(_)) => t.clone(),
+                    Some(ActorTarget::PrimaryNpc)
+                        if self
+                            .speaker_target
+                            .as_ref()
+                            .is_some_and(|s| *s != ActorTarget::PrimaryNpc) =>
+                    {
+                        ActorTarget::PrimaryNpc
+                    }
                     _ => ActorTarget::Player,
                 }
             };
@@ -4221,6 +4394,137 @@ mod tests {
             )),
             "the speaker slot is the node's own speaker"
         );
+    }
+
+    const ORGUS: &str = "npc.location.tython.class.jedi_knight.master_orgus_din";
+    const SATELE: &str = "npc.location.tython.multi.satele_shan";
+    const KIWIIKS: &str = "npc.location.tython.multi.master_kiwiiks";
+
+    fn says(id: i64, speaker: Option<u64>, next: Vec<i64>) -> Node {
+        Node {
+            next,
+            ..one_node(id, speaker, vec![])
+        }
+    }
+
+    /// Orgus's conversation holds all his scenes. The Council's starts at a
+    /// door, where he is not the one who leads.
+    #[test]
+    fn a_later_scene_of_a_conversation_is_led_by_its_own_speakers() {
+        let records: HashMap<u64, String> =
+            [(1, ORGUS.into()), (2, SATELE.into()), (3, KIWIIKS.into())].into();
+        let c = Conversation {
+            nodes: vec![
+                says(10, Some(1), vec![]),
+                says(20, None, vec![21]),
+                says(21, Some(2), vec![22, 20]),
+                says(22, Some(3), vec![23]),
+                says(23, Some(2), vec![]),
+            ],
+            ..Default::default()
+        };
+        let speakers = scene_speakers(&c, Some(20), &records);
+        assert_eq!(speakers, [SATELE, KIWIIKS]);
+        assert_eq!(
+            scene_speakers(&c, None, &records),
+            [ORGUS, SATELE, KIWIIKS],
+            "every speaker when the start is not known"
+        );
+
+        // The body that leads speaks its own lines only.
+        let main = main_record(&["Satele_Shan"], &speakers, &[], |_| false);
+        assert_eq!(main.as_deref(), Some(SATELE));
+        let mut dir = plain_director(main.as_deref());
+        dir.speaker_names = records;
+        assert_eq!(dir.speaker_of(2), Some(ActorTarget::PrimaryNpc));
+        for (id, who) in [(1, ORGUS), (3, KIWIIKS)] {
+            assert_eq!(dir.speaker_of(id), Some(ActorTarget::CastNpc(who.into())));
+        }
+    }
+
+    #[test]
+    fn the_main_npc_is_found_by_the_name_of_its_body() {
+        let speakers = [KIWIIKS.to_string(), SATELE.to_string()];
+        let main =
+            |names: &[&str], cast: &[String]| main_record(names, &speakers, cast, |r| r == KIWIIKS);
+        // Its spawner's record says who it is when its name does not.
+        assert_eq!(
+            main(&["council_1", "spn.tython.satele_shan"], &[]).as_deref(),
+            Some(SATELE)
+        );
+        assert_eq!(
+            main(&["satele_shan_council"], &[]).as_deref(),
+            Some(SATELE),
+            "a stage's own variant"
+        );
+        assert_eq!(
+            main(&["Master_Orgus_Din"], &[ORGUS.into()]).as_deref(),
+            Some(ORGUS),
+            "one who is in the scene but says nothing"
+        );
+        assert_eq!(
+            main(&["spawner_07"], &[]).as_deref(),
+            Some(SATELE),
+            "the first speaker with no body of their own"
+        );
+        assert_eq!(main(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_name_that_only_contains_another_is_not_that_character() {
+        let cast = cast_names(&["npc.a.guard".to_string(), "npc.a.guard_captain".to_string()]);
+        let of = |wanted: &str, bodies: &[&str]| {
+            body_of(wanted, &cast, bodies.iter().map(|b| (*b, b.to_string())))
+        };
+        assert_eq!(of("npc.a.guard", &["Guard_Captain"]), None);
+        assert_eq!(
+            of(
+                "npc.a.guard",
+                &["guard_intro", "Guard_Captain", "npc.b.guard"]
+            )
+            .as_deref(),
+            Some("npc.b.guard"),
+            "the exact name wins over a variant met first"
+        );
+        assert_eq!(
+            of("npc.a.guard", &["guard_captain", "guard_intro"]).as_deref(),
+            Some("guard_intro")
+        );
+        assert_eq!(of("npc.a.", &["guard"]), None, "no name matches nobody");
+    }
+
+    #[test]
+    fn companions_and_unnamed_speakers_do_not_speak_through_the_main_npc() {
+        let kira = "npc.companion.jedi_knight.kira_carsen";
+        let mut dir = plain_director(Some(SATELE));
+        dir.set_companion_fqns([None, Some(kira.into()), None, None]);
+        dir.speaker_names.insert(5, kira.into());
+        let who = dir.speaker_of(5).unwrap();
+        assert_eq!(who, ActorTarget::Companion(2));
+        assert_eq!(dir.record_of(&who), Some(kira));
+        assert_eq!(dir.record_of(&ActorTarget::PrimaryNpc), None);
+
+        // Nobody speaks as the main NPC: the unnamed one is taken for them.
+        assert_eq!(dir.speaker_of(9), None);
+        dir.speaker_names.insert(2, SATELE.into());
+        assert_eq!(
+            dir.speaker_of(9),
+            Some(ActorTarget::CastNpc("unknown:9".into()))
+        );
+    }
+
+    #[test]
+    fn an_npc_speaking_to_the_main_npc_turns_to_them() {
+        let mut dir = plain_director(Some(SATELE));
+        dir.speaker_names = [(2, SATELE.into()), (3, KIWIIKS.into())].into();
+        let mut node = says(1, Some(3), vec![]);
+        node.listener = Some(2);
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        assert_eq!(dir.resolve_target(ACTOR_LISTENER), ActorTarget::PrimaryNpc);
+        let mut node = says(4, Some(2), vec![]);
+        node.listener = Some(2);
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        assert_eq!(dir.resolve_target(ACTOR_LISTENER), ActorTarget::Player);
     }
 
     #[test]
