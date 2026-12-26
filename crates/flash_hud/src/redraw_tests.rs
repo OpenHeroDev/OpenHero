@@ -164,7 +164,13 @@ fn only_a_changed_picture_is_drawn() {
     assert!(player.render(), "another quality");
 }
 
+/// One for every test, as in the game: `shared_descriptors` keeps the first.
 fn shared_gpu() -> Option<SharedGpu> {
+    static GPU: std::sync::OnceLock<Option<SharedGpu>> = std::sync::OnceLock::new();
+    GPU.get_or_init(new_gpu).clone()
+}
+
+fn new_gpu() -> Option<SharedGpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter =
         futures::executor::block_on(instance.request_adapter(&Default::default())).ok()?;
@@ -319,4 +325,40 @@ fn picture_ready(player: &mut Player) {
         .device()
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
+}
+
+/// While a panel is docked the host copies the frames itself, so afterwards
+/// its image gets the picture again even if that did not change.
+#[test]
+fn the_image_is_right_after_the_host_presented_frames() {
+    let Some(gpu) = shared_gpu() else {
+        eprintln!("not tested: no GPU");
+        return;
+    };
+    let Some((player, Some(mut blitter))) = player(Some(gpu.clone()), SIDE) else {
+        return;
+    };
+    let mut player = player.lock().unwrap();
+    let image = target(&gpu, 1);
+    assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_some());
+    let red = pixel(&gpu, &image);
+
+    // Frame 4, the moved square, goes out through an output slot.
+    for _ in 0..3 {
+        player.tick(FloatDuration::from_std(FRAME));
+    }
+    assert!(player.render());
+    let source = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+        player.renderer_mut(),
+    )
+    .unwrap()
+    .target()
+    .texture
+    .clone();
+    let _frame = blitter.blit(&source, SIDE, SIDE);
+    assert_eq!(pixel(&gpu, &image), red, "the host has not copied it");
+
+    assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_some());
+    assert_ne!(pixel(&gpu, &image), red);
+    assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_none());
 }

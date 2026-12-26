@@ -1186,7 +1186,13 @@ pub(crate) mod tests {
             .iter()
             .map(|(p, d, z)| (hash::file_hash(p), *d, *z))
             .collect();
-        std::fs::write(dir.0.join("Assets/main_test_1.tor"), myp::build(&built)).unwrap();
+        let tor = dir.0.join("Assets/main_test_1.tor");
+        std::fs::write(&tor, myp::build(&built)).unwrap();
+        // The same time for all, so that only their contents tell two apart.
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = std::fs::File::options().write(true).open(&tor).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
         let mut i = Install::open(&dir.0).unwrap();
         i.set_override_dir(None);
         (dir, i)

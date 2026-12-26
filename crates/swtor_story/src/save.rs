@@ -112,6 +112,12 @@ pub fn gear_path(settings_dir: &Path, char_id: &str) -> PathBuf {
     char_dir(settings_dir, char_id).join("gear.txt")
 }
 
+/// Returns `saves/<char_id>/saber.txt` under `settings_dir`: the lightsaber
+/// the character built, if they built one.
+pub fn saber_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("saber.txt")
+}
+
 /// Returns `saves/<char_id>/outfits.txt` under `settings_dir`.
 pub fn outfits_path(settings_dir: &Path, char_id: &str) -> PathBuf {
     char_dir(settings_dir, char_id).join("outfits.txt")
@@ -782,11 +788,12 @@ pub fn save_discovered_taxis(
 }
 
 /// Per-character files copied into and restored from a manual save slot.
-const SLOT_CHAR_FILES: [&str; 9] = [
+const SLOT_CHAR_FILES: [&str; 10] = [
     "character.txt",
     "character.look",
     "quests.txt",
     "gear.txt",
+    "saber.txt",
     "outfits.txt",
     "travel.txt",
     "crafting.txt",

@@ -18,6 +18,7 @@ input.workspace = true
 # camera's, so a report judges the frame the run draws; `tor ability` also
 # reads the motion vocabulary here.
 play.workspace = true
+saber_parts.workspace = true
 # `tor combat` prints the standard tables' own numbers and the alacrity
 # tiers, which are the plain-number layer below the install's records.
 swtor_prep.workspace = true

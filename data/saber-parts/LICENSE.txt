@@ -1,0 +1,25 @@
+S.A.B.E.R. lightsaber hilt parts
+by Joshua Crum (Brisingr / Brisingr42), https://ko-fi.com/brisingr42
+
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+This covers every file in this folder. OpenHero's MIT license does not.
+
+Changed for OpenHero: the 3D-print models were rebuilt as light game models
+(scripts/convert-saber-part.py), and textures and color masks were made for
+them. These changed files are shared under the same license.
+
+The parts come from these downloads:
+
+  Bastion Hilt      https://www.thingiverse.com/thing:7373209
+  Dominion Pack     https://www.thingiverse.com/thing:7366679
+  Knight Pack       https://www.thingiverse.com/thing:7363285
+  Katana Pack       https://www.thingiverse.com/thing:7363281
+  Rook Hilt         https://www.thingiverse.com/thing:7376342
+  Hex Hilt          https://www.thingiverse.com/thing:7379698
+  Sentinel Hilt     https://www.thingiverse.com/thing:7388445
+  Solstice Hilt     https://www.thingiverse.com/thing:7417504
+  Industrial Pack   https://www.thingiverse.com/thing:7363286
+  Legacy Pack       https://www.thingiverse.com/thing:7363277
+  Emitter Pack I    https://www.thingiverse.com/thing:7382771
+  Shroud Pack I     https://www.thingiverse.com/thing:7408292

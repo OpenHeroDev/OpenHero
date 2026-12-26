@@ -146,7 +146,7 @@ pub const PREVIEW_KEY_LUX: f32 = 3_200.0;
 /// The previews' own ambient light: the game's default cinematic fill
 /// (`cssAmbientColor` 0.19, 0.19, 0.22 in display colour; the shaders take
 /// `brightness * 0.0012` of the linear colour).
-fn preview_ambient() -> bevy::light::AmbientLight {
+pub(crate) fn preview_ambient() -> bevy::light::AmbientLight {
     bevy::light::AmbientLight {
         color: Color::srgb(0.864, 0.864, 1.0),
         brightness: 35.0,
@@ -221,6 +221,16 @@ pub struct PreviewPicture {
     #[texture(0)]
     #[sampler(1)]
     picture: Handle<Image>,
+}
+
+impl PreviewPicture {
+    pub(crate) fn new(picture: Handle<Image>) -> Self {
+        Self { picture }
+    }
+}
+
+pub(crate) fn embed_picture_shader(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "preview_picture.wgsl");
 }
 
 impl UiMaterial for PreviewPicture {
@@ -417,7 +427,7 @@ const REFRESH: f32 = 3.0;
 
 impl Plugin for PortraitPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "preview_picture.wgsl");
+        embed_picture_shader(app);
         app.add_plugins(UiMaterialPlugin::<PreviewPicture>::default())
             .init_resource::<Portraits>()
             .init_resource::<VirtualRoomState>()
@@ -451,7 +461,7 @@ impl Plugin for PortraitPlugin {
 /// as they are (`flash_hud::live_image`).
 const PREVIEW_VIEW_FORMATS: &[TextureFormat] = &[TextureFormat::Rgba8Unorm];
 
-fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
+pub(crate) fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
     let mut image = Image::new_fill(
         Extent3d {
             width,

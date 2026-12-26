@@ -12,6 +12,7 @@
 //! viewer's own.
 
 mod alignment;
+pub(crate) mod built_saber;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;
@@ -44,6 +45,7 @@ mod panel_data;
 mod panels_sync;
 mod portraits;
 mod render;
+pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
 pub(crate) mod ui_theme;
@@ -54,7 +56,7 @@ mod worn_look;
 
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
 use flash_hud::HudThread;
 
 pub(crate) use discipline::style_matches_origin;
@@ -567,6 +569,15 @@ impl WindowRegistry {
         self.entries.iter().any(|w| w.id == id && w.open)
     }
 
+    /// Whether a window a Bevy panel is docked in is open.
+    pub(crate) fn any_docked_open(&self) -> bool {
+        use flash_hud::custom_menu::WindowChrome;
+        self.entries.iter().any(|w| {
+            let spec = w.custom_spec.as_ref();
+            w.open && spec.is_some_and(|s| s.chrome == WindowChrome::DockedPanel)
+        })
+    }
+
     #[allow(dead_code)]
     pub(crate) fn set_open(&mut self, id: &str, open: bool) -> bool {
         let Some(entry) = self.entries.iter_mut().find(|w| w.id == id) else {
@@ -751,6 +762,7 @@ pub(crate) struct Overlay {
     /// Dock state and HUD dimensions locked to the exact frame being presented
     /// on screen, so docked Bevy panels never lag or drift behind Flash windows.
     pub(super) frame_dock: flash_hud::PrefsDockState,
+    pub(super) frame_rects: std::sync::Arc<Vec<flash_hud::WindowHitRect>>,
     pub(super) frame_size: (u32, u32),
     /// Whether the wardrobe custom Flash window is open.
     pub(crate) wardrobe_open: bool,
@@ -1020,6 +1032,7 @@ impl Plugin for FlashHudPlugin {
         }
         crate::story::set_flash_hud_active(true);
         worn_look::install_filter();
+        built_saber::install();
         custom_menus::register_builtin_custom_menus();
         bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
         let mut mod_hot_reload = mod_hot_reload::ModHotReloadState::default();
@@ -1038,6 +1051,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
+            .init_resource::<saber_bench::SaberBench>()
             .init_resource::<sheet_ui::SheetState>()
             .init_resource::<game_windows::WindowsState>()
             .init_resource::<menubar_ui::MenubarState>()
@@ -1101,6 +1115,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     wardrobe::drive,
                     wardrobe_ui::update,
+                    saber_bench::update,
                     sheet_ui::update,
                     game_windows::update,
                     outfitter::sync,
@@ -1108,6 +1123,8 @@ impl Plugin for FlashHudPlugin {
                 )
                     .chain()
                     .after(panels_sync::sync_panels)
+                    // Laid out from the HUD frame `show` takes.
+                    .after(render::show)
                     .after(crate::read_input)
                     .in_set(FlashSet),
             )
@@ -1147,14 +1164,19 @@ impl Plugin for FlashHudPlugin {
                 queue: (**queue.0).clone(),
             }
         };
-        render_app.insert_resource(bridge).add_systems(
-            Render,
-            render::swap_hud_gpu_texture
-                .in_set(RenderSystems::Prepare)
-                .after(
-                    bevy::render::render_asset::prepare_assets::<bevy::render::texture::GpuImage>,
-                ),
-        );
+        render_app
+            .insert_resource(bridge)
+            .add_systems(ExtractSchedule, render::extract_hud_frame)
+            .add_systems(
+                Render,
+                render::swap_hud_gpu_texture
+                    .in_set(RenderSystems::Prepare)
+                    .after(
+                        bevy::render::render_asset::prepare_assets::<
+                            bevy::render::texture::GpuImage,
+                        >,
+                    ),
+            );
         app.world_mut().resource_mut::<render::SharedRenderGpu>().0 = Some(shared_gpu);
     }
 }

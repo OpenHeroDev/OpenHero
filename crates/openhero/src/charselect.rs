@@ -398,13 +398,32 @@ fn put_loadouts(toon: &mut Toon, game: &Game) {
     toon.loadouts = state.slots;
 }
 
-/// Saves the played character's loadouts at once. The gear they wear is saved
-/// as soon as it changes, so the loadout it belongs to must be too.
+/// Writes the level and experience into `toon`, once they are the character's
+/// own (read back as they start: `crate::experience::load_toon_progress`).
+fn put_progress(toon: &mut Toon, game: &Game) {
+    if game.progress_toon != Some(toon.id) {
+        return;
+    }
+    toon.level = u32::from(game.player_level.max(1));
+    toon.xp = game.player_xp;
+    if game.player_rested_ready {
+        toon.rested = swtor_world::save::Rested {
+            xp: game.player_rested_xp,
+            at: now(),
+            in_area: game.player_is_resting,
+        };
+    }
+}
+
+/// Saves the played character's loadouts and progress at once. The gear they
+/// wear is saved as soon as it changes, so the loadout it belongs to must be
+/// too.
 pub(crate) fn save_loadouts(game: &Game) {
     let Some(id) = crate::story::current_toon() else {
         return;
     };
     if let Some(mut toon) = roster().into_iter().find(|t| t.id == id) {
+        put_progress(&mut toon, game);
         put_loadouts(&mut toon, game);
         save(&toon);
     }
@@ -896,19 +915,7 @@ fn save_place(
     let p = body.translation();
     toon.area = Some(area.id.clone());
     toon.at = Some(format!("{:.2},{:.2},{:.2}", p.x, p.y, p.z));
-    // Their level and experience are their own (read back as they start:
-    // `crate::experience::load_toon_progress`).
-    if game.progress_toon == Some(id) {
-        toon.level = u32::from(game.player_level.max(1));
-        toon.xp = game.player_xp;
-        if game.player_rested_ready {
-            toon.rested = swtor_world::save::Rested {
-                xp: game.player_rested_xp,
-                at: now(),
-                in_area: game.player_is_resting,
-            };
-        }
-    }
+    put_progress(&mut toon, game);
     // A second style opens for every character once one has reached it, as the
     // end of a class story does in SWTOR.
     if legacy_open || toon.level >= SECOND_STYLE_LEVEL {
@@ -959,6 +966,9 @@ pub(crate) fn to_select(world: &mut World, id: Option<u32>) {
     if let Some(mut game) = world.get_resource_mut::<Game>() {
         game.world.quests = Default::default();
         game.creating = false;
+        // Whoever is played next is read from their file, the same character
+        // too: the time spent here counts as time away.
+        game.progress_toon = None;
     }
     let toons = roster();
     let toon = id
@@ -2873,6 +2883,16 @@ mod origin_tests {
         assert_eq!(bar_of(&healer), game.bar_layout);
         assert_eq!(create_player_loadout(&game, Some("Burst"), staff), Some(3));
         assert!(rename_loadout(&game, 3, "PvP Burst"));
+        // Their progress is theirs only once it was read for them.
+        let level = t.level;
+        game.player_level = 33;
+        game.player_rested_xp = 420;
+        game.player_rested_ready = true;
+        put_progress(&mut t, &game);
+        assert_eq!(t.level, level);
+        game.progress_toon = Some(t.id);
+        put_progress(&mut t, &game);
+        assert_eq!((t.level, t.rested.xp), (33, 420));
         // And all of it is saved with the character.
         put_loadouts(&mut t, &game);
         let saved = Toon::read(11, &t.write()).unwrap();

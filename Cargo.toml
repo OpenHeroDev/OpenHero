@@ -36,6 +36,7 @@ input = { path = "crates/input" }
 play = { path = "crates/play" }
 sim = { path = "crates/sim" }
 store = { path = "crates/store" }
+saber_parts = { path = "crates/saber_parts" }
 movie = { path = "crates/movie" }
 console = { path = "crates/console" }
 physics = { path = "crates/physics" }

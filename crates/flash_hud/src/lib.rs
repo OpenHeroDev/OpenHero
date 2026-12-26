@@ -573,7 +573,7 @@ impl MovieHost {
         )?;
         let target = renderer.target();
         let (w, h) = (target.size.width, target.size.height);
-        let (tex, view) = blitter.blit(&target.texture, w, h);
+        let (tex, view, _) = blitter.blit(&target.texture, w, h);
         Some((w, h, tex, view))
     }
 
@@ -2889,6 +2889,15 @@ impl FlashHud {
     /// straight-alpha `Rgba8UnormSrgb` texture ready for the host UI.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
+        let (w, h, texture, view, _) = self.render_to_gpu_leased()?;
+        Some((w, h, texture, view))
+    }
+
+    /// As [`Self::render_to_gpu`], with a lease: the texture is not drawn
+    /// over while the lease is held.
+    pub fn render_to_gpu_leased(
+        &mut self,
+    ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView, Arc<()>)> {
         self.gpu_blitter.as_ref()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() || !player.render() {
@@ -2902,9 +2911,9 @@ impl FlashHud {
         let src_tex = target.texture.clone();
         drop(player);
         let blitter = self.gpu_blitter.as_mut()?;
-        let (texture, view) = blitter.blit(&src_tex, w, h);
+        let (texture, view, lease) = blitter.blit(&src_tex, w, h);
         self.note_drawn();
-        Some((w, h, texture, view))
+        Some((w, h, texture, view, lease))
     }
 
     /// Draw the HUD straight into `target`, the host's own HUD image, and
@@ -2919,6 +2928,7 @@ impl FlashHud {
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         let size = draw_into_target(&mut player, blitter, target, false)?;
         drop(player);
+        blitter.release_outputs();
         self.note_drawn();
         Some(size)
     }

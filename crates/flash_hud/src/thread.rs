@@ -20,6 +20,8 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Window bounds in logical stage coordinates, as drawn in this frame.
+    pub rects: Arc<Vec<WindowHitRect>>,
     /// Counts up by one for each frame drawn.
     pub number: u64,
     /// When the HUD finished drawing it, so the host can report its age.
@@ -139,6 +141,12 @@ pub struct HudThread {
     /// The host's HUD image, published by the render world each frame once it
     /// exists, so a frame is drawn straight into it and never copied.
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    /// While set, frames are handed to the host to copy instead of landing in
+    /// its image whenever they are done, so the host can show each one
+    /// together with its own panels laid out from the same frame.
+    host_presents: Arc<AtomicBool>,
+    /// The number of the last frame drawn straight into the host's image.
+    last_in_image: Arc<Mutex<u64>>,
     /// The host's nameplates image, published by the render world each frame
     /// once it exists, so nameplates draw straight into it and never copy.
     nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
@@ -351,6 +359,9 @@ impl HudThread {
         let input_sent: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
             Arc::new(Mutex::new(None));
+        let host_presents = Arc::new(AtomicBool::new(false));
+        let last_in_image = Arc::new(Mutex::new(0));
+        let (presents_flag, in_image_slot) = (host_presents.clone(), last_in_image.clone());
         let live_images: LiveSlot = Arc::new(Mutex::new(Vec::new()));
         let live_slot = live_images.clone();
         let (
@@ -441,6 +452,8 @@ impl HudThread {
                             custom_events_mail,
                             in_mail,
                             target_slot,
+                            presents_flag,
+                            in_image_slot,
                             live_slot,
                             companion_slot,
                             alliance_slot,
@@ -483,6 +496,8 @@ impl HudThread {
             np_handle,
             input_sent,
             draw_target,
+            host_presents,
+            last_in_image,
             nameplates_draw_target,
             live_images,
             shutdown,
@@ -543,11 +558,18 @@ impl HudThread {
         self.try_send_command(Command::ExternalCallback(name.to_string(), args));
     }
 
-    /// The slot the newest GPU-resident frame lands in. The render world takes
-    /// a frame from it in `Prepare`, so a frame the HUD finished drawing after
-    /// `show` ran is still copied into the frame being drawn.
-    pub fn gpu_frame_slot(&self) -> Arc<Mutex<Option<GpuFrame>>> {
-        self.latest_gpu.clone()
+    /// Whether the host copies each frame into its image itself, so the HUD's
+    /// windows never move on screen before the host's panels docked in them.
+    /// Otherwise a frame lands in the image as soon as it is drawn.
+    pub fn set_host_presents(&self, on: bool) {
+        self.host_presents.store(on, Ordering::Relaxed);
+    }
+
+    /// The number of the last frame drawn straight into the host's image. The
+    /// host holds the lock while it copies a frame there, and leaves out a
+    /// frame older than this one.
+    pub fn last_in_image_slot(&self) -> Arc<Mutex<u64>> {
+        self.last_in_image.clone()
     }
 
     /// The slot the host publishes its HUD image in, so frames are drawn
@@ -569,7 +591,9 @@ impl HudThread {
         self.live_images.clone()
     }
 
-    /// Same as [`HudThread::gpu_frame_slot`], for the nameplate movie.
+    /// The slot the newest GPU-resident nameplate frame lands in. The render
+    /// world takes a frame from it in `Prepare`, so a frame finished after
+    /// `show_nameplates` ran is still copied into the frame being drawn.
     pub fn nameplate_gpu_frame_slot(&self) -> Arc<Mutex<Option<GpuFrame>>> {
         self.latest_nameplates_gpu.clone()
     }
@@ -1233,6 +1257,8 @@ fn run_nameplates(
                             texture,
                             view,
                             dock: crate::PrefsDockState::default(),
+                            rects: Arc::default(),
+                            lease: None,
                             drawn_at: Instant::now(),
                             number: received,
                             in_image,
@@ -1248,6 +1274,7 @@ fn run_nameplates(
                             width: w,
                             height: h,
                             rgba,
+                            rects: Arc::default(),
                             number: received,
                             drawn_at: Instant::now(),
                         });
@@ -1311,6 +1338,8 @@ fn run(
     custom_events_outbox: Arc<Mutex<Vec<crate::CustomMenuEvent>>>,
     input_sent: Arc<Mutex<Option<Instant>>>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    host_presents: Arc<AtomicBool>,
+    last_in_image: Arc<Mutex<u64>>,
     live_slot: LiveSlot,
     companion_slot: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
     alliance_slot: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
@@ -1835,26 +1864,31 @@ fn run(
             if hud.uses_shared_gpu() {
                 // The host publishes its HUD image once it exists; a frame is
                 // then drawn straight into it and the host has nothing to
-                // copy. Until then the blit ping-pongs and the host copies.
-                let target = draw_target.lock().ok().and_then(|t| t.clone());
-                let drawn = match &target {
-                    Some(target) => hud
-                        .render_to_gpu_into_target(target)
-                        .map(|(width, height)| {
-                            (
-                                width,
-                                height,
-                                target.texture.clone(),
-                                target.view.clone(),
-                                true,
-                                target.generation,
-                            )
-                        }),
-                    None => hud.render_to_gpu().map(|(width, height, texture, view)| {
-                        (width, height, texture, view, false, 0)
-                    }),
+                // copy. Until then, and while the host keeps its own panels in
+                // step with the HUD's windows, the host copies.
+                let target = if host_presents.load(Ordering::Relaxed) {
+                    None
+                } else {
+                    draw_target.lock().ok().and_then(|t| t.clone())
                 };
-                if let Some((width, height, texture, view, in_image, target_generation)) = drawn {
+                let drawn = match &target {
+                    Some(target) => {
+                        let mut last = last_in_image.lock().unwrap_or_else(|e| e.into_inner());
+                        hud.render_to_gpu_into_target(target)
+                            .map(|(width, height)| {
+                                *last = number + 1;
+                                let texture = target.texture.clone();
+                                (width, height, texture, target.view.clone(), None)
+                            })
+                    }
+                    None => {
+                        hud.render_to_gpu_leased()
+                            .map(|(width, height, texture, view, lease)| {
+                                (width, height, texture, view, Some(lease))
+                            })
+                    }
+                };
+                if let Some((width, height, texture, view, lease)) = drawn {
                     let drawn_at = Instant::now();
                     number += 1;
                     last_activity = drawn_at;
@@ -1872,6 +1906,7 @@ fn run(
                             *d = dock_state;
                         }
                     }
+                    let rects = Arc::new(hud.visible_window_rects());
                     if let Ok(mut slot) = latest_gpu.lock() {
                         *slot = Some(GpuFrame {
                             width,
@@ -1879,13 +1914,14 @@ fn run(
                             texture,
                             view,
                             dock: dock_state,
+                            rects: rects.clone(),
+                            lease,
                             drawn_at,
                             number,
-                            in_image,
-                            target_generation,
+                            in_image: target.is_some(),
+                            target_generation: target.as_ref().map_or(0, |t| t.generation),
                         });
                     }
-                    let rects = Arc::new(hud.visible_window_rects());
                     if let Ok(mut r) = hit_rects.lock() {
                         *r = rects;
                     }
@@ -1904,11 +1940,13 @@ fn run(
                     let drawn_at = Instant::now();
                     number += 1;
                     last_activity = drawn_at;
+                    let rects = Arc::new(hud.visible_window_rects());
                     if let Ok(mut slot) = latest.lock()
                         && let Some(prev) = slot.replace(Frame {
                             width,
                             height,
                             rgba,
+                            rects: rects.clone(),
                             number,
                             drawn_at,
                         })
@@ -1916,7 +1954,6 @@ fn run(
                     {
                         *pool = Some(prev.rgba);
                     }
-                    let rects = Arc::new(hud.visible_window_rects());
                     if let Ok(mut r) = hit_rects.lock() {
                         *r = rects;
                     }
