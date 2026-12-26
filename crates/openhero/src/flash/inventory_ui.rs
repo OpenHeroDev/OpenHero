@@ -37,6 +37,8 @@ pub(crate) use flash_hud::hsl_enums::{
     EQUIP_SLOT_OFFHAND as SLOT_OFFHAND, EQUIP_SLOT_WAIST as SLOT_WAIST,
 };
 
+use sim::consumables::ConsumableKind;
+
 /// Outcome of right-clicking an item via `cmdUseItem`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UseItemOutcome {
@@ -92,14 +94,16 @@ fn slot_matches(item_slot: u8, target_slot: u8) -> bool {
     )
 }
 
-/// What using a consumable does. Under level sync `cap` is the area's level,
-/// and the item works as one of that level.
+/// What using a consumable does; `None` for an item that is not one. Under
+/// level sync `cap` is the area's level, and the item works as one of that
+/// level.
 fn classify_consumable(
     item: &ItemEntry,
     record: Option<&str>,
     player_level: u8,
     cap: Option<u8>,
-) -> UseItemOutcome {
+) -> Option<UseItemOutcome> {
+    let consumable = ConsumableKind::of(record, &item.name)?;
     let lower = item.name.to_ascii_lowercase();
     let rec_lower = record.map(str::to_ascii_lowercase).unwrap_or_default();
     let ability_key = record.unwrap_or(item.name.as_str());
@@ -107,7 +111,7 @@ fn classify_consumable(
     let level = ((item.item_rating / 4).clamp(1, 80) as u8).max(player_level.max(1));
     let level = cap.map_or(level, |cap| level.min(cap.max(1)));
 
-    if lower.contains("stim") || rec_lower.contains(".stim.") || rec_lower.contains("_stim") {
+    if consumable == ConsumableKind::Stim {
         let kind = if lower.contains("proficient") || lower.contains("accuracy") {
             sim::consumables::StimKind::Proficient
         } else if lower.contains("fortitude") || lower.contains("endurance") {
@@ -115,15 +119,15 @@ fn classify_consumable(
         } else {
             sim::consumables::StimKind::Versatile
         };
-        return UseItemOutcome::ConsumedStim {
+        return Some(UseItemOutcome::ConsumedStim {
             item_name: item.name.clone(),
             ability_id,
             kind,
             level,
-        };
+        });
     }
 
-    if lower.contains("adrenal") || rec_lower.contains("adrenal") {
+    if consumable == ConsumableKind::Adrenal {
         let kind = if lower.contains("critical") || lower.contains("crit") {
             sim::consumables::AdrenalKind::Critical
         } else if lower.contains("triage") || lower.contains("healing") {
@@ -133,21 +137,21 @@ fn classify_consumable(
         } else {
             sim::consumables::AdrenalKind::Attack
         };
-        return UseItemOutcome::ConsumedAdrenal {
+        return Some(UseItemOutcome::ConsumedAdrenal {
             item_name: item.name.clone(),
             ability_id,
             kind,
             level,
-        };
+        });
     }
 
     let reusable = lower.contains("reusable") || rec_lower.contains("reusable");
     let spec = sim::consumables::MedpacSpec::for_level(level, item.quality, reusable);
-    UseItemOutcome::ConsumedMedpac {
+    Some(UseItemOutcome::ConsumedMedpac {
         item_name: item.name.clone(),
         ability_id,
         spec,
-    }
+    })
 }
 
 /// Live player inventory, equipped gear, and Character Sheet vanity state.
@@ -403,7 +407,7 @@ pub(crate) fn armor_table(
     })
 }
 
-/// A weapon's damage by its kind, quality and rating, as its tooltip shows
+/// A weapon's damage by its kind, quality and item level, as its tooltip shows
 /// it; `None` for anything else.
 fn weapon_stats(
     install: &tor_vfs::Install,
@@ -424,7 +428,7 @@ fn weapon_stats(
                 .unwrap_or_default(),
         )
     });
-    let level = record.effective_rating.or(record.base_level).unwrap_or(1);
+    let level = record.base_level.unwrap_or(1);
     let d = damage.damage(spec, record.base_quality.unwrap_or(1), level)?;
     Some(flash_hud::panels::WeaponStats {
         min: d.min.round() as u32,
@@ -516,11 +520,8 @@ pub(crate) fn items_with_meta_from_records(
                     .piece_rating(
                         w,
                         record.base_quality.unwrap_or(2),
-                        record
-                            .effective_rating
-                            .or(record.base_level)
-                            .unwrap_or(1)
-                            .max(1),
+                        // The table goes by item level, not item rating.
+                        record.base_level.unwrap_or(1).max(1),
                         slot,
                     )
                     .unwrap_or(0)
@@ -548,7 +549,6 @@ pub(crate) fn items_with_meta_from_records(
             }
             let entry = ItemEntry {
                 id: 0,
-                name,
                 icon: record.icon.clone().unwrap_or_default(),
                 quality,
                 item_rating,
@@ -556,10 +556,10 @@ pub(crate) fn items_with_meta_from_records(
                 owner_id: PLAYER_ID as u32,
                 equip_slot,
                 stack_count: 1,
-                // Grey junk stacks too but has no use (vendor trash).
                 is_consumable: equip_slot.is_none()
-                    && stack > 1
-                    && !fqn.starts_with(crate::loot::JUNK_PREFIX),
+                    && (record.gift_type.is_some()
+                        || ConsumableKind::of(Some(fqn), &name).is_some()),
+                name,
                 weapon: weapon_stats(install, catalog, &record),
             };
             Some(ResolvedItem {
@@ -1475,7 +1475,7 @@ impl PlayerInventory {
             .flatten()
             .find(|it| it.id == item_id && it.is_consumable)?;
         let record = self.item_records.get(&item_id).map(String::as_str);
-        Some(classify_consumable(item, record, player_level, cap))
+        classify_consumable(item, record, player_level, cap)
     }
 
     /// Consumes one unit of a stackable bag item after its effect succeeds.
@@ -1507,7 +1507,11 @@ impl PlayerInventory {
             let item = self.bag[bag_idx].as_ref().unwrap();
             if item.is_consumable {
                 let record = self.item_records.get(&item_id).map(String::as_str);
-                let outcome = classify_consumable(item, record, 1, None);
+                let Some(outcome) = classify_consumable(item, record, 1, None) else {
+                    return UseItemOutcome::NoUse {
+                        item_name: item.name.clone(),
+                    };
+                };
                 let reusable = matches!(
                     &outcome,
                     UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable
@@ -2179,6 +2183,21 @@ mod tests {
             UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable
         ));
         assert!(inv.bag[2].is_some());
+
+        // Anything else marked as used up does nothing and is kept.
+        inv.bag[0] = Some(ItemEntry {
+            id: 5007,
+            name: "Mass Manipulation Generator".into(),
+            stack_count: 5,
+            is_consumable: true,
+            ..Default::default()
+        });
+        assert_eq!(inv.peek_consumable(5007, 80, None), None);
+        assert!(matches!(
+            inv.use_item_by_id(5007),
+            UseItemOutcome::NoUse { .. }
+        ));
+        assert_eq!(inv.bag[0].as_ref().unwrap().stack_count, 5);
 
         // Paired Relic slots (5 & 6) and Tactical slot (15) equip cleanly.
         inv.bag[3] = Some(ItemEntry {

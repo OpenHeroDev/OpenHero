@@ -68,15 +68,13 @@ impl PlayerGear {
                     return part.clone();
                 }
                 if let Some((weight, slot)) = part.armour {
-                    // The inventory counted the piece at its item rating;
-                    // the lowered one is read at its item level.
                     let piece = |level| {
                         tables
                             .armor
                             .piece_rating(weight, grade.quality, level, slot)
                             .unwrap_or(0)
                     };
-                    let counted = piece(part.grade.rating.unwrap_or(part.grade.item_level).max(1));
+                    let counted = piece(part.grade.item_level);
                     lost_armour += (counted - piece(grade.item_level)).max(0);
                 }
                 let share = stat_share(tables, part.grade, limit);
