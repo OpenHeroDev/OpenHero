@@ -922,6 +922,13 @@ impl Overlay {
         Some((page.id(), page.has_parent))
     }
 
+    /// Whether the map page the player is on is a cantina's.
+    pub(crate) fn on_rest_page(&self) -> bool {
+        let page = self.area_map.as_ref().zip(self.map_page);
+        page.and_then(|(map, at)| map.maps.pages.get(at))
+            .is_some_and(swtor_world::rest::is_rest_page)
+    }
+
     pub(crate) fn clear_missions_cache(&mut self) {
         self.untracked_quests.clear();
         self.last_missions_hash = None;

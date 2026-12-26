@@ -207,11 +207,43 @@ pub struct SavedLoadoutSlot {
     pub outfit: Option<u32>,
 }
 
+/// A character's rested experience as they were last seen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rested {
+    pub xp: u32,
+    /// When that was, in Unix seconds; 0 for a save from before this was kept.
+    pub at: u64,
+    /// Whether they were in a rest area.
+    pub in_area: bool,
+}
+
+impl Rested {
+    /// Reads `<xp> <at> <0 or 1>`; anything missing or unreadable is 0.
+    fn parse(value: &str) -> Self {
+        let mut parts = value.split_whitespace().map(|p| p.parse().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0u64);
+        Self {
+            xp: u32::try_from(next()).unwrap_or(0),
+            at: next(),
+            in_area: next() == 1,
+        }
+    }
+
+    /// The seconds between then and `now`.
+    pub fn away(self, now: u64) -> u64 {
+        if self.at == 0 {
+            return 0;
+        }
+        now.saturating_sub(self.at)
+    }
+}
+
 /// One character's `saves/<char_id>/character.txt` profile, including the
 /// single authoritative credit balance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaveProfile {
     pub schema_version: u32,
+    pub rested: Rested,
     pub char_id: String,
     pub name: String,
     pub class: String,
@@ -244,6 +276,7 @@ impl SaveProfile {
     ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
+            rested: Rested::default(),
             char_id: char_id.into(),
             name: name.into(),
             class: class.into(),
@@ -333,6 +366,7 @@ impl SaveProfile {
                 "class" => profile.class = value.to_string(),
                 "level" => profile.level = value.parse().unwrap_or(1),
                 "xp" => profile.xp = value.parse().unwrap_or(0),
+                "rested" => profile.rested = Rested::parse(value),
                 "credits" => profile.credits = value.parse().unwrap_or(DEFAULT_CREDITS),
                 "light_points" => profile.light_points = value.parse().unwrap_or(0),
                 "dark_points" => profile.dark_points = value.parse().unwrap_or(0),
@@ -436,6 +470,10 @@ impl SaveProfile {
         );
         if self.xp > 0 {
             out.push_str(&format!("xp {}\n", self.xp));
+        }
+        if self.rested != Rested::default() {
+            let Rested { xp, at, in_area } = self.rested;
+            out.push_str(&format!("rested {xp} {at} {}\n", u8::from(in_area)));
         }
         if self.light_points != 0 {
             out.push_str(&format!("light_points {}\n", self.light_points));
@@ -1408,6 +1446,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
+    }
+
+    #[test]
+    fn rested_experience_is_saved_with_the_time_it_was_counted_to() {
+        let mut p = SaveProfile::new("1", "trooper", "T");
+        assert!(!p.to_text().contains("rested"));
+        p.rested = Rested {
+            xp: 420,
+            at: 1_000,
+            in_area: true,
+        };
+        let back = SaveProfile::from_text("1", &p.to_text()).unwrap();
+        assert_eq!(back.rested, p.rested);
+        assert_eq!(back.rested.away(1_060), 60);
+        assert_eq!(back.rested.away(900), 0, "a clock set back");
+        assert_eq!(Rested::default().away(1_060), 0, "an older save");
+        assert_eq!(Rested::parse("x"), Rested::default());
     }
 
     #[test]

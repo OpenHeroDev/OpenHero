@@ -1059,7 +1059,15 @@ fn main() {
             charselect::back_to_select.run_if(resource_exists::<charselect::BackToSelect>),
         )
         .add_systems(Update, charselect::frame.after(sync).in_set(Stage::World))
-        .add_systems(Update, mission_markers::arrive_on_pages.after(sync));
+        .add_systems(Update, mission_markers::arrive_on_pages.after(sync))
+        .add_systems(
+            Update,
+            (experience::find_rest_area, experience::rest)
+                .chain()
+                .after(experience::load_toon_progress)
+                .in_set(Stage::World)
+                .before(sync),
+        );
     #[cfg(unix)]
     if let Some(socket_path) = control::socket_path_from_env() {
         app.add_plugins(control::ControlPlugin { socket_path });

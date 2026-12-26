@@ -138,9 +138,6 @@ fn reset_ability_unlocks_for_test() {
 /// Maximum distance in metres for group members to share kill XP (estimate).
 pub(crate) const GROUP_XP_RANGE_M: f32 = 50.0;
 
-/// Seconds in a rest area required to accumulate one full level of rested XP (estimate).
-pub(crate) const RESTED_ACCUMULATE_SECS_PER_LEVEL: f64 = 8.0 * 3600.0;
-
 /// Computes the player's share of `base_xp` when grouped with `member_levels`
 /// (including the player). Solo kills return `base_xp` unchanged; groups apply
 /// a +10% bonus per additional member (capped at +30%) split by level weight.
@@ -161,22 +158,6 @@ pub(crate) fn apply_rested_xp(kill_xp: u32, rested_available: &mut u32) -> (u32,
     let bonus = kill_xp.min(*rested_available);
     *rested_available = rested_available.saturating_sub(bonus);
     (kill_xp.saturating_add(bonus), bonus)
-}
-
-/// Accumulates rested XP while `is_resting` is true, capped at `xp_needed`
-/// (one full level's worth of experience).
-pub(crate) fn accumulate_rested_xp(
-    rested_available: &mut u32,
-    xp_needed: u32,
-    elapsed_secs: f32,
-    is_resting: bool,
-) {
-    if !is_resting || xp_needed == 0 || elapsed_secs <= 0.0 {
-        return;
-    }
-    let gain = ((f64::from(xp_needed) * f64::from(elapsed_secs)) / RESTED_ACCUMULATE_SECS_PER_LEVEL)
-        .floor() as u32;
-    *rested_available = (*rested_available).saturating_add(gain).min(xp_needed);
 }
 
 /// Adds `amount` experience, scaled by the active XP rate multiplier,
@@ -331,7 +312,6 @@ pub(crate) fn load_toon_progress(
     mut commands: Commands,
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
-    time: Res<Time>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     mut level_of: Local<u8>,
     mut level_up_fx: Local<Option<Option<swtor_world::fx::ResolvedFx>>>,
@@ -350,6 +330,10 @@ pub(crate) fn load_toon_progress(
         let (level, xp) = saved.unwrap_or((1, 0));
         g.player_level = u8::try_from(level.max(1)).unwrap_or(u8::MAX);
         g.player_xp = xp;
+        // Not known yet: `rest` waits for it.
+        g.player_xp_needed = 0;
+        g.player_rested_xp = 0;
+        g.player_rested_ready = false;
         g.progress_toon = toon;
         info!("experience: character {id} is level {level} with {xp} experience");
         *level_of = 0;
@@ -390,14 +374,6 @@ pub(crate) fn load_toon_progress(
         let (light, dark) = game.world.quests.alignment();
         persist_alignment_points(&id.to_string(), light, dark);
     }
-    let is_resting = game.player_is_resting;
-    let needed = game.player_xp_needed;
-    accumulate_rested_xp(
-        &mut game.player_rested_xp,
-        needed,
-        time.delta_secs(),
-        is_resting,
-    );
     if *level_of == game.player_level && game.player_xp_needed != 0 {
         return;
     }
@@ -406,6 +382,63 @@ pub(crate) fn load_toon_progress(
     };
     *level_of = game.player_level;
     game.player_xp_needed = level_needs(&missions.rewards, game.player_level);
+}
+
+/// Whether the player is in a rest area: their ship, a stronghold, the fleet
+/// or a cantina ([`swtor_world::rest`]).
+#[cfg(feature = "flash_hud")]
+pub(crate) fn find_rest_area(
+    mut game: ResMut<Game>,
+    area: Option<Res<viewer::AreaPlay>>,
+    overlay: Option<Res<crate::flash::Overlay>>,
+) {
+    let resting = area.is_some_and(|a| {
+        openhero_state::CLASSES.iter().any(|c| c.ship == a.id)
+            || swtor_world::rest::is_rest_area(&a.id)
+    }) || overlay.is_some_and(|o| o.on_rest_page());
+    if game.player_is_resting != resting {
+        game.player_is_resting = resting;
+        info!(
+            "experience: {} a rest area",
+            if resting { "entered" } else { "left" }
+        );
+    }
+}
+
+/// Builds up the played character's rested experience: for the time since
+/// they were last played, once, then for the time spent in a rest area. At
+/// the level cap there is none.
+#[cfg(feature = "flash_hud")]
+pub(crate) fn rest(mut game: ResMut<Game>, time: Res<Time>, mut part: Local<f64>) {
+    let needed = game.player_xp_needed;
+    let Some(id) = game.progress_toon else { return };
+    if needed == 0 {
+        return;
+    }
+    if !game.player_rested_ready {
+        let saved = crate::charselect::roster()
+            .into_iter()
+            .find(|t| t.id == id)
+            .map(|t| t.rested)
+            .unwrap_or_default();
+        let away = saved.away(crate::charselect::now());
+        game.player_rested_xp =
+            sim::progression::rested_while_away(saved.xp, needed, away, saved.in_area);
+        game.player_rested_ready = true;
+        *part = 0.0;
+        info!(
+            "experience: {} rested, {} before {away} s away",
+            game.player_rested_xp, saved.xp
+        );
+    } else if game.player_is_resting {
+        game.player_rested_xp = sim::progression::rested_after(
+            game.player_rested_xp,
+            &mut part,
+            needed,
+            time.delta_secs_f64(),
+            sim::progression::REST_SECS_PER_LEVEL,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -429,15 +462,6 @@ mod tests {
         assert_eq!(rested, 25);
         assert_eq!(apply_rested_xp(55, &mut rested), (80, 25));
         assert_eq!(rested, 0);
-
-        // Resting accumulates rested XP up to one full level cap.
-        let mut reserve = 0;
-        accumulate_rested_xp(&mut reserve, 1_000, 14_400.0, true); // 4 hours = 50%
-        assert_eq!(reserve, 500);
-        accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, false); // not resting
-        assert_eq!(reserve, 500);
-        accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, true); // capped at 1000
-        assert_eq!(reserve, 1_000);
     }
 
     /// A level gained past the area's limit counts, and the character
