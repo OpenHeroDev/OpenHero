@@ -2,7 +2,7 @@
 //! small movie made here. They need a GPU, a software one will do, and say so
 //! and pass without one.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ruffle_core::tag_utils::SwfMovieData;
@@ -131,6 +131,7 @@ fn picture(player: &mut Player) -> Vec<u8> {
 
 #[test]
 fn only_a_changed_picture_is_drawn() {
+    let _turn = gpu_turn();
     let Some((player, _)) = player(None, SIDE) else {
         return;
     };
@@ -162,6 +163,15 @@ fn only_a_changed_picture_is_drawn() {
 
     player.set_quality(StageQuality::Low);
     assert!(player.render(), "another quality");
+}
+
+/// Held by a test for as long as it uses a GPU, so only one does at a time.
+/// Most make their own Vulkan instance, and with several at once the Vulkan
+/// loader on Linux can crash. Take it first in a test, so it is let go of last.
+pub(crate) fn gpu_turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    // A test that failed while holding it must not fail the others.
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// One for every test, as in the game: `shared_descriptors` keeps the first.
@@ -252,6 +262,7 @@ fn pixel(gpu: &SharedGpu, target: &DrawTarget) -> [u8; 4] {
 
 #[test]
 fn a_new_host_image_gets_the_unchanged_picture() {
+    let _turn = gpu_turn();
     let Some(gpu) = shared_gpu() else {
         eprintln!("not tested: no GPU");
         return;
@@ -311,6 +322,7 @@ fn quality_stays_while_drawing_is_fast() {
 /// The clock on a real device, a software one will do.
 #[test]
 fn the_gpu_says_how_long_a_draw_takes() {
+    let _turn = gpu_turn();
     let Some(gpu) = shared_gpu() else {
         eprintln!("not tested: no GPU");
         return;
@@ -361,6 +373,7 @@ fn the_gpu_says_how_long_a_draw_takes() {
 #[test]
 #[ignore = "prints timings"]
 fn frame_cost_of_changed_and_unchanged_pictures() {
+    let _turn = gpu_turn();
     let Some((player, _)) = player(None, 2048) else {
         return;
     };
@@ -394,6 +407,7 @@ fn picture_ready(player: &mut Player) {
 /// its image gets the picture again even if that did not change.
 #[test]
 fn the_image_is_right_after_the_host_presented_frames() {
+    let _turn = gpu_turn();
     let Some(gpu) = shared_gpu() else {
         eprintln!("not tested: no GPU");
         return;
@@ -430,6 +444,7 @@ fn the_image_is_right_after_the_host_presented_frames() {
 /// ones when enlarged, and from its own again once the movie changed it.
 #[test]
 fn an_enlarged_picture_is_drawn_from_its_extra_pixels() {
+    let _turn = gpu_turn();
     use ruffle_core::bitmap::bitmap_data::{BitmapData, Color};
     use ruffle_core::display_object::{Bitmap, TDisplayObject, TDisplayObjectContainer};
     use ruffle_core::external::HostImage;
