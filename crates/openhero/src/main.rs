@@ -541,6 +541,7 @@ fn main() {
     .add_plugins(stall_probe::StallProbePlugin)
     .add_plugins(viewer::blit_warmup::BlitWarmupPlugin)
     .add_plugins(viewer::display::DisplayPlugin)
+    .add_plugins(viewer::touch::TouchClickPlugin)
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
     .add_plugins(viewer::fsr::Fsr1Plugin)
     .add_plugins(viewer::colorcube::ColorCubePlugin)

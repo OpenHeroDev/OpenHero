@@ -42,6 +42,7 @@ pub mod talk;
 pub mod terrain;
 pub mod terrain_hms;
 pub mod terrain_splat;
+pub mod touch;
 pub mod tune;
 pub mod uber;
 pub mod uber_hueable;
