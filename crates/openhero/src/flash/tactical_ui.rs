@@ -2,20 +2,22 @@
 //!
 //! The arrangement is KOTOR's: the next action stands in a large box, the
 //! ones after it wait in a bar that points into it, nearest first, and
-//! CANCEL COMBAT is underneath. The look is OpenHero's own theme
-//! (`ui_theme`, `docs/DOCKED-BEVY-PANELS.md`), with the abilities' icons
-//! from the player's install.
+//! CANCEL COMBAT is underneath. The look is SWTOR's: quickbar slots in a
+//! steel tray and a notice in gold that fades at its sides, drawn with
+//! OpenHero's shared theme (`ui_theme`, `docs/DOCKED-BEVY-PANELS.md`) and the
+//! abilities' icons from the player's install.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use bevy::text::LetterSpacing;
 use bevy::window::PrimaryWindow;
 use input::options::CombatStyle;
 use play::queue::Press;
 use play::tactical::CAPACITY;
 
-use super::kit::{Middle, Paint, Parent};
+use super::kit::{Middle, Paint, Parent, Right};
 use super::{GameUiFont, Overlay, ui_theme};
 
 /// Every position, in design units: one is a pixel on a 1920 by 1080 screen.
@@ -26,7 +28,7 @@ mod layout {
     /// How far the strip's lower edge is from the screen's.
     pub const FROM_BOTTOM: f32 = 290.0;
     pub const BANNER_TOP: f32 = 130.0;
-    pub const BANNER: (f32, f32) = (420.0, 64.0);
+    pub const BANNER: (f32, f32) = (640.0, 78.0);
 
     pub const CELL: f32 = 52.0;
     pub const GAP: f32 = 6.0;
@@ -48,9 +50,10 @@ mod layout {
             let inset = (NEXT - NEXT_ICON) * 0.5;
             return (BAR_W + inset, inset, NEXT_ICON);
         }
-        // The second action is the one nearest the large box.
+        // The second action is the one nearest the large box. The bar stands
+        // on the box's lower edge, which leaves room for a name over it.
         let x = BAR_W - POINT - PAD - n as f32 * CELL - (n - 1) as f32 * GAP;
-        (x, (NEXT - CELL) * 0.5, CELL)
+        (x, NEXT - PAD - CELL, CELL)
     }
 
     pub fn scale(width: f32, height: f32) -> f32 {
@@ -240,7 +243,7 @@ fn border_of(click: Click, hovered: bool) -> Color {
         (_, true) => ui_theme::BORDER_HOVER,
         (Click::Remove(0), _) => ui_theme::BORDER_GOLD,
         (Click::Remove(_), _) => ui_theme::BORDER_PANEL,
-        (Click::CancelCombat, _) => ui_theme::BORDER_DANGER,
+        (Click::CancelCombat, _) => ui_theme::BORDER_PANEL,
     }
 }
 
@@ -281,108 +284,261 @@ fn draw(commands: &mut Commands, v: &View, font: Option<Handle<Font>>, bold: Opt
         .with_children(|b| strip(b, &paint, v));
 }
 
+/// The navy behind text that stands on the world. Bluer than a panel, since
+/// the world shows through.
+const BAND: Color = Color::srgb(0.02, 0.075, 0.15);
+
+/// A gradient from side to side that is clear at both ends.
+fn fading(color: Color, solid_from: f32) -> BackgroundGradient {
+    let clear = color.with_alpha(0.0);
+    let half = color.with_alpha(color.alpha() * 0.6);
+    BackgroundGradient::from(LinearGradient::to_right(vec![
+        ColorStop::percent(clear, 0.0),
+        ColorStop::percent(half, solid_from * 0.45),
+        ColorStop::percent(color, solid_from),
+        ColorStop::percent(color, 100.0 - solid_from),
+        ColorStop::percent(half, 100.0 - solid_from * 0.45),
+        ColorStop::percent(clear, 100.0),
+    ]))
+}
+
+/// The pause as SWTOR shows its notices: gold capitals on a dark band that
+/// fades at both sides, between two thin gold lines.
 fn banner(to: &mut Parent, paint: &Paint, v: &View) {
     let (w, h) = layout::BANNER;
-    let mut plate = plate(paint, 0.0, 0.0, w, h);
-    plate.2 = BorderColor::all(ui_theme::BORDER_GOLD);
-    to.spawn((plate, ui_theme::panel_gradient()));
+    let mid = w * 0.5;
+    let band = BAND.with_alpha(0.9);
+    to.spawn((paint.place(0.0, 0.0, w, h), fading(band, 32.0)));
+    for (y, inset) in [(0.0, 60.0), (h - 1.0, 60.0)] {
+        to.spawn((
+            Node {
+                height: Val::Px(1.0),
+                ..paint.place(inset, y, w - inset * 2.0, 1.0)
+            },
+            fading(ui_theme::BORDER_GOLD, 40.0),
+        ));
+    }
+    to.spawn(Node {
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..paint.place(0.0, 6.0, w, 38.0)
+    })
+    .with_children(|b| {
+        b.spawn((
+            Text::new("PAUSED"),
+            ui_theme::text_font(bold(paint), 30.0 * paint.scale),
+            TextColor(ui_theme::TEXT_HEADER_GOLD),
+            LetterSpacing::Px(7.0 * paint.scale),
+            shadow(paint),
+        ));
+    });
     let hint = if v.resume.is_empty() {
         "Actions line up while the fight waits".to_string()
     } else {
-        format!("{} to resume", v.resume)
+        format!("Press {} to resume", v.resume)
     };
-    let mid = w * 0.5;
-    let gold = ui_theme::TEXT_HEADER_GOLD;
-    paint.write(to, (mid, 22.0, w), Middle, "PAUSED", 22.0, gold, true);
-    let muted = ui_theme::TEXT_COUNT;
-    paint.write(to, (mid, 46.0, w), Middle, hint, 14.0, muted, false);
+    let tone = ui_theme::TEXT_COUNT;
+    paint.write(to, (mid, 57.0, w), Middle, hint, 15.0, tone, false);
 }
 
-/// A rounded, bordered box at a place of the body.
-fn plate(paint: &Paint, x: f32, y: f32, w: f32, h: f32) -> (Node, BackgroundColor, BorderColor) {
-    (
+fn bold(paint: &Paint) -> Option<&Handle<Font>> {
+    paint.bold.as_ref().or(paint.font.as_ref())
+}
+
+fn shadow(paint: &Paint) -> TextShadow {
+    TextShadow {
+        offset: Vec2::splat((1.5 * paint.scale).max(1.0)),
+        color: Color::BLACK.with_alpha(0.85),
+    }
+}
+
+/// A steel tray with bright corners. The right ones are left out where
+/// another tray joins it.
+fn tray(to: &mut Parent, paint: &Paint, (x, y, w, h): (f32, f32, f32, f32), joined: bool) {
+    to.spawn((
         Node {
             border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_LG * paint.scale.max(0.5)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            overflow: Overflow::clip(),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
             ..paint.place(x, y, w, h)
         },
-        BackgroundColor(ui_theme::PANEL_BG),
+        ui_theme::panel_gradient(),
         BorderColor::all(ui_theme::BORDER_PANEL),
-    )
+        ui_theme::card_shadow(),
+    ));
+    let thick = Val::Px((2.0 * paint.scale).max(1.0));
+    let arm = 12.0;
+    for (left, top) in [(true, true), (true, false), (false, true), (false, false)] {
+        if joined && !left {
+            continue;
+        }
+        let on = |yes: bool| if yes { thick } else { Val::ZERO };
+        to.spawn((
+            Node {
+                border: UiRect {
+                    left: on(left),
+                    right: on(!left),
+                    top: on(top),
+                    bottom: on(!top),
+                },
+                ..paint.place(
+                    if left { x } else { x + w - arm },
+                    if top { y } else { y + h - arm },
+                    arm,
+                    arm,
+                )
+            },
+            BorderColor::all(ui_theme::BORDER_ACCENT),
+        ));
+    }
+}
+
+/// Three points that brighten toward the next action.
+fn points(to: &mut Parent, paint: &Paint, middle: f32) {
+    let thick = Val::Px((2.5 * paint.scale).max(1.5));
+    for (n, alpha) in [0.3, 0.6, 1.0].into_iter().enumerate() {
+        let side = 11.0;
+        let x = layout::BAR_W - layout::POINT - 7.0 + n as f32 * 8.0;
+        to.spawn((
+            Node {
+                border: UiRect {
+                    top: thick,
+                    right: thick,
+                    ..default()
+                },
+                ..paint.place(x, middle - side * 0.5, side, side)
+            },
+            UiTransform::from_rotation(Rot2::degrees(45.0)),
+            BorderColor::all(ui_theme::BORDER_ACCENT.with_alpha(alpha)),
+        ));
+    }
+}
+
+/// One place of the line, as a quickbar slot: a steel rim, a dark well, the
+/// icon with light on its upper half, and its number in the corner.
+fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>) {
+    let (x, y, size) = layout::cell(n);
+    let node = Node {
+        border: UiRect::all(Val::Px((2.0 * paint.scale).max(1.0))),
+        border_radius: ui_theme::radius(ui_theme::RADIUS_SM * paint.scale.max(0.7)),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        overflow: Overflow::clip(),
+        ..paint.place(x, y, size, size)
+    };
+    let Some(action) = action else {
+        to.spawn((
+            node,
+            BackgroundColor(ui_theme::INPUT_BG),
+            BorderColor::all(ui_theme::BORDER_SUBTLE),
+        ));
+        return;
+    };
+    let click = Click::Remove(n);
+    let full = || Node {
+        position_type: PositionType::Absolute,
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        ..default()
+    };
+    let mut made = to.spawn((
+        Button,
+        click,
+        node,
+        BackgroundColor(ui_theme::INPUT_BG),
+        BorderColor::all(border_of(click, false)),
+    ));
+    if n == 0 {
+        made.insert(ui_theme::gold_glow());
+    }
+    made.with_children(|b| {
+        match &action.icon {
+            Some(icon) => {
+                b.spawn((ImageNode::new(icon.clone()), full()));
+            }
+            None => {
+                b.spawn((
+                    Text::new(action.name.clone()),
+                    ui_theme::text_font(paint.font.as_ref(), size * 0.19 * paint.scale),
+                    TextColor(ui_theme::TEXT_PRIMARY),
+                    TextLayout::justify(Justify::Center),
+                ));
+            }
+        }
+        b.spawn((
+            full(),
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                ColorStop::percent(Color::WHITE.with_alpha(0.055), 0.0),
+                ColorStop::percent(Color::WHITE.with_alpha(0.015), 46.0),
+                ColorStop::percent(Color::BLACK.with_alpha(0.0), 48.0),
+                ColorStop::percent(Color::BLACK.with_alpha(0.38), 100.0),
+            ])),
+        ));
+        if n > 0 {
+            b.spawn((
+                Text::new((n + 1).to_string()),
+                ui_theme::text_font(bold(paint), 13.0 * paint.scale),
+                TextColor(ui_theme::TEXT_PRIMARY),
+                shadow(paint),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: paint.px(3.0),
+                    bottom: paint.px(1.0),
+                    ..default()
+                },
+            ));
+        }
+    });
 }
 
 fn strip(to: &mut Parent, paint: &Paint, v: &View) {
     use layout::*;
-    let middle = NEXT * 0.5;
-    to.spawn((
-        plate(paint, 0.0, (NEXT - BAR_H) * 0.5, BAR_W, BAR_H),
-        ui_theme::panel_gradient(),
-    ));
-    // The point that leads the waiting actions into the next one.
-    let arrow = ui_theme::BORDER_ACCENT;
-    let x = BAR_W - POINT * 0.5 - 2.0;
-    paint.write(to, (x, middle, POINT), Middle, ">", 26.0, arrow, true);
-    let mut next = plate(paint, BAR_W, 0.0, NEXT, NEXT);
-    next.2 = BorderColor::all(ui_theme::BORDER_GOLD);
-    to.spawn((next, ui_theme::panel_gradient(), ui_theme::gold_glow()));
-
+    let top = NEXT - BAR_H;
+    tray(to, paint, (0.0, top, BAR_W + 4.0, BAR_H), true);
+    points(to, paint, top + BAR_H * 0.5);
+    tray(to, paint, (BAR_W, 0.0, NEXT, NEXT), false);
+    if let Some(next) = v.cells.first() {
+        // A band under the name, so it can be read over a bright place.
+        let band = BAND.with_alpha(0.88);
+        to.spawn((
+            paint.place(0.0, 0.0, BAR_W, top - 2.0),
+            BackgroundGradient::from(LinearGradient::to_right(vec![
+                ColorStop::percent(band.with_alpha(0.0), 0.0),
+                ColorStop::percent(band, 60.0),
+                ColorStop::percent(band, 100.0),
+            ])),
+        ));
+        let at = (BAR_W - 10.0, (top - 2.0) * 0.5, BAR_W - 20.0);
+        let gold = ui_theme::TEXT_HEADER_GOLD;
+        paint.write(to, at, Right, next.name.clone(), 15.0, gold, true);
+    }
     for n in 0..CAPACITY {
-        let (x, y, size) = cell(n);
-        let mut node = plate(paint, x, y, size, size);
-        node.0.border_radius = ui_theme::radius(ui_theme::RADIUS_MD * paint.scale.max(0.5));
-        node.1 = BackgroundColor(ui_theme::INPUT_BG);
-        let Some(action) = v.cells.get(n) else {
-            node.2 = BorderColor::all(ui_theme::BORDER_SUBTLE);
-            to.spawn(node);
-            continue;
-        };
-        let click = Click::Remove(n);
-        node.2 = BorderColor::all(border_of(click, false));
-        to.spawn((Button, click, node))
-            .with_children(|b| match &action.icon {
-                Some(icon) => {
-                    b.spawn((
-                        ImageNode::new(icon.clone()),
-                        Node {
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0),
-                            ..default()
-                        },
-                    ));
-                }
-                None => {
-                    b.spawn((
-                        Text::new(action.name.clone()),
-                        ui_theme::text_font(paint.font.as_ref(), size * 0.2 * paint.scale),
-                        TextColor(ui_theme::TEXT_PRIMARY),
-                        TextLayout::justify(Justify::Center),
-                    ));
-                }
-            });
+        slot(to, paint, n, v.cells.get(n));
     }
 
-    let kind = ui_theme::ButtonKind::Danger;
+    let kind = ui_theme::ButtonKind::Secondary;
     let (fill, _, tone) = ui_theme::button_colors(kind, true);
-    let mut node = plate(paint, 0.0, NEXT + GAP, WIDTH, BUTTON);
-    node.1 = BackgroundColor(fill);
-    node.2 = BorderColor::all(border_of(Click::CancelCombat, false));
     to.spawn((
         Button,
         Click::CancelCombat,
-        node,
+        Node {
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..paint.place(0.0, NEXT + GAP, WIDTH, BUTTON)
+        },
+        BackgroundColor(fill),
+        BorderColor::all(border_of(Click::CancelCombat, false)),
         ui_theme::button_gradient(kind),
+        ui_theme::card_shadow(),
     ))
     .with_children(|b| {
         b.spawn((
             Text::new("CANCEL COMBAT"),
-            ui_theme::text_font(
-                paint.bold.as_ref().or(paint.font.as_ref()),
-                16.0 * paint.scale,
-            ),
+            ui_theme::text_font(bold(paint), 15.0 * paint.scale),
             TextColor(tone),
+            LetterSpacing::Px(1.5 * paint.scale),
+            shadow(paint),
         ));
     });
 }
