@@ -7,11 +7,24 @@ use ruffle_core::backend::navigator::{NullExecutor, NullNavigatorBackend};
 use ruffle_core::string::AvmString;
 use ruffle_core::tag_utils::SwfMovieData;
 use ruffle_core::{PlayerBuilder, swf};
+use ruffle_render_wgpu::{backend::WgpuRenderBackend, target::TextureTarget};
+
+const SIDE: u32 = 64;
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
 
 fn write(tags: &[swf::Tag]) -> Vec<u8> {
     let mut out = Vec::new();
-    swf::write_swf(&swf::Header::default_with_swf_version(8), tags, &mut out)
-        .expect("the movie is written");
+    let mut header = swf::Header::default_with_swf_version(8);
+    let side = swf::Twips::from_pixels_i32(SIDE as i32);
+    header.stage_size = swf::Rectangle {
+        x_min: swf::Twips::ZERO,
+        x_max: side,
+        y_min: swf::Twips::ZERO,
+        y_max: side,
+    };
+    header.num_frames = 1;
+    swf::write_swf(&header, tags, &mut out).expect("the movie is written");
     out
 }
 
@@ -112,5 +125,248 @@ fn imports_of_one_file_share_its_bytes_but_not_its_movie() {
             let clip = found.and_then(|c| c.as_movie_clip()).expect("the clip");
             assert_eq!(clip.header_frames(), 3, "{}", origin.url());
         }
+    });
+}
+
+/// A library whose clip `icon` is a square filled with the picture `fill`. The
+/// library's own picture is 2, two pixels wide.
+fn picture_library(fill: u16) -> Vec<u8> {
+    use swf::*;
+    let px = Twips::from_pixels_i32;
+    let bounds = Rectangle {
+        x_min: px(0),
+        x_max: px(20),
+        y_min: px(0),
+        y_max: px(20),
+    };
+    let edge = |dx, dy| ShapeRecord::StraightEdge {
+        delta: PointDelta::new(px(dx), px(dy)),
+    };
+    let pixels = pixels(RED);
+    write(&[
+        picture(2, &pixels),
+        Tag::DefineShape(Box::new(Shape {
+            version: 1,
+            id: 3,
+            shape_bounds: bounds,
+            edge_bounds: bounds,
+            flags: ShapeFlag::empty(),
+            styles: ShapeStyles {
+                fill_styles: vec![FillStyle::Bitmap {
+                    id: fill,
+                    matrix: Matrix::IDENTITY,
+                    is_smoothed: false,
+                    is_repeating: true,
+                }],
+                line_styles: vec![],
+            },
+            shape: vec![
+                ShapeRecord::StyleChange(Box::new(StyleChangeData {
+                    move_to: Some(Point::new(px(0), px(0))),
+                    fill_style_0: None,
+                    fill_style_1: Some(1),
+                    line_style: None,
+                    new_styles: None,
+                })),
+                edge(20, 0),
+                edge(0, 20),
+                edge(-20, 0),
+                edge(0, -20),
+            ],
+        })),
+        Tag::DefineSprite(Sprite {
+            id: 1,
+            num_frames: 1,
+            tags: vec![place(3, 1), Tag::ShowFrame],
+        }),
+        export(1, "icon"),
+        Tag::ShowFrame,
+    ])
+}
+
+/// Two pixels of `colour`, packed.
+fn pixels([r, g, b]: [u8; 3]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(&[255, r, g, b, 255, r, g, b], 0)
+}
+
+fn picture(id: u16, packed: &[u8]) -> swf::Tag<'_> {
+    use swf::*;
+    Tag::DefineBitsLossless(DefineBitsLossless {
+        version: 2,
+        id,
+        format: BitmapFormat::Rgb32,
+        width: 2,
+        height: 1,
+        data: packed,
+    })
+}
+
+fn export(id: u16, name: &'static str) -> swf::Tag<'static> {
+    swf::Tag::ExportAssets(vec![swf::ExportedAsset {
+        id,
+        name: name.into(),
+    }])
+}
+
+fn import(id: u16, url: &'static str) -> swf::Tag<'static> {
+    swf::Tag::ImportAssets2 {
+        url: url.into(),
+        imports: vec![swf::ExportedAsset {
+            id,
+            name: "icon".into(),
+        }],
+    }
+}
+
+/// Places `id` 20 pixels further right for each depth, from 0 at depth 1.
+fn place(id: u16, depth: u16) -> swf::Tag<'static> {
+    use swf::*;
+    let x = Twips::from_pixels_i32((i32::from(depth) - 1) * 20);
+    Tag::PlaceObject(Box::new(PlaceObject {
+        version: 2,
+        action: PlaceObjectAction::Place(id),
+        depth,
+        matrix: Some(Matrix::translate(x, Twips::ZERO)),
+        color_transform: None,
+        ratio: None,
+        name: None,
+        clip_depth: None,
+        class_name: None,
+        filters: None,
+        background_color: None,
+        blend_mode: None,
+        clip_actions: None,
+        has_image: false,
+        is_bitmap_cached: None,
+        is_visible: None,
+        amf_data: None,
+    }))
+}
+
+/// Draws a frame of a movie with the `icon` of each of `files` on it. Reports
+/// what its imports prepared, and the colour each icon shows, or `None`
+/// without a GPU, a software one will do.
+fn draw_icons(
+    files: [&'static str; 2],
+    provide: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> Option<(ruffle_core::shared_art::ArtStats, [[u8; 3]; 2])> {
+    let (renderer, _) = crate::build_renderer(SIDE, SIDE, None, "test")
+        .inspect_err(|error| eprintln!("not tested: {error}"))
+        .ok()?;
+    let provider = move |path: &std::path::Path| provide(path.file_name()?.to_str()?).map(Arc::new);
+    let executor = NullExecutor::new();
+    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), &executor)
+        .expect("navigator")
+        .with_local_files(Arc::new(provider));
+    let root = write(&[
+        import(1, files[0]),
+        import(2, files[1]),
+        place(1, 1),
+        place(2, 2),
+        swf::Tag::ShowFrame,
+    ]);
+    let root = SwfMovieData::from_data(&root, "file:///root.swf".into(), None, None).unwrap();
+    let player = PlayerBuilder::new()
+        .with_renderer(renderer)
+        .with_navigator(navigator)
+        .with_movie(root)
+        .with_viewport_dimensions(SIDE, SIDE, 1.0)
+        .with_autoplay(true)
+        .build();
+    let mut player = player.lock().unwrap();
+    player.preload(&mut ruffle_core::limits::ExecutionLimit::none());
+    player.run_frame();
+    player.render();
+    let stats = player.mutate_with_update_context(|ctx| ctx.library.import_cache().art_stats());
+    let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+        player.renderer_mut(),
+    )
+    .unwrap();
+    let mut frame = Vec::new();
+    renderer.capture_frame_into(&mut frame, true).unwrap();
+    let pixel = |x: u32| {
+        let at = ((10 * SIDE + x) * 4) as usize;
+        [frame[at], frame[at + 1], frame[at + 2]]
+    };
+    Some((stats, [pixel(10), pixel(30)]))
+}
+
+#[test]
+fn imports_of_one_file_share_its_pictures_and_shapes() {
+    let Some((stats, colours)) = draw_icons(["icons.swf", "icons.swf"], |name| {
+        (name == "icons.swf").then(|| picture_library(2))
+    }) else {
+        return;
+    };
+    assert_eq!(colours, [RED, RED]);
+    assert_eq!((stats.pictures, stats.pictures_reused), (1, 1));
+    assert_eq!(stats.picture_bytes_reused, 8);
+    assert_eq!((stats.shapes, stats.shapes_reused), (1, 1));
+}
+
+/// The library's shape is filled with picture 9, which it lacks. Each importer
+/// exports one of its own by that number, and the shape must show that one.
+#[test]
+fn a_shape_filled_by_its_importer_is_not_shared() {
+    let Some((stats, colours)) = draw_icons(["one.swf", "two.swf"], |name| {
+        let pixels = pixels(if name == "one.swf" { RED } else { BLUE });
+        Some(match name {
+            "one.swf" | "two.swf" => write(&[
+                picture(9, &pixels),
+                export(9, "fill"),
+                import(1, "icons.swf"),
+                export(1, "icon"),
+                swf::Tag::ShowFrame,
+            ]),
+            "icons.swf" => picture_library(9),
+            _ => return None,
+        })
+    }) else {
+        return;
+    };
+    assert_eq!(colours, [RED, BLUE]);
+    assert_eq!((stats.pictures, stats.pictures_reused), (2, 0));
+    assert_eq!((stats.shapes, stats.shapes_reused), (2, 0));
+}
+
+/// A name two files export is found in the one loaded first, every time.
+#[test]
+fn the_first_movie_to_export_a_name_provides_it() {
+    let clip = |frames: u16| {
+        write(&[
+            swf::Tag::DefineSprite(swf::Sprite {
+                id: 1,
+                num_frames: frames,
+                tags: (0..frames).map(|_| swf::Tag::ShowFrame).collect(),
+            }),
+            export(1, "both"),
+            swf::Tag::ShowFrame,
+        ])
+    };
+    let provider = move |path: &std::path::Path| {
+        let name = path.file_name()?.to_str()?;
+        Some(Arc::new(clip(name.strip_suffix(".swf")?.parse().ok()?)))
+    };
+    let executor = NullExecutor::new();
+    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), &executor)
+        .expect("navigator")
+        .with_local_files(Arc::new(provider));
+    let files = ["7.swf", "1.swf", "2.swf", "3.swf", "4.swf", "5.swf"];
+    let root = write(&files.map(|file| import(1, file)));
+    let root = SwfMovieData::from_data(&root, "file:///root.swf".into(), None, None).unwrap();
+    let player = PlayerBuilder::new()
+        .with_navigator(navigator)
+        .with_movie(root)
+        .build();
+    let mut player = player.lock().unwrap();
+    player.preload(&mut ruffle_core::limits::ExecutionLimit::none());
+    player.mutate_with_update_context(|ctx| {
+        let find = |name| {
+            let name = AvmString::new_utf8(ctx.gc(), name);
+            ctx.library.instantiate_by_export_name_any(&name, ctx.gc())
+        };
+        let clip = find("BOTH").and_then(|c| c.as_movie_clip());
+        assert_eq!(clip.expect("the clip").header_frames(), 7);
+        assert!(find("neither").is_none());
     });
 }

@@ -4,7 +4,10 @@
 //! stay a movie of its own, with its own library: sharing whole movies broke
 //! multi-frame symbols (FA-17). Their bytes never change, so those are shared.
 
+use crate::shared_art::{ArtStats, SharedArt};
 use crate::tag_utils::{SwfMovieData, UnpackedSwf};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use web_time::{Duration, Instant};
 
@@ -34,6 +37,7 @@ struct Entry {
     source: Arc<Vec<u8>>,
     /// Weak, so the bytes go when the last movie using them does.
     unpacked: UnpackedSwf,
+    art: Rc<SharedArt>,
     took: Duration,
 }
 
@@ -42,6 +46,7 @@ struct Entry {
 pub struct ImportCache {
     entries: Vec<Entry>,
     stats: ImportStats,
+    art_stats: Rc<Cell<ArtStats>>,
 }
 
 impl ImportCache {
@@ -49,18 +54,23 @@ impl ImportCache {
         self.stats
     }
 
+    pub fn art_stats(&self) -> ArtStats {
+        self.art_stats.get()
+    }
+
     pub(crate) fn stats_mut(&mut self) -> &mut ImportStats {
         &mut self.stats
     }
 
-    /// A new movie from the file `source`. `key` names the file, and names that
+    /// A new movie from the file `source`, and what it shares with the others
+    /// made from it. `key` names the file, and names that
     /// differ only in capitals must give the same key.
     pub(crate) fn movie(
         &mut self,
         key: &str,
         source: Arc<Vec<u8>>,
         url: String,
-    ) -> Result<SwfMovieData, swf::error::Error> {
+    ) -> Result<(SwfMovieData, Rc<SharedArt>), swf::error::Error> {
         self.stats.imports += 1;
         let known = self
             .entries
@@ -75,8 +85,9 @@ impl ImportCache {
             self.stats.reused += 1;
             self.stats.reused_bytes += movie.data().len() as u64;
             self.stats.unpacking_saved += entry.took;
+            let art = entry.art.clone();
             self.entries.push(entry);
-            return Ok(movie);
+            return Ok((movie, art));
         }
 
         let started = Instant::now();
@@ -85,15 +96,17 @@ impl ImportCache {
         self.stats.unpacking += took;
         let movie = movie?;
 
+        let art = Rc::new(SharedArt::new(self.art_stats.clone()));
         self.entries.retain(|e| e.unpacked.is_alive());
         self.entries.push(Entry {
             key: key.to_string(),
             source,
             unpacked: movie.unpacked(),
+            art: art.clone(),
             took,
         });
         self.trim(SOURCE_BUDGET);
-        Ok(movie)
+        Ok((movie, art))
     }
 
     /// Forgets the least recently used files until the rest fit in `budget`.
@@ -119,7 +132,7 @@ mod tests {
 
     fn import(cache: &mut ImportCache, key: &str, source: &Arc<Vec<u8>>) -> SwfMovieData {
         let url = format!("file:///{key}");
-        cache.movie(key, source.clone(), url).unwrap()
+        cache.movie(key, source.clone(), url).unwrap().0
     }
 
     #[test]

@@ -211,6 +211,11 @@ impl GpuBlitter {
         }
     }
 
+    /// A clock for this device, when it has one.
+    pub(crate) fn clock(&self) -> Option<crate::gpu_clock::GpuClock> {
+        crate::gpu_clock::GpuClock::new(&self.device, &self.queue)
+    }
+
     /// Copies Ruffle's premultiplied `Rgba8Unorm` output directly into `dst`
     /// (`Rgba8Unorm`, viewed by the UI as `Rgba8UnormSrgb`) with no render pass.
     pub fn copy_into(&self, src: &wgpu::Texture, dst: &wgpu::Texture, width: u32, height: u32) {

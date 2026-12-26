@@ -7,6 +7,7 @@ use crate::context::{RenderContext, UpdateContext};
 use crate::display_object::{BoundsMode, DisplayObjectBase, HitTestOptions, TDisplayObject};
 use crate::drawing::Drawing;
 use crate::library::MovieLibrarySource;
+use crate::shared_art::SharedArt;
 use crate::tag_utils::SwfMovie;
 use crate::tessellation_cache::TessellationCache;
 use crate::vminterface::Instantiator;
@@ -15,9 +16,12 @@ use gc_arena::barrier::unlock;
 use gc_arena::lock::Lock;
 use gc_arena::{Collect, Gc, Mutation};
 use ruffle_common::utils::HasPrefixField;
-use ruffle_render::backend::ShapeHandle;
+use ruffle_render::backend::{RenderBackend, ShapeHandle};
+use ruffle_render::bitmap::{BitmapHandle, BitmapSource};
 use ruffle_render::commands::CommandHandler;
+use ruffle_render::shape_utils::{DistilledShape, DrawPath};
 use std::cell::{OnceCell, RefCell, RefMut};
+use std::rc::Rc;
 use swf::{CharacterId, Point, Rectangle, Twips};
 
 #[derive(Clone, Collect, Copy)]
@@ -52,12 +56,17 @@ impl<'gc> Graphic<'gc> {
         swf_shape: swf::Shape,
         movie: SwfMovie<'gc>,
     ) -> Self {
+        let shared_art = context
+            .library
+            .library_for_movie(movie)
+            .and_then(|l| l.shared_art());
         let shared = GraphicShared {
             id: swf_shape.id,
             shape_bounds: swf_shape.shape_bounds,
             edge_bounds: swf_shape.edge_bounds,
             shape: swf_shape,
             movie,
+            shared_art,
             scaled_handle: RefCell::new(TessellationCache::new()),
         };
 
@@ -92,6 +101,7 @@ impl<'gc> Graphic<'gc> {
                 shape: Vec::new(),
             },
             movie: *context.root_swf,
+            shared_art: None,
             scaled_handle: RefCell::new(TessellationCache::new()),
         };
 
@@ -149,21 +159,36 @@ impl<'gc> Graphic<'gc> {
             .library
             .library_for_movie(shared.movie)
             .expect("Graphic's movie has a library");
-        let new_handle = context.renderer.register_shape_with_scale(
-            (&shared.shape).into(),
-            &MovieLibrarySource { library },
-            current_scale,
-        );
+        let source = MovieLibrarySource { library };
+        let shape = DistilledShape::from(&shared.shape);
+        // Another import of the same file may have drawn it already.
+        let (scale, new_handle) = if let Some(art) = &shared.shared_art {
+            let fills = bitmap_fills(&shape, &source, context.renderer);
+            art.shape(shared.id, current_scale, &fills)
+                .unwrap_or_else(|| {
+                    let handle =
+                        context
+                            .renderer
+                            .register_shape_with_scale(shape, &source, current_scale);
+                    art.add_shape(shared.id, current_scale, &fills, &handle);
+                    (current_scale, handle)
+                })
+        } else {
+            let handle = context
+                .renderer
+                .register_shape_with_scale(shape, &source, current_scale);
+            (current_scale, handle)
+        };
 
         {
             let mut cache = shared.scaled_handle.borrow_mut();
             tracing::debug!(
                 "Graphic id={} retessellated: new_scale={:.2}, cache_size={}",
                 shared.id,
-                current_scale,
+                scale,
                 cache.len()
             );
-            cache.insert(current_scale, new_handle.clone());
+            cache.insert(scale, new_handle.clone());
         }
 
         new_handle
@@ -325,6 +350,26 @@ impl<'gc> TDisplayObject<'gc> for Graphic<'gc> {
     }
 }
 
+/// The pictures `shape` is filled with, in the order it draws them.
+/// (OpenHero patch.)
+fn bitmap_fills(
+    shape: &DistilledShape,
+    source: &dyn BitmapSource,
+    renderer: &mut dyn RenderBackend,
+) -> Vec<Option<BitmapHandle>> {
+    let mut fills = Vec::new();
+    for path in &shape.paths {
+        let style = match path {
+            DrawPath::Fill { style, .. } => *style,
+            DrawPath::Stroke { style, .. } => style.fill_style(),
+        };
+        if let swf::FillStyle::Bitmap { id, .. } = style {
+            fills.push(source.bitmap_handle(*id, renderer));
+        }
+    }
+    fills
+}
+
 /// Data shared between all instances of a Graphic.
 #[derive(Collect)]
 #[collect(no_drop)]
@@ -343,4 +388,8 @@ struct GraphicShared<'gc> {
 
     #[collect(require_static)]
     scaled_handle: RefCell<TessellationCache>,
+
+    /// The same for all imports of the file. (OpenHero patch.)
+    #[collect(require_static)]
+    shared_art: Option<Rc<SharedArt>>,
 }

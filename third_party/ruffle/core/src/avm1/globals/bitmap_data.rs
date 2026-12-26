@@ -1336,21 +1336,7 @@ fn load_bitmap<'gc>(
         None
     };
     if let Some(image) = crate::external::host_image_with(activation.context, &name_utf8) {
-        let pixels = image
-            .rgba
-            .chunks_exact(4)
-            .map(|p| {
-                crate::bitmap::bitmap_data::Color::rgba(p[0], p[1], p[2], p[3])
-                    .to_premultiplied_alpha(true)
-            })
-            .collect();
-        let bitmap_data = BitmapData::new_with_pixels(
-            activation.context.gc_context,
-            image.width,
-            image.height,
-            true,
-            pixels,
-        );
+        let bitmap_data = BitmapData::from_host_image(activation.context.gc_context, image);
         if let Some((base, _)) = rtt_info {
             let owner = activation.target_clip();
             activation
