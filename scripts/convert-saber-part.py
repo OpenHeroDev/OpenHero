@@ -79,6 +79,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--trim-bottom", type=float, default=0.0, help="the same at the other end")
     parser.add_argument("--overlap", type=float, default=0.0,
                         help="how far the part hangs down over the one below it (mm)")
+    parser.add_argument("--overlap-top", type=float, default=0.0,
+                        help="how far a shroud reaches up around the core above it (mm)")
     parser.add_argument("--accent-depth", type=float, default=0.4,
                         help="how far below the outer surface an accent starts (mm)")
     parser.add_argument("--accent-raised", action="store_true",
@@ -110,8 +112,12 @@ def parse_args() -> argparse.Namespace:
         parser.error(f"no such file: {args.stl}")
     if not 0 <= args.weathering <= 1:
         parser.error("--weathering goes from 0 to 1")
-    if args.overlap and args.shape == "round":
-        parser.error("--overlap needs a free shape")
+    if args.overlap < 0 or args.overlap_top < 0:
+        parser.error("overlaps cannot be negative")
+    if args.overlap_top and args.kind != "shroud":
+        parser.error("--overlap-top is for shrouds")
+    if (args.overlap or args.overlap_top) and args.shape == "round":
+        parser.error("--overlap and --overlap-top need a free shape")
     args.name = args.name or args.kind
     return args
 
@@ -152,9 +158,10 @@ def load_part(args: argparse.Namespace):
         sys.exit("No joint found at the end of the part. Check --overlap and the trims.")
     centre = [(min(p[i] for p in ring) + max(p[i] for p in ring)) / 2 for i in range(2)]
     part.data.transform(Matrix.Translation((-centre[0], -centre[1], -floor)))
-    length = top - floor - args.trim_top
+    # The next part goes at the joint, not at the end of what wraps around it.
+    length = top - floor - args.trim_top - args.overlap_top
     if length <= 0:
-        sys.exit("The trims are longer than the part.")
+        sys.exit("The trims and overlaps are longer than the part.")
     return part, length
 
 
@@ -223,6 +230,19 @@ def measure_outline(part, length, groove, tolerance, step=0.2, rays=72):
     return simplify(fill_grooves(outline, groove), tolerance), misfit
 
 
+def open_at_top(part, length, rays=72):
+    """Whether the wall just below the top has a gap, where a joint never does."""
+    tree = BVHTree.FromObject(part, bpy.context.evaluated_depsgraph_get())
+    start = max(part.dimensions) * 2
+    for k in range(rays):
+        angle = 2 * math.pi * (k + 0.37) / rays
+        out = Vector((math.cos(angle), math.sin(angle), 0))
+        hit = tree.ray_cast(out * start + Vector((0, 0, length - 0.5)), -out)[0]
+        if hit is None or hit.dot(out) <= 0:
+            return True
+    return False
+
+
 def build_round(name, outline, segments):
     """Spins the outline into a mesh whose texture wraps once around it."""
     along = [0.0]
@@ -279,7 +299,7 @@ def add_backing(part, outline, smallest):
     bpy.ops.object.join()
 
 
-def build_free(name, part, length, overlap, kind, triangles):
+def build_free(name, part, length, overlap, overlap_top, kind, triangles):
     """Thins out the part as it is, and drops what a built hilt hides."""
     mesh = part.data.copy()
     built = bpy.data.objects.new(name, mesh)
@@ -287,7 +307,7 @@ def build_free(name, part, length, overlap, kind, triangles):
     work = bmesh.new()
     work.from_mesh(mesh)
     bmesh.ops.remove_doubles(work, verts=work.verts, dist=0.001)
-    for height, up in ((-overlap, -1), (length, 1)):
+    for height, up in ((-overlap, -1), (length + overlap_top, 1)):
         bmesh.ops.bisect_plane(work, geom=work.verts[:] + work.edges[:] + work.faces[:],
                                plane_co=(0, 0, height), plane_no=(0, 0, up), clear_outer=True)
     bmesh.ops.triangulate(work, faces=work.faces)
@@ -311,6 +331,16 @@ def build_free(name, part, length, overlap, kind, triangles):
         vertices += [Vector((JOINT_RADIUS * math.cos(math.tau * k / 24), JOINT_RADIUS * math.sin(math.tau * k / 24), height))
                      for k in range(24)]
         faces.append(tuple(range(first, first + 24)))
+    if overlap_top:
+        # The core, standing inside the piece that wraps around it.
+        low = len(vertices)
+        for height in (length, length + overlap_top):
+            vertices += [Vector(((JOINT_RADIUS - 0.1) * math.cos(math.tau * k / 24),
+                                 (JOINT_RADIUS - 0.1) * math.sin(math.tau * k / 24), height))
+                         for k in range(24)]
+        faces += [(low + k, low + (k + 1) % 24, low + 24 + (k + 1) % 24, low + 24 + k)
+                  for k in range(24)]
+        faces.append(tuple(range(low + 24, low + 48)))
     tree = BVHTree.FromPolygons(vertices, faces)
     views = []
     for i in range(128):
@@ -543,14 +573,16 @@ def main(args: argparse.Namespace) -> None:
     out = args.out.resolve()
     original, length = load_part(args)
     before = sum(len(p.vertices) - 2 for p in original.data.polygons)
+    wraps = args.kind == "shroud" and not args.overlap_top and open_at_top(original, length)
     outline, misfit = measure_outline(original, length, args.groove, args.tolerance)
     shape = args.shape
     if shape == "auto":
-        shape = "round" if misfit <= ROUND_LIMIT and not args.overlap else "free"
+        shape = "free" if misfit > ROUND_LIMIT or args.overlap or args.overlap_top else "round"
     if shape == "free":
         # Every S.A.B.E.R. joint is this wide, whatever sticks out elsewhere.
         outer = JOINT_RADIUS
-        built = build_free(args.name, original, length, args.overlap, args.kind, args.triangles)
+        built = build_free(args.name, original, length, args.overlap, args.overlap_top,
+                           args.kind, args.triangles)
     else:
         outer = max(r for r, _ in outline)
         # An emitter's backing stays inside its wall, clear of the bore.
@@ -569,7 +601,7 @@ def main(args: argparse.Namespace) -> None:
         item.data.set_sharp_from_angle(angle=math.radians(angle))
 
     material, maps, relief = surface_maps(
-        outer, length, args.accent_depth, args.accent_raised, args.weathering, args.weave)
+        outer, length + args.overlap_top, args.accent_depth, args.accent_raised, args.weathering, args.weave)
     mask = bake(original, built, material, maps, relief, args.texture_size, shape)
     mask.filepath_raw = str(out / f"{args.name}_mask.png")
     mask.file_format = "PNG"
@@ -586,6 +618,9 @@ def main(args: argparse.Namespace) -> None:
     if shape == "round" and misfit > ROUND_LIMIT:
         print(f"warning: {misfit:.0%} of the surface does not fit a round shape. "
               "Try --shape free.")
+    if wraps:
+        print("warning: the top end is not a full ring, so it may wrap around the core. "
+              "If so, give the length past the joint with --overlap-top.")
 
 
 if __name__ == "__main__":
