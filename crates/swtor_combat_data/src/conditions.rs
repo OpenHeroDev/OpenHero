@@ -301,6 +301,284 @@ pub fn evaluate_by_id(
     ))
 }
 
+/// Fields a `cnd.*` record carries that test nothing: its own name and text,
+/// how it is cached, and which kinds of test it holds.
+const NOT_A_TEST: [u64; 9] = [
+    0x4000_0000_28cf_666a, // utlTemplateId
+    0x4000_0049_0b57_e470, // strLocalizedTextRetrieverExpectedVersionByVariant
+    0x4000_0049_0b57_e471, // strLocalizedTextRetrieverDesignModeTextByVariant
+    0x4000_0043_bd2c_c2c4, // cndTypeBitSet
+    0x4000_0044_8d60_c770, // cndTypeBitList
+    0x4000_0044_8d60_c771, // cndIsServerCacheable
+    0x4000_0044_8f1a_ac70, // cndIsClientCacheable
+    0x4000_0044_03a9_ce02, // cndIsTimeLimited
+    0x4000_0046_2dbe_4982, // cndConditionalTargetCharacterType: one value in every record
+];
+
+/// [`evaluate_by_id`] for a caller that must not act on a guess: an error
+/// says what could not be worked out ([`evaluate_known_fields`]).
+pub fn evaluate_known_by_id(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    condition_id: u64,
+    ctx: &PlayerContext,
+) -> Result<bool, String> {
+    let owners = quest_owners(install, catalog);
+    let mut read = |id: u64| {
+        let (name, mut fields) = catalog.fields_and_name_by_id(install, id).ok()?;
+        use_quest_records(&mut fields.fields, owners);
+        Some((Some(name), fields))
+    };
+    let (name, fields) =
+        read(condition_id).ok_or_else(|| format!("no record {condition_id:#018x}"))?;
+    evaluate_known_fields(&fields, name.as_deref(), ctx, &mut read, &mut |id| {
+        catalog.name_by_id(install, id)
+    })
+}
+
+/// [`evaluate_fields`], but an error when any part of the condition cannot be
+/// worked out. [`evaluate_fields`] passes over a test it does not know, which
+/// then counts as met. Here such a test, a guessed one, and one about
+/// something `ctx` does not hold all make the whole condition unknown.
+pub fn evaluate_known_fields(
+    fields: &Fields,
+    record_name: Option<&str>,
+    ctx: &PlayerContext,
+    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
+    resolve_name: &mut impl FnMut(u64) -> Option<String>,
+) -> Result<bool, String> {
+    check_known(fields, record_name, ctx, resolve_nested, resolve_name, 0)?;
+    Ok(evaluate_fields(
+        fields,
+        record_name,
+        ctx,
+        resolve_nested,
+        resolve_name,
+    ))
+}
+
+fn check_known(
+    fields: &Fields,
+    record_name: Option<&str>,
+    ctx: &PlayerContext,
+    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
+    resolve_name: &mut impl FnMut(u64) -> Option<String>,
+    depth: usize,
+) -> Result<(), String> {
+    let mut clauses: Vec<&[Field]> = Vec::new();
+    for field in &fields.fields {
+        match (field.id, &field.value) {
+            (known::CND_LOGIC, v) if !matches!(int_value(v), Some(1..=3)) => {
+                return Err("an unknown way to combine its tests".to_string());
+            }
+            (known::CND_CONDITIONS, Value::List(items)) => {
+                for item in items {
+                    let Value::Object(clause) = item else {
+                        return Err("a test that is not an object".to_string());
+                    };
+                    clauses.push(clause);
+                }
+            }
+            _ => {}
+        }
+    }
+    if clauses.is_empty() {
+        clauses.push(&fields.fields);
+    }
+    for clause in clauses {
+        check_known_clause(
+            clause,
+            record_name,
+            ctx,
+            resolve_nested,
+            resolve_name,
+            depth,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_known_clause(
+    clause: &[Field],
+    record_name: Option<&str>,
+    ctx: &PlayerContext,
+    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
+    resolve_name: &mut impl FnMut(u64) -> Option<String>,
+    depth: usize,
+) -> Result<(), String> {
+    // A record leaves out a value that is its field's default.
+    let has = |id: u64| clause.iter().any(|f| f.id == id && !is_unset(&f.value));
+    // A test's fields only mean something together.
+    let whole = |ids: &[u64]| {
+        if ids.iter().all(|id| has(*id)) {
+            Ok(())
+        } else {
+            Err(format!("part of test {:#018x} is left out", ids[0]))
+        }
+    };
+    let player = |held: bool, what: &str| {
+        if held {
+            Ok(())
+        } else {
+            Err(format!("the player's {what} is not known"))
+        }
+    };
+    let mut tests = 0;
+    for f in clause {
+        if is_unset(&f.value) || NOT_A_TEST.contains(&f.id) {
+            continue;
+        }
+        match (f.id, &f.value) {
+            (known::CND_LOGIC | known::CND_NEGATE | known::CND_CONDITION_TYPE, _) => continue,
+            (known::CND_OF_CLASS_CLASSES, Value::Map(_)) => {
+                player(ctx.class_id.is_some(), "class")?;
+            }
+            (known::CND_OF_CLASS_ADV_CLASSES, Value::Map(_)) => {
+                player(ctx.advanced_class_id.is_some(), "combat style")?;
+            }
+            (known::CND_DISCIPLINE_ID, Value::Ref(_) | Value::Ref2(_)) => {
+                player(ctx.discipline_id.is_some(), "discipline")?;
+            }
+            (known::CND_OF_FACTION, Value::Int(_)) => {
+                player(ctx.faction.is_some(), "faction")?;
+            }
+            (known::CND_AREA_ID, Value::Ref(_) | Value::Ref2(_)) => {
+                player(ctx.area_id.is_some(), "area")?;
+            }
+            (known::CND_TARGET_LEVEL | known::CND_LEVEL_OP, _) => {
+                whole(&[known::CND_TARGET_LEVEL, known::CND_LEVEL_OP])?;
+            }
+            (known::CND_ABILITY_ID, Value::Ref(_) | Value::Ref2(_)) => {
+                player(!ctx.abilities.is_empty(), "abilities")?;
+            }
+            (known::CND_HAS_ITEMS, Value::Map(_)) => {}
+            (known::CND_HAS_ITEMS_EQUIPPED, _) => whole(&[known::CND_HAS_ITEMS])?,
+            (
+                known::CND_SUMMONED_COMPANION_ID | CND_HAS_CONTACT_ID | CND_WEV_EVENT_ID,
+                Value::Ref(_) | Value::Ref2(_),
+            ) => {}
+            (CND_INFLUENCE_CONTACT_ID | CND_INFLUENCE_VALUE | CND_INFLUENCE_COMPARISON, _) => {
+                whole(&[
+                    CND_INFLUENCE_CONTACT_ID,
+                    CND_INFLUENCE_VALUE,
+                    CND_INFLUENCE_COMPARISON,
+                ])?;
+            }
+            (CND_TARGET_DATE_TIME | CND_IS_DATE_TIME_OP, _) => {
+                whole(&[CND_TARGET_DATE_TIME, CND_IS_DATE_TIME_OP])?;
+            }
+            (CND_QUEST_VARIABLE_LIST, Value::List(items)) => {
+                for item in items {
+                    let id = ref_id(item).or_else(|| int_value(item).map(|n| n as u64));
+                    check_known_variable(id)?;
+                }
+            }
+            (CND_GLOBAL_VARIABLE_ID, v) => {
+                check_known_variable(ref_id(v))?;
+                whole(&[CND_GLOBAL_VARIABLE_ID, CND_GLOBAL_VARIABLE_COMPARISON])?;
+                if !has(CND_GLOBAL_VARIABLE_BOOLEAN_VALUE)
+                    && !has(CND_GLOBAL_VARIABLE_INTEGER_VALUE)
+                {
+                    return Err("the value a variable is compared with is left out".to_string());
+                }
+            }
+            (
+                CND_GLOBAL_VARIABLE_COMPARISON
+                | CND_GLOBAL_VARIABLE_BOOLEAN_VALUE
+                | CND_GLOBAL_VARIABLE_INTEGER_VALUE,
+                _,
+            ) => whole(&[CND_GLOBAL_VARIABLE_ID])?,
+            (CND_CONDITIONAL_ID, v) => {
+                check_known_quest(ref_id(v), record_name, resolve_name)?;
+            }
+            (CND_CONDITIONAL_ID_LIST, Value::List(items)) => {
+                for item in items {
+                    check_known_quest(ref_id(item), record_name, resolve_name)?;
+                }
+            }
+            (CND_CONDITIONAL_INTEGER | CND_CONDITIONAL_COMPARISON_OP, _) => {
+                whole(&[CND_CONDITIONAL_INTEGER, CND_CONDITIONAL_COMPARISON_OP])?;
+                if !has(CND_CONDITIONAL_ID) && !has(CND_CONDITIONAL_ID_LIST) {
+                    return Err("a number that is compared with no mission".to_string());
+                }
+                if !name_has(record_name, "is_on_quest") {
+                    return Err("a number that may not be a mission step".to_string());
+                }
+            }
+            (known::CND_NESTED_CONDITIONAL_ID, v) => {
+                let id = ref_id(v).ok_or("a nested condition with no id")?;
+                if depth >= MAX_NESTING_DEPTH {
+                    return Err("its conditions are nested too deeply".to_string());
+                }
+                let (name, nested) =
+                    resolve_nested(id).ok_or_else(|| format!("no nested record {id:#018x}"))?;
+                check_known(
+                    &nested,
+                    name.as_deref(),
+                    ctx,
+                    resolve_nested,
+                    resolve_name,
+                    depth + 1,
+                )?;
+            }
+            // Among these: achievements, which the game does not track, and
+            // contact statuses and Force alignment, whose numbers are guesses.
+            (id, _) => return Err(format!("test {id:#018x} is not worked out")),
+        }
+        tests += 1;
+    }
+    if tests == 0 {
+        return Err("it holds no test".to_string());
+    }
+    Ok(())
+}
+
+/// Whether a value says nothing: records carry many of their fields empty.
+fn is_unset(v: &Value) -> bool {
+    match v {
+        Value::List(items) => items.is_empty(),
+        Value::Map(entries) => entries.is_empty(),
+        Value::Bool(b) => !b,
+        Value::Str(s) => s.is_empty(),
+        Value::Ref(id) | Value::Ref2(id) => *id == 0,
+        _ => false,
+    }
+}
+
+/// Whether the character could be given a mission is not worked out
+/// ([`PlayerContext::quest_variable`]).
+fn check_known_variable(id: Option<u64>) -> Result<(), String> {
+    match id {
+        None => Err("a mission variable with no id".to_string()),
+        Some(id) if id & 0xffff == qst::QUEST_TERM_ELIGIBLE => {
+            Err("whether a mission could be given is not worked out".to_string())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// What a record asks about a mission is only in the record's own name
+/// ([`evaluate_quest_refs`]).
+fn check_known_quest(
+    id: Option<u64>,
+    record_name: Option<&str>,
+    resolve_name: &mut impl FnMut(u64) -> Option<String>,
+) -> Result<(), String> {
+    let id = id.ok_or("a mission with no id")?;
+    if !resolve_name(id).is_some_and(|n| n.starts_with("qst.")) {
+        return Err(format!("{id:#018x} is not a known mission"));
+    }
+    if name_has(record_name, "has_completed_quest") || name_has(record_name, "is_on_quest") {
+        Ok(())
+    } else {
+        Err("what it asks about a mission is not known".to_string())
+    }
+}
+
+fn name_has(record_name: Option<&str>, part: &str) -> bool {
+    record_name.is_some_and(|n| n.to_ascii_lowercase().contains(part))
+}
+
 /// Evaluates a decoded [`ConditionRecord`] against `ctx`, using `resolve_nested`
 /// to load any referenced `cndNestedConditionalId` records.
 pub fn evaluate_record(
@@ -1025,5 +1303,114 @@ mod tests {
             &mut no_nested,
             &mut names
         ));
+    }
+
+    fn known(name: Option<&str>, items: Vec<(u64, Value)>, ctx: &PlayerContext) -> Option<bool> {
+        let mut nested = |id: u64| {
+            let class = |id| Value::Map(vec![(Value::Ref(id), Value::Bool(true))]);
+            match id {
+                1 => Some((
+                    None,
+                    fields_from(vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(1))]),
+                )),
+                2 => Some((
+                    None,
+                    fields_from(vec![(known::CND_OF_CLASS_CLASSES, class(10))]),
+                )),
+                _ => None,
+            }
+        };
+        let mut names = |id: u64| (id == 0x1001).then(|| "qst.test".to_string());
+        evaluate_known_fields(&fields_from(items), name, ctx, &mut nested, &mut names).ok()
+    }
+
+    #[test]
+    fn a_known_condition_gets_a_plain_answer() {
+        let mut ctx = PlayerContext {
+            class_id: Some(10),
+            completed_quests: vec![0x1001],
+            ..Default::default()
+        };
+        let done = Some("cnd.test.has_completed_quest");
+        let quest = || vec![(CND_CONDITIONAL_ID, Value::Ref(0x1001))];
+        assert_eq!(known(done, quest(), &ctx), Some(true));
+        let nested = || vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(2))];
+        assert_eq!(known(None, nested(), &ctx), Some(true));
+        // The fields every record carries do not get in the way.
+        let mut dressed = quest();
+        dressed.push((0x4000_0042_9f09_b929, Value::Map(Vec::new())));
+        dressed.push((0x4000_0044_8d60_c770, Value::List(vec![Value::Bool(true)])));
+        assert_eq!(known(done, dressed, &ctx), Some(true));
+
+        ctx.completed_quests.clear();
+        ctx.class_id = Some(11);
+        assert_eq!(known(done, quest(), &ctx), Some(false));
+        assert_eq!(known(None, nested(), &ctx), Some(false));
+    }
+
+    #[test]
+    fn a_condition_that_cannot_be_worked_out_is_unknown() {
+        let ctx = PlayerContext {
+            completed_quests: vec![0x1001],
+            ..Default::default()
+        };
+        let variable = Value::Ref(0x1001 << 16 | 0x53);
+        let status = Value::List(vec![Value::Enum(3)]);
+        for (why, fields) in [
+            ("no test at all", vec![]),
+            (
+                "only a negation",
+                vec![(known::CND_NEGATE, Value::Bool(true))],
+            ),
+            (
+                "a test nothing reads (cndPerkSId)",
+                vec![(0x4000_004f_5b0e_216e, Value::Int(5))],
+            ),
+            (
+                "a known test beside one nothing reads",
+                vec![
+                    (CND_HAS_CONTACT_ID, Value::Ref(7)),
+                    (0x4000_004f_5b0e_216e, Value::Int(5)),
+                ],
+            ),
+            (
+                "an achievement",
+                vec![(known::CND_ACHIEVEMENT_ID, Value::Ref(5))],
+            ),
+            (
+                "a contact status",
+                vec![(CND_CONTACT_STATUS_STATUSES, status)],
+            ),
+            (
+                "a player with no known class",
+                vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(2))],
+            ),
+            (
+                "a missing nested record",
+                vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(9))],
+            ),
+            (
+                "a record nested in itself",
+                vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(1))],
+            ),
+            (
+                "a mission, but not what about it",
+                vec![(CND_CONDITIONAL_ID, Value::Ref(0x1001))],
+            ),
+            (
+                "a variable compared with a value left out",
+                vec![
+                    (CND_GLOBAL_VARIABLE_ID, variable),
+                    (CND_GLOBAL_VARIABLE_COMPARISON, Value::Enum(4)),
+                ],
+            ),
+        ] {
+            assert_eq!(known(None, fields, &ctx), None, "{why}");
+        }
+        let both = Value::List(vec![
+            Value::Object(vec![field(CND_HAS_CONTACT_ID, Value::Ref(7))]),
+            Value::Object(vec![field(known::CND_ACHIEVEMENT_ID, Value::Ref(5))]),
+        ]);
+        assert_eq!(known(None, vec![(known::CND_CONDITIONS, both)], &ctx), None);
     }
 }

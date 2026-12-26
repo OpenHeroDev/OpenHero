@@ -430,7 +430,7 @@ pub fn conditional_holds(id: u64, ctx: &EvalContext) -> Option<bool> {
 
 /// What a `cnd.*` record can test about the player: their class, faction,
 /// missions and mission variables, companions, items and abilities.
-fn player_context(
+pub fn player_context(
     ctx: &EvalContext,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
