@@ -186,6 +186,7 @@ full name and lists the candidates when it names more than one.
 | `play` | intents, classic and action cameras, tab and reticle targeting, hold-to-attack, one-button rotation |
 | `sim` | the deterministic world: abilities, global cooldown, casts, cooldowns, resources, buffs, loot, missions |
 | `physics` | two-level collision acceleration, heightfield colliders, and material PolyType queries |
+| `saber_parts` | player-built lightsaber hilts: addons' parts, saved designs, joining and materials ([SABERS.md](SABERS.md)) |
 | `store` | persistent per-character saves, settings, control schemes, and character select data |
 | `tuning` | hot-reloaded text tuning files in `data/tuning` |
 | `console` | in-viewer developer console and command execution |

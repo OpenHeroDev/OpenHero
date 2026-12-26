@@ -12,6 +12,7 @@
 //! systems in the animation stage, and lip sync in the audio stage.
 
 pub mod action_anim;
+pub mod custom_saber;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
@@ -4558,6 +4559,20 @@ fn dress_unit_with(
         if let Some(mut part) =
             weapon_assets(install, path, slot, wfx, library, meshes, materials, images)
         {
+            // A lightsaber the player built takes the equipped one's place.
+            if id == PLAYER
+                && wfx.is_some()
+                && let Some(said) = custom_saber::refit_player(
+                    install,
+                    &mut part,
+                    slot == "offhand",
+                    meshes,
+                    materials,
+                    images,
+                )
+            {
+                say(game, format!("{who} {name}: {slot} {said}"));
+            }
             if part.weapon_color.is_none() && (slot == "ranged" || slot == "offhand") {
                 part.weapon_color = ranged_color.clone();
             }

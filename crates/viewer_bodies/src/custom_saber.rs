@@ -1,0 +1,526 @@
+//! Draws the lightsaber a player built in place of the one they have
+//! equipped. The equipped saber still decides everything else: its blade's
+//! colour and effects, its sounds, its numbers and where it is stowed.
+
+use std::sync::{Arc, Mutex};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use saber_parts::catalog::{Catalog, FOLDER};
+use saber_parts::design::Hilt;
+use saber_parts::finish::{self, FINISHES};
+use saber_parts::glb::Picture;
+use viewer::materials::CharacterShader;
+
+use crate::{OutfitPart, OutfitPiece};
+
+/// The hilt the player built for a hand (the off hand when `true`), if any.
+pub type PlayerHiltFilter = fn(off_hand: bool) -> Option<Hilt>;
+
+static PLAYER_HILT_FILTER: Mutex<Option<PlayerHiltFilter>> = Mutex::new(None);
+
+/// Sets who answers for the hilts the player built.
+pub fn set_player_hilt_filter(filter: PlayerHiltFilter) {
+    if let Ok(mut slot) = PLAYER_HILT_FILTER.lock() {
+        *slot = Some(filter);
+    }
+}
+
+/// How much of a hilt must reach past the hand at each end, in metres.
+const GRIP: f32 = 0.04;
+
+/// The parts in the addons that are on. They are read once, and again only
+/// when the list of addons changes.
+pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
+    static READ: Mutex<Option<(Vec<std::path::PathBuf>, Arc<Catalog>)>> = Mutex::new(None);
+    let folders: Vec<_> = install
+        .packages()
+        .iter()
+        .map(|p| p.dir.join(FOLDER))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    match read.as_ref() {
+        Some((of, catalog)) if *of == folders => catalog.clone(),
+        _ => {
+            let catalog = Arc::new(Catalog::read(&folders));
+            for problem in &catalog.problems {
+                warn!("saber parts: {problem}");
+            }
+            *read = Some((folders, catalog.clone()));
+            catalog
+        }
+    }
+}
+
+/// Refits the player's equipped saber with the hilt they built for that
+/// hand, and says what it did. `None` when they built none. A hilt that
+/// cannot be drawn leaves the saber as the game has it.
+pub(crate) fn refit_player(
+    install: &tor_vfs::Install,
+    part: &mut OutfitPart,
+    off_hand: bool,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Option<String> {
+    let filter = PLAYER_HILT_FILTER.lock().ok().and_then(|f| *f)?;
+    let hilt = filter(off_hand)?;
+    let at = std::time::Instant::now();
+    let done = refit(part, &hilt, &catalog(install), meshes, materials, images);
+    Some(match done {
+        Ok(()) => format!(
+            "built hilt, {} parts, {:.0} ms",
+            hilt.pieces.len(),
+            at.elapsed().as_secs_f64() * 1000.0
+        ),
+        Err(e) => format!("keeps its own look: the built hilt cannot be used, {e}"),
+    })
+}
+
+/// Where a hilt goes on a weapon whose blades leave it at `blades`: each a
+/// place and a direction, in the weapon's own space, as [`Transform`]s whose
+/// Y runs along the blade.
+#[derive(Debug, PartialEq)]
+struct Fit {
+    hilt: Transform,
+    /// Where each of the weapon's blades starts now.
+    blades: Vec<Vec3>,
+}
+
+/// Fits a hilt to a weapon. The hilt's blade leaves from the same point and
+/// in the same direction as the weapon's own, so the hand, which the weapon
+/// has at its origin, stays as far below the blade as the game puts it. A
+/// hilt too short to reach the hand that way moves down until it does. A
+/// double-bladed one is centred between the weapon's two blades.
+fn fit(layout: &saber_parts::hilt::Layout, blades: &[Transform]) -> Result<Fit, String> {
+    let counted = |n: usize| if n == 1 { "1 blade" } else { "2 blades" };
+    if blades.is_empty() || blades.len() > 2 {
+        return Err(format!("the equipped weapon has {} blades", blades.len()));
+    }
+    if blades.len() != layout.blades.len() {
+        return Err(format!(
+            "it has {} and the equipped weapon has {}",
+            counted(layout.blades.len()),
+            counted(blades.len())
+        ));
+    }
+    let up = blades[0].rotation * Vec3::Y;
+    let top = match blades {
+        [one] => {
+            // How far below the blade's start the hand is.
+            let hand = one.translation.dot(up);
+            let low = GRIP.min(layout.length * 0.5);
+            one.translation - up * (hand - hand.clamp(low, layout.length - low))
+        }
+        _ => {
+            if up.dot(blades[1].rotation * Vec3::Y) > -0.95 {
+                return Err("the equipped weapon's blades are not in one line".into());
+            }
+            blades[0].translation.midpoint(blades[1].translation) + up * (layout.length * 0.5)
+        }
+    };
+    let foot = top - up * layout.length;
+    Ok(Fit {
+        hilt: Transform {
+            translation: foot,
+            rotation: blades[0].rotation,
+            scale: Vec3::ONE,
+        },
+        blades: layout.blades.iter().map(|b| foot + up * b.height).collect(),
+    })
+}
+
+/// Puts `hilt` in place of a lightsaber's own model. On an error `part` is
+/// as it was.
+pub fn refit(
+    part: &mut OutfitPart,
+    hilt: &Hilt,
+    catalog: &Catalog,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Result<(), String> {
+    let layout = catalog.layout(hilt)?;
+    let anchors: Vec<Transform> = part
+        .pieces
+        .iter()
+        .filter(|p| p.weapon_fx.is_some())
+        .map(|p| p.transform)
+        .collect();
+    let fit = fit(&layout, &anchors)?;
+    let mut pieces = hilt_pieces(hilt, &layout, fit.hilt, catalog, meshes, materials, images)?;
+
+    // The named points of a blade (where it starts, where it clashes) move
+    // with it.
+    for (old, new) in anchors.iter().zip(&fit.blades) {
+        let by = *new - old.translation;
+        let starts: Vec<String> = part
+            .weapon_attachments
+            .iter()
+            .filter(|(_, at)| at.translation.distance(old.translation) < 1e-4)
+            .filter_map(|(name, _)| name.strip_prefix("fx_saber").map(str::to_string))
+            .collect();
+        for (name, at) in &mut part.weapon_attachments {
+            let of = name
+                .strip_prefix("fx_saber")
+                .or_else(|| name.strip_prefix("fx_clash"));
+            if of.is_some_and(|of| starts.iter().any(|s| s == of)) {
+                at.translation += by;
+            }
+        }
+    }
+    let mut starts = fit.blades.iter();
+    part.pieces.retain_mut(|piece| {
+        if piece.weapon_fx.is_some()
+            && let Some(at) = starts.next()
+        {
+            piece.transform.translation = *at;
+        }
+        piece.weapon_fx.is_some()
+    });
+    pieces.append(&mut part.pieces);
+    part.pieces = pieces;
+    Ok(())
+}
+
+/// The drawn pieces of a hilt whose lower end is at `at`.
+pub fn hilt_pieces(
+    hilt: &Hilt,
+    layout: &saber_parts::hilt::Layout,
+    at: Transform,
+    catalog: &Catalog,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Result<Vec<OutfitPiece>, String> {
+    // Every part is made before any is added, so a part that cannot be read
+    // leaves nothing behind.
+    let made = made(hilt, catalog)?;
+    Ok(made
+        .iter()
+        .zip(&layout.places)
+        .map(|(part, place)| {
+            let mut add = |image: &Image| images.add(image.clone());
+            let material = materials.add(StandardMaterial {
+                base_color_texture: Some(add(&part.diffuse)),
+                normal_map_texture: part.normal.as_ref().map(&mut add),
+                double_sided: true,
+                cull_mode: None,
+                ..default()
+            });
+            let shader = CharacterShader::UberHueable {
+                // The colours are painted into the texture already; of the
+                // mask only the shading in its blue is used.
+                hue1: Vec4::ZERO,
+                hue2: Vec4::ZERO,
+                gloss_map: Some(add(&part.gloss)),
+                palette_mask: Some(add(&part.mask)),
+                uses_fur: false,
+            };
+            let turn = if place.turned {
+                Quat::from_rotation_z(std::f32::consts::PI)
+            } else {
+                Quat::IDENTITY
+            };
+            OutfitPiece {
+                mesh: Some(meshes.add(part.mesh.clone())),
+                has_skin: false,
+                used_bones: Vec::new(),
+                material,
+                is_eye: false,
+                shader: Some(shader),
+                transform: at
+                    * Transform {
+                        translation: Vec3::Y * place.height,
+                        rotation: turn,
+                        scale: Vec3::splat(hilt.size),
+                    },
+                weapon_fx: None,
+            }
+        })
+        .collect())
+}
+
+/// One part, painted and ready to upload.
+struct Made {
+    mesh: Mesh,
+    diffuse: Image,
+    gloss: Image,
+    mask: Image,
+    normal: Option<Image>,
+}
+
+/// What a made part is known by: its name and its two finishes.
+type MadeKey = (String, String, String);
+
+/// The parts last made. The player's body and the character sheet's preview
+/// are dressed one after the other, and both draw the same hilt.
+static MADE: Mutex<Vec<(MadeKey, Arc<Made>)>> = Mutex::new(Vec::new());
+/// Two double-bladed hilts' worth.
+const MADE_KEPT: usize = 14;
+
+fn made(hilt: &Hilt, catalog: &Catalog) -> Result<Vec<Arc<Made>>, String> {
+    let mut kept = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let keys: Vec<MadeKey> = hilt
+        .pieces
+        .iter()
+        .map(|p| (p.part.clone(), p.main.clone(), p.accent.clone()))
+        .collect();
+    let mut new: Vec<&MadeKey> = keys
+        .iter()
+        .filter(|key| !kept.iter().any(|(k, _)| k == *key))
+        .collect();
+    new.sort();
+    new.dedup();
+    // Each is a few textures' work, so they are made side by side.
+    let new = std::thread::scope(|scope| {
+        let making: Vec<_> = new
+            .into_iter()
+            .map(|key| (key, scope.spawn(move || make(catalog, key))))
+            .collect();
+        making
+            .into_iter()
+            .map(|(key, made)| {
+                let made = made.join().map_err(|_| format!("{} failed", key.0))??;
+                Ok((key.clone(), Arc::new(made)))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })?;
+    kept.extend(new);
+    let out = keys
+        .iter()
+        .filter_map(|key| kept.iter().find(|(k, _)| k == key))
+        .map(|(_, made)| made.clone())
+        .collect();
+    let extra = kept.len().saturating_sub(MADE_KEPT);
+    // This hilt's parts are the ones to keep.
+    kept.sort_by_key(|(k, _)| keys.contains(k));
+    kept.drain(..extra);
+    Ok(out)
+}
+
+fn make(catalog: &Catalog, (part, main, accent): &MadeKey) -> Result<Made, String> {
+    let loaded = catalog.load(part)?;
+    let finish = |id: &str| finish::find(id).unwrap_or(&FINISHES[0]);
+    let painted = finish::paint(&loaded.model, &loaded.mask, finish(main), finish(accent));
+    let model = loaded.model;
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, model.positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, model.normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, model.uvs)
+    .with_inserted_indices(Indices::U32(model.indices));
+    // Without tangents the part is drawn without its normal map.
+    let _ = mesh.generate_tangents();
+    Ok(Made {
+        mesh,
+        diffuse: image(&painted.diffuse, false),
+        gloss: image(&painted.gloss, false),
+        mask: image(&loaded.mask, false),
+        normal: model.normal.as_ref().map(|n| image(n, true)),
+    })
+}
+
+/// A texture with its smaller levels. The character shaders read every map
+/// as plain numbers, colour maps too.
+fn image(picture: &Picture, normal: bool) -> Image {
+    let (w, h) = (picture.width, picture.height);
+    let (data, levels) = if normal {
+        viewer::mips::chain_normal(w, h, &picture.rgba)
+    } else {
+        viewer::mips::chain(w, h, &picture.rgba, false)
+    };
+    viewer::mips::image(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+        levels,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::WeaponFxSpec;
+    use saber_parts::catalog::{PLAIN_CONNECTOR, PLAIN_CORE};
+    use saber_parts::hilt::{Blade, Layout};
+
+    fn layout(length: f32, double: bool) -> Layout {
+        let mut blades = vec![Blade {
+            height: length,
+            up: true,
+        }];
+        if double {
+            blades.push(Blade {
+                height: 0.0,
+                up: false,
+            });
+        }
+        Layout {
+            length,
+            places: Vec::new(),
+            blades,
+        }
+    }
+
+    /// A blade that starts at `at` and runs along `along`.
+    fn blade(at: Vec3, along: Vec3) -> Transform {
+        Transform {
+            translation: at,
+            rotation: Quat::from_rotation_arc(Vec3::Y, along),
+            scale: Vec3::ONE,
+        }
+    }
+
+    fn near(a: Vec3, b: Vec3) {
+        assert!(a.distance(b) < 1e-5, "{a} is not {b}");
+    }
+
+    #[test]
+    fn a_built_hilt_keeps_the_blade_and_the_hand_where_the_game_has_them() {
+        // The hand is at the origin, 12 cm below the blade.
+        for along in [Vec3::Y, Vec3::X, Vec3::NEG_Z, Vec3::NEG_Y] {
+            let own = blade(along * 0.12, along);
+            let fit = fit(&layout(0.30, false), &[own]).unwrap();
+            near(fit.blades[0], own.translation);
+            near(fit.hilt.translation, along * -0.18);
+            near(fit.hilt * (Vec3::Y * 0.30), own.translation);
+        }
+    }
+
+    #[test]
+    fn a_hilt_too_short_to_reach_the_hand_moves_down_to_it() {
+        let fit = fit(&layout(0.10, false), &[blade(Vec3::Y * 0.2, Vec3::Y)]).unwrap();
+        // Its lower end is GRIP below the hand.
+        near(fit.hilt.translation, Vec3::Y * -GRIP);
+        near(fit.blades[0], Vec3::Y * (0.10 - GRIP));
+    }
+
+    #[test]
+    fn a_double_bladed_hilt_is_centred_on_the_weapons_own() {
+        let own = [
+            blade(Vec3::Y * 0.3, Vec3::Y),
+            blade(Vec3::Y * -0.1, Vec3::NEG_Y),
+        ];
+        let fit = fit(&layout(0.5, true), &own).unwrap();
+        near(fit.blades[0], Vec3::Y * 0.35);
+        near(fit.blades[1], Vec3::Y * -0.15);
+    }
+
+    #[test]
+    fn a_hilt_with_the_wrong_number_of_blades_is_refused() {
+        let own = blade(Vec3::Y * 0.1, Vec3::Y);
+        let said = fit(&layout(0.5, true), &[own]).unwrap_err();
+        assert_eq!(said, "it has 2 blades and the equipped weapon has 1 blade");
+        assert!(fit(&layout(0.3, false), &[]).is_err());
+        assert!(fit(&layout(0.3, true), &[own, own]).is_err());
+    }
+
+    /// An equipped double-bladed saber: one mesh and two blades.
+    fn equipped() -> OutfitPart {
+        let (up, down) = (
+            blade(Vec3::Y * 0.2, Vec3::Y),
+            blade(Vec3::Y * -0.2, Vec3::NEG_Y),
+        );
+        let piece = |fx: bool, transform| OutfitPiece {
+            mesh: (!fx).then(Handle::default),
+            has_skin: false,
+            used_bones: Vec::new(),
+            material: Handle::default(),
+            is_eye: false,
+            shader: None,
+            transform,
+            weapon_fx: fx.then(|| WeaponFxSpec {
+                fx_spec: "all_lightsaber_dynamic".into(),
+                hue_name: None,
+                weapon_color: "blue".into(),
+                hand: "RIGHT",
+            }),
+        };
+        let at = |y: f32| Transform::from_xyz(0.0, y, 0.0);
+        OutfitPart {
+            slot: "mainhand".into(),
+            pieces: vec![
+                piece(false, Transform::IDENTITY),
+                piece(true, up),
+                piece(true, down),
+            ],
+            weapon: Some(swtor_world::clipset::Weapon::Staff),
+            on_back: false,
+            stow: None,
+            muzzle: None,
+            weapon_attachments: vec![
+                ("fx_saber".into(), up),
+                ("fx_clash".into(), at(1.2)),
+                ("fx_saber_02".into(), down),
+                ("fx_clash_02".into(), at(-1.2)),
+                ("other".into(), at(0.0)),
+            ],
+            weapon_color: None,
+        }
+    }
+
+    #[test]
+    fn refitting_swaps_the_model_and_moves_each_blades_points_together() {
+        let dir = std::env::temp_dir().join(format!("saber_refit_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, kind) in [("e.glb", "emitter"), ("s.glb", "shroud")] {
+            std::fs::write(dir.join(name), saber_parts::glb::sample(kind, 0.1)).unwrap();
+        }
+        let catalog = Catalog::read([&dir]);
+        let mut assets = (Assets::default(), Assets::default(), Assets::default());
+        let mut part = equipped();
+        let mut fit = |part: &mut OutfitPart, emitter: &str| {
+            let hilt = Hilt::double(emitter, "s", PLAIN_CORE, Some(PLAIN_CONNECTOR));
+            let done = refit(
+                part,
+                &hilt,
+                &catalog,
+                &mut assets.0,
+                &mut assets.1,
+                &mut assets.2,
+            );
+            (done, assets.0.len())
+        };
+
+        // A part that is gone: the equipped saber stays as it was.
+        let (done, meshes) = fit(&mut part, "lost");
+        assert_eq!(done.unwrap_err(), "no part is called lost");
+        assert_eq!((part.pieces.len(), meshes), (3, 0));
+
+        let (done, meshes) = fit(&mut part, "e");
+        done.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Seven parts drawn, and the two blades kept.
+        assert_eq!((part.pieces.len(), meshes), (9, 7));
+        let blades: Vec<_> = part
+            .pieces
+            .iter()
+            .filter(|p| p.weapon_fx.is_some())
+            .map(|p| p.transform.translation)
+            .collect();
+        let half = (4.0 * 0.1 + 2.0 * 0.0328 + 0.0406) / 2.0;
+        near(blades[0], Vec3::Y * half);
+        near(blades[1], Vec3::Y * -half);
+        let at = |name: &str| {
+            let found = part.weapon_attachments.iter().find(|(n, _)| n == name);
+            found.unwrap().1.translation
+        };
+        near(at("fx_saber"), Vec3::Y * half);
+        near(at("fx_clash"), Vec3::Y * (half + 1.0));
+        near(at("fx_saber_02"), Vec3::Y * -half);
+        near(at("fx_clash_02"), Vec3::Y * -(half + 1.0));
+        near(at("other"), Vec3::ZERO);
+    }
+}

@@ -12,6 +12,7 @@
 //! viewer's own.
 
 mod alignment;
+mod built_saber;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;
@@ -1011,6 +1012,7 @@ impl Plugin for FlashHudPlugin {
         }
         crate::story::set_flash_hud_active(true);
         worn_look::install_filter();
+        built_saber::install();
         custom_menus::register_builtin_custom_menus();
         bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
         let mut mod_hot_reload = mod_hot_reload::ModHotReloadState::default();

@@ -1,0 +1,105 @@
+# Built lightsabers
+
+A character can carry a lightsaber built from parts. The parts come from
+addons: OpenHero ships none, so nothing changes until an addon supplies some
+and a character has built a hilt.
+
+**Status:** hilts are joined, painted, saved per character and drawn in place
+of the equipped saber. They have been drawn offscreen with the game's
+character shader, but not yet checked in a running game. The workbench screen
+is not built, so for now `tor saber` makes the designs. The plan is in
+[issue 174](https://github.com/OpenHeroDev/OpenHero/issues/174).
+
+## Trying it
+
+1. Put an addon with a `saber-parts/` folder in the override folder
+   ([CONFIGURATION.md](CONFIGURATION.md#folders)).
+2. `tor saber` lists its parts.
+3. `tor saber random <character>` builds that character a saber from random
+   parts. `<character>` is the name of their folder in the settings folder's
+   `saves`. Add `--double` for a double-bladed one, and `--seed <number>` to
+   get the same one again.
+4. Start the game with a lightsaber equipped.
+5. `tor saber off <character>` puts the game's own saber back. Turning the
+   addon off (`tor addon off <id>`) does too, for every character.
+
+## What the equipped saber still decides
+
+Only the hilt's look changes. The equipped saber keeps its numbers, its
+sounds, its blade's colour and effects, and where it is stowed. The blade
+leaves the built hilt from the same point as the game's own hilt, so the hand
+stays the same distance below it. A hilt too short for that moves down until
+the hand is on it. A double-bladed hilt is centred between the game's two
+blades.
+
+The equipped saber keeps its own look, and the log says why, when:
+
+- a part of the built hilt is missing or cannot be read;
+- a double-bladed hilt meets a single-bladed saber, or the other way round;
+- the equipped weapon is not a lightsaber.
+
+## `saber.txt`
+
+The design is saved in the character's save folder, and is copied into and out
+of save slots with their gear:
+
+```text
+hand mainhand
+size 1
+part hex_pommel black brass
+part hex_shroud black brass
+part plain_core steel steel
+part bane_emitter black brass
+```
+
+Parts are listed from the hilt's lower end up. After each part's name come the
+materials of its main area and of its accents. `turned` at the end of a line
+turns the part over, for the lower half of a double-bladed hilt.
+`hand offhand` starts a second hilt. `size` (0.5 to 2) scales the hilt.
+
+The materials are `steel`, `silver`, `gunmetal`, `black`, `brass`, `gold`,
+`copper`, `red`, `blue`, `leather`, `rubber` and `ivory`
+(`crates/saber_parts/src/finish.rs`).
+
+## An addon with parts
+
+```text
+override/
+  my-hilts/
+    addon.txt
+    LICENSE.txt
+    saber-parts/
+      parts.txt
+      hex_shroud.glb
+      hex_shroud_mask.png
+      ...
+```
+
+`scripts/convert-saber-part.py` makes the `.glb` and its `_mask.png` from an
+STL ([DEVELOPMENT.md](DEVELOPMENT.md)). A part's file name is its name in a
+design. `parts.txt` credits whoever made them:
+
+```text
+author Joshua Crum (Brisingr42)
+license CC BY-SA 4.0
+source https://ko-fi.com/brisingr42
+name hex_shroud Hex Grip
+both-ends sentinel_shroud
+```
+
+`name` gives a part the name a player reads; without it, `hex_shroud` reads as
+"Hex Shroud". `both-ends` lists the shrouds that join at both ends, so that a
+double-bladed hilt needs only one of them. Every part in a folder has the same
+credit, so parts by different people go in different addons.
+
+A plain core and a plain connector are always there (`plain_core`,
+`plain_connector`). An addon's own are used beside them.
+
+## Looking at hilts without the game
+
+```bash
+cargo run -p viewer_bodies --example saber_preview -- <saber-parts folder> out.png 1 2 d3
+```
+
+This draws random hilts 1 and 2 and double-bladed hilt 3 with the character
+sheet's lighting. A saved `saber.txt` can be given in place of a number.
