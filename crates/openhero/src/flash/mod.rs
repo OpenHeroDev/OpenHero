@@ -49,6 +49,7 @@ mod render;
 pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
+mod tactical_bars;
 mod tactical_picker;
 mod tactical_timers;
 mod tactical_ui;
@@ -858,6 +859,8 @@ pub(crate) struct Overlay {
     pub(super) tactical_plate: bool,
     /// Keeps SWTOR's own timers still through a pause.
     timer_hold: tactical_timers::Hold,
+    /// Puts the quickbars away while the selector is up.
+    tactical_bars: tactical_bars::Bars,
     pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,

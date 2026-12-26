@@ -77,6 +77,7 @@ pub(super) fn send(
     for cmd in crate::hydra_runner::take_gui_commands() {
         apply_hydra_gui_command(&mut overlay, game.as_deref_mut(), cmd);
     }
+    super::tactical_bars::sync(&mut overlay);
     // SWTOR's interface counts its timers down by itself, so a pause has to
     // hold them where they are.
     let paused = game.as_deref().is_some_and(|g| g.tactical.paused);

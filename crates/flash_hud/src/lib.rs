@@ -712,6 +712,55 @@ pub fn load_game_ttf(
 /// Where the HUD's code keeps the profile manager whose
 /// `handleGUIOptionChange` the game calls once per saved option.
 const PROFILE_MANAGER: &str = "as.UI.Managers.GUIProfileManager.GUIProfileManager";
+
+/// The layout's names for the player's quickbars.
+const QUICKBARS: [&str; 6] = [
+    "QuickBar1",
+    "QuickBar2",
+    "QuickBar3",
+    "QuickBar4",
+    "QuickBar5",
+    "QuickBar6",
+];
+
+fn is_quickbar(bucket: &str) -> bool {
+    QUICKBARS.contains(&bucket)
+}
+
+/// The quickbars a layout has on. One that says nothing has the first.
+fn quickbars_on(layout: &std::collections::BTreeMap<(String, String), String>) -> Vec<String> {
+    let on = |bar: &&str| match layout.get(&(bar.to_string(), "enabled".to_string())) {
+        Some(v) => v != "false" && v != "0" && !v.is_empty(),
+        None => *bar == QUICKBARS[0],
+    };
+    QUICKBARS
+        .iter()
+        .filter(|b| on(b))
+        .map(|b| b.to_string())
+        .collect()
+}
+
+#[cfg(test)]
+mod quickbar_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_bars_the_layout_has_on_are_switched() {
+        let xml = r#"<GUIProfile Version="5">
+	<QuickBar1><enabled Type="2" Value="0" /></QuickBar1>
+	<QuickBar2><enabled Type="2" Value="1" /></QuickBar2>
+</GUIProfile>"#;
+        let layout = game::parse_profile(xml)
+            .into_iter()
+            .map(|o| {
+                let on = o.value == OptionValue::Bool(true);
+                ((o.bucket, o.option), on.to_string())
+            })
+            .collect();
+        assert_eq!(quickbars_on(&layout), ["QuickBar2"]);
+        assert_eq!(quickbars_on(&Default::default()), ["QuickBar1"]);
+    }
+}
 /// The HUD's event hub: `dispatchInvokeEvent(name, [args])`.
 const INVOKES: &str = "api.invokes";
 /// The HUD's `InvokeFunctions` object: the functions the game calls by name.
@@ -858,6 +907,8 @@ pub struct FlashHud {
     /// Game calls, direct calls, and variable sets made before the HUD was
     /// ready. They run in order once `Stage::Ready` is reached.
     queued: VecDeque<QueuedCommand>,
+    /// The quickbars are off for now, whatever the layout says.
+    quickbars_hidden: bool,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     /// Writes the host's live pictures into the movie's bitmaps on the GPU.
@@ -1291,6 +1342,7 @@ impl FlashHud {
             game,
             stage: Stage::Loading,
             queued: VecDeque::new(),
+            quickbars_hidden: false,
             pending_dialog: None,
             gpu_blitter,
             live_blitter,
@@ -1746,6 +1798,10 @@ impl FlashHud {
             let pending_opts: Vec<_> =
                 std::mem::take(&mut self.bridge.borrow_mut().pending_gui_options);
             for (bucket, opt, val) in pending_opts {
+                // Kept with the layout, and used once the bars are back.
+                if self.quickbars_hidden && opt == "enabled" && is_quickbar(&bucket) {
+                    continue;
+                }
                 self.call(
                     PROFILE_MANAGER,
                     "handleGUIOptionChange",
@@ -2189,6 +2245,35 @@ impl FlashHud {
             );
         }
         self.enable_movable_windows();
+        if self.quickbars_hidden {
+            self.switch_quickbars();
+        }
+    }
+
+    /// Hide the quickbars, or bring back those the player's layout has on.
+    /// The layout itself, and so what is saved of it, does not change.
+    pub fn set_quickbars_hidden(&mut self, hidden: bool) {
+        if std::mem::replace(&mut self.quickbars_hidden, hidden) != hidden
+            && self.stage == Stage::Ready
+        {
+            self.switch_quickbars();
+        }
+    }
+
+    fn switch_quickbars(&mut self) {
+        let on = quickbars_on(&self.bridge.borrow().profile_edits);
+        for bar in on {
+            self.call_now(
+                PROFILE_MANAGER,
+                "handleGUIOptionChange",
+                vec![
+                    Value::String(bar),
+                    Value::String("enabled".into()),
+                    Value::Bool(!self.quickbars_hidden),
+                    Value::Bool(false),
+                ],
+            );
+        }
     }
 
     /// Enable SWTOR's "Enable Movable Secondary Windows" option so secondary

@@ -969,6 +969,7 @@ impl Overlay {
             tactical_picker: None,
             tactical_plate: false,
             timer_hold: Default::default(),
+            tactical_bars: Default::default(),
             panel_drag: false,
             map_open: false,
             galaxy_map_open: false,

@@ -71,6 +71,8 @@ struct Item {
     name: String,
     icon: String,
     count: u32,
+    /// What kind of item it is; every stack of it has the same.
+    record: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +113,9 @@ pub(super) struct Drawn {
 
 type Lists = [Vec<Press>; CARDS];
 
+/// The card that holds the bag's items.
+const ITEMS: usize = 2;
+
 /// What each card can show: weapon attacks, everything else the player can
 /// use, and the items a character uses on themselves.
 fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Lists {
@@ -127,7 +132,7 @@ fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Li
             out[card].push(press);
         }
     }
-    out[2] = items.iter().map(|i| Press::Item(i.id)).collect();
+    out[ITEMS] = items.iter().map(|i| Press::Item(i.id)).collect();
     out
 }
 
@@ -141,9 +146,7 @@ fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
             continue;
         }
         let count = it.stack_count.max(1);
-        let same = |i: &&mut Item| {
-            record.is_some() && inventory.item_records.get(&i.id).map(String::as_str) == record
-        };
+        let same = |i: &&mut Item| record.is_some() && i.record.as_deref() == record;
         match out.iter_mut().find(same) {
             Some(same) => same.count += count,
             None => out.push(Item {
@@ -151,10 +154,29 @@ fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
                 name: it.name.clone(),
                 icon: it.icon.clone(),
                 count,
+                record: record.map(str::to_string),
             }),
         }
     }
     out
+}
+
+/// Keeps the item card on the kind of item it shows when the stack it stood
+/// for is used up, sold or moved.
+fn follow_item(picker: &mut Picker, old: &[Item], new: &[Item]) {
+    let Some(Press::Item(id)) = picker.shown(ITEMS) else {
+        return;
+    };
+    if new.iter().any(|i| i.id == id) {
+        return;
+    }
+    let was = old
+        .iter()
+        .find(|i| i.id == id)
+        .filter(|i| i.record.is_some());
+    if let Some(now) = was.and_then(|was| new.iter().find(|i| i.record == was.record)) {
+        picker.turn_to(ITEMS, Press::Item(now.id));
+    }
 }
 
 /// Acts on a key, a button or a click, whichever asked.
@@ -231,7 +253,9 @@ pub(super) fn update(
     let g = &mut *game;
     let drawn = &mut *drawn;
     if inventory.is_changed() {
-        drawn.items = usable_items(&inventory);
+        let items = usable_items(&inventory);
+        follow_item(&mut g.tactical.picker, &drawn.items, &items);
+        drawn.items = items;
     }
     // Items whose turn has come are used by the bag's rules.
     for item in std::mem::take(&mut g.tactical.items) {
@@ -636,6 +660,7 @@ mod tests {
             name: "Medpac".into(),
             icon: String::new(),
             count: 3,
+            record: Some("itm.medpac".into()),
         }
     }
 
@@ -672,6 +697,22 @@ mod tests {
         }
         let got = usable_items(&inv).into_iter().map(|i| (i.id, i.count));
         assert_eq!(got.collect::<Vec<_>>(), [(5001, 4), (5003, 2)]);
+    }
+
+    #[test]
+    fn the_item_card_stays_on_its_kind_of_item() {
+        let stim = |id| Item {
+            id,
+            record: Some("itm.stim".into()),
+            ..medpac()
+        };
+        let mut p = Picker::default();
+        p.turn_to(ITEMS, Press::Item(50));
+        follow_item(&mut p, &[medpac(), stim(50)], &[medpac(), stim(51)]);
+        assert_eq!(p.shown(ITEMS), Some(Press::Item(51)));
+        // None left: the first entry shows instead.
+        follow_item(&mut p, &[medpac(), stim(51)], &[medpac()]);
+        assert_eq!(p.at(ITEMS, &[Press::Item(41)]), 0);
     }
 
     #[test]

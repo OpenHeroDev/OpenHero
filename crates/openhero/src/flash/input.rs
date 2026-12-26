@@ -209,6 +209,7 @@ pub(super) fn pointer(
         }
         if keys.just_pressed(KeyCode::F9) {
             overlay.layout_editor_open = !overlay.layout_editor_open;
+            super::tactical_bars::sync(&mut overlay);
             overlay.thread.invoke(
                 "asInvokeOnToggleEditMode",
                 vec![Value::Bool(overlay.layout_editor_open)],
