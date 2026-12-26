@@ -235,6 +235,8 @@ When an event fires, the runtime checks the groups in order. If the first true g
 
 A condition uses its compiled postfix program when it has one. Otherwise it combines the flat term list with the logical operator, after dropping ignored terms. A malformed program counts as unknown.
 
+The program's codes are 3 `!=`, 4 `>`, 5 `>=`, 6 `<`, 7 `<=`, 8 and, 9 or, 10 not (one value), 11 and 12 `==`, and 16, which marks the next token as a number. These were read on 2026-12-26 from the emulator's `dev` branch, and match what OpenHero had already worked out for world scripts. The emulator reads 3 to 9, 11 and 12 the same way in conversations, and 8 to 10 in mission prerequisites. Not yet checked against conversations in our install.
+
 Conditions have three results, which are true, false and unknown. A false term decides an AND even when another term is unknown. A true term decides an OR even when another term is unknown. NOT leaves an unknown result unknown. When the runtime needs a condition result that is still unknown, it stops choosing a group.
 
 The actor reference `0x938fedda5b1f49a8` means self, and `0x96f1065488f8e405` means the instigator. A reference of type 0 with an empty name and an id of 0 also means self.

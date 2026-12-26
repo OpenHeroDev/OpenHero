@@ -61,5 +61,4 @@ The plan has three parts:
 - The meaning of a taxi's scale value and of its rider bone is inferred. Van passengers still stand at the vehicle's origin. Taxi models do not animate.
 - The mission script fix changes how 45,506 condition groups are answered, so scripts in other missions may now run that did not before. Only Harkun's was followed from start to finish.
 - `Group::eval_three_valued` still reads a "not" group as "not all of them". The compiled programs mean "none of them". It is used by area exits and by groups that have no program.
-- `eval_condition` for conversations and mission prerequisites still reads the "not" token, the number token and the comparisons 3 to 7 as unknown.
 - `cast_bar_paths` looks up cast bars by unit id, but the movie's table seems to use portrait numbers. This comes from reading the code and is not fixed.
