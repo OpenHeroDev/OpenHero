@@ -316,10 +316,10 @@ pub(in crate::flash) fn item_tip_with(
     if let (Some(_), Some((now, most))) = (item.equip_slot, durability) {
         say(format!("Durability: {now}/{most}"), ui_theme::TEXT_MUTED);
     }
-    say(item_description(item), ui_theme::TEXT_SUCCESS);
+    say(item_description(item), ui_theme::TEXT_EASY);
     say(
         format!("{price}: {} credits", credits_text(credits)),
-        ui_theme::TEXT_MUTED,
+        ui_theme::TEXT_MONEY,
     );
     say(hint.to_string(), ui_theme::TEXT_HEADER_CYAN);
     Tip {

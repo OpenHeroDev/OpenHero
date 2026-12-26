@@ -525,13 +525,14 @@ fn rebuild_modal_ui(
                     BackgroundColor(primary_bg),
                     ui_theme::button_gradient(ButtonKind::Primary),
                     BorderColor::all(primary_border),
-                    ui_theme::active_pill_shadow(),
+                    ui_theme::cyan_glow(),
                 ))
                 .with_children(|b| {
                     b.spawn((
                         Text::new("New Save"),
-                        ui_theme::text_font(font.as_ref(), 13.0),
+                        ui_theme::text_font(font.as_ref(), ui_theme::font_size_clamped(13.0)),
                         TextColor(primary_text),
+                        ui_theme::text_shadow(),
                     ));
                 });
         }
@@ -546,8 +547,9 @@ fn rebuild_modal_ui(
             };
             parent.spawn((
                 Text::new(msg),
-                ui_theme::text_font(font.as_ref(), 12.0),
+                ui_theme::text_font(font.as_ref(), ui_theme::font_size_clamped(12.0)),
                 TextColor(status_color),
+                ui_theme::text_shadow(),
             ));
         }
 
@@ -563,13 +565,15 @@ fn rebuild_modal_ui(
             .with_children(|hdr| {
                 hdr.spawn((
                     Text::new("SAVE SLOTS"),
-                    ui_theme::text_font(font.as_ref(), 12.0),
+                    ui_theme::text_font(font.as_ref(), ui_theme::font_size_clamped(12.0)),
                     TextColor(ui_theme::TEXT_HEADER_CYAN),
+                    ui_theme::text_shadow(),
                 ));
                 hdr.spawn((
                     Text::new(format!("{} saved", slots.len())),
                     ui_theme::text_font(font.as_ref(), 11.5),
                     TextColor(ui_theme::TEXT_COUNT),
+                    ui_theme::text_shadow(),
                 ));
             });
         parent.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
@@ -589,8 +593,9 @@ fn rebuild_modal_ui(
                 if slots.is_empty() {
                     list.spawn((
                         Text::new("No manual saves yet for this character."),
-                        ui_theme::text_font(font.as_ref(), 13.0),
+                        ui_theme::text_font(font.as_ref(), ui_theme::font_size_clamped(13.0)),
                         TextColor(ui_theme::TEXT_MUTED),
+                        ui_theme::text_shadow(),
                     ));
                     return;
                 }
@@ -611,7 +616,7 @@ fn rebuild_modal_ui(
                         BackgroundColor(ui_theme::CARD_BG),
                         ui_theme::card_gradient(),
                         BorderColor::all(ui_theme::BORDER_PANEL),
-                        ui_theme::card_shadow(),
+                        ui_theme::muted_cyan_glow(),
                     ))
                     .with_children(|row| {
                         row.spawn(Node {
@@ -623,8 +628,12 @@ fn rebuild_modal_ui(
                         .with_children(|info| {
                             info.spawn((
                                 Text::new(&slot.label),
-                                ui_theme::text_font(font.as_ref(), 13.0),
+                                ui_theme::text_font(
+                                    font.as_ref(),
+                                    ui_theme::font_size_clamped(13.0),
+                                ),
                                 TextColor(ui_theme::TEXT_PRIMARY),
+                                ui_theme::text_shadow(),
                             ));
                             info.spawn((
                                 Text::new(format!(
@@ -635,6 +644,7 @@ fn rebuild_modal_ui(
                                 )),
                                 ui_theme::text_font(font.as_ref(), 11.0),
                                 TextColor(ui_theme::TEXT_COUNT),
+                                ui_theme::text_shadow(),
                             ));
                         });
 
@@ -658,12 +668,17 @@ fn rebuild_modal_ui(
                             BackgroundColor(primary_bg),
                             ui_theme::button_gradient(ButtonKind::Primary),
                             BorderColor::all(primary_border),
+                            ui_theme::cyan_glow(),
                         ))
                         .with_children(|b| {
                             b.spawn((
                                 Text::new(primary_label),
-                                ui_theme::text_font(font.as_ref(), 12.0),
+                                ui_theme::text_font(
+                                    font.as_ref(),
+                                    ui_theme::font_size_clamped(12.0),
+                                ),
                                 TextColor(primary_text),
+                                ui_theme::text_shadow(),
                             ));
                         });
 
@@ -683,8 +698,12 @@ fn rebuild_modal_ui(
                         .with_children(|b| {
                             b.spawn((
                                 Text::new("Delete"),
-                                ui_theme::text_font(font.as_ref(), 12.0),
+                                ui_theme::text_font(
+                                    font.as_ref(),
+                                    ui_theme::font_size_clamped(12.0),
+                                ),
                                 TextColor(danger_text),
+                                ui_theme::text_shadow(),
                             ));
                         });
                     });

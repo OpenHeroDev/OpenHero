@@ -116,6 +116,10 @@ The Mission Log is the next window to rebuild. It shows a list beside a page of 
 
 Docked Bevy panels share a dark-navy glass theme defined in `crates/openhero/src/flash/ui_theme.rs` so they match SWTOR's window frames. The theme provides surface and border color constants, corner radius constants (`RADIUS_SM`, `RADIUS_MD`, `RADIUS_LG`), vertical and radial `BackgroundGradient` presets, `BoxShadow` glow helpers, `ButtonKind` color and gradient tables, and `text_font` helpers using the loaded `SWTOREuro` font (`GameUiFont`).
 
+Text colors follow SWTOR's own UI style guide (`lightCyan`, `lightAmber`, `lightAlert`, `mediumLightGreen` for money). `font_size_clamped` keeps body text at 14 or more. Item quality colors come from `sheet_ui::data::quality_colour`, which takes the game's `itmBaseQuality` (2 standard, 3 premium, 4 prototype, 5 artifact, 6 and up legendary).
+
+`SwtorWidgetMaterial` (`swtor_widget.wgsl`) draws what borders and gradients cannot: notched rows, the selection sweep, empty slots, checkboxes and slider thumbs. Use the shared `SwtorWidgetHandles`, which let neighbouring widgets draw in one batch, and keep `None` working for tests. A node drawn this way has no Bevy border, so its hover state must swap the material (`SwtorWidgetHandles::card`).
+
 ## Pointer and keyboard routing
 
 In `crates/openhero/src/flash/input.rs`, `pointer` checks whether the cursor falls inside any active `PrefsDockState` dock rect or any open docked window interior via `docks::modern_window_covers`. When the cursor is inside an active dock interior and no Ruffle drag is held (`!o.held`), `pointer` sends `Mouse::Leave` to Ruffle, sets `game.hud_pointer = true`, and returns early so Bevy handles clicks, hovers, and scroll wheels inside the panel. Over the Flash titlebar, `X` close button, and outer frame, `modern_window_covers` returns `false` so Ruffle handles dragging and closing.

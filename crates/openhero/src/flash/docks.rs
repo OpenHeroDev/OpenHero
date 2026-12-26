@@ -76,6 +76,7 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
                 BackgroundColor(gold_bg),
                 ui_theme::button_gradient(ButtonKind::Gold),
                 BorderColor::all(gold_border),
+                ui_theme::gold_glow(),
             ))
             .with_children(|b| {
                 b.spawn((
@@ -83,6 +84,7 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
                     Text::new("RESUME"),
                     ui_theme::text_font(font, 12.0),
                     TextColor(gold_text),
+                    ui_theme::text_shadow(),
                 ));
             });
 
@@ -109,6 +111,7 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
                     Text::new("LOAD"),
                     ui_theme::text_font(font, 12.0),
                     TextColor(sec_text),
+                    ui_theme::text_shadow(),
                 ));
             });
         });

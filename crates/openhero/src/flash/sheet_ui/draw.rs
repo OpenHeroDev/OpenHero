@@ -21,10 +21,7 @@ use crate::charselect::{LoadoutState, MAX_LOADOUT_SLOTS, OPEN_LOADOUT_SLOTS};
 use crate::portrait::VirtualRoomState;
 use crate::taxi::credits_text;
 
-const WELL: Color = Color::srgba(0.004, 0.012, 0.026, 0.92);
-const SLOT_EDGE: Color = Color::srgba(0.12, 0.38, 0.50, 0.55);
 const FAINT: Color = Color::srgba(0.42, 0.62, 0.74, 0.30);
-const GREEN: Color = Color::srgb(0.28, 0.92, 0.36);
 const LIGHT_SIDE: Color = Color::srgb(0.15, 0.50, 0.95);
 const DARK_SIDE: Color = Color::srgb(0.88, 0.16, 0.18);
 const DIM: f32 = 0.45;
@@ -190,11 +187,12 @@ impl View<'_> {
         );
         let _ = write!(
             h,
-            "{:?}{:?}{}{}",
+            "{:?}{:?}{}{}{:?}",
             self.room.and_then(|r| r.picture.as_ref()).map(Handle::id),
             self.room.map(|r| (r.weapon_drawn, r.width, r.height)),
             self.scale,
-            self.font.is_some() && self.bold.is_some()
+            self.font.is_some() && self.bold.is_some(),
+            self.widgets.as_ref().map(|w| w.row_sweep.id())
         );
         std::hash::Hasher::finish(&h.0).max(1)
     }
@@ -237,6 +235,7 @@ impl View<'_> {
                 Text::new(text),
                 ui_theme::text_font(self.font.as_ref(), 15.0 * self.scale),
                 TextColor(ui_theme::TEXT_PRIMARY),
+                ui_theme::text_shadow(),
                 TextLayout::no_wrap(),
                 LetterSpacing::Px(1.4 * self.scale),
             ));
@@ -283,7 +282,11 @@ impl View<'_> {
                 align_items: AlignItems::Center,
                 ..self.place(x - side * 0.5, y - side * 0.5, side, side)
             },
-            BackgroundColor(if on { ui_theme::PILL_ACTIVE_BG } else { WELL }),
+            BackgroundColor(if on {
+                ui_theme::PILL_ACTIVE_BG
+            } else {
+                ui_theme::WELL
+            }),
             BorderColor::all(edge),
         ))
         .with_children(|b| {
@@ -333,12 +336,25 @@ impl View<'_> {
         ));
         if on {
             made.insert((Edge(border), ui_theme::button_gradient(kind)));
+            match kind {
+                ButtonKind::Primary => {
+                    made.insert(ui_theme::cyan_glow());
+                }
+                ButtonKind::Gold => {
+                    made.insert(ui_theme::gold_glow());
+                }
+                _ => {}
+            }
         }
         made.with_children(|b| {
             b.spawn((
                 Text::new(label),
-                ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
+                ui_theme::text_font(
+                    self.font.as_ref(),
+                    ui_theme::font_size_clamped(14.0) * self.scale,
+                ),
                 TextColor(tone),
+                ui_theme::text_shadow(),
                 TextLayout::no_wrap(),
                 LetterSpacing::Px(0.8 * self.scale),
             ));
@@ -380,11 +396,13 @@ impl View<'_> {
                 border_radius: ui_theme::radius(2.0),
                 ..self.place(x, y, at::SLOT, at::SLOT)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ring),
         ))
         .with_children(|s| {
-            if let Some(Some(picture)) = self.state.icons.get(icon) {
+            if icon.is_empty() {
+                ui_theme::overlay_material(s, self.widgets.as_ref().map(|w| &w.empty_slot));
+            } else if let Some(Some(picture)) = self.state.icons.get(icon) {
                 s.spawn((
                     ImageNode::new(picture.clone()).with_color(Color::srgba(1.0, 1.0, 1.0, alpha)),
                     Node {
@@ -399,10 +417,7 @@ impl View<'_> {
                     Text::new(count.to_string()),
                     ui_theme::text_font(self.font.as_ref(), 13.0 * self.scale),
                     TextColor(ui_theme::TEXT_PRIMARY),
-                    TextShadow {
-                        offset: Vec2::ONE,
-                        color: Color::BLACK,
-                    },
+                    ui_theme::text_shadow(),
                     Node {
                         position_type: PositionType::Absolute,
                         right: self.px(3.0),
@@ -451,7 +466,7 @@ impl View<'_> {
                 border_radius: BorderRadius::MAX,
                 ..self.place(x, y, 12.0, h)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ui_theme::BORDER_PANEL),
         ))
         .with_children(|t| {
@@ -468,6 +483,7 @@ impl View<'_> {
                     ..default()
                 },
                 BackgroundColor(ui_theme::TEXT_HEADER_CYAN),
+                ui_theme::scrollbar_thumb_gradient(),
             ));
         });
     }
@@ -514,32 +530,43 @@ impl View<'_> {
 
     fn check(&self, to: &mut Parent, y: f32, lines: &[&str], on: bool, action: Action) {
         let missing = matches!(action, Action::Missing(_));
+        let edge = if on {
+            ui_theme::BORDER_GOLD
+        } else {
+            ui_theme::BORDER_PANEL
+        };
         to.spawn((
             action,
-            Edge(ui_theme::BORDER_PANEL),
+            Edge(edge),
             Node {
                 border: UiRect::all(Val::Px(1.5)),
                 border_radius: ui_theme::radius(3.0),
                 ..self.place(761.0, y - 10.0, 20.0, 20.0)
             },
-            BackgroundColor(WELL),
-            BorderColor::all(ui_theme::BORDER_PANEL),
+            BackgroundColor(ui_theme::WELL),
+            BorderColor::all(edge),
         ))
         .with_children(|c| {
             if on {
                 c.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: self.px(3.5),
-                        top: self.px(3.5),
-                        width: self.px(10.0),
-                        height: self.px(10.0),
+                        left: self.px(2.0),
+                        top: self.px(2.0),
+                        right: self.px(2.0),
+                        bottom: self.px(2.0),
                         border_radius: ui_theme::radius(2.0),
                         ..default()
                     },
-                    BackgroundColor(ui_theme::TEXT_HEADER_GOLD),
+                    ui_theme::amber_bevel_gradient(),
                 ));
             }
+            ui_theme::overlay_material(
+                c,
+                self.widgets
+                    .as_ref()
+                    .map(|w| if on { &w.checkbox_on } else { &w.checkbox_off }),
+            );
         });
         let tone = ui_theme::TEXT_PRIMARY.with_alpha(if missing { DIM } else { 1.0 });
         for (i, line) in lines.iter().enumerate() {
@@ -558,7 +585,7 @@ impl View<'_> {
                 align_items: AlignItems::Center,
                 ..self.place(x - 10.5, y - 10.5, 21.0, 21.0)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ui_theme::BORDER_ACCENT),
         ))
         .with_children(|r| {
@@ -617,6 +644,7 @@ impl View<'_> {
             BackgroundColor(ui_theme::CARD_BG),
             ui_theme::card_gradient(),
             BorderColor::all(ui_theme::BORDER_PANEL),
+            ui_theme::muted_cyan_glow(),
         ));
     }
 
@@ -629,7 +657,19 @@ impl View<'_> {
         active: bool,
         big: bool,
     ) {
-        let (bg, border, tone) = ui_theme::pill_colors(active);
+        let (bg, border, tone) = if active {
+            (
+                ui_theme::PILL_ACTIVE_BG,
+                ui_theme::BORDER_ACCENT,
+                ui_theme::TEXT_PRIMARY,
+            )
+        } else {
+            (
+                ui_theme::PILL_BG,
+                ui_theme::BORDER_SUBTLE,
+                ui_theme::TEXT_MUTED,
+            )
+        };
         let off = action == Action::Block;
         let mut made = to.spawn((
             action,
@@ -644,7 +684,7 @@ impl View<'_> {
             BorderColor::all(border),
         ));
         if active {
-            made.insert(ui_theme::pill_active_gradient());
+            made.insert((ui_theme::pill_active_gradient(), ui_theme::cyan_glow()));
         } else if !off {
             made.insert(Edge(border));
         }
@@ -654,9 +694,12 @@ impl View<'_> {
             } else {
                 (&self.font, 14.5)
             };
-            b.spawn((
+            let mut text = b.spawn((
                 Text::new(label),
-                ui_theme::text_font(font.as_ref().or(self.font.as_ref()), size * self.scale),
+                ui_theme::text_font(
+                    font.as_ref().or(self.font.as_ref()),
+                    ui_theme::font_size_clamped(size) * self.scale,
+                ),
                 TextColor(if off {
                     tone.with_alpha(DIM * 0.7)
                 } else {
@@ -665,6 +708,9 @@ impl View<'_> {
                 TextLayout::no_wrap(),
                 LetterSpacing::Px(if big { 0.0 } else { self.scale }),
             ));
+            if active {
+                text.insert(ui_theme::text_shadow());
+            }
         });
     }
 
@@ -840,7 +886,11 @@ impl View<'_> {
                         ..self.place(middle.x - 13.0, middle.y - 5.0, 26.0, 10.0)
                     },
                     UiTransform::from_rotation(Rot2::radians(turn)),
-                    BackgroundColor(if (i as i64) < reached { colour } else { WELL }),
+                    BackgroundColor(if (i as i64) < reached {
+                        colour
+                    } else {
+                        ui_theme::WELL
+                    }),
                     BorderColor::all(colour),
                 ));
             }
@@ -882,7 +932,7 @@ impl View<'_> {
                 to,
                 (x, y),
                 empty_slot(slot),
-                SLOT_EDGE,
+                ui_theme::SLOT_EDGE,
                 0.8,
                 None,
                 Action::Gear(slot),
@@ -1021,10 +1071,18 @@ impl View<'_> {
                     self.slot(to, (x, y), &s.icon, ring, 1.0, None, action);
                 }
                 // The gear shows through an empty slot of the outfit.
-                (None, Some(i)) => self.slot(to, (x, y), &i.icon, SLOT_EDGE, DIM, None, action),
-                (None, None) => {
-                    self.slot(to, (x, y), empty_slot(gear), SLOT_EDGE, 0.8, None, action)
+                (None, Some(i)) => {
+                    self.slot(to, (x, y), &i.icon, ui_theme::SLOT_EDGE, DIM, None, action)
                 }
+                (None, None) => self.slot(
+                    to,
+                    (x, y),
+                    empty_slot(gear),
+                    ui_theme::SLOT_EDGE,
+                    0.8,
+                    None,
+                    action,
+                ),
             }
         }
         self.eye(to, 300.5);
@@ -1080,7 +1138,7 @@ impl View<'_> {
                 let tone = if self.cost > self.credits {
                     ui_theme::TEXT_DANGER
                 } else {
-                    GREEN
+                    ui_theme::TEXT_MONEY
                 };
                 (
                     format!("OUTFIT BUILD COST  {}", credits_text(self.cost)),
@@ -1128,7 +1186,7 @@ impl View<'_> {
             let id = place as u32 + 1;
             let active = outfits.active == id;
             let locked = id > outfits.unlocked;
-            to.spawn((
+            let mut row_cmd = to.spawn((
                 if locked {
                     Action::AddOutfit
                 } else {
@@ -1143,8 +1201,19 @@ impl View<'_> {
                 } else {
                     Color::NONE
                 }),
-                BorderColor::all(ui_theme::BORDER_SUBTLE),
+                BorderColor::all(if active {
+                    ui_theme::BORDER_GOLD
+                } else {
+                    ui_theme::BORDER_SUBTLE
+                }),
             ));
+            if active {
+                row_cmd
+                    .insert((ui_theme::selected_row_gradient(), ui_theme::gold_glow()))
+                    .with_children(|r| {
+                        ui_theme::overlay_material(r, self.widgets.as_ref().map(|w| &w.row_sweep));
+                    });
+            }
             if locked {
                 self.write(
                     to,
@@ -1596,7 +1665,7 @@ impl View<'_> {
                     to,
                     place,
                     empty_slot(slot),
-                    SLOT_EDGE,
+                    ui_theme::SLOT_EDGE,
                     0.6,
                     None,
                     Action::Gear(slot),
@@ -1608,15 +1677,16 @@ impl View<'_> {
             let y = 96.0 + 58.0 * f32::from(n - 1);
             let saved = self.loadouts.slots.iter().find(|s| s.slot == n);
             let active = self.loadouts.active_loadout == n;
+            let selected = self.state.loadout == n;
             let open = n <= OPEN_LOADOUT_SLOTS || saved.is_some();
             let edge = if active {
                 ui_theme::BORDER_GOLD
-            } else if self.state.loadout == n {
+            } else if selected {
                 ui_theme::BORDER_ACCENT
             } else {
                 ui_theme::BORDER_SUBTLE
             };
-            to.spawn((
+            let mut row_cmd = to.spawn((
                 match (saved, open) {
                     (Some(_), _) => Action::Loadout(n),
                     (None, true) => Action::NewLoadout,
@@ -1628,13 +1698,23 @@ impl View<'_> {
                     border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                     ..self.place(700.0, y - 25.0, 315.0, 50.0)
                 },
-                BackgroundColor(if self.state.loadout == n {
+                BackgroundColor(if selected || active {
                     ui_theme::ROW_SELECTED_BG
                 } else {
                     ui_theme::ROW_BG
                 }),
                 BorderColor::all(edge),
             ));
+            if selected || active {
+                row_cmd
+                    .insert(ui_theme::selected_row_gradient())
+                    .with_children(|r| {
+                        ui_theme::overlay_material(r, self.widgets.as_ref().map(|w| &w.row_sweep));
+                    });
+                if active {
+                    row_cmd.insert(ui_theme::gold_glow());
+                }
+            }
             let Some(saved) = saved else {
                 let (text, tone) = if open {
                     ("+  NEW LOADOUT", ui_theme::TEXT_COUNT)
@@ -1738,7 +1818,7 @@ impl View<'_> {
                 .iter()
                 .find(|(s, _)| *s == slot)
                 .map(|(_, i)| i);
-            let (icon, ring) = item.map_or((empty_slot(slot), SLOT_EDGE), |i| {
+            let (icon, ring) = item.map_or((empty_slot(slot), ui_theme::SLOT_EDGE), |i| {
                 (i.icon.as_str(), data::quality_colour(i.quality))
             });
             self.slot(
@@ -1806,7 +1886,7 @@ impl View<'_> {
                     border_radius: BorderRadius::MAX,
                     ..self.place(x, 736.0, 231.0, 30.0)
                 },
-                BackgroundColor(WELL),
+                BackgroundColor(ui_theme::WELL),
                 BorderColor::all(ui_theme::BORDER_PANEL),
             ));
             self.write(
@@ -1824,7 +1904,7 @@ impl View<'_> {
             let held = format!("{}/{}", i.bag_used(), i.bag_capacity);
             pill(to, 1055.0, held, ui_theme::TEXT_PRIMARY);
         }
-        pill(to, 1299.0, credits_text(self.credits), GREEN);
+        pill(to, 1299.0, credits_text(self.credits), ui_theme::TEXT_MONEY);
         self.sprite(to, "credits", (1318.0, 751.0, 20.0, 20.0), 1.0);
     }
 
@@ -1839,6 +1919,42 @@ impl View<'_> {
         let first = self.first(list, rows, at::BAG_ROWS);
         let area = (1050.0, 110.0, 495.0, 610.0);
         self.scroll(to, list, (1534.0, 117.0, 590.0), area, rows, at::BAG_ROWS);
+        if list == List::Bag && len > 0 {
+            let visible_rows = rows.saturating_sub(first).min(at::BAG_ROWS);
+            if visible_rows > 0 {
+                let gap = (at::PITCH - at::SLOT) * 0.5;
+                let grid_w = (at::BAG_COLUMNS - 1) as f32 * at::PITCH + at::SLOT;
+                let grid_h = (visible_rows - 1) as f32 * at::PITCH + at::SLOT;
+                let glow = ui_theme::BORDER_ACCENT.with_alpha(0.55);
+                let clear = glow.with_alpha(0.0);
+                if len > 4 {
+                    let vx = at::BAG_ORIGIN.x + 4.0 * at::PITCH - gap - 0.5;
+                    to.spawn((
+                        self.place(vx, at::BAG_ORIGIN.y, 1.0, grid_h),
+                        BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                            ColorStop::percent(clear, 0.0),
+                            ColorStop::percent(glow, 8.0),
+                            ColorStop::percent(glow, 92.0),
+                            ColorStop::percent(clear, 100.0),
+                        ])),
+                        ui_theme::muted_cyan_glow(),
+                    ));
+                }
+                for block_row in (2..visible_rows).step_by(2) {
+                    let hy = at::BAG_ORIGIN.y + block_row as f32 * at::PITCH - gap - 0.5;
+                    to.spawn((
+                        self.place(at::BAG_ORIGIN.x, hy, grid_w, 1.0),
+                        BackgroundGradient::from(LinearGradient::to_right(vec![
+                            ColorStop::percent(clear, 0.0),
+                            ColorStop::percent(glow, 8.0),
+                            ColorStop::percent(glow, 92.0),
+                            ColorStop::percent(clear, 100.0),
+                        ])),
+                        ui_theme::muted_cyan_glow(),
+                    ));
+                }
+            }
+        }
         for shown in 0..at::BAG_COLUMNS * at::BAG_ROWS {
             let place = shown + first * at::BAG_COLUMNS;
             if place < len {
@@ -1861,7 +1977,7 @@ impl View<'_> {
                         to,
                         (p.x, p.y),
                         "",
-                        SLOT_EDGE.with_alpha(0.4),
+                        ui_theme::SLOT_EDGE.with_alpha(0.4),
                         1.0,
                         None,
                         action,
@@ -1911,23 +2027,29 @@ impl View<'_> {
             BackgroundColor(ui_theme::PILL_BG),
             BorderColor::all(ui_theme::BORDER_PANEL),
         ));
+        to.spawn((
+            Node {
+                border: UiRect::left(Val::Px(1.0)),
+                ..self.place(1500.0, 61.0, 24.0, 23.0)
+            },
+            BackgroundColor(ui_theme::PANEL_BG),
+            BorderColor::all(ui_theme::BORDER_PANEL),
+        ));
         self.text(
             to,
             1370.0,
-            72.0,
+            72.5,
             "Sort By..",
             14.0,
             ui_theme::TEXT_HEADER_CYAN,
         );
-        self.write(
-            to,
-            (1512.0, 72.0, 20.0),
-            Middle,
-            "v",
-            13.0,
-            ui_theme::TEXT_HEADER_CYAN,
-            true,
-        );
+        for n in 0..3 {
+            let wide = 10.0 - 4.0 * n as f32;
+            to.spawn((
+                self.place(1512.0 - wide * 0.5, 70.0 + 2.0 * n as f32, wide, 2.0),
+                BackgroundColor(ui_theme::TEXT_HEADER_CYAN),
+            ));
+        }
         if !open {
             return;
         }
@@ -1950,6 +2072,7 @@ impl View<'_> {
             },
             BackgroundColor(ui_theme::INPUT_BG.with_alpha(1.0)),
             BorderColor::all(ui_theme::BORDER_ACCENT),
+            ui_theme::cyan_glow(),
         ));
         for (n, (order, label)) in choices.into_iter().enumerate() {
             let y = 88.0 + h * n as f32;
@@ -1962,13 +2085,14 @@ impl View<'_> {
                 },
                 BorderColor::all(ui_theme::BORDER_SUBTLE),
             ));
-            self.text(
+            self.write(
                 to,
-                1370.0,
-                y + h * 0.5,
+                (1370.0, y + h * 0.5, 148.0),
+                Left,
                 label,
-                13.0,
+                ui_theme::font_size_clamped(13.0),
                 ui_theme::TEXT_HEADER_CYAN,
+                false,
             );
         }
     }
@@ -2006,7 +2130,7 @@ impl View<'_> {
                 to,
                 (1062.0, y),
                 &c.icon,
-                SLOT_EDGE,
+                ui_theme::SLOT_EDGE,
                 1.0,
                 None,
                 Action::Block,

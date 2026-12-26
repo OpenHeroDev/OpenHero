@@ -437,6 +437,7 @@ pub(crate) struct Facts<'w> {
     ui_scale: Res<'w, UiScale>,
     font: Option<Res<'w, super::GameUiFont>>,
     bold: Option<Res<'w, super::render::GameUiFontBold>>,
+    widgets: Option<Res<'w, super::ui_theme::SwtorWidgetHandles>>,
 }
 
 /// Runs the open window: does what is clicked, dragged and typed, and draws
@@ -811,6 +812,7 @@ pub(super) fn update(
             top: strip / scale,
             font: facts.font.as_deref().and_then(|f| f.0.clone()),
             bold: facts.bold.as_deref().and_then(|f| f.0.clone()),
+            widgets: facts.widgets.as_deref().cloned(),
         },
     };
     let now = view.fingerprint();

@@ -21,8 +21,6 @@ use super::{
 };
 use crate::taxi::credits_text;
 
-const WELL: Color = Color::srgba(0.004, 0.012, 0.026, 0.92);
-const GREEN: Color = Color::srgb(0.41, 0.85, 0.56);
 const DIM: f32 = 0.45;
 const ICON: f32 = 50.0;
 
@@ -169,7 +167,8 @@ impl View<'_> {
         let mut h = Print(Default::default());
         let s = self.state;
         let fonts = self.font.is_some() && self.bold.is_some();
-        let _ = write!(h, "{win:?}{}{fonts}", self.scale);
+        let widgets = self.widgets.as_ref().map(|w| w.row_sweep.id());
+        let _ = write!(h, "{win:?}{}{fonts}{widgets:?}", self.scale);
         match win {
             Win::Escape => {}
             Win::Abilities => {
@@ -232,6 +231,7 @@ impl View<'_> {
             BackgroundColor(ui_theme::PANEL_BG),
             ui_theme::panel_gradient(),
             BorderColor::all(ui_theme::BORDER_PANEL),
+            ui_theme::muted_cyan_glow(),
         ));
     }
 
@@ -260,13 +260,18 @@ impl View<'_> {
             made.insert((
                 Rim(border),
                 ui_theme::button_gradient(ButtonKind::Secondary),
+                ui_theme::cyan_glow(),
             ));
         }
         made.with_children(|b| {
             b.spawn((
                 Text::new(label),
-                ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
+                ui_theme::text_font(
+                    self.font.as_ref(),
+                    ui_theme::font_size_clamped(14.0) * self.scale,
+                ),
                 TextColor(tone),
+                ui_theme::text_shadow(),
                 TextLayout::no_wrap(),
                 LetterSpacing::Px(1.0 * self.scale),
             ));
@@ -290,11 +295,19 @@ impl View<'_> {
         if on {
             made.insert(Rim(border));
         }
+        to.spawn((
+            Node {
+                border: UiRect::left(Val::Px(1.0)),
+                ..self.place(x + w - 26.0, y + 1.0, 25.0, 26.0)
+            },
+            BackgroundColor(ui_theme::PANEL_BG),
+            BorderColor::all(border),
+        ));
         let tone = ui_theme::TEXT_HEADER_CYAN.with_alpha(if on { 1.0 } else { DIM });
         let mid = y + 14.0;
         self.write(
             to,
-            (x + 10.0, mid, w - 34.0),
+            (x + 10.0, mid, w - 40.0),
             Left,
             label,
             14.0,
@@ -306,7 +319,7 @@ impl View<'_> {
             let wide = 10.0 - 4.0 * n as f32;
             to.spawn((
                 self.place(
-                    x + w - 16.0 - wide * 0.5,
+                    x + w - 13.5 - wide * 0.5,
                     mid - 3.0 + 2.0 * n as f32,
                     wide,
                     2.0,
@@ -321,11 +334,12 @@ impl View<'_> {
         to: &mut Parent,
         (x, y, w): (f32, f32, f32),
         entries: impl Iterator<Item = (String, Part)>,
+        chosen: usize,
     ) {
         for (n, (label, part)) in entries.enumerate() {
             let y = y + 28.0 + 26.0 * n as f32;
             let on = !matches!(part.1, Act::Missing(_));
-            to.spawn((
+            let mut row = to.spawn((
                 part,
                 Rim(ui_theme::BORDER_PANEL),
                 Node {
@@ -335,6 +349,12 @@ impl View<'_> {
                 BackgroundColor(ui_theme::INPUT_BG.with_alpha(1.0)),
                 BorderColor::all(ui_theme::BORDER_PANEL),
             ));
+            if n == chosen {
+                row.insert(ui_theme::selected_row_gradient())
+                    .with_children(|r| {
+                        ui_theme::overlay_material(r, self.widgets.as_ref().map(|w| &w.row_sweep));
+                    });
+            }
             let tone = ui_theme::TEXT_PRIMARY.with_alpha(if on { 1.0 } else { DIM });
             self.write(
                 to,
@@ -364,7 +384,7 @@ impl View<'_> {
                 border_radius: ui_theme::radius(3.0),
                 ..self.place(x, y, ICON, ICON)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ring),
         ))
         .with_children(|s| {
@@ -402,7 +422,7 @@ impl View<'_> {
                 border_radius: BorderRadius::MAX,
                 ..self.place(x, y, 14.0, h)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ui_theme::BORDER_PANEL),
         ))
         .with_children(|t| {
@@ -417,6 +437,7 @@ impl View<'_> {
                     ..default()
                 },
                 BackgroundColor(ui_theme::TEXT_HEADER_CYAN),
+                ui_theme::scrollbar_thumb_gradient(),
             ));
         });
     }
@@ -449,6 +470,7 @@ impl View<'_> {
                 Text::new(credits_text(n)),
                 ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
                 TextColor(on),
+                ui_theme::text_shadow(),
                 TextLayout::no_wrap(),
             ));
         });
@@ -579,7 +601,7 @@ impl View<'_> {
             let others = OTHER_GROUPS
                 .into_iter()
                 .map(|g| (g.to_string(), Part(WIN, Act::Missing(g))));
-            self.pulled(to, group, own.chain(others));
+            self.pulled(to, group, own.chain(others), 0);
         }
     }
 
@@ -639,9 +661,12 @@ impl View<'_> {
                 border_radius: ui_theme::radius(3.0),
                 ..self.place(126.0, y + 3.0, 20.0, 20.0)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ui_theme::BORDER_SUBTLE),
-        ));
+        ))
+        .with_children(|c| {
+            ui_theme::overlay_material(c, self.widgets.as_ref().map(|w| &w.checkbox_off));
+        });
         let faint = ui_theme::TEXT_HEADER_CYAN.with_alpha(DIM);
         self.text(to, 152.0, y + 13.0, "Guild Repair Funds", 14.0, faint);
         let junk = has_junk(self.inventory);
@@ -654,23 +679,29 @@ impl View<'_> {
                 border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                 ..self.place(378.0, at::VENDOR_MONEY, 160.0, 26.0)
             },
-            BackgroundColor(WELL),
+            BackgroundColor(ui_theme::WELL),
             BorderColor::all(ui_theme::BORDER_PANEL),
         ));
         let mid = at::VENDOR_MONEY + 13.0;
-        self.credits(to, (530.0, mid, 146.0), true, self.credits, GREEN);
+        self.credits(
+            to,
+            (530.0, mid, 146.0),
+            true,
+            self.credits,
+            ui_theme::TEXT_MONEY,
+        );
 
         let list = match s.pull {
-            Some(Pull::Filter) => Some((filter, &FILTERS[..], Pull::Filter)),
-            Some(Pull::Sort) => Some((sort, &SORTS[..], Pull::Sort)),
+            Some(Pull::Filter) => Some((filter, &FILTERS[..], Pull::Filter, s.filter)),
+            Some(Pull::Sort) => Some((sort, &SORTS[..], Pull::Sort, s.sort)),
             _ => None,
         };
-        if let Some((place, labels, pull)) = list {
+        if let Some((place, labels, pull, chosen)) = list {
             let entries = labels
                 .iter()
                 .enumerate()
                 .map(|(n, l)| (l.to_string(), Part(WIN, Act::Pick(pull, n))));
-            self.pulled(to, place, entries);
+            self.pulled(to, place, entries, chosen);
         }
     }
 
@@ -683,7 +714,19 @@ impl View<'_> {
         on: bool,
     ) {
         let open = self.state.page == page;
-        let (bg, border, tone) = ui_theme::pill_colors(open);
+        let (bg, border, tone) = if open {
+            (
+                ui_theme::PILL_ACTIVE_BG,
+                ui_theme::BORDER_ACCENT,
+                ui_theme::TEXT_PRIMARY,
+            )
+        } else {
+            (
+                ui_theme::PILL_BG,
+                ui_theme::BORDER_SUBTLE,
+                ui_theme::TEXT_MUTED,
+            )
+        };
         let act = if on { Act::Page(page) } else { Act::Block };
         let mut made = to.spawn((
             Part(Win::Vendor, act),
@@ -698,18 +741,24 @@ impl View<'_> {
             BorderColor::all(border),
         ));
         if open {
-            made.insert(ui_theme::pill_active_gradient());
+            made.insert((ui_theme::pill_active_gradient(), ui_theme::cyan_glow()));
         }
         if on {
             made.insert(Rim(border));
         }
         made.with_children(|b| {
-            b.spawn((
+            let mut text = b.spawn((
                 Text::new(label),
-                ui_theme::text_font(self.font.as_ref(), 14.0 * self.scale),
+                ui_theme::text_font(
+                    self.font.as_ref(),
+                    ui_theme::font_size_clamped(14.0) * self.scale,
+                ),
                 TextColor(tone.with_alpha(if on { 1.0 } else { DIM })),
                 TextLayout::no_wrap(),
             ));
+            if open {
+                text.insert(ui_theme::text_shadow());
+            }
         });
     }
 
@@ -719,22 +768,33 @@ impl View<'_> {
         let back = self.state.page == Page::Buyback;
         let (icon, card) = if back { (458.0, 6.0) } else { (6.0, 62.0) };
         let act = row.map_or(Act::Block, |r| r.act);
+        // The shader draws a full row's fill, outline and cut corner.
+        let notched = self.widgets.as_ref().filter(|_| row.is_some());
+        let (border, bg) = if notched.is_some() {
+            (0.0, Color::NONE)
+        } else {
+            let alpha = if row.is_some() { 0.88 } else { 0.4 };
+            (1.0, ui_theme::ROW_BG.with_alpha(alpha))
+        };
         let mut made = to.spawn((
             Part(WIN, act),
             Node {
-                border: UiRect::all(Val::Px(1.0)),
+                border: UiRect::all(Val::Px(border)),
                 border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
                 ..self.place(card, y, 448.0, 54.0)
             },
-            BackgroundColor(ui_theme::ROW_BG.with_alpha(if row.is_some() { 0.88 } else { 0.4 })),
+            BackgroundColor(bg),
             BorderColor::all(ui_theme::BORDER_PANEL),
         ));
+        if let Some(w) = notched {
+            made.insert(MaterialNode(w.card_notched.clone()));
+        }
         let Some(row) = row else { return };
         made.insert(Rim(ui_theme::BORDER_PANEL));
         let tone = quality_colour(row.quality);
         self.icon(to, (icon, y + 2.0), &row.icon, tone, 1.0, Part(WIN, act));
         let price = if row.affordable {
-            GREEN
+            ui_theme::TEXT_MONEY
         } else {
             ui_theme::TEXT_DANGER
         };

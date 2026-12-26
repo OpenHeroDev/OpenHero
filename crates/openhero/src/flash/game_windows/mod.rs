@@ -423,7 +423,16 @@ pub(crate) struct Nodes<'w, 's> {
             &'static Part,
         ),
     >,
-    rims: Query<'w, 's, (Entity, &'static Rim, &'static mut BorderColor)>,
+    rims: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Rim,
+            &'static mut BorderColor,
+            Option<&'static mut MaterialNode<ui_theme::SwtorWidgetMaterial>>,
+        ),
+    >,
 }
 
 /// What the player's hands do this frame.
@@ -446,6 +455,7 @@ pub(crate) struct Facts<'w> {
     ui_scale: Res<'w, UiScale>,
     font: Option<Res<'w, super::GameUiFont>>,
     bold: Option<Res<'w, super::render::GameUiFontBold>>,
+    widgets: Option<Res<'w, super::ui_theme::SwtorWidgetHandles>>,
 }
 
 /// Keeps the vendor window and the trade with the vendor in step: the trade
@@ -589,13 +599,17 @@ pub(super) fn update(
         .max_by_key(|(_, _, _, stack, _)| stack.0)
         .map(|(entity, _, _, _, part)| (entity, *part));
     let hot = hovered.map(|h| h.1.1);
-    for (entity, rim, mut border) in &mut nodes.rims {
+    for (entity, rim, mut border, card) in &mut nodes.rims {
         let lit = hovered.is_some_and(|h| h.0 == entity) && state.drag.is_none();
         border.set_if_neq(BorderColor::all(if lit {
             ui_theme::BORDER_HOVER
         } else {
             rim.0
         }));
+        // A row the shader outlines has no border of its own to light.
+        if let (Some(mut card), Some(w)) = (card, facts.widgets.as_deref()) {
+            card.set_if_neq(MaterialNode(w.card(lit).clone()));
+        }
     }
 
     let left = MouseButton::Left;
@@ -733,6 +747,7 @@ pub(super) fn update(
         scale,
         font: facts.font.as_deref().and_then(|f| f.0.clone()),
         bold: facts.bold.as_deref().and_then(|f| f.0.clone()),
+        widgets: facts.widgets.as_deref().cloned(),
         ..default()
     };
     let mut drawn = Vec::new();

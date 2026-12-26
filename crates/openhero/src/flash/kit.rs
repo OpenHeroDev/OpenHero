@@ -55,7 +55,7 @@ pub(super) fn place_tip(node: &mut Node, mouse: Vec2, screen: Vec2) {
     (node.left, node.right, node.top, node.bottom) = (left, right, top, bottom);
 }
 
-/// How a window's design units become pixels, and its fonts.
+/// How a window's design units become pixels, its fonts, and widget shader handles.
 #[derive(Clone, Default)]
 pub(super) struct Paint {
     pub scale: f32,
@@ -65,6 +65,7 @@ pub(super) struct Paint {
     pub top: f32,
     pub font: Option<Handle<Font>>,
     pub bold: Option<Handle<Font>>,
+    pub widgets: Option<ui_theme::SwtorWidgetHandles>,
 }
 
 impl Paint {
@@ -109,10 +110,12 @@ impl Paint {
         })
         .with_children(|b| {
             let font = if bold { &self.bold } else { &self.font };
+            let px = ui_theme::font_size_clamped(size) * self.scale;
             b.spawn((
                 Text::new(text),
-                ui_theme::text_font(font.as_ref().or(self.font.as_ref()), size * self.scale),
+                ui_theme::text_font(font.as_ref().or(self.font.as_ref()), px),
                 TextColor(tone),
+                ui_theme::text_shadow(),
                 TextLayout::no_wrap(),
             ));
         });
@@ -182,21 +185,30 @@ impl Paint {
             .spawn((
                 mark,
                 node,
-                BackgroundColor(ui_theme::INPUT_BG),
+                BackgroundColor(ui_theme::INPUT_BG.with_alpha(0.96)),
                 BorderColor::all(ui_theme::BORDER_ACCENT),
+                ui_theme::cyan_glow(),
                 GlobalZIndex(31),
             ))
             .with_children(|t| {
                 t.spawn((
                     Text::new(tip.title.as_str()),
-                    ui_theme::text_font(self.font.as_ref(), 15.0 * self.scale),
+                    ui_theme::text_font(
+                        self.font.as_ref(),
+                        ui_theme::font_size_clamped(16.0) * self.scale,
+                    ),
                     TextColor(tip.colour),
+                    ui_theme::text_shadow(),
                 ));
                 for (line, tone) in &tip.lines {
                     t.spawn((
                         Text::new(line.as_str()),
-                        ui_theme::text_font(self.font.as_ref(), 12.5 * self.scale),
+                        ui_theme::text_font(
+                            self.font.as_ref(),
+                            ui_theme::font_size_clamped(14.0) * self.scale,
+                        ),
                         TextColor(*tone),
+                        ui_theme::text_shadow(),
                     ));
                 }
             })
