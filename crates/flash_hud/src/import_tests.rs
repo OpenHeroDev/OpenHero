@@ -250,6 +250,7 @@ fn draw_icons(
     files: [&'static str; 2],
     provide: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> Option<(ruffle_core::shared_art::ArtStats, [[u8; 3]; 2])> {
+    let _turn = crate::redraw_tests::gpu_turn();
     let (renderer, _) = crate::build_renderer(SIDE, SIDE, None, "test")
         .inspect_err(|error| eprintln!("not tested: {error}"))
         .ok()?;
