@@ -98,54 +98,92 @@ pub fn parse_image_address(address: &str) -> Option<(String, Option<(u32, u32)>)
     Some((parsed.path, parsed.explicit_size))
 }
 
-/// Scale a picture to `width` by `height` with bilinear filtering. Colour
-/// is weighted by alpha, so a transparent edge does not bleed dark.
+/// Which texels of a row (or column) of `from` make up each of `to` pixels, and
+/// how much of each: the first one, and the weights from there on, which add up
+/// to one.
+fn filter_weights(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
+    let ratio = from as f32 / to as f32;
+    // Enlarging takes the two texels around the pixel. Shrinking takes all the
+    // pixel covers, with a Catmull-Rom curve, which keeps edges crisp.
+    let shrinking = ratio > 1.0;
+    let (reach, stretch) = if shrinking {
+        (2.0 * ratio, ratio)
+    } else {
+        (1.0, 1.0)
+    };
+    let curve = |x: f32| {
+        let x = (x / stretch).abs();
+        match x {
+            _ if !shrinking => (1.0 - x).max(0.0),
+            _ if x < 1.0 => (1.5 * x - 2.5) * x * x + 1.0,
+            _ if x < 2.0 => ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0,
+            _ => 0.0,
+        }
+    };
+    (0..to)
+        .map(|pixel| {
+            let centre = (pixel as f32 + 0.5) * ratio - 0.5;
+            let first = (centre - reach).ceil().max(0.0) as usize;
+            let last = ((centre + reach).floor() as usize).min(from - 1);
+            let mut weights: Vec<_> = (first..=last).map(|t| curve(t as f32 - centre)).collect();
+            let sum: f32 = weights.iter().sum();
+            weights.iter_mut().for_each(|w| *w /= sum);
+            (first, weights)
+        })
+        .collect()
+}
+
+/// Scale a picture to `width` by `height`. Colour is weighted by alpha, so a
+/// transparent edge does not bleed dark.
 pub fn resize(image: &Image, width: u32, height: u32) -> Image {
     let (sw, sh) = (image.width as usize, image.height as usize);
-    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let (dw, dh) = (width as usize, height as usize);
     if sw == 0 || sh == 0 {
         return Image {
             width,
             height,
-            rgba,
+            rgba: vec![0; dw * dh * 4],
         };
     }
-    let texel = |x: usize, y: usize| -> [f32; 4] {
-        let i = (y * sw + x) * 4;
-        let a = f32::from(image.rgba[i + 3]) / 255.0;
-        [
-            f32::from(image.rgba[i]) * a,
-            f32::from(image.rgba[i + 1]) * a,
-            f32::from(image.rgba[i + 2]) * a,
-            a,
-        ]
-    };
-    for y in 0..height as usize {
-        let fy = ((y as f32 + 0.5) * sh as f32 / height as f32 - 0.5).clamp(0.0, (sh - 1) as f32);
-        let (y0, ty) = (fy.floor() as usize, fy.fract());
-        let y1 = (y0 + 1).min(sh - 1);
-        for x in 0..width as usize {
-            let fx =
-                ((x as f32 + 0.5) * sw as f32 / width as f32 - 0.5).clamp(0.0, (sw - 1) as f32);
-            let (x0, tx) = (fx.floor() as usize, fx.fract());
-            let x1 = (x0 + 1).min(sw - 1);
-            let (a, b, c, d) = (texel(x0, y0), texel(x1, y0), texel(x0, y1), texel(x1, y1));
-            let mut out = [0f32; 4];
+    let texels: Vec<[f32; 4]> = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| {
+            let a = f32::from(a) / 255.0;
+            [f32::from(r) * a, f32::from(g) * a, f32::from(b) * a, a]
+        })
+        .collect();
+    let blend = |weights: &[f32], texel: &dyn Fn(usize) -> [f32; 4]| {
+        let mut sum = [0f32; 4];
+        for (i, weight) in weights.iter().enumerate() {
+            let texel = texel(i);
             for k in 0..4 {
-                let top = a[k] + (b[k] - a[k]) * tx;
-                let bottom = c[k] + (d[k] - c[k]) * tx;
-                out[k] = top + (bottom - top) * ty;
+                sum[k] += texel[k] * weight;
             }
-            let o = (y * width as usize + x) * 4;
-            let alpha = out[3];
-            for k in 0..3 {
-                rgba[o + k] = if alpha > 0.0 {
-                    (out[k] / alpha).round().clamp(0.0, 255.0) as u8
-                } else {
-                    0
-                };
+        }
+        sum
+    };
+
+    let columns = filter_weights(sw, dw);
+    let mut narrowed = Vec::with_capacity(dw * sh);
+    for row in texels.chunks_exact(sw) {
+        for (first, weights) in &columns {
+            narrowed.push(blend(weights, &|i| row[first + i]));
+        }
+    }
+    let mut rgba = Vec::with_capacity(dw * dh * 4);
+    for (first, weights) in filter_weights(sh, dh) {
+        for x in 0..dw {
+            let [r, g, b, a] = blend(&weights, &|i| narrowed[(first + i) * dw + x]);
+            // The curve dips below zero, so a sum can end up out of range.
+            if a <= 0.0 {
+                rgba.extend([0; 4]);
+                continue;
             }
-            rgba[o + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            let byte = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+            rgba.extend([byte(r / a), byte(g / a), byte(b / a), byte(a * 255.0)]);
         }
     }
     Image {
@@ -153,6 +191,14 @@ pub fn resize(image: &Image, width: u32, height: u32) -> Image {
         height,
         rgba,
     }
+}
+
+/// The size to keep more of a picture's own pixels at, for when it is drawn
+/// larger than the size it was `asked` for: at most twice that, so that drawing
+/// it needs no better filter. `None` when it has no more pixels.
+pub(crate) fn detail_size(own: (u32, u32), asked: (u32, u32)) -> Option<(u32, u32)> {
+    let size = (own.0.min(asked.0 * 2), own.1.min(asked.1 * 2));
+    (size.0 >= asked.0 && size.1 >= asked.1 && size != asked).then_some(size)
 }
 
 /// Decode a `.dds`, `.tga`, or `.pvr` texture into RGBA8 [`Image`] pixels.
@@ -607,5 +653,51 @@ mod image_tests {
                 .iter()
                 .all(|p| *p == [10, 20, 30, 255])
         );
+    }
+
+    /// Black and white columns, two of each, at a third of their size. Taking
+    /// only the four nearest texels gave some pixels all white, others black.
+    #[test]
+    fn shrinking_counts_every_texel() {
+        let row: Vec<u8> = (0..48)
+            .flat_map(|x| if x % 4 < 2 { [0, 0, 0, 255] } else { [255; 4] })
+            .collect();
+        let image = Image {
+            width: 48,
+            height: 48,
+            rgba: row.repeat(48),
+        };
+        let out = resize(&image, 6, 6);
+        for pixel in out.rgba.as_chunks::<4>().0 {
+            assert!((90..=165).contains(&pixel[0]), "{pixel:?}");
+            assert_eq!(pixel[3], 255);
+        }
+    }
+
+    #[test]
+    fn shrinking_does_not_darken_a_transparent_edge() {
+        // Left half white, right half clear with black behind it.
+        let row: Vec<u8> = (0..16)
+            .flat_map(|x| if x < 7 { [255; 4] } else { [0; 4] })
+            .collect();
+        let image = Image {
+            width: 16,
+            height: 16,
+            rgba: row.repeat(16),
+        };
+        let out = resize(&image, 5, 5);
+        for pixel in out.rgba.as_chunks::<4>().0 {
+            assert!(pixel[3] == 0 || pixel[0] == 255, "{pixel:?}");
+        }
+        assert_eq!(out.rgba[3], 255);
+        assert_eq!(out.rgba[4 * 4 + 3], 0);
+    }
+
+    #[test]
+    fn detail_is_kept_up_to_twice_the_size() {
+        assert_eq!(detail_size((128, 128), (52, 52)), Some((104, 104)));
+        assert_eq!(detail_size((64, 64), (52, 52)), Some((64, 64)));
+        assert_eq!(detail_size((52, 52), (52, 52)), None);
+        assert_eq!(detail_size((40, 128), (52, 52)), None);
     }
 }

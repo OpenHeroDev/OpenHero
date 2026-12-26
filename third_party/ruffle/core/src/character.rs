@@ -1,4 +1,5 @@
 use std::cell::OnceCell;
+use std::rc::Rc;
 
 use crate::backend::audio::SoundHandle;
 use crate::binary_data::BinaryData;
@@ -6,6 +7,7 @@ use crate::display_object::{
     Avm1Button, Avm2Button, BitmapClass, EditText, Graphic, MorphShape, MovieClip, Text, Video,
 };
 use crate::font::Font;
+use crate::shared_art::SharedArt;
 use crate::tag_utils::SwfSlice;
 use gc_arena::barrier::unlock;
 use gc_arena::lock::Lock;
@@ -13,7 +15,7 @@ use gc_arena::{Collect, Gc, Mutation};
 use ruffle_render::backend::RenderBackend;
 use ruffle_render::bitmap::{Bitmap as RenderBitmap, BitmapHandle, BitmapSize};
 use ruffle_render::error::Error as RenderError;
-use swf::DefineBitsLossless;
+use swf::{CharacterId, DefineBitsLossless};
 
 #[derive(Copy, Clone, Collect, Debug)]
 #[collect(no_drop)]
@@ -40,16 +42,21 @@ pub struct BitmapCharacter<'gc> {
     /// A lazily constructed GPU handle, used when performing fills with this bitmap
     #[collect(require_static)]
     handle: OnceCell<BitmapHandle>,
+    /// Where other imports of the same file find that handle, and the ID this
+    /// has in the file. (OpenHero patch.)
+    #[collect(require_static)]
+    shared: Option<(Rc<SharedArt>, CharacterId)>,
     /// The bitmap class set by `SymbolClass` - this is used when we instantaite
     /// a `Bitmap` displayobject.
     avm2_class: Lock<BitmapClass<'gc>>,
 }
 
 impl<'gc> BitmapCharacter<'gc> {
-    pub fn new(compressed: CompressedBitmap) -> Self {
+    pub fn new(compressed: CompressedBitmap, shared: Option<(Rc<SharedArt>, CharacterId)>) -> Self {
         Self {
             compressed,
             handle: OnceCell::default(),
+            shared,
             avm2_class: Lock::new(BitmapClass::NoSubclass),
         }
     }
@@ -74,8 +81,19 @@ impl<'gc> BitmapCharacter<'gc> {
         if let Some(handle) = self.handle.get() {
             return Ok(handle.clone());
         }
-        let decoded = self.compressed.decode()?;
-        let new_handle = backend.register_bitmap(decoded)?;
+        let size = self.compressed.size();
+        let bytes = u64::from(size.width) * u64::from(size.height) * 4;
+        let new_handle = match &self.shared {
+            Some((art, id)) => match art.picture(*id, bytes) {
+                Some(handle) => handle,
+                None => {
+                    let handle = backend.register_bitmap(self.compressed.decode()?)?;
+                    art.add_picture(*id, &handle);
+                    handle
+                }
+            },
+            None => backend.register_bitmap(self.compressed.decode()?)?,
+        };
         // FIXME - do we ever want to release this handle, to avoid taking up GPU memory?
         self.handle.set(new_handle.clone()).unwrap();
         Ok(new_handle)

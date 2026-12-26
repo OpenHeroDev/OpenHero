@@ -98,6 +98,9 @@ fn evaluate_gateway_eligibility(
 #[derive(Default)]
 pub struct Triggers {
     area: String,
+    /// Which loading of an area these were read for: a flashpoint started
+    /// over loads the same area again.
+    generation: u32,
     volumes: Vec<(Trigger, Script)>,
     /// The volumes the player stands in.
     inside: HashSet<usize>,
@@ -420,6 +423,7 @@ pub fn walk_into_triggers(
     catalog: Option<Res<viewer::SharedCatalog>>,
     phase_state: Option<Res<openhero_state::phases::PhaseState>>,
     phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
+    generation: Option<Res<openhero_state::AreaGeneration>>,
     mut state: Local<Triggers>,
     mut frame: Local<u32>,
 ) {
@@ -431,7 +435,8 @@ pub fn walk_into_triggers(
     let (Some(parsed), Some(install), Some(catalog)) = (parsed, install, catalog) else {
         return;
     };
-    if state.area != parsed.0.area_id {
+    let generation = generation.map_or(0, |g| g.0);
+    if state.area != parsed.0.area_id || state.generation != generation {
         let mut volumes = vec![];
         for t in hydra::area_triggers(&parsed.0) {
             let Ok(fields) = catalog.0.fields_by_name(&install.0, &t.script) else {
@@ -519,6 +524,7 @@ pub fn walk_into_triggers(
         );
         *state = Triggers {
             area: parsed.0.area_id.clone(),
+            generation,
             volumes,
             gateways,
             last_phase_epoch: u64::MAX,

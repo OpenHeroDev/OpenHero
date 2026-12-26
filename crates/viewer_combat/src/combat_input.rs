@@ -1793,6 +1793,9 @@ pub enum EncounterKey {
 #[derive(Default)]
 pub struct CombatHydraState {
     area: String,
+    /// Which loading of the area this is for: a flashpoint started over
+    /// loads the same area again, with its encounters not yet cleared.
+    generation: u32,
     spawned_units: std::collections::HashSet<EntityId>,
     engaged_units: std::collections::HashSet<EntityId>,
     engaged_encounters: std::collections::HashSet<EncounterKey>,
@@ -4153,12 +4156,21 @@ impl sim::route::Routes for CollisionRoutes {
     }
 }
 
+/// A capsule's feet as the sim keeps a unit's place: whole centimetres.
+fn area_place(feet: fmt_swtor::math::V3) -> [i32; 3] {
+    viewer::from_bevy(area_to_bevy(feet)).map(|x| x.round() as i32)
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     mut game: ResMut<Game>,
     mut walk: ResMut<Walk>,
-    (time, area_play): (Res<Time<Fixed>>, Option<Res<AreaPlay>>),
+    (time, area_play, generation): (
+        Res<Time<Fixed>>,
+        Option<Res<AreaPlay>>,
+        Option<Res<openhero_state::AreaGeneration>>,
+    ),
     keys: Res<ButtonInput<KeyCode>>,
     (pending, pending_npcs, pending_enemies, door_colliders, unlock_scripts): (
         Option<Res<PendingAreaBuild>>,
@@ -4214,9 +4226,12 @@ pub fn step(
     }
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     set_current_area_id(area_id);
-    if hydra_state.area != area_id {
+    let generation = generation.map_or(0, |g| g.0);
+    if hydra_state.area != area_id || hydra_state.generation != generation {
+        gathering.respawns.clear();
         *hydra_state = CombatHydraState {
             area: area_id.to_string(),
+            generation,
             ..Default::default()
         };
     }
@@ -4242,6 +4257,19 @@ pub fn step(
     // A defeated player is out of the fight until the way back opens.
     let defeated = g.defeat.is_some();
     let (now, busy) = (g.world.now, busy_until(&g.world));
+    // Lifts and platforms move first, with whoever stands on them, so that
+    // the steps below are only what each one walks.
+    let (player_carried, carried) = walk.advance_platforms(time.delta_secs());
+    if player_carried && let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.position = area_place(walk.motion.feet);
+    }
+    for id in carried {
+        if let Some(foe) = walk.foes.get(&id)
+            && let Some(unit) = g.world.units.iter_mut().find(|u| u.id == id)
+        {
+            unit.position = area_place(foe.motion.feet);
+        }
+    }
     // Where the sim has the player, to hand the area the step it takes.
     let before = g.world.unit(PLAYER).map(|u| u.position);
     // A test script's `tp:` moves the player as a teleport (the capsule
@@ -4457,9 +4485,7 @@ pub fn step(
             if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
                 // Keep all three coordinates (including capsule floor height in
                 // centimetres) in sync so `near_npc` works across decks/stairs.
-                me.position[0] = (walk.motion.feet.x * 100.0).round() as i32;
-                me.position[1] = (-walk.motion.feet.z * 100.0).round() as i32;
-                me.position[2] = (walk.motion.feet.y * 100.0).round() as i32;
+                me.position = area_place(walk.motion.feet);
                 // Abilities that need their user on the ground
                 // (`ablRequiresGroundedCaster`) are refused in the air.
                 me.airborne = !walk.motion.grounded;

@@ -16,6 +16,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::codex::Found;
+
 /// Current on-disk schema version for all save and legacy files.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -126,6 +128,12 @@ pub fn outfits_path(settings_dir: &Path, char_id: &str) -> PathBuf {
 /// Returns `saves/<char_id>/travel.txt` under `settings_dir`.
 pub fn travel_path(settings_dir: &Path, char_id: &str) -> PathBuf {
     char_dir(settings_dir, char_id).join("travel.txt")
+}
+
+/// Returns `saves/<char_id>/codex.txt` under `settings_dir`: the codex
+/// entries the character has found.
+pub fn codex_path(settings_dir: &Path, char_id: &str) -> PathBuf {
+    char_dir(settings_dir, char_id).join("codex.txt")
 }
 
 /// Writes `content` to a temporary file in the same directory as `path` and
@@ -787,8 +795,20 @@ pub fn save_discovered_taxis(
     atomic_write_str(&path, &out)
 }
 
+/// The codex entries the character has found: none without a file yet.
+pub fn load_codex(settings_dir: &Path, char_id: &str) -> Found {
+    std::fs::read_to_string(codex_path(settings_dir, char_id))
+        .map(|text| Found::from_text(&text))
+        .unwrap_or_default()
+}
+
+/// Atomically writes `saves/<char_id>/codex.txt`.
+pub fn save_codex(settings_dir: &Path, char_id: &str, found: &Found) -> std::io::Result<()> {
+    atomic_write_str(&codex_path(settings_dir, char_id), &found.to_text())
+}
+
 /// Per-character files copied into and restored from a manual save slot.
-const SLOT_CHAR_FILES: [&str; 10] = [
+const SLOT_CHAR_FILES: [&str; 11] = [
     "character.txt",
     "character.look",
     "quests.txt",
@@ -796,6 +816,7 @@ const SLOT_CHAR_FILES: [&str; 10] = [
     "saber.txt",
     "outfits.txt",
     "travel.txt",
+    "codex.txt",
     "crafting.txt",
     "mail.txt",
     "companions.txt",
@@ -1794,6 +1815,37 @@ mod tests {
         assert_eq!(listed_after.len(), 1);
         assert_eq!(listed_after[0].label, "Save 2 — Updated");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_slot_keeps_the_codex_as_it_was() {
+        let dir = temp_dir("slot_codex");
+        SaveProfile::new("9", "jedi_knight", "Hero")
+            .save(&dir)
+            .expect("save profile");
+        assert!(load_codex(&dir, "9").is_empty());
+        let mut early = Found::default();
+        early.add("cdx.planets.tython");
+        save_codex(&dir, "9", &early).expect("save codex");
+        let slot = SaveSlotMeta {
+            slot_id: "slot_codex".into(),
+            label: "Codex".into(),
+            saved_at: 1_700_000_000,
+            area_id: "tython".into(),
+            area_name: "Tython".into(),
+            pos: [0.0, 0.0, 0.0],
+            yaw: 0.0,
+            level: 1,
+            xp: 0,
+            credits: DEFAULT_CREDITS,
+        };
+        create_save_slot(&dir, "9", &slot).expect("create slot");
+        let mut later = early.clone();
+        later.add("cdx.planets.coruscant");
+        save_codex(&dir, "9", &later).expect("save codex");
+        restore_save_slot(&dir, "9", "slot_codex").expect("restore slot");
+        assert_eq!(load_codex(&dir, "9"), early);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

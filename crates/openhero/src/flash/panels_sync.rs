@@ -617,46 +617,6 @@ pub(super) struct CachedMapMarkers {
     notes_hash: u64,
 }
 
-type CodexTask = Option<(
-    String,
-    bevy::tasks::Task<(
-        Vec<flash_hud::panels::CodexCategoryEntry>,
-        Vec<flash_hud::panels::CodexEntry>,
-    )>,
-)>;
-
-fn step_codex_task(
-    codex_task: &mut CodexTask,
-    last_codex_area: &mut Option<String>,
-    wanted_area_name: &str,
-    spawn_task: impl FnOnce(
-        &str,
-    ) -> bevy::tasks::Task<(
-        Vec<flash_hud::panels::CodexCategoryEntry>,
-        Vec<flash_hud::panels::CodexEntry>,
-    )>,
-) -> Option<(
-    Vec<flash_hud::panels::CodexCategoryEntry>,
-    Vec<flash_hud::panels::CodexEntry>,
-)> {
-    if last_codex_area.as_deref() == Some(wanted_area_name) {
-        *codex_task = None;
-        return None;
-    }
-    if codex_task
-        .as_ref()
-        .is_some_and(|(area_name, _)| area_name != wanted_area_name)
-    {
-        *codex_task = None;
-    }
-    let (_, task) = codex_task
-        .get_or_insert_with(|| (wanted_area_name.to_string(), spawn_task(wanted_area_name)));
-    let (cats, entries) = bevy::tasks::block_on(bevy::tasks::poll_once(task))?;
-    let (task_area, _) = codex_task.take()?;
-    *last_codex_area = Some(task_area);
-    Some((cats, entries))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn map_markers_input_key(
     area_changed: bool,
@@ -778,7 +738,6 @@ pub(super) struct SyncPanelsLocals {
         flash_hud::game::Image,
         flash_hud::game::Image,
     )>,
-    codex_task: CodexTask,
     marker_cache: CachedMapMarkers,
     last_world_map_page: Option<usize>,
     /// What the played combat style can use, by its key and the character's
@@ -1908,7 +1867,7 @@ pub(super) fn sync_panels(
     }
 
     marks.0.mark("sheet and replay");
-    // 6. Disciplines, Abilities tab data, and Codex data backed by the install's records.
+    // 6. Disciplines, and Abilities tab data backed by the install's records.
     let ability_book_dirty = crate::experience::take_ability_book_dirty();
     if (overlay.last_discipline_loadout != Some(game.menu.gameplay.loadout) || ability_book_dirty)
         && let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref())
@@ -1918,26 +1877,8 @@ pub(super) fn sync_panels(
         let list = panel_data::build_discipline_entries(roster, game.menu.gameplay.loadout_key());
         overlay.thread.set_disciplines(list);
     }
-    if let Some(cat) = catalog.as_deref()
-        && let Some((cats, entries)) = step_codex_task(
-            &mut locals.codex_task,
-            &mut overlay.last_codex_area,
-            wanted_area_name,
-            |area_name| {
-                let cat = cat.0.clone();
-                let area_name = area_name.to_string();
-                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let names = cat.names_starting_with("cdx.");
-                    panel_data::build_codex_from_names(&names, &area_name)
-                })
-            },
-        )
-    {
-        overlay.thread.set_codex(cats, entries);
-        overlay.thread.invoke("onCodexLoaded", Vec::new());
-    }
 
-    marks.0.mark("disciplines and codex");
+    marks.0.mark("disciplines");
     // 7. The area map's and minimap's icons: the area's notes on the page
     // the player is on, the held missions' notes and the NPCs they send
     // the player to (`map_markers`).
@@ -2313,134 +2254,6 @@ mod r4_tests {
         assert_ne!(taxi_bumped, spawner_dead);
     }
 
-    // In the two tests below each task waits until its sender is dropped, so
-    // it cannot finish before the test has looked at it.
-    #[test]
-    fn async_codex_drops_stale_area_task_without_setting_last_area() {
-        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-        let mut task: CodexTask = None;
-        let mut last_area: Option<String> = None;
-
-        // Spawn slow task for AreaA.
-        let (tx_a, rx_a) = std::sync::mpsc::channel::<()>();
-        let out = step_codex_task(&mut task, &mut last_area, "Tython", |area| {
-            let area = area.to_string();
-            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let _ = rx_a.recv();
-                panel_data::build_codex_from_names(&["cdx.locations.tython.gnarls".into()], &area)
-            })
-        });
-        assert!(out.is_none());
-        assert_eq!(last_area, None);
-        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("Tython"));
-
-        // Area changes to Korriban before Tython completes: Tython task is dropped.
-        let (tx_b, rx_b) = std::sync::mpsc::channel::<()>();
-        let out_b = step_codex_task(&mut task, &mut last_area, "Korriban", |area| {
-            let area = area.to_string();
-            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let _ = rx_b.recv();
-                panel_data::build_codex_from_names(
-                    &["cdx.locations.korriban.academy".into()],
-                    &area,
-                )
-            })
-        });
-        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("Korriban"));
-        drop((tx_a, tx_b));
-
-        // Poll until Korriban finishes; only Korriban sets last_codex_area.
-        let mut result = out_b;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while result.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            result = step_codex_task(&mut task, &mut last_area, "Korriban", |_| {
-                unreachable!("should not respawn while matching task runs")
-            });
-        }
-        let (cats, entries) = result.expect("korriban codex completed");
-        assert_eq!(last_area.as_deref(), Some("Korriban"));
-        assert!(!cats.is_empty());
-        assert!(entries.iter().any(|e| e.title == "Academy"));
-    }
-
-    #[test]
-    fn async_codex_rapid_a_to_b_to_a_switch_handles_pending_and_cached_states() {
-        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-
-        // Case 1: last_codex_area starts None; A -> B -> A before completion ends on A.
-        let mut task: CodexTask = None;
-        let mut last_area: Option<String> = None;
-        let (tx_a1, rx_a1) = std::sync::mpsc::channel::<()>();
-        assert!(
-            step_codex_task(&mut task, &mut last_area, "AreaA", |area| {
-                let area = area.to_string();
-                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let _ = rx_a1.recv();
-                    panel_data::build_codex_from_names(&["cdx.locations.a.one".into()], &area)
-                })
-            })
-            .is_none()
-        );
-        let (tx_b, rx_b) = std::sync::mpsc::channel::<()>();
-        assert!(
-            step_codex_task(&mut task, &mut last_area, "AreaB", |area| {
-                let area = area.to_string();
-                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let _ = rx_b.recv();
-                    panel_data::build_codex_from_names(&["cdx.locations.b.one".into()], &area)
-                })
-            })
-            .is_none()
-        );
-        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaB"));
-        let (tx_a2, rx_a2) = std::sync::mpsc::channel::<()>();
-        let out_a2 = step_codex_task(&mut task, &mut last_area, "AreaA", |area| {
-            let area = area.to_string();
-            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let _ = rx_a2.recv();
-                panel_data::build_codex_from_names(&["cdx.locations.a.two".into()], &area)
-            })
-        });
-        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaA"));
-        drop((tx_a1, tx_b, tx_a2));
-
-        let mut res = out_a2;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while res.is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            res = step_codex_task(&mut task, &mut last_area, "AreaA", |_| {
-                unreachable!("matching AreaA task already in flight")
-            });
-        }
-        let (_, entries) = res.expect("AreaA codex completed");
-        assert_eq!(last_area.as_deref(), Some("AreaA"));
-        assert!(entries.iter().any(|e| e.title == "Two"));
-
-        // Case 2: last_codex_area is already Some("AreaA"); A -> B (pending) -> A cancels B without respawning A.
-        let (tx_b2, rx_b2) = std::sync::mpsc::channel::<()>();
-        assert!(
-            step_codex_task(&mut task, &mut last_area, "AreaB", |area| {
-                let area = area.to_string();
-                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let _ = rx_b2.recv();
-                    panel_data::build_codex_from_names(&["cdx.locations.b.two".into()], &area)
-                })
-            })
-            .is_none()
-        );
-        assert_eq!(task.as_ref().map(|(a, _)| a.as_str()), Some("AreaB"));
-        assert!(
-            step_codex_task(&mut task, &mut last_area, "AreaA", |_| {
-                unreachable!("AreaA is already loaded in last_codex_area")
-            })
-            .is_none()
-        );
-        assert!(task.is_none(), "stale AreaB task must be dropped");
-        assert_eq!(last_area.as_deref(), Some("AreaA"));
-        drop(tx_b2);
-    }
-
     #[test]
     fn map_markers_input_key_boundary_quantization_spawner_move_and_area_switch_same_len() {
         let (mut game, mut walk, foe_idx, spawner_idx) = test_game_and_walk();
@@ -2585,7 +2398,7 @@ mod r4_tests {
     }
 
     #[test]
-    fn r4_benchmarks_steady_state_map_markers_codex_collections_and_answers_batch() {
+    fn r4_benchmarks_steady_state_map_markers_collections_and_answers_batch() {
         use swtor_world::map_notes::AreaNote;
         use swtor_world::quests::{Mission, MissionStep, MissionTask, Missions};
 
@@ -2715,17 +2528,7 @@ mod r4_tests {
         let arc_us = t_arc.elapsed().as_secs_f64() * 1e6;
         assert!(std::sync::Arc::ptr_eq(&arc_col, &shared));
 
-        // 3. Codex sync build timing (3,000 cdx.* entries).
-        let cdx_names: Vec<String> = (0..3_000)
-            .map(|i| format!("cdx.locations.tython.entry_{i:04}"))
-            .collect();
-        let t_codex = std::time::Instant::now();
-        let (cats, entries) = panel_data::build_codex_from_names(&cdx_names, "Tython");
-        let codex_us = t_codex.elapsed().as_secs_f64() * 1e6;
-        assert_eq!(cats.len(), 1);
-        assert!(!entries.is_empty());
-
-        // 4. set_answer loop vs set_answers_batch timing (200 entries).
+        // 3. set_answer loop vs set_answers_batch timing (200 entries).
         let t_loop = std::time::Instant::now();
         for i in 0..200 {
             flash_hud::set_answer(&format!("r4BenchKey:{i}"), Value::Number(f64::from(i)));
@@ -2741,7 +2544,7 @@ mod r4_tests {
         );
 
         eprintln!(
-            "R4 benchmarks: map_markers dirty={dirty_us:.1} us steady_gate={steady_us:.2} us | collections clone={clone_us:.1} us arc={arc_us:.3} us | codex_sync(3000)={codex_us:.1} us | answers(200) loop={loop_us:.1} us batch={batch_us:.1} us"
+            "R4 benchmarks: map_markers dirty={dirty_us:.1} us steady_gate={steady_us:.2} us | collections clone={clone_us:.1} us arc={arc_us:.3} us | answers(200) loop={loop_us:.1} us batch={batch_us:.1} us"
         );
     }
 
@@ -2838,15 +2641,5 @@ mod r4_tests {
                 missions.len()
             );
         }
-
-        let t_cdx = std::time::Instant::now();
-        let cdx_names = catalog.names_starting_with("cdx.");
-        let (cats, entries) = panel_data::build_codex_from_names(&cdx_names, "Tython");
-        let cdx_ms = t_cdx.elapsed().as_secs_f64() * 1000.0;
-        assert!(!cats.is_empty() && !entries.is_empty());
-        eprintln!(
-            "live_codex ({} cdx.* names): sync_build={cdx_ms:.3} ms (moved off-thread)",
-            cdx_names.len()
-        );
     }
 }

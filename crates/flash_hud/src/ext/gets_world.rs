@@ -43,7 +43,11 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             for e in entries {
                 if e.category_fqn == want {
                     out.push(Value::Number(f64::from(e.id)));
-                    out.push(Value::String(e.title));
+                    out.push(Value::String(if e.unread {
+                        format!("{} (new)", e.title)
+                    } else {
+                        e.title
+                    }));
                 }
             }
             Value::List(out)
@@ -55,6 +59,9 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
             };
             let (_, entries) = game.codex();
             if let Some(e) = entries.into_iter().find(|e| e.id == want_id) {
+                if e.unread {
+                    crate::panels::note_codex_opened(e.id);
+                }
                 Value::List(vec![
                     Value::String(e.category_fqn),
                     Value::String(e.title),
@@ -78,4 +85,51 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
     };
 
     Some(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::{CodexCategoryEntry, CodexEntry, take_codex_opened};
+
+    #[test]
+    fn a_new_codex_entry_is_marked_until_it_is_opened() {
+        let dir = std::env::temp_dir().join("openhero_gets_world_test_codex");
+        let _ = std::fs::create_dir_all(dir.join("Assets"));
+        let game = GameData::new(tor_vfs::Install::open(&dir).expect("empty test install"));
+        let entry = |id: u32, title: &str, unread: bool| CodexEntry {
+            id,
+            category_fqn: "cdx.planets".into(),
+            title: title.into(),
+            unread,
+            ..CodexEntry::default()
+        };
+        game.set_codex(
+            vec![CodexCategoryEntry {
+                fqn: "cdx.planets".into(),
+                name: "Planets".into(),
+                unlocked: 2,
+                total: 5,
+            }],
+            vec![entry(4, "Tython", true), entry(9, "Coruscant", false)],
+        );
+        assert_eq!(
+            handle(
+                &game,
+                "getsCodexCategoryCodices",
+                &[Value::String("cdx.planets".into())]
+            ),
+            Some(Value::List(vec![
+                Value::Number(4.0),
+                Value::String("Tython (new)".into()),
+                Value::Number(9.0),
+                Value::String("Coruscant".into()),
+            ]))
+        );
+        for id in [4.0, 4.0, 9.0] {
+            let _ = handle(&game, "getsCodexDetails", &[Value::Number(id)]);
+        }
+        assert_eq!(take_codex_opened(), [4]);
+        assert!(take_codex_opened().is_empty());
+    }
 }

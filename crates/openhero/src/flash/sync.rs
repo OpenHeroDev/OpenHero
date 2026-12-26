@@ -1497,16 +1497,7 @@ fn apply_hydra_gui_command(
                 });
             }
         }
-        GuiCommand::GrantCodex { codex } => {
-            overlay
-                .thread
-                .invoke("onCodexEntryUnlocked", vec![Value::String(codex.clone())]);
-            push_banner(
-                overlay,
-                &mut game,
-                &format!("Codex Entry Unlocked: {codex}"),
-            );
-        }
+        GuiCommand::GrantCodex { codex } => super::codex::grant(codex),
         GuiCommand::GrantTitle { title } => {
             overlay
                 .thread
@@ -1519,7 +1510,7 @@ fn apply_hydra_gui_command(
 /// Builds the Flash HUD invokes for a Hydra `Broadcast String` alert:
 /// one `addChatMessage` line in the default chat tab and one centered
 /// `systemMessage` banner via `as.SystemMessage`.
-fn system_message_invokes(text: &str) -> [(&'static str, Vec<Value>); 2] {
+pub(super) fn system_message_invokes(text: &str) -> [(&'static str, Vec<Value>); 2] {
     [
         (
             "addChatMessage",

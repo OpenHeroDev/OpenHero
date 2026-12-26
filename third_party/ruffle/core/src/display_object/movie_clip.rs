@@ -38,6 +38,7 @@ use crate::library::MovieLibrary;
 use crate::limits::ExecutionLimit;
 use crate::loader::LoadManager;
 use crate::loader::{self, ContentType};
+use crate::shared_art::SharedArt;
 use crate::streams::NetStream;
 use crate::string::{AvmString, SwfStrExt as _, WStr, WString};
 use crate::tag_utils::{self, ControlFlow, Error, SwfMovie, SwfMovieData, SwfSlice, SwfStream};
@@ -54,6 +55,7 @@ use smallvec::SmallVec;
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::cmp::max;
 use std::collections::HashMap;
+use std::rc::Rc;
 use swf::extensions::ReadSwfExt;
 use swf::{
     CharacterId, ClipEventFlag, DefineBitsLossless, FrameLabelData, Point, Rectangle, TagCode,
@@ -837,11 +839,16 @@ impl<'gc> MovieClip<'gc> {
                 self.finish_importing();
                 return Ok(true);
             }
-            if let Ok(body) =
-                crate::backend::navigator::read_local_file_with(context.navigator, &path)
+            let nested = context.library.is_nested_import();
+            let started = web_time::Instant::now();
+            let body = crate::backend::navigator::read_local_file_with(context.navigator, &path);
+            let imports = context.library.import_cache_mut();
+            imports.stats_mut().reading += started.elapsed();
+            // Each import is a movie of its own, but those of one file share
+            // its unpacked bytes.
+            if let Ok(body) = body
                 && matches!(ContentType::sniff(&body), ContentType::Swf)
-                && let Ok(data) =
-                    SwfMovieData::from_data(&body, url.to_string(), Some(url.to_string()), None)
+                && let Ok((data, art)) = imports.movie(&url_key, body, url.to_string())
             {
                 tracing::info!("Importing local movie at once: {}", url);
                 let movie = SwfMovie::new(context.gc(), data);
@@ -854,7 +861,10 @@ impl<'gc> MovieClip<'gc> {
                     .register_imported_movie(movie);
                 let clip = MovieClip::new_import_assets(context, movie, self);
                 clip.set_cur_preload_frame(0);
-                context.library.library_for_movie_mut(clip.movie());
+                context
+                    .library
+                    .library_for_movie_mut(clip.movie())
+                    .set_shared_art(art);
                 let mut execution_limit = ExecutionLimit::none();
                 // Each nested import ends a preload pass, so run passes until the
                 // imported movie reaches its end or stalls on an async import.
@@ -871,6 +881,33 @@ impl<'gc> MovieClip<'gc> {
                     .library_for_movie_mut(self.movie())
                     .clear_imports();
                 self.finish_importing();
+                // The time of an import inside another is in the outer one's.
+                if !nested {
+                    let stats = context.library.import_cache_mut().stats_mut();
+                    stats.total += started.elapsed();
+                    let ms = |t: web_time::Duration| t.as_secs_f64() * 1000.0;
+                    tracing::info!(
+                        "Imports so far: {} in {:.1} ms (reading {:.1} ms, unpacking {:.1} ms); \
+                         {} reused {:.1} MB already unpacked, which saved about {:.1} ms",
+                        stats.imports,
+                        ms(stats.total),
+                        ms(stats.reading),
+                        ms(stats.unpacking),
+                        stats.reused,
+                        stats.reused_bytes as f64 / 1e6,
+                        ms(stats.unpacking_saved),
+                    );
+                    let art = context.library.import_cache().art_stats();
+                    tracing::info!(
+                        "Imported art drawn so far: {} pictures prepared and {} shared \
+                         ({:.1} MB); {} shapes prepared and {} shared",
+                        art.pictures,
+                        art.pictures_reused,
+                        art.picture_bytes_reused as f64 / 1e6,
+                        art.shapes,
+                        art.shapes_reused,
+                    );
+                }
                 return Ok(true);
             }
             context.library.end_import(&url_key);
@@ -3598,16 +3635,20 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         version: u8,
     ) -> Result<(), Error> {
         let define_bits_lossless = reader.read_define_bits_lossless(version)?;
+        let shared = self.shared_art(context, define_bits_lossless.id);
         let bitmap = Gc::new(
             context.gc(),
-            BitmapCharacter::new(CompressedBitmap::Lossless(DefineBitsLossless {
-                id: define_bits_lossless.id,
-                format: define_bits_lossless.format,
-                width: define_bits_lossless.width,
-                height: define_bits_lossless.height,
-                version: define_bits_lossless.version,
-                data: self.swf_data.to_subslice(define_bits_lossless.data),
-            })),
+            BitmapCharacter::new(
+                CompressedBitmap::Lossless(DefineBitsLossless {
+                    id: define_bits_lossless.id,
+                    format: define_bits_lossless.format,
+                    width: define_bits_lossless.width,
+                    height: define_bits_lossless.height,
+                    version: define_bits_lossless.version,
+                    data: self.swf_data.to_subslice(define_bits_lossless.data),
+                }),
+                shared,
+            ),
         );
         self.library_mut(context)
             .register_character(define_bits_lossless.id, Character::Bitmap(bitmap));
@@ -3722,11 +3763,12 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         reader: &mut SwfStream<'a>,
     ) -> Result<(), Error> {
         let mc = context.gc();
-        let library = self.library_mut(context);
         let (id, jpeg_data) = reader.read_define_bits()?;
+        let shared = self.shared_art(context, id);
+        let library = self.library_mut(context);
         let jpeg_data = self.swf_data.to_subslice(jpeg_data);
         let compressed = CompressedBitmap::from_jpeg(jpeg_data, None, library.jpeg_tables())?;
-        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed)));
+        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed, shared)));
         library.register_character(id, bitmap);
         Ok(())
     }
@@ -3740,8 +3782,9 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let (id, jpeg_data) = reader.read_define_bits_jpeg_2()?;
         let jpeg_data = self.swf_data.to_subslice(jpeg_data);
         let compressed = CompressedBitmap::from_jpeg(jpeg_data, None, None)?;
+        let shared = self.shared_art(context, id);
         let mc = context.gc();
-        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed)));
+        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed, shared)));
         self.library_mut(context).register_character(id, bitmap);
         Ok(())
     }
@@ -3757,8 +3800,9 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         let jpeg_data = self.swf_data.to_subslice(jpeg.data);
         let alpha_data = self.swf_data.to_subslice(jpeg.alpha_data);
         let compressed = CompressedBitmap::from_jpeg(jpeg_data, Some(alpha_data), None)?;
+        let shared = self.shared_art(context, jpeg.id);
         let mc = context.gc();
-        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed)));
+        let bitmap = Character::Bitmap(Gc::new(mc, BitmapCharacter::new(compressed, shared)));
         self.library_mut(context)
             .register_character(jpeg.id, bitmap);
         Ok(())
@@ -4118,11 +4162,12 @@ impl<'gc, 'a> MovieClipShared<'gc> {
             })
             .collect::<HashMap<AvmString<'gc>, (CharacterId, Character<'gc>)>>();
 
-        let self_library = self.library_mut(context);
+        let movie = self.movie();
         for (name, (id, character)) in exported_from_importer {
-            if self_library.character_by_id(id).is_none() {
-                self_library.register_character(id, character);
-                self_library.register_export(id, name);
+            let library = context.library.library_for_movie_mut(movie);
+            if library.character_by_id(id).is_none() {
+                library.register_character(id, character);
+                context.library.register_export(movie, id, name);
             }
         }
     }
@@ -4144,8 +4189,8 @@ impl<'gc, 'a> MovieClipShared<'gc> {
         movie: SwfMovie<'gc>,
     ) {
         let mc = context.gc();
+        context.library.register_export(movie, id, name);
         let library = context.library.library_for_movie_mut(movie);
-        library.register_export(id, name);
 
         // TODO: do other types of Character need to know their exported name?
         if let Some(character) = library.character_by_id(id) {
@@ -4880,6 +4925,17 @@ impl<'gc> MovieClipShared<'gc> {
 
     fn library<'a>(&self, context: &'a UpdateContext<'gc>) -> Option<&'a MovieLibrary<'gc>> {
         context.library.library_for_movie(self.movie())
+    }
+
+    /// Where the picture `id` this movie defines is shared, if the movie is an
+    /// import. (OpenHero patch.)
+    fn shared_art(
+        &self,
+        context: &UpdateContext<'gc>,
+        id: CharacterId,
+    ) -> Option<(Rc<SharedArt>, CharacterId)> {
+        let library = context.library.library_for_movie(self.movie())?;
+        Some((library.shared_art()?, id))
     }
 
     fn library_mut<'a>(&self, context: &'a mut UpdateContext<'gc>) -> &'a mut MovieLibrary<'gc> {
