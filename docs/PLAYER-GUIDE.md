@@ -51,7 +51,8 @@ Press Esc (Menu on a gamepad) and open Preferences. As well as the game's own
 pages, OpenHero adds:
 
 - **Testing:** combat style, class loadout, god mode, the enemy spawner and the
-  map picker, which loads any area.
+  map picker, which loads any area. It can also restart the Esseles or the
+  Black Talon as if never played.
 - **Camera & Controls:** mouse and stick sensitivity, and inverted look.
 - **Subtitles & Visuals:** subtitle position, size and colours.
 - **Nameplates:** who has a nameplate and a health bar.

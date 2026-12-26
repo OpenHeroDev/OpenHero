@@ -1158,17 +1158,47 @@ pub(super) fn drain_hud_commands(
                     .find(|(id, _)| (*id as u32).max(1) == target_id)
                     .map(|(id, _)| id);
                 // Back to the step the mission was handed out at, with no
-                // task done; its empty first step would show no task.
+                // task done; its empty first step would show no task. A
+                // flashpoint the player is in is built again from its start,
+                // so the area agrees with the mission.
                 if let Some(id) = full_id {
                     commands.queue(move |world: &mut World| {
                         world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
                             let Some(missions) = index.missions() else {
                                 return;
                             };
-                            if let Some(mut game) = world.get_resource_mut::<crate::Game>() {
-                                missions.reset(&mut game.world.quests, id);
-                                crate::story::save_quests(&mut game);
+                            let here = world
+                                .get_resource::<viewer::AreaPlay>()
+                                .map(|a| a.id.clone());
+                            let Some(mut game) = world.get_resource_mut::<crate::Game>() else {
+                                return;
+                            };
+                            let mut log = game.world.quests.clone();
+                            let own_area = missions.reset(&mut log, id);
+                            let rebuild = here
+                                .filter(|area| own_area.is_some() && area.parse().ok() == own_area);
+                            if rebuild.is_some() && game.defeat.is_some() {
+                                game.log.push(
+                                    "Revive before starting the flashpoint over.".to_string(),
+                                );
+                                return;
                             }
+                            let old = std::mem::replace(&mut game.world.quests, log);
+                            let taken_out: Vec<u64> = old
+                                .iter()
+                                .map(|(q, _)| q)
+                                .filter(|q| game.world.quests.progress(*q).is_none())
+                                .collect();
+                            crate::story::save_quests(&mut game);
+                            if let Some(area) = rebuild {
+                                game.log.push("Starting the flashpoint over.".to_string());
+                                game.cut_talk();
+                                crate::area_exits::ask_trip(crate::area_exits::Trip {
+                                    area,
+                                    path: None,
+                                });
+                            }
+                            index.started_over.extend(taken_out);
                         });
                     });
                 }
@@ -1481,6 +1511,19 @@ pub(super) fn drain_hud_commands(
                     }
                     "OpenHero_Testing_GrantStarterCompanion" => {
                         grant_starter_companion(o, game, ctx);
+                    }
+                    id if crate::flashpoint_test::Request::of(id).is_some() => {
+                        if let Some(request) =
+                            crate::flashpoint_test::Request::of_option(&name, id, val)
+                        {
+                            o.prefs_open = false;
+                            game.flash_prefs_open = false;
+                            o.thread.invoke(
+                                "onChangedPreferencesWindowEnabled",
+                                vec![Value::Bool(false)],
+                            );
+                            commands.queue(move |world: &mut World| request.run(world));
+                        }
                     }
                     "openhero_reset_controls" => {
                         let (kb, pad) = input::options::defaults(game.menu.action_style);
@@ -1900,6 +1943,11 @@ pub(super) fn drain_hud_commands(
                     }
                     "openhero_test_area" => {
                         commands.insert_resource(crate::TestAreaRequest);
+                    }
+                    id if crate::flashpoint_test::Request::of(id).is_some() => {
+                        if let Some(request) = crate::flashpoint_test::Request::of(id) {
+                            commands.queue(move |world: &mut World| request.run(world));
+                        }
                     }
                     "openhero_reset_quests" => {
                         game.world.quests = sim::quests::Log::default();

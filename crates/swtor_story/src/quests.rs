@@ -232,6 +232,25 @@ impl Mission {
             .unwrap_or(0)
     }
 
+    /// The area it is played in: the one most of its tasks point to, the
+    /// first of them when several tie. Its [`Self::areas`] also hold any
+    /// other place a task sends the player (the fleet to report back to).
+    pub fn own_area(&self) -> Option<u64> {
+        let tasks_in = |area: u64| {
+            self.steps
+                .iter()
+                .flat_map(|s| &s.tasks)
+                .filter(|t| t.area == Some(area))
+                .count()
+        };
+        self.areas
+            .iter()
+            .copied()
+            .filter(|a| *a != 0)
+            .rev()
+            .max_by_key(|a| tasks_in(*a))
+    }
+
     /// The title when the install has one, else the internal name.
     pub fn label(&self) -> &str {
         self.title
@@ -448,6 +467,40 @@ impl Mission {
                 .and_then(|&b| first_of(b));
         }
         here.next_branches.first().and_then(|&b| first_of(b))
+    }
+
+    /// Where step `number` leads for one side, when it opens onto a branch
+    /// for each (Assault on Tython: one mission, with bosses of its own for
+    /// the Republic and for the Empire). The branches are told apart by the
+    /// journal, which says whose advance is held up ("... are preventing
+    /// Republic forces from ..."). `None` unless exactly one branch is that
+    /// side's.
+    fn side_step(&self, number: i64, republic: bool) -> Option<i64> {
+        let held_up = |republic: bool| {
+            if republic {
+                "preventing republic forces"
+            } else {
+                "preventing imperial forces"
+            }
+        };
+        let tells = |branch: i64, republic: bool| {
+            self.steps
+                .iter()
+                .filter(|s| s.branch == branch)
+                .filter_map(|s| s.journal_text.as_deref())
+                .any(|t| t.to_ascii_lowercase().contains(held_up(republic)))
+        };
+        let mut sides = self
+            .step(number)?
+            .next_branches
+            .iter()
+            .copied()
+            .filter(|b| tells(*b, republic) && !tells(*b, !republic));
+        let branch = sides.next().filter(|_| sides.next().is_none())?;
+        self.steps
+            .iter()
+            .find(|s| s.branch == branch)
+            .map(|s| s.number)
     }
 
     fn eval_branch_condition(&self, tokens: &[u64], log: &Log) -> fmt_swtor::cnv::Truth {
@@ -936,8 +989,38 @@ impl Missions {
             by_id,
             ..Default::default()
         };
+        out.index_objectives_by_id();
         out.link_related_variables();
         out
+    }
+
+    /// Indexes what each task asks to kill and use by record id, from the
+    /// missions alone. Reading an install indexes again, with the records'
+    /// names and the drops.
+    fn index_objectives_by_id(&mut self) {
+        for (mission, m) in self.missions.iter().enumerate() {
+            for (step, task) in m
+                .steps
+                .iter()
+                .flat_map(|s| s.tasks.iter().map(move |t| (s.number, t)))
+                .filter(|(_, t)| t.item.is_none())
+            {
+                let objective = Objective {
+                    mission,
+                    step,
+                    key: task.key,
+                    count: task.count,
+                };
+                for (records, ids) in [
+                    (&task.kills, &mut self.kills_by_id),
+                    (&task.talks, &mut self.talks_by_id),
+                ] {
+                    for record in records {
+                        ids.entry(*record).or_default().push(objective);
+                    }
+                }
+            }
+        }
     }
 
     /// Shares choice variables (`chose_*`) across sibling missions in the same
@@ -1541,14 +1624,78 @@ impl Missions {
 
     /// Puts a held mission back to the start (the mission log's Reset): the
     /// step a grant puts it at, with no task done.
-    pub fn reset(&self, log: &mut Log, quest: u64) {
-        if log.step(quest).is_none() {
-            return;
+    ///
+    /// A flashpoint's run starts over whole, from its access mission or any
+    /// mission of its own: those are taken out, for arriving to give afresh
+    /// ([`Self::grant_entered_area_quests`]). Answers the flashpoint's area,
+    /// which has to be built again if the player is in it; `None` for any
+    /// other mission.
+    pub fn reset(&self, log: &mut Log, quest: u64) -> Option<u64> {
+        log.step(quest)?;
+        let mut area = None;
+        if let Some(inner) = self.run_of(log, quest) {
+            let held: Vec<u64> = log
+                .iter()
+                .filter(|(_, p)| matches!(p, Progress::At(_)))
+                .map(|(q, _)| q)
+                .filter(|q| {
+                    *q == inner.id || self.get(*q).is_some_and(|m| self.played_beside(inner, m))
+                })
+                .collect();
+            for q in &held {
+                log.abandon(*q);
+            }
+            if !held.is_empty() {
+                area = inner.own_area();
+            }
+            if held.contains(&quest) {
+                return area;
+            }
         }
         let to = self.get(quest).map_or(1, Mission::granted_step);
         log.abandon(quest);
         log.take(quest);
         log.set_step(quest, to);
+        area
+    }
+
+    /// The flashpoint mission whose run the held mission `quest` belongs to:
+    /// the one `quest` gives the way into, or the one `quest` is or is played
+    /// beside, while a held access mission's current step would give it back.
+    fn run_of(&self, log: &Log, quest: u64) -> Option<&Mission> {
+        let mission = self.get(quest)?;
+        if let Some(inner) = self.access_to(mission) {
+            return Some(inner);
+        }
+        log.iter()
+            .filter_map(|(access, _)| {
+                let step = log.step(access)?;
+                let access = self.get(access)?;
+                let inner = self.access_to(access)?;
+                access
+                    .tasks_at(step)
+                    .iter()
+                    .any(|t| t.talks.contains(&inner.id) || t.kills.contains(&inner.id))
+                    .then_some(inner)
+            })
+            .find(|inner| inner.id == quest || self.played_beside(inner, mission))
+    }
+
+    /// Whether `m` is another mission of the flashpoint `inner` is the main
+    /// one of (a bonus mission): in its folder, played in its area as far as
+    /// its tasks say, and not one that only leads to or counts missions.
+    fn played_beside(&self, inner: &Mission, m: &Mission) -> bool {
+        let folder = |m: &Mission| m.name.rsplit_once('.').map(|(f, _)| f.to_string());
+        m.id != inner.id
+            && inner.name.contains("flashpoint")
+            && folder(m) == folder(inner)
+            && (m.areas.is_empty() || inner.own_area().is_some_and(|a| m.areas.contains(&a)))
+            && !m
+                .steps
+                .iter()
+                .flat_map(|s| &s.tasks)
+                .flat_map(|t| t.talks.iter().chain(&t.kills))
+                .any(|id| self.get(*id).is_some())
     }
 
     /// A mission's death ticks `record` counts towards.
@@ -1669,7 +1816,10 @@ impl Missions {
                         continue;
                     };
                     if is_entry_step(inner, start_step, false)
-                        && let Some(next) = inner.next_step_for_log(start_step, log, None, false)
+                        && let Some(next) = self
+                            .for_republic(*q)
+                            .and_then(|republic| inner.side_step(start_step, republic))
+                            .or_else(|| inner.next_step_for_log(start_step, log, None, false))
                     {
                         if let Some(done_step) = inner.step(start_step) {
                             for &v in &done_step.done_sets {
@@ -2107,9 +2257,188 @@ impl Missions {
                         log.set_variable(m.id, i.variable, 0);
                     }
                 }
-                vec![Change::Completed { mission }]
+                let mut changes = vec![Change::Completed { mission }];
+                changes.extend(self.record_finished(log, m.id));
+                changes
             }
         }
+    }
+
+    /// Mission `quest` has just been finished: every held mission whose
+    /// current step has a task naming it as its object ("Board the Esseles
+    /// and Complete the Flashpoint" names the flashpoint's own mission) does
+    /// that task. [`Self::advance`] calls this itself; a conversation that
+    /// ends a mission outright has to.
+    ///
+    /// A run is one mode's: of several access missions for the flashpoint
+    /// (`fpaccess_solo_…` and a group one) only one is done, the solo one
+    /// when it is held. The others wait for a run of their own.
+    pub fn record_finished(&self, log: &mut Log, quest: u64) -> Vec<Change> {
+        let mut objectives: Vec<Objective> = vec![];
+        // A task may name the mission both as what to kill and what to use.
+        for o in self
+            .kills_by_id(quest)
+            .iter()
+            .chain(self.talks_by_id(quest))
+        {
+            if !objectives
+                .iter()
+                .any(|had| had.mission == o.mission && had.key == o.key)
+            {
+                objectives.push(*o);
+            }
+        }
+        let way_in = |o: &Objective| {
+            self.by_index(o.mission).filter(|m| {
+                log.step(m.id) == Some(o.step)
+                    && m.name
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|n| n.starts_with("fpaccess"))
+            })
+        };
+        let used = objectives
+            .iter()
+            .filter_map(way_in)
+            .min_by_key(|m| !m.name.contains("solo"))
+            .map(|m| m.id);
+        objectives.retain(|o| way_in(o).is_none_or(|m| Some(m.id) == used));
+        self.tick(log, &objectives)
+    }
+
+    /// The flashpoint mission `access` gives the way into: the one mission
+    /// its tasks name, when that is repeatable and has areas of its own. A
+    /// weekly naming several missions gives the way into none.
+    fn access_to(&self, access: &Mission) -> Option<&Mission> {
+        let mut named = access
+            .steps
+            .iter()
+            .flat_map(|s| &s.tasks)
+            .flat_map(|t| t.talks.iter().chain(&t.kills))
+            .filter_map(|id| self.get(*id));
+        let inner = named.next()?;
+        (inner.id != access.id
+            && inner.repeatable
+            && !inner.areas.is_empty()
+            && named.all(|m| m.id == inner.id))
+        .then_some(inner)
+    }
+
+    /// Every mission of the flashpoint in `area_id`: those played in its
+    /// area, the others in their folders, and the access missions that lead
+    /// to them. A weekly that only counts the flashpoint is not one, nor is
+    /// a story mission that sends the player there (`fpwrapper_…`, Forged
+    /// Alliances), though it may be in the same folder.
+    pub fn flashpoint_missions(&self, area_id: u64) -> Vec<u64> {
+        let story = |m: &Mission| {
+            m.name
+                .rsplit('.')
+                .next()
+                .is_some_and(|n| n.starts_with("fpwrapper"))
+        };
+        let folder = |m: &Mission| m.name.rsplit_once('.').map(|(f, _)| f.to_string());
+        let folders: std::collections::HashSet<String> = self
+            .missions
+            .iter()
+            .filter(|m| m.areas.contains(&area_id) && m.name.contains("flashpoint"))
+            .filter_map(folder)
+            .collect();
+        let played = |m: &Mission| folder(m).is_some_and(|f| folders.contains(&f));
+        self.missions
+            .iter()
+            .filter(|m| !story(m))
+            .filter(|m| played(m) || self.access_to(m).is_some_and(played))
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// For testing: forgets everything about the flashpoint in `area_id`
+    /// ([`Self::flashpoint_missions`]), also that it was ever finished.
+    /// Answers how many missions there were to forget, and `None` when the
+    /// install has no missions for it.
+    pub fn wipe_flashpoint(&self, log: &mut Log, area_id: u64) -> Option<usize> {
+        let missions = self.flashpoint_missions(area_id);
+        if missions.is_empty() {
+            return None;
+        }
+        Some(missions.into_iter().filter(|q| log.forget(*q)).count())
+    }
+
+    /// Whether `quest` is the Republic's (`Some(true)`) or the Empire's, as
+    /// its name says, or else the name of the mission it gives the way into.
+    /// `None` when neither names one side.
+    pub fn for_republic(&self, quest: u64) -> Option<bool> {
+        let side = |m: &Mission| {
+            let has = |sides: &[&str]| m.name.split(['.', '_']).any(|w| sides.contains(&w));
+            let republic = has(&["republic", "rep", "pub"]);
+            (republic != has(&["empire", "imperial", "imp"])).then_some(republic)
+        };
+        let mission = self.get(quest)?;
+        side(mission).or_else(|| side(self.access_to(mission)?))
+    }
+
+    /// For testing: hands out the flashpoint in `area_id`, just wiped, for a
+    /// first run: its access mission (the solo one when it has several), or
+    /// its own mission when it has none. Two factions can have missions of
+    /// their own in one area (Assault on Tython): the player's is given,
+    /// the other's only when there is no other. Answers the mission and its
+    /// step.
+    pub fn give_flashpoint(
+        &self,
+        log: &mut Log,
+        area_id: u64,
+        republic: bool,
+    ) -> Option<(u64, i64)> {
+        let others = |m: &Mission| self.for_republic(m.id) == Some(!republic);
+        let missions: Vec<&Mission> = self
+            .flashpoint_missions(area_id)
+            .into_iter()
+            .filter_map(|q| self.get(q))
+            .collect();
+        let leads_here = |m: &&&Mission| {
+            self.access_to(m)
+                .is_some_and(|inner| inner.areas.contains(&area_id))
+        };
+        let first = missions
+            .iter()
+            .filter(leads_here)
+            .min_by_key(|m| (others(m), !m.name.contains("solo")))
+            .or_else(|| {
+                missions
+                    .iter()
+                    .filter(|m| m.areas.contains(&area_id))
+                    .min_by_key(|m| (others(m), m.hidden))
+            })?;
+        self.grant(log, first.id).map(|step| (first.id, step))
+    }
+
+    /// The player sets out for `area_id`. When it is a flashpoint whose
+    /// access mission they have finished and may repeat, that is taken
+    /// again, so arriving starts a new run
+    /// ([`Self::grant_entered_area_quests`]). Nothing changes while the
+    /// flashpoint's mission or a way into it is still held. Answers the
+    /// access mission taken and its step.
+    pub fn retake_access(&self, log: &mut Log, area_id: u64) -> Option<(u64, i64)> {
+        let mut finished = None;
+        for (quest, progress) in log.iter() {
+            let Some(access) = self.get(quest) else {
+                continue;
+            };
+            let Some(inner) = self.access_to(access) else {
+                continue;
+            };
+            if inner.own_area() != Some(area_id) {
+                continue;
+            }
+            if progress != Progress::Done || log.step(inner.id).is_some() {
+                return None;
+            }
+            if access.repeatable && finished.is_none() {
+                finished = Some(quest);
+            }
+        }
+        let quest = finished?;
+        self.grant(log, quest).map(|step| (quest, step))
     }
 
     /// Whether every task of `step` has its count. A task's state value is
@@ -4493,6 +4822,400 @@ mod tests {
         assert!(log.has_finished(ARC));
     }
 
+    const RUN_ACCESS: u64 = 100;
+    const RUN: u64 = 101;
+    const RUN_WEEKLY: u64 = 102;
+    const RUN_AREA: u64 = 55;
+
+    /// A flashpoint of two steps, its access mission, and a weekly that asks
+    /// for it or another one, three times.
+    fn flashpoint() -> Missions {
+        let mission = |id: u64, steps: Vec<MissionStep>| Mission {
+            id,
+            name: format!("qst.test.{id}"),
+            repeatable: true,
+            steps,
+            ..Default::default()
+        };
+        let step = |number: i64, task: MissionTask| MissionStep {
+            branch: 1,
+            number,
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(1, number, 1),
+                text: Some("Do it".into()),
+                count: task.count.max(1),
+                ..task
+            }],
+            ..Default::default()
+        };
+        let access = mission(
+            RUN_ACCESS,
+            vec![step(
+                1,
+                MissionTask {
+                    talks: vec![RUN],
+                    kills: vec![RUN],
+                    ..Default::default()
+                },
+            )],
+        );
+        let mut run = mission(
+            RUN,
+            vec![
+                step(
+                    1,
+                    MissionTask {
+                        kills: vec![7],
+                        ..Default::default()
+                    },
+                ),
+                step(
+                    2,
+                    MissionTask {
+                        kills: vec![8],
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        run.areas = vec![RUN_AREA];
+        let mut other = mission(103, vec![]);
+        other.areas = vec![56];
+        let weekly = mission(
+            RUN_WEEKLY,
+            vec![step(
+                1,
+                MissionTask {
+                    talks: vec![RUN, 103],
+                    kills: vec![RUN, 103],
+                    count: 3,
+                    ..Default::default()
+                },
+            )],
+        );
+        Missions::from_list(vec![access, run, other, weekly])
+    }
+
+    #[test]
+    fn finishing_a_flashpoint_finishes_its_access_mission_every_run() {
+        let missions = flashpoint();
+        let weekly_key = task_key(1, 1, 1);
+        let mut log = Log::default();
+        missions.grant(&mut log, RUN_WEEKLY);
+        missions.grant(&mut log, RUN_ACCESS);
+        for run in 1..=2 {
+            assert_eq!(
+                missions.grant_entered_area_quests(&mut log, RUN_AREA),
+                vec![(RUN, 1)]
+            );
+            missions.record_kill_by_id(&mut log, 7);
+            assert_eq!(log.step(RUN_ACCESS), Some(1), "not before the end");
+            assert_eq!(missions.retake_access(&mut log, RUN_AREA), None);
+            let changes = missions.record_kill_by_id(&mut log, 8);
+            for quest in [RUN, RUN_ACCESS] {
+                let mission = missions.index_of(quest).unwrap();
+                assert_eq!(
+                    changes
+                        .iter()
+                        .filter(|c| **c == Change::Completed { mission })
+                        .count(),
+                    1
+                );
+                assert_eq!(log.progress(quest), Some(Progress::Done));
+            }
+            // A task naming it as both kill and use counts it once.
+            assert_eq!(log.task_count(RUN_WEEKLY, weekly_key), run);
+
+            // Being there (a save loaded after the end) starts nothing;
+            // setting out for it again does, though the weekly is held.
+            assert!(missions.grant_entered_area_quests(&mut log, 1).is_empty());
+            assert_eq!(missions.retake_access(&mut log, 56), None);
+            assert_eq!(
+                missions.retake_access(&mut log, RUN_AREA),
+                Some((RUN_ACCESS, 1))
+            );
+        }
+    }
+
+    #[test]
+    fn a_wiped_flashpoint_is_as_if_never_played() {
+        let mission = |id: u64, name: &str, areas: &[u64], names: &[u64]| Mission {
+            id,
+            name: name.into(),
+            repeatable: true,
+            areas: areas.to_vec(),
+            steps: vec![MissionStep {
+                branch: 1,
+                number: 1,
+                tasks: vec![MissionTask {
+                    number: 1,
+                    key: task_key(1, 1, 1),
+                    text: Some("Do it".into()),
+                    count: 1,
+                    kills: names.to_vec(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        const GROUP: u64 = 1;
+        const SOLO: u64 = 2;
+        const INNER: u64 = 3;
+        const BONUS: u64 = 4;
+        const OTHER: u64 = 5;
+        const WEEKLY: u64 = 6;
+        let missions = Missions::from_list(vec![
+            mission(
+                GROUP,
+                "qst.location.flashpoint.access.a_group",
+                &[],
+                &[INNER],
+            ),
+            mission(SOLO, "qst.location.flashpoint.access.b_solo", &[], &[INNER]),
+            mission(INNER, "qst.location.flashpoint.ship.arc", &[RUN_AREA], &[7]),
+            mission(BONUS, "qst.location.flashpoint.ship.bonus", &[], &[8]),
+            mission(OTHER, "qst.location.flashpoint.base.arc", &[56], &[9]),
+            mission(WEEKLY, "qst.weekly", &[RUN_AREA], &[INNER, OTHER]),
+        ]);
+        let mut log = Log::default();
+        for quest in [GROUP, INNER, BONUS, OTHER, WEEKLY] {
+            missions.grant(&mut log, quest);
+            log.set_variable(quest, quest << 16 | 5, 1);
+        }
+        missions.record_kill_by_id(&mut log, 7);
+        missions.grant(&mut log, INNER);
+        assert!(log.has_finished(INNER));
+
+        assert_eq!(missions.wipe_flashpoint(&mut log, RUN_AREA), Some(3));
+        for quest in [GROUP, SOLO, INNER, BONUS] {
+            assert_eq!(log.progress(quest), None);
+            assert!(!log.has_finished(quest));
+            assert_eq!(log.variable(quest, quest << 16 | 5), None);
+        }
+        for quest in [OTHER, WEEKLY] {
+            assert!(log.progress(quest).is_some(), "not this flashpoint's");
+        }
+        assert_eq!(
+            missions.give_flashpoint(&mut log, RUN_AREA, true),
+            Some((SOLO, 1))
+        );
+        assert_eq!(
+            missions.grant_entered_area_quests(&mut log, RUN_AREA),
+            vec![(INNER, 1)]
+        );
+        assert_eq!(missions.wipe_flashpoint(&mut log, 99), None);
+    }
+
+    /// Assault on Tython as the game has it: one mission with a branch for
+    /// each side, access missions for each, and a story mission beside them.
+    #[test]
+    fn each_side_plays_its_own_branch_of_a_shared_flashpoint() {
+        const SHARED: u64 = 10;
+        const STORY: u64 = 11;
+        let step = |branch: i64, at: i64, kill: Option<u64>, journal: &str| MissionStep {
+            branch,
+            number: branch * 1000 + at,
+            journal_text: Some(journal.into()),
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(branch, at, 1),
+                text: Some("Do it".into()),
+                count: 1,
+                kills: kill.into_iter().collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mission = |id: u64, name: &str, steps: Vec<MissionStep>| Mission {
+            id,
+            name: format!("qst.qtr.flashpoint.tython.{name}"),
+            repeatable: true,
+            steps,
+            ..Default::default()
+        };
+        let access = |id: u64, name: &str| {
+            let mut at = step(1, 1, Some(SHARED), "");
+            at.number = 1;
+            mission(id, name, vec![at])
+        };
+        let mut start = step(1, 1, None, "");
+        start.number = 1;
+        start.next_branches = vec![3, 4];
+        let mut shared = mission(
+            SHARED,
+            "flashpoint_tython",
+            vec![
+                start,
+                step(3, 1, Some(31), "Defeat the occupying Imperial forces."),
+                step(3, 2, Some(32), "Shields are preventing Republic forces."),
+                step(4, 1, Some(41), "Defeat the Republic forces."),
+                step(4, 2, Some(42), "Shields are preventing Imperial forces."),
+            ],
+        );
+        shared.areas = vec![RUN_AREA];
+        let missions = Missions::from_list(vec![
+            access(1, "fpaccess_imp_hard_tython"),
+            access(2, "fpaccess_imp_solo_tython"),
+            access(3, "fpaccess_rep_hard_tython"),
+            access(4, "fpaccess_rep_solo_tython"),
+            shared,
+            access(STORY, "fpwrapper_rep_tython_korriban"),
+        ]);
+        for (republic, solo, first, foes) in [(true, 4, 3001, [31, 32]), (false, 2, 4001, [41, 42])]
+        {
+            let mut log = Log::default();
+            log.take(STORY);
+            log.finish(STORY);
+            missions.wipe_flashpoint(&mut log, RUN_AREA);
+            assert!(log.has_finished(STORY), "the story is not wiped");
+            assert_eq!(
+                missions.give_flashpoint(&mut log, RUN_AREA, republic),
+                Some((solo, 1))
+            );
+            assert_eq!(
+                missions.grant_entered_area_quests(&mut log, RUN_AREA),
+                vec![(SHARED, first)]
+            );
+            for foe in foes {
+                missions.record_kill_by_id(&mut log, foe);
+            }
+            assert_eq!(log.progress(SHARED), Some(Progress::Done));
+            assert_eq!(log.progress(solo), Some(Progress::Done));
+        }
+    }
+
+    #[test]
+    fn a_flashpoint_left_midway_keeps_its_step_until_it_is_reset() {
+        let missions = flashpoint();
+        for reset in [RUN_ACCESS, RUN] {
+            let mut log = Log::default();
+            missions.grant(&mut log, RUN_WEEKLY);
+            missions.grant(&mut log, RUN_ACCESS);
+            missions.grant_entered_area_quests(&mut log, RUN_AREA);
+            missions.record_kill_by_id(&mut log, 7);
+            log.set_variable(RUN, 0x65_0005, 1);
+            assert_eq!(missions.retake_access(&mut log, RUN_AREA), None);
+            missions.grant_entered_area_quests(&mut log, RUN_AREA);
+            assert_eq!(log.step(RUN), Some(2), "come back to it");
+
+            assert_eq!(missions.reset(&mut log, reset), Some(RUN_AREA));
+            assert_eq!(log.step(RUN_ACCESS), Some(1));
+            assert_eq!(log.variable(RUN, 0x65_0005), None);
+            assert_eq!(
+                missions.grant_entered_area_quests(&mut log, RUN_AREA),
+                vec![(RUN, 1)]
+            );
+        }
+        // Without its access mission nothing would give it back: it stays.
+        let mut log = Log::default();
+        missions.grant(&mut log, RUN);
+        missions.record_kill_by_id(&mut log, 7);
+        assert_eq!(missions.reset(&mut log, RUN), None);
+        assert_eq!(log.step(RUN), Some(1));
+    }
+
+    /// A flashpoint under its install-like names: a solo and a group access
+    /// mission, the main mission, which ends by reporting to another area,
+    /// and a bonus mission.
+    fn named_flashpoint() -> Missions {
+        let mission = |id: u64, name: &str, steps: &[(u64, Option<u64>)]| Mission {
+            id,
+            name: format!("qst.location.flashpoint.ship.{name}"),
+            repeatable: true,
+            areas: match id {
+                RUN => vec![FLEET, RUN_AREA],
+                BONUS => vec![RUN_AREA],
+                _ => vec![],
+            },
+            steps: (1..)
+                .zip(steps)
+                .map(|(number, (kill, area))| MissionStep {
+                    branch: 1,
+                    number,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: task_key(1, number, 1),
+                        text: Some("Do it".into()),
+                        count: 1,
+                        kills: vec![*kill],
+                        area: *area,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let here = Some(RUN_AREA);
+        Missions::from_list(vec![
+            mission(GROUP_ACCESS, "fpaccess_group_ship", &[(RUN, None)]),
+            mission(RUN_ACCESS, "fpaccess_solo_ship", &[(RUN, None)]),
+            mission(RUN, "arc", &[(6, Some(FLEET)), (7, here), (8, here)]),
+            mission(BONUS, "bonus", &[(17, here), (18, here)]),
+        ])
+    }
+
+    const GROUP_ACCESS: u64 = 99;
+    const BONUS: u64 = 104;
+    const FLEET: u64 = 56;
+
+    #[test]
+    fn only_a_trip_to_the_flashpoint_itself_takes_its_access_again() {
+        let missions = named_flashpoint();
+        assert_eq!(missions.get(RUN).unwrap().own_area(), Some(RUN_AREA));
+        let mut log = Log::default();
+        log.take(RUN_ACCESS);
+        log.finish(RUN_ACCESS);
+        log.take(RUN);
+        log.finish(RUN);
+        assert_eq!(missions.retake_access(&mut log, FLEET), None);
+        assert_eq!(
+            missions.retake_access(&mut log, RUN_AREA),
+            Some((RUN_ACCESS, 1))
+        );
+    }
+
+    #[test]
+    fn resetting_any_mission_of_a_run_starts_the_whole_run_over() {
+        let missions = named_flashpoint();
+        for reset in [RUN_ACCESS, RUN, BONUS] {
+            let mut log = Log::default();
+            missions.grant(&mut log, RUN_ACCESS);
+            missions.grant_entered_area_quests(&mut log, RUN_AREA);
+            missions.grant(&mut log, BONUS);
+            for foe in [6, 7, 17] {
+                missions.record_kill_by_id(&mut log, foe);
+            }
+            assert_eq!((log.step(RUN), log.step(BONUS)), (Some(3), Some(2)));
+            assert_eq!(missions.reset(&mut log, reset), Some(RUN_AREA));
+            assert_eq!(log.step(RUN_ACCESS), Some(1));
+            assert_eq!((log.progress(RUN), log.progress(BONUS)), (None, None));
+        }
+    }
+
+    #[test]
+    fn one_run_finishes_one_access_mission() {
+        let missions = named_flashpoint();
+        let mut log = Log::default();
+        missions.grant(&mut log, GROUP_ACCESS);
+        missions.grant(&mut log, RUN_ACCESS);
+        for done in [RUN_ACCESS, GROUP_ACCESS] {
+            assert_ne!(log.progress(done), Some(Progress::Done));
+            missions.grant_entered_area_quests(&mut log, RUN_AREA);
+            for foe in [6, 7, 8] {
+                missions.record_kill_by_id(&mut log, foe);
+            }
+            assert_eq!(log.progress(done), Some(Progress::Done));
+            assert_eq!(
+                log.step(GROUP_ACCESS).is_some(),
+                done == RUN_ACCESS,
+                "the group one waits for its own run"
+            );
+        }
+    }
+
     #[test]
     fn grant_entered_area_quests_live_esseles_check() {
         let Some(root) = tor_vfs::Install::find() else {
@@ -4507,7 +5230,7 @@ mod tests {
         let arc = missions
             .find("qst.location.flashpoint.republic.act_one.capital.republic_transition_arc")
             .expect("republic_transition_arc");
-        assert!(arc.areas.contains(&ESSELES_AREA));
+        assert_eq!(arc.own_area(), Some(ESSELES_AREA));
         let access = missions
             .find("qst.location.flashpoint.republic.act_one.capital.fpaccess_solo_the_esseles")
             .expect("fpaccess_solo_the_esseles");
