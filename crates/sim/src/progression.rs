@@ -104,6 +104,43 @@ pub fn with_subscriber_bonus(xp: u32, level: u8) -> u32 {
     u32::try_from(raised).unwrap_or(u32::MAX)
 }
 
+/// Seconds of rest that build one whole level of rested experience, in a rest
+/// area: twice as fast as [`AWAY_SECS_PER_LEVEL`]. From the emulator.
+pub const REST_SECS_PER_LEVEL: f64 = 4.0 * 86_400.0;
+/// The same for a character left outside a rest area while nobody plays them.
+/// From the emulator, and players report about an eighth of a level a day.
+pub const AWAY_SECS_PER_LEVEL: f64 = 8.0 * 86_400.0;
+
+/// `reserve` after `secs` of rest at `secs_per_level`, no higher than the
+/// `needed` experience of the current level. One frame of rest is worth far
+/// less than a point, so what does not make a whole one is kept in `part`.
+pub fn rested_after(
+    reserve: u32,
+    part: &mut f64,
+    needed: u32,
+    secs: f64,
+    secs_per_level: f64,
+) -> u32 {
+    if reserve >= needed || secs <= 0.0 {
+        return reserve;
+    }
+    let gain = *part + f64::from(needed) * secs / secs_per_level;
+    let whole = gain.floor().min(f64::from(u32::MAX));
+    *part = gain - whole;
+    reserve.saturating_add(whole as u32).min(needed)
+}
+
+/// `reserve` after `secs` in which nobody played the character, who was left
+/// in a rest area or not.
+pub fn rested_while_away(reserve: u32, needed: u32, secs: u64, in_rest_area: bool) -> u32 {
+    let rate = if in_rest_area {
+        REST_SECS_PER_LEVEL
+    } else {
+        AWAY_SECS_PER_LEVEL
+    };
+    rested_after(reserve, &mut 0.0, needed, secs as f64, rate)
+}
+
 /// Externalized XP-to-next-level curve (`1..=80`) parsed from
 /// `data/combat/progression.txt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +352,34 @@ mod tests {
         assert_eq!(with_subscriber_bonus(1_000, 20), 1_200);
         assert_eq!(with_subscriber_bonus(3, 80), 4);
         assert_eq!(with_subscriber_bonus(u32::MAX, 80), u32::MAX);
+    }
+
+    #[test]
+    fn rest_builds_up_frame_by_frame_to_one_level() {
+        // An hour at 64 frames a second, each worth a tiny part of a point.
+        let (mut reserve, mut part) = (0, 0.0);
+        for _ in 0..3600 * 64 {
+            reserve = rested_after(reserve, &mut part, 9_600, 1.0 / 64.0, REST_SECS_PER_LEVEL);
+        }
+        // 9,600 points in 96 hours.
+        assert!((99..=100).contains(&reserve), "{reserve}");
+        let full = rested_after(reserve, &mut part, 9_600, 1e9, REST_SECS_PER_LEVEL);
+        assert_eq!(full, 9_600);
+        // The next level needs more, so there is room again.
+        let more = rested_after(full, &mut part, 12_000, 86_400.0, REST_SECS_PER_LEVEL);
+        assert_eq!(more, 12_000);
+    }
+
+    #[test]
+    fn time_away_rests_a_character_faster_in_a_rest_area() {
+        const DAY: u64 = 86_400;
+        assert_eq!(rested_while_away(0, 8_000, DAY, false), 1_000);
+        assert_eq!(rested_while_away(0, 8_000, DAY, true), 2_000);
+        assert_eq!(rested_while_away(500, 8_000, DAY, false), 1_500);
+        assert_eq!(rested_while_away(0, 8_000, 30 * DAY, false), 8_000);
+        assert_eq!(rested_while_away(70, 8_000, 0, true), 70);
+        // The level cap needs nothing, and gives nothing.
+        assert_eq!(rested_while_away(0, 0, DAY, true), 0);
     }
 
     #[test]

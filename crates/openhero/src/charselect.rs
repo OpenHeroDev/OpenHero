@@ -478,6 +478,7 @@ pub(crate) struct Toon {
     pub level: u32,
     /// Experience towards their next level.
     pub xp: u32,
+    pub rested: swtor_world::save::Rested,
     pub planet: String,
     pub look: Option<PathBuf>,
     pub played: u64,
@@ -561,6 +562,7 @@ impl Toon {
         profile.class = self.class.clone();
         profile.level = self.level;
         profile.xp = self.xp;
+        profile.rested = self.rested;
         profile.planet = self.planet.clone();
         profile.look = self.look.clone();
         profile.played = self.played;
@@ -595,6 +597,7 @@ impl Toon {
             class: p.class,
             level: p.level,
             xp: p.xp,
+            rested: p.rested,
             planet: p.planet,
             look: p.look,
             played: p.played,
@@ -707,7 +710,7 @@ const CHARACTER_TYPE_VENTURE: f64 = 2.0;
 /// the preferred difficulty such a character is listed with.
 pub(crate) const MODE_CAMPAIGN: u32 = 1;
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -730,6 +733,7 @@ pub(crate) fn roster() -> Vec<Toon> {
             class: "jedi_knight".into(),
             level: 1,
             xp: 0,
+            rested: Default::default(),
             planet: "Tython".into(),
             look: Some(look),
             played: now(),
@@ -875,6 +879,7 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
         class: class.to_string(),
         level: 1,
         xp: 0,
+        rested: Default::default(),
         planet: info.planet.to_string(),
         look: Some(look),
         played: now(),
@@ -974,6 +979,13 @@ fn save_place(
     if game.progress_toon == Some(id) {
         toon.level = u32::from(game.player_level.max(1));
         toon.xp = game.player_xp;
+        if game.player_rested_ready {
+            toon.rested = swtor_world::save::Rested {
+                xp: game.player_rested_xp,
+                at: now(),
+                in_area: game.player_is_resting,
+            };
+        }
     }
     toon.played = now();
     save(&toon);
@@ -1588,6 +1600,7 @@ pub(crate) fn create_toon(
         class: class.to_string(),
         level: 1,
         xp: 0,
+        rested: Default::default(),
         planet: class_info(class).planet.to_string(),
         look: Some(path.clone()),
         played: now(),
@@ -2762,6 +2775,7 @@ mod origin_tests {
             class: "jedi_knight".into(),
             level: 1,
             xp: 0,
+            rested: Default::default(),
             planet: "Tython".into(),
             look: None,
             played: 0,

@@ -14,5 +14,6 @@ pub mod effect_program;
 pub mod encounter;
 pub mod fx;
 pub mod fx_hue;
+pub mod gear_rules;
 pub mod level_sync;
 pub mod loadout;

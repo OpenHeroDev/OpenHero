@@ -496,6 +496,26 @@ The giver's stat 258 (`stat_affection_gift`) also raises the gain. OpenHero does
 
 OpenHero's code is `crates/swtor_story/src/gifts.rs`.
 
+### 9.7 Rested experience
+
+A character away from the game builds up one level's cost of rested experience in 8 days, or in 4 days when left in a rest area. While played, it builds up only in a rest area, at the faster rate. It never passes one level's cost, and it doubles what kills give until it runs out. The rates are **emulator only**, though players also report about an eighth of a level a day.
+
+The game's data has no known mark for a rest area: the emulator takes them from its own settings. OpenHero counts player ships, strongholds, the fleets, and any map page named as a cantina. That list is ours.
+
+The emulator stops spending the reserve while an event doubles experience, and gives rested experience to subscribers only. OpenHero does neither.
+
+OpenHero's code is in `crates/sim/src/progression.rs`, `crates/swtor_world/src/rest.rs` and `crates/openhero/src/experience.rs`.
+
+### 9.8 Who can use an item
+
+`cbtWeaponPrototype` gives each weapon kind the ability its user must have (`cbtWpnDataRequiredAbility`, `4000000a2d7b8787`). A combat style has the ones its base package and `apc.pc_default` hand over (`abl.player.proficiency.weapon.*`). Our census has the field. That the emulator checks it this way when stamping outfits, and finds a style's armor the same way, is **emulator only**.
+
+`itmArmorSpec` and `itmShieldSpec` hold the kind's name in upper case as a 64-bit FNV-1a hash. `LIGHT`, `MEDIUM`, `HEAVY` and `ADAPTIVE` match the numbers we had already, so the off-hand kinds were worked out the same way: `SHIELD`, `SHIELD_FORCE`, `FOCUS` and `GENERATOR`.
+
+Items may also ask for a level (`itmMinimumLevel`), a class (`itmRequiredClasses`) or an alignment tier (`itmRequiredAlignmentTier`, -5 to 5, with -100 of unknown meaning). OpenHero reads a positive tier as light, which has not been checked in the game.
+
+OpenHero's rules are in `crates/swtor_combat_data/src/gear_rules.rs`.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro

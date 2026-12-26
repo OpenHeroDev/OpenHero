@@ -437,7 +437,12 @@ pub(super) fn drain_hud_commands(
                     } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
                         && dst_target == inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT
                     {
-                        inventory.equip_from_bag(bag_src, dst_id);
+                        if let Some((name, why)) = inventory.refusal(bag_src) {
+                            o.thread
+                                .invoke("addChatMessage", inventory_ui::refusal_line(&name, why));
+                        } else {
+                            inventory.equip_from_bag(bag_src, dst_id);
+                        }
                     } else if src_target == inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT
                         && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
                     {
@@ -784,6 +789,10 @@ pub(super) fn drain_hud_commands(
                                     Value::String(format!("Unequipped {item_name}.")),
                                 ],
                             );
+                        }
+                        inventory_ui::UseItemOutcome::CannotEquip { item_name, why } => {
+                            let line = inventory_ui::refusal_line(&item_name, why);
+                            o.thread.invoke("addChatMessage", line);
                         }
                         inventory_ui::UseItemOutcome::BagFull => {
                             // SWTOR's line; the gear stays on.

@@ -838,6 +838,7 @@ pub fn new_game(scripted: bool) -> Game {
         player_xp_needed: 0,
         player_rested_xp: 0,
         player_is_resting: false,
+        player_rested_ready: false,
         progress_toon: None,
         used_object: None,
         destroyed_objects: Default::default(),
