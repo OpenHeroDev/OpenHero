@@ -573,43 +573,50 @@ impl NameplateMovie {
 
     pub fn resize_with_scale(&mut self, width: u32, height: u32, scale_factor: f64) {
         let prev_sf = self.host.scale_factor;
+        // The host cleared its image for the new size, so it needs a picture
+        // even when the size turns out to be the old one.
+        self.dirty = true;
+        if let Ok(mut player) = self.host.player.lock() {
+            player.request_render();
+        }
         if !self.host.resize_with_scale(width, height, scale_factor) {
             return;
         }
         if (self.host.scale_factor - prev_sf).abs() >= 1e-4 {
             self.cached.clear();
         }
-        self.dirty = true;
     }
 
+    /// Whether `target` is new and still needs the plates' picture.
+    pub(crate) fn needs_present(&self, target: &gpu_blit::DrawTarget) -> bool {
+        self.host
+            .gpu_blitter
+            .as_ref()
+            .is_some_and(|b| !b.holds_picture(target))
+    }
+
+    // Each of these answers `None`, and leaves nothing dirty, when the movie
+    // stepped but its picture stayed the same.
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
-        let res = self.host.render_to_gpu_with_force(self.dirty);
-        if res.is_some() {
-            self.dirty = false;
-        }
-        res
+        let dirty = std::mem::take(&mut self.dirty);
+        self.host.render_to_gpu_with_force(dirty)
     }
 
     pub fn render_to_gpu_into_target(
         &mut self,
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
-        let res = self
-            .host
-            .render_to_gpu_into_target_with_force(target, self.dirty);
-        if res.is_some() {
-            self.dirty = false;
-        }
-        res
+        let dirty = std::mem::take(&mut self.dirty);
+        self.host
+            .render_to_gpu_into_target_with_force(target, dirty)
     }
 
     pub fn render_to_gpu_into(&mut self, target_view: &wgpu::TextureView) -> Option<(u32, u32)> {
         let blitter = self.host.gpu_blitter.as_mut()?;
         let mut player = self.host.player.lock().ok()?;
-        if !player.needs_render() {
+        if !player.needs_render() || !player.render() {
             return None;
         }
-        player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<
             ruffle_render_wgpu::backend::WgpuRenderBackend<
                 ruffle_render_wgpu::target::TextureTarget,
@@ -623,11 +630,8 @@ impl NameplateMovie {
     }
 
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
-        let res = self.host.render_into_with_force(out, self.dirty);
-        if res.is_some() {
-            self.dirty = false;
-        }
-        res
+        let dirty = std::mem::take(&mut self.dirty);
+        self.host.render_into_with_force(out, dirty)
     }
 }
 

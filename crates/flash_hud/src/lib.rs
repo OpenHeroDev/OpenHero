@@ -45,6 +45,8 @@ mod backends;
 mod bridge;
 pub mod options;
 #[cfg(test)]
+mod redraw_tests;
+#[cfg(test)]
 mod tests;
 
 pub use gpu_blit::{DrawTarget, GpuFrame, SharedGpu};
@@ -460,6 +462,28 @@ pub(crate) fn key_to_player_event(input: KeyInput) -> ruffle_core::events::Playe
     }
 }
 
+/// Draws `player` and puts the picture into the host's `target`. Answers
+/// `None` when nothing on the stage changed and `target` already holds the
+/// picture. A new target gets the last picture even when nothing changed.
+pub(crate) fn draw_into_target(
+    player: &mut Player,
+    blitter: &mut gpu_blit::GpuBlitter,
+    target: &gpu_blit::DrawTarget,
+    force: bool,
+) -> Option<(u32, u32)> {
+    let drawn = (force || player.needs_render()) && player.render();
+    if !drawn && blitter.holds_picture(target) {
+        return None;
+    }
+    let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
+        player.renderer_mut(),
+    )?;
+    let source = renderer.target();
+    let (w, h) = (source.size.width, source.size.height);
+    blitter.present(&source.texture, target, w, h);
+    Some((w, h))
+}
+
 impl MovieHost {
     pub fn tick(&mut self, dt: Duration) {
         self.executor.run();
@@ -541,10 +565,9 @@ impl MovieHost {
     ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = self.player.lock().ok()?;
-        if !force && !player.needs_render() {
+        if !(force || player.needs_render()) || !player.render() {
             return None;
         }
-        player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
             player.renderer_mut(),
         )?;
@@ -568,24 +591,7 @@ impl MovieHost {
     ) -> Option<(u32, u32)> {
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = self.player.lock().ok()?;
-        if !force && !player.needs_render() {
-            return None;
-        }
-        player.render();
-        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
-            player.renderer_mut(),
-        )?;
-        let target_src = renderer.target();
-        let (w, h) = (target_src.size.width, target_src.size.height);
-        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
-            && target.width == w
-            && target.height == h
-        {
-            blitter.copy_into(&target_src.texture, &target.texture, w, h);
-        } else {
-            blitter.blit_into(&target_src.texture, &target.view);
-        }
-        Some((w, h))
+        draw_into_target(&mut player, blitter, target, force)
     }
 
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
@@ -598,10 +604,9 @@ impl MovieHost {
         force: bool,
     ) -> Option<(u32, u32)> {
         let mut player = self.player.lock().ok()?;
-        if !force && !player.needs_render() {
+        if !(force || player.needs_render()) || !player.render() {
             return None;
         }
-        player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
             player.renderer_mut(),
         )?;
@@ -879,16 +884,57 @@ pub struct FlashHud {
     /// First `Player` mutex poison error observed on this instance, surfaced to
     /// `HudThread::status().failed`.
     poison_error: Option<String>,
-    /// Dynamic stage quality tracking (RP-01): lowers MSAA during continuous
-    /// motion when `OPENHERO_HUD_QUALITY` is not explicitly set.
+    /// Whether `OPENHERO_HUD_QUALITY` fixes the quality.
     quality_overridden: bool,
-    motion_frames: u8,
-    last_motion_at: Instant,
-    low_quality_active: bool,
+    /// Lowers the quality while the picture keeps changing (RP-01).
+    motion: MotionQuality,
     /// Whether `_root.openheroMenuHost` has preloaded `openhero_widget_manifest.swf`.
     custom_menu_host_preloaded: bool,
     /// Visible custom menu bounding rectangles for lock-free hit-testing (`IN-02`).
     custom_menu_rects: HashMap<String, WindowHitRect>,
+}
+
+/// When the HUD is drawn without anti-aliasing: while its picture has kept
+/// changing for a while. Short changes (a hover, a tick of a number) leave the
+/// quality alone, so text does not flicker between the two.
+#[derive(Debug, Default)]
+struct MotionQuality {
+    /// When the running stretch of changing frames began, and its last frame.
+    motion: Option<(Instant, Instant)>,
+    low: bool,
+}
+
+impl MotionQuality {
+    /// The longest gap between two changed frames of one stretch, and how long
+    /// the picture must rest before it is sharpened again.
+    const REST: Duration = Duration::from_millis(150);
+    /// How long the picture must keep changing before the quality drops.
+    const SUSTAINED: Duration = Duration::from_millis(500);
+
+    /// A changed frame was drawn. Answers whether to lower the quality now.
+    fn drawn(&mut self, now: Instant) -> bool {
+        let since = match self.motion {
+            Some((since, last)) if now.duration_since(last) < Self::REST => since,
+            _ => now,
+        };
+        self.motion = Some((since, now));
+        let lower = !self.low && now.duration_since(since) >= Self::SUSTAINED;
+        self.low |= lower;
+        lower
+    }
+
+    /// Answers whether the picture has come to rest and is to be drawn once
+    /// more at full quality.
+    fn settled(&mut self, now: Instant) -> bool {
+        let rested = self.low
+            && self
+                .motion
+                .is_none_or(|(_, last)| now.duration_since(last) >= Self::REST);
+        if rested {
+            *self = Self::default();
+        }
+        rested
+    }
 }
 
 /// How long held mouse input waits for the host's `setDragger`.
@@ -1238,9 +1284,7 @@ impl FlashHud {
             tracker_stale: false,
             poison_error: None,
             quality_overridden,
-            motion_frames: 0,
-            last_motion_at: Instant::now(),
-            low_quality_active: false,
+            motion: MotionQuality::default(),
             custom_menu_host_preloaded: false,
             custom_menu_rects: HashMap::new(),
         })
@@ -1493,26 +1537,9 @@ impl FlashHud {
         self.executor.run();
         if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
             player.tick(FloatDuration::from_std(dt));
-            if self.stage == Stage::Ready && !self.quality_overridden {
-                use ruffle_render::quality::StageQuality;
-                if player.needs_render() {
-                    self.motion_frames = self.motion_frames.saturating_add(1);
-                    self.last_motion_at = Instant::now();
-                    if self.motion_frames >= 3 && !self.low_quality_active {
-                        player.set_quality(StageQuality::Low);
-                        self.low_quality_active = true;
-                    }
-                } else if self.low_quality_active
-                    && self.last_motion_at.elapsed() >= Duration::from_millis(150)
-                {
-                    player.set_quality(StageQuality::High);
-                    player.request_render();
-                    self.low_quality_active = false;
-                    self.motion_frames = 0;
-                } else if !self.low_quality_active {
-                    self.motion_frames = 0;
-                }
-            }
+        }
+        if self.motion.settled(Instant::now()) {
+            self.set_quality(ruffle_render::quality::StageQuality::High);
         }
         self.executor.run();
         self.advance();
@@ -2873,10 +2900,9 @@ impl FlashHud {
     ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView, Arc<()>)> {
         self.gpu_blitter.as_ref()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
-        if !player.needs_render() {
+        if !player.needs_render() || !player.render() {
             return None;
         }
-        player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
             player.renderer_mut(),
         )?;
@@ -2886,7 +2912,7 @@ impl FlashHud {
         drop(player);
         let blitter = self.gpu_blitter.as_mut()?;
         let (texture, view, lease) = blitter.blit(&src_tex, w, h);
-        log_panel_drawn(&mut self.panel_open_at);
+        self.note_drawn();
         Some((w, h, texture, view, lease))
     }
 
@@ -2898,31 +2924,13 @@ impl FlashHud {
         &mut self,
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
-        self.gpu_blitter.as_ref()?;
-        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
-        if !player.needs_render() {
-            return None;
-        }
-        player.render();
-        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
-            player.renderer_mut(),
-        )?;
-        let source = renderer.target();
-        let (w, h) = (source.size.width, source.size.height);
-        let texture = source.texture.clone();
-        drop(player);
         let blitter = self.gpu_blitter.as_mut()?;
+        let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        let size = draw_into_target(&mut player, blitter, target, false)?;
+        drop(player);
         blitter.release_outputs();
-        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
-            && target.width == w
-            && target.height == h
-        {
-            blitter.copy_into(&texture, &target.texture, w, h);
-        } else {
-            blitter.blit_into(&texture, &target.view);
-        }
-        log_panel_drawn(&mut self.panel_open_at);
-        Some((w, h))
+        self.note_drawn();
+        Some(size)
     }
 
     /// Draw the HUD straight into `target`, the host's own HUD image, and
@@ -2931,10 +2939,9 @@ impl FlashHud {
     pub fn render_to_gpu_into(&mut self, target: &wgpu::TextureView) -> Option<(u32, u32)> {
         self.gpu_blitter.as_ref()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
-        if !player.needs_render() {
+        if !player.needs_render() || !player.render() {
             return None;
         }
-        player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
             player.renderer_mut(),
         )?;
@@ -2944,7 +2951,7 @@ impl FlashHud {
         drop(player);
         let blitter = self.gpu_blitter.as_mut()?;
         blitter.blit_into(&texture, target);
-        log_panel_drawn(&mut self.panel_open_at);
+        self.note_drawn();
         Some((w, h))
     }
 
@@ -2952,19 +2959,47 @@ impl FlashHud {
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_into(&mut self, out: &mut Vec<u8>, premultiplied: bool) -> Option<(u32, u32)> {
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
-        if !player.needs_render() {
+        if !player.needs_render() || !player.render() {
             return None;
         }
-        player.render();
         let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
             player.renderer_mut(),
         )?;
-        renderer.capture_frame_into(out, premultiplied)
+        let size = renderer.capture_frame_into(out, premultiplied);
+        drop(player);
+        self.note_drawn();
+        size
+    }
+
+    /// Draws the next frame even if nothing on the stage changed: the host
+    /// lost the picture it had.
+    pub fn request_render(&mut self) {
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            player.request_render();
+        }
+    }
+
+    /// Bookkeeping for a frame whose picture differed from the last one.
+    fn note_drawn(&mut self) {
+        log_panel_drawn(&mut self.panel_open_at);
+        if self.stage == Stage::Ready
+            && !self.quality_overridden
+            && self.motion.drawn(Instant::now())
+        {
+            self.set_quality(ruffle_render::quality::StageQuality::Low);
+        }
+    }
+
+    fn set_quality(&mut self, quality: ruffle_render::quality::StageQuality) {
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            player.set_quality(quality);
+        }
     }
 
     /// Draw the HUD and read it back: width, height and straight RGBA rows.
-    /// Returns `None` when Ruffle's stage has not changed since the last draw.
+    /// It draws even when nothing changed, so there is always a picture.
     pub fn render(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        self.request_render();
         let mut out = Vec::new();
         let (w, h) = self.render_into(&mut out, false)?;
         Some((w, h, out))

@@ -18,7 +18,6 @@ use ruffle_core::{
 };
 use ruffle_render_wgpu::backend::WgpuRenderBackend;
 use ruffle_render_wgpu::target::TextureTarget;
-use ruffle_render_wgpu::wgpu;
 
 use crate::backends::{ClipboardBridge, Log, SwtorFsCommands, SwtorUiBackend};
 use crate::bridge::{Bridge, Game};
@@ -189,26 +188,7 @@ impl Avm2MenuHost {
         }
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = self.player.lock().ok()?;
-        if !player.needs_render() {
-            return None;
-        }
-        player.render();
-        let renderer = <dyn std::any::Any>::downcast_mut::<WgpuRenderBackend<TextureTarget>>(
-            player.renderer_mut(),
-        )?;
-        let source = renderer.target();
-        let (w, h) = (source.size.width, source.size.height);
-        let texture = source.texture.clone();
-        drop(player);
-        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
-            && target.width == w
-            && target.height == h
-        {
-            blitter.copy_into(&texture, &target.texture, w, h);
-        } else {
-            blitter.blit_into(&texture, &target.view);
-        }
-        Some((w, h))
+        crate::draw_into_target(&mut player, blitter, target, false)
     }
 
     /// Render to an RGBA buffer (useful for headless testing).

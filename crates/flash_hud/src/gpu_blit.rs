@@ -146,6 +146,8 @@ pub struct GpuBlitter {
     outputs: Vec<OutputSlot>,
     next_slot: usize,
     cached_src: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    /// The [`DrawTarget`] the last picture went into.
+    presented: Option<wgpu::Texture>,
 }
 
 impl GpuBlitter {
@@ -205,6 +207,7 @@ impl GpuBlitter {
             outputs: Vec::new(),
             next_slot: 0,
             cached_src: None,
+            presented: None,
         }
     }
 
@@ -283,6 +286,25 @@ impl GpuBlitter {
         self.queue.submit(Some(encoder.finish()));
     }
 
+    /// Whether `target` is where the last picture went, so that it needs
+    /// nothing until the picture changes.
+    pub fn holds_picture(&self, target: &DrawTarget) -> bool {
+        self.presented.as_ref() == Some(&target.texture)
+    }
+
+    /// Puts Ruffle's `width` by `height` picture into `target`: a plain copy
+    /// when the two match, a fullscreen pass otherwise.
+    pub fn present(&mut self, src: &wgpu::Texture, target: &DrawTarget, width: u32, height: u32) {
+        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
+            && (target.width, target.height) == (width, height)
+        {
+            self.copy_into(src, &target.texture, width, height);
+        } else {
+            self.blit_into(src, &target.view);
+        }
+        self.presented = Some(target.texture.clone());
+    }
+
     /// Lets the output slots go. A frame the host still holds keeps its own.
     pub fn release_outputs(&mut self) {
         self.outputs.clear();
@@ -318,6 +340,9 @@ impl GpuBlitter {
             self.outputs.len() - 1
         });
         self.next_slot = at + 1;
+        // The host copies this picture into its image, so whether that image
+        // holds the newest one is no longer known here.
+        self.presented = None;
         let slot = &self.outputs[at];
         self.copy_into(src, &slot.texture, width, height);
         (

@@ -95,6 +95,16 @@ pub trait RenderBackend: Any {
         cache_entries: Vec<BitmapCacheEntry>,
     );
 
+    /// OpenHero patch: whether the last `submit_frame` drew. A backend may
+    /// leave a frame out when its target already holds the same picture.
+    fn frame_was_drawn(&self) -> bool {
+        true
+    }
+
+    /// OpenHero patch: the next `submit_frame` has to draw, because the host
+    /// wrote into a texture without this backend seeing it.
+    fn invalidate_frame(&mut self) {}
+
     fn create_empty_texture(
         &mut self,
         width: NonZeroU32,

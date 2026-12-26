@@ -1140,8 +1140,10 @@ impl Player {
 
     /// Asks for the stage to be drawn again although the movie did not
     /// change: the host wrote new pixels into a bitmap's texture itself.
+    /// The next `render` draws even if it would draw the same commands.
     pub fn request_render(&mut self) {
         self.needs_render = true;
+        self.renderer.invalidate_frame();
     }
 
     pub fn background_color(&mut self) -> Option<Color> {
@@ -2227,8 +2229,12 @@ impl Player {
         self.needs_render = true;
     }
 
-    pub fn render(&mut self) {
+    /// OpenHero patch: answers whether the picture was drawn again. It is not
+    /// when nothing on the stage changed since the last one; the target then
+    /// still holds it.
+    pub fn render(&mut self) -> bool {
         self.render_impl::<true>();
+        self.renderer.frame_was_drawn()
     }
 
     /// Does everything `render` does, except drawing the frame itself.
@@ -3622,62 +3628,52 @@ pub enum TickMode {
     ConstantRate,
 }
 
-fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
-    let n = needle.as_bytes();
-    if n.is_empty() {
-        return true;
-    }
-    haystack
-        .as_bytes()
-        .windows(n.len())
-        .any(|w| w.eq_ignore_ascii_case(n))
-}
-
-/// Multi-window or full-stage wrapper containers whose combined bounding box
-/// would span empty viewport space between child panels. We always recurse
-/// through these instead of emitting a single hit rect for them.
-fn is_wrapper_container_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "_newwindows"
-            | "newwindows"
-            | "windows"
-            | "panelwindow"
-            | "windowcontainer"
-            | "mainhudloader"
-            | "m_mainhudinstance"
-            | "hud"
-            | "root"
-            | "stage"
-    ) || lower.contains("container")
-        || lower.contains("loader")
-        || lower.contains("layer")
-        || lower.contains("holder")
-        || lower.contains("manager")
-}
-
+/// Whether a clip's name says it is a window, a panel or another part of the
+/// HUD the mouse must not pass through.
+///
+/// Multi-window or full-stage wrapper containers are not: their combined
+/// bounding box would span empty viewport space between child panels, so the
+/// walk always goes on into these instead of answering one rect for them.
+///
+/// OpenHero patch: this runs for every shown clip after every drawn frame, so
+/// the name is put in lower case once, without an allocation.
 fn is_window_container_name(name: &str) -> bool {
-    if is_wrapper_container_name(name) {
+    const WINDOWS: [&str; 17] = [
+        "window",
+        "panel",
+        "dialog",
+        "modal",
+        "tooltip",
+        "menubar",
+        "quickbar",
+        "minimap",
+        "chat",
+        "unitframe",
+        "preferences",
+        "gameoptions",
+        "worldmap",
+        "charactersheet",
+        "inventory",
+        "missionlog",
+        "abilities",
+    ];
+    const WRAPPERS: [&str; 5] = ["container", "loader", "layer", "holder", "manager"];
+
+    // Clips nobody named, which are most of them.
+    if name.starts_with("instance") && name[8..].bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
-    contains_ascii_ci(name, "window")
-        || contains_ascii_ci(name, "panel")
-        || contains_ascii_ci(name, "dialog")
-        || contains_ascii_ci(name, "modal")
-        || contains_ascii_ci(name, "tooltip")
-        || contains_ascii_ci(name, "menubar")
-        || contains_ascii_ci(name, "quickbar")
-        || contains_ascii_ci(name, "minimap")
-        || contains_ascii_ci(name, "chat")
-        || contains_ascii_ci(name, "unitframe")
-        || contains_ascii_ci(name, "preferences")
-        || contains_ascii_ci(name, "gameoptions")
-        || contains_ascii_ci(name, "worldmap")
-        || contains_ascii_ci(name, "charactersheet")
-        || contains_ascii_ci(name, "inventory")
-        || contains_ascii_ci(name, "missionlog")
-        || contains_ascii_ci(name, "abilities")
+    let mut lower: smallvec::SmallVec<[u8; 64]> = smallvec::SmallVec::from_slice(name.as_bytes());
+    lower.make_ascii_lowercase();
+    let Ok(lower) = std::str::from_utf8(&lower) else {
+        return false;
+    };
+    WINDOWS.iter().any(|part| lower.contains(part))
+        && !matches!(
+            lower,
+            "_newwindows" | "newwindows" | "windows" | "panelwindow"
+        )
+        && !WRAPPERS.iter().any(|part| lower.contains(part))
 }
 
 /// Compute the world-space bounding rectangle of only visible (`visible() && alpha > 0.01`),
@@ -3841,5 +3837,29 @@ mod frame_pacing_tests {
                 .chunks(2)
                 .all(|pair| pair == [0, 1])
         );
+    }
+}
+
+#[cfg(test)]
+mod window_name_tests {
+    use super::is_window_container_name;
+
+    #[test]
+    fn windows_are_told_from_their_wrappers() {
+        for name in ["PreferencesWindow", "m_QuickBar1", "chatPanel", "miniMap"] {
+            assert!(is_window_container_name(name), "{name}");
+        }
+        for name in [
+            "instance142",
+            "",
+            "_newWindows",
+            "PanelWindow",
+            "windowContainer",
+            "chatLoader",
+            "mainHudLoader",
+            "btnClose",
+        ] {
+            assert!(!is_window_container_name(name), "{name}");
+        }
     }
 }
