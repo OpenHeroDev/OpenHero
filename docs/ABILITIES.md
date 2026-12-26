@@ -52,8 +52,11 @@ tests build their own records.
 A player class's abilities live in its base package, `apc.<class>.base`. An
 NPC's live in an `apn.…` package: its `npc.…` record names a `class.npc.…`
 package (`npcClassPackage`), and that names the `apn.…` package
-(`chrAbilityPackage`). A record that names an `apn.…` package itself is read
-from that one first. `swtor_world::loadout` reads both.
+(`chrAbilityPackage`). 12,574 NPC records also name packages of their own
+(`npcAbilityPackages`, `0x4000_004e_c802_b2a8`, a list). The enemy fights with
+all of them together: the class package first, then its own. That they add up
+is how swtor-dx12-emu reads them (emulator only). `swtor_world::loadout` reads
+both.
 
 A package keeps its abilities in one map, `ablPackageAbilitiesList`. Each
 entry's key is an ability record's id, and its value holds three numbers:

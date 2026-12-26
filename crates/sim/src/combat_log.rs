@@ -340,7 +340,10 @@ pub fn format_event(
             "[{ts}] [{}] [] [] [Event: LevelUp] (level {level})",
             unit_name(who)
         ),
-        Event::Whiffed { .. } | Event::Staggered { .. } | Event::Telegraph { .. } => return None,
+        Event::Whiffed { .. }
+        | Event::Staggered { .. }
+        | Event::Telegraph { .. }
+        | Event::Hook { .. } => return None,
     };
     Some(line)
 }

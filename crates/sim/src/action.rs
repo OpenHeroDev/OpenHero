@@ -566,6 +566,7 @@ impl World {
             return;
         };
 
+        self.rouse(target_id);
         // Light physical damage.
         let mut died = false;
         if let Some(tu) = self.unit_mut(target_id) {

@@ -1592,16 +1592,17 @@ pub fn npc_fight(
     };
     // An NPC with no ability package (a civilian, a creature) still fights
     // with the generic NPC basic attack added below.
-    let (name, mut read, unread) = match loadout::npc_package(source, npc) {
-        Ok((name, package)) => {
-            let (read, unread) = loadout::read_package(source, &package);
-            (name, read, unread)
-        }
-        Err(error) => {
-            out.problems.push(error);
-            (String::new(), vec![], vec![])
-        }
-    };
+    let packages = loadout::npc_packages(source, npc, &mut out.problems).unwrap_or_else(|error| {
+        out.problems.push(error);
+        vec![]
+    });
+    // The class package comes first, and says what kind of fighter it is.
+    let name = packages
+        .first()
+        .map(|(name, _)| name.clone())
+        .unwrap_or_default();
+    let packages: Vec<Fields> = packages.into_iter().map(|(_, fields)| fields).collect();
+    let (mut read, unread) = loadout::read_packages(source, &packages);
     out.problems.extend(
         unread
             .into_iter()
@@ -1620,6 +1621,7 @@ pub fn npc_fight(
         match build(a, tables, keys, caster, a.meta.interrupts) {
             Ok(mut def) => {
                 scale_damage(&mut def, practice.npc_damage_percent);
+                def.cost = 0; // An enemy has no resource to pay with.
                 out.bar.push(def.id);
                 out.chances.push(entry.chance_weight());
                 out.priorities.push(entry.priority.unwrap_or(0));
@@ -1672,6 +1674,7 @@ pub fn npc_fight(
         {
             Ok(mut def) => {
                 scale_damage(&mut def, practice.npc_damage_percent);
+                def.cost = 0; // An enemy has no resource to pay with.
                 out.bar.push(def.id);
                 out.chances.push(100);
                 out.priorities.push(0);
@@ -1683,6 +1686,16 @@ pub fn npc_fight(
             Err(error) => out.problems.push(format!("{basic}: {error}")),
         }
     }
+    npc_passives(
+        source,
+        tables,
+        keys,
+        caster,
+        npc_toughness,
+        &mut read,
+        practice.npc_damage_percent,
+        &mut out,
+    );
     let max_hp = npc_health(tables, keys, practice, level, rank);
     let armour = tables
         .armor
@@ -1704,6 +1717,82 @@ pub fn npc_fight(
     }
 }
 
+/// What an enemy's passive abilities keep on it (`Kit::passives`), and the
+/// abilities they set off that its bar does not hold.
+#[allow(clippy::too_many_arguments)]
+fn npc_passives(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    caster: Caster,
+    toughness: i64,
+    read: &mut [(Ability, loadout::Entry)],
+    damage_percent: i64,
+    out: &mut Kit,
+) {
+    let mut set_off: Vec<Ability> = vec![];
+    for (a, _) in read.iter_mut().filter(|(a, e)| {
+        a.numbers.passive && e.required_toughness.is_none_or(|req| toughness >= req)
+    }) {
+        // An ability a passive sets off (`ExecuteAbility`) is often in no
+        // package: it is read here, so the passive can name it.
+        let named: Vec<u64> = a
+            .effect_records
+            .iter()
+            .flat_map(|(_, _, r)| r.actions())
+            .filter(|(_, x)| x.kind == fmt_swtor::gom::effect::ACTION_EXECUTE_ABILITY)
+            .filter_map(|(_, x)| x.int(fmt_swtor::gom::effect::P_ABILITY_SPEC))
+            .filter(|id| *id != 0)
+            .map(|id| id as u64)
+            .collect();
+        for id in named {
+            match source.fields_and_name_by_id(id) {
+                Ok((name, fields)) if name.starts_with("abl.") => {
+                    let ability = Ability::from_record(&name, &fields).with_effects(source);
+                    std::sync::Arc::make_mut(&mut a.ability_ids).insert(id, ability.id);
+                    if !set_off.iter().any(|x| x.id == ability.id) {
+                        set_off.push(ability);
+                    }
+                }
+                Ok((name, _)) => out
+                    .problems
+                    .push(format!("{}: {name} is not an ability", a.name)),
+                Err(error) => out.problems.push(format!("{}: {error}", a.name)),
+            }
+        }
+        for mut p in crate::auras::passives(a, tables, keys, caster) {
+            // Damage a passive gives off is for those near it; the sim has
+            // only the wearer to give it to, so it is left out.
+            if p.tick.is_some_and(|t| !t.heal) {
+                p.tick = None;
+            }
+            if out.passives.iter().any(|x| x.id == p.id) {
+                continue;
+            }
+            out.passives.push(p);
+            out.passive_sources.push(a.name.clone());
+        }
+        out.aura_texts.extend(crate::auras::texts(a));
+    }
+    for a in set_off {
+        if out.abilities.iter().any(|(d, _)| d.id == a.id) {
+            continue;
+        }
+        match build(&a, tables, keys, caster, a.meta.interrupts) {
+            Ok(mut def) => {
+                scale_damage(&mut def, damage_percent);
+                def.cost = 0;
+                if let Some(r) = &a.name_ref {
+                    out.name_refs.push((def.id, r.clone()));
+                }
+                out.aura_texts.extend(crate::auras::texts(&a));
+                out.abilities.push((def, a.name.clone()));
+            }
+            Err(error) => out.problems.push(format!("{}: {error}", a.name)),
+        }
+    }
+}
+
 /// The generic basic attacks an enemy falls back on, as swtor-dx12-emu's
 /// `CachedPopulation.basicAttack` picks them.
 pub const NPC_MELEE_BASIC: &str = "abl.flurry.npc.melee";
@@ -1715,6 +1804,7 @@ pub const NPC_RANGED_BASIC: &str = "abl.flurry.npc.ranged";
 pub fn reach(kit: &Kit) -> i32 {
     kit.abilities
         .iter()
+        .filter(|(d, _)| kit.bar.contains(&d.id))
         .map(|(d, _)| d.range)
         .filter(|r| *r > 0)
         .min()
@@ -2638,6 +2728,163 @@ mod tests {
         ] {
             assert!(kept(id), "{name} missing from kit: {:?}", kit.bar);
         }
+    }
+
+    #[test]
+    fn an_npc_fights_with_its_class_and_its_own_packages_and_keeps_its_passives() {
+        use fmt_swtor::gom::effect;
+        let int_map = |list: Vec<(i64, i64)>| {
+            Value::Map(
+                list.into_iter()
+                    .map(|(k, v)| (Value::Int(k), Value::Int(v)))
+                    .collect(),
+            )
+        };
+        let field = |id: u64, value: Value| Field { id, kind: 0, value };
+        let package = |id: u64| {
+            ability_fields(vec![field(
+                known::ABL_PACKAGE_ABILITIES_LIST,
+                Value::Map(vec![(Value::Ref(id), pkg_entry(10))]),
+            )])
+        };
+        // The passive's record: struck under half health, it runs its
+        // script's event and uses an ability no package lists.
+        let sub = vec![
+            field(
+                known::EFF_TRIGGERS,
+                Value::List(vec![Value::Object(vec![field(
+                    known::EFF_TRIGGER_NAME,
+                    Value::Enum(effect::TRIGGER_ON_DAMAGE_TAKEN),
+                )])]),
+            ),
+            field(
+                effect::CONDITIONS,
+                Value::Map(vec![(
+                    Value::Ref(1),
+                    Value::Object(vec![
+                        field(effect::CONDITION_NAME, Value::Enum(effect::COND_IF_HEALTH)),
+                        field(known::INT_PARAMS, int_map(vec![(effect::P_COMPARISON, 5)])),
+                        field(
+                            known::FLOAT_PARAMS,
+                            Value::Map(vec![(
+                                Value::Int(effect::P_HEALTH_PERCENT),
+                                Value::Float(50.0),
+                            )]),
+                        ),
+                    ]),
+                )]),
+            ),
+            field(
+                known::ACTIONS,
+                Value::List(vec![
+                    Value::Object(vec![
+                        field(
+                            known::ACTION_TYPE,
+                            Value::Enum(effect::ACTION_EXECUTE_HYDRA_HOOK),
+                        ),
+                        field(known::INT_PARAMS, int_map(vec![(effect::P_HOOK_OWNER, 1)])),
+                        field(
+                            known::STRING_PARAMS,
+                            Value::Map(vec![(
+                                Value::Int(effect::P_HOOK_EVENT),
+                                Value::Str("phase_two".into()),
+                            )]),
+                        ),
+                    ]),
+                    Value::Object(vec![
+                        field(
+                            known::ACTION_TYPE,
+                            Value::Enum(effect::ACTION_EXECUTE_ABILITY),
+                        ),
+                        field(
+                            known::INT_PARAMS,
+                            int_map(vec![(effect::P_ABILITY_SPEC, 14)]),
+                        ),
+                    ]),
+                ]),
+            ),
+        ];
+        let mut passive = effect_ids_fields(20);
+        passive
+            .fields
+            .push(field(0x4000_0000_3d2e_41ef, Value::Bool(true)));
+        let mut by_id = std::collections::HashMap::new();
+        for (id, name, fields) in [
+            (
+                1,
+                "class.npc.test",
+                ability_fields(vec![field(known::CHR_ABILITY_PACKAGE, Value::Ref(2))]),
+            ),
+            (2, "apn.test.class", package(11)),
+            (3, "apn.test.boss", package(12)),
+            (4, "apn.test.passive", package(13)),
+            (11, "abl.test.class_strike", attack_fields(0.0, 0.0)),
+            (12, "abl.test.boss_strike", attack_fields(0.0, 0.0)),
+            (13, "abl.test.boss_phase", passive),
+            (14, "abl.test.set_off", attack_fields(0.0, 0.0)),
+            (
+                20,
+                "abl.test.boss_phase/1/1",
+                ability_fields(vec![
+                    field(effect::EFF_HYDRA, Value::Ref(77)),
+                    field(known::EFFECTS, Value::List(vec![Value::Object(sub)])),
+                ]),
+            ),
+        ] {
+            by_id.insert(id, (name.to_string(), fields));
+        }
+        let src = KitSource {
+            by_name: Default::default(),
+            by_id,
+        };
+        let npc = ability_fields(vec![
+            field(known::NPC_CLASS_PACKAGE, Value::Ref(1)),
+            field(
+                known::NPC_ABILITY_PACKAGES,
+                Value::List(vec![Value::Ref(3), Value::Ref(4)]),
+            ),
+        ]);
+        let kit = npc_fight(
+            &src,
+            &kit_tables(),
+            &Keys::default(),
+            &npc,
+            &Practice::default(),
+        )
+        .kit;
+        let id = play::rotation::ability;
+        assert!(kit.bar.contains(&id("abl.test.class_strike")));
+        assert!(kit.bar.contains(&id("abl.test.boss_strike")));
+        // What the passive sets off is known, but not on the bar.
+        assert!(!kit.bar.contains(&id("abl.test.set_off")));
+        assert!(
+            kit.abilities
+                .iter()
+                .any(|(d, _)| d.id == id("abl.test.set_off"))
+        );
+        assert_eq!(kit.passives.len(), 1, "{:?}", kit.problems);
+        let r = &kit.passives[0].reactions[0];
+        assert_eq!(r.on, sim::aura::On::DamageTaken);
+        assert_eq!(
+            r.checks,
+            vec![sim::aura::Check::Health {
+                who: sim::aura::Whom::Wearer,
+                cmp: 5,
+                per_mille: 500,
+                negated: false,
+            }]
+        );
+        assert_eq!(
+            r.deeds,
+            vec![
+                sim::aura::Deed::Hook {
+                    script: Some(77),
+                    event: "phase_two".into(),
+                    on_target: false,
+                },
+                sim::aura::Deed::Execute(id("abl.test.set_off")),
+            ]
+        );
     }
 
     #[test]

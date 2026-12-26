@@ -481,9 +481,14 @@ pub enum Check {
     /// The aura is on this periodic tick (`OnTick` with `TickNumber`, 1 for
     /// the first tick).
     TickNumber(u32),
-    /// `who`'s health is under this many per mille of its maximum
-    /// (`IfHealth`).
-    HealthUnder { who: Whom, per_mille: i32 },
+    /// `who`'s health compares to this many per mille of its maximum as
+    /// `cmp` says (`cbtComparison_*`), or (negated) does not (`IfHealth`).
+    Health {
+        who: Whom,
+        cmp: u8,
+        per_mille: i32,
+        negated: bool,
+    },
     /// The other side is an enemy of the wearer (`IsEnemy`), or (false) a
     /// friend (`IsFriend`).
     Enemy(bool),
@@ -608,6 +613,15 @@ pub enum Deed {
     /// Removes matching debuffs from the target; an empty list removes every
     /// debuff.
     Cleanse(Vec<CleanseKind>),
+    /// Runs a Hydra script's event (`ExecuteHydraHook`): the game does it,
+    /// from [`crate::Event::Hook`].
+    Hook {
+        /// The script's record id; `None` when the effect names none.
+        script: Option<u64>,
+        event: String,
+        /// The event may be the target's own script's.
+        on_target: bool,
+    },
     /// Breaks the target out of any stun, root, knockdown or stagger and
     /// drains its Resolve bar.
     BreakCrowdControl,
