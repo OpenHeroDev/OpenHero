@@ -30,7 +30,7 @@ A skipped order shows the game's own message for that refusal. These rules are O
 The interface has the arrangement of KOTOR's combat interface in OpenHero's own Bevy theme (`docs/DOCKED-BEVY-PANELS.md`, `crates/openhero/src/flash/ui_theme.rs`). It uses plain Bevy UI, not the sprites that part 2B planned. KOTOR's art and colours are not copied, and ability icons come from the player's SWTOR files.
 
 - **The queue (built).** A bar of waiting actions points right into a larger box with the next action. The nearest action is the next one. A wide CANCEL COMBAT button is underneath.
-  Clicking an action cancels it. Not yet checked in the running game: how the strip sits beside SWTOR's own cast bar and quickbars (its height is one number, `FROM_BOTTOM`).
+  The slots are drawn like SWTOR's quickbar slots in a steel tray, the next action's name stands beside its box in gold, and the pause is a gold notice on a band that fades at both sides. Clicking an action cancels it. Not yet checked in the running game: how the strip sits beside SWTOR's own cast bar and quickbars (its height is one number, `FROM_BOTTOM`).
 - **The ability selector (step 4).** The target's name stands over its health bar. Below it are three tall rounded cards side by side: attacks, Force or tech powers, and items. Each card has an icon in the middle and an arrow above and below to change it. The chosen card has a bright border.
 
 ---
