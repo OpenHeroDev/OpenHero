@@ -563,7 +563,26 @@ impl World {
                         });
                     }
                 }
-                Deed::Execute(ability) => self.execute(a.source, to, *ability),
+                Deed::Execute(ability) => {
+                    // An attack goes at the other side of what happened, or
+                    // at whom its user fights, never at the user.
+                    let attack = self
+                        .ability(*ability)
+                        .is_some_and(|d| d.target_rule == TargetRule::Enemy);
+                    let to = if attack && to == a.source {
+                        let foe = ctx
+                            .other
+                            .filter(|o| *o != a.source)
+                            .or_else(|| self.unit(a.source).and_then(|u| u.target));
+                        match foe {
+                            Some(foe) => foe,
+                            None => continue,
+                        }
+                    } else {
+                        to
+                    };
+                    self.execute(a.source, to, *ability);
+                }
                 Deed::StartCooldown { ability, ms, paced } => {
                     let now = self.now;
                     if let Some(idx) = self.ability_idx_mut(*ability)

@@ -1621,6 +1621,7 @@ pub fn npc_fight(
         match build(a, tables, keys, caster, a.meta.interrupts) {
             Ok(mut def) => {
                 scale_damage(&mut def, practice.npc_damage_percent);
+                def.cost = 0; // An enemy has no resource to pay with.
                 out.bar.push(def.id);
                 out.chances.push(entry.chance_weight());
                 out.priorities.push(entry.priority.unwrap_or(0));
@@ -1673,6 +1674,7 @@ pub fn npc_fight(
         {
             Ok(mut def) => {
                 scale_damage(&mut def, practice.npc_damage_percent);
+                def.cost = 0; // An enemy has no resource to pay with.
                 out.bar.push(def.id);
                 out.chances.push(100);
                 out.priorities.push(0);
@@ -1779,6 +1781,7 @@ fn npc_passives(
         match build(&a, tables, keys, caster, a.meta.interrupts) {
             Ok(mut def) => {
                 scale_damage(&mut def, damage_percent);
+                def.cost = 0;
                 if let Some(r) = &a.name_ref {
                     out.name_refs.push((def.id, r.clone()));
                 }

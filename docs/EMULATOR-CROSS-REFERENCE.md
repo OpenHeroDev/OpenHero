@@ -565,7 +565,7 @@ OpenHero puts an enemy's passives on when it is first struck or enters combat, a
 
 - What a passive does as the enemy appears, before any fight.
 - Owner 3 of `ExecuteHydraHook`.
-- A passive that damages those around it on a timer.
+- A passive that acts on a timer, such as one that damages those around it.
 - The levels a package entry covers (`ablAbilityDataRanks`). The emulator leaves out an entry that does not cover the NPC's level.
 
 Which bosses change phase through a passive has not been checked against an install. `tor loadout <npc.…> --sim` prints an enemy's passives.

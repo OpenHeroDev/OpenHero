@@ -2359,3 +2359,21 @@ fn a_killing_blow_starts_no_phase_and_a_respawn_brings_the_passives_back() {
     w.rouse(FOE);
     assert_eq!(w.auras_on(FOE).count(), 2);
 }
+
+#[test]
+fn an_attack_an_enemys_passive_sets_off_strikes_its_foe() {
+    let mut burst = strike("t.burst", 10_000, vec![]);
+    burst.target_rule = TargetRule::Enemy;
+    let mut w = world(vec![strike("t.hit", 1_000, vec![]), burst]);
+    let mut p = AuraDef::new(ability("t.answer"), PERMANENT);
+    p.reactions = vec![reaction(
+        On::DamageTaken,
+        vec![],
+        Whom::Wearer,
+        vec![Deed::Execute(ability("t.burst"))],
+    )];
+    w.unit_mut(FOE).unwrap().passives = vec![p].into();
+    use_(&mut w, ME, "t.hit");
+    assert_eq!(hp(&w, FOE), 99_000);
+    assert_eq!(hp(&w, ME), 90_000);
+}
