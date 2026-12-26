@@ -8,6 +8,10 @@ In progress. The archive reader, character select for up to 50 characters (prese
 
 Mission progression supports step hand-offs, spawner and object phasing, map and world markers, interact abilities, trigger volumes, hologram calls, and mission item drops. Conversations play on stage cameras with voice, lip sync, full-body holograms, cutscene overlays, and crossfading gestures, while area music plays from the install's own sound banks. Runtime area switching works through area doors, elevator panels, area exits, the galaxy map, and taxis with speeder rides. Outdoor areas such as Tython draw `.hms` terrain with `.emt` splat materials, billboard grass, water bodies, heightfield collision, up to 4 shadow cascades, shadow quality presets, NPC patrol paths, and Fleet civilian crowds, backed by completed `RW-01` through `RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, and zero-copy Flash HUD rendering). The game's own Flash HUD runs over the view by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it), with GPU-rendered 3D portraits, ability bars, tooltips, the Character Sheet, Outfitter, Collections, Inventory, Loot Window, Mission Log, World Map, Interface Layout Editor, Taxi Window, Elevator Panels, and floating nameplates (`bwaui_nameplates.gfx`). A model, an area, or a clip from your install can still be shown on its own.
 
+## Added on 26 December 2026
+
+- **Touch screens on Linux (X11).** A tap now counts as a left click. Before, a tap moved the cursor but pressed nothing. It has not been tried on a Steam Deck or another touch screen yet ([#36](https://github.com/OpenHeroDev/OpenHero/issues/36)).
+
 ## Added on 22 December 2026
 
 These changes are on `main`. Automated tests cover most of them, and many of the tests read the real game files. Most of them have not been checked by eye in the running game yet.

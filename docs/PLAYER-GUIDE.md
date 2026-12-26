@@ -39,6 +39,12 @@ Preferences.
 | Dodge | Shift | right bumper |
 | Run (toggle) | right Shift | left stick click |
 
+**Steam Deck:** Game Mode uses the controller layout that Steam gives each game,
+not the desktop one. If the triggers or the trackpad do not click, open the
+game's controller settings in Steam and set one of them to Left Mouse Click. A
+tap on the screen should also work as a left click, but this has not been tried
+on a Steam Deck yet.
+
 ## Settings
 
 Press Esc (Menu on a gamepad) and open Preferences. As well as the game's own
