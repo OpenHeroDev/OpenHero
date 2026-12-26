@@ -1088,6 +1088,7 @@ mod tests {
             brain.chances = fight.kit.chances.clone();
             brain.thresholds = fight.kit.thresholds.clone();
             unit.brain = Some(brain);
+            unit.passives = fight.kit.passives.as_slice().into();
             world.units.push(unit);
             enemy_ids.push((
                 id,

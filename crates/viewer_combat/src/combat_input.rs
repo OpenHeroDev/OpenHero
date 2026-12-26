@@ -5196,6 +5196,7 @@ pub fn step(
                 format!("#{} {} broken off", by.0, name_of(ability))
             }
             Event::Whiffed { ability, .. } => format!("{} hit nothing", name_of(ability)),
+            Event::Hook { by, event, .. } => format!("#{} runs script event {event}", by.0),
             Event::Blocked {
                 on,
                 ability,
@@ -5702,6 +5703,64 @@ pub fn step(
                         };
                         viewer_area::hydra_runner::enqueue_event(
                             &script, &hook, area_id, false, ctx,
+                        );
+                    }
+                }
+                // An enemy's effect runs a script's event: the script its
+                // record names, or the target's own.
+                Event::Hook {
+                    by,
+                    on,
+                    script,
+                    ref event,
+                    on_target,
+                } if by != PLAYER => {
+                    let mut scripts: Vec<String> = script
+                        .and_then(|id| {
+                            catalog.0.name_by_id(&install.0, id).or_else(|| {
+                                catalog
+                                    .0
+                                    .fields_and_name_by_id(&install.0, id)
+                                    .ok()
+                                    .map(|(name, _)| name)
+                            })
+                        })
+                        .into_iter()
+                        .collect();
+                    if on_target && on != PLAYER {
+                        scripts.extend(unit_hydra_scripts(&install.0, &catalog.0, g, on));
+                    }
+                    let event = format!("On Custom:{event}");
+                    let owner = scripts.into_iter().find(|name| {
+                        viewer_area::hydra_runner::script_named(&install.0, &catalog.0, name)
+                            .is_some_and(|s| s.event_named(&event).is_some())
+                    });
+                    if let Some(script) = owner {
+                        let name_of_unit = |id: EntityId| {
+                            if id == PLAYER {
+                                return Some("player".to_string());
+                            }
+                            g.foe_spawners
+                                .get(&id)
+                                .map(|(s, _)| s.clone())
+                                .or_else(|| g.foe_records.get(&id).cloned())
+                        };
+                        let (actor, caster) = (if on_target { on } else { by }, name_of_unit(by));
+                        let ctx = viewer_area::hydra_runner::ActorContext {
+                            instigator: caster,
+                            effect_target: name_of_unit(on),
+                            ..if actor == PLAYER {
+                                viewer_area::hydra_runner::ActorContext {
+                                    self_actor: Some("player".to_string()),
+                                    phase_owner: Some("player".to_string()),
+                                    ..Default::default()
+                                }
+                            } else {
+                                actor_context_for_unit(g, actor, None)
+                            }
+                        };
+                        viewer_area::hydra_runner::enqueue_event(
+                            &script, &event, area_id, false, ctx,
                         );
                     }
                 }
@@ -6300,10 +6359,12 @@ pub fn consume_hydra_commands(
                 }
                 for i in to_restore.into_iter().rev() {
                     let mut u = game.phased_units.swap_remove(i);
+                    let id = u.id;
                     u.hp = u.max_hp;
                     u.in_combat = false;
                     u.target = None;
                     game.world.units.push(u);
+                    game.world.settle(id);
                     restored += 1;
                 }
                 {

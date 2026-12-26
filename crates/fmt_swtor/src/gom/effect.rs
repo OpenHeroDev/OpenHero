@@ -47,6 +47,9 @@ pub const EFF_STACK_LIMIT_IS_BY_TAG: u64 = 0x4000_0000_2f5d_7059;
 pub const EFF_STACK_LIMIT_RELEVANT_TAGS: u64 = 0x4000_0003_28de_a650;
 pub const EFF_STACK_LIMIT_IS_MULTI_TARGET: u64 = 0x4000_0001_d1e4_984e;
 
+/// `effHydra`: the Hydra script the record's `ExecuteHydraHook` actions run.
+pub const EFF_HYDRA: u64 = 0x4000_000a_4fa1_4a20;
+
 /// `effInitializer_*`.
 pub const INIT_SET_TYPE: i64 = 2;
 pub const INIT_SET_HIDDEN: i64 = 3;
@@ -93,6 +96,15 @@ pub const P_YAW: i64 = 50;
 /// random point, 5 the ground target, 6 the caster's own ground target).
 pub const P_IMPULSE_CENTER: i64 = 149;
 pub const P_ICON: i64 = 65;
+/// The event an `ExecuteHydraHook` action names (a string parameter): it
+/// runs as `On Custom:<name>`.
+pub const P_HOOK_EVENT: i64 = 68;
+/// Whose script an `ExecuteHydraHook` action runs: [`HOOK_ON_SCRIPT`],
+/// [`HOOK_ON_TARGET`], or 3 for the scripts of the effects on the target.
+/// The meanings are the emulator's.
+pub const P_HOOK_OWNER: i64 = 69;
+pub const HOOK_ON_SCRIPT: i64 = 1;
+pub const HOOK_ON_TARGET: i64 = 2;
 pub const P_MAX_DAMAGE_ABSORBED: i64 = 88;
 /// `effParam_HealingPowerCoefficient`: scales the caster's bonus healing in
 /// an absorb's size.
@@ -205,6 +217,7 @@ pub const ACTION_TAKE_COVER: i64 = 35;
 /// silenced (`effAction_Silence`).
 pub const ACTION_SILENCE: i64 = 162;
 pub const ACTION_GRANT_IMMUNITY: i64 = 18;
+pub const ACTION_EXECUTE_HYDRA_HOOK: i64 = 19;
 pub const ACTION_MODIFY_CHARGES: i64 = 41;
 pub const ACTION_MODIFY_META_STAT: i64 = 88;
 pub const ACTION_INVOKE_PROJECTILE: i64 = 7;
@@ -257,6 +270,9 @@ pub struct SubEffect {
     pub trigger_info: Vec<Trigger>,
     pub filters: Vec<i64>,
     pub actions: Vec<Action>,
+    /// The Hydra script its record names (`effHydra`), which its
+    /// `ExecuteHydraHook` actions run.
+    pub hydra: Option<u64>,
 }
 
 /// One condition with what it names: the ability `HasAbility` asks for
@@ -675,6 +691,10 @@ pub fn record(fields: &[Field]) -> EffectRecord {
         ),
         ..EffectRecord::default()
     };
+    let hydra = match field(fields, EFF_HYDRA) {
+        Some(Value::Ref(id) | Value::Ref2(id)) if *id != 0 => Some(*id),
+        _ => None,
+    };
     for sub in objects(field(fields, SUB_EFFECTS)) {
         for init in objects(field(sub, INITIALIZERS)) {
             let Some(kind) = field(init, INITIALIZER_NAME).and_then(int_of) else {
@@ -732,7 +752,9 @@ pub fn record(fields: &[Field]) -> EffectRecord {
                 _ => {}
             }
         }
-        r.subs.push(sub_effect(sub));
+        let mut s = sub_effect(sub);
+        s.hydra = hydra;
+        r.subs.push(s);
     }
     r
 }

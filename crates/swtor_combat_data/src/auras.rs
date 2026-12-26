@@ -1003,8 +1003,13 @@ impl Build<'_> {
                 None => return Expr::Const(false),
             },
             COND_IF_CHARGES if !c.negated => Check::Charges(c.count.unwrap_or(1).max(0) as u32),
-            COND_IF_HEALTH if !c.negated => match c.per_mille {
-                Some(per_mille) => Check::HealthUnder { who, per_mille },
+            COND_IF_HEALTH => match c.per_mille {
+                Some(per_mille) => Check::Health {
+                    who,
+                    cmp: c.comparison.unwrap_or(2).clamp(0, 255) as u8,
+                    per_mille,
+                    negated: c.negated,
+                },
                 None => return Expr::Const(false),
             },
             // HasSpecifiedResourceAmount: Focus, Force or energy.
@@ -1259,6 +1264,32 @@ impl Build<'_> {
                 known::ACTION_HEAL => {
                     if let Some(p) = action.float(known::PARAM_MULTIPLIER).filter(|p| *p > 0.0) {
                         out.push((to, Deed::Heal(per_mille(p))));
+                    }
+                }
+                // ExecuteHydraHook: the scripts of the effects already on the
+                // target (3) are not looked up.
+                effect::ACTION_EXECUTE_HYDRA_HOOK => {
+                    let owner = action
+                        .int(effect::P_HOOK_OWNER)
+                        .unwrap_or(effect::HOOK_ON_SCRIPT);
+                    let event = action
+                        .strings
+                        .iter()
+                        .find(|(k, _)| *k == effect::P_HOOK_EVENT)
+                        .map(|(_, event)| event.trim())
+                        .unwrap_or("");
+                    let on_target = owner == effect::HOOK_ON_TARGET;
+                    if !event.is_empty()
+                        && (on_target || owner == effect::HOOK_ON_SCRIPT && s.hydra.is_some())
+                    {
+                        out.push((
+                            to,
+                            Deed::Hook {
+                                script: s.hydra,
+                                event: event.to_string(),
+                                on_target,
+                            },
+                        ));
                     }
                 }
                 // Cooldown: a named ability's cooldown starts (`TimerSpec`,

@@ -1094,7 +1094,7 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
     let package = if spec.starts_with("npc.") {
         catalog
             .fields_by_name(install, spec)
-            .and_then(|npc| loadout::npc_package(&source, &npc))
+            .and_then(|npc| loadout::npc_packages(&source, &npc, &mut Vec::new()))
     } else {
         let name = if spec.starts_with("apc.") || spec.starts_with("apn.") {
             spec.to_string()
@@ -1103,16 +1103,22 @@ fn loadout(install: &Install, spec: &str, all: bool, sim: bool, discipline: Opti
         };
         catalog
             .fields_by_name(install, &name)
-            .map(|fields| (name, fields))
+            .map(|fields| vec![(name, fields)])
     };
-    let (name, fields) = match package {
+    let packages = match package {
         Ok(found) => found,
         Err(error) => {
             eprintln!("{spec}: {error}");
             std::process::exit(1);
         }
     };
-    let (read, unread) = loadout::read_package(&source, &fields);
+    let name = packages
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let packages: Vec<_> = packages.into_iter().map(|(_, fields)| fields).collect();
+    let (read, unread) = loadout::read_packages(&source, &packages);
     let striking = read.iter().filter(|(a, _)| loadout::strikes(a)).count();
     println!(
         "{name}: {} abilities, {striking} of them strike an enemy",

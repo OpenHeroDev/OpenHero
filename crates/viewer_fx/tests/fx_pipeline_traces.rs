@@ -1468,9 +1468,11 @@ fn trace_5_creature_ability_fallback_and_fx() {
     let mut chosen_abl_name = swtor_combat_data::arsenal::NPC_MELEE_BASIC.to_string();
     if let Some(npc_name) = creature_npc_name.as_deref()
         && let Ok(npc_fields) = env.catalog.fields_by_name(&env.install, npc_name)
-        && let Ok((_, pkg)) = swtor_combat_data::loadout::npc_package(&source, &npc_fields)
+        && let Ok(packages) =
+            swtor_combat_data::loadout::npc_packages(&source, &npc_fields, &mut Vec::new())
     {
-        let (abilities, _) = swtor_combat_data::loadout::read_package(&source, &pkg);
+        let packages: Vec<_> = packages.into_iter().map(|(_, fields)| fields).collect();
+        let (abilities, _) = swtor_combat_data::loadout::read_packages(&source, &packages);
         for (a, _) in abilities {
             if !a.scripts.is_empty() {
                 chosen_abl_name = a.name;

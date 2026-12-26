@@ -553,6 +553,23 @@ These facts are emulator only unless noted.
 
 OpenHero's rules are in `crates/swtor_story/src/loadout_slots.rs`. What SWTOR does when a loadout's item is gone is not known: OpenHero leaves on what is worn there and tells the player.
 
+### 9.10 Enemy passive abilities
+
+An enemy's packages also hold passive abilities, and the emulator runs some of them: the ones that report to a script, such as a bounty target that marks the players who fight it. These facts are **emulator only** unless noted.
+
+- An enemy's packages are its class package and its own `npcAbilityPackages`, together. Our census has the field on 12,574 NPC records.
+- A passive's effect can wait for damage taken, damage dealt, entering or leaving combat, or death, and can check the enemy's health percentage (`IfHealth` with a comparison).
+- The action `ExecuteHydraHook` (19) names an event (`effParam` 68), which runs as `On Custom:<event>`. Its `effParam` 69 says whose script runs: 1 the script the effect record names (`effHydra`, `4000000a4fa14a20`, which our census has on 7,692 records), 2 the target's, 3 the scripts of the effects on the target.
+
+OpenHero puts an enemy's passives on when it is first struck or enters combat, and takes them off when the fight ends. That is our choice, so that a crowd standing about costs nothing. Not done:
+
+- What a passive does as the enemy appears, before any fight.
+- Owner 3 of `ExecuteHydraHook`.
+- A passive that damages those around it on a timer.
+- The levels a package entry covers (`ablAbilityDataRanks`). The emulator leaves out an entry that does not cover the NPC's level.
+
+Which bosses change phase through a passive has not been checked against an install. `tor loadout <npc.…> --sim` prints an enemy's passives.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro
