@@ -4116,6 +4116,11 @@ impl sim::route::Routes for CollisionRoutes {
     }
 }
 
+/// A capsule's feet as the sim keeps a unit's place: whole centimetres.
+fn area_place(feet: fmt_swtor::math::V3) -> [i32; 3] {
+    viewer::from_bevy(area_to_bevy(feet)).map(|x| x.round() as i32)
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
@@ -4205,6 +4210,19 @@ pub fn step(
     // A defeated player is out of the fight until the way back opens.
     let defeated = g.defeat.is_some();
     let (now, busy) = (g.world.now, busy_until(&g.world));
+    // Lifts and platforms move first, with whoever stands on them, so that
+    // the steps below are only what each one walks.
+    let (player_carried, carried) = walk.advance_platforms(time.delta_secs());
+    if player_carried && let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.position = area_place(walk.motion.feet);
+    }
+    for id in carried {
+        if let Some(foe) = walk.foes.get(&id)
+            && let Some(unit) = g.world.units.iter_mut().find(|u| u.id == id)
+        {
+            unit.position = area_place(foe.motion.feet);
+        }
+    }
     // Where the sim has the player, to hand the area the step it takes.
     let before = g.world.unit(PLAYER).map(|u| u.position);
     // A test script's `tp:` moves the player as a teleport (the capsule
@@ -4417,9 +4435,7 @@ pub fn step(
             if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
                 // Keep all three coordinates (including capsule floor height in
                 // centimetres) in sync so `near_npc` works across decks/stairs.
-                me.position[0] = (walk.motion.feet.x * 100.0).round() as i32;
-                me.position[1] = (-walk.motion.feet.z * 100.0).round() as i32;
-                me.position[2] = (walk.motion.feet.y * 100.0).round() as i32;
+                me.position = area_place(walk.motion.feet);
                 // Abilities that need their user on the ground
                 // (`ablRequiresGroundedCaster`) are refused in the air.
                 me.airborne = !walk.motion.grounded;

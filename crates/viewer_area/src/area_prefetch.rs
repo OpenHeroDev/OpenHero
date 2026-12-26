@@ -455,6 +455,8 @@ pub struct AreaGeometry {
     pub terrain_built: Option<Vec<crate::area_stream::BuiltTile>>,
     /// The placeables that travel a looping path, by where they stand.
     pub loops: Option<Vec<([f32; 3], swtor_story::placeables::PathLoop)>>,
+    /// The lifts and moving platforms.
+    pub platforms: Option<Vec<swtor_story::placeables::Platform>>,
     /// The creature patrol and ambient wander routes resolved for this area.
     pub patrols: Option<Vec<swtor_story::patrols::NpcPatrolRoute>>,
     /// The placements' parts and what the player walks on, made from the
@@ -508,6 +510,15 @@ fn build_area_geometry(
     // Each placeable's record is read to find a looping path (0.1-0.2 s of
     // the arrival's frame on Tython).
     let loops = swtor_story::placeables::placeable_loops(&source, &spawners, &parsed.area.paths);
+    let platforms =
+        swtor_story::placeables::placeable_platforms(&source, &spawners, &parsed.area.paths);
+    // What moves is not part of the fixed collision made below.
+    swtor_story::placeables::mark_moving_models(
+        &mut placeables.0,
+        &placeable_placements,
+        &loops,
+        &platforms,
+    );
     let patrols = swtor_story::patrols::area_npc_patrols(&source, &spawners, &parsed.area.paths);
     let terrain = swtor_world::terrain::area_tiles_from(parsed);
     let terrain_pixels = terrain
@@ -619,6 +630,7 @@ fn build_area_geometry(
         stages: Some(stages),
         terrain_built,
         loops: Some(loops),
+        platforms: Some(platforms),
         patrols: Some(patrols),
         walk,
     }

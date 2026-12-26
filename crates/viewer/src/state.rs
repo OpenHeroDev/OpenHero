@@ -410,9 +410,43 @@ impl Walk {
         );
     }
 
+    /// Moves the area's lifts and platforms on by `dt` seconds, with every
+    /// capsule that stands on one. Returns the units, other than the player,
+    /// that were carried, and whether the player was.
+    pub fn advance_platforms(&mut self, dt: f32) -> (bool, Vec<EntityId>) {
+        if !self.collision.has_platforms() {
+            return (false, Vec::new());
+        }
+        let was: f64 = self.collision.platform_secs();
+        let now: f64 = was + f64::from(dt.max(0.0));
+        let collision = &self.collision;
+        let carry = |motion: &mut crate::collision::Motion| -> bool {
+            let Some(platform) = collision.platform_under(motion) else {
+                return false;
+            };
+            let to = collision.ride_platform(platform, motion.feet, was, now);
+            let moved = to != motion.feet;
+            motion.feet = to;
+            moved
+        };
+        let player: bool = carry(&mut self.motion);
+        let mut carried: Vec<EntityId> = Vec::new();
+        for (id, foe) in self.foes.iter_mut() {
+            if carry(&mut foe.motion) {
+                carried.push(*id);
+            }
+        }
+        self.collision.set_platform_secs(now);
+        (player, carried)
+    }
+
     pub fn jump(&mut self) {
         if self.motion.grounded {
-            self.motion.velocity_y = self.body.jump;
+            // A jump off a moving platform keeps the platform's speed.
+            let platform = self.collision.platform_velocity(&self.motion);
+            self.motion.velocity_xz[0] += platform.x;
+            self.motion.velocity_xz[1] += platform.z;
+            self.motion.velocity_y = self.body.jump + platform.y;
             self.motion.grounded = false;
         }
     }
