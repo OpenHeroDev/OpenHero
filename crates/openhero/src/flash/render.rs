@@ -981,7 +981,6 @@ impl Overlay {
             last_minimap: None,
             panel_sync_due: None,
             panel_sync_follow_up: None,
-            last_codex_area: None,
             last_discipline_loadout: None,
             last_map_notes_hash: 0,
             nameplates_sent_this_frame: false,

@@ -192,8 +192,6 @@ struct HydraWorldState {
     unlocked_taxis: HashSet<String>,
     /// Explored area/map regions (lowercase).
     explored_areas: HashSet<String>,
-    /// Granted codex entries (lowercase).
-    codex_entries: HashSet<String>,
     /// Granted player titles (lowercase).
     titles: HashSet<String>,
     /// Quick travel forbidden flag in current area/phase.
@@ -571,15 +569,6 @@ pub fn is_quick_travel_forbidden() -> bool {
         .lock()
         .map(|s| s.quick_travel_forbidden)
         .unwrap_or(false)
-}
-
-pub fn record_codex(codex: &str) {
-    let key = norm(codex);
-    if !key.is_empty()
-        && let Ok(mut s) = state().lock()
-    {
-        s.codex_entries.insert(key);
-    }
 }
 
 pub fn record_title(title: &str) {

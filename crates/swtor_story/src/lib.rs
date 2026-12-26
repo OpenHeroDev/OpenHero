@@ -3,6 +3,7 @@
 //! [`swtor_combat_data`].
 
 pub mod camera_table;
+pub mod codex;
 pub mod companion_gear;
 pub mod companions;
 pub mod crafting;

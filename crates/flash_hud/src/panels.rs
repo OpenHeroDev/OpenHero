@@ -357,6 +357,27 @@ pub struct CodexEntry {
     pub title: String,
     pub body: String,
     pub image: String,
+    /// Not opened yet: the list marks it as new.
+    pub unread: bool,
+}
+
+/// The Codex entries the player opened since the host last asked, by id.
+static CODEX_OPENED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn note_codex_opened(id: u32) {
+    if let Ok(mut opened) = CODEX_OPENED.lock()
+        && !opened.contains(&id)
+    {
+        opened.push(id);
+    }
+}
+
+/// Takes the ids of the Codex entries opened since the last call.
+pub fn take_codex_opened() -> Vec<u32> {
+    CODEX_OPENED
+        .lock()
+        .map(|mut opened| std::mem::take(&mut *opened))
+        .unwrap_or_default()
 }
 
 /// One Discipline choice for `getsDisciplineChoices`.
