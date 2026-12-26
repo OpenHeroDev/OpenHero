@@ -221,6 +221,8 @@ Authored scripts ask about companions through conditions, so any engine that run
 
 The condition set is the closest thing to a written specification of what the game tracks. It distinguishes a contact the player has from a companion that is currently summoned, and it compares influence by value, by rank threshold and between two companions.
 
+A lost companion is regained only when its `cntReactivationConditionalId` holds (`regain_lost` in `crates/openhero/src/flash/companion_ui.rs`). The check is strict (`evaluate_known_by_id` in `crates/swtor_combat_data/src/conditions.rs`): if any part of the condition cannot be worked out, the companion stays lost and the log says which part. Contact statuses, Force alignment, achievements and known abilities count as not worked out here.
+
 ## 9. Hydra commands and conversation effects
 
 Authored Hydra scripts name three companion commands. `Summon Companion` brings a companion out, `Grant Companion` adds one to the roster, and `dismiss_companion` sends one away. The scripts also use `On Custom:Companion Quest Check` as a trigger, which appears 20 times.

@@ -1047,6 +1047,12 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<vendor::VendorSession>()
             .init_resource::<gifts::Giving>()
             .add_systems(Update, gifts::run.after(FlashSet))
+            .add_systems(
+                Update,
+                companion_ui::regain_lost.after(FlashSet).run_if(
+                    bevy::time::common_conditions::on_timer(std::time::Duration::from_secs(1)),
+                ),
+            )
             .init_resource::<mission_reward::PendingRewards>()
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()

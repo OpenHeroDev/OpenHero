@@ -1,12 +1,15 @@
 //! Companion party frame, quickbar, companion sheet, and influence HUD sync.
 
+use std::collections::HashSet;
+
+use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::ext::alliance::{AllianceAlertEntry, AllianceContactEntry, AllianceHudState};
 use flash_hud::ext::companion::{CompanionHudState, normalize_portrait_address};
-use sim::companions::CompanionRole;
+use sim::companions::{CompanionRole, CompanionRoster};
 use swtor_world::companions::{
-    CompanionScaling, KitRole, check_reactivation, contact_category_label, follower_category_label,
-    rank_for_affection, read_contacts,
+    CompanionScaling, ContactEntry, KitRole, check_reactivation, contact_category_label,
+    follower_category_label, rank_for_affection, read_contacts,
 };
 
 use super::Overlay;
@@ -400,6 +403,101 @@ pub(super) fn sync_companion(
     o.last_companion = Some(snap);
 }
 
+/// Regains each lost companion whose `cntReactivationConditionalId` holds. One
+/// whose condition cannot be worked out stays lost, and the log says why once.
+pub(super) fn regain_lost(world: &mut World, mut told: Local<HashSet<u64>>) {
+    let Some(game) = world.get_resource::<crate::Game>() else {
+        return;
+    };
+    let roster = game.world.companions();
+    let Some(overlay) = world.get_resource::<Overlay>() else {
+        return;
+    };
+    if !overlay.alliance_contacts.iter().any(|c| {
+        c.reactivation_conditional_id.is_some()
+            && c.npc_spec.is_some_and(|s| roster.can_reactivate(s))
+    }) {
+        return;
+    }
+    let (Some(install), Some(catalog)) = (
+        world.get_resource::<viewer::SharedInstall>(),
+        world.get_resource::<viewer::SharedCatalog>(),
+    ) else {
+        return;
+    };
+    let (install, catalog) = (install.0.clone(), catalog.0.clone());
+    let contacts = overlay.alliance_contacts.clone();
+    let ctx = crate::hydra_runner::EvalContext::from_world(world, Default::default());
+    let mut player = crate::hydra_runner::conditions::player_context(&ctx, &install, &catalog);
+    let style = &game.menu.gameplay;
+    let (advanced, discipline) = (style.advanced_key(), style.discipline_key());
+    player.advanced_class_id =
+        catalog.id_by_name(&install, &format!("class.pc.advanced.{advanced}"));
+    player.discipline_id = catalog.id_by_name(
+        &install,
+        &swtor_world::conditions::discipline_record(advanced, discipline),
+    );
+    name_contacts(&mut player, &contacts, |record| {
+        catalog.id_by_name(&install, record)
+    });
+
+    let mut game = world.resource_mut::<crate::Game>();
+    regain(&contacts, game.world.companions_mut(), &mut told, |id| {
+        swtor_world::conditions::evaluate_known_by_id(&install, &catalog, id, &player)
+    });
+}
+
+/// Lists the player's companions under their contact ids too. The roster knows
+/// a companion by its `npc.*` spec, and a condition by its `nco.*` contact.
+fn name_contacts(
+    player: &mut swtor_world::conditions::PlayerContext,
+    contacts: &[ContactEntry],
+    id_by_name: impl Fn(&str) -> Option<u64>,
+) {
+    for contact in contacts {
+        let Some(spec) = contact.npc_spec else {
+            continue;
+        };
+        let influence = player.contact_influence.get(&spec).copied();
+        let unlocked = player.unlocked_contacts.contains(&spec);
+        for id in [Some(contact.id), id_by_name(&contact.record)]
+            .into_iter()
+            .flatten()
+        {
+            if unlocked {
+                player.unlocked_contacts.push(id);
+            }
+            if let Some(influence) = influence {
+                player.contact_influence.insert(id, influence);
+            }
+        }
+    }
+}
+
+fn regain(
+    contacts: &[ContactEntry],
+    roster: &mut CompanionRoster,
+    told: &mut HashSet<u64>,
+    mut holds: impl FnMut(u64) -> Result<bool, String>,
+) {
+    for contact in contacts {
+        let regained = check_reactivation(contact, roster, |id| {
+            holds(id).unwrap_or_else(|why| {
+                if told.insert(id) {
+                    warn!(
+                        "{} stays lost: condition {id:#018x} cannot be worked out: {why}",
+                        contact.name
+                    );
+                }
+                false
+            })
+        });
+        if regained {
+            info!("{} is regained", contact.name);
+        }
+    }
+}
+
 /// Synchronizes the Alliance / Contact list and alerts with `flash_hud`.
 pub(super) fn sync_alliance(
     o: &mut Overlay,
@@ -414,11 +512,6 @@ pub(super) fn sync_alliance(
         && let Some(r) = a.roster.as_ref()
     {
         o.alliance_contacts = read_contacts(inst, cat, &r.companions);
-    }
-
-    // Evaluate `cntReactivationConditionalId` for any lost companions.
-    for contact in &o.alliance_contacts {
-        check_reactivation(contact, game.world.companions_mut(), |_cond_id| true);
     }
 
     let rank_map = active.map(|a| a.rank_map.as_slice()).unwrap_or(&[]);
@@ -549,5 +642,65 @@ mod tests {
         assert!(surv_dps_r10.parse::<i64>().unwrap() > surv_dps.parse::<i64>().unwrap());
         assert!(surv_tank.parse::<i64>().unwrap() > surv_dps.parse::<i64>().unwrap());
         assert!(sup_heal.parse::<i64>().unwrap() > sup_dps.parse::<i64>().unwrap());
+    }
+
+    const SPEC: u64 = 0xe000_1111;
+    const CONTACT: u64 = 0xe000_2222;
+    const CONDITION: u64 = 0xe000_3333;
+
+    fn contact() -> ContactEntry {
+        ContactEntry {
+            id: 41,
+            record: "nco.test".into(),
+            npc_spec: Some(SPEC),
+            name: "Test".into(),
+            image: String::new(),
+            contact_category: 0,
+            follower_category: 0,
+            max_influence: 250_000,
+            max_influence_level: 50,
+            reactivation_conditional_id: Some(CONDITION),
+            map_note_condition_id: None,
+            area_id: None,
+            map_note_id: None,
+            alerts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_lost_companion_returns_only_when_its_condition_holds() {
+        let mut roster = CompanionRoster::default();
+        roster.grant(SPEC);
+        roster.set_influence(SPEC, 5_000);
+        roster.set_unlocked(SPEC, false);
+        let mut told = HashSet::new();
+        let contacts = [contact()];
+
+        regain(&contacts, &mut roster, &mut told, |_| Ok(false));
+        assert!(!roster.is_unlocked(SPEC), "the condition is not met");
+        assert!(told.is_empty());
+
+        regain(&contacts, &mut roster, &mut told, |_| Err("no".into()));
+        assert!(!roster.is_unlocked(SPEC), "the condition is unknown");
+        assert!(told.contains(&CONDITION), "and the log says so");
+
+        regain(&contacts, &mut roster, &mut told, |id| Ok(id == CONDITION));
+        assert!(roster.is_unlocked(SPEC));
+        assert_eq!(roster.get(SPEC).unwrap().influence, 5_000);
+    }
+
+    #[test]
+    fn conditions_find_companions_by_their_contact_ids() {
+        let mut player = swtor_world::conditions::PlayerContext::default();
+        let find = |name: &str| (name == "nco.test").then_some(CONTACT);
+        player.contact_influence.insert(SPEC, 900);
+        name_contacts(&mut player, &[contact()], find);
+        assert!(!player.has_contact(CONTACT), "a lost companion is not had");
+        assert_eq!(player.contact_influence(CONTACT), 900);
+
+        player.unlocked_contacts.push(SPEC);
+        name_contacts(&mut player, &[contact()], find);
+        assert!(player.has_contact(CONTACT));
+        assert!(player.has_contact(41));
     }
 }
