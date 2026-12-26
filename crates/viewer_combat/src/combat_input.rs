@@ -2625,6 +2625,11 @@ pub fn act(g: &mut Game, f: &Frame) {
                 let last = g.tactical.orders.len().saturating_sub(1);
                 g.tactical.orders.move_to(last, 0);
             }
+            Action::PickPrevious => crate::tactical::pick(g, play::tactical::Pick::Cycle(-1)),
+            Action::PickNext => crate::tactical::pick(g, play::tactical::Pick::Cycle(1)),
+            Action::PickLeft => crate::tactical::pick(g, play::tactical::Pick::Card(-1)),
+            Action::PickRight => crate::tactical::pick(g, play::tactical::Pick::Card(1)),
+            Action::PickUse => crate::tactical::pick(g, play::tactical::Pick::Use),
             Action::Slot { bar, slot } => {
                 g.action_weapon_drawn = true;
                 if eso_dual_bar && bar == 0 && (slot as usize) < play::bar::SLOTS_PER_BAR {
@@ -3184,6 +3189,7 @@ pub fn fire(g: &mut Game, p: Press) {
     let ability = match p {
         Press::Ability(a) => Some(a),
         Press::Rotation => g.rotation.next(&g.world.view(PLAYER)),
+        Press::Item(_) => None,
     };
     let Some(ability) = ability else { return };
     let ground = g.world.ability(ability).is_some_and(is_ground_ability);

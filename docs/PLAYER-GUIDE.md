@@ -41,8 +41,7 @@ Preferences.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same
-place. It is new and has only its first part: the automatic pauses, the party
-and the ability selector are still to come.
+place. It is new: the automatic pauses and the party are still to come.
 
 | Tactical style | Keyboard and mouse | Gamepad |
 |---|---|---|
@@ -52,7 +51,15 @@ and the ability selector are still to come.
 | Cancel the last action | Backspace | LT + D-pad left |
 | Move the last action to the front | End | RT + D-pad left |
 | Cancel all of them | Alt+Backspace, or Cancel Combat | LT + RT + D-pad left |
+| Selector: turn the chosen card | up and down arrows | LT + D-pad up or down |
+| Selector: choose a card | left and right arrows | LT + D-pad right |
+| Selector: line up what the card shows | G | RT + D-pad right |
 | Jump | V | |
+
+The selector stands over your target, with its name and health. Its three cards
+hold your weapon attacks, your Force or tech powers, and the medpacs, stims and
+adrenals in your bag. Click an arrow or use the mouse wheel to turn a card, and
+click its icon to line that up.
 
 You can turn the camera and change targets while paused. Each action is used on
 the target you had when you lined it up. An action that cannot be used yet, for

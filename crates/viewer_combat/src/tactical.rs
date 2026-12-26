@@ -35,15 +35,23 @@ pub fn queued_ability(g: &Game) -> Option<AbilityId> {
     }
     match g.tactical.orders.first()?.press {
         Press::Ability(a) => Some(a),
-        Press::Rotation => None,
+        Press::Rotation | Press::Item(_) => None,
     }
 }
 
-/// A press in the tactical style. The one-button rotation waits as itself;
-/// an ability is aimed as in the classic style, and [`collect`] lines it up.
-pub(crate) fn press(g: &mut Game, p: Press) {
+/// A key or button for the ability selector. The interface knows what the
+/// cards hold, so it is left for it to act on.
+pub(crate) fn pick(g: &mut Game, pick: play::tactical::Pick) {
+    if g.style == CombatStyle::Tactical && g.tactical.picks.len() < 8 {
+        g.tactical.picks.push(pick);
+    }
+}
+
+/// A press in the tactical style. The one-button rotation and an item wait
+/// as themselves; an ability is aimed as in the classic style, and [`collect`] lines it up.
+pub fn press(g: &mut Game, p: Press) {
     match p {
-        Press::Rotation => line_up(g, p, Aim::None, None),
+        Press::Rotation | Press::Item(_) => line_up(g, p, Aim::None, None),
         Press::Ability(_) => {
             apply_targets(g);
             fire(g, p);
@@ -129,6 +137,7 @@ pub(crate) fn use_next(g: &mut Game) {
     });
     match next {
         Next::Empty | Next::Wait => {}
+        Next::Item(item) => g.tactical.items.push(item),
         Next::Use { ability, aim } => g.queued.push(Intent::Use { ability, aim }),
         Next::Skipped { ability, why } => {
             if let Some(ability) = ability {
@@ -140,7 +149,7 @@ pub(crate) fn use_next(g: &mut Game) {
             }
             g.log.push(format!(
                 "skipped {}: {why:?}",
-                ability.map_or_else(|| "the rotation".into(), armory::name_of)
+                ability.map_or_else(|| "an action".into(), armory::name_of)
             ));
         }
     }

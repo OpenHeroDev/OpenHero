@@ -15,6 +15,9 @@ pub enum Press {
     /// The one-button rotation: decided when it fires, not when pressed,
     /// so it uses what is best by then.
     Rotation,
+    /// A bag item, by the bag's own number for it. Only the tactical style's
+    /// line holds one.
+    Item(u32),
 }
 
 #[derive(Debug, Clone, Copy)]

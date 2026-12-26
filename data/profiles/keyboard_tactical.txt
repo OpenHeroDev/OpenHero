@@ -5,6 +5,10 @@ invert_y false
 chord none
 bind key:Alt+Backspace = order_clear
 bind key:Alt+KeyF = focus_target
+bind key:ArrowDown = pick_next
+bind key:ArrowLeft = pick_left
+bind key:ArrowRight = pick_right
+bind key:ArrowUp = pick_previous
 bind key:Backspace = order_cancel
 bind key:Digit0 = slot 0 9
 bind key:Digit1 = slot 0 0
@@ -23,6 +27,7 @@ bind key:F1 = target_self
 bind key:Home = camera_reset
 bind key:KeyC = take_cover
 bind key:KeyF = interact
+bind key:KeyG = pick_use
 bind key:KeyI = inventory
 bind key:KeyM = map
 bind key:KeyR = rotation

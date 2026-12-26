@@ -48,6 +48,7 @@ mod render;
 pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
+mod tactical_picker;
 mod tactical_ui;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
@@ -848,6 +849,8 @@ pub(crate) struct Overlay {
     pub(super) panel_typing: bool,
     /// Where the tactical style's strip is drawn, as shares of the screen.
     pub(super) tactical_strip: Option<[f32; 4]>,
+    /// The same for its ability selector.
+    pub(super) tactical_picker: Option<[f32; 4]>,
     pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,
@@ -1032,7 +1035,8 @@ impl Plugin for FlashHudPlugin {
             .add_systems(PostUpdate, apply_game_ui_font)
             .add_systems(
                 Update,
-                tactical_ui::update
+                (tactical_picker::update, tactical_ui::update)
+                    .chain()
                     .in_set(viewer::Stage::Hud)
                     .after(FlashSet),
             );

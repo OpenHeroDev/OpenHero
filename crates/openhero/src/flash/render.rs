@@ -966,6 +966,7 @@ impl Overlay {
             loot_window_items: Vec::new(),
             panel_typing: false,
             tactical_strip: None,
+            tactical_picker: None,
             panel_drag: false,
             map_open: false,
             galaxy_map_open: false,

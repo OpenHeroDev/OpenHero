@@ -4,7 +4,7 @@ Design plan for an optional, opt-in **KOTOR-style real-time-with-pause (RTwP) ta
 
 ## Status
 
-Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pause and the queue, is built. Steps 2 (auto-pauses), 3 (party) and 4 (the whole interface) are not. Where the plan below differs from this section, this section is right.
+Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pause and the queue, is built, and so is the ability selector of step 4. Steps 2 (auto-pauses) and 3 (party), and the party portraits of step 4, are not. Where the plan below differs from this section, this section is right.
 
 | Part | Where |
 | :--- | :--- |
@@ -13,6 +13,7 @@ Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pau
 | Presses, the pause's clock, turning to the target | `crates/viewer_combat/src/tactical.rs` |
 | The style and its controls | `CombatStyle` in `crates/input/src/options.rs`, `Profile::keyboard_tactical` and `gamepad_tactical` |
 | The banner and the strip | `crates/openhero/src/flash/tactical_ui.rs` |
+| The ability selector | `crates/openhero/src/flash/tactical_picker.rs` |
 
 **The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump or dodge pressed while paused is forgotten.
 
@@ -31,7 +32,12 @@ The interface has the arrangement of KOTOR's combat interface in OpenHero's own 
 
 - **The queue (built).** A bar of waiting actions points right into a larger box with the next action. The nearest action is the next one. A wide CANCEL COMBAT button is underneath.
   The slots are drawn like SWTOR's quickbar slots in a steel tray, the next action's name stands beside its box in gold, and the pause is a gold notice on a band that fades at both sides. Clicking an action cancels it. Not yet checked in the running game: how the strip sits beside SWTOR's own cast bar and quickbars (its height is one number, `FROM_BOTTOM`).
-- **The ability selector (step 4).** The target's name stands over its health bar. Below it are three tall rounded cards side by side: attacks, Force or tech powers, and items. Each card has an icon in the middle and an arrow above and below to change it. The chosen card has a bright border.
+- **The ability selector (built).** The target's name, level and health stand over three tall rounded cards side by side. Each card has an icon in the middle and an arrow above and below to turn it, and the chosen card has a bright border. A name under the cards says what the chosen one shows.
+  - The first card holds weapon attacks that deal damage. The second holds every other ability on the player's bar, heals and defences included, and is called Force or Tech. Passive abilities are left out. The third holds the medpacs, stims and adrenals in the bag, one entry for each kind.
+  - It stands over the target's name plate, holds still while the mouse is on it, and stays on the screen between the pause notice and the strip. It shows for a living hostile target, and for a friendly one in a fight or a pause.
+  - A cooldown shows its seconds. An ability that cannot be used from here is dimmed, but can still be lined up.
+  - An item waits in line like an ability and is then used with `cmdUseItem`, as a click in the bag is, so the bag's rules and messages are the same. OpenHero has no rules for thrown items such as grenades yet, so the card leaves them out.
+  - Not yet checked in the running game: how it sits with SWTOR's name plates and its own target frame, which both stay up.
 
 ---
 
@@ -68,7 +74,7 @@ Selectable in Options under **Combat style** (`Classic / Action / KOTOR Tactical
 
 ### B. Sprite-Slice HUD (Minimal Bevy UI)
 
-> Replaced: the interface uses Bevy UI and the shared theme instead. See "The interface's look" above. The table still lists what step 4 needs.
+> Replaced: the interface uses Bevy UI and the shared theme instead. See "The interface's look" above. The table's party portraits are still to be built.
 
 Instead of building a nested `bevy_ui` / Taffy flexbox hierarchy, render the KOTOR tactical interface on a dedicated 2D overlay camera (`Camera2d` + HUD `RenderLayer`) using **`Sprite` + `TextureSlicer` (nine-slice) quads** backed by the SWTOR UI art already loaded by `crates/viewer_hud/src/uiart.rs` from `data/ui/sprites.txt`, `data/ui/slices.txt`, and `data/ui/pictures.txt`:
 
