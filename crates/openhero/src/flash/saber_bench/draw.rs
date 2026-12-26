@@ -89,6 +89,7 @@ impl View<'_> {
             Text::new(text),
             theme::text_font(self.font.as_ref(), size * self.scale),
             TextColor(tone),
+            theme::text_shadow(),
         ));
     }
 
@@ -134,7 +135,7 @@ impl View<'_> {
         } else {
             (border, tone)
         };
-        to.spawn((
+        let mut made = to.spawn((
             Button,
             press,
             Node {
@@ -146,8 +147,11 @@ impl View<'_> {
             },
             BackgroundColor(bg),
             BorderColor::all(border),
-        ))
-        .with_children(|b| self.text(b, label, size, tone));
+        ));
+        if on {
+            made.insert(theme::cyan_glow());
+        }
+        made.with_children(|b| self.text(b, label, size, tone));
     }
 
     /// A key or gamepad button beside what it does.
@@ -172,7 +176,7 @@ impl View<'_> {
                 let name = if self.state.pad { pad } else { key };
                 self.text(k, name, 12.0, theme::TEXT_PRIMARY);
             });
-            self.text(h, label, 13.0, theme::TEXT_COUNT);
+            self.text(h, label, theme::font_size_clamped(13.0), theme::TEXT_COUNT);
         });
     }
 
@@ -191,7 +195,7 @@ impl View<'_> {
                     to,
                     "There are not enough parts. \
                      A hilt needs an emitter, a shroud and a pommel.",
-                    16.0,
+                    theme::font_size_clamped(16.0),
                     theme::TEXT_PRIMARY,
                 );
                 return;
@@ -397,9 +401,9 @@ impl View<'_> {
                 ..default()
             })
             .with_children(|c| {
-                self.text(c, small, 14.0, theme::TEXT_COUNT);
+                self.text(c, small, theme::font_size_clamped(14.0), theme::TEXT_COUNT);
                 self.text(c, large, 30.0, theme::TEXT_HEADER_GOLD);
-                self.text(c, under, 12.0, theme::TEXT_MUTED);
+                self.text(c, under, theme::font_size_clamped(12.0), theme::TEXT_MUTED);
             });
             match bench.tab {
                 Tab::Parts => {}
@@ -513,7 +517,7 @@ impl View<'_> {
                 },
                 &|mid| {
                     let (words, tone) = self.note();
-                    self.text(mid, words, 14.0, tone);
+                    self.text(mid, words, theme::font_size_clamped(14.0), tone);
                 },
                 &|right| {
                     if self.state.saved.is_some() {

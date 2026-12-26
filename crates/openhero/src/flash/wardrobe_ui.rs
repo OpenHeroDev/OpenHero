@@ -204,17 +204,6 @@ fn hue_name(name: &str) -> String {
     name.replace('_', " ")
 }
 
-fn quality_colour(quality: u32) -> Color {
-    // `itmBaseQuality`, as the item tooltips colour it.
-    match quality {
-        q if q >= 5 => Color::srgb(0.95, 0.75, 0.20),
-        4 => Color::srgb(0.68, 0.36, 0.95),
-        3 => Color::srgb(0.24, 0.62, 0.98),
-        2 => Color::srgb(0.28, 0.86, 0.34),
-        _ => Color::srgb(0.75, 0.80, 0.86),
-    }
-}
-
 /// The looks `want` lists, in the wardrobe's order, and how many of the
 /// slot's looks are collected and there are.
 fn listed(
@@ -323,6 +312,7 @@ pub(crate) struct Facts<'w> {
     catalog: Option<Res<'w, viewer::SharedCatalog>>,
     ui_scale: Res<'w, UiScale>,
     font: Option<Res<'w, GameUiFont>>,
+    widgets: Option<Res<'w, ui_theme::SwtorWidgetHandles>>,
 }
 
 /// Runs the window: opens and closes it, does what is clicked and typed, and
@@ -701,6 +691,7 @@ pub(super) fn update(
         room: room.as_deref(),
         scale,
         font: facts.font.as_deref().and_then(|f| f.0.clone()),
+        widgets: facts.widgets.as_deref().cloned(),
     };
     let now = view.fingerprint();
     // A slider held keeps its nodes: they are moved, not made again.
@@ -730,6 +721,7 @@ pub(super) fn update(
         room: room.as_deref(),
         scale,
         font: facts.font.as_deref().and_then(|f| f.0.clone()),
+        widgets: facts.widgets.as_deref().cloned(),
     };
     commands
         .entity(root)
@@ -804,6 +796,7 @@ struct View<'a> {
     room: Option<&'a VirtualRoomState>,
     scale: f32,
     font: Option<Handle<Font>>,
+    widgets: Option<ui_theme::SwtorWidgetHandles>,
 }
 
 type Parent<'a> = ChildSpawnerCommands<'a>;
@@ -831,7 +824,12 @@ impl View<'_> {
             room.picture.as_ref().map(Handle::id).hash(&mut h);
             room.weapon_drawn.hash(&mut h);
         }
-        (self.scale.to_bits(), self.font.is_some()).hash(&mut h);
+        (
+            self.scale.to_bits(),
+            self.font.is_some(),
+            self.widgets.is_some(),
+        )
+            .hash(&mut h);
         h.finish().max(1)
     }
 
@@ -869,6 +867,7 @@ impl View<'_> {
             Text::new(text),
             ui_theme::text_font(self.font.as_ref(), size * self.scale),
             TextColor(tone),
+            ui_theme::text_shadow(),
         )
     }
 
@@ -964,7 +963,7 @@ impl View<'_> {
             BackgroundColor(ui_theme::CARD_BG),
             ui_theme::card_gradient(),
             BorderColor::all(ui_theme::BORDER_PANEL),
-            ui_theme::card_shadow(),
+            ui_theme::muted_cyan_glow(),
         )
     }
 
@@ -978,10 +977,12 @@ impl View<'_> {
             ..default()
         })
         .with_children(|body| {
-            body.spawn(self.panel(25.0))
-                .with_children(|c| self.slots(c));
-            body.spawn(self.panel(33.0))
-                .with_children(|c| self.preview(c));
+            body.spawn(self.panel(25.0)).with_children(|c| {
+                self.slots(c);
+            });
+            body.spawn(self.panel(33.0)).with_children(|c| {
+                self.preview(c);
+            });
             body.spawn(self.panel(42.0)).with_children(|c| {
                 self.looks(c);
                 self.colours(c);
@@ -1021,7 +1022,12 @@ impl View<'_> {
 
     fn slots(&self, to: &mut Parent) {
         let active = self.outfits.active;
-        self.text(to, "OUTFIT", 13.0, ui_theme::TEXT_HEADER_CYAN);
+        self.text(
+            to,
+            "OUTFIT",
+            ui_theme::font_size_clamped(13.0),
+            ui_theme::TEXT_HEADER_CYAN,
+        );
         to.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_PANEL));
         to.spawn(self.row(6.0)).with_children(|r| {
             self.button_styled(r, "<", Action::Outfit(-1), ButtonKind::Ghost, true);
@@ -1038,7 +1044,7 @@ impl View<'_> {
                     self.text(
                         n,
                         outfit_name(self.outfits),
-                        14.0,
+                        ui_theme::font_size_clamped(14.0),
                         ui_theme::TEXT_HEADER_GOLD,
                     )
                 });
@@ -1101,6 +1107,9 @@ impl View<'_> {
                 row_cmd.insert((ui_theme::selected_row_gradient(), ui_theme::gold_glow()));
             }
             row_cmd.with_children(|r| {
+                if picked {
+                    ui_theme::overlay_material(r, self.widgets.as_ref().map(|w| &w.row_sweep));
+                }
                 r.spawn(Node {
                     flex_direction: FlexDirection::Column,
                     flex_grow: 1.0,
@@ -1215,14 +1224,14 @@ impl View<'_> {
             self.text(
                 r,
                 format!("{} STYLES", SLOT_NAMES[s.slot].to_uppercase()),
-                13.0,
+                ui_theme::font_size_clamped(13.0),
                 ui_theme::TEXT_HEADER_CYAN,
             );
             let (has, of) = s.counts;
             self.text(
                 r,
                 format!("Collected {has} of {of}"),
-                12.0,
+                ui_theme::font_size_clamped(12.0),
                 ui_theme::TEXT_HEADER_GOLD,
             );
         });
@@ -1293,7 +1302,14 @@ impl View<'_> {
                     grid_column: GridPlacement::span(STYLE_COLUMNS as u16),
                     ..default()
                 })
-                .with_children(|n| self.text(n, line, 13.0, ui_theme::TEXT_MUTED));
+                .with_children(|n| {
+                    self.text(
+                        n,
+                        line,
+                        ui_theme::font_size_clamped(13.0),
+                        ui_theme::TEXT_MUTED,
+                    )
+                });
                 return;
             }
             for (i, style, source) in self.page() {
@@ -1319,7 +1335,7 @@ impl View<'_> {
                     BorderColor::all(if on {
                         ui_theme::BORDER_GOLD
                     } else {
-                        quality_colour(source.quality).with_alpha(fade)
+                        super::sheet_ui::data::quality_colour(source.quality).with_alpha(fade)
                     }),
                 ));
                 if on {
@@ -1351,7 +1367,7 @@ impl View<'_> {
                         .with_children(|hdr| {
                             hdr.spawn((
                                 Text::new(source.name.to_uppercase()),
-                                ui_theme::text_font(self.font.as_ref(), 9.5 * self.scale),
+                                ui_theme::text_font(self.font.as_ref(), 11.0 * self.scale),
                                 TextLayout::justify(Justify::Left),
                                 TextColor(Color::srgba(0.86, 0.94, 1.0, fade)),
                                 TextShadow {
@@ -1379,7 +1395,7 @@ impl View<'_> {
             self.text(
                 to,
                 "Weapons keep their own colors.",
-                12.0,
+                ui_theme::font_size_clamped(12.0),
                 ui_theme::TEXT_MUTED,
             );
             return;
@@ -1473,7 +1489,14 @@ impl View<'_> {
                 ..default()
             })
             .with_children(|c| {
-                c.spawn((MixText, self.words(hex(rgb), 13.0, ui_theme::TEXT_PRIMARY)));
+                c.spawn((
+                    MixText,
+                    self.words(
+                        hex(rgb),
+                        ui_theme::font_size_clamped(13.0),
+                        ui_theme::TEXT_PRIMARY,
+                    ),
+                ));
                 let line = match tint {
                     Tint::Original => "Original color".to_string(),
                     Tint::Custom(_) => "Custom color".to_string(),
@@ -1526,22 +1549,30 @@ impl View<'_> {
                         BackgroundColor(colour(hsv_to_rgb(shade))),
                     ));
                 }
-                track.spawn((
-                    Mark(which),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Percent(mix[which] * 100.0),
-                        top: self.px(-2.0),
-                        width: self.px(4.0),
-                        height: self.px(16.0),
-                        margin: UiRect::left(self.px(-2.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(1.0),
-                        ..default()
-                    },
-                    BackgroundColor(Color::WHITE),
-                    BorderColor::all(Color::BLACK),
-                ));
+                track
+                    .spawn((
+                        Mark(which),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(mix[which] * 100.0),
+                            top: self.px(-2.0),
+                            width: self.px(16.0),
+                            height: self.px(16.0),
+                            margin: UiRect::left(self.px(-8.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BackgroundColor(ui_theme::CARD_BG),
+                        BorderColor::all(ui_theme::BORDER_GOLD),
+                        ui_theme::gold_glow(),
+                    ))
+                    .with_children(|thumb| {
+                        ui_theme::overlay_material(
+                            thumb,
+                            self.widgets.as_ref().map(|w| &w.slider_thumb),
+                        );
+                    });
             });
         });
     }
@@ -1587,11 +1618,11 @@ impl View<'_> {
             self.text(
                 foot,
                 format!("You have {credits}"),
-                13.0,
+                ui_theme::font_size_clamped(13.0),
                 ui_theme::TEXT_HEADER_GOLD,
             );
             foot.spawn(self.row(8.0)).with_children(|r| {
-                self.text(r, line, 13.0, tone);
+                self.text(r, line, ui_theme::font_size_clamped(13.0), tone);
                 self.button_styled(
                     r,
                     "Discard",

@@ -120,7 +120,7 @@ pub fn setup_dock(commands: &mut Commands) {
         BackgroundColor(ui_theme::PILL_ACTIVE_BG),
         ui_theme::pill_active_gradient(),
         BorderColor::all(ui_theme::BORDER_GOLD),
-        ui_theme::active_pill_shadow(),
+        ui_theme::cyan_glow(),
         GlobalZIndex(30),
         Visibility::Hidden,
     ));
@@ -155,6 +155,7 @@ pub fn setup_dock(commands: &mut Commands) {
                 Text::new("Report Issue on GitHub"),
                 TextFont::from_font_size(13.0),
                 TextColor(btn_text),
+                ui_theme::text_shadow(),
             ));
         });
 }
@@ -201,13 +202,15 @@ pub fn rebuild_dock_ui(
                 .with_children(|title| {
                     title.spawn((
                         Text::new("MENUBAR CUSTOMIZER"),
-                        text_font(14.0),
+                        text_font(ui_theme::font_size_clamped(14.0)),
                         TextColor(ui_theme::TEXT_HEADER_CYAN),
+                        ui_theme::text_shadow(),
                     ));
                     title.spawn((
                         Text::new("(drag items between icons, click icon to toggle)"),
-                        text_font(12.0),
+                        text_font(ui_theme::font_size_clamped(12.0)),
                         TextColor(dim),
+                        ui_theme::text_shadow(),
                     ));
                 });
                 let (r_bg, r_border, r_text) = ui_theme::button_colors(ButtonKind::Secondary, true);
@@ -229,6 +232,7 @@ pub fn rebuild_dock_ui(
                         Text::new("Reset Defaults"),
                         text_font(12.0),
                         TextColor(r_text),
+                        ui_theme::text_shadow(),
                     ));
                 });
             });
@@ -280,7 +284,7 @@ pub fn rebuild_dock_ui(
                         }),
                     ));
                     if enabled {
-                        col_entity.insert((ui_theme::card_gradient(), ui_theme::card_shadow()));
+                        col_entity.insert((ui_theme::card_gradient(), ui_theme::muted_cyan_glow()));
                     }
                     col_entity.with_children(|col| {
                         // Category toggle header
@@ -307,10 +311,8 @@ pub fn rebuild_dock_ui(
                             }),
                         ));
                         if enabled {
-                            toggle.insert((
-                                ui_theme::pill_active_gradient(),
-                                ui_theme::active_pill_shadow(),
-                            ));
+                            toggle
+                                .insert((ui_theme::pill_active_gradient(), ui_theme::cyan_glow()));
                         } else {
                             toggle.insert(ui_theme::card_header_gradient(ui_theme::BORDER_DANGER));
                         }
@@ -319,6 +321,7 @@ pub fn rebuild_dock_ui(
                                 Text::new(cat.display_name()),
                                 text_font(13.0),
                                 TextColor(if enabled { gold } else { dim }),
+                                ui_theme::text_shadow(),
                             ));
                             hdr.spawn((
                                 Text::new(if enabled { "ON" } else { "OFF" }),
@@ -328,6 +331,7 @@ pub fn rebuild_dock_ui(
                                 } else {
                                     ui_theme::TEXT_DANGER
                                 }),
+                                ui_theme::text_shadow(),
                             ));
                         });
 
@@ -372,6 +376,7 @@ pub fn rebuild_dock_ui(
                                     } else {
                                         light
                                     }),
+                                    ui_theme::text_shadow(),
                                 ));
                                 row.spawn((
                                     ItemHideBtn(def.id.to_string()),
@@ -386,7 +391,12 @@ pub fn rebuild_dock_ui(
                                     BorderColor::all(x_border),
                                 ))
                                 .with_children(|xb| {
-                                    xb.spawn((Text::new("x"), text_font(11.0), TextColor(x_text)));
+                                    xb.spawn((
+                                        Text::new("x"),
+                                        text_font(11.0),
+                                        TextColor(x_text),
+                                        ui_theme::text_shadow(),
+                                    ));
                                 });
                             });
                         }
@@ -421,8 +431,9 @@ pub fn rebuild_dock_ui(
                     } else {
                         "Hidden items (drag to a column):"
                     }),
-                    text_font(12.0),
+                    text_font(ui_theme::font_size_clamped(12.0)),
                     TextColor(dim),
+                    ui_theme::text_shadow(),
                 ));
                 for def in hidden {
                     tray.spawn((
@@ -442,7 +453,12 @@ pub fn rebuild_dock_ui(
                         BorderColor::all(ui_theme::BORDER_PANEL),
                     ))
                     .with_children(|chip| {
-                        chip.spawn((Text::new(def.label), text_font(12.0), TextColor(light)));
+                        chip.spawn((
+                            Text::new(def.label),
+                            text_font(12.0),
+                            TextColor(light),
+                            ui_theme::text_shadow(),
+                        ));
                     });
                 }
             });
@@ -625,7 +641,12 @@ pub fn update_dock(
                 };
                 commands.entity(ghost_entity).despawn_children();
                 commands.entity(ghost_entity).with_children(|p| {
-                    p.spawn((Text::new(label), tf, TextColor(ui_theme::TEXT_HEADER_GOLD)));
+                    p.spawn((
+                        Text::new(label),
+                        tf,
+                        TextColor(ui_theme::TEXT_HEADER_GOLD),
+                        ui_theme::text_shadow(),
+                    ));
                 });
             }
         } else {

@@ -1034,13 +1034,17 @@ impl Plugin for FlashHudPlugin {
         built_saber::install();
         custom_menus::register_builtin_custom_menus();
         bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
+        bevy::asset::embedded_asset!(app, "swtor_widget.wgsl");
         let mut mod_hot_reload = mod_hot_reload::ModHotReloadState::default();
         if mod_hot_reload.enabled
             && let Some(mods_dir) = tor_vfs::overrides::default_dir()
         {
             mod_hot_reload.discover_mod_packages(&mods_dir);
         }
-        app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
+        app.add_plugins((
+            UiMaterialPlugin::<render::PremultipliedHudMaterial>::default(),
+            UiMaterialPlugin::<ui_theme::SwtorWidgetMaterial>::default(),
+        ))
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
             .init_resource::<vendor::VendorSession>()
@@ -1066,11 +1070,13 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<custom_menus::CustomMenusState>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
+            .init_resource::<ui_theme::SwtorWidgetHandles>()
             .add_systems(
                 Startup,
                 (
                     render::start.after(render::load_game_ui_font),
                     portraits::setup_portraits,
+                    ui_theme::setup_widget_handles,
                 ),
             )
             // Escape acts in the frame it is pressed, before the movie can

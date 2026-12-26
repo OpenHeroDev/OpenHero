@@ -10,15 +10,15 @@ use crate::model::{Kind, Part, SlotState};
 use crate::uiart;
 
 pub(crate) fn panel() -> BackgroundColor {
-    BackgroundColor(Color::srgba(0.02, 0.035, 0.06, 0.84))
+    BackgroundColor(Color::srgba(0.012, 0.028, 0.056, 0.84))
 }
 
 pub(crate) fn edge() -> Color {
-    Color::srgba(0.55, 0.65, 0.8, 0.45)
+    Color::srgba(0.18, 0.56, 0.82, 0.62)
 }
 
 pub(crate) fn gold() -> Color {
-    Color::srgb(0.95, 0.8, 0.35)
+    Color::srgb_u8(0xF5, 0xC5, 0x42)
 }
 
 pub(crate) fn dim() -> Color {
@@ -26,12 +26,12 @@ pub(crate) fn dim() -> Color {
 }
 
 pub(crate) fn white() -> Color {
-    Color::srgb(0.93, 0.95, 0.98)
+    Color::srgb(0.84, 0.96, 1.0)
 }
 
 /// The subtitle and wheel labels: SWTOR's pale blue.
 pub(crate) fn talk_blue() -> Color {
-    Color::srgb(0.68, 0.86, 0.96)
+    Color::srgb_u8(0x71, 0xD9, 0xFF)
 }
 
 /// Text on the gold wedges.
@@ -54,9 +54,9 @@ pub(crate) fn slot_background(state: SlotState, suggested: bool) -> Color {
         return Color::srgba(0.5, 0.4, 0.12, 0.95);
     }
     match state {
-        SlotState::Ready => Color::srgba(0.1, 0.14, 0.2, 0.95),
-        SlotState::Gcd => Color::srgba(0.08, 0.1, 0.14, 0.95),
-        SlotState::Cooling => Color::srgba(0.05, 0.06, 0.09, 0.95),
+        SlotState::Ready => Color::srgba(0.012, 0.032, 0.062, 0.92),
+        SlotState::Gcd => Color::srgba(0.010, 0.024, 0.048, 0.94),
+        SlotState::Cooling => Color::srgba(0.008, 0.018, 0.036, 0.94),
         SlotState::Unaffordable => Color::srgba(0.28, 0.08, 0.08, 0.95),
         SlotState::OutOfRange => Color::srgba(0.14, 0.12, 0.08, 0.95),
     }
@@ -67,9 +67,9 @@ pub(crate) fn slot_border(state: SlotState, suggested: bool) -> Color {
         return gold();
     }
     match state {
-        SlotState::Ready => Color::srgba(0.65, 0.75, 0.9, 0.8),
-        SlotState::Gcd | SlotState::OutOfRange => Color::srgba(0.4, 0.45, 0.55, 0.5),
-        SlotState::Cooling => Color::srgba(0.3, 0.35, 0.42, 0.5),
+        SlotState::Ready => Color::srgba(0.28, 0.72, 0.95, 0.85),
+        SlotState::Gcd | SlotState::OutOfRange => Color::srgba(0.22, 0.48, 0.68, 0.55),
+        SlotState::Cooling => Color::srgba(0.14, 0.34, 0.5, 0.45),
         SlotState::Unaffordable => Color::srgba(0.8, 0.3, 0.3, 0.8),
     }
 }
@@ -122,10 +122,14 @@ pub(crate) fn text(
     parent.spawn((
         Text::new(value),
         TextFont {
-            font_size: FontSize::Px(size),
+            font_size: FontSize::Px(size.max(11.0)),
             ..default()
         },
         TextColor(color),
+        TextShadow {
+            offset: Vec2::new(0.0, 1.0),
+            color: Color::srgba(0.0, 0.0, 0.0, 0.78),
+        },
         node,
         Part(kind),
     ));
@@ -144,7 +148,7 @@ pub(crate) fn shadowed(
     parent.spawn((
         Text::new(value),
         TextFont {
-            font_size: FontSize::Px(size),
+            font_size: FontSize::Px(size.max(11.0)),
             ..default()
         },
         TextColor(color),

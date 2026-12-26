@@ -125,13 +125,15 @@ fn populate_pick_list(
                 .with_children(|hdr| {
                     hdr.spawn((
                         Text::new(title.to_string()),
-                        ui_theme::text_font(font, 15.5),
+                        ui_theme::text_font(font, ui_theme::font_size_clamped(15.5)),
                         TextColor(ui_theme::TEXT_HEADER_CYAN),
+                        ui_theme::text_shadow(),
                     ));
                     hdr.spawn((
                         Text::new(count_label.to_string()),
                         ui_theme::text_font(font, 13.0),
                         TextColor(ui_theme::TEXT_COUNT),
+                        ui_theme::text_shadow(),
                     ));
                 });
 
@@ -156,8 +158,9 @@ fn populate_pick_list(
                 .with_children(|bar| {
                     bar.spawn((
                         Text::new("FILTER:"),
-                        ui_theme::text_font(font, 12.0),
+                        ui_theme::text_font(font, ui_theme::font_size_clamped(12.0)),
                         TextColor(ui_theme::TEXT_MUTED),
+                        ui_theme::text_shadow(),
                     ));
                     bar.spawn((
                         Text::new(if filter.is_empty() {
@@ -165,12 +168,13 @@ fn populate_pick_list(
                         } else {
                             filter.to_string()
                         }),
-                        ui_theme::text_font(font, 13.5),
+                        ui_theme::text_font(font, ui_theme::font_size_clamped(13.5)),
                         TextColor(if filter.is_empty() {
                             ui_theme::TEXT_MUTED
                         } else {
                             ui_theme::TEXT_PRIMARY
                         }),
+                        ui_theme::text_shadow(),
                     ));
                 });
 
@@ -190,7 +194,7 @@ fn populate_pick_list(
                     BackgroundColor(ui_theme::CARD_BG),
                     ui_theme::card_gradient(),
                     BorderColor::all(ui_theme::BORDER_PANEL),
-                    ui_theme::card_shadow(),
+                    ui_theme::muted_cyan_glow(),
                 ))
                 .with_children(|list| {
                     for line in rows {
@@ -215,16 +219,18 @@ fn populate_pick_list(
                             }),
                         ));
                         if picked {
-                            row_cmd.insert(ui_theme::selected_row_gradient());
+                            row_cmd
+                                .insert((ui_theme::selected_row_gradient(), ui_theme::cyan_glow()));
                         }
                         row_cmd.with_child((
                             Text::new(line.clone()),
-                            ui_theme::text_font(font, 13.5),
+                            ui_theme::text_font(font, ui_theme::font_size_clamped(13.5)),
                             TextColor(if picked {
                                 ui_theme::TEXT_PRIMARY
                             } else {
                                 ui_theme::TEXT_COUNT
                             }),
+                            ui_theme::text_shadow(),
                         ));
                     }
                 });
@@ -237,6 +243,7 @@ fn populate_pick_list(
                 Text::new(hint.to_string()),
                 ui_theme::text_font(font, 12.0),
                 TextColor(ui_theme::TEXT_MUTED),
+                ui_theme::text_shadow(),
                 Node {
                     margin: UiRect::top(Val::Px(6.0)),
                     ..default()
