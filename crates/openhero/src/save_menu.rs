@@ -708,6 +708,8 @@ fn save_current_to_slot(
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no settings dir"))?;
     let cid = active_char_id();
 
+    // The bar, choices and rested experience since the last autosave.
+    crate::charselect::save_loadouts(game);
     let mut profile = SaveProfile::load(&dir, &cid).unwrap_or_else(|| {
         let class =
             viewer::run_env::var("OPENHERO_CLASS").unwrap_or_else(|_| "jedi_knight".to_string());
@@ -779,6 +781,7 @@ fn load_slot_into_session(
     if let Some(profile) = SaveProfile::load(&dir, cid) {
         game.player_level = profile.level.clamp(1, u32::from(u8::MAX)) as u8;
         game.player_xp = profile.xp;
+        game.player_rested_xp = profile.rested.xp;
         // Their loadouts too, or the next save would write over them.
         if let Some(toon) = crate::charselect::toon_of(cid) {
             crate::charselect::take_up_kit(game, &toon);
