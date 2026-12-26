@@ -124,6 +124,8 @@ pub struct Game {
     pub interactables: Vec<play::interact::Interactable>,
     /// Active timed placeable interaction channel, if any.
     pub interact_channel: Option<play::interact::InteractChannel>,
+    /// The bag item being used over time, if any.
+    pub item_cast: Option<play::interact::ItemCast>,
     /// Optional SWTOR-format combat log output file (`OPENHERO_COMBAT_LOG=1`).
     pub combat_log_file: Option<std::fs::File>,
     /// The movement keys held this frame, for the classic camera's

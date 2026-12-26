@@ -68,6 +68,8 @@ pub(super) struct CommandContext<'w> {
     /// Window mode, resolution, vertical sync and the frame rate limit.
     pub display: ResMut<'w, viewer::display::Display>,
     pub save_menu: Option<ResMut<'w, crate::save_menu::SaveMenuState>>,
+    pub giving: ResMut<'w, super::gifts::Giving>,
+    pub walk: Option<Res<'w, viewer::Walk>>,
 }
 
 fn arg_u32(v: &Value) -> Option<u32> {
@@ -624,6 +626,19 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdUseItem", Some(id)) => {
                 let item_id = id as u32;
+                if super::gifts::start(
+                    &mut ctx.giving,
+                    game,
+                    inventory,
+                    ctx.active_companion.as_deref(),
+                    &o.alliance_contacts,
+                    ctx.walk.as_deref(),
+                    ctx.install.as_deref().map(|i| &*i.0),
+                    ctx.catalog.as_deref().map(|c| &*c.0),
+                    item_id,
+                ) {
+                    continue;
+                }
                 let player_level = game
                     .world
                     .unit(viewer::PLAYER)

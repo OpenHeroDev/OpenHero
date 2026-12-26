@@ -174,6 +174,15 @@ impl InteractChannel {
     }
 }
 
+/// A bag item being used over time (giving a companion a gift).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemCast {
+    pub name: String,
+    pub icon: String,
+    /// Its `target_id` is the item's id.
+    pub channel: InteractChannel,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

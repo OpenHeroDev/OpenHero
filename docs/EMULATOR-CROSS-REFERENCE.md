@@ -488,6 +488,14 @@ Flashpoints can also raise a character's level, by mode (`phsNormalModeBolsterLe
 
 OpenHero's code is `crates/swtor_combat_data/src/level_sync.rs`. `tor areas --levels` lists every area's limit.
 
+### 9.6 Companion gifts
+
+A gift's influence is its quality's points (`itmGiftQualityMap`), times the companion's liking (`itmGiftCategoryInterestMap`), times a factor for the gift's rank less the influence bracket (`itmGiftDeltaRankMap`). The bracket is the highest threshold reached in `chrCompanionAffectionValueToRankMap`. A gift with no `itmGiftAffectionRank` is rank 1. Our own census has the tables. How they combine is **emulator only**.
+
+The giver's stat 258 (`stat_affection_gift`) also raises the gain. OpenHero does not do this yet.
+
+OpenHero's code is `crates/swtor_story/src/gifts.rs`.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro
