@@ -190,7 +190,10 @@ pub(crate) fn grant(
 ) {
     let max = level_cap(tables);
     let is_class_story = why.to_ascii_lowercase().contains("class");
-    let scaled = crate::config::xp_rate_multiplier().apply(amount, is_class_story);
+    let mut scaled = crate::config::xp_rate_multiplier().apply(amount, is_class_story);
+    if crate::config::subscriber_xp() {
+        scaled = sim::progression::with_subscriber_bonus(scaled, g.player_level);
+    }
     grant_with_needs(g, scaled, why, max, |lvl| level_needs(tables, lvl));
 }
 

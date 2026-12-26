@@ -91,6 +91,19 @@ impl XpRateMultiplier {
     }
 }
 
+/// The level SWTOR's subscriber experience bonus starts at, as players report.
+const SUBSCRIBER_XP_LEVEL: u8 = 20;
+
+/// `xp` with the 20% more that SWTOR gives subscribers, for a character of
+/// `level`.
+pub fn with_subscriber_bonus(xp: u32, level: u8) -> u32 {
+    if level < SUBSCRIBER_XP_LEVEL {
+        return xp;
+    }
+    let raised = (u64::from(xp) * 6 + 2) / 5;
+    u32::try_from(raised).unwrap_or(u32::MAX)
+}
+
 /// Externalized XP-to-next-level curve (`1..=80`) parsed from
 /// `data/combat/progression.txt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,6 +307,14 @@ mod tests {
         assert_eq!(unit.level, 11);
         assert_eq!(unit.hp, unit.max_hp);
         assert_eq!(unit.resource.current, 0);
+    }
+
+    #[test]
+    fn subscribers_earn_a_fifth_more_from_level_20() {
+        assert_eq!(with_subscriber_bonus(1_000, 19), 1_000);
+        assert_eq!(with_subscriber_bonus(1_000, 20), 1_200);
+        assert_eq!(with_subscriber_bonus(3, 80), 4);
+        assert_eq!(with_subscriber_bonus(u32::MAX, 80), u32::MAX);
     }
 
     #[test]

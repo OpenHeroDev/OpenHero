@@ -326,6 +326,18 @@ pub(crate) fn xp_rate_multiplier() -> sim::progression::XpRateMultiplier {
         .unwrap_or_default()
 }
 
+/// Whether the character earns SWTOR's subscriber experience bonus: off
+/// unless `OPENHERO_SUBSCRIBER_XP` or `subscriber_xp.txt` says `1`.
+pub(crate) fn subscriber_xp() -> bool {
+    std::env::var("OPENHERO_SUBSCRIBER_XP")
+        .ok()
+        .or_else(|| {
+            let dir = input::settings_dir()?;
+            std::fs::read_to_string(dir.join("subscriber_xp.txt")).ok()
+        })
+        .is_some_and(|v| v.trim() == "1")
+}
+
 /// Persists the active XP rate multiplier option.
 #[allow(dead_code)]
 pub(crate) fn set_xp_rate_multiplier(rate: sim::progression::XpRateMultiplier) {
