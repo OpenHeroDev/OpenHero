@@ -61,7 +61,6 @@ enum PendingMusicResult {
     Encounter {
         phase: EncounterMusicPhase,
         label: String,
-        idx: usize,
         source_id: u32,
         ogg: Result<Vec<u8>, String>,
     },
@@ -95,6 +94,13 @@ pub struct MusicPlayer {
         std::collections::HashMap<String, swtor_world::music::EncounterMusicSpec>,
     /// Resolved encounter music tracks for the active combat engagement.
     pub active_encounter: Option<swtor_world::music::ResolvedEncounterMusic>,
+    /// What the fight's music was chosen for, so that dropping out of combat
+    /// for a moment does not choose again.
+    engaged_with: Option<(Option<swtor_world::music::EncounterMusicSpec>, bool)>,
+    /// Which of the encounter's main cues is playing.
+    encounter_cue_index: usize,
+    /// The last main combat track chosen, in this fight or the one before.
+    last_combat_source: Option<u32>,
     /// Next track index inside the active encounter phase's track list.
     pub encounter_track_index: usize,
     /// Request to start/crossfade into the current `encounter_phase` track.
@@ -144,6 +150,15 @@ impl MusicPlayer {
         spec: Option<&swtor_world::music::EncounterMusicSpec>,
         is_boss: bool,
     ) -> bool {
+        let engaged_with = Some((spec.cloned(), is_boss));
+        if matches!(
+            self.encounter_phase,
+            EncounterMusicPhase::CombatIntro | EncounterMusicPhase::CombatMain
+        ) && self.engaged_with == engaged_with
+        {
+            self.combat_exit_timer = 0.0;
+            return true;
+        }
         let sig = self.combat_search_signature();
         if self.combat_search_failed.as_ref() == Some(&sig) {
             return false;
@@ -164,12 +179,74 @@ impl MusicPlayer {
             EncounterMusicPhase::CombatMain
         };
         self.active_encounter = Some(resolved);
+        self.engaged_with = engaged_with;
         self.encounter_phase = next_phase;
         self.encounter_track_index = 0;
         self.start_encounter_track = true;
+        if next_phase == EncounterMusicPhase::CombatMain {
+            self.pick_combat_track(sfx::fastrand_index);
+        }
         self.combat_exit_timer = 0.0;
         self.resume_zone = false;
         true
+    }
+
+    /// Chooses the main combat track to start: any track of any cue there is,
+    /// but not the last one chosen when there is another. `random` gives a
+    /// number below the one it is given.
+    fn pick_combat_track(&mut self, random: impl FnOnce(usize) -> usize) {
+        let Some(encounter) = self.active_encounter.as_ref() else {
+            return;
+        };
+        let all: Vec<(usize, usize, u32)> = encounter
+            .main
+            .iter()
+            .enumerate()
+            .flat_map(|(cue, music)| {
+                let tracks = music.tracks.iter().enumerate();
+                tracks.map(move |(track, source)| (cue, track, source.source_id))
+            })
+            .collect();
+        let mut fresh = all.clone();
+        fresh.retain(|(_, _, source)| Some(*source) != self.last_combat_source);
+        let choices = if fresh.is_empty() { all } else { fresh };
+        if choices.is_empty() {
+            return;
+        }
+        let (cue, track, source) = choices[random(choices.len()) % choices.len()];
+        self.encounter_cue_index = cue;
+        self.encounter_track_index = track;
+        self.last_combat_source = Some(source);
+    }
+
+    /// Whether a track read in the background is still the one to play: a new
+    /// fight may have chosen another since.
+    fn wants_encounter_track(&self, phase: EncounterMusicPhase, source_id: u32) -> bool {
+        self.encounter_phase == phase
+            && self
+                .current_encounter_tracks()
+                .and_then(|(_, tracks)| tracks.get(self.encounter_track_index))
+                .is_some_and(|t| t.source_id == source_id)
+    }
+
+    /// Moves on from a track that cannot be read. A main track leaves the
+    /// fight's choices and another is chosen, until none are left.
+    fn skip_unreadable_encounter_track(&mut self, source_id: u32) {
+        if self.encounter_phase != EncounterMusicPhase::CombatMain {
+            self.advance_encounter_track_on_finish();
+            return;
+        }
+        let Some(encounter) = self.active_encounter.as_mut() else {
+            return;
+        };
+        for cue in &mut encounter.main {
+            cue.tracks.retain(|t| t.source_id != source_id);
+        }
+        encounter.main.retain(|cue| !cue.tracks.is_empty());
+        if !encounter.main.is_empty() {
+            self.pick_combat_track(sfx::fastrand_index);
+            self.start_encounter_track = true;
+        }
     }
 
     /// Transitions active combat music to the encounter's victory stinger
@@ -203,6 +280,7 @@ impl MusicPlayer {
         }
         self.encounter_phase = EncounterMusicPhase::Ambient;
         self.active_encounter = None;
+        self.engaged_with = None;
         self.encounter_track_index = 0;
         self.start_encounter_track = false;
         self.combat_exit_timer = 0.0;
@@ -216,7 +294,7 @@ impl MusicPlayer {
         let enc = self.active_encounter.as_ref()?;
         let zm = match self.encounter_phase {
             EncounterMusicPhase::CombatIntro => enc.intro.as_ref()?,
-            EncounterMusicPhase::CombatMain => enc.main.as_ref()?,
+            EncounterMusicPhase::CombatMain => enc.main.get(self.encounter_cue_index)?,
             EncounterMusicPhase::CombatSuccess => enc.success.as_ref()?,
             EncounterMusicPhase::Ambient => return None,
         };
@@ -230,18 +308,28 @@ impl MusicPlayer {
                 if self
                     .active_encounter
                     .as_ref()
-                    .is_some_and(|e| e.main.is_some())
+                    .is_some_and(|e| !e.main.is_empty())
                 {
                     self.encounter_phase = EncounterMusicPhase::CombatMain;
-                    self.encounter_track_index = 0;
+                    self.pick_combat_track(sfx::fastrand_index);
                     self.start_encounter_track = true;
                 } else {
                     self.exit_encounter_combat();
                 }
             }
             EncounterMusicPhase::CombatMain => {
-                if let Some((_, tracks)) = self.current_encounter_tracks() {
-                    self.encounter_track_index = (self.encounter_track_index + 1) % tracks.len();
+                // The cue's tracks play on in their order, then another cue.
+                let next = self.encounter_track_index + 1;
+                let next_source = self
+                    .current_encounter_tracks()
+                    .map(|(_, tracks)| tracks.get(next).map(|t| t.source_id));
+                if let Some(next_source) = next_source {
+                    if next_source.is_some() {
+                        self.encounter_track_index = next;
+                        self.last_combat_source = next_source;
+                    } else {
+                        self.pick_combat_track(sfx::fastrand_index);
+                    }
                     self.start_encounter_track = true;
                 } else {
                     self.exit_encounter_combat();
@@ -382,7 +470,6 @@ pub fn step_music(
                 PendingMusicResult::Encounter {
                     phase,
                     label,
-                    idx,
                     source_id,
                     ogg,
                 } => match ogg {
@@ -391,9 +478,8 @@ pub fn step_music(
                             bytes: bytes.into(),
                         });
                         music.insert_cache(source_id, handle.clone());
-                        // Only apply if we are still in the same encounter phase.
-                        if music.encounter_phase == phase && !music.in_cutscene_cue {
-                            music.encounter_track_index = idx;
+                        // Only apply if the fight still wants this track.
+                        if music.wants_encounter_track(phase, source_id) && !music.in_cutscene_cue {
                             if let Some(prev) = music.active.take()
                                 && let Ok((_, mut tp, _)) = tracks.get_mut(prev)
                             {
@@ -418,6 +504,9 @@ pub fn step_music(
                     }
                     Err(e) => {
                         game.log.push(format!("encounter music {label}: {e}"));
+                        if music.wants_encounter_track(phase, source_id) {
+                            music.skip_unreadable_encounter_track(source_id);
+                        }
                     }
                 },
             }
@@ -628,7 +717,6 @@ pub fn step_music(
                     PendingMusicResult::Encounter {
                         phase,
                         label,
-                        idx,
                         source_id: src.source_id,
                         ogg,
                     }
@@ -833,5 +921,106 @@ mod tests {
         assert!(player.trigger_encounter_combat(None, false));
         assert!(player.combat_search_failed.is_none());
         assert_eq!(player.encounter_phase, EncounterMusicPhase::CombatMain);
+    }
+
+    fn cue(label: &str, sources: &[u32]) -> swtor_world::music::ZoneMusic {
+        swtor_world::music::ZoneMusic {
+            label: label.into(),
+            event: label.into(),
+            tracks: sources
+                .iter()
+                .map(|&source_id| TrackSource {
+                    stream_type: 1,
+                    source_id,
+                })
+                .collect(),
+        }
+    }
+
+    fn fighting(main: Vec<swtor_world::music::ZoneMusic>) -> MusicPlayer {
+        MusicPlayer {
+            encounter_phase: EncounterMusicPhase::CombatMain,
+            active_encounter: Some(swtor_world::music::ResolvedEncounterMusic {
+                main,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn playing(player: &MusicPlayer) -> u32 {
+        let (_, tracks) = player.current_encounter_tracks().expect("combat music");
+        tracks[player.encounter_track_index].source_id
+    }
+
+    #[test]
+    fn fights_choose_among_every_cue_and_track_without_repeats() {
+        let mut player = fighting(vec![cue("a", &[1, 2]), cue("b", &[3])]);
+        let mut heard = std::collections::HashSet::new();
+        for n in 0..12 {
+            let before = player.last_combat_source;
+            player.pick_combat_track(|_| n / 2);
+            assert_ne!(Some(playing(&player)), before);
+            assert_eq!(Some(playing(&player)), player.last_combat_source);
+            heard.insert(playing(&player));
+        }
+        assert_eq!(heard, [1, 2, 3].into());
+
+        // With one track there is no choice but to repeat it.
+        let mut player = fighting(vec![cue("a", &[1])]);
+        for _ in 0..2 {
+            player.pick_combat_track(|_| 0);
+            assert_eq!(playing(&player), 1);
+        }
+    }
+
+    #[test]
+    fn a_long_fight_plays_a_cue_through_then_another() {
+        let mut player = fighting(vec![cue("a", &[1, 2]), cue("b", &[3])]);
+        player.pick_combat_track(|_| 0);
+        assert_eq!(playing(&player), 1);
+        player.advance_encounter_track_on_finish();
+        assert_eq!(playing(&player), 2);
+        player.advance_encounter_track_on_finish();
+        assert_ne!(playing(&player), 2);
+    }
+
+    #[test]
+    fn a_track_that_cannot_be_read_is_passed_over() {
+        let mut player = fighting(vec![cue("a", &[1]), cue("b", &[3])]);
+        player.pick_combat_track(|_| 0);
+        let main = EncounterMusicPhase::CombatMain;
+        assert!(player.wants_encounter_track(main, 1));
+        assert!(!player.wants_encounter_track(main, 3));
+        player.skip_unreadable_encounter_track(1);
+        assert_eq!(playing(&player), 3);
+        assert!(player.start_encounter_track);
+
+        player.start_encounter_track = false;
+        player.skip_unreadable_encounter_track(3);
+        assert!(!player.start_encounter_track, "nothing is left to try");
+    }
+
+    #[test]
+    fn a_moment_out_of_combat_keeps_the_music() {
+        let mut player = MusicPlayer {
+            bank: Some(synthetic_encounter_bank()),
+            ..Default::default()
+        };
+        assert!(player.trigger_encounter_combat(None, false));
+        player.start_encounter_track = false;
+        player.combat_exit_timer = 1.0;
+        assert!(player.trigger_encounter_combat(None, false));
+        assert!(!player.start_encounter_track, "the same fight goes on");
+        assert_eq!(player.combat_exit_timer, 0.0);
+
+        // A fight with music of its own does change it.
+        let own = EncounterMusicSpec {
+            main: Some("action.victory.01".into()),
+            ..Default::default()
+        };
+        assert!(player.trigger_encounter_combat(Some(&own), false));
+        assert!(player.start_encounter_track);
+        assert_eq!(playing(&player), 9003);
     }
 }
