@@ -199,44 +199,13 @@ static SHOWN_SPOT: Mutex<Option<Spot>> = Mutex::new(None);
 /// thousandths of a radian (`cssDoRotate`).
 static TURN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-/// One saved character loadout slot (style, discipline, utilities,
-/// quickbar, gear, and outfit).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LoadoutSlot {
-    pub slot: u8,
-    pub name: String,
-    pub loadout_key: String,
-    pub discipline_key: String,
-    pub utilities: [u8; 8],
-    pub quickbar: Vec<String>,
-    pub gear: Vec<String>,
-    pub outfit: Option<u32>,
-}
+pub(crate) use swtor_world::loadout_slots::{
+    Loadouts as LoadoutState, OPEN_LOADOUT_SLOTS, SECOND_STYLE_LEVEL, StyleRefusal,
+};
+pub(crate) use swtor_world::save::{MAX_LOADOUT_SLOTS, SavedLoadoutSlot as LoadoutSlot};
 
-/// In-memory multi-slot loadout and second combat style state for the
-/// currently active character (or practice session).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LoadoutState {
-    pub second_style: Option<String>,
-    pub second_style_unlocked: bool,
-    pub active_loadout: u8,
-    pub slots: Vec<LoadoutSlot>,
-}
-
-impl Default for LoadoutState {
-    fn default() -> Self {
-        Self {
-            second_style: None,
-            second_style_unlocked: true,
-            active_loadout: 1,
-            slots: Vec::new(),
-        }
-    }
-}
-
-pub(crate) const MAX_LOADOUT_SLOTS: u8 = 10;
-pub(crate) const OPEN_LOADOUT_SLOTS: u8 = 4;
-
+/// The loadouts and combat styles of the character played, or of a practice
+/// session.
 static LOADOUT_STATE: Mutex<Option<LoadoutState>> = Mutex::new(None);
 
 /// Resolves `(loadout_key, discipline_key)` into `(loadout_idx, discipline_idx)`.
@@ -252,56 +221,62 @@ pub(crate) fn indices_for_keys(loadout_key: &str, discipline_key: &str) -> (usiz
     (li, di)
 }
 
-/// Initializes the active `LoadoutState` from a `Toon` (or current gameplay
-/// settings if playing without a `.toon`).
+/// A kit nothing else is known of: its own bar order, and no gear or outfit
+/// to change into.
+pub(crate) fn bare_kit(loadout: usize, discipline: usize, utilities: [u8; 8]) -> LoadoutSlot {
+    let (loadout_key, discipline_key) = kit_keys(loadout, discipline);
+    LoadoutSlot {
+        slot: 1,
+        name: "Loadout 1".to_string(),
+        loadout_key,
+        discipline_key,
+        utilities,
+        quickbar: Vec::new(),
+        gear: Vec::new(),
+        outfit: None,
+    }
+}
+
+/// The combat style a saved kit fights as (`sorcerer`).
+pub(crate) fn style_of_kit(kit: &LoadoutSlot) -> &'static str {
+    let (li, di) = indices_for_keys(&kit.loadout_key, &kit.discipline_key);
+    input::options::DISCIPLINES[li][di].advanced
+}
+
+/// Sets the loadouts of `toon`, who fights with the given kit, or those of a
+/// practice session.
 pub(crate) fn init_loadout_state(
     toon: Option<&Toon>,
     loadout: usize,
     discipline: usize,
     utilities: [u8; 8],
 ) {
-    let (lk, dk) = kit_keys(loadout, discipline);
-    let state = match toon {
-        Some(t) => {
-            let mut slots = t.loadouts.clone();
-            if slots.is_empty() {
-                slots.push(LoadoutSlot {
-                    slot: 1,
-                    name: "Loadout 1".to_string(),
-                    loadout_key: lk,
-                    discipline_key: dk,
-                    utilities,
-                    quickbar: Vec::new(),
-                    gear: Vec::new(),
-                    outfit: None,
-                });
-            }
-            LoadoutState {
-                second_style: t.second_style.clone(),
-                second_style_unlocked: t.second_style_unlocked,
-                active_loadout: t.active_loadout.clamp(1, MAX_LOADOUT_SLOTS),
-                slots,
-            }
-        }
-        None => LoadoutState {
-            second_style: None,
-            second_style_unlocked: true,
-            active_loadout: 1,
-            slots: vec![LoadoutSlot {
-                slot: 1,
-                name: "Loadout 1".to_string(),
-                loadout_key: lk,
-                discipline_key: dk,
-                utilities,
-                quickbar: Vec::new(),
-                gear: Vec::new(),
-                outfit: None,
-            }],
+    let kit = bare_kit(loadout, discipline, utilities);
+    let mut state = match toon {
+        Some(t) => LoadoutState {
+            first_style: t.first_style.clone(),
+            second_style: t.second_style.clone(),
+            second_style_unlocked: t.second_style_unlocked,
+            active_loadout: t.active_loadout.clamp(1, MAX_LOADOUT_SLOTS),
+            slots: t.loadouts.clone(),
         },
+        None => LoadoutState::default(),
     };
+    if state.get(state.active_loadout).is_none() {
+        state.keep(&kit);
+    }
+    state.find_first_style(style_of_kit(&kit), |s| style_of_kit(s).to_string());
     if let Ok(mut guard) = LOADOUT_STATE.lock() {
         *guard = Some(state);
     }
+}
+
+/// Runs `with` on the played character's loadouts, started from the kit in
+/// use when none were set.
+fn with_loadouts<T>(game: &Game, with: impl FnOnce(&mut LoadoutState) -> Option<T>) -> Option<T> {
+    let g = &game.menu.gameplay;
+    let _ = current_loadout_state(g.loadout, g.discipline, g.utilities);
+    with(LOADOUT_STATE.lock().ok()?.as_mut()?)
 }
 
 /// Returns a snapshot of the active `LoadoutState`, seeding slot 1 from
@@ -311,162 +286,146 @@ pub(crate) fn current_loadout_state(
     discipline: usize,
     utilities: [u8; 8],
 ) -> LoadoutState {
-    if let Ok(mut guard) = LOADOUT_STATE.lock() {
-        let state = guard.get_or_insert_with(|| {
-            let (lk, dk) = kit_keys(loadout, discipline);
-            LoadoutState {
-                second_style: None,
-                second_style_unlocked: true,
-                active_loadout: 1,
-                slots: vec![LoadoutSlot {
-                    slot: 1,
-                    name: "Loadout 1".to_string(),
-                    loadout_key: lk,
-                    discipline_key: dk,
-                    utilities,
-                    quickbar: Vec::new(),
-                    gear: Vec::new(),
-                    outfit: None,
-                }],
-            }
-        });
-        return state.clone();
-    }
-    LoadoutState::default()
+    let Ok(mut guard) = LOADOUT_STATE.lock() else {
+        return LoadoutState::default();
+    };
+    guard
+        .get_or_insert_with(|| {
+            let mut state = LoadoutState::default();
+            state.keep(&bare_kit(loadout, discipline, utilities));
+            state
+        })
+        .clone()
 }
 
-/// Updates the currently active loadout slot's kit and utilities.
-pub(crate) fn sync_active_loadout_kit(loadout: usize, discipline: usize, utilities: [u8; 8]) {
-    let (lk, dk) = kit_keys(loadout, discipline);
-    if let Ok(mut guard) = LOADOUT_STATE.lock() {
-        let state = guard.get_or_insert_with(LoadoutState::default);
-        let active = state.active_loadout.clamp(1, MAX_LOADOUT_SLOTS);
-        if let Some(slot) = state.slots.iter_mut().find(|s| s.slot == active) {
-            slot.loadout_key = lk;
-            slot.discipline_key = dk;
-            slot.utilities = utilities;
-        } else {
-            state.slots.push(LoadoutSlot {
-                slot: active,
-                name: format!("Loadout {active}"),
-                loadout_key: lk,
-                discipline_key: dk,
-                utilities,
-                quickbar: Vec::new(),
-                gear: Vec::new(),
-                outfit: None,
-            });
+/// Everything a loadout keeps, as the character has it now. `gear` is
+/// `PlayerInventory::worn_gear`.
+pub(crate) fn worn_kit(game: &Game, gear: Vec<String>) -> LoadoutSlot {
+    let g = &game.menu.gameplay;
+    LoadoutSlot {
+        quickbar: bar_text(&game.bar_layout),
+        gear,
+        outfit: crate::flash::outfitter::shown_outfit(),
+        ..bare_kit(g.loadout, g.discipline, g.utilities)
+    }
+}
+
+/// A bar as a save keeps it, and back.
+fn bar_text(bar: &[play::AbilityId]) -> Vec<String> {
+    bar.iter().map(|id| format!("{:x}", id.0)).collect()
+}
+
+pub(crate) fn bar_of(kit: &LoadoutSlot) -> Vec<play::AbilityId> {
+    kit.quickbar
+        .iter()
+        .filter_map(|id| u64::from_str_radix(id, 16).ok())
+        .map(play::AbilityId)
+        .collect()
+}
+
+/// Keeps the kit and bar in use as the active loadout's. Its gear and outfit
+/// are kept as it is put away: until then they are the character's own.
+pub(crate) fn keep_active_kit(game: &Game) {
+    with_loadouts(game, |state| {
+        let mut kit = worn_kit(game, Vec::new());
+        if let Some(saved) = state.get(state.active_loadout) {
+            kit.gear.clone_from(&saved.gear);
         }
-    }
+        state.keep(&kit);
+        Some(())
+    });
 }
 
-/// Creates a new loadout in the first free open slot (`1..=OPEN_LOADOUT_SLOTS`)
-/// copying the active kit, utilities, and gear, and makes it active.
+/// Makes a new loadout of what the character has on, and uses it.
 pub(crate) fn create_player_loadout(
+    game: &Game,
     name: Option<&str>,
-    loadout: usize,
-    discipline: usize,
-    utilities: [u8; 8],
     gear: Vec<String>,
 ) -> Option<u8> {
-    let (lk, dk) = kit_keys(loadout, discipline);
-    let mut guard = LOADOUT_STATE.lock().ok()?;
-    let state = guard.get_or_insert_with(LoadoutState::default);
-    let free = (1..=OPEN_LOADOUT_SLOTS).find(|idx| !state.slots.iter().any(|s| s.slot == *idx))?;
-    let label = name
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| format!("Loadout {free}"), str::to_string);
-    state.slots.push(LoadoutSlot {
-        slot: free,
-        name: label,
-        loadout_key: lk,
-        discipline_key: dk,
-        utilities,
-        quickbar: Vec::new(),
-        gear,
-        outfit: None,
-    });
-    state.slots.sort_by_key(|s| s.slot);
-    state.active_loadout = free;
-    Some(free)
+    with_loadouts(game, |state| state.create(name, &worn_kit(game, gear)))
 }
 
-/// Copies the active loadout's kit, utilities, and gear into `target_slot`.
-pub(crate) fn copy_active_to_loadout(
-    target_slot: u8,
-    loadout: usize,
-    discipline: usize,
-    utilities: [u8; 8],
+/// Copies what the character has on into loadout `slot`.
+pub(crate) fn copy_active_to_loadout(game: &Game, slot: u8, gear: Vec<String>) -> bool {
+    with_loadouts(game, |state| {
+        state.copy_to(slot, &worn_kit(game, gear)).then_some(())
+    })
+    .is_some()
+}
+
+/// Changes to loadout `slot` and returns it to be put on. Nothing changes
+/// when the character's origin cannot use its combat style.
+pub(crate) fn switch_to_loadout(game: &Game, slot: u8, gear: Vec<String>) -> Option<LoadoutSlot> {
+    with_loadouts(game, |state| {
+        let style = style_of_kit(state.get(slot)?);
+        if origin_key().is_some_and(|o| !crate::flash::style_matches_origin(o, style)) {
+            return None;
+        }
+        state.activate(slot, &worn_kit(game, gear))
+    })
+}
+
+/// Renames loadout `slot`.
+pub(crate) fn rename_loadout(game: &Game, slot: u8, name: &str) -> bool {
+    with_loadouts(game, |state| state.rename(slot, name).then_some(())).is_some()
+}
+
+/// Fights as another combat style in the active loadout
+/// ([`LoadoutState::take_style`]).
+pub(crate) fn take_style(
+    game: &Game,
+    style: &str,
     gear: Vec<String>,
-) -> bool {
-    if !(1..=OPEN_LOADOUT_SLOTS).contains(&target_slot) {
-        return false;
-    }
-    let (lk, dk) = kit_keys(loadout, discipline);
-    let Ok(mut guard) = LOADOUT_STATE.lock() else {
-        return false;
-    };
-    let state = guard.get_or_insert_with(LoadoutState::default);
-    if let Some(slot) = state.slots.iter_mut().find(|s| s.slot == target_slot) {
-        slot.loadout_key = lk;
-        slot.discipline_key = dk;
-        slot.utilities = utilities;
-        slot.gear = gear;
-    } else {
-        state.slots.push(LoadoutSlot {
-            slot: target_slot,
-            name: format!("Loadout {target_slot}"),
-            loadout_key: lk,
-            discipline_key: dk,
-            utilities,
-            quickbar: Vec::new(),
-            gear,
-            outfit: None,
-        });
-        state.slots.sort_by_key(|s| s.slot);
-    }
-    true
+) -> Result<Option<LoadoutSlot>, StyleRefusal> {
+    let now = game.menu.gameplay.chosen().advanced;
+    let worn = worn_kit(game, gear);
+    with_loadouts(game, |state| {
+        Some(state.take_style(style, now, &worn, |s| style_of_kit(s).to_string()))
+    })
+    .unwrap_or(Ok(None))
 }
 
-/// Switches the active loadout to `target_slot`, returning its
-/// `(loadout_idx, discipline_idx, utilities, gear)` if it exists.
-pub(crate) fn switch_to_loadout(target_slot: u8) -> Option<(usize, usize, [u8; 8], Vec<String>)> {
-    let mut guard = LOADOUT_STATE.lock().ok()?;
-    let state = guard.as_mut()?;
-    let slot = state.slots.iter().find(|s| s.slot == target_slot)?.clone();
-    state.active_loadout = target_slot;
-    let (li, di) = indices_for_keys(&slot.loadout_key, &slot.discipline_key);
-    Some((li, di, slot.utilities, slot.gear))
+/// Writes the kit in use and the loadouts into `toon`.
+fn put_loadouts(toon: &mut Toon, game: &Game) {
+    let g = &game.menu.gameplay;
+    toon.kit = Some(kit_keys(g.loadout, g.discipline));
+    keep_active_kit(game);
+    let state = current_loadout_state(g.loadout, g.discipline, g.utilities);
+    toon.first_style = state.first_style;
+    toon.second_style = state.second_style;
+    toon.second_style_unlocked = state.second_style_unlocked;
+    toon.active_loadout = state.active_loadout;
+    toon.loadouts = state.slots;
 }
 
-/// Renames `target_slot` to `name`.
-pub(crate) fn rename_loadout(target_slot: u8, name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let Ok(mut guard) = LOADOUT_STATE.lock() else {
-        return false;
+/// Saves the played character's loadouts at once. The gear they wear is saved
+/// as soon as it changes, so the loadout it belongs to must be too.
+pub(crate) fn save_loadouts(game: &Game) {
+    let Some(id) = crate::story::current_toon() else {
+        return;
     };
-    let Some(state) = guard.as_mut() else {
-        return false;
-    };
-    if let Some(slot) = state.slots.iter_mut().find(|s| s.slot == target_slot) {
-        slot.name = trimmed.to_string();
-        true
-    } else {
-        false
+    if let Some(mut toon) = roster().into_iter().find(|t| t.id == id) {
+        put_loadouts(&mut toon, game);
+        save(&toon);
     }
 }
 
-/// Sets or updates the character's second combat style.
-pub(crate) fn set_second_style(style: &str) {
-    if let Ok(mut guard) = LOADOUT_STATE.lock() {
-        let state = guard.get_or_insert_with(LoadoutState::default);
-        state.second_style = Some(style.to_string());
-        state.second_style_unlocked = true;
-    }
+/// The listed character whose saves are kept under `char_id`.
+pub(crate) fn toon_of(char_id: &str) -> Option<Toon> {
+    let id = char_id.parse().ok()?;
+    roster().into_iter().find(|t| t.id == id)
+}
+
+/// Gives the game `toon`'s own combat style, choices, bar and loadouts.
+pub(crate) fn take_up_kit(game: &mut Game, toon: &Toon) {
+    let (loadout, discipline) = toon.kit_indices();
+    let active = toon.loadouts.iter().find(|s| s.slot == toon.active_loadout);
+    let utilities = active.map_or([input::options::UTILITY_DEFAULT; 8], |s| s.utilities);
+    init_loadout_state(Some(toon), loadout, discipline, utilities);
+    game.menu.gameplay.loadout = loadout;
+    game.menu.gameplay.discipline = discipline;
+    game.menu.gameplay.utilities = utilities;
+    game.bar_layout = active.map(bar_of).unwrap_or_default();
 }
 
 /// One saved character.
@@ -495,6 +454,8 @@ pub(crate) struct Toon {
     /// numbers it (`GAMEMODE_*`): 1 the full campaign, 2 and 3 a Classic
     /// and an Expert Venture.
     pub mode: u32,
+    /// The combat style chosen first, kept once there is a second.
+    pub first_style: Option<String>,
     /// Optional second unlocked Combat Style key (e.g. `"sorcerer"`).
     pub second_style: Option<String>,
     /// Whether the character has unlocked their second Combat Style slot.
@@ -570,23 +531,11 @@ impl Toon {
         profile.at = self.at.clone();
         profile.kit = self.kit.clone();
         profile.mode = self.mode;
+        profile.first_style = self.first_style.clone();
         profile.second_style = self.second_style.clone();
         profile.second_style_unlocked = self.second_style_unlocked;
         profile.active_loadout = self.active_loadout;
-        profile.loadouts = self
-            .loadouts
-            .iter()
-            .map(|slot| swtor_world::save::SavedLoadoutSlot {
-                slot: slot.slot,
-                name: slot.name.clone(),
-                loadout_key: slot.loadout_key.clone(),
-                discipline_key: slot.discipline_key.clone(),
-                utilities: slot.utilities,
-                quickbar: slot.quickbar.clone(),
-                gear: slot.gear.clone(),
-                outfit: slot.outfit,
-            })
-            .collect();
+        profile.loadouts = self.loadouts.clone();
         profile
     }
 
@@ -605,23 +554,11 @@ impl Toon {
             at: p.at,
             kit: p.kit,
             mode: p.mode,
+            first_style: p.first_style,
             second_style: p.second_style,
             second_style_unlocked: p.second_style_unlocked,
             active_loadout: p.active_loadout,
-            loadouts: p
-                .loadouts
-                .into_iter()
-                .map(|slot| LoadoutSlot {
-                    slot: slot.slot,
-                    name: slot.name,
-                    loadout_key: slot.loadout_key,
-                    discipline_key: slot.discipline_key,
-                    utilities: slot.utilities,
-                    quickbar: slot.quickbar,
-                    gear: slot.gear,
-                    outfit: slot.outfit,
-                })
-                .collect(),
+            loadouts: p.loadouts,
         };
         if toon.name.is_empty() {
             toon.name = toon.info().label.to_string();
@@ -741,6 +678,7 @@ pub(crate) fn roster() -> Vec<Toon> {
             at: None,
             kit: None,
             mode: MODE_CAMPAIGN,
+            first_style: None,
             second_style: None,
             second_style_unlocked: false,
             active_loadout: 1,
@@ -887,6 +825,7 @@ pub(crate) fn register_created(saved: &Path, class: &str) -> Option<u32> {
         at: None,
         kit: None,
         mode: MODE_CAMPAIGN,
+        first_style: None,
         second_style: None,
         second_style_unlocked: false,
         active_loadout: 1,
@@ -949,31 +888,14 @@ fn save_place(
     else {
         return;
     };
-    let Some(mut toon) = roster().into_iter().find(|t| t.id == id) else {
+    let toons = roster();
+    let legacy_open = toons.iter().any(|t| t.second_style_unlocked);
+    let Some(mut toon) = toons.into_iter().find(|t| t.id == id) else {
         return;
     };
     let p = body.translation();
     toon.area = Some(area.id.clone());
     toon.at = Some(format!("{:.2},{:.2},{:.2}", p.x, p.y, p.z));
-    // The kit they fight with now, changed in the options or not, is theirs.
-    toon.kit = Some(kit_keys(
-        game.menu.gameplay.loadout,
-        game.menu.gameplay.discipline,
-    ));
-    sync_active_loadout_kit(
-        game.menu.gameplay.loadout,
-        game.menu.gameplay.discipline,
-        game.menu.gameplay.utilities,
-    );
-    let lstate = current_loadout_state(
-        game.menu.gameplay.loadout,
-        game.menu.gameplay.discipline,
-        game.menu.gameplay.utilities,
-    );
-    toon.second_style = lstate.second_style;
-    toon.second_style_unlocked = lstate.second_style_unlocked;
-    toon.active_loadout = lstate.active_loadout;
-    toon.loadouts = lstate.slots;
     // Their level and experience are their own (read back as they start:
     // `crate::experience::load_toon_progress`).
     if game.progress_toon == Some(id) {
@@ -987,6 +909,16 @@ fn save_place(
             };
         }
     }
+    // A second style opens for every character once one has reached it, as the
+    // end of a class story does in SWTOR.
+    if legacy_open || toon.level >= SECOND_STYLE_LEVEL {
+        with_loadouts(game, |state| {
+            state.second_style_unlocked = true;
+            Some(())
+        });
+    }
+    // The kit they fight with now, changed in the options or not, is theirs.
+    put_loadouts(&mut toon, game);
     toon.played = now();
     save(&toon);
 }
@@ -1113,18 +1045,9 @@ pub(crate) fn play(world: &mut World, toon: &Toon) {
     }
     // Their own quest log is read as the area starts, and they fight with
     // their own kit: each character keeps a combat style of their own.
-    let (loadout, discipline) = toon.kit_indices();
-    let utilities = toon
-        .loadouts
-        .iter()
-        .find(|s| s.slot == toon.active_loadout)
-        .map_or([input::options::UTILITY_DEFAULT; 8], |s| s.utilities);
-    init_loadout_state(Some(toon), loadout, discipline, utilities);
     if let Some(mut game) = world.get_resource_mut::<Game>() {
         game.world.quests = Default::default();
-        game.menu.gameplay.loadout = loadout;
-        game.menu.gameplay.discipline = discipline;
-        game.menu.gameplay.utilities = utilities;
+        take_up_kit(&mut game, toon);
     }
     world.insert_resource(crate::LoadoutRequest);
     // Their origin is their class, whatever combat style they fight with:
@@ -1608,6 +1531,7 @@ pub(crate) fn create_toon(
         at: None,
         kit: kit_of_style(style),
         mode,
+        first_style: None,
         second_style: None,
         second_style_unlocked: false,
         active_loadout: 1,
@@ -2783,6 +2707,7 @@ mod origin_tests {
             at: None,
             kit: None,
             mode: MODE_CAMPAIGN,
+            first_style: None,
             second_style: None,
             second_style_unlocked: false,
             active_loadout: 1,
@@ -2933,27 +2858,26 @@ mod origin_tests {
         let parsed = Toon::read(11, &serialized).unwrap();
         assert_eq!(parsed, t);
 
-        init_loadout_state(Some(&parsed), 0, 0, [input::options::UTILITY_DEFAULT; 8]);
-        let (li, di, utils, gear) = switch_to_loadout(1).expect("slot 1 exists");
-        assert_eq!(input::options::LOADOUTS[li].0, "jedi_knight");
-        assert_eq!(input::options::DISCIPLINES[li][di].key, "defense");
-        assert_eq!(utils, [0, 1, 2, 0, 1, 2, 0, 1]);
-        assert_eq!(gear, vec!["itm.chest.heavy".to_string()]);
-
-        let created =
-            create_player_loadout(Some("Burst"), li, di, utils, vec!["itm.chest.heavy".into()])
-                .expect("slot 3 free");
-        assert_eq!(created, 3);
-        assert!(rename_loadout(3, "PvP Burst"));
-        let state = current_loadout_state(li, di, utils);
-        assert_eq!(state.active_loadout, 3);
-        assert_eq!(
-            state
-                .slots
-                .iter()
-                .find(|s| s.slot == 3)
-                .map(|s| s.name.as_str()),
-            Some("PvP Burst")
-        );
+        let mut game = crate::new_game(true);
+        take_up_kit(&mut game, &parsed);
+        assert_eq!(game.menu.gameplay.utilities, [2, 2, 1, 1, 0, 0, 2, 1]);
+        game.bar_layout = vec![play::AbilityId(0xabc), play::AbilityId(7)];
+        let staff = vec!["1=itm.staff".to_string()];
+        let tank = switch_to_loadout(&game, 1, staff.clone()).expect("slot 1 exists");
+        assert_eq!(style_of_kit(&tank), "guardian");
+        assert_eq!(tank.utilities, [0, 1, 2, 0, 1, 2, 0, 1]);
+        assert_eq!(tank.gear, ["itm.chest.heavy"]);
+        // The loadout left keeps the gear and bar it was left with.
+        let healer = switch_to_loadout(&game, 2, vec![]).expect("slot 2 exists");
+        assert_eq!(healer.gear, staff);
+        assert_eq!(bar_of(&healer), game.bar_layout);
+        assert_eq!(create_player_loadout(&game, Some("Burst"), staff), Some(3));
+        assert!(rename_loadout(&game, 3, "PvP Burst"));
+        // And all of it is saved with the character.
+        put_loadouts(&mut t, &game);
+        let saved = Toon::read(11, &t.write()).unwrap();
+        assert_eq!(saved, t);
+        assert_eq!(saved.active_loadout, 3);
+        assert_eq!(saved.loadouts[2].name, "PvP Burst");
     }
 }

@@ -15,6 +15,26 @@ pub const TOTAL_BAR_SLOTS: usize = SLOTS_PER_BAR * 2;
 /// Execute umbrella threshold (target health fraction below 30%).
 pub const EXECUTE_HEALTH_THRESHOLD: f32 = 0.30;
 
+/// The bar of a kit whose own order is `kit`, laid out as the player left it.
+/// Abilities stay where they were put. A place whose ability the kit does not
+/// have, and then the end, take the kit's abilities that have none yet, so
+/// that none goes missing.
+pub fn arrange(layout: &[AbilityId], kit: &[AbilityId]) -> Vec<AbilityId> {
+    let mut rest = kit.iter().filter(|id| !layout.contains(id));
+    let mut bar: Vec<AbilityId> = layout
+        .iter()
+        .filter_map(|id| {
+            if kit.contains(id) {
+                Some(*id)
+            } else {
+                rest.next().copied()
+            }
+        })
+        .collect();
+    bar.extend(rest);
+    bar
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BarSide {
     #[default]
@@ -258,6 +278,23 @@ mod tests {
         fn target_health_pct(&self) -> Option<f32> {
             self.hp
         }
+    }
+
+    #[test]
+    fn a_bar_keeps_its_order_and_loses_no_ability() {
+        let ids = |list: &[u64]| list.iter().map(|n| AbilityId(*n)).collect::<Vec<_>>();
+        assert_eq!(arrange(&[], &ids(&[1, 2, 3])), ids(&[1, 2, 3]));
+        // Moved, then one more learned.
+        assert_eq!(
+            arrange(&ids(&[3, 1, 2]), &ids(&[1, 2, 3, 4])),
+            ids(&[3, 1, 2, 4])
+        );
+        // 9 belongs to another discipline: its place goes to a new ability.
+        assert_eq!(arrange(&ids(&[3, 9, 1]), &ids(&[1, 2, 3])), ids(&[3, 2, 1]));
+        // Another style altogether has its own order.
+        assert_eq!(arrange(&ids(&[7, 8, 9]), &ids(&[1, 2])), ids(&[1, 2]));
+        // One ability in two places, over another.
+        assert_eq!(arrange(&ids(&[1, 1]), &ids(&[1, 2])), ids(&[1, 1, 2]));
     }
 
     #[test]

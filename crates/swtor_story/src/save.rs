@@ -261,6 +261,8 @@ pub struct SaveProfile {
     pub kit: Option<(String, String)>,
     pub mode: u32,
     pub shared_galaxy_opt_in: bool,
+    /// The combat style chosen first, kept once there is a second.
+    pub first_style: Option<String>,
     pub second_style: Option<String>,
     pub second_style_unlocked: bool,
     pub active_loadout: u8,
@@ -294,6 +296,7 @@ impl SaveProfile {
             kit: None,
             mode: MODE_CAMPAIGN,
             shared_galaxy_opt_in: false,
+            first_style: None,
             second_style: None,
             second_style_unlocked: false,
             active_loadout: 1,
@@ -384,6 +387,9 @@ impl SaveProfile {
                     if let Some((l, d)) = value.split_once(' ') {
                         profile.kit = Some((l.trim().to_string(), d.trim().to_string()));
                     }
+                }
+                "first_style" if !value.is_empty() => {
+                    profile.first_style = Some(value.to_string());
                 }
                 "second_style" if !value.is_empty() => {
                     profile.second_style = Some(value.to_string());
@@ -498,6 +504,9 @@ impl SaveProfile {
         }
         if self.shared_galaxy_opt_in {
             out.push_str("shared_galaxy_opt_in true\n");
+        }
+        if let Some(style) = &self.first_style {
+            out.push_str(&format!("first_style {style}\n"));
         }
         if let Some(style) = &self.second_style {
             out.push_str(&format!("second_style {style}\n"));

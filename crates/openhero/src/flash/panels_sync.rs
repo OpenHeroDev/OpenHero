@@ -947,6 +947,17 @@ pub(super) fn sync_panels(
             let line = inventory_ui::refusal_line(&format!("{name} moved to your bag"), why);
             overlay.thread.invoke("addChatMessage", line);
         }
+        let missing = inventory.take_missing_gear();
+        if missing > 0 {
+            let items = if missing == 1 { "item" } else { "items" };
+            super::commands::warn_player(
+                &overlay,
+                format!(
+                    "{missing} {items} saved with this loadout could not be equipped: \
+                     no longer in your bag, or not for this character."
+                ),
+            );
+        }
     }
 
     marks.0.mark("seed and init");
@@ -1505,6 +1516,7 @@ pub(super) fn sync_panels(
         game.menu.gameplay.discipline,
         game.menu.gameplay.utilities,
     );
+    let own_styles = [&lstate.first_style, &lstate.second_style].map(|s| s.as_deref());
     if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
         let chosen = game.menu.gameplay.chosen();
         let pick = (chosen.advanced, chosen.key);
@@ -1516,7 +1528,7 @@ pub(super) fn sync_panels(
                 &cat.0,
                 origin,
                 chosen,
-                lstate.second_style.as_deref(),
+                own_styles,
                 lstate.second_style_unlocked,
             )
             .or_else(|| {
@@ -1527,7 +1539,7 @@ pub(super) fn sync_panels(
                     &cat.0,
                     kit,
                     chosen,
-                    lstate.second_style.as_deref(),
+                    own_styles,
                     lstate.second_style_unlocked,
                 )
             })

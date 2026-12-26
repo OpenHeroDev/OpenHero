@@ -200,6 +200,11 @@ pub(crate) struct PlayerInventory {
     wearer: Option<Wearer>,
     /// The worn gear has yet to be checked against the wearer's style.
     check_worn: bool,
+    /// The gear of the loadout just changed to, until the wearer is known to
+    /// have its combat style ([`PlayerInventory::set_wearer`]).
+    gear_to_wear: Option<Vec<String>>,
+    /// How much of it could not be put on, until the player is told.
+    missing_gear: usize,
     /// The next number [`PlayerInventory::put_in_bag`] gives an item.
     next_item_id: u32,
     /// Set whenever any slot or vanity flag changes so the HUD refreshes.
@@ -806,6 +811,8 @@ impl Default for PlayerInventory {
             last_player_alive: true,
             wearer: None,
             check_worn: true,
+            gear_to_wear: None,
+            missing_gear: 0,
             next_item_id: FIRST_RUNTIME_ITEM_ID,
             dirty: true,
         }
@@ -1181,6 +1188,7 @@ impl PlayerInventory {
         self.next_item_id = FIRST_RUNTIME_ITEM_ID;
         self.hide_helmet = seed.hide_helmet;
         self.check_worn = true;
+        self.gear_to_wear = None;
         for (slot, mut item, record) in seed.equipped {
             let Some(at) = (slot as usize)
                 .checked_sub(1)
@@ -1471,6 +1479,7 @@ impl PlayerInventory {
             self.wearer = wearer;
             self.dirty = true;
         }
+        self.change_gear();
         if !self.check_worn || self.wearer.is_none() || !self.seeded_with_catalog {
             return vec![];
         }
@@ -1497,6 +1506,51 @@ impl PlayerInventory {
             self.dirty = true;
         }
         moved
+    }
+
+    /// Changes into the gear a loadout was saved with, as soon as the wearer
+    /// has the loadout's combat style.
+    pub fn wear(&mut self, gear: Vec<String>) {
+        self.gear_to_wear = Some(gear);
+    }
+
+    fn change_gear(&mut self) {
+        let Some(gear) = self.gear_to_wear.take() else {
+            return;
+        };
+        let mut worn = std::mem::replace(&mut self.equipped, std::array::from_fn(|_| None));
+        let mut bag = std::mem::replace(&mut self.bag, std::array::from_fn(|_| None));
+        let room = self.bag_capacity.min(BAG_STORAGE);
+        let missing = swtor_world::loadout_slots::change_gear(
+            &gear,
+            &mut worn,
+            &mut bag[..room],
+            |item| self.item_records.get(&item.id).cloned(),
+            |item| self.unmet(item).is_empty(),
+            |item, slot| item.equip_slot.is_some_and(|s| slot_matches(s, slot as u8)),
+        );
+        self.equipped = worn;
+        self.bag = bag;
+        self.missing_gear += missing;
+        self.dirty = true;
+    }
+
+    /// How much of a loadout's gear could not be put on, once.
+    pub fn take_missing_gear(&mut self) -> usize {
+        std::mem::take(&mut self.missing_gear)
+    }
+
+    /// The worn gear as a loadout keeps it: each slot and its record.
+    pub fn worn_gear(&self) -> Vec<String> {
+        if let Some(gear) = self.gear_to_wear.as_ref().filter(|g| !g.is_empty()) {
+            return gear.clone();
+        }
+        let record = |item: &ItemEntry| self.item_records.get(&item.id);
+        let entry = |(at, item): (usize, &Option<ItemEntry>)| {
+            let record = record(item.as_ref()?)?;
+            Some(swtor_world::loadout_slots::gear_entry(at + 1, record))
+        };
+        self.equipped.iter().enumerate().filter_map(entry).collect()
     }
 
     /// Equip an item from a 1-based bag slot into a 1-based equipment slot (`1..=15`).
@@ -2276,6 +2330,26 @@ mod tests {
         assert!(inv.equipped[main].is_none());
         assert_eq!(inv.bag[1].as_ref().map(|i| i.id), Some(2));
         assert_eq!(inv.set_wearer(Some(wearer)), [], "once");
+    }
+
+    #[test]
+    fn a_loadout_puts_its_own_gear_back_on() {
+        let (mut inv, _) = guardian_with_guns();
+        let main = SLOT_MAIN_HAND as usize - 1;
+        let pistol = inv.worn_gear();
+        assert_eq!(pistol, [format!("{SLOT_MAIN_HAND}=test.pistol")]);
+        inv.wear(vec![format!("{SLOT_MAIN_HAND}=test.cannon")]);
+        inv.set_wearer(None);
+        assert_eq!(inv.equipped[main].as_ref().map(|i| i.id), Some(1));
+        assert_eq!(inv.bag[0].as_ref().map(|i| i.id), Some(2));
+        inv.wear(pistol);
+        inv.set_wearer(None);
+        assert_eq!(inv.equipped[main].as_ref().map(|i| i.id), Some(2));
+        assert_eq!(inv.take_missing_gear(), 0);
+        inv.wear(vec![format!("{SLOT_MAIN_HAND}=test.sold")]);
+        inv.set_wearer(None);
+        assert_eq!(inv.equipped[main].as_ref().map(|i| i.id), Some(2));
+        assert_eq!(inv.take_missing_gear(), 1);
     }
 
     #[test]

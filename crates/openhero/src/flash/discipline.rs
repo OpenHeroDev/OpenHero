@@ -366,7 +366,7 @@ pub(super) fn combat_styles(
     catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
     class: &str,
     chosen: input::options::Discipline,
-    second_style: Option<&str>,
+    own_styles: [Option<&str>; 2],
     second_style_unlocked: bool,
 ) -> Option<CombatStyles> {
     /// `ADVCLASS_UNLOCKSTATE_UNMET`: a second style is not open yet.
@@ -376,7 +376,7 @@ pub(super) fn combat_styles(
     /// `ADVCLASS_UNLOCKSTATE_SELECTED`: both combat styles are unlocked and selected.
     const SECOND_STYLE_SELECTED: f64 = 4.0;
     let data = data(install, catalog)?;
-    let unlock_state = if second_style.is_some() {
+    let unlock_state = if own_styles[1].is_some() {
         SECOND_STYLE_SELECTED
     } else if second_style_unlocked {
         SECOND_STYLE_UNLOCKQUEST
@@ -403,7 +403,7 @@ pub(super) fn combat_styles(
         if key == chosen.advanced {
             active = id;
         }
-        let show_in_tab = key == chosen.advanced || second_style == Some(key);
+        let show_in_tab = key == chosen.advanced || own_styles.contains(&Some(key));
         if show_in_tab {
             styles.extend([
                 Value::Number(id),
@@ -579,7 +579,7 @@ pub(super) fn style_sheet(
     catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
     class: &str,
     chosen: input::options::Discipline,
-    second_style: Option<&str>,
+    own_styles: [Option<&str>; 2],
     second_style_unlocked: bool,
     slots: &[u8; 8],
 ) -> Option<StyleSheet> {
@@ -600,9 +600,9 @@ pub(super) fn style_sheet(
             name: style.display_name.clone(),
             active: key == chosen.advanced,
         };
-        if row.active || second_style == Some(key) {
+        if row.active || own_styles.contains(&Some(key)) {
             out.styles.push(row);
-        } else if second_style.is_none() && second_style_unlocked {
+        } else if own_styles[1].is_none() && second_style_unlocked {
             out.offered.push(row);
         }
     }
@@ -1018,6 +1018,7 @@ pub(super) fn loadouts_answer(chosen: input::options::Discipline, item_rating: u
         .map(|(_, (k, _))| (*k, ()))
         .unwrap_or(("jedi_knight", ()));
     let state = crate::charselect::LoadoutState {
+        first_style: None,
         second_style: None,
         second_style_unlocked: false,
         active_loadout: 1,
@@ -1242,6 +1243,7 @@ mod tests {
     #[test]
     fn multi_slot_loadouts_and_active_loadout_answer_reflect_active_slot() {
         let state = crate::charselect::LoadoutState {
+            first_style: Some("guardian".into()),
             second_style: Some("sorcerer".into()),
             second_style_unlocked: true,
             active_loadout: 2,
