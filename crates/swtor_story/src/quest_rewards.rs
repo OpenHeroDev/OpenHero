@@ -21,8 +21,6 @@ use swtor_world::catalog::PrototypeCatalog;
 const EXPERIENCE: &str = "qstExperiencePrototype";
 /// A normal mission's difficulty (`qstDifficulty` 4, factor 1).
 const NORMAL: i64 = 4;
-/// How many normal missions of a level the next level takes (estimate).
-pub const LEVEL_IN_MISSIONS: u32 = 3;
 /// A standard foe's share of a normal mission of its level (estimate).
 pub const KILL_SHARE: f64 = 0.05;
 /// Level to experience.
@@ -140,17 +138,6 @@ impl RewardTables {
     /// The highest level the experience table reaches: the level cap.
     pub fn max_level(&self) -> i64 {
         self.experience.keys().copied().max().unwrap_or(1)
-    }
-
-    /// The experience a character needs to go from `level` to the next, 0
-    /// at the cap. The client holds no level curve (the server sends the
-    /// bar's size), so this is an estimate tied to the game's own mission
-    /// table: [`LEVEL_IN_MISSIONS`] normal missions of that level.
-    pub fn level_needs(&self, level: i64) -> u32 {
-        if level >= self.max_level() {
-            return 0;
-        }
-        self.experience(level, Some(NORMAL)) * LEVEL_IN_MISSIONS
     }
 
     /// The experience defeating an NPC of `npc_level` and `toughness`
@@ -475,15 +462,13 @@ mod tests {
     }
 
     #[test]
-    fn levels_and_kills_follow_the_mission_table() {
+    fn the_cap_and_kills_follow_the_mission_table() {
         let tables = RewardTables {
             experience: HashMap::from([(1, 448), (2, 920), (3, 1416)]),
             experience_factor: HashMap::from([(4, 1.0)]),
             ..Default::default()
         };
         assert_eq!(tables.max_level(), 3);
-        assert_eq!(tables.level_needs(1), 1344);
-        assert_eq!(tables.level_needs(3), 0);
         assert_eq!(tables.kill_experience(1, 3, 1), 22);
         assert_eq!(tables.kill_experience(1, 2, 1), 11);
         assert_eq!(tables.kill_experience(2, 4, 1), 92);
