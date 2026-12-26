@@ -1356,6 +1356,27 @@ pub fn energy_weapons(f: &Fields) -> Vec<u64> {
         .collect()
 }
 
+/// The ability a weapon kind's user must have (`cbtWpnDataRequiredAbility`).
+const WEAPON_KIND_ABILITY: u64 = 0x4000_000a_2d7b_8787;
+
+/// Each weapon kind with the ability its user must have. A kind that asks
+/// for none is left out.
+pub fn weapon_proficiencies(f: &Fields) -> Vec<(u64, u64)> {
+    let Some(Value::Map(kinds)) = field(&f.fields, WEAPON_KINDS_MAP) else {
+        return Vec::new();
+    };
+    kinds
+        .iter()
+        .filter_map(|(kind, data)| {
+            let Value::Object(fields) = data else {
+                return None;
+            };
+            let ability = field(fields, WEAPON_KIND_ABILITY).and_then(ref_id)?;
+            Some((ref_id(kind)?, ability))
+        })
+        .collect()
+}
+
 /// One weapon's damage at one item level: the range a hit with it rolls.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WeaponDamage {
@@ -3067,6 +3088,9 @@ pub const ITM_BASE_LEVEL: u64 = 0x4000_0002_c7c4_8e7c;
 pub const ITM_BASE_QUALITY: u64 = 0x4000_0002_c7c4_8e7d;
 pub const ITM_BINDING_RULE: u64 = 0x4000_0002_c7c4_8e7f;
 pub const ITM_MINIMUM_LEVEL: u64 = 0x4000_0002_c7c4_8e80;
+/// The classes an item is for, by their record's id.
+pub const ITM_REQUIRED_CLASSES: u64 = 0x4000_0010_520a_476b;
+pub const ITM_REQUIRED_ALIGNMENT_TIER: u64 = 0x4000_0004_ecb0_d94a;
 pub const ITM_VALUE: u64 = 0x4000_0002_c7c4_8e8e;
 pub const ITM_NAME_ENCODED: u64 = 0x4000_000a_b30b_6c77;
 /// How many make a full stack: 20 for the first medpac; gear has none.
@@ -3085,6 +3109,8 @@ pub const ITM_OFFHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d28;
 pub const ITM_USAGE_ABILITY: u64 = 0x4000_000a_2d7b_8779;
 pub const ITM_EQUIP_ABILITY: u64 = 0x4000_000a_2d7b_8786;
 pub const ITM_CONSUMABLE_TYPE: u64 = 0x4000_0043_f24f_aa81;
+pub const ITM_GIFT_TYPE: u64 = 0x4000_0008_4901_0a75;
+pub const ITM_GIFT_AFFECTION_RANK: u64 = 0x4000_0008_4901_0a7a;
 pub const ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP: u64 = 0x4000_0044_5dc5_9599;
 pub const ITM_ENHANCEMENT_SLOTS: u64 = 0x4000_0016_4512_e6c1;
 pub const ITM_ENHANCEMENT_DEFAULTS: u64 = 0x4000_002f_5580_9161;
@@ -3097,6 +3123,11 @@ pub struct ItemRecord {
     pub slot_types: Vec<i64>,
     pub base_level: Option<i64>,
     pub minimum_level: Option<i64>,
+    /// The classes the item is for (`itmRequiredClasses`); empty for all.
+    pub required_classes: Vec<u64>,
+    /// The alignment tier it asks for: 1 to 5 light, -1 to -5 dark. Records
+    /// also hold -100, whose meaning is not known.
+    pub alignment_tier: Option<i64>,
     pub base_quality: Option<i64>,
     pub binding_rule: Option<i64>,
     pub value: Option<i64>,
@@ -3122,6 +3153,10 @@ pub struct ItemRecord {
     pub equip_ability: Option<u64>,
     /// Consumable category enum (`itmConsumableType`).
     pub consumable_type: Option<i64>,
+    /// What kind of companion gift it is (`itmGiftType`); none for other items.
+    pub gift_type: Option<i64>,
+    /// The gift's rank (`itmGiftAffectionRank`). Rank 1 is left out.
+    pub gift_rank: Option<i64>,
     /// Whether usage effects are removed on unequip (`itmRemoveUsageEffectsOnUnequip`).
     pub remove_usage_effects_on_unequip: bool,
     /// Default modification item references (`itmEnhancementDefaults`: armoring,
@@ -3141,6 +3176,14 @@ impl ItemRecord {
                 }
                 (ITM_BASE_LEVEL, v) => out.base_level = int_value(v),
                 (ITM_MINIMUM_LEVEL, v) => out.minimum_level = int_value(v),
+                (ITM_REQUIRED_CLASSES, Value::Map(entries)) => {
+                    out.required_classes = entries
+                        .iter()
+                        .filter(|(_, wanted)| !matches!(wanted, Value::Bool(false)))
+                        .filter_map(|(class, _)| ref_id(class))
+                        .collect();
+                }
+                (ITM_REQUIRED_ALIGNMENT_TIER, v) => out.alignment_tier = int_value(v),
                 (ITM_BASE_QUALITY, v) => out.base_quality = int_value(v),
                 (ITM_BINDING_RULE, v) => out.binding_rule = int_value(v),
                 (ITM_VALUE, v) => out.value = int_value(v),
@@ -3172,6 +3215,8 @@ impl ItemRecord {
                 (ITM_USAGE_ABILITY, v) => out.usage_ability = ref_id(v),
                 (ITM_EQUIP_ABILITY, v) => out.equip_ability = ref_id(v),
                 (ITM_CONSUMABLE_TYPE, v) => out.consumable_type = int_value(v),
+                (ITM_GIFT_TYPE, v) => out.gift_type = int_value(v),
+                (ITM_GIFT_AFFECTION_RANK, v) => out.gift_rank = int_value(v),
                 (ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP, Value::Bool(b)) => {
                     out.remove_usage_effects_on_unequip = *b;
                 }

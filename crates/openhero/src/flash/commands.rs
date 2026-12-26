@@ -68,6 +68,8 @@ pub(super) struct CommandContext<'w> {
     /// Window mode, resolution, vertical sync and the frame rate limit.
     pub display: ResMut<'w, viewer::display::Display>,
     pub save_menu: Option<ResMut<'w, crate::save_menu::SaveMenuState>>,
+    pub giving: ResMut<'w, super::gifts::Giving>,
+    pub walk: Option<Res<'w, viewer::Walk>>,
 }
 
 fn arg_u32(v: &Value) -> Option<u32> {
@@ -112,6 +114,118 @@ fn vendor_use_route(
         Some(VendorUseRoute::SellBag(item_id))
     } else {
         None
+    }
+}
+
+/// Tells the player in chat why something did not happen.
+pub(super) fn warn_player(o: &Overlay, text: impl Into<String>) {
+    o.thread.invoke(
+        "addChatMessage",
+        vec![
+            Value::Number(0.0),
+            Value::Number(f64::from(0xFF6666u32)),
+            Value::String(text.into()),
+        ],
+    );
+}
+
+/// Why the combat style, discipline, choices or loadout cannot change now.
+fn kit_locked(game: &crate::Game) -> Option<&'static str> {
+    let me = game.world.unit(crate::PLAYER)?;
+    if !me.alive() {
+        Some("You cannot change that while defeated.")
+    } else if me.in_combat || game.world.in_combat(crate::PLAYER) {
+        Some("You cannot change that during combat.")
+    } else {
+        (me.caster.activating.is_some() || game.interact_channel.is_some())
+            .then_some("You are busy.")
+    }
+}
+
+/// Has the weapon, bar and windows follow a change of combat style,
+/// discipline or loadout.
+fn rebuild_kit(
+    commands: &mut Commands,
+    o: &mut Overlay,
+    inventory: &mut inventory_ui::PlayerInventory,
+) {
+    o.last_discipline = None;
+    o.last_ability_tree = None;
+    inventory.dirty = true;
+    commands.insert_resource(crate::LoadoutRequest);
+}
+
+/// Puts on all that `kit` was saved with.
+fn put_on(
+    commands: &mut Commands,
+    o: &mut Overlay,
+    game: &mut crate::Game,
+    inventory: &mut inventory_ui::PlayerInventory,
+    kit: &crate::charselect::LoadoutSlot,
+) {
+    let gameplay = &mut game.menu.gameplay;
+    let before = gameplay.chosen().advanced;
+    (gameplay.loadout, gameplay.discipline) =
+        crate::charselect::indices_for_keys(&kit.loadout_key, &kit.discipline_key);
+    gameplay.utilities = kit.utilities;
+    if gameplay.chosen().advanced != before {
+        // Not every style can stay in stealth.
+        game.world.set_stealth(crate::PLAYER, false);
+    }
+    game.bar_layout = crate::charselect::bar_of(kit);
+    inventory.wear(kit.gear.clone());
+    if let Some(outfit) = kit.outfit {
+        super::outfitter::show_outfit(outfit);
+    }
+    crate::charselect::save_loadouts(game);
+    rebuild_kit(commands, o, inventory);
+}
+
+/// Fights as discipline `di` of class kit `li`. One of the active combat style
+/// starts with its own choices; another style comes back as it was left. With
+/// `any` discipline, it is the one that style last used.
+fn choose_kit(
+    commands: &mut Commands,
+    o: &mut Overlay,
+    game: &mut crate::Game,
+    inventory: &mut inventory_ui::PlayerInventory,
+    (li, di): (usize, usize),
+    any: bool,
+) {
+    let style = input::options::DISCIPLINES[li][di].advanced;
+    if crate::charselect::origin_key()
+        .is_some_and(|origin| !super::discipline::style_matches_origin(origin, style))
+    {
+        return;
+    }
+    let mut fresh = game.menu.gameplay;
+    fresh.reset_utilities();
+    let bare = crate::charselect::bare_kit(li, di, fresh.utilities);
+    if game.menu.gameplay.chosen().advanced == style {
+        let gameplay = &mut game.menu.gameplay;
+        if !any && (gameplay.loadout, gameplay.discipline) != (li, di) {
+            (gameplay.loadout, gameplay.discipline) = (li, di);
+            gameplay.reset_utilities();
+            crate::charselect::keep_active_kit(game);
+            rebuild_kit(commands, o, inventory);
+        }
+        return;
+    }
+    if crate::story::current_toon().is_none() {
+        // A practice session tries out any style.
+        put_on(commands, o, game, inventory, &bare);
+        return;
+    }
+    match crate::charselect::take_style(game, style, inventory.worn_gear()) {
+        Ok(back) => {
+            let mut kit = back.unwrap_or_else(|| bare.clone());
+            if !any && kit.discipline_key != bare.discipline_key {
+                kit.discipline_key = bare.discipline_key;
+                kit.utilities = bare.utilities;
+            }
+            put_on(commands, o, game, inventory, &kit);
+        }
+        Err(why) => warn_player(o, why.text()),
     }
 }
 
@@ -435,7 +549,12 @@ pub(super) fn drain_hud_commands(
                     } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
                         && dst_target == inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT
                     {
-                        inventory.equip_from_bag(bag_src, dst_id);
+                        if let Some((name, why)) = inventory.refusal(bag_src) {
+                            o.thread
+                                .invoke("addChatMessage", inventory_ui::refusal_line(&name, why));
+                        } else {
+                            inventory.equip_from_bag(bag_src, dst_id);
+                        }
                     } else if src_target == inventory_ui::CON_DRAGGER_PLAYER_EQUIPMENT
                         && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
                     {
@@ -484,6 +603,7 @@ pub(super) fn drain_hud_commands(
                             && dst_slot < game.bar.len()
                         {
                             game.bar[dst_slot] = game.bar[idx];
+                            game.bar_layout.clone_from(&game.bar);
                         }
                     } else if src_target == inventory_ui::CON_DRAGGER_QUICKBAR || src_target == 0 {
                         let src_slot = (src as usize).saturating_sub(1);
@@ -492,11 +612,13 @@ pub(super) fn drain_hud_commands(
                             && src_slot != dst_slot
                         {
                             game.bar.swap(src_slot, dst_slot);
+                            game.bar_layout.clone_from(&game.bar);
                         } else if let Some(idx) =
                             game.bar.iter().position(|a| ((a.0 as u32).max(1)) == src)
                             && dst_slot < game.bar.len()
                         {
                             game.bar[dst_slot] = game.bar[idx];
+                            game.bar_layout.clone_from(&game.bar);
                         }
                     }
                 }
@@ -624,6 +746,19 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdUseItem", Some(id)) => {
                 let item_id = id as u32;
+                if super::gifts::start(
+                    &mut ctx.giving,
+                    game,
+                    inventory,
+                    ctx.active_companion.as_deref(),
+                    &o.alliance_contacts,
+                    ctx.walk.as_deref(),
+                    ctx.install.as_deref().map(|i| &*i.0),
+                    ctx.catalog.as_deref().map(|c| &*c.0),
+                    item_id,
+                ) {
+                    continue;
+                }
                 let player_level = game
                     .world
                     .unit(viewer::PLAYER)
@@ -770,6 +905,10 @@ pub(super) fn drain_hud_commands(
                                 ],
                             );
                         }
+                        inventory_ui::UseItemOutcome::CannotEquip { item_name, why } => {
+                            let line = inventory_ui::refusal_line(&item_name, why);
+                            o.thread.invoke("addChatMessage", line);
+                        }
                         inventory_ui::UseItemOutcome::BagFull => {
                             // SWTOR's line; the gear stays on.
                             o.thread.invoke(
@@ -830,85 +969,52 @@ pub(super) fn drain_hud_commands(
             ("cmdActivateEquipment", _) => {
                 inventory.dirty = true;
             }
+            (
+                "cmdSelectDiscipline"
+                | "cmdCommitDiscipline"
+                | "cmdCommitAdvancedClass"
+                | "cmdLoadPlayerLoadout"
+                | "cmdsSetDisciplineChoice"
+                | "cmdCommitDisciplineUtilities"
+                | "cmdResetDisciplineUtilities",
+                _,
+            ) if kit_locked(game).is_some() => {
+                if let Some(why) = kit_locked(game) {
+                    warn_player(o, why);
+                }
+            }
             ("cmdSelectDiscipline" | "cmdCommitDiscipline", Some(n)) => {
                 // The Combat Styles tab passes the discipline's record id;
                 // an older caller passes its 1-based place within the
                 // active combat style's three disciplines.
-                let origin = crate::charselect::origin_key();
                 let resolved = (n.is_finite() && n >= 1.0)
                     .then(|| {
                         let (inst, cat) = (ctx.install.as_deref()?, ctx.catalog.as_deref()?);
                         super::discipline::resolve_discipline_id(&inst.0, &cat.0, n as u64)
                     })
-                    .flatten();
-                if let Some((li, di, adv)) = resolved {
-                    if origin
-                        .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
-                        && (game.menu.gameplay.loadout != li || game.menu.gameplay.discipline != di)
-                    {
-                        game.menu.gameplay.loadout = li;
-                        game.menu.gameplay.discipline = di;
-                        game.menu.gameplay.reset_utilities();
-                        crate::charselect::sync_active_loadout_kit(
-                            li,
-                            di,
-                            game.menu.gameplay.utilities,
-                        );
-                        o.last_discipline = None;
-                        o.last_ability_tree = None;
-                        inventory.dirty = true;
-                        commands.insert_resource(crate::LoadoutRequest);
-                    }
-                } else if let Some(idx) = super::discipline::discipline_index_in_style(
-                    game.menu.gameplay.loadout,
-                    game.menu.gameplay.chosen().advanced,
-                    n as usize,
-                ) && game.menu.gameplay.discipline != idx
-                {
-                    game.menu.gameplay.discipline = idx;
-                    game.menu.gameplay.reset_utilities();
-                    crate::charselect::sync_active_loadout_kit(
-                        game.menu.gameplay.loadout,
-                        idx,
-                        game.menu.gameplay.utilities,
-                    );
-                    o.last_discipline = None;
-                    o.last_ability_tree = None;
-                    inventory.dirty = true;
-                    commands.insert_resource(crate::LoadoutRequest);
+                    .flatten()
+                    .map(|(li, di, _)| (li, di))
+                    .or_else(|| {
+                        let gameplay = &game.menu.gameplay;
+                        let di = super::discipline::discipline_index_in_style(
+                            gameplay.loadout,
+                            gameplay.chosen().advanced,
+                            n as usize,
+                        )?;
+                        Some((gameplay.loadout, di))
+                    });
+                if let Some(kit) = resolved {
+                    choose_kit(commands, o, game, inventory, kit, false);
                 }
             }
             ("cmdCommitAdvancedClass", Some(n)) => {
                 if n >= 1.0
                     && let (Some(inst), Some(cat)) =
                         (ctx.install.as_deref(), ctx.catalog.as_deref())
-                    && let Some((li, di, style_key)) =
+                    && let Some((li, di, _)) =
                         super::discipline::resolve_advanced_class_id(&inst.0, &cat.0, n as u64)
-                    && crate::charselect::origin_key().is_none_or(|o_key| {
-                        super::discipline::style_matches_origin(o_key, style_key)
-                    })
-                    && game.menu.gameplay.chosen().advanced != style_key
                 {
-                    let lstate = crate::charselect::current_loadout_state(
-                        game.menu.gameplay.loadout,
-                        game.menu.gameplay.discipline,
-                        game.menu.gameplay.utilities,
-                    );
-                    if lstate.second_style.is_none() && lstate.second_style_unlocked {
-                        crate::charselect::set_second_style(style_key);
-                    }
-                    game.menu.gameplay.loadout = li;
-                    game.menu.gameplay.discipline = di;
-                    game.menu.gameplay.reset_utilities();
-                    crate::charselect::sync_active_loadout_kit(
-                        li,
-                        di,
-                        game.menu.gameplay.utilities,
-                    );
-                    o.last_discipline = None;
-                    o.last_ability_tree = None;
-                    inventory.dirty = true;
-                    commands.insert_resource(crate::LoadoutRequest);
+                    choose_kit(commands, o, game, inventory, (li, di), true);
                 }
             }
             ("cmdToggleCombatStylesIconsWindow", _) => {}
@@ -920,51 +1026,37 @@ pub(super) fn drain_hud_commands(
                     Some(Value::String(s)) => Some(s.as_str()),
                     _ => None,
                 };
-                if crate::charselect::create_player_loadout(
-                    name,
-                    game.menu.gameplay.loadout,
-                    game.menu.gameplay.discipline,
-                    game.menu.gameplay.utilities,
-                    inventory.equipped_records(),
-                )
-                .is_some()
+                if crate::charselect::create_player_loadout(game, name, inventory.worn_gear())
+                    .is_some()
                 {
+                    crate::charselect::save_loadouts(game);
                     inventory.dirty = true;
                 }
             }
             ("cmdCopyActivePlayerLoadout", Some(slot)) => {
                 if crate::charselect::copy_active_to_loadout(
+                    game,
                     slot.max(0.0) as u8,
-                    game.menu.gameplay.loadout,
-                    game.menu.gameplay.discipline,
-                    game.menu.gameplay.utilities,
-                    inventory.equipped_records(),
+                    inventory.worn_gear(),
                 ) {
+                    crate::charselect::save_loadouts(game);
                     inventory.dirty = true;
                 }
             }
             ("cmdLoadPlayerLoadout", Some(slot)) => {
-                if let Some((li, di, utilities, _gear)) =
-                    crate::charselect::switch_to_loadout(slot.max(0.0) as u8)
-                {
-                    let adv = input::options::DISCIPLINES[li][di].advanced;
-                    if crate::charselect::origin_key()
-                        .is_none_or(|o_key| super::discipline::style_matches_origin(o_key, adv))
-                    {
-                        game.menu.gameplay.loadout = li;
-                        game.menu.gameplay.discipline = di;
-                        game.menu.gameplay.utilities = utilities;
-                        o.last_discipline = None;
-                        o.last_ability_tree = None;
-                        inventory.dirty = true;
-                        commands.insert_resource(crate::LoadoutRequest);
-                    }
+                if let Some(kit) = crate::charselect::switch_to_loadout(
+                    game,
+                    slot.max(0.0) as u8,
+                    inventory.worn_gear(),
+                ) {
+                    put_on(commands, o, game, inventory, &kit);
                 }
             }
             ("cmdSetPlayerLoadoutName", Some(slot)) => {
                 if let Some(Value::String(name)) = args.get(1)
-                    && crate::charselect::rename_loadout(slot.max(0.0) as u8, name)
+                    && crate::charselect::rename_loadout(game, slot.max(0.0) as u8, name)
                 {
+                    crate::charselect::save_loadouts(game);
                     inventory.dirty = true;
                 }
             }
@@ -1292,56 +1384,29 @@ pub(super) fn drain_hud_commands(
                         game.menu.gameplay.action_top_compass = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
+                    "openhero_loadout" | "openhero_discipline" if kit_locked(game).is_some() => {
+                        if let Some(why) = kit_locked(game) {
+                            warn_player(o, why);
+                        }
+                    }
                     "openhero_loadout" => {
-                        if let Some(idx) = input::options::LOADOUTS
+                        if let Some(li) = input::options::LOADOUTS
                             .iter()
                             .position(|(_, name)| *name == val)
                         {
-                            let adv = input::options::DISCIPLINES[idx][0].advanced;
-                            if crate::charselect::origin_key().is_none_or(|o_key| {
-                                super::discipline::style_matches_origin(o_key, adv)
-                            }) {
-                                game.menu.gameplay.loadout = idx;
-                                game.menu.gameplay.discipline = 0;
-                                game.menu.gameplay.reset_utilities();
-                                crate::charselect::sync_active_loadout_kit(
-                                    idx,
-                                    0,
-                                    game.menu.gameplay.utilities,
-                                );
-                                o.last_discipline = None;
-                                o.last_ability_tree = None;
-                                inventory.dirty = true;
-                                commands.insert_resource(crate::LoadoutRequest);
-                            }
+                            choose_kit(commands, o, game, inventory, (li, 0), false);
                         }
                     }
                     "openhero_discipline" => {
-                        'found: for (li, (_, class_name)) in
-                            input::options::LOADOUTS.iter().enumerate()
-                        {
-                            for (di, d) in input::options::DISCIPLINES[li].iter().enumerate() {
-                                if format!("{class_name}: {} ({})", d.name, d.advanced_name) == val
-                                {
-                                    if crate::charselect::origin_key().is_none_or(|o_key| {
-                                        super::discipline::style_matches_origin(o_key, d.advanced)
-                                    }) {
-                                        game.menu.gameplay.loadout = li;
-                                        game.menu.gameplay.discipline = di;
-                                        game.menu.gameplay.reset_utilities();
-                                        crate::charselect::sync_active_loadout_kit(
-                                            li,
-                                            di,
-                                            game.menu.gameplay.utilities,
-                                        );
-                                        o.last_discipline = None;
-                                        o.last_ability_tree = None;
-                                        inventory.dirty = true;
-                                        commands.insert_resource(crate::LoadoutRequest);
-                                    }
-                                    break 'found;
-                                }
-                            }
+                        let named = |li: usize, d: &input::options::Discipline| {
+                            let class = input::options::LOADOUTS[li].1;
+                            format!("{class}: {} ({})", d.name, d.advanced_name) == val
+                        };
+                        let kit = input::options::DISCIPLINES.iter().enumerate().find_map(
+                            |(li, list)| Some((li, list.iter().position(|d| named(li, d))?)),
+                        );
+                        if let Some(kit) = kit {
+                            choose_kit(commands, o, game, inventory, kit, false);
                         }
                     }
                     "openhero_player_model" => {

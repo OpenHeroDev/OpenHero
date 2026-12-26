@@ -26,6 +26,7 @@ mod exit_prompt;
 mod flytext_ui;
 mod galaxy_map_ui;
 pub(crate) mod game_windows;
+mod gifts;
 mod graphics_opts;
 mod holocom;
 pub(crate) mod input;
@@ -58,6 +59,7 @@ use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, Render
 use bevy::render::{Render, RenderApp, RenderSystems};
 use flash_hud::HudThread;
 
+pub(crate) use discipline::style_matches_origin;
 use maps::AreaMapCache;
 pub(crate) use maps::{redraw_maps, show_taxi_map};
 pub(crate) use render::{GameUiFont, change_root};
@@ -923,6 +925,13 @@ impl Overlay {
         Some((page.id(), page.has_parent))
     }
 
+    /// Whether the map page the player is on is a cantina's.
+    pub(crate) fn on_rest_page(&self) -> bool {
+        let page = self.area_map.as_ref().zip(self.map_page);
+        page.and_then(|(map, at)| map.maps.pages.get(at))
+            .is_some_and(swtor_world::rest::is_rest_page)
+    }
+
     pub(crate) fn clear_missions_cache(&mut self) {
         self.untracked_quests.clear();
         self.last_missions_hash = None;
@@ -1026,6 +1035,8 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
             .init_resource::<vendor::VendorSession>()
+            .init_resource::<gifts::Giving>()
+            .add_systems(Update, gifts::run.after(FlashSet))
             .init_resource::<mission_reward::PendingRewards>()
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()

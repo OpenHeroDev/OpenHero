@@ -4845,19 +4845,7 @@ pub fn player_armor_weight(loadout: usize, discipline: &str) -> i64 {
         })
         .map_or("", |d| d.advanced);
     let kit = swtor_combat_data::arsenal::advanced_kit(class, advanced);
-    // The advanced class records in the game data carry no armor
-    // proficiency field, so this table stands in for it. Commando and
-    // Mercenary wear heavy armor, the same as the two trooper and bounty
-    // hunter tank styles.
-    match kit.advanced {
-        "guardian" | "juggernaut" | "specialist" | "powertech" | "commando" | "mercenary" => {
-            fmt_swtor::gom::known::ARMOR_HEAVY_STANDARD
-        }
-        "sentinel" | "marauder" | "gunslinger" | "scoundrel" | "operative" | "sniper" => {
-            fmt_swtor::gom::known::ARMOR_MEDIUM
-        }
-        _ => fmt_swtor::gom::known::ARMOR_LIGHT,
-    }
+    swtor_combat_data::arsenal::armor_weight(kit.advanced)
 }
 
 pub use swtor_combat_data::level_sync::{PlayerGear, WornPart};
@@ -5064,7 +5052,7 @@ pub fn arm_player(
         return;
     }
     add_kit(&mut g.world, &kit);
-    g.bar = kit.bar.clone();
+    g.bar = play::bar::arrange(&g.bar_layout, &kit.bar);
     g.basic = kit.basic.unwrap_or(kit.bar[0]);
     (openhero_state::hooks().set_player_interrupt)(kit.interrupt);
     // The passives the character has at this level, for good: the last

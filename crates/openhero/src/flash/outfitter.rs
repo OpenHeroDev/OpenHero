@@ -796,6 +796,21 @@ const COMMANDS: [&str; 10] = [
     "cmdSetDynamicMountColorsEnabled",
 ];
 
+/// The outfit the played character shows, for their loadout; `u32::MAX` until
+/// it is read.
+static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// The outfit shown now (0: the gear itself), once it is known.
+pub(crate) fn shown_outfit() -> Option<u32> {
+    let shown = SHOWN.load(std::sync::atomic::Ordering::Relaxed);
+    (shown != u32::MAX).then_some(shown)
+}
+
+/// Shows outfit `id` (0: the gear itself) once [`sync`] next runs.
+pub(crate) fn show_outfit(id: u32) {
+    take_command("cmdActivateOutfit", &[Value::Number(f64::from(id))]);
+}
+
 /// Takes the Outfitter's commands from the HUD's queue (answers whether
 /// it took `name`); [`sync`] runs them.
 pub(crate) fn take_command(name: &str, args: &[Value]) -> bool {
@@ -1169,6 +1184,10 @@ pub(super) fn sync(
     mut last_inventory: Local<Option<u64>>,
 ) {
     let key = inventory_ui::seed_key();
+    let shown = |id| SHOWN.store(id, std::sync::atomic::Ordering::Relaxed);
+    if outfits.loaded_for.as_deref() != Some(key.as_str()) {
+        shown(u32::MAX);
+    }
     // Read once a character's gear is in the bag: their outfits, and the
     // install's prices.
     if outfits.loaded_for.as_deref() != Some(key.as_str())
@@ -1289,6 +1308,7 @@ pub(super) fn sync(
         }
     }
     let _ = credits_changed;
+    shown(outfits.active);
 
     // The worn gear changed: the outfit slots' bleed-through and the body.
     let signature = inventory_signature(&inventory);

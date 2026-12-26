@@ -797,6 +797,7 @@ pub fn new_game(scripted: bool) -> Game {
         hover: None,
         interactables: vec![],
         interact_channel: None,
+        item_cast: None,
         combat_log_file,
         steer_keys: Default::default(),
         picked_npc: None,
@@ -837,6 +838,7 @@ pub fn new_game(scripted: bool) -> Game {
         player_xp_needed: 0,
         player_rested_xp: 0,
         player_is_resting: false,
+        player_rested_ready: false,
         progress_toon: None,
         used_object: None,
         destroyed_objects: Default::default(),
@@ -847,6 +849,7 @@ pub fn new_game(scripted: bool) -> Game {
         foe_levels: std::collections::HashMap::new(),
         foe_toughness: std::collections::HashMap::new(),
         player_weapons: None,
+        bar_layout: vec![],
         bar: viewer::DEMO_SLOTS
             .iter()
             .map(|n| play::rotation::ability(n))

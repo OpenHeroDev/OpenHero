@@ -124,6 +124,8 @@ pub struct Game {
     pub interactables: Vec<play::interact::Interactable>,
     /// Active timed placeable interaction channel, if any.
     pub interact_channel: Option<play::interact::InteractChannel>,
+    /// The bag item being used over time, if any.
+    pub item_cast: Option<play::interact::ItemCast>,
     /// Optional SWTOR-format combat log output file (`OPENHERO_COMBAT_LOG=1`).
     pub combat_log_file: Option<std::fs::File>,
     /// The movement keys held this frame, for the classic camera's
@@ -219,8 +221,13 @@ pub struct Game {
     /// the cap, or before the tables are read).
     pub player_xp: u32,
     pub player_xp_needed: u32,
+    /// Experience that doubles what kills give, until it runs out.
     pub player_rested_xp: u32,
+    /// In a rest area, where more of it builds up.
     pub player_is_resting: bool,
+    /// The saved character's rested experience has been read, with what the
+    /// time away added: only then is it written back.
+    pub player_rested_ready: bool,
     /// The saved character whose level and experience these are, once read
     /// from their file: only then are they written back to it.
     pub progress_toon: Option<u32>,
@@ -258,6 +265,9 @@ pub struct Game {
     /// The player's ability bar, slot by slot. The stand-in abilities fill
     /// it until the install's class loadout is read.
     pub bar: Vec<play::AbilityId>,
+    /// The bar as the player last laid it out in this loadout, kept when the
+    /// kit is built again (`play::bar::arrange`). Empty for the kit's own order.
+    pub bar_layout: Vec<play::AbilityId>,
     /// This frame's main-bar key changes, as (slot counted from 1, held
     /// down). The SWTOR HUD plays its press and release from them.
     pub bar_keys: Vec<(u8, bool)>,

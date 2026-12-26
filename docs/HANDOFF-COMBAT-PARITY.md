@@ -1093,8 +1093,8 @@ Populations (`WP-4.6`).
   `RollChoice` resolves `Need > Greed > Pass` with deterministic `1..=100`
   rolls. `GROUP_XP_RANGE_M` is `50.0` m, `group_xp_share` applies `+10%` per
   additional member (capped at `+30%`) split by level weight,
-  `accumulate_rested_xp` accrues at 8 hours per full level (`level_needs`)
-  capped at `1.0 * level_needs`, and `apply_rested_xp` doubles kill XP up to
+  `sim::progression::rested_after` accrues a full level (`level_needs`) in 4
+  days in a rest area, capped at that level, and `apply_rested_xp` doubles kill XP up to
   the reserve. `CombatSquad` and `Quester` set `non_lethal_floor_pct = Some(50)`
   when `!sim::pop::can_kill(...)`, lifting when `engaged_by_player` is true or
   when `Quester` targets a non-quest-protected mob; `Quester` assists the

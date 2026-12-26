@@ -12,7 +12,7 @@ use bevy::ui::widget::ImageNode;
 use super::super::Slot;
 use super::super::inventory_ui::PlayerInventory;
 use super::super::kit::{Left, Paint, Parent, Right, Tip};
-use super::super::sheet_ui::data::{ability_tip, item_tip_with, quality_colour};
+use super::super::sheet_ui::data::{ability_tip, item_tip_with, quality_colour, with_unmet};
 use super::super::ui_theme::{self, ButtonKind};
 use super::super::vendor::VendorSession;
 use super::{
@@ -114,7 +114,8 @@ pub(super) fn tip(
         Act::Offer(id) => {
             let x = vendor.find_offer(id)?;
             let price = ("Price", i64::from(x.buy_price));
-            item_tip_with(&x.item, &x.armor_type, None, price, "Right-click to buy")
+            let tip = item_tip_with(&x.item, &x.armor_type, None, price, "Right-click to buy");
+            with_unmet(tip, &inventory.unmet_record(&x.fqn))
         }
         Act::Buyback(id) => {
             let n = (id & !super::super::vendor::VENDOR_BUYBACK_ID_BASE) as usize;

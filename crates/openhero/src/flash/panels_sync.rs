@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use flash_hud::Value;
+use swtor_world::gear_rules::{StyleGear, Wearer};
 use viewer_hud::TalkScene as _;
 
 use super::maps::{
@@ -784,7 +785,50 @@ pub(super) struct SyncPanelsLocals {
     codex_task: CodexTask,
     marker_cache: CachedMapMarkers,
     last_world_map_page: Option<usize>,
+    /// What the played combat style can use, by its key and the character's
+    /// class.
+    style_gear: Option<([&'static str; 2], std::sync::Arc<StyleGear>)>,
     minimap_scratch: Vec<u8>,
+}
+
+impl SyncPanelsLocals {
+    /// Who the gear is on, once the saved character's level is read and the
+    /// bag holds their own gear. A run without a saved character has none, so
+    /// anything can be tried on.
+    fn wearer(
+        &mut self,
+        game: &crate::Game,
+        inventory: &inventory_ui::PlayerInventory,
+        install: &tor_vfs::Install,
+        catalog: &swtor_world::catalog::PrototypeCatalog,
+    ) -> Option<Wearer> {
+        use sim::progression::AlignmentRank;
+        let toon = crate::story::current_toon()?;
+        if game.progress_toon != Some(toon)
+            || inventory.seeded_key() != Some(inventory_ui::seed_key().as_str())
+        {
+            return None;
+        }
+        let gameplay = game.menu.gameplay;
+        let (class, _) = input::options::LOADOUTS.get(gameplay.loadout)?;
+        let kit = crate::armory::kit_of(class, gameplay.chosen().key);
+        let key = [kit.advanced, inventory_ui::origin()];
+        if self.style_gear.as_ref().is_none_or(|(k, _)| *k != key) {
+            let source = swtor_world::catalog::InstallSource { catalog, install };
+            let style = std::sync::Arc::new(StyleGear::read(&source, kit, key[1]));
+            self.style_gear = Some((key, style));
+        }
+        let (light, dark) = game.world.quests.alignment();
+        Some(Wearer {
+            style: self.style_gear.as_ref()?.1.clone(),
+            level: game.player_level,
+            alignment: match sim::progression::alignment_rank(light, dark) {
+                AlignmentRank::Neutral => 0,
+                AlignmentRank::Light(tier) => i64::from(tier),
+                AlignmentRank::Dark(tier) => -i64::from(tier),
+            },
+        })
+    }
 }
 
 pub(super) fn sync_panels(
@@ -893,6 +937,27 @@ pub(super) fn sync_panels(
             .thread
             .invoke("setMaxPermittedQuickslotIndex", vec![Value::Number(72.0)]);
         overlay.inventory_init_sent = true;
+    }
+
+    // Who wears the gear: what their combat style cannot use comes off.
+    if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
+        let wearer = locals.wearer(&game, &inventory, &inst.0, &cat.0);
+        for (name, why) in inventory.set_wearer(wearer) {
+            info!("inventory: {name} moved to the bag: {}", why.text());
+            let line = inventory_ui::refusal_line(&format!("{name} moved to your bag"), why);
+            overlay.thread.invoke("addChatMessage", line);
+        }
+        let missing = inventory.take_missing_gear();
+        if missing > 0 {
+            let items = if missing == 1 { "item" } else { "items" };
+            super::commands::warn_player(
+                &overlay,
+                format!(
+                    "{missing} {items} saved with this loadout could not be equipped: \
+                     no longer in your bag, or not for this character."
+                ),
+            );
+        }
     }
 
     marks.0.mark("seed and init");
@@ -1451,6 +1516,7 @@ pub(super) fn sync_panels(
         game.menu.gameplay.discipline,
         game.menu.gameplay.utilities,
     );
+    let own_styles = [&lstate.first_style, &lstate.second_style].map(|s| s.as_deref());
     if let (Some(inst), Some(cat)) = (install.as_deref(), catalog.as_deref()) {
         let chosen = game.menu.gameplay.chosen();
         let pick = (chosen.advanced, chosen.key);
@@ -1462,7 +1528,7 @@ pub(super) fn sync_panels(
                 &cat.0,
                 origin,
                 chosen,
-                lstate.second_style.as_deref(),
+                own_styles,
                 lstate.second_style_unlocked,
             )
             .or_else(|| {
@@ -1473,7 +1539,7 @@ pub(super) fn sync_panels(
                     &cat.0,
                     kit,
                     chosen,
-                    lstate.second_style.as_deref(),
+                    own_styles,
                     lstate.second_style_unlocked,
                 )
             })

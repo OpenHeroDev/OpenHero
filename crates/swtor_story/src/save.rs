@@ -213,11 +213,43 @@ pub struct SavedLoadoutSlot {
     pub outfit: Option<u32>,
 }
 
+/// A character's rested experience as they were last seen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rested {
+    pub xp: u32,
+    /// When that was, in Unix seconds; 0 for a save from before this was kept.
+    pub at: u64,
+    /// Whether they were in a rest area.
+    pub in_area: bool,
+}
+
+impl Rested {
+    /// Reads `<xp> <at> <0 or 1>`; anything missing or unreadable is 0.
+    fn parse(value: &str) -> Self {
+        let mut parts = value.split_whitespace().map(|p| p.parse().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0u64);
+        Self {
+            xp: u32::try_from(next()).unwrap_or(0),
+            at: next(),
+            in_area: next() == 1,
+        }
+    }
+
+    /// The seconds between then and `now`.
+    pub fn away(self, now: u64) -> u64 {
+        if self.at == 0 {
+            return 0;
+        }
+        now.saturating_sub(self.at)
+    }
+}
+
 /// One character's `saves/<char_id>/character.txt` profile, including the
 /// single authoritative credit balance.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SaveProfile {
     pub schema_version: u32,
+    pub rested: Rested,
     pub char_id: String,
     pub name: String,
     pub class: String,
@@ -235,6 +267,8 @@ pub struct SaveProfile {
     pub kit: Option<(String, String)>,
     pub mode: u32,
     pub shared_galaxy_opt_in: bool,
+    /// The combat style chosen first, kept once there is a second.
+    pub first_style: Option<String>,
     pub second_style: Option<String>,
     pub second_style_unlocked: bool,
     pub active_loadout: u8,
@@ -250,6 +284,7 @@ impl SaveProfile {
     ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
+            rested: Rested::default(),
             char_id: char_id.into(),
             name: name.into(),
             class: class.into(),
@@ -267,6 +302,7 @@ impl SaveProfile {
             kit: None,
             mode: MODE_CAMPAIGN,
             shared_galaxy_opt_in: false,
+            first_style: None,
             second_style: None,
             second_style_unlocked: false,
             active_loadout: 1,
@@ -339,6 +375,7 @@ impl SaveProfile {
                 "class" => profile.class = value.to_string(),
                 "level" => profile.level = value.parse().unwrap_or(1),
                 "xp" => profile.xp = value.parse().unwrap_or(0),
+                "rested" => profile.rested = Rested::parse(value),
                 "credits" => profile.credits = value.parse().unwrap_or(DEFAULT_CREDITS),
                 "light_points" => profile.light_points = value.parse().unwrap_or(0),
                 "dark_points" => profile.dark_points = value.parse().unwrap_or(0),
@@ -356,6 +393,9 @@ impl SaveProfile {
                     if let Some((l, d)) = value.split_once(' ') {
                         profile.kit = Some((l.trim().to_string(), d.trim().to_string()));
                     }
+                }
+                "first_style" if !value.is_empty() => {
+                    profile.first_style = Some(value.to_string());
                 }
                 "second_style" if !value.is_empty() => {
                     profile.second_style = Some(value.to_string());
@@ -443,6 +483,10 @@ impl SaveProfile {
         if self.xp > 0 {
             out.push_str(&format!("xp {}\n", self.xp));
         }
+        if self.rested != Rested::default() {
+            let Rested { xp, at, in_area } = self.rested;
+            out.push_str(&format!("rested {xp} {at} {}\n", u8::from(in_area)));
+        }
         if self.light_points != 0 {
             out.push_str(&format!("light_points {}\n", self.light_points));
         }
@@ -466,6 +510,9 @@ impl SaveProfile {
         }
         if self.shared_galaxy_opt_in {
             out.push_str("shared_galaxy_opt_in true\n");
+        }
+        if let Some(style) = &self.first_style {
+            out.push_str(&format!("first_style {style}\n"));
         }
         if let Some(style) = &self.second_style {
             out.push_str(&format!("second_style {style}\n"));
@@ -1415,6 +1462,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
+    }
+
+    #[test]
+    fn rested_experience_is_saved_with_the_time_it_was_counted_to() {
+        let mut p = SaveProfile::new("1", "trooper", "T");
+        assert!(!p.to_text().contains("rested"));
+        p.rested = Rested {
+            xp: 420,
+            at: 1_000,
+            in_area: true,
+        };
+        let back = SaveProfile::from_text("1", &p.to_text()).unwrap();
+        assert_eq!(back.rested, p.rested);
+        assert_eq!(back.rested.away(1_060), 60);
+        assert_eq!(back.rested.away(900), 0, "a clock set back");
+        assert_eq!(Rested::default().away(1_060), 0, "an older save");
+        assert_eq!(Rested::parse("x"), Rested::default());
     }
 
     #[test]

@@ -127,7 +127,7 @@ fn every_discipline_has_a_whole_tree() {
             let key = StylesKey {
                 class: class.to_string(),
                 chosen: *chosen,
-                second: None,
+                own: [None, None],
                 second_unlocked: true,
                 slots: [0; 8],
             };
@@ -334,7 +334,7 @@ fn every_page_draws_inside_the_window() {
         let key = StylesKey {
             class: "jedi_knight".into(),
             chosen: input::options::DISCIPLINES[0][0],
-            second: None,
+            own: [None, None],
             second_unlocked: true,
             slots: [0; 8],
         };

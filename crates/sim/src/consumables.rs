@@ -46,6 +46,48 @@ pub const SHARED_CLICK_RELIC_TIMER: u64 = 0x5245_4c49_435f_4344;
 /// Exclusive category tag for Stims (only one Stim active at a time).
 pub const TAG_STIM: i64 = 0x5354_494d_5f43_4154;
 
+/// What a used item is, for the kinds a character uses up on themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsumableKind {
+    Medpac,
+    Stim,
+    Adrenal,
+}
+
+impl ConsumableKind {
+    /// Where the game's records keep them. Schematics, decorations and other
+    /// items named after one are filed elsewhere.
+    const FAMILIES: [&'static str; 6] = [
+        "itm.potion.",
+        "itm.medpac.",
+        "itm.stim.",
+        "itm.adrenal.",
+        "itm.consumable.",
+        "itm.med.",
+    ];
+
+    /// The kind of an item by its `itm.*` record and its name, or by its name
+    /// alone when it has no record. `None` for everything else.
+    pub fn of(record: Option<&str>, name: &str) -> Option<Self> {
+        let record = record.map(str::to_ascii_lowercase);
+        if let Some(record) = &record
+            && !Self::FAMILIES.iter().any(|f| record.starts_with(f))
+        {
+            return None;
+        }
+        let kind = |text: &str| {
+            [
+                ("adrenal", Self::Adrenal),
+                ("stim", Self::Stim),
+                ("medpac", Self::Medpac),
+            ]
+            .into_iter()
+            .find_map(|(word, kind)| text.contains(word).then_some(kind))
+        };
+        kind(&name.to_ascii_lowercase()).or_else(|| kind(record.as_deref()?))
+    }
+}
+
 /// Level-scaled healing parameters for a Medpac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MedpacSpec {
@@ -565,6 +607,32 @@ mod tests {
         let steps = ms.div_ceil(TICK);
         for _ in 0..steps {
             w.step(&[]);
+        }
+    }
+
+    #[test]
+    fn only_medpacs_stims_and_adrenals_are_consumables() {
+        use ConsumableKind as K;
+        for (record, name, want) in [
+            (
+                Some("itm.potion.medpac.medpac_tier01a"),
+                "",
+                Some(K::Medpac),
+            ),
+            (Some("itm.potion.stimpack.str_tier01"), "", Some(K::Stim)),
+            // Its name wins over the family it is filed in.
+            (
+                Some("itm.potion.stimpack.x"),
+                "Attack Adrenal",
+                Some(K::Adrenal),
+            ),
+            (None, "Reusable Advanced Medpac", Some(K::Medpac)),
+            (Some("itm.potion.food.a"), "Rations", None),
+            (Some("itm.mat.craft.a"), "Green Goo", None),
+            (Some("itm.schem.medpac.a"), "Schematic: Medpac", None),
+            (None, "Green Goo", None),
+        ] {
+            assert_eq!(K::of(record, name), want, "{record:?} {name}");
         }
     }
 

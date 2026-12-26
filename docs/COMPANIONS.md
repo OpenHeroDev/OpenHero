@@ -229,6 +229,18 @@ Conversations change influence directly. `cnvTransactionInfluenceChanges` (`4000
 
 The gift system is a separate loop. A gift item names the gift type, the companion's row gives that type's interest, and the result moves the affection value that the rank map turns into a rank.
 
+Using a gift from the bag gives it to the companion that is out (`crates/swtor_story/src/gifts.rs` and `crates/openhero/src/flash/gifts.rs`). The gain is these multiplied together, rounded, and held to the companion's `cntMaximumInfluence`:
+
+| Factor | Table | Looked up by |
+| --- | --- | --- |
+| Points | `itmGiftMultiplierQuality` | The gift's quality. |
+| Liking | `itmGiftMultiplierCategoryInterest` | The companion's interest in the gift's `itmGiftType`. |
+| Rank | `itmGiftMultiplierDeltaRank` | The gift's `itmGiftAffectionRank` less the bracket its influence is in. |
+
+The cast time is the item's use ability's. Moving, being hurt, a fight or losing the companion breaks it off and keeps the gift. A gift that would earn nothing is refused and kept.
+
+Not done yet: whether the character romanced the companion is not tracked, so the romanced interests are never used. The giver's bonus to gift influence, the companion's spoken reaction, the giving animation, and the tooltip's line on how much the companion likes the gift are missing too.
+
 ## 10. Interface names
 
 The Flash interface already has names for every companion action, which tells us what the shipped interface expects from the game.

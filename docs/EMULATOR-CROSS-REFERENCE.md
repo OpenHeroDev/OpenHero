@@ -488,6 +488,45 @@ Flashpoints can also raise a character's level, by mode (`phsNormalModeBolsterLe
 
 OpenHero's code is `crates/swtor_combat_data/src/level_sync.rs`. `tor areas --levels` lists every area's limit.
 
+### 9.6 Companion gifts
+
+A gift's influence is its quality's points (`itmGiftQualityMap`), times the companion's liking (`itmGiftCategoryInterestMap`), times a factor for the gift's rank less the influence bracket (`itmGiftDeltaRankMap`). The bracket is the highest threshold reached in `chrCompanionAffectionValueToRankMap`. A gift with no `itmGiftAffectionRank` is rank 1. Our own census has the tables. How they combine is **emulator only**.
+
+The giver's stat 258 (`stat_affection_gift`) also raises the gain. OpenHero does not do this yet.
+
+OpenHero's code is `crates/swtor_story/src/gifts.rs`.
+
+### 9.7 Rested experience
+
+A character away from the game builds up one level's cost of rested experience in 8 days, or in 4 days when left in a rest area. While played, it builds up only in a rest area, at the faster rate. It never passes one level's cost, and it doubles what kills give until it runs out. The rates are **emulator only**, though players also report about an eighth of a level a day.
+
+The game's data has no known mark for a rest area: the emulator takes them from its own settings. OpenHero counts player ships, strongholds, the fleets, and any map page named as a cantina. That list is ours.
+
+The emulator stops spending the reserve while an event doubles experience, and gives rested experience to subscribers only. OpenHero does neither.
+
+OpenHero's code is in `crates/sim/src/progression.rs`, `crates/swtor_world/src/rest.rs` and `crates/openhero/src/experience.rs`.
+
+### 9.8 Who can use an item
+
+`cbtWeaponPrototype` gives each weapon kind the ability its user must have (`cbtWpnDataRequiredAbility`, `4000000a2d7b8787`). A combat style has the ones its base package and `apc.pc_default` hand over (`abl.player.proficiency.weapon.*`). Our census has the field. That the emulator checks it this way when stamping outfits, and finds a style's armor the same way, is **emulator only**.
+
+`itmArmorSpec` and `itmShieldSpec` hold the kind's name in upper case as a 64-bit FNV-1a hash. `LIGHT`, `MEDIUM`, `HEAVY` and `ADAPTIVE` match the numbers we had already, so the off-hand kinds were worked out the same way: `SHIELD`, `SHIELD_FORCE`, `FOCUS` and `GENERATOR`.
+
+Items may also ask for a level (`itmMinimumLevel`), a class (`itmRequiredClasses`) or an alignment tier (`itmRequiredAlignmentTier`, -5 to 5, with -100 of unknown meaning). OpenHero reads a positive tier as light, which has not been checked in the game.
+
+OpenHero's rules are in `crates/swtor_combat_data/src/gear_rules.rs`.
+
+### 9.9 Combat styles and loadouts
+
+These facts are emulator only unless noted.
+
+- A character has at most two different combat styles, and both use the Force or both use tech.
+- The origin's `chrStoryClassSecondAdvancedClassUnlockQuestId` names the training mission that gives the second style. Its dialogue runs `Unlock Additional Advanced Class`. Player guides say it opens at the end of the class story's third chapter, and then for every character of the legacy. OpenHero does not run that mission yet, so it opens the second style at level 50 instead, which is an estimate.
+- A change of style is refused during combat, a conversation or a change of area. A style changed back to has its last discipline and choices. OpenHero does not check for a conversation.
+- The emulator keeps loadouts only until the player leaves, and one ground quickbar for each character. SWTOR's loadouts also keep gear, the outfit and the quickbar, by player guides.
+
+OpenHero's rules are in `crates/swtor_story/src/loadout_slots.rs`. What SWTOR does when a loadout's item is gone is not known: OpenHero leaves on what is worn there and tells the player.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro

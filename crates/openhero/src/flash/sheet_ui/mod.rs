@@ -1180,7 +1180,7 @@ fn read_styles(
     let key = StylesKey {
         class: class.to_string(),
         chosen,
-        second: loadouts.second_style,
+        own: [loadouts.first_style, loadouts.second_style],
         second_unlocked: loadouts.second_style_unlocked,
         slots: gameplay.utilities,
     };

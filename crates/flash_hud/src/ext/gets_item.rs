@@ -65,8 +65,10 @@ pub fn item_description(item: &ItemEntry) -> String {
             } else if lower.contains("reusable") {
                 "Reusable. Restores health scaled to level (90s cooldown, once per fight)."
                     .to_string()
-            } else {
+            } else if lower.contains("medpac") {
                 "Restores health scaled to level (90s cooldown, once per fight).".to_string()
+            } else {
+                String::new()
             }
         }
         it if it.equip_slot == Some(EQUIP_SLOT_TACTICAL) => {
@@ -173,7 +175,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         "getsItemArmorRating" => Value::Number(item().map_or(0.0, |it| f64::from(it.armor_rating))),
         "getsItemQuality" => Value::Number(item().map_or(1.0, |it| f64::from(it.quality))),
         "getsItemMaxQuantity" => Value::Number(match item() {
-            Some(it) if it.is_consumable => 99.0,
+            Some(it) if it.is_consumable || it.stack_count > 1 => 99.0,
             _ => 1.0,
         }),
         "getsItemDurabilityCurrent" | "getsItemDurabilityMax" => Value::Number(100.0),

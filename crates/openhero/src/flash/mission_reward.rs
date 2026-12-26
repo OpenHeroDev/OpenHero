@@ -94,7 +94,8 @@ impl ResolvedRewardItem {
             owner_id: super::PLAYER_ID as u32,
             equip_slot: None,
             stack_count: self.count.max(1),
-            is_consumable: self.max_stack > 1,
+            is_consumable: sim::consumables::ConsumableKind::of(self.fqn.as_deref(), &self.name)
+                .is_some(),
             weapon: None,
         }
     }

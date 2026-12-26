@@ -55,7 +55,8 @@ pub(super) struct Styles {
 pub(super) struct StylesKey {
     pub class: String,
     pub chosen: input::options::Discipline,
-    pub second: Option<String>,
+    /// The character's first and second combat styles.
+    pub own: [Option<String>; 2],
     pub second_unlocked: bool,
     pub slots: [u8; 8],
 }
@@ -71,7 +72,7 @@ pub(super) fn read_styles(
         catalog,
         &key.class,
         key.chosen,
-        key.second.as_deref(),
+        key.own.each_ref().map(Option::as_deref),
         key.second_unlocked,
         &key.slots,
     )?;
@@ -258,7 +259,22 @@ pub(in crate::flash) fn item_tip(item: &ItemEntry, inventory: &PlayerInventory, 
         .map_or("", String::as_str);
     let worth = i64::from(inventory.sell_value_of(item)) * i64::from(item.stack_count.max(1));
     let state = Some(inventory.durability_of(item.id));
-    item_tip_with(item, armour, state, ("Sell Price", worth), hint)
+    let unmet = inventory.unmet(item);
+    // Nothing to right-click for when it cannot go on.
+    let hint = if unmet.is_empty() || inventory.find_equipped(item.id).is_some() {
+        hint
+    } else {
+        ""
+    };
+    let tip = item_tip_with(item, armour, state, ("Sell Price", worth), hint);
+    with_unmet(tip, &unmet)
+}
+
+/// `tip` with what the character lacks to equip the item, in red.
+pub(in crate::flash) fn with_unmet(mut tip: Tip, unmet: &[swtor_world::gear_rules::Unmet]) -> Tip {
+    let lines = unmet.iter().map(|why| (why.text(), ui_theme::TEXT_DANGER));
+    tip.lines.extend(lines);
+    tip
 }
 
 /// An item's tooltip: its armour type, its durability when it has one, and a

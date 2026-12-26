@@ -31,6 +31,7 @@ pub mod occlusion;
 pub mod palette;
 pub mod pcs;
 pub mod preset;
+pub mod rest;
 pub mod retarget;
 pub mod sampler;
 pub mod sfx;

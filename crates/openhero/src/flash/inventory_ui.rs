@@ -17,6 +17,7 @@
 use bevy::prelude::*;
 use flash_hud::panels::{CharacterSheetInfo, ItemEntry, item_slot_tuple};
 use flash_hud::{HudThread, Value};
+use swtor_world::gear_rules::{GearNeeds, Unmet, Wearer};
 
 use super::PLAYER_ID;
 
@@ -37,6 +38,8 @@ pub(crate) use flash_hud::hsl_enums::{
     EQUIP_SLOT_OFFHAND as SLOT_OFFHAND, EQUIP_SLOT_WAIST as SLOT_WAIST,
 };
 
+use sim::consumables::ConsumableKind;
+
 /// Outcome of right-clicking an item via `cmdUseItem`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UseItemOutcome {
@@ -48,6 +51,11 @@ pub(crate) enum UseItemOutcome {
     Unequipped {
         item_name: String,
         bag_slot: u8,
+    },
+    /// It stays in the bag.
+    CannotEquip {
+        item_name: String,
+        why: Unmet,
     },
     ConsumedMedpac {
         item_name: String,
@@ -92,14 +100,16 @@ fn slot_matches(item_slot: u8, target_slot: u8) -> bool {
     )
 }
 
-/// What using a consumable does. Under level sync `cap` is the area's level,
-/// and the item works as one of that level.
+/// What using a consumable does; `None` for an item that is not one. Under
+/// level sync `cap` is the area's level, and the item works as one of that
+/// level.
 fn classify_consumable(
     item: &ItemEntry,
     record: Option<&str>,
     player_level: u8,
     cap: Option<u8>,
-) -> UseItemOutcome {
+) -> Option<UseItemOutcome> {
+    let consumable = ConsumableKind::of(record, &item.name)?;
     let lower = item.name.to_ascii_lowercase();
     let rec_lower = record.map(str::to_ascii_lowercase).unwrap_or_default();
     let ability_key = record.unwrap_or(item.name.as_str());
@@ -107,7 +117,7 @@ fn classify_consumable(
     let level = ((item.item_rating / 4).clamp(1, 80) as u8).max(player_level.max(1));
     let level = cap.map_or(level, |cap| level.min(cap.max(1)));
 
-    if lower.contains("stim") || rec_lower.contains(".stim.") || rec_lower.contains("_stim") {
+    if consumable == ConsumableKind::Stim {
         let kind = if lower.contains("proficient") || lower.contains("accuracy") {
             sim::consumables::StimKind::Proficient
         } else if lower.contains("fortitude") || lower.contains("endurance") {
@@ -115,15 +125,15 @@ fn classify_consumable(
         } else {
             sim::consumables::StimKind::Versatile
         };
-        return UseItemOutcome::ConsumedStim {
+        return Some(UseItemOutcome::ConsumedStim {
             item_name: item.name.clone(),
             ability_id,
             kind,
             level,
-        };
+        });
     }
 
-    if lower.contains("adrenal") || rec_lower.contains("adrenal") {
+    if consumable == ConsumableKind::Adrenal {
         let kind = if lower.contains("critical") || lower.contains("crit") {
             sim::consumables::AdrenalKind::Critical
         } else if lower.contains("triage") || lower.contains("healing") {
@@ -133,21 +143,21 @@ fn classify_consumable(
         } else {
             sim::consumables::AdrenalKind::Attack
         };
-        return UseItemOutcome::ConsumedAdrenal {
+        return Some(UseItemOutcome::ConsumedAdrenal {
             item_name: item.name.clone(),
             ability_id,
             kind,
             level,
-        };
+        });
     }
 
     let reusable = lower.contains("reusable") || rec_lower.contains("reusable");
     let spec = sim::consumables::MedpacSpec::for_level(level, item.quality, reusable);
-    UseItemOutcome::ConsumedMedpac {
+    Some(UseItemOutcome::ConsumedMedpac {
         item_name: item.name.clone(),
         ability_id,
         spec,
-    }
+    })
 }
 
 /// Live player inventory, equipped gear, and Character Sheet vanity state.
@@ -185,6 +195,16 @@ pub(crate) struct PlayerInventory {
     /// Tracks whether the player was alive on the last sync so defeat triggers
     /// durability loss once per death.
     pub(crate) last_player_alive: bool,
+    /// Who the gear is tried on; `None`, which allows everything, until the
+    /// played character is known.
+    wearer: Option<Wearer>,
+    /// The worn gear has yet to be checked against the wearer's style.
+    check_worn: bool,
+    /// The gear of the loadout just changed to, until the wearer is known to
+    /// have its combat style ([`PlayerInventory::set_wearer`]).
+    gear_to_wear: Option<Vec<String>>,
+    /// How much of it could not be put on, until the player is told.
+    missing_gear: usize,
     /// The next number [`PlayerInventory::put_in_bag`] gives an item.
     next_item_id: u32,
     /// Set whenever any slot or vanity flag changes so the HUD refreshes.
@@ -199,6 +219,15 @@ pub(crate) const DEFEAT_DURABILITY_LOSS: u32 = 10;
 /// First number handed to items added at run time (looted, claimed, read
 /// from records); the made-up test gear uses 9001-9106.
 pub(crate) const FIRST_RUNTIME_ITEM_ID: u32 = 20_000;
+
+/// The chat line for an item the character cannot equip.
+pub(crate) fn refusal_line(item: &str, why: Unmet) -> Vec<Value> {
+    vec![
+        Value::Number(0.0),
+        Value::Number(f64::from(0xFF6666u32)),
+        Value::String(format!("{item}: {}.", why.text())),
+    ]
+}
 
 /// SWTOR's line for a full bag (`str.gui.container` 46, "Your inventory is
 /// full!"), read once from the install (the first call that has one).
@@ -336,6 +365,25 @@ pub(crate) fn record_meta(fqn: &str) -> Option<(u32, String)> {
         .and_then(|map| map.as_ref()?.get(fqn).cloned())
 }
 
+type NeedsByRecord = std::collections::HashMap<String, GearNeeds>;
+
+/// What each item record read so far asks of its wearer.
+static RECORD_NEEDS: std::sync::Mutex<Option<NeedsByRecord>> = std::sync::Mutex::new(None);
+
+fn remember_record_needs(fqn: &str, needs: GearNeeds) {
+    if let Ok(mut map) = RECORD_NEEDS.lock() {
+        map.get_or_insert_with(Default::default)
+            .insert(fqn.to_string(), needs);
+    }
+}
+
+fn record_needs(fqn: &str) -> Option<GearNeeds> {
+    RECORD_NEEDS
+        .lock()
+        .ok()
+        .and_then(|map| map.as_ref()?.get(fqn).cloned())
+}
+
 static RECORD_SHIELD_META: std::sync::Mutex<Option<std::collections::HashMap<String, (f64, f64)>>> =
     std::sync::Mutex::new(None);
 
@@ -403,7 +451,7 @@ pub(crate) fn armor_table(
     })
 }
 
-/// A weapon's damage by its kind, quality and rating, as its tooltip shows
+/// A weapon's damage by its kind, quality and item level, as its tooltip shows
 /// it; `None` for anything else.
 fn weapon_stats(
     install: &tor_vfs::Install,
@@ -424,7 +472,7 @@ fn weapon_stats(
                 .unwrap_or_default(),
         )
     });
-    let level = record.effective_rating.or(record.base_level).unwrap_or(1);
+    let level = record.base_level.unwrap_or(1);
     let d = damage.damage(spec, record.base_quality.unwrap_or(1), level)?;
     Some(flash_hud::panels::WeaponStats {
         min: d.min.round() as u32,
@@ -516,11 +564,8 @@ pub(crate) fn items_with_meta_from_records(
                     .piece_rating(
                         w,
                         record.base_quality.unwrap_or(2),
-                        record
-                            .effective_rating
-                            .or(record.base_level)
-                            .unwrap_or(1)
-                            .max(1),
+                        // The table goes by item level, not item rating.
+                        record.base_level.unwrap_or(1).max(1),
                         slot,
                     )
                     .unwrap_or(0)
@@ -537,6 +582,9 @@ pub(crate) fn items_with_meta_from_records(
                 flash_hud::ext::gets_item::armor_type_from_spec(record.armor_spec, equip_slot)
                     .to_string();
             remember_record_meta(fqn, sell_value, &armor_type);
+            if let Some(slot) = equip_slot {
+                remember_record_needs(fqn, GearNeeds::of(&record, slot == SLOT_OFFHAND));
+            }
             if let Some(spec) = record.shield_spec
                 && let Some(tier) = shields.for_off_hand(spec, record.base_quality.unwrap_or(1))
             {
@@ -548,7 +596,6 @@ pub(crate) fn items_with_meta_from_records(
             }
             let entry = ItemEntry {
                 id: 0,
-                name,
                 icon: record.icon.clone().unwrap_or_default(),
                 quality,
                 item_rating,
@@ -556,10 +603,10 @@ pub(crate) fn items_with_meta_from_records(
                 owner_id: PLAYER_ID as u32,
                 equip_slot,
                 stack_count: 1,
-                // Grey junk stacks too but has no use (vendor trash).
                 is_consumable: equip_slot.is_none()
-                    && stack > 1
-                    && !fqn.starts_with(crate::loot::JUNK_PREFIX),
+                    && (record.gift_type.is_some()
+                        || ConsumableKind::of(Some(fqn), &name).is_some()),
+                name,
                 weapon: weapon_stats(install, catalog, &record),
             };
             Some(ResolvedItem {
@@ -762,6 +809,10 @@ impl Default for PlayerInventory {
             durability_enabled: viewer::run_env::var("OPENHERO_DISABLE_DURABILITY").as_deref()
                 != Ok("1"),
             last_player_alive: true,
+            wearer: None,
+            check_worn: true,
+            gear_to_wear: None,
+            missing_gear: 0,
             next_item_id: FIRST_RUNTIME_ITEM_ID,
             dirty: true,
         }
@@ -1136,6 +1187,8 @@ impl PlayerInventory {
         self.item_armor_types.clear();
         self.next_item_id = FIRST_RUNTIME_ITEM_ID;
         self.hide_helmet = seed.hide_helmet;
+        self.check_worn = true;
+        self.gear_to_wear = None;
         for (slot, mut item, record) in seed.equipped {
             let Some(at) = (slot as usize)
                 .checked_sub(1)
@@ -1385,6 +1438,121 @@ impl PlayerInventory {
         true
     }
 
+    /// Why the played character cannot equip `item`; empty when they can.
+    pub fn unmet(&self, item: &ItemEntry) -> Vec<Unmet> {
+        let Some(wearer) = &self.wearer else {
+            return vec![];
+        };
+        let needs = self
+            .item_records
+            .get(&item.id)
+            .and_then(|r| record_needs(r));
+        needs.map_or(vec![], |needs| wearer.unmet(&needs))
+    }
+
+    /// [`Self::unmet`] for an item not held yet, by its record.
+    pub fn unmet_record(&self, record: &str) -> Vec<Unmet> {
+        match (&self.wearer, record_needs(record)) {
+            (Some(wearer), Some(needs)) => wearer.unmet(&needs),
+            _ => vec![],
+        }
+    }
+
+    /// The first thing in the way of equipping what a 1-based bag slot holds,
+    /// with the item's name.
+    pub fn refusal(&self, bag_slot: u32) -> Option<(String, Unmet)> {
+        let at = bag_slot.checked_sub(1)? as usize;
+        let item = self.bag.get(at)?.as_ref()?;
+        item.equip_slot?;
+        let why = self.unmet(item).first().copied()?;
+        Some((item.name.clone(), why))
+    }
+
+    /// Sets who the gear is on. Worn gear their combat style cannot use, from
+    /// an older save or from before a change of style, moves to the bag; its
+    /// names and reasons are returned. Gear that only asks for a higher level
+    /// or another alignment stays on.
+    pub fn set_wearer(&mut self, wearer: Option<Wearer>) -> Vec<(String, Unmet)> {
+        if self.wearer != wearer {
+            let style = |w: &Option<Wearer>| w.as_ref().map(|w| w.style.clone());
+            self.check_worn |= style(&self.wearer) != style(&wearer);
+            self.wearer = wearer;
+            self.dirty = true;
+        }
+        self.change_gear();
+        if !self.check_worn || self.wearer.is_none() || !self.seeded_with_catalog {
+            return vec![];
+        }
+        self.check_worn = false;
+        let mut moved = vec![];
+        for slot in 0..EQUIP_SLOT_COUNT {
+            let Some(item) = &self.equipped[slot] else {
+                continue;
+            };
+            let Some(why) = self.unmet(item).into_iter().find(|why| why.is_style()) else {
+                continue;
+            };
+            // With no free slot the bag grows; past its limit the item
+            // stays on rather than being lost.
+            let Some(free) = self
+                .first_free()
+                .or_else(|| self.bag.iter().position(Option::is_none))
+            else {
+                break;
+            };
+            self.bag_capacity = self.bag_capacity.max(free + 1);
+            moved.push((item.name.clone(), why));
+            self.bag[free] = self.equipped[slot].take();
+            self.dirty = true;
+        }
+        moved
+    }
+
+    /// Changes into the gear a loadout was saved with, as soon as the wearer
+    /// has the loadout's combat style.
+    pub fn wear(&mut self, gear: Vec<String>) {
+        self.gear_to_wear = Some(gear);
+    }
+
+    fn change_gear(&mut self) {
+        let Some(gear) = self.gear_to_wear.take() else {
+            return;
+        };
+        let mut worn = std::mem::replace(&mut self.equipped, std::array::from_fn(|_| None));
+        let mut bag = std::mem::replace(&mut self.bag, std::array::from_fn(|_| None));
+        let room = self.bag_capacity.min(BAG_STORAGE);
+        let missing = swtor_world::loadout_slots::change_gear(
+            &gear,
+            &mut worn,
+            &mut bag[..room],
+            |item| self.item_records.get(&item.id).cloned(),
+            |item| self.unmet(item).is_empty(),
+            |item, slot| item.equip_slot.is_some_and(|s| slot_matches(s, slot as u8)),
+        );
+        self.equipped = worn;
+        self.bag = bag;
+        self.missing_gear += missing;
+        self.dirty = true;
+    }
+
+    /// How much of a loadout's gear could not be put on, once.
+    pub fn take_missing_gear(&mut self) -> usize {
+        std::mem::take(&mut self.missing_gear)
+    }
+
+    /// The worn gear as a loadout keeps it: each slot and its record.
+    pub fn worn_gear(&self) -> Vec<String> {
+        if let Some(gear) = self.gear_to_wear.as_ref().filter(|g| !g.is_empty()) {
+            return gear.clone();
+        }
+        let record = |item: &ItemEntry| self.item_records.get(&item.id);
+        let entry = |(at, item): (usize, &Option<ItemEntry>)| {
+            let record = record(item.as_ref()?)?;
+            Some(swtor_world::loadout_slots::gear_entry(at + 1, record))
+        };
+        self.equipped.iter().enumerate().filter_map(entry).collect()
+    }
+
     /// Equip an item from a 1-based bag slot into a 1-based equipment slot (`1..=15`).
     pub fn equip_from_bag(&mut self, bag_slot: u32, equip_slot: u32) -> bool {
         let Some(bag_idx) = bag_slot.checked_sub(1).map(|i| i as usize) else {
@@ -1402,6 +1570,7 @@ impl PlayerInventory {
         if item
             .equip_slot
             .is_none_or(|s| !slot_matches(s, equip_slot as u8))
+            || !self.unmet(item).is_empty()
         {
             return false;
         }
@@ -1436,9 +1605,9 @@ impl PlayerInventory {
             .map(|i| i as usize)
             .filter(|i| *i < self.bag_capacity)
             .filter(|i| {
-                self.bag[*i]
-                    .as_ref()
-                    .is_none_or(|it| it.equip_slot == Some(equip_slot_num))
+                self.bag[*i].as_ref().is_none_or(|it| {
+                    it.equip_slot == Some(equip_slot_num) && self.unmet(it).is_empty()
+                })
             });
         let Some(bag_idx) = wanted.or_else(|| self.first_free()) else {
             return false;
@@ -1475,7 +1644,7 @@ impl PlayerInventory {
             .flatten()
             .find(|it| it.id == item_id && it.is_consumable)?;
         let record = self.item_records.get(&item_id).map(String::as_str);
-        Some(classify_consumable(item, record, player_level, cap))
+        classify_consumable(item, record, player_level, cap)
     }
 
     /// Consumes one unit of a stackable bag item after its effect succeeds.
@@ -1507,7 +1676,11 @@ impl PlayerInventory {
             let item = self.bag[bag_idx].as_ref().unwrap();
             if item.is_consumable {
                 let record = self.item_records.get(&item_id).map(String::as_str);
-                let outcome = classify_consumable(item, record, 1, None);
+                let Some(outcome) = classify_consumable(item, record, 1, None) else {
+                    return UseItemOutcome::NoUse {
+                        item_name: item.name.clone(),
+                    };
+                };
                 let reusable = matches!(
                     &outcome,
                     UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable
@@ -1516,6 +1689,9 @@ impl PlayerInventory {
                     self.consume_bag_item(item_id);
                 }
                 return outcome;
+            }
+            if let Some((item_name, why)) = self.refusal(bag_idx as u32 + 1) {
+                return UseItemOutcome::CannotEquip { item_name, why };
             }
             if let Some(eq_slot) = item.equip_slot {
                 use flash_hud::hsl_enums as e;
@@ -2074,6 +2250,108 @@ mod tests {
         assert_eq!(equip_slot_for_con_slot(67), None); // any
     }
 
+    /// A Guardian, whose rules come from the tables alone, holding a cannon in
+    /// the bag's first slot and a pistol in hand.
+    fn guardian_with_guns() -> (PlayerInventory, Wearer) {
+        use swtor_world::arsenal::{Weapon, advanced_kit};
+        struct Nothing;
+        impl swtor_world::catalog::PrototypeSource for Nothing {
+            fn fields_by_name(&self, _: &str) -> Result<fmt_swtor::gom::fields::Fields, String> {
+                Err("nothing".into())
+            }
+            fn fields_and_name_by_id(
+                &self,
+                _: u64,
+            ) -> Result<(String, fmt_swtor::gom::fields::Fields), String> {
+                Err("nothing".into())
+            }
+        }
+        let gun = |id, name: &str, kind: Weapon| {
+            remember_record_needs(
+                name,
+                GearNeeds {
+                    weapon: Some(kind.spec()),
+                    ..Default::default()
+                },
+            );
+            let item = ItemEntry {
+                id,
+                name: name.into(),
+                equip_slot: Some(SLOT_MAIN_HAND),
+                ..Default::default()
+            };
+            (id, item, name.to_string())
+        };
+        let mut inv = PlayerInventory::default();
+        let (id, item, record) = gun(1, "test.cannon", Weapon::AssaultCannon);
+        inv.item_records.insert(id, record);
+        inv.bag[0] = Some(item);
+        let (id, item, record) = gun(2, "test.pistol", Weapon::BlasterPistol);
+        inv.item_records.insert(id, record);
+        inv.equipped[SLOT_MAIN_HAND as usize - 1] = Some(item);
+        inv.seeded_with_catalog = true;
+        let kit = advanced_kit("jedi_knight", "guardian");
+        let wearer = Wearer {
+            style: std::sync::Arc::new(swtor_world::gear_rules::StyleGear::read(
+                &Nothing,
+                kit,
+                "jedi_knight",
+            )),
+            level: 80,
+            alignment: 0,
+        };
+        (inv, wearer)
+    }
+
+    #[test]
+    fn a_refused_item_stays_in_the_bag() {
+        let (mut inv, wearer) = guardian_with_guns();
+        inv.set_wearer(Some(wearer));
+        assert!(!inv.equip_from_bag(1, u32::from(SLOT_MAIN_HAND)));
+        assert_eq!(
+            inv.use_item_by_id(1),
+            UseItemOutcome::CannotEquip {
+                item_name: "test.cannon".into(),
+                why: Unmet::Weapon,
+            }
+        );
+        assert_eq!(inv.bag[0].as_ref().map(|i| i.id), Some(1));
+    }
+
+    #[test]
+    fn worn_gear_the_style_cannot_use_moves_to_the_bag() {
+        let (mut inv, wearer) = guardian_with_guns();
+        // Nothing moves before the character is known.
+        assert_eq!(inv.set_wearer(None), []);
+        let main = SLOT_MAIN_HAND as usize - 1;
+        assert!(inv.equipped[main].is_some());
+        let moved = inv.set_wearer(Some(wearer.clone()));
+        assert_eq!(moved, [("test.pistol".to_string(), Unmet::Weapon)]);
+        assert!(inv.equipped[main].is_none());
+        assert_eq!(inv.bag[1].as_ref().map(|i| i.id), Some(2));
+        assert_eq!(inv.set_wearer(Some(wearer)), [], "once");
+    }
+
+    #[test]
+    fn a_loadout_puts_its_own_gear_back_on() {
+        let (mut inv, _) = guardian_with_guns();
+        let main = SLOT_MAIN_HAND as usize - 1;
+        let pistol = inv.worn_gear();
+        assert_eq!(pistol, [format!("{SLOT_MAIN_HAND}=test.pistol")]);
+        inv.wear(vec![format!("{SLOT_MAIN_HAND}=test.cannon")]);
+        inv.set_wearer(None);
+        assert_eq!(inv.equipped[main].as_ref().map(|i| i.id), Some(1));
+        assert_eq!(inv.bag[0].as_ref().map(|i| i.id), Some(2));
+        inv.wear(pistol);
+        inv.set_wearer(None);
+        assert_eq!(inv.equipped[main].as_ref().map(|i| i.id), Some(2));
+        assert_eq!(inv.take_missing_gear(), 0);
+        inv.wear(vec![format!("{SLOT_MAIN_HAND}=test.sold")]);
+        inv.set_wearer(None);
+        assert_eq!(inv.equipped[main].as_ref().map(|i| i.id), Some(2));
+        assert_eq!(inv.take_missing_gear(), 1);
+    }
+
     #[test]
     fn seeds_six_requested_test_items_and_supports_binary_drag_flows() {
         let mut inv = PlayerInventory::default();
@@ -2179,6 +2457,21 @@ mod tests {
             UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable
         ));
         assert!(inv.bag[2].is_some());
+
+        // Anything else marked as used up does nothing and is kept.
+        inv.bag[0] = Some(ItemEntry {
+            id: 5007,
+            name: "Mass Manipulation Generator".into(),
+            stack_count: 5,
+            is_consumable: true,
+            ..Default::default()
+        });
+        assert_eq!(inv.peek_consumable(5007, 80, None), None);
+        assert!(matches!(
+            inv.use_item_by_id(5007),
+            UseItemOutcome::NoUse { .. }
+        ));
+        assert_eq!(inv.bag[0].as_ref().unwrap().stack_count, 5);
 
         // Paired Relic slots (5 & 6) and Tactical slot (15) equip cleanly.
         inv.bag[3] = Some(ItemEntry {

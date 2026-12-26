@@ -91,6 +91,56 @@ impl XpRateMultiplier {
     }
 }
 
+/// The level SWTOR's subscriber experience bonus starts at, as players report.
+const SUBSCRIBER_XP_LEVEL: u8 = 20;
+
+/// `xp` with the 20% more that SWTOR gives subscribers, for a character of
+/// `level`.
+pub fn with_subscriber_bonus(xp: u32, level: u8) -> u32 {
+    if level < SUBSCRIBER_XP_LEVEL {
+        return xp;
+    }
+    let raised = (u64::from(xp) * 6 + 2) / 5;
+    u32::try_from(raised).unwrap_or(u32::MAX)
+}
+
+/// Seconds of rest that build one whole level of rested experience, in a rest
+/// area: twice as fast as [`AWAY_SECS_PER_LEVEL`]. From the emulator.
+pub const REST_SECS_PER_LEVEL: f64 = 4.0 * 86_400.0;
+/// The same for a character left outside a rest area while nobody plays them.
+/// From the emulator, and players report about an eighth of a level a day.
+pub const AWAY_SECS_PER_LEVEL: f64 = 8.0 * 86_400.0;
+
+/// `reserve` after `secs` of rest at `secs_per_level`, no higher than the
+/// `needed` experience of the current level. One frame of rest is worth far
+/// less than a point, so what does not make a whole one is kept in `part`.
+pub fn rested_after(
+    reserve: u32,
+    part: &mut f64,
+    needed: u32,
+    secs: f64,
+    secs_per_level: f64,
+) -> u32 {
+    if reserve >= needed || secs <= 0.0 {
+        return reserve;
+    }
+    let gain = *part + f64::from(needed) * secs / secs_per_level;
+    let whole = gain.floor().min(f64::from(u32::MAX));
+    *part = gain - whole;
+    reserve.saturating_add(whole as u32).min(needed)
+}
+
+/// `reserve` after `secs` in which nobody played the character, who was left
+/// in a rest area or not.
+pub fn rested_while_away(reserve: u32, needed: u32, secs: u64, in_rest_area: bool) -> u32 {
+    let rate = if in_rest_area {
+        REST_SECS_PER_LEVEL
+    } else {
+        AWAY_SECS_PER_LEVEL
+    };
+    rested_after(reserve, &mut 0.0, needed, secs as f64, rate)
+}
+
 /// Externalized XP-to-next-level curve (`1..=80`) parsed from
 /// `data/combat/progression.txt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,23 +150,27 @@ pub struct ProgressionTable {
 }
 
 impl Default for ProgressionTable {
+    /// The curve OpenHero ships with.
     fn default() -> Self {
-        let mut xp_to_next = [0u32; 80];
-        for (i, slot) in xp_to_next.iter_mut().enumerate() {
-            let lvl = (i + 1) as u32;
-            *slot = if lvl >= 80 { 0 } else { lvl * lvl * 100 + 300 };
-        }
-        Self {
+        let empty = Self {
             default_rate: "1x",
-            xp_to_next,
-        }
+            xp_to_next: [0; 80],
+        };
+        empty
+            .with_lines(include_str!("../../../data/combat/progression.txt"))
+            .expect("the shipped progression table is valid")
     }
 }
 
 impl ProgressionTable {
-    /// Parses `data/combat/progression.txt`.
+    /// Parses `data/combat/progression.txt`. A level it leaves out keeps the
+    /// shipped cost.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut table = Self::default();
+        Self::default().with_lines(text)
+    }
+
+    fn with_lines(self, text: &str) -> Result<Self, String> {
+        let mut table = self;
         let mut seen_levels = 0usize;
         for raw in text.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
@@ -164,6 +218,12 @@ impl ProgressionTable {
             .ok()
             .and_then(|s| Self::parse(&s).ok())
             .unwrap_or_default()
+    }
+
+    /// [`Self::load_default`], read once a run.
+    pub fn shared() -> &'static Self {
+        static TABLE: std::sync::OnceLock<ProgressionTable> = std::sync::OnceLock::new();
+        TABLE.get_or_init(Self::load_default)
     }
 
     /// Experience required to advance from `level` to `level + 1` (`0` at 80).
@@ -287,12 +347,54 @@ mod tests {
     }
 
     #[test]
+    fn subscribers_earn_a_fifth_more_from_level_20() {
+        assert_eq!(with_subscriber_bonus(1_000, 19), 1_000);
+        assert_eq!(with_subscriber_bonus(1_000, 20), 1_200);
+        assert_eq!(with_subscriber_bonus(3, 80), 4);
+        assert_eq!(with_subscriber_bonus(u32::MAX, 80), u32::MAX);
+    }
+
+    #[test]
+    fn rest_builds_up_frame_by_frame_to_one_level() {
+        // An hour at 64 frames a second, each worth a tiny part of a point.
+        let (mut reserve, mut part) = (0, 0.0);
+        for _ in 0..3600 * 64 {
+            reserve = rested_after(reserve, &mut part, 9_600, 1.0 / 64.0, REST_SECS_PER_LEVEL);
+        }
+        // 9,600 points in 96 hours.
+        assert!((99..=100).contains(&reserve), "{reserve}");
+        let full = rested_after(reserve, &mut part, 9_600, 1e9, REST_SECS_PER_LEVEL);
+        assert_eq!(full, 9_600);
+        // The next level needs more, so there is room again.
+        let more = rested_after(full, &mut part, 12_000, 86_400.0, REST_SECS_PER_LEVEL);
+        assert_eq!(more, 12_000);
+    }
+
+    #[test]
+    fn time_away_rests_a_character_faster_in_a_rest_area() {
+        const DAY: u64 = 86_400;
+        assert_eq!(rested_while_away(0, 8_000, DAY, false), 1_000);
+        assert_eq!(rested_while_away(0, 8_000, DAY, true), 2_000);
+        assert_eq!(rested_while_away(500, 8_000, DAY, false), 1_500);
+        assert_eq!(rested_while_away(0, 8_000, 30 * DAY, false), 8_000);
+        assert_eq!(rested_while_away(70, 8_000, 0, true), 70);
+        // The level cap needs nothing, and gives nothing.
+        assert_eq!(rested_while_away(0, 0, DAY, true), 0);
+    }
+
+    #[test]
     fn progression_table_and_xp_rate_multipliers() {
         let table = ProgressionTable::parse(include_str!("../../../data/combat/progression.txt"))
             .expect("valid progression.txt");
-        assert_eq!(table.xp_needed(1), 400);
-        assert_eq!(table.xp_needed(50), 107_600);
+        // Costs the live game sent.
+        for (level, cost) in [(1, 805), (4, 5_270), (19, 61_540), (56, 799_170)] {
+            assert_eq!(table.xp_needed(level), cost, "level {level}");
+        }
+        assert!((1..79).all(|l| table.xp_needed(l) < table.xp_needed(l + 1)));
         assert_eq!(table.xp_needed(80), 0);
+        // A file that sets one level keeps the shipped cost of the rest.
+        let edited = ProgressionTable::parse("level 1 10").unwrap();
+        assert_eq!((edited.xp_needed(1), edited.xp_needed(4)), (10, 5_270));
 
         assert_eq!(XpRateMultiplier::OneX.apply(100, false), 100);
         assert_eq!(XpRateMultiplier::TwoX.apply(100, false), 200);
