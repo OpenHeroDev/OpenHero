@@ -419,10 +419,11 @@ pub(super) fn redress(
     // The body is dressed through the filters, weapons included: it is
     // built again only when what is worn changed since.
     let applied = APPLIED.lock().ok().and_then(|a| a.clone());
-    if applied.as_ref() == Some(&worn) {
+    let rebuilt_saber = super::built_saber::take_changed();
+    if applied.as_ref() == Some(&worn) && !rebuilt_saber {
         return;
     }
-    if applied.is_none() {
+    if applied.is_none() && !rebuilt_saber {
         // The body was not dressed through the filter (a test model built
         // before it was set): take it as it is.
         if let Ok(mut a) = APPLIED.lock() {

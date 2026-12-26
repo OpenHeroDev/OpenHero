@@ -16,7 +16,10 @@ pub(crate) fn sync_flash_input_state(
 ) {
     #[cfg(feature = "flash_hud")]
     let (typing, charselect_active) = (
-        overlay.as_ref().is_some_and(|o| o.typing()),
+        // The saber workbench has its own use for the keys and the gamepad.
+        overlay
+            .as_ref()
+            .is_some_and(|o| o.typing() || crate::flash::saber_bench::takes_keys(o)),
         crate::charselect::active(),
     );
     #[cfg(not(feature = "flash_hud"))]

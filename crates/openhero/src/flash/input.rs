@@ -303,6 +303,7 @@ pub(super) fn pointer(
     let in_modern_dock = !modal_open
         && [
             super::wardrobe_ui::WARDROBE_ID,
+            super::saber_bench::ID,
             super::custom_menus::SAVE_GAME_ID,
             super::custom_menus::LOAD_GAME_ID,
             super::custom_menus::TRAVEL_ID,

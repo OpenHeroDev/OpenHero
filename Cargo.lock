@@ -1996,6 +1996,7 @@ dependencies = [
  "input",
  "miniz_oxide 0.9.1",
  "play",
+ "saber_parts",
  "sim",
  "swtor_combat_data",
  "swtor_physics",
@@ -5140,6 +5141,7 @@ dependencies = [
  "play",
  "png",
  "rfd",
+ "saber_parts",
  "serde_json",
  "sim",
  "store",
@@ -6074,6 +6076,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
 dependencies = [
  "twox-hash",
+]
+
+[[package]]
+name = "saber_parts"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "serde_json",
 ]
 
 [[package]]
@@ -7146,6 +7156,7 @@ dependencies = [
  "fmt_swtor",
  "input",
  "play",
+ "saber_parts",
  "sim",
  "swtor_combat_data",
  "swtor_physics",

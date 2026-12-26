@@ -50,6 +50,7 @@ override/
     looks/                      # optional: appearance records (see 4.5)
       jaesadark.txt
     data/                       # optional: patches to our own text data (5)
+    saber-parts/                # optional: lightsaber parts (SABERS.md)
   x.dds                         # still a loose file: an anonymous edit
 ```
 

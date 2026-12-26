@@ -485,6 +485,11 @@ pub struct WeaponFxAnchor {
     pub lit: bool,
 }
 
+/// The hand a weapon slot's effects are played on, by the game's name for it.
+pub fn hand_of(slot: &str) -> &'static str {
+    if slot == "offhand" { "LEFT" } else { "RIGHT" }
+}
+
 impl WeaponFxAnchor {
     pub fn new(
         fx_spec: String,

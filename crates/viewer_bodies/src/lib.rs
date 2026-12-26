@@ -12,6 +12,7 @@
 //! systems in the animation stage, and lip sync in the audio stage.
 
 pub mod action_anim;
+pub mod custom_saber;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
@@ -1099,7 +1100,7 @@ fn prepare_weapon_part(
         })
         .collect();
     if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
-        let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
+        let hand = driven::hand_of(slot);
         for attachment in &model.attachments {
             let lower_name = attachment.name.to_ascii_lowercase();
             let Some(suffix) = lower_name.strip_prefix("fx_saber") else {
@@ -1225,7 +1226,7 @@ fn weapon_assets_with_model(
     // A lightsaber's blade is driven by the weapon's `.fxspec` (such as
     // `all_lightsaber_dynamic`) anchored at each `fx_saber` attachment point.
     if let Some((fx_spec, hue_name, weapon_color)) = weapon_fx {
-        let hand = if slot == "offhand" { "LEFT" } else { "RIGHT" };
+        let hand = driven::hand_of(slot);
         for attachment in &model.attachments {
             let lower_name = attachment.name.to_ascii_lowercase();
             let Some(suffix) = lower_name.strip_prefix("fx_saber") else {
@@ -4558,6 +4559,20 @@ fn dress_unit_with(
         if let Some(mut part) =
             weapon_assets(install, path, slot, wfx, library, meshes, materials, images)
         {
+            // A lightsaber the player built takes the equipped one's place.
+            if id == PLAYER
+                && wfx.is_some()
+                && let Some(said) = custom_saber::refit_player(
+                    install,
+                    &mut part,
+                    slot == "offhand",
+                    meshes,
+                    materials,
+                    images,
+                )
+            {
+                say(game, format!("{who} {name}: {slot} {said}"));
+            }
             if part.weapon_color.is_none() && (slot == "ranged" || slot == "offhand") {
                 part.weapon_color = ranged_color.clone();
             }
