@@ -136,6 +136,8 @@ pub struct GpuBlitter {
     outputs: Option<[OutputSlot; 2]>,
     next_slot: usize,
     cached_src: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
+    /// The [`DrawTarget`] the last picture went into.
+    presented: Option<wgpu::Texture>,
 }
 
 impl GpuBlitter {
@@ -195,6 +197,7 @@ impl GpuBlitter {
             outputs: None,
             next_slot: 0,
             cached_src: None,
+            presented: None,
         }
     }
 
@@ -271,6 +274,25 @@ impl GpuBlitter {
             pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Whether `target` is where the last picture went, so that it needs
+    /// nothing until the picture changes.
+    pub fn holds_picture(&self, target: &DrawTarget) -> bool {
+        self.presented.as_ref() == Some(&target.texture)
+    }
+
+    /// Puts Ruffle's `width` by `height` picture into `target`: a plain copy
+    /// when the two match, a fullscreen pass otherwise.
+    pub fn present(&mut self, src: &wgpu::Texture, target: &DrawTarget, width: u32, height: u32) {
+        if target.texture.format() == wgpu::TextureFormat::Rgba8Unorm
+            && (target.width, target.height) == (width, height)
+        {
+            self.copy_into(src, &target.texture, width, height);
+        } else {
+            self.blit_into(src, &target.view);
+        }
+        self.presented = Some(target.texture.clone());
     }
 
     /// Copies Ruffle's premultiplied `src` into the next ping-pong display

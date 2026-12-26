@@ -92,6 +92,17 @@ impl CommandList {
     pub fn drawing_mask(&self) -> bool {
         self.maskers_in_progress > 0
     }
+
+    /// OpenHero patch: whether this list draws exactly what `other` does,
+    /// provided no texture either of them uses was written in between.
+    pub fn draws_the_same(&self, other: &Self) -> bool {
+        self.commands.len() == other.commands.len()
+            && self
+                .commands
+                .iter()
+                .zip(&other.commands)
+                .all(|(a, b)| a.draws_the_same(b))
+    }
 }
 
 impl CommandHandler for CommandList {
@@ -239,4 +250,94 @@ pub enum Command {
     DeactivateMask,
     PopMask,
     Blend(CommandList, RenderBlendMode),
+}
+
+impl Command {
+    /// OpenHero patch: see [`CommandList::draws_the_same`]. Pictures and
+    /// shapes are compared by handle, not by content. Stage3D draws into its
+    /// texture without the 2D renderer seeing it, so it never counts as the
+    /// same.
+    fn draws_the_same(&self, other: &Self) -> bool {
+        use Command::*;
+        match (self, other) {
+            (
+                RenderBitmap {
+                    bitmap: a,
+                    transform: at,
+                    smoothing: asm,
+                    pixel_snapping: aps,
+                    region: ar,
+                },
+                RenderBitmap {
+                    bitmap: b,
+                    transform: bt,
+                    smoothing: bsm,
+                    pixel_snapping: bps,
+                    region: br,
+                },
+            ) => a == b && at == bt && asm == bsm && aps == bps && ar == br,
+            (
+                RenderShape {
+                    shape: a,
+                    transform: at,
+                },
+                RenderShape {
+                    shape: b,
+                    transform: bt,
+                },
+            ) => std::sync::Arc::ptr_eq(&a.0, &b.0) && at == bt,
+            (
+                RenderAlphaMask {
+                    maskee_commands: a,
+                    mask_commands: am,
+                },
+                RenderAlphaMask {
+                    maskee_commands: b,
+                    mask_commands: bm,
+                },
+            ) => a.draws_the_same(b) && am.draws_the_same(bm),
+            (
+                DrawRect {
+                    color: a,
+                    matrix: am,
+                },
+                DrawRect {
+                    color: b,
+                    matrix: bm,
+                },
+            )
+            | (
+                DrawLine {
+                    color: a,
+                    matrix: am,
+                },
+                DrawLine {
+                    color: b,
+                    matrix: bm,
+                },
+            )
+            | (
+                DrawLineRect {
+                    color: a,
+                    matrix: am,
+                },
+                DrawLineRect {
+                    color: b,
+                    matrix: bm,
+                },
+            ) => a == b && am == bm,
+            (PushMask, PushMask)
+            | (ActivateMask, ActivateMask)
+            | (DeactivateMask, DeactivateMask)
+            | (PopMask, PopMask) => true,
+            (Blend(a, am), Blend(b, bm)) => {
+                (match (am, bm) {
+                    (RenderBlendMode::Builtin(am), RenderBlendMode::Builtin(bm)) => am == bm,
+                    (RenderBlendMode::Shader(am), RenderBlendMode::Shader(bm)) => am == bm,
+                    _ => false,
+                }) && a.draws_the_same(b)
+            }
+            _ => false,
+        }
+    }
 }

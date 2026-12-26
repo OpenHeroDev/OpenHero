@@ -15,6 +15,10 @@ pub trait RenderTargetFrame: Debug {
 pub trait RenderTarget: Debug + 'static {
     type Frame: RenderTargetFrame;
 
+    /// OpenHero patch: whether the picture drawn last is still there when the
+    /// next frame starts, so an unchanged frame need not be drawn again.
+    const KEEPS_PICTURE: bool = false;
+
     fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32);
 
     fn format(&self) -> wgpu::TextureFormat;
@@ -293,6 +297,8 @@ impl TextureTarget {
 
 impl RenderTarget for TextureTarget {
     type Frame = TextureTargetFrame;
+
+    const KEEPS_PICTURE: bool = true;
 
     fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let with_readback = self.buffer.is_some();

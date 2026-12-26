@@ -164,9 +164,16 @@ pub struct Status {
     pub input_to_draw_ms: f32,
 }
 
-/// The longest wait between two drawn frames when nothing asks for more:
-/// about 30 frames a second.
+/// The shortest gap between two drawn frames, unless an input forces one.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+/// How often a resting HUD is looked at for a change. The first changed
+/// picture brings the full rate back, so an animation that starts by itself
+/// is late by at most this much.
+const IDLE_FRAME_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long the HUD keeps its full rate after a command or a changed picture.
+const ACTIVE_HOLD: Duration = Duration::from_millis(500);
 
 /// The shortest gap between two HUD ticks. `ui_hud` is authored at 30 fps and
 /// the panel movies at 24, so ticking faster only repeats the work around the
@@ -614,8 +621,13 @@ impl HudThread {
 
     /// Update projected 3D-to-2D actor nameplates hosted by `bwaui_nameplates.gfx`.
     pub fn set_nameplates(&self, entries: Vec<crate::nameplates::NameplateEntry>) {
-        self.nameplates_sent.fetch_add(1, Ordering::Relaxed);
-        self.try_send_np_command(NpCommand::Entries(entries));
+        // Only what the thread will get counts, or a full channel would leave
+        // the host waiting for places nobody handles.
+        if let Some(tx) = &self.np_commands
+            && tx.try_send(NpCommand::Entries(entries)).is_ok()
+        {
+            self.nameplates_sent.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// The newest GPU nameplate frame, waiting up to `limit` for the one
@@ -1190,13 +1202,13 @@ fn run_nameplates(
                 np.tick(dt);
             }
             last_tick = Instant::now();
-            if np.is_dirty() {
+            let target = draw_target
+                .lock()
+                .ok()
+                .and_then(|t| t.clone())
+                .filter(|t| t.width == width && t.height == height);
+            if np.is_dirty() || target.as_ref().is_some_and(|t| np.needs_present(t)) {
                 if gpu.is_some() {
-                    let target = draw_target
-                        .lock()
-                        .ok()
-                        .and_then(|t| t.clone())
-                        .filter(|t| t.width == width && t.height == height);
                     let drawn = match &target {
                         Some(target) => np.render_to_gpu_into_target(target).map(|(w, h)| {
                             (
@@ -1306,6 +1318,7 @@ fn run(
 ) {
     let mut last_tick = Instant::now();
     let mut last_frame = Instant::now() - FRAME_INTERVAL;
+    // The last command, or the last frame whose picture had changed.
     let mut last_activity = Instant::now();
     let mut number = 0u64;
     let mut nameplates_told = false;
@@ -1662,6 +1675,9 @@ fn run(
                 hud.resize_with_scale(w, h, scale_factor);
                 discrete_event = true;
             }
+            // The host starts a resize with an empty image, so it needs a
+            // picture even when the size ends up where it was.
+            hud.request_render();
         }
         let images: HashMap<String, crate::game::Image> = pending_images
             .lock()
@@ -1790,17 +1806,20 @@ fn run(
         let has_live = hud.uses_shared_gpu() && live_slot.lock().is_ok_and(|l| !l.is_empty());
         let active_render = has_live
             || mouse_down
-            || last_activity.elapsed() < Duration::from_millis(500)
+            || last_activity.elapsed() < ACTIVE_HOLD
             || hud.game().has_active_timers()
             || dialog_state.active
             || number < 4;
         // The game asks for a frame for each frame it shows. Drawing on that
         // request keeps the picture at most one game frame old, and a click
         // draws at once instead of waiting for the cadence below.
+        // A frame whose picture did not change costs only the walk over the
+        // stage: nothing is drawn, copied or handed over for it.
         let render_due = if active_render {
             discrete_event || last_frame.elapsed() >= FRAME_INTERVAL
         } else {
-            draw_requested && last_frame.elapsed() >= Duration::from_millis(250)
+            last_frame.elapsed() >= IDLE_FRAME_INTERVAL
+                || (draw_requested && last_frame.elapsed() >= FRAME_INTERVAL)
         };
         if hud.stage() == Stage::Ready && render_due {
             let started = Instant::now();
@@ -1838,9 +1857,20 @@ fn run(
                 if let Some((width, height, texture, view, in_image, target_generation)) = drawn {
                     let drawn_at = Instant::now();
                     number += 1;
-                    dock_state = hud.prefs_dock_state();
-                    if let Ok(mut d) = prefs_dock.lock() {
-                        *d = dock_state;
+                    last_activity = drawn_at;
+                    // A docked panel has to sit where this frame drew its
+                    // window. While none is open only an event opens one, and
+                    // the step that ran it has read the dock already.
+                    if last_dock_poll != now
+                        && (dock_state.open
+                            || dock_state.char_select_play_rect.is_some()
+                            || crate::front_end::chosen_root() != crate::HUD_ROOT)
+                    {
+                        dock_state = hud.prefs_dock_state();
+                        last_dock_poll = now;
+                        if let Ok(mut d) = prefs_dock.lock() {
+                            *d = dock_state;
+                        }
                     }
                     if let Ok(mut slot) = latest_gpu.lock() {
                         *slot = Some(GpuFrame {
@@ -1873,6 +1903,7 @@ fn run(
                 if let Some((width, height)) = hud.render_into(&mut rgba, false) {
                     let drawn_at = Instant::now();
                     number += 1;
+                    last_activity = drawn_at;
                     if let Ok(mut slot) = latest.lock()
                         && let Some(prev) = slot.replace(Frame {
                             width,

@@ -710,22 +710,16 @@ pub(super) fn show_nameplates(
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
     let sent_this_frame = std::mem::take(&mut overlay.nameplates_sent_this_frame);
-    let wait_deadline =
-        sent_this_frame.then(|| std::time::Instant::now() + std::time::Duration::from_millis(3));
+    // The thread says when it has dealt with the places, also when they left
+    // the picture as it was, so the wait is never longer than the work.
+    let limit = std::time::Duration::from_millis(3);
     let using_shared_gpu = gpu_bridge.active.load(std::sync::atomic::Ordering::Relaxed);
     if using_shared_gpu {
-        let mut frame = overlay.thread.take_nameplates_gpu_frame();
-        if frame.is_none()
-            && let Some(deadline) = wait_deadline
-        {
-            while std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_micros(200));
-                frame = overlay.thread.take_nameplates_gpu_frame();
-                if frame.is_some() {
-                    break;
-                }
-            }
-        }
+        let frame = if sent_this_frame {
+            overlay.thread.wait_nameplates_gpu_frame(limit)
+        } else {
+            overlay.thread.take_nameplates_gpu_frame()
+        };
         if let Some(np_frame) = frame {
             let (w, h) = (np_frame.width, np_frame.height);
             // Drop stale pre-resize nameplate frames so they never shrink
@@ -749,18 +743,11 @@ pub(super) fn show_nameplates(
             overlay.nameplates_shown = true;
         }
     } else {
-        let mut frame = overlay.thread.take_nameplates_frame();
-        if frame.is_none()
-            && let Some(deadline) = wait_deadline
-        {
-            while std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_micros(200));
-                frame = overlay.thread.take_nameplates_frame();
-                if frame.is_some() {
-                    break;
-                }
-            }
-        }
+        let frame = if sent_this_frame {
+            overlay.thread.wait_nameplates_frame(limit)
+        } else {
+            overlay.thread.take_nameplates_frame()
+        };
         if let Some(np_frame) = frame {
             let handle = overlay.nameplates_image.clone();
             let mut image = blank(np_frame.width, np_frame.height, true);

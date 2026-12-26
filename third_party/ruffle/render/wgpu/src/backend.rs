@@ -100,8 +100,12 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     scaleform_add_keeps_alpha: bool,
     /// Optional per-frame scissor damage rect `[x, y, w, h]` in physical pixels (RP-02).
     damage_rect: Option<[u32; 4]>,
-    /// Tracks redundant consecutive empty clears on the same target dimensions (RP-02).
-    last_empty_clear: Option<(Color, u32, u32)>,
+    /// OpenHero patch: what the target holds now, or `None` when the next
+    /// frame has to be drawn whatever it is. Anything that writes a texture or
+    /// changes how commands are drawn clears it (`invalidate_frame`).
+    drawn_frame: Option<(Color, CommandList)>,
+    /// OpenHero patch: whether the last `submit_frame` drew.
+    frame_was_drawn: bool,
 }
 
 impl WgpuRenderBackend<SwapChainTarget> {
@@ -318,12 +322,14 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             profiler,
             scaleform_add_keeps_alpha: false,
             damage_rect: None,
-            last_empty_clear: None,
+            drawn_frame: None,
+            frame_was_drawn: false,
         })
     }
 
     pub fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
         self.scaleform_add_keeps_alpha = keep_alpha;
+        self.drawn_frame = None;
         self.surface.set_add_keeps_alpha(keep_alpha);
     }
 
@@ -549,7 +555,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.target.format(),
         );
         self.surface.set_add_keeps_alpha(self.scaleform_add_keeps_alpha);
-        self.last_empty_clear = None;
+        self.drawn_frame = None;
 
         self.viewport_scale_factor = dimensions.scale_factor;
         self.texture_pool = TexturePool::new();
@@ -612,16 +618,25 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.target.format(),
         );
         self.surface.set_add_keeps_alpha(self.scaleform_add_keeps_alpha);
-        self.last_empty_clear = None;
+        self.drawn_frame = None;
     }
 
     fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
         self.scaleform_add_keeps_alpha = keep_alpha;
+        self.drawn_frame = None;
         self.surface.set_add_keeps_alpha(keep_alpha);
     }
 
     fn set_damage_rect(&mut self, rect: Option<[u32; 4]>) {
         self.damage_rect = rect;
+    }
+
+    fn frame_was_drawn(&self) -> bool {
+        self.frame_was_drawn
+    }
+
+    fn invalidate_frame(&mut self) {
+        self.drawn_frame = None;
     }
 
     fn viewport_dimensions(&self) -> ViewportDimensions {
@@ -660,20 +675,22 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         commands: CommandList,
         cache_entries: Vec<BitmapCacheEntry>,
     ) {
-        // RP-02: skip redundant consecutive empty-stage GPU clears on identical dimensions.
-        let frame_key = (clear, self.target.width(), self.target.height());
-        if commands.commands.is_empty()
-            && cache_entries.is_empty()
+        // OpenHero patch: a movie marks its stage for drawing on every frame of
+        // its timeline, although most frames of an interface change nothing.
+        // The target keeps its picture between frames, so a frame that would
+        // draw the same one again is left out.
+        if cache_entries.is_empty()
             && self.damage_rect.is_none()
-            && self.last_empty_clear == Some(frame_key)
+            && self.drawn_frame.as_ref().is_some_and(|(drawn, list)| {
+                *drawn == clear && list.draws_the_same(&commands)
+            })
         {
+            self.frame_was_drawn = false;
             return;
         }
-        self.last_empty_clear = if commands.commands.is_empty() && cache_entries.is_empty() {
-            Some(frame_key)
-        } else {
-            None
-        };
+        self.frame_was_drawn = true;
+        // A swap chain hands out another texture each time.
+        self.drawn_frame = T::KEEPS_PICTURE.then(|| (clear, commands.clone()));
 
         let Some(frame_output) = self.target.get_next_texture() else {
             // Attempt to recreate the swap chain in this case.
@@ -682,6 +699,8 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 self.target.width(),
                 self.target.height(),
             );
+            self.drawn_frame = None;
+            self.frame_was_drawn = false;
             return;
         };
 
@@ -875,6 +894,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             return Ok(());
         }
 
+        self.drawn_frame = None;
         let texture = as_texture(handle);
 
         let mut bitmap = bitmap.to_rgba();
@@ -923,6 +943,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         quality: StageQuality,
         bounds: PixelRegion,
     ) -> Option<Box<dyn SyncHandle>> {
+        self.drawn_frame = None;
         let texture = as_texture(&handle);
 
         let extent = wgpu::Extent3d {
@@ -995,6 +1016,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         dest_point: (i32, i32),
         filter: Filter,
     ) -> Option<Box<dyn SyncHandle>> {
+        self.drawn_frame = None;
         let source_texture = as_texture(&source);
         let dest_texture = as_texture(&destination);
 
@@ -1093,6 +1115,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         arguments: &[PixelBenderShaderArgument],
         target: &PixelBenderTarget,
     ) -> Result<PixelBenderOutput, BitmapError> {
+        self.drawn_frame = None;
         let output_channels = shader
             .0
             .parsed_shader()

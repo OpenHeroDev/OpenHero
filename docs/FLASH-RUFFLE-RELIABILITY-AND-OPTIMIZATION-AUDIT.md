@@ -464,6 +464,18 @@ When `BitmapData.loadBitmap` falls back to a library `Character::Bitmap`, it exe
 
 ## Optimization catalog for rendering and GPU pipeline
 
+### Progress on December 26, 2026
+
+Most findings in the optimization catalogs had landed before this date and their entries below describe the older code. This pass fixed what was left or had gone wrong:
+
+- **`RP-02`, unchanged frames.** `Player::run_frame` asks for a redraw after every timeline step, so `needs_render()` never told a still HUD from a moving one. The renderer now compares each frame's commands with the last ones and leaves out a frame that would draw the same picture, with its copy, dock read and hit-rectangle walk. This covers the HUD, the nameplates and the other hosted movies. Drawing only the changed part of a changed frame is still open.
+- **`RP-01`, dynamic quality.** The switch to `StageQuality::Low` relied on the same flag, so the HUD went to `Low` after three frames and stayed there. It now follows changed pictures: `Low` after 500 ms of continuous change, `High` again 150 ms after the last one.
+- **`RP-03`, nameplate wait.** `show_nameplates` slept in 0.2 ms steps for up to 3 ms, the full 3 ms when the plates produced no frame. It now waits for the nameplate thread's own signal, still 3 ms at most.
+- **`RP-04`, idle rate.** A HUD that got no command for 500 ms was not drawn at all, so an animation that ran by itself stood still. It is now looked at ten times a second and returns to its full rate at the first changed picture.
+- **`UI-05`, dock reads.** The dock is no longer read again after each drawn frame while no docked window is open.
+
+`crates/flash_hud/src/redraw_tests.rs` checks the first two on a small generated movie. None of it has been timed or looked at with SWTOR's own movies on a real graphics card.
+
 ### RP-01 Default High stage quality forces 4x MSAA on every full-window HUD redraw
 
 | Field | Detail |
