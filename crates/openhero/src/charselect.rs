@@ -412,7 +412,7 @@ pub(crate) fn save_loadouts(game: &Game) {
 
 /// The listed character whose saves are kept under `char_id`.
 pub(crate) fn toon_of(char_id: &str) -> Option<Toon> {
-    let id = char_id.parse().ok()?;
+    let id = char_id.parse::<u32>().ok()?;
     roster().into_iter().find(|t| t.id == id)
 }
 

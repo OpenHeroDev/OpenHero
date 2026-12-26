@@ -9,9 +9,11 @@
 //! When the host publishes an `Rgba8Unorm` [`DrawTarget`] (viewed by the UI as
 //! `Rgba8UnormSrgb`), frames are copied straight into it via
 //! `copy_texture_to_texture` with no render pass. Until that image exists,
-//! [`GpuBlitter::blit`] ping-pongs between two `Rgba8Unorm` output slots with
-//! `Rgba8UnormSrgb` sample views.
+//! and while the host keeps its own panels in step with the HUD's windows,
+//! [`GpuBlitter::blit`] goes round a few `Rgba8Unorm` output slots with
+//! `Rgba8UnormSrgb` sample views, and the host copies the frame it shows.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use ruffle_render_wgpu::wgpu;
@@ -35,6 +37,11 @@ pub struct GpuFrame {
     pub view: wgpu::TextureView,
     /// Docked-panel bounds snapshotted at the exact moment this frame was drawn.
     pub dock: crate::PrefsDockState,
+    /// Window bounds in logical stage coordinates, as drawn in this frame.
+    pub rects: Arc<Vec<crate::WindowHitRect>>,
+    /// Keeps the output slot this frame sits in from being drawn over while
+    /// the host still has the frame.
+    pub lease: Option<Arc<()>>,
     /// When the HUD finished drawing it, so the host can report its age.
     pub drawn_at: Instant,
     /// Counts up by one for each frame drawn.
@@ -66,6 +73,8 @@ struct OutputSlot {
     height: u32,
     texture: wgpu::Texture,
     sample_view: wgpu::TextureView,
+    /// Shared with the frame drawn into it, for as long as the host has that.
+    lease: Arc<()>,
 }
 
 impl OutputSlot {
@@ -98,6 +107,7 @@ impl OutputSlot {
             height,
             texture,
             sample_view,
+            lease: Arc::new(()),
         }
     }
 }
@@ -133,7 +143,7 @@ pub struct GpuBlitter {
     /// Fallback pass for callers that only provide an `Rgba8UnormSrgb` view
     /// without an `Rgba8Unorm` texture suitable for `copy_texture_to_texture`.
     pipeline_srgb: wgpu::RenderPipeline,
-    outputs: Option<[OutputSlot; 2]>,
+    outputs: Vec<OutputSlot>,
     next_slot: usize,
     cached_src: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup)>,
 }
@@ -192,7 +202,7 @@ impl GpuBlitter {
             queue,
             bind_group_layout,
             pipeline_srgb,
-            outputs: None,
+            outputs: Vec::new(),
             next_slot: 0,
             cached_src: None,
         }
@@ -273,36 +283,79 @@ impl GpuBlitter {
         self.queue.submit(Some(encoder.finish()));
     }
 
-    /// Copies Ruffle's premultiplied `src` into the next ping-pong display
-    /// texture on the shared GPU queue (no fullscreen render pass) and returns
-    /// `(texture, srgb_view)` for premultiplied UI compositing.
+    /// Lets the output slots go. A frame the host still holds keeps its own.
+    pub fn release_outputs(&mut self) {
+        self.outputs.clear();
+    }
+
+    /// Copies Ruffle's premultiplied `src` into the next free display texture
+    /// on the shared GPU queue (no fullscreen render pass) and returns
+    /// `(texture, srgb_view, lease)` for premultiplied UI compositing. The
+    /// texture is not drawn over while the lease is held.
     pub fn blit(
         &mut self,
         src: &wgpu::Texture,
         width: u32,
         height: u32,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
-        let needs_alloc = self
+    ) -> (wgpu::Texture, wgpu::TextureView, Arc<()>) {
+        if self
             .outputs
-            .as_ref()
-            .is_none_or(|pair| pair[0].width != width || pair[0].height != height);
-        if needs_alloc {
-            // Release previous render targets before allocating the new pair
-            // so rapid window resizes do not spike VRAM into Out of Memory.
-            self.outputs = None;
-            self.outputs = Some([
-                OutputSlot::new(&self.device, width, height),
-                OutputSlot::new(&self.device, width, height),
-            ]);
-            self.next_slot = 0;
+            .first()
+            .is_some_and(|slot| slot.width != width || slot.height != height)
+        {
+            // Release previous render targets before allocating new ones so
+            // rapid window resizes do not spike VRAM into Out of Memory.
+            self.outputs.clear();
         }
-        let slot_idx = self.next_slot;
-        self.next_slot ^= 1;
-        let (tex, sample_view) = {
-            let slot = &self.outputs.as_ref().unwrap()[slot_idx];
-            (slot.texture.clone(), slot.sample_view.clone())
-        };
-        self.copy_into(src, &tex, width, height);
-        (tex, sample_view)
+        while self.outputs.len() < 2 {
+            self.outputs
+                .push(OutputSlot::new(&self.device, width, height));
+        }
+        let leases = self.outputs.iter().map(|slot| &slot.lease);
+        let at = next_free(leases, self.next_slot).unwrap_or_else(|| {
+            self.outputs
+                .push(OutputSlot::new(&self.device, width, height));
+            self.outputs.len() - 1
+        });
+        self.next_slot = at + 1;
+        let slot = &self.outputs[at];
+        self.copy_into(src, &slot.texture, width, height);
+        (
+            slot.texture.clone(),
+            slot.sample_view.clone(),
+            slot.lease.clone(),
+        )
+    }
+}
+
+/// The first slot from `start` on, going round, whose lease nobody else holds.
+fn next_free<'a>(
+    leases: impl ExactSizeIterator<Item = &'a Arc<()>> + Clone,
+    start: usize,
+) -> Option<usize> {
+    let len = leases.len();
+    leases
+        .enumerate()
+        .filter(|(_, lease)| Arc::strong_count(lease) == 1)
+        .map(|(at, _)| at)
+        .min_by_key(|at| (at + len - start % len) % len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_slot_is_never_drawn_over() {
+        let slots = [Arc::new(()), Arc::new(()), Arc::new(())];
+        assert_eq!(next_free(slots.iter(), 1), Some(1));
+        assert_eq!(next_free(slots.iter(), 3), Some(0), "goes round");
+        let held = slots[1].clone();
+        assert_eq!(next_free(slots.iter(), 1), Some(2));
+        let others = (slots[0].clone(), slots[2].clone());
+        assert_eq!(next_free(slots.iter(), 1), None, "a new slot is needed");
+        drop(held);
+        assert_eq!(next_free(slots.iter(), 2), Some(1));
+        drop(others);
     }
 }
