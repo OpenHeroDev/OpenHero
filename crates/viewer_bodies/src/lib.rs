@@ -10343,6 +10343,7 @@ mod m1_tests {
             hover: None,
             interactables: vec![],
             interact_channel: None,
+            item_cast: None,
             combat_log_file: None,
             steer_keys: Default::default(),
             steered: false,

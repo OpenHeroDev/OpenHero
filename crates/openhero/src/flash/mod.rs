@@ -25,6 +25,7 @@ mod exit_prompt;
 mod flytext_ui;
 mod galaxy_map_ui;
 pub(crate) mod game_windows;
+mod gifts;
 mod graphics_opts;
 mod holocom;
 pub(crate) mod input;
@@ -1023,6 +1024,8 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
             .init_resource::<vendor::VendorSession>()
+            .init_resource::<gifts::Giving>()
+            .add_systems(Update, gifts::run.after(FlashSet))
             .init_resource::<mission_reward::PendingRewards>()
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()

@@ -518,6 +518,19 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                     channel: false,
                     interruptible: false,
                 })
+            })
+            .or_else(|| {
+                let item = g.item_cast.as_ref().filter(|_| u.id == PLAYER)?;
+                let ch = item.channel;
+                Some(flash::Cast {
+                    ability: ITEM_CAST_ID,
+                    name: item.name.clone(),
+                    icon: item.icon.clone(),
+                    ends: ch.ends_ms as i64,
+                    length: (ch.ends_ms - ch.started_ms) as i64,
+                    channel: false,
+                    interruptible: false,
+                })
             }),
             cast_end_outcome,
             effects,
@@ -1527,6 +1540,8 @@ pub(crate) fn cursor(
 /// The cast bar's ability number while the player uses an object (no
 /// ability of the kit's has it).
 const INTERACT_CAST_ID: u32 = 999_001;
+/// The same for a bag item used over time.
+const ITEM_CAST_ID: u32 = 999_002;
 
 /// An object's spawner name as words (`remote control station` ->
 /// `Remote Control Station`).

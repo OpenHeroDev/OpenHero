@@ -188,18 +188,30 @@ pub(crate) fn grant(
     amount: u32,
     why: &str,
 ) {
-    let max = tables.max_level().clamp(1, i64::from(u8::MAX)) as u8;
+    let max = level_cap(tables);
     let is_class_story = why.to_ascii_lowercase().contains("class");
-    let scaled = crate::config::xp_rate_multiplier().apply(amount, is_class_story);
-    let prog = sim::progression::ProgressionTable::load_default();
-    grant_with_needs(g, scaled, why, max, |lvl| {
-        let from_table = tables.level_needs(i64::from(lvl));
-        if from_table > 0 {
-            from_table
-        } else {
-            prog.xp_needed(lvl)
-        }
-    });
+    let mut scaled = crate::config::xp_rate_multiplier().apply(amount, is_class_story);
+    if crate::config::subscriber_xp() {
+        scaled = sim::progression::with_subscriber_bonus(scaled, g.player_level);
+    }
+    grant_with_needs(g, scaled, why, max, |lvl| level_needs(tables, lvl));
+}
+
+/// The highest level a character reaches: the last one the game's mission
+/// experience and OpenHero's level curve both cover.
+fn level_cap(tables: &swtor_world::quest_rewards::RewardTables) -> u8 {
+    let curve = sim::progression::ProgressionTable::shared()
+        .xp_to_next
+        .len() as i64;
+    tables.max_level().clamp(1, curve) as u8
+}
+
+/// The experience `level` takes to the next, 0 at the cap.
+fn level_needs(tables: &swtor_world::quest_rewards::RewardTables, level: u8) -> u32 {
+    if level >= level_cap(tables) {
+        return 0;
+    }
+    sim::progression::ProgressionTable::shared().xp_needed(level)
 }
 
 /// Persists `light_points` and `dark_points` for `char_id` in `swtor_world::save`.
@@ -393,7 +405,7 @@ pub(crate) fn load_toon_progress(
         return;
     };
     *level_of = game.player_level;
-    game.player_xp_needed = missions.rewards.level_needs(i64::from(game.player_level));
+    game.player_xp_needed = level_needs(&missions.rewards, game.player_level);
 }
 
 #[cfg(test)]

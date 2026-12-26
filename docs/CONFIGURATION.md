@@ -251,6 +251,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_STORY` | Starts the game at the beginning of a class's story. The value is a class, such as `jedi_knight`. |
 | `OPENHERO_GOD_MODE` | `1` turns god mode on, in place of the saved setting. |
 | `OPENHERO_XP_RATE` | The experience multiplier, in place of the saved setting: `1x`, `2x` or `12x`, where `12x` is for class story missions. |
+| `OPENHERO_SUBSCRIBER_XP` | `1` gives 20% more experience from level 20, as SWTOR gives subscribers; `0` turns it off. To keep it on, put `1` in `subscriber_xp.txt` in the settings folder. It multiplies with `OPENHERO_XP_RATE`. |
 | `OPENHERO_REQUIRE_TRAINER` | `1` makes the player learn abilities from a class trainer, in place of the Require Class Trainer setting in Preferences. By default the character learns them when they gain a level. |
 | `OPENHERO_SIM_POP` | How many simulated players an area has: `low`, `medium` or `high`, or `0` for none. |
 | `OPENHERO_PERF_OVERLAY` | `1` shows the performance overlay and `0` hides it. |

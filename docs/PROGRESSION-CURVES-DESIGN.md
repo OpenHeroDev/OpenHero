@@ -22,7 +22,7 @@ Design plan for reconstructing SWTOR's server-side XP curves, level-up stat scal
 
 ### A. XP & Leveling Curves (`crates/sim/src/progression.rs` + `data/combat/progression.txt`)
 - Define an editable, monotonic table in `data/combat/progression.txt` (levels `1..=80`):
-  - `xp_to_next(level)`: smooth polynomial/piecewise curve calibrated to classic/modern SWTOR pacing (with an optional **XP Rate Multiplier** in Options — e.g. `1x Story`, `2x`, `12x Class Story Only` — so solo players can pace leveling however they prefer).
+  - `xp_to_next(level)`: SWTOR 7.x's own costs, from a table players published; levels 1–29 and 54–57 were checked against the live game (with an optional **XP Rate Multiplier** in Options — e.g. `1x Story`, `2x`, `12x Class Story Only` — so solo players can pace leveling however they prefer).
   - `kill_xp(player_level, npc_level, toughness)`: base XP × rank multiplier (`Weak 0.5×`, `Standard 1.0×`, `Strong 2.5×`, `Elite 5.0×`, `Champion 10×`) × level-delta taper (`0` when grey `>= 7` levels below player).
   - `quest_xp(mission_level, mission_kind)`: scales cleanly by mission level and kind (Class / Planetary / Heroic / Flashpoint).
 - On level-up in `crates/sim`:

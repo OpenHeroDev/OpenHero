@@ -200,43 +200,6 @@ impl Companion {
             .find(|(k, _)| *k == gift_type)
             .map_or(0, |(_, v)| *v)
     }
-
-    /// Influence gain from giving a gift of `gift_type` with `base_gain`.
-    pub fn gift_influence_gain(&self, gift_type: u64, romanced: bool, base_gain: i64) -> i64 {
-        let interest = self.gift_interest(gift_type, romanced);
-        if interest <= 0 || base_gain <= 0 {
-            return 0;
-        }
-        let mult = if self.affection_multiplier_per_mille > 0 {
-            self.affection_multiplier_per_mille
-        } else {
-            1_000
-        };
-        (base_gain * interest * mult + 500) / 1_000
-    }
-}
-
-/// Applies a companion gift using the row's gift interest maps and affection
-/// multiplier, clamping to `max_influence`, and returns `(delta, new_influence, new_rank)`.
-pub fn apply_gift(
-    companion: &Companion,
-    roster: &mut sim::companions::CompanionRoster,
-    gift_type: u64,
-    romanced: bool,
-    base_gain: i64,
-    max_influence: i64,
-    rank_map: &[AffectionRankThreshold],
-) -> (i64, i64, u32) {
-    let raw_delta = companion.gift_influence_gain(gift_type, romanced, base_gain);
-    let current = roster.get(companion.spec).map_or(0, |c| c.influence);
-    let clamped = (current + raw_delta).min(max_influence);
-    let actual_delta = clamped - current;
-    if actual_delta != 0 {
-        roster.add_influence(companion.spec, actual_delta);
-    }
-    let final_influence = roster.get(companion.spec).map_or(clamped, |c| c.influence);
-    let rank = rank_for_affection(rank_map, final_influence);
-    (actual_delta, final_influence, rank)
 }
 
 /// One alert entry on a contact (`cntAlerts`).
@@ -1518,59 +1481,6 @@ mod tests {
             tank.max_hp > r1.max_hp,
             "tank stat package yields higher HP"
         );
-    }
-
-    #[test]
-    fn gift_interest_maps_and_apply_gift_with_rank_thresholds() {
-        let comp = Companion {
-            spec: 0xe000_1111_2222_3333,
-            record: "npc.companion.jedi_knight.kira_carsen".into(),
-            classes: vec!["jedi_knight".into()],
-            class_source: ClassSource::Table,
-            display: Some("Kira Carsen".into()),
-            short: Some("kira".into()),
-            contact: None,
-            tank_spec: None,
-            dps_spec: None,
-            heal_spec: None,
-            tank_stat_pkg: None,
-            dps_stat_pkg: None,
-            heal_stat_pkg: None,
-            portrait: Some("img://gfx/portraits/companions/kira_carsen.dds".into()),
-            gender_male: false,
-            can_sell_junk: true,
-            affection_multiplier_per_mille: 1_000,
-            gift_interest_unromanced: vec![(1, 3), (2, 1), (3, 0)],
-            gift_interest_romanced: vec![(2, 4)],
-        };
-        let rank_map = vec![
-            AffectionRankThreshold {
-                rank: 1,
-                min_affection: -1000.0,
-            },
-            AffectionRankThreshold {
-                rank: 2,
-                min_affection: 3600.0,
-            },
-            AffectionRankThreshold {
-                rank: 3,
-                min_affection: 10000.0,
-            },
-        ];
-        let mut roster = sim::companions::CompanionRoster::default();
-        roster.grant(comp.spec);
-
-        // Disliked/zero-interest gift gives 0.
-        let (d0, inf0, r0) = apply_gift(&comp, &mut roster, 3, false, 1500, 250_000, &rank_map);
-        assert_eq!((d0, inf0, r0), (0, 0, 1));
-
-        // Liked unromanced gift (interest=3 * 1500 = 4500 -> rank 2).
-        let (d1, inf1, r1) = apply_gift(&comp, &mut roster, 1, false, 1500, 250_000, &rank_map);
-        assert_eq!((d1, inf1, r1), (4500, 4500, 2));
-
-        // Romanced override (interest=4 * 1500 = 6000 -> total 10500 -> rank 3).
-        let (d2, inf2, r2) = apply_gift(&comp, &mut roster, 2, true, 1500, 250_000, &rank_map);
-        assert_eq!((d2, inf2, r2), (6000, 10500, 3));
     }
 
     #[test]

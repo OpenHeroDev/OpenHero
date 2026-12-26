@@ -3085,6 +3085,8 @@ pub const ITM_OFFHAND_EQUIPPED_FX_BONE_NAME: u64 = 0x4000_0043_71d8_8d28;
 pub const ITM_USAGE_ABILITY: u64 = 0x4000_000a_2d7b_8779;
 pub const ITM_EQUIP_ABILITY: u64 = 0x4000_000a_2d7b_8786;
 pub const ITM_CONSUMABLE_TYPE: u64 = 0x4000_0043_f24f_aa81;
+pub const ITM_GIFT_TYPE: u64 = 0x4000_0008_4901_0a75;
+pub const ITM_GIFT_AFFECTION_RANK: u64 = 0x4000_0008_4901_0a7a;
 pub const ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP: u64 = 0x4000_0044_5dc5_9599;
 pub const ITM_ENHANCEMENT_SLOTS: u64 = 0x4000_0016_4512_e6c1;
 pub const ITM_ENHANCEMENT_DEFAULTS: u64 = 0x4000_002f_5580_9161;
@@ -3122,6 +3124,10 @@ pub struct ItemRecord {
     pub equip_ability: Option<u64>,
     /// Consumable category enum (`itmConsumableType`).
     pub consumable_type: Option<i64>,
+    /// What kind of companion gift it is (`itmGiftType`); none for other items.
+    pub gift_type: Option<i64>,
+    /// The gift's rank (`itmGiftAffectionRank`). Rank 1 is left out.
+    pub gift_rank: Option<i64>,
     /// Whether usage effects are removed on unequip (`itmRemoveUsageEffectsOnUnequip`).
     pub remove_usage_effects_on_unequip: bool,
     /// Default modification item references (`itmEnhancementDefaults`: armoring,
@@ -3172,6 +3178,8 @@ impl ItemRecord {
                 (ITM_USAGE_ABILITY, v) => out.usage_ability = ref_id(v),
                 (ITM_EQUIP_ABILITY, v) => out.equip_ability = ref_id(v),
                 (ITM_CONSUMABLE_TYPE, v) => out.consumable_type = int_value(v),
+                (ITM_GIFT_TYPE, v) => out.gift_type = int_value(v),
+                (ITM_GIFT_AFFECTION_RANK, v) => out.gift_rank = int_value(v),
                 (ITM_REMOVE_USAGE_EFFECTS_ON_UNEQUIP, Value::Bool(b)) => {
                     out.remove_usage_effects_on_unequip = *b;
                 }

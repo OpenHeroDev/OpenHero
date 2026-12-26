@@ -797,6 +797,7 @@ pub fn new_game(scripted: bool) -> Game {
         hover: None,
         interactables: vec![],
         interact_channel: None,
+        item_cast: None,
         combat_log_file,
         steer_keys: Default::default(),
         picked_npc: None,

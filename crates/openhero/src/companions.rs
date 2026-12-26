@@ -26,6 +26,8 @@ pub(crate) struct ActiveCompanion {
     pub role: CompanionRole,
     /// The level it was last set for: the player's, held to the area's limit.
     pub level: u8,
+    /// The influence rank its stats were last worked out at.
+    pub rank: u32,
     pub stance: CompanionStance,
     pub roster: Option<swtor_world::companions::Roster>,
     pub rank_map: Vec<AffectionRankThreshold>,
@@ -56,7 +58,7 @@ pub(crate) fn sync_summoned_companion(
 
     // If already spawned for this spec and role, just keep stance synced. It
     // fights at the player's level and under the area's same limit, so a new
-    // level sets it again, once it is out of the fight.
+    // level or influence rank sets it again, once it is out of the fight.
     let level = game.combat_level();
     let fighting = active
         .unit_id
@@ -64,7 +66,9 @@ pub(crate) fn sync_summoned_companion(
         .is_some_and(|u| u.in_combat);
     if active.spec_id == Some(state.spec_id)
         && active.role == state.role
-        && (active.level == level || fighting)
+        && (fighting
+            || (active.level == level
+                && active.rank == rank_for_affection(&active.rank_map, state.influence)))
     {
         if let Some(uid) = active.unit_id
             && let Some(u) = game.world.units.iter_mut().find(|u| u.id == uid)
@@ -209,6 +213,7 @@ pub(crate) fn sync_summoned_companion(
     active.entity = entity;
     active.role = state.role;
     active.level = level;
+    active.rank = rank;
 }
 
 fn despawn_active(
