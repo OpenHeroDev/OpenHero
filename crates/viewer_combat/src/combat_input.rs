@@ -4289,9 +4289,12 @@ pub fn step(
     if let Some(p) = g.queue.ready(now, held_busy) {
         fire(g, p);
     }
-    if !defeated {
-        crate::tactical::use_next(g);
-    }
+    let walking = g.movement != (0.0, 0.0) && !locked.0;
+    let skipped = if defeated {
+        None
+    } else {
+        crate::tactical::use_next(g, walking)
+    };
     if g.menu.gameplay.autoplay {
         autoplay(g, locked.0);
     }
@@ -4414,6 +4417,8 @@ pub fn step(
         g.world.events.truncate(keep);
         *post_step_events = 0;
     }
+    // Only now: the lines above take the last step's extras off the end.
+    g.world.events.extend(skipped);
     if !defeated {
         let requests = viewer_area::hydra_runner::take_ability_requests();
         for (abl_record, target_record) in requests {

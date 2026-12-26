@@ -6,7 +6,7 @@
 //! are drawn as SWTOR's name plates are, and it stands where the target's own
 //! plate would. What a card shows is lined up when it is clicked, and is then used
 //! by the same rules as a quickbar press (`viewer_combat::tactical`) or a
-//! click in the bag (`cmdUseItem`). The look is the strip's (`tactical_ui`).
+//! click in the bag (`commands::USE_LINED_UP_ITEM`). The look is the strip's (`tactical_ui`).
 
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
@@ -131,7 +131,8 @@ fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Li
     out
 }
 
-/// The bag's medpacs, stims and adrenals, each kind of item once.
+/// The bag's medpacs, stims and adrenals, each kind of item once. Stacks count
+/// as one kind when their records say so, as `PlayerInventory::stack_like` does.
 fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for it in inventory.bag.iter().flatten().filter(|it| it.is_consumable) {
@@ -140,7 +141,10 @@ fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
             continue;
         }
         let count = it.stack_count.max(1);
-        match out.iter_mut().find(|i| i.name == it.name) {
+        let same = |i: &&mut Item| {
+            record.is_some() && inventory.item_records.get(&i.id).map(String::as_str) == record
+        };
+        match out.iter_mut().find(same) {
             Some(same) => same.count += count,
             None => out.push(Item {
                 id: it.id,
@@ -229,11 +233,12 @@ pub(super) fn update(
     if inventory.is_changed() {
         drawn.items = usable_items(&inventory);
     }
-    // Items whose turn has come go the way a click in the bag does.
+    // Items whose turn has come are used by the bag's rules.
     for item in std::mem::take(&mut g.tactical.items) {
         if let Some(o) = overlay.as_deref_mut() {
             let args = vec![flash_hud::Value::Number(f64::from(item))];
-            o.local_commands.push(("cmdUseItem".into(), args));
+            let command = super::commands::USE_LINED_UP_ITEM;
+            o.local_commands.push((command.into(), args));
         }
     }
     let picks = std::mem::take(&mut g.tactical.picks);
@@ -379,7 +384,8 @@ pub(super) fn update(
     if let Some(o) = overlay.as_deref_mut() {
         let (a, b) = (drawn.at / screen, (drawn.at + size) / screen);
         o.tactical_picker = Some([a.x, a.y, b.x, b.y]);
-        o.tactical_plate = over_target;
+        // Held still under the mouse, it may stand elsewhere.
+        o.tactical_plate = over_target && drawn.at == at;
     }
 }
 
@@ -645,6 +651,27 @@ mod tests {
         assert!(!l[0].contains(&Press::Ability(PUSH)));
         assert!(!l.concat().contains(&Press::Ability(PASSIVE)));
         assert_eq!(l[2], [Press::Item(41)]);
+    }
+
+    #[test]
+    fn stacks_of_one_item_are_one_entry() {
+        let mut inv = PlayerInventory::default();
+        let records = [Some("itm.potion.medpac"), Some("itm.potion.medpac"), None];
+        for (n, record) in records.into_iter().enumerate() {
+            let id = 5001 + n as u32;
+            inv.bag[n] = Some(flash_hud::panels::ItemEntry {
+                id,
+                name: "Medpac".into(),
+                is_consumable: true,
+                stack_count: 2,
+                ..default()
+            });
+            if let Some(record) = record {
+                inv.item_records.insert(id, record.into());
+            }
+        }
+        let got = usable_items(&inv).into_iter().map(|i| (i.id, i.count));
+        assert_eq!(got.collect::<Vec<_>>(), [(5001, 4), (5003, 2)]);
     }
 
     #[test]

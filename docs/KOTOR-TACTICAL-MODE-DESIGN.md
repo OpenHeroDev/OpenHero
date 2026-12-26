@@ -15,14 +15,15 @@ Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pau
 | The banner and the strip | `crates/openhero/src/flash/tactical_ui.rs` |
 | The ability selector | `crates/openhero/src/flash/tactical_picker.rs` |
 
-**The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump or dodge pressed while paused is forgotten.
+**The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump or dodge pressed while paused is forgotten. SWTOR's interface counts its cooldowns, cast bars and buffs by the real clock, so the time left of each is sent to it again ten times a second during a pause (`crates/openhero/src/flash/tactical_timers.rs`). Not yet checked in the running game: whether those timers look still.
 
 **Blocked orders.** Each order keeps the target it was given. The first order is checked on every sim tick:
 
 - The global cooldown, a cast of your own, a stagger and a silence hold the line for as long as they last.
+- An order with a cast or channel that moving would break off waits until you stand still.
 - An order is skipped at once if its target or its user is dead or gone, if the ability is unknown, or if it cannot be used in combat.
 - An order whose cooldown has more than five seconds left is skipped at once.
-- Anything else, such as range, line of sight or resources, waits up to five seconds of game time and is then skipped.
+- Anything else, such as range, line of sight or resources, waits up to five seconds of game time and is then skipped. A stun or silence in between starts those five seconds again.
 
 A skipped order shows the game's own message for that refusal. These rules are OpenHero's choice, not KOTOR's or SWTOR's.
 
@@ -36,7 +37,7 @@ The interface has the arrangement of KOTOR's combat interface in OpenHero's own 
   - The first card holds weapon attacks that deal damage. The second holds every other ability on the player's bar, heals and defences included. Passive abilities are left out. The third holds the medpacs, stims and adrenals in the bag, one entry for each kind.
   - It stands where the target's name plate would, and that plate is hidden while it does. It holds still while the mouse is on it, and stays on the screen between the pause notice and the strip. It shows for a living hostile target, and for a friendly one in a fight or a pause.
   - A cooldown shows its seconds. An ability that cannot be used from here is dimmed, but can still be lined up.
-  - An item waits in line like an ability and is then used with `cmdUseItem`, as a click in the bag is, so the bag's rules and messages are the same. OpenHero has no rules for thrown items such as grenades yet, so the card leaves them out.
+  - An item waits in line like an ability and is then used by the bag's own rules, with the same messages. It is never sold, even with a vendor window open. When its stack is used up, another stack of the same item is used. A medpac, stim or adrenal clicked in the bag during a pause waits in line too. OpenHero has no rules for thrown items such as grenades yet, so the card leaves them out.
   - Not yet checked in the running game: how it sits with SWTOR's own target frame, which stays up, and with the name plates of others nearby.
 
 ---

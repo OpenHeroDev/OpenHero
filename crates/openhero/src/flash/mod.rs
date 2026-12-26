@@ -50,6 +50,7 @@ pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
 mod tactical_picker;
+mod tactical_timers;
 mod tactical_ui;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
@@ -855,6 +856,8 @@ pub(crate) struct Overlay {
     /// The selector stands where the target's name plate would, and shows the
     /// same, so that plate is not drawn.
     pub(super) tactical_plate: bool,
+    /// Keeps SWTOR's own timers still through a pause.
+    timer_hold: tactical_timers::Hold,
     pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,

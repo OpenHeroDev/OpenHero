@@ -182,7 +182,8 @@ pub(super) fn update(
                     }
                 }
                 Press::Item(id) => {
-                    let item = inventory.bag.iter().flatten().find(|i| i.id == id);
+                    let id = inventory.stack_like(id);
+                    let item = inventory.bag.iter().flatten().find(|i| Some(i.id) == id);
                     let icon = item.map_or("", |i| &i.icon);
                     Cell {
                         name: item.map_or_else(|| "Item".into(), |i| i.name.clone()),

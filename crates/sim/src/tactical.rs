@@ -9,6 +9,8 @@
 //!
 //! - the global cooldown, a cast, a stun or a silence: it waits as long as
 //!   that lasts;
+//! - moving, for an ability that a step would break off: it waits until the
+//!   character stands still;
 //! - a target that has fallen or gone, or an ability the character no longer
 //!   has: skipped at once;
 //! - a cooldown longer than [`PATIENCE_MS`]: skipped at once;
@@ -80,11 +82,13 @@ pub fn order(
 }
 
 /// Judges the first action of `who`'s line. `rotation` is what the
-/// one-button rotation would use now.
+/// one-button rotation would use now, and `moving` whether `who` also takes a
+/// step this tick.
 pub fn next(
     world: &World,
     who: EntityId,
     orders: &mut Orders,
+    moving: bool,
     rotation: impl FnOnce() -> Option<AbilityId>,
 ) -> Next {
     let Some(first) = orders.first() else {
@@ -115,6 +119,9 @@ pub fn next(
         None => Some(no_rotation(world, who)),
     };
     let Some(why) = refusal else {
+        if moving && ability.is_some_and(|a| world.needs_standing(who, a)) {
+            return Next::Wait;
+        }
         orders.remove(0);
         return Next::Use {
             ability: ability.expect("a missing ability is refused"),
@@ -122,7 +129,12 @@ pub fn next(
         };
     };
     let skip = match why {
-        Refusal::Gcd | Refusal::Busy | Refusal::Staggered | Refusal::Silenced => false,
+        Refusal::Gcd | Refusal::Busy => false,
+        // What held it up before this has its whole time again afterwards.
+        Refusal::Staggered | Refusal::Silenced => {
+            orders.unstick();
+            false
+        }
         Refusal::Dead
         | Refusal::UnknownAbility
         | Refusal::NoTarget
@@ -232,7 +244,7 @@ mod tests {
         if t.paused {
             return Next::Wait;
         }
-        let n = next(w, ME, &mut t.orders, || None);
+        let n = next(w, ME, &mut t.orders, false, || None);
         match n {
             Next::Use { ability, aim } => w.step(&[(ME, Intent::Use { ability, aim })]),
             _ => w.step(&[]),
@@ -373,19 +385,19 @@ mod tests {
         let mut t = Tactical::default();
         unit(&mut w, FOE).position = far;
         line_up(&w, &mut t.orders, HIT);
-        assert_eq!(next(&w, ME, &mut t.orders, || None), Next::Wait);
+        assert_eq!(next(&w, ME, &mut t.orders, false, || None), Next::Wait);
         w.now += PATIENCE_MS - TICK;
-        assert_eq!(next(&w, ME, &mut t.orders, || None), Next::Wait);
+        assert_eq!(next(&w, ME, &mut t.orders, false, || None), Next::Wait);
         // Walking up in time uses it.
         let mut near = w.clone();
         unit(&mut near, FOE).position = [0, 200, 0];
         assert!(matches!(
-            next(&near, ME, &mut t.orders.clone(), || None),
+            next(&near, ME, &mut t.orders.clone(), false, || None),
             Next::Use { .. }
         ));
         w.now += TICK;
         assert_eq!(
-            next(&w, ME, &mut t.orders, || None),
+            next(&w, ME, &mut t.orders, false, || None),
             Next::Skipped {
                 ability: Some(HIT),
                 why: Refusal::OutOfRange
@@ -426,6 +438,47 @@ mod tests {
     }
 
     #[test]
+    fn a_stun_does_not_use_up_the_patience() {
+        let mut w = world();
+        let mut t = Tactical::default();
+        line_up(&w, &mut t.orders, HIT);
+        unit(&mut w, FOE).position = [0, 5_000, 0];
+        assert_eq!(tick(&mut w, &mut t), Next::Wait);
+        let stun = w.now + PATIENCE_MS + 1_000;
+        unit(&mut w, ME).stunned_until = stun;
+        while w.now < stun + PATIENCE_MS - TICK {
+            assert_eq!(tick(&mut w, &mut t), Next::Wait, "at {}", w.now);
+        }
+        assert!(matches!(
+            settle(&mut w, &mut t, 1_000),
+            Next::Skipped { .. }
+        ));
+    }
+
+    #[test]
+    fn a_cast_waits_until_the_player_stands_still() {
+        let mut w = world();
+        let cast = w.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
+        cast.activation = Some(crate::Activation::Cast { ms: 1_500 });
+        let mut t = Tactical::default();
+        line_up(&w, &mut t.orders, HIT);
+        // Back and forth in reach of the foe, for longer than the patience.
+        for n in 0..1_000 {
+            assert_eq!(next(&w, ME, &mut t.orders, true, || None), Next::Wait);
+            let x = if n % 2 == 0 { 1.0 } else { -1.0 };
+            w.step(&[(ME, Intent::Move { x, y: 0.0 })]);
+        }
+        unit(&mut w, ME).position = [0, 0, 0];
+        assert!(matches!(tick(&mut w, &mut t), Next::Use { .. }));
+        // One that goes on while moving, or takes no time, needs no stop.
+        line_up(&w, &mut t.orders, SLOW_HIT);
+        assert!(!w.needs_standing(ME, SLOW_HIT));
+        let cast = w.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
+        cast.flags.cast_while_moving = true;
+        assert!(!w.needs_standing(ME, HIT));
+    }
+
+    #[test]
     fn heals_go_to_the_ally_or_the_caster() {
         let mut w = world();
         let press = Press::Ability(MEND);
@@ -458,16 +511,16 @@ mod tests {
         orders.push(order(&w, ME, Press::Rotation, Aim::None, Some(FOE)));
         orders.push(order(&w, ME, Press::Rotation, Aim::None, Some(FOE)));
         assert_eq!(
-            next(&w, ME, &mut orders, || Some(HIT)),
+            next(&w, ME, &mut orders, false, || Some(HIT)),
             Next::Use {
                 ability: HIT,
                 aim: Aim::None
             }
         );
-        assert_eq!(next(&w, ME, &mut orders, || None), Next::Wait);
+        assert_eq!(next(&w, ME, &mut orders, false, || None), Next::Wait);
         unit(&mut w, ME).target = None;
         assert_eq!(
-            next(&w, ME, &mut orders, || None),
+            next(&w, ME, &mut orders, false, || None),
             Next::Skipped {
                 ability: None,
                 why: Refusal::NoTarget

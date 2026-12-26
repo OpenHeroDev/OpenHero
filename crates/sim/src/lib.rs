@@ -3364,6 +3364,24 @@ impl World {
         d.flags.cast_while_moving || self.meta(who, d.id, aura::MetaStat::CastWhileMoving) != 0
     }
 
+    /// Whether a step or a jump would break off `ability` if `who` started it
+    /// now: it has a cast or channel that does not go on while they move.
+    pub fn needs_standing(&self, who: EntityId, ability: AbilityId) -> bool {
+        let Some(d) = self.ability(ability) else {
+            return false;
+        };
+        let takes_time = match d.activation {
+            None => false,
+            Some(Activation::Cast { ms }) => {
+                ms as i64 + i64::from(self.meta(who, ability, aura::MetaStat::CastTime)) > 0
+            }
+            Some(Activation::Channel { .. }) => true,
+        };
+        takes_time
+            && !d.flags.cast_while_moving
+            && self.meta(who, ability, aura::MetaStat::CastWhileMoving) == 0
+    }
+
     /// Whether `who` could use `ability` at all now, wherever it is aimed.
     pub fn check_ready(&self, who: EntityId, ability: AbilityId) -> Result<(), Refusal> {
         let u = self.unit(who).ok_or(Refusal::Dead)?;

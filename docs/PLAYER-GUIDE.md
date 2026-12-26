@@ -65,7 +65,8 @@ You can turn the camera and change targets while paused. Each action is used on
 the target you had when you lined it up. An action that cannot be used yet, for
 example because the target is out of range, waits up to five seconds and is then
 skipped. An action whose target is dead, or whose cooldown has longer than five
-seconds left, is skipped at once. The game says why. A conversation or your
+seconds left, is skipped at once. An ability with a cast time waits until you
+stand still. Items used from your bag while paused wait in line too. The game says why. A conversation or your
 defeat ends the pause. Everything else is played as in SWTOR's own style.
 
 **Steam Deck:** Game Mode uses the controller layout that Steam gives each game,

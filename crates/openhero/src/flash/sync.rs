@@ -77,6 +77,14 @@ pub(super) fn send(
     for cmd in crate::hydra_runner::take_gui_commands() {
         apply_hydra_gui_command(&mut overlay, game.as_deref_mut(), cmd);
     }
+    // SWTOR's interface counts its timers down by itself, so a pause has to
+    // hold them where they are.
+    let paused = game.as_deref().is_some_and(|g| g.tactical.paused);
+    if let Some(held) = overlay.timer_hold.tick(paused, std::time::Instant::now()) {
+        for call in super::tactical_timers::held_calls(&overlay.sent, feed.clock, held) {
+            call.send(&overlay.thread);
+        }
+    }
     // A key press is an event, not a state: the same press on two frames
     // in a row is two presses, so keys skip the comparison below.
     if feed.is_changed() {
