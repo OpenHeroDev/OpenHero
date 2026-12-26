@@ -244,7 +244,9 @@ verification:
   - cargo test -p swtor_world collision
 ```
 
-Currently, `placeable_loops` in `crates/swtor_world/src/placeables.rs` drives closed circular paths. Many SWTOR lifts travel back and forth along open two-point or multi-point `pth.*` paths.
+Written, with library tests, and not yet tried in the game. The path timing is in `crates/swtor_world/src/platforms.rs`, the lifts are read by `placeable_platforms` in `crates/swtor_story/src/placeables.rs`, and `Collision` keeps them apart from its fixed geometry. `Walk::advance_platforms` carries the player, companions and enemies. The estimates it makes are in [section 8.1 of the emulator cross-reference](EMULATOR-CROSS-REFERENCE.md#81-lifts-and-moving-platforms-in-openhero).
+
+Before this, `placeable_loops` drove only closed circular paths. Many SWTOR lifts travel back and forth along open two-point or multi-point `pth.*` paths.
 
 1. Extend `placeable_loops` or add `placeable_platforms` in `crates/swtor_world/src/placeables.rs` to parse open `pth.*` paths with ping-pong timing and dwell pauses at each endpoint.
 2. Drive platform motion and player carry in `crates/openhero/src/area_stream.rs` and `crates/swtor_world/src/collision.rs`.

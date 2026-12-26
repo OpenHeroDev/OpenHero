@@ -445,10 +445,26 @@ A gate's direction comes from the map note that the phase names. Walking toward 
 - In the Hutta palace search, using the chess table, the liquor bottle or the wall panel is a 4-second cast each. The third successful search advances the step.
 - A treasure chest accepts the loot ability's range as well as its own use distance. In a playtest against the emulator, a Sith Warrior tried to open a security chest from 0.26 units away from its center, which is outside the chest's own use distance of 0.2. The emulator then changed its rule so that the loot ability's range applies. This is the emulator's decision, and it has not been compared with retail.
 - NPCs come into view within 9 world units and stay in view out to 13.5 units.
+- **Captured:** 68 lifts and moving platforms in the emulator's recordings all work the same way. Each one's spawner row names a `pth.*` path of the area, and it travels that path without stopping, whether or not anyone uses it.
+- Each path point holds `holdtime`, the seconds the platform waits there, and `speed`. Korriban's lifts have a speed of 0.1. The Sith Academy lift waits 3 seconds at each end and not at all in between.
+- The path record's `pthPathTraversalStyle` is 1 for forward, 2 for backward, 3 for back and forth, 4 for a circuit and 5 for random. Korriban's lifts use 3.
+- `plcPathfindingBehavior` is 1 for none, 2 for a door and 3 for a platform. Its id, `4000000710d3bd72`, has not been checked against our `client.gom`.
 
 The cursor action enum (`40000000437f6433`) counts from 1. Its values are Point 1, Attack 2, Talk 3, Interact 4, Open 5, Revive 6, Loot 7, Cast 8, Vendor 9 and Taxi 10. The cursor state enum (`40000000437f6431`) has Valid 1, OutOfRange 2 and Restricted 3. Both ids are **consistent** with our schema.
 
 The client chooses the hover target in script `d000b159420869f4`, function hash `fafceeff`. It scores every node under the mouse and keeps the best one. Every score is at least 0, so any node under the mouse can become the target. Script `d0007c2fe1c5502d`, function hash `f37aad8c`, runs every frame and picks the cursor. The Talk cursor needs the hovered node to have the conversation component `4000000024fb5ab5` and a conversation name. It also needs no earlier choice of Attack, Loot, Vendor or Interact.
+
+### 8.1 Lifts and moving platforms in OpenHero
+
+OpenHero moves every placeable on an open path that is back and forth or a circuit (`placeable_platforms` in `crates/swtor_story/src/placeables.rs`, and `crates/swtor_world/src/platforms.rs`). None of it has been compared with the retail game. These parts are **estimates**:
+
+- The travel time is the distance divided by the speed of the point being left, in a straight line. The speed is read as area units a second, so 0.1 is 1 meter a second. A point without a speed uses 0.1.
+- A platform keeps its spawner's turn at the first point, and turns from there as the points do.
+- A path whose record gives no style goes back and forth.
+- A one-way or random path leaves its object standing still, because what happens at the end is not known.
+- A fixed model is solid. The models of a `dyn.` record are solid only where `plcPathfindingBehavior` is 3.
+
+The platforms' clock starts when the area loads, and stops during a conversation. A player who leaves the area partway up comes back to the place they left, not to the platform. A platform that a mission hides is still solid.
 
 ## 9. Player systems
 

@@ -14,19 +14,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fmt_swtor::gom::fields::{Fields, Value};
+use fmt_swtor::gom::known::{PathTraversalStyle, PatrolPathRecord};
 use fmt_swtor::gr2;
-use fmt_swtor::math::{Quat, V3};
+use fmt_swtor::math::{Quat, Transform, V3};
 
 use swtor_world::areas::{Placed, read_model};
 use swtor_world::catalog::{
     PrototypeSource, SPAWNER_ROWS, as_text, field, object_field, rows, spawned_records_from,
     spawner_fields_from,
 };
+use swtor_world::platforms::{PlatformPath, Round, Stop};
 use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind, placement_turn};
 
 /// Field ids of `plc.` and `dyn.` records, named as the field census names
 /// them.
 const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
+/// What a placeable is to whoever finds a way past it: none, a door or a
+/// platform (`plcPathfindingBehavior`).
+const PLC_PATHFINDING_BEHAVIOR: u64 = 0x4000_0007_10d3_bd72;
+const PATHFINDING_PLATFORM: i64 = 3;
 const PLC_ALWAYS_VISIBLE: u64 = 0x4000_001c_cb27_1b90;
 const PLC_DESPAWN_ON_USE: u64 = 0x4000_0000_dda7_d057;
 const PLC_DESPAWN_TIME: u64 = 0x4000_0006_b0e1_a6e5;
@@ -393,36 +399,20 @@ pub struct PathLoop {
 /// loop. Tython's Jedi Temple holocrons are such placeables
 /// (`plc.location.tython.elevator.elev_poi04_jedi_temple_*`): the big one
 /// hovers over its pedestal and two small ones circle it, while their
-/// spawners stand inside the pedestal. A lift's path is open, so a lift
-/// stays where it stands.
+/// spawners stand inside the pedestal. A lift's path is open
+/// ([`placeable_platforms`]).
 pub fn placeable_loops(
     source: &dyn PrototypeSource,
     spawners: &[Spawner],
     paths: &[fmt_swtor::area::Path],
 ) -> Vec<([f32; 3], PathLoop)> {
-    let by_name: HashMap<String, &fmt_swtor::area::Path> = paths
-        .iter()
-        .filter(|p| p.circular && p.points.len() >= 2)
-        .map(|p| (p.fqn.to_ascii_lowercase(), p))
-        .collect();
+    let by_name = paths_by_name(paths, true);
     if by_name.is_empty() {
         return vec![];
     }
     let mut out = vec![];
     for spawner in spawners.iter().filter(|s| s.kind == SpawnerKind::Placeable) {
-        let Ok(fields) = spawner_fields_from(source, spawner) else {
-            continue;
-        };
-        let Some(list) = field(&fields, SPAWNER_ROWS) else {
-            continue;
-        };
-        let path = rows(list).into_iter().find_map(|row| {
-            let names = object_field(row, SPAWN_ROW_PATHS)?;
-            rows(names)
-                .into_iter()
-                .filter_map(as_text)
-                .find_map(|name| by_name.get(&name.to_ascii_lowercase()).copied())
-        });
+        let path = spawner_path(source, spawner, &by_name);
         if let Some(path) = path {
             out.push((
                 spawner.position,
@@ -440,6 +430,200 @@ pub fn placeable_loops(
                 },
             ));
         }
+    }
+    out
+}
+
+/// An area's closed or open paths by name. Several paths can share a name.
+fn paths_by_name(
+    paths: &[fmt_swtor::area::Path],
+    circular: bool,
+) -> HashMap<String, Vec<&fmt_swtor::area::Path>> {
+    let mut out: HashMap<String, Vec<&fmt_swtor::area::Path>> = HashMap::new();
+    for path in paths {
+        if path.circular == circular && path.points.len() >= 2 {
+            out.entry(path.fqn.to_ascii_lowercase())
+                .or_default()
+                .push(path);
+        }
+    }
+    out
+}
+
+/// The path a spawner's rows name, of those in `by_name`: the one that comes
+/// nearest to the spawner where several share the name.
+fn spawner_path<'a>(
+    source: &dyn PrototypeSource,
+    spawner: &Spawner,
+    by_name: &HashMap<String, Vec<&'a fmt_swtor::area::Path>>,
+) -> Option<&'a fmt_swtor::area::Path> {
+    let fields = spawner_fields_from(source, spawner).ok()?;
+    let list = field(&fields, SPAWNER_ROWS)?;
+    let named = rows(list).into_iter().find_map(|row| {
+        let names = object_field(row, SPAWN_ROW_PATHS)?;
+        rows(names)
+            .into_iter()
+            .filter_map(as_text)
+            .find_map(|name| by_name.get(&name.to_ascii_lowercase()))
+    })?;
+    let from = V3::from_array(spawner.position);
+    let away = |path: &fmt_swtor::area::Path| {
+        path.points
+            .iter()
+            .map(|pt| (V3::from_array(pt.position) * GR2_TO_METRES - from).length())
+            .fold(f32::INFINITY, f32::min)
+    };
+    named
+        .iter()
+        .copied()
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+}
+
+/// The room name of a lift or moving platform's models
+/// ([`placeable_platforms`]). The fixed collision leaves them out; the ones
+/// that can be stood on are added to it as moving
+/// (`swtor_world::collision::Collision::add_platform`).
+pub const PLATFORM_PLACEABLE_ROOM: &str = "placeables_platform";
+
+/// A placeable that travels an open path: a lift.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Platform {
+    /// Where its spawner stands, in metres, and its turn.
+    pub spawner: Transform,
+    /// Whether its record says it is one to stand on
+    /// (`plcPathfindingBehavior` is Platform).
+    pub to_stand_on: bool,
+    pub path: Arc<PlatformPath>,
+}
+
+/// Placeable spawners whose spawn row names an open path of the area that is
+/// travelled back and forth or as a circuit. Each point gives how long the
+/// platform waits there (`holdtime`, seconds) and how fast it leaves
+/// (`speed`, area units a second). A path whose record cannot be read, or
+/// gives no style, goes back and forth. [verify] A path travelled one way or
+/// at random leaves its placeable where it stands: what it does at the end
+/// is not known.
+pub fn placeable_platforms(
+    source: &dyn PrototypeSource,
+    spawners: &[Spawner],
+    paths: &[fmt_swtor::area::Path],
+) -> Vec<Platform> {
+    let by_name = paths_by_name(paths, false);
+    if by_name.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![];
+    for spawner in spawners.iter().filter(|s| s.kind == SpawnerKind::Placeable) {
+        let Some(path) = spawner_path(source, spawner, &by_name) else {
+            continue;
+        };
+        let style = source
+            .fields_by_name(&path.fqn.to_ascii_lowercase())
+            .ok()
+            .and_then(|f| PatrolPathRecord::from_fields(&f).traversal_style)
+            .map_or(PathTraversalStyle::Patrol, PathTraversalStyle::from_enum);
+        let round = match style {
+            PathTraversalStyle::Patrol => Round::BackAndForth,
+            PathTraversalStyle::Circuit => Round::Circuit,
+            _ => continue,
+        };
+        let stops: Vec<Stop> = path
+            .points
+            .iter()
+            .map(|pt| Stop {
+                at: Transform::new(
+                    V3::from_array(pt.position.map(|x| x * GR2_TO_METRES)),
+                    placement_turn(pt.rotation.map(f32::to_degrees)),
+                ),
+                hold_secs: pt.hold_time_secs().unwrap_or(0.0),
+                speed: pt
+                    .speed()
+                    .map_or(swtor_world::platforms::DEFAULT_SPEED, |s| s * GR2_TO_METRES),
+            })
+            .collect();
+        let Some(path) = PlatformPath::new(&stops, round) else {
+            continue;
+        };
+        let to_stand_on = spawned_records_from(source, spawner)
+            .ok()
+            .and_then(|records| records.into_iter().next())
+            .is_some_and(|(_, record)| {
+                matches!(
+                    field(&record, PLC_PATHFINDING_BEHAVIOR),
+                    Some(Value::Enum(PATHFINDING_PLATFORM) | Value::Int(PATHFINDING_PLATFORM))
+                )
+            });
+        out.push(Platform {
+            spawner: Transform::new(V3::from_array(spawner.position), spawner.rotation),
+            to_stand_on,
+            path: Arc::new(path),
+        });
+    }
+    out
+}
+
+/// One model of a lift or moving platform.
+#[derive(Debug, Clone)]
+pub struct PlatformModel {
+    /// Its index among the placeables' models.
+    pub index: usize,
+    pub path: Arc<PlatformPath>,
+    /// Where the model sits on the platform.
+    pub local: Transform,
+    /// Whether it can be stood on and stops who walks into it.
+    pub solid: bool,
+}
+
+/// Gives the models of every placeable that travels a path its room name,
+/// so that the fixed collision leaves them out, and returns the platforms'.
+/// Giving them again changes nothing.
+///
+/// A platform keeps the turn its spawner has at the first point, and turns
+/// from there as the points do. [verify]
+pub fn mark_moving_models(
+    models: &mut [Placed],
+    placements: &[PlaceablePlacement],
+    loops: &[([f32; 3], PathLoop)],
+    platforms: &[Platform],
+) -> Vec<PlatformModel> {
+    let near = |a: [f32; 3], b: V3| (V3::from_array(a) - b).length() < 0.01;
+    let mut out = vec![];
+    for (index, (model, placement)) in models.iter_mut().zip(placements).enumerate() {
+        if loops
+            .iter()
+            .any(|(spawner, _)| near(model.position, V3::from_array(*spawner)))
+        {
+            model.room = MOVING_PLACEABLE_ROOM.to_string();
+            continue;
+        }
+        let Some(platform) = platforms
+            .iter()
+            .find(|p| near(placement.spawner_position, p.spawner.translation))
+        else {
+            continue;
+        };
+        model.room = PLATFORM_PLACEABLE_ROOM.to_string();
+        let first = platform.path.at(0.0);
+        // The platform's own space at its first point, with the spawner's
+        // turn: the model's place and turn are given in it.
+        let base = platform.spawner.inverse().then(Transform::new(
+            V3::from_array(model.position),
+            placement_turn(model.rotation),
+        ));
+        let turn = Transform::new(
+            V3::ZERO,
+            first.rotation.inverse() * platform.spawner.rotation,
+        );
+        out.push(PlatformModel {
+            index,
+            path: platform.path.clone(),
+            local: turn.then(base),
+            solid: match placement.role {
+                VisualRole::Permanent | VisualRole::ClosedOnly => true,
+                VisualRole::DynamicProp => platform.to_stand_on,
+                VisualRole::OpenOnly => false,
+            },
+        });
     }
     out
 }
@@ -464,12 +648,13 @@ pub const ALT_PLACEABLE_ROOM: &str = "placeables_alt";
 /// Whether walking collides with a placed model. Everything a room file
 /// places collides, a placeable with one fixed model collides, and
 /// toggleable door/barrier leaves collide (so `Collision::set_instance_active`
-/// can enable/disable them as doors open and close). Non-blocking dynamic
+/// can enable/disable them as doors open and close). Lifts and moving
+/// platforms are collided with where they are now, not here. Non-blocking dynamic
 /// props, moving path placeables, and open-state alternate meshes do not.
 pub fn blocks_walking(placed: &Placed) -> bool {
     !matches!(
         placed.room.as_str(),
-        PLACEABLE_ROOM | MOVING_PLACEABLE_ROOM | ALT_PLACEABLE_ROOM
+        PLACEABLE_ROOM | MOVING_PLACEABLE_ROOM | PLATFORM_PLACEABLE_ROOM | ALT_PLACEABLE_ROOM
     )
 }
 
@@ -1377,6 +1562,171 @@ mod tests {
                 .map(|(id, value)| Field { id, kind: 0, value })
                 .collect(),
         )
+    }
+
+    struct Records(HashMap<String, Fields>);
+
+    impl PrototypeSource for Records {
+        fn fields_by_name(&self, name: &str) -> Result<Fields, String> {
+            self.0.get(name).cloned().ok_or_else(|| name.to_string())
+        }
+        fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
+            Err(format!("{id:#x}"))
+        }
+    }
+
+    fn record(fields: Vec<(u64, Value)>) -> Fields {
+        let Value::Object(fields) = object(fields) else {
+            unreachable!()
+        };
+        Fields {
+            class: 0,
+            header_ids: vec![],
+            fields,
+        }
+    }
+
+    /// A lift's records: its path's style, and whether it is to stand on.
+    fn lift_records(style: Option<i64>, platform: bool) -> Records {
+        use swtor_world::catalog::SPAWNED_FQN;
+        let row = object(vec![
+            (
+                SPAWN_ROW_PATHS,
+                Value::List(vec![Value::Str("pth.lift".into())]),
+            ),
+            (SPAWNED_FQN, Value::Str("plc.lift".into())),
+        ]);
+        let style = style.map(|s| (fmt_swtor::gom::known::PTH_TRAVERSAL_STYLE, Value::Enum(s)));
+        let behavior = (PLC_PATHFINDING_BEHAVIOR, Value::Enum(3));
+        Records(HashMap::from([
+            (
+                "spn.lift".to_string(),
+                record(vec![(SPAWNER_ROWS, Value::List(vec![row]))]),
+            ),
+            ("pth.lift".to_string(), record(style.into_iter().collect())),
+            (
+                "plc.lift".to_string(),
+                record(platform.then_some(behavior).into_iter().collect()),
+            ),
+        ]))
+    }
+
+    fn lift_path(x: f32, circular: bool) -> fmt_swtor::area::Path {
+        let point = |id: u32, y: f32, properties: &str| fmt_swtor::area::PathPoint {
+            id: id.into(),
+            position: [x, y, 0.0],
+            rotation: [0.0; 3],
+            properties: properties.into(),
+        };
+        fmt_swtor::area::Path {
+            id: 1,
+            name: "lift".into(),
+            fqn: "pth.Lift".into(),
+            color: [1.0; 4],
+            circular,
+            smooth: false,
+            points: vec![
+                point(1, 0.0, "holdtime=3;speed=0.1;"),
+                point(2, 2.0, "holdtime=3;speed=0.1;"),
+            ],
+        }
+    }
+
+    fn lift_spawner(at: [f32; 3], yaw: f32) -> Spawner {
+        Spawner {
+            name: "lift".into(),
+            path: String::new(),
+            fqn: "spn.lift".into(),
+            kind: SpawnerKind::Placeable,
+            encounter: None,
+            encounter_instance: None,
+            position: at,
+            rotation: placement_turn([0.0, yaw, 0.0]),
+        }
+    }
+
+    #[test]
+    fn a_lift_takes_the_nearest_path_of_its_name_with_its_waits_and_speed() {
+        let source = lift_records(Some(3), true);
+        let paths = [lift_path(50.0, false), lift_path(1.0, false)];
+        let lifts = placeable_platforms(&source, &[lift_spawner([10.0, 0.0, 0.0], 0.0)], &paths);
+        assert_eq!(lifts.len(), 1);
+        assert!(lifts[0].to_stand_on);
+        // 20 m at 1 m/s each way, and two waits of 3 s.
+        assert!((lifts[0].path.round_secs() - 46.0).abs() < 1e-3);
+        let at = lifts[0].path.at(13.0).translation;
+        assert!((at - V3::new(10.0, 10.0, 0.0)).length() < 1e-3);
+        assert!(
+            placeable_loops(&source, &[lift_spawner([10.0, 0.0, 0.0], 0.0)], &paths).is_empty()
+        );
+    }
+
+    #[test]
+    fn only_open_paths_that_come_back_make_a_platform() {
+        let spawners = [lift_spawner([10.0, 0.0, 0.0], 0.0)];
+        let count = |style, circular| {
+            let source = lift_records(style, false);
+            placeable_platforms(&source, &spawners, &[lift_path(1.0, circular)]).len()
+        };
+        assert_eq!(count(None, false), 1);
+        assert_eq!(count(Some(3), false), 1);
+        assert_eq!(count(Some(4), false), 1);
+        assert_eq!(count(Some(1), false), 0);
+        assert_eq!(count(Some(5), false), 0);
+        assert_eq!(count(Some(3), true), 0);
+    }
+
+    #[test]
+    fn a_platforms_models_keep_their_place_on_it() {
+        let source = lift_records(Some(3), true);
+        let spawner = lift_spawner([10.0, 0.0, 0.0], 90.0);
+        let lifts = placeable_platforms(&source, &[spawner], &[lift_path(1.0, false)]);
+        let model = Arc::new(gr2::Model {
+            kind: gr2::Kind::Model,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        });
+        let placed = |x: f32| Placed {
+            room: PLACEABLE_ROOM.into(),
+            path: "/art/lift.gr2".into(),
+            position: [x, 1.0, 0.0],
+            scale: [1.0; 3],
+            rotation: [0.0, 90.0, 0.0],
+            model: model.clone(),
+            tint: None,
+            env_blend: None,
+        };
+        let placement = |x: f32, role| PlaceablePlacement {
+            record: "plc.lift".into(),
+            spawner_position: [x, 0.0, 0.0],
+            role,
+            initial_closed: false,
+            initial_locked: false,
+        };
+        // A deck 2 m beside its spawner, its open-state twin, and a crate
+        // of another spawner.
+        let mut models = [placed(12.0), placed(12.0), placed(12.0)];
+        let placements = [
+            placement(10.0, VisualRole::DynamicProp),
+            placement(10.0, VisualRole::OpenOnly),
+            placement(11.0, VisualRole::Permanent),
+        ];
+        for _ in 0..2 {
+            let made = mark_moving_models(&mut models, &placements, &[], &lifts);
+            assert_eq!(made.len(), 2);
+            assert!(made[0].solid && !made[1].solid);
+            let up = made[0].path.at(23.0).then(made[0].local);
+            assert!((up.translation - V3::new(12.0, 21.0, 0.0)).length() < 1e-3);
+            assert!(
+                up.rotation
+                    .same_turn(placement_turn([0.0, 90.0, 0.0]), 1e-4)
+            );
+        }
+        assert!(!blocks_walking(&models[0]) && !blocks_walking(&models[1]));
+        assert_eq!(models[2].room, PLACEABLE_ROOM);
     }
 
     #[test]

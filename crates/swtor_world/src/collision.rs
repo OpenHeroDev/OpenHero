@@ -18,11 +18,13 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fmt_swtor::gr2;
-use fmt_swtor::math::{Quat, V3};
+use fmt_swtor::math::{Quat, Transform, V3};
 
 use crate::areas::Placed;
+use crate::platforms::PlatformPath;
 use crate::spawners::{GR2_TO_METRES, placement_turn};
 
 /// A triangle in metres.
@@ -418,6 +420,81 @@ struct PlacedCollider {
     ignore_camera: bool,
 }
 
+impl PlacedCollider {
+    /// Visits every triangle of `model`, placed as this places it, whose
+    /// bounds overlap `query`. `false` when `visit` stopped it.
+    fn visit(
+        &self,
+        model: &ModelBvh,
+        query: &Aabb3,
+        visit: &mut impl FnMut(Solid) -> bool,
+    ) -> bool {
+        if !self.bounds.overlaps(query) {
+            return true;
+        }
+        // Clip query to the instance's finite world bounds before
+        // inverse-transforming so queries with `-inf` Y stay finite,
+        // and pad slightly so large world-space origins (e.g. 700..5000 m)
+        // cannot round flat local triangles outside `local_query`.
+        let clipped = query.intersect(&self.bounds);
+        let mut local_query = clipped.inverse_transform(self.origin, self.inv_turn, self.inv_scale);
+        let pad = V3::new(1e-3, 1e-3, 1e-3);
+        local_query.min = local_query.min - pad;
+        local_query.max = local_query.max + pad;
+        model.bvh.visit_aabb(&local_query, |tri_idx| {
+            let local_tri = model.tris[tri_idx];
+            if !Aabb3::from_triangle(&local_tri).overlaps(&local_query) {
+                return true;
+            }
+            let world_tri = local_tri.placed(self.origin, self.turn, self.scale);
+            let Some(solid) = Solid::new(world_tri) else {
+                return true;
+            };
+            if Aabb3::from_min_max(solid.min, solid.max).overlaps(query) {
+                visit(solid)
+            } else {
+                true
+            }
+        })
+    }
+}
+
+/// A lift or moving platform. Its place comes from [`Collision`]'s platform
+/// clock, so moving it changes nothing here and copies nothing.
+#[derive(Clone, Debug)]
+struct MovingCollider {
+    model: Arc<ModelBvh>,
+    path: Arc<PlatformPath>,
+    /// Where the model sits on the platform.
+    local: Transform,
+    scale: V3,
+    /// Everything the model can touch on its whole round.
+    reach: Aabb3,
+}
+
+impl MovingCollider {
+    /// The model as a placed one, where the platform is at `secs`.
+    fn placed(&self, secs: f64) -> PlacedCollider {
+        let at = self.path.at(secs).then(self.local);
+        let scale = self.scale;
+        PlacedCollider {
+            bounds: self
+                .model
+                .bounds
+                .transform(at.translation, at.rotation, scale),
+            model_idx: 0,
+            source_idx: 0,
+            origin: at.translation,
+            turn: at.rotation,
+            inv_turn: at.rotation.inverse(),
+            scale,
+            inv_scale: V3::new(1.0 / scale.x, 1.0 / scale.y, 1.0 / scale.z),
+            active: true,
+            ignore_camera: false,
+        }
+    }
+}
+
 /// The side of one cell of [`Collision`]'s 2D terrain tile grid, in metres.
 const TERRAIN_CELL: f32 = 64.0;
 
@@ -567,6 +644,8 @@ pub enum Surface {
     /// A raw triangle that belongs to no placed model.
     Fixed,
     Placed(u32),
+    /// A lift or moving platform, by its order in [`Collision::add_platform`].
+    Moving(u32),
 }
 
 /// Where a line met a surface, from [`Collision::segment_hit`].
@@ -600,11 +679,132 @@ pub struct Collision {
     total_instance_tris: usize,
     terrain: Vec<HeightTile>,
     terrain_cells: HashMap<(i32, i32), Vec<u32>>,
+    platforms: Vec<MovingCollider>,
+    /// Seconds the platforms have run, as `f64` bits. It is shared by every
+    /// copy of this collision and set without a lock or a copy.
+    platform_clock: Arc<AtomicU64>,
 }
 
 impl Collision {
     pub fn is_empty(&self) -> bool {
-        self.solids.is_empty() && self.instances.is_empty() && self.terrain.is_empty()
+        self.solids.is_empty()
+            && self.instances.is_empty()
+            && self.terrain.is_empty()
+            && self.platforms.is_empty()
+    }
+
+    /// Adds a lift or moving platform: a model's own triangles, where the
+    /// model sits on the platform, and the way the platform goes.
+    pub fn add_platform(
+        &mut self,
+        triangles: Vec<Triangle>,
+        path: Arc<PlatformPath>,
+        local: Transform,
+        scale: V3,
+    ) {
+        if scale.x.abs() < 1e-6 || scale.y.abs() < 1e-6 || scale.z.abs() < 1e-6 {
+            return;
+        }
+        let Some(model) = ModelBvh::build(triangles) else {
+            return;
+        };
+        // The platform may turn on its way, so a stop's box is as wide as
+        // the model's farthest corner from the platform's middle.
+        let on_platform = model
+            .bounds
+            .transform(local.translation, local.rotation, scale);
+        let far = greatest(-on_platform.min, on_platform.max).length();
+        let far = V3::new(far, far, far);
+        let reach = path.stops().fold(Aabb3::EMPTY, |all, stop| {
+            all.union(&Aabb3::from_min_max(
+                stop.translation - far,
+                stop.translation + far,
+            ))
+        });
+        self.platforms.push(MovingCollider {
+            model: Arc::new(model),
+            path,
+            local,
+            scale,
+            reach,
+        });
+    }
+
+    /// Whether anything here moves.
+    pub fn has_platforms(&self) -> bool {
+        !self.platforms.is_empty()
+    }
+
+    /// Seconds the platforms have run.
+    pub fn platform_secs(&self) -> f64 {
+        f64::from_bits(self.platform_clock.load(Ordering::Relaxed))
+    }
+
+    /// Puts every platform where it is after `secs`. What stands on one is
+    /// moved by [`Self::ride_platform`].
+    pub fn set_platform_secs(&self, secs: f64) {
+        self.platform_clock.store(secs.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The platform a grounded capsule stands on now. One that overlaps both
+    /// a platform and a fixed floor stands on whichever is nearer under its
+    /// middle, and on the platform where both are there.
+    pub fn platform_under(&self, motion: &Motion) -> Option<u32> {
+        if !motion.grounded || self.platforms.is_empty() {
+            return None;
+        }
+        let feet = motion.feet;
+        let near = V3::new(RIDE_REACH, RIDE_HEIGHT, RIDE_REACH);
+        let query = Aabb3::from_min_max(feet - near, feet + near);
+        if !self.platforms.iter().any(|p| p.reach.overlaps(&query)) {
+            return None;
+        }
+        let mut fixed = f32::INFINITY;
+        let mut moving: Option<(f32, u32)> = None;
+        self.visit_tagged_solids(&query, false, &mut |solid, surface| {
+            if solid.upright() >= 0.45
+                && let Some((y, across)) = solid.tri.over(feet)
+                && across <= RIDE_REACH
+                && (y - feet.y).abs() <= RIDE_HEIGHT
+            {
+                match surface {
+                    Surface::Moving(i) => {
+                        if moving.is_none_or(|(best, _)| across < best) {
+                            moving = Some((across, i));
+                        }
+                    }
+                    _ => fixed = fixed.min(across),
+                }
+            }
+            true
+        });
+        if let Some((y, _)) = self.terrain_height_at(feet)
+            && (y - feet.y).abs() <= RIDE_HEIGHT
+        {
+            fixed = 0.0;
+        }
+        moving
+            .filter(|&(across, _)| across <= fixed + 1e-3)
+            .map(|(_, i)| i)
+    }
+
+    /// Where platform `index` carries `point` between two times of the clock.
+    pub fn ride_platform(&self, index: u32, point: V3, from_secs: f64, to_secs: f64) -> V3 {
+        self.platforms
+            .get(index as usize)
+            .map_or(point, |p| p.path.carry(point, from_secs, to_secs))
+    }
+
+    /// How fast the platform under a grounded capsule moves it, in metres a
+    /// second: what a jump off it starts with.
+    pub fn platform_velocity(&self, motion: &Motion) -> V3 {
+        const BACK: f64 = 0.02;
+        let Some(index) = self.platform_under(motion) else {
+            return V3::ZERO;
+        };
+        let now = self.platform_secs();
+        let was = self.ride_platform(index, motion.feet, now, now - BACK);
+        (motion.feet - was) * (1.0 / BACK as f32)
     }
 
     pub fn len(&self) -> usize {
@@ -697,21 +897,20 @@ impl Collision {
         self.visit_tagged_solids(query, for_camera, &mut |s, _| visit(s))
     }
 
-    /// [`Self::visit_solids_filtered`], also telling which placed model each
-    /// triangle belongs to (its index in `instances`), or `None` for a raw
-    /// triangle.
+    /// [`Self::visit_solids_filtered`], also telling which surface each
+    /// triangle belongs to.
     #[inline]
     fn visit_tagged_solids(
         &self,
         query: &Aabb3,
         for_camera: bool,
-        visit: &mut impl FnMut(Solid, Option<u32>) -> bool,
+        visit: &mut impl FnMut(Solid, Surface) -> bool,
     ) -> bool {
         if !self.solids.is_empty()
             && !self.solid_bvh.visit_aabb(query, |i| {
                 let s = self.solids[i];
                 if Aabb3::from_min_max(s.min, s.max).overlaps(query) {
-                    visit(s, None)
+                    visit(s, Surface::Fixed)
                 } else {
                     true
                 }
@@ -719,42 +918,33 @@ impl Collision {
         {
             return false;
         }
-        if !self.instances.is_empty() {
-            return self.instance_bvh.visit_aabb(query, |inst_idx| {
+        if !self.instances.is_empty()
+            && !self.instance_bvh.visit_aabb(query, |inst_idx| {
                 let inst = &self.instances[inst_idx];
-                if !inst.active
-                    || (for_camera && inst.ignore_camera)
-                    || !inst.bounds.overlaps(query)
-                {
+                if !inst.active || (for_camera && inst.ignore_camera) {
                     return true;
                 }
-                // Clip query to the instance's finite world bounds before
-                // inverse-transforming so queries with `-inf` Y stay finite,
-                // and pad slightly so large world-space origins (e.g. 700..5000 m)
-                // cannot round flat local triangles outside `local_query`.
-                let clipped = query.intersect(&inst.bounds);
-                let mut local_query =
-                    clipped.inverse_transform(inst.origin, inst.inv_turn, inst.inv_scale);
-                let pad = V3::new(1e-3, 1e-3, 1e-3);
-                local_query.min = local_query.min - pad;
-                local_query.max = local_query.max + pad;
                 let model = &self.models[inst.model_idx as usize];
-                model.bvh.visit_aabb(&local_query, |tri_idx| {
-                    let local_tri = model.tris[tri_idx];
-                    if !Aabb3::from_triangle(&local_tri).overlaps(&local_query) {
-                        return true;
-                    }
-                    let world_tri = local_tri.placed(inst.origin, inst.turn, inst.scale);
-                    let Some(solid) = Solid::new(world_tri) else {
-                        return true;
-                    };
-                    if Aabb3::from_min_max(solid.min, solid.max).overlaps(query) {
-                        visit(solid, Some(inst_idx as u32))
-                    } else {
-                        true
-                    }
+                inst.visit(model, query, &mut |s| {
+                    visit(s, Surface::Placed(inst_idx as u32))
                 })
-            });
+            })
+        {
+            return false;
+        }
+        if self.platforms.iter().any(|p| p.reach.overlaps(query)) {
+            let now = self.platform_secs();
+            for (i, platform) in self.platforms.iter().enumerate() {
+                if platform.reach.overlaps(query)
+                    && !platform
+                        .placed(now)
+                        .visit(&platform.model, query, &mut |s| {
+                            visit(s, Surface::Moving(i as u32))
+                        })
+                {
+                    return false;
+                }
+            }
         }
         true
     }
@@ -908,6 +1098,8 @@ impl Collision {
             total_instance_tris,
             terrain: Vec::new(),
             terrain_cells: HashMap::default(),
+            platforms: Vec::new(),
+            platform_clock: Default::default(),
         }
     }
 
@@ -1223,7 +1415,7 @@ impl Collision {
         let dir = span * (1.0 / length);
         let query = Aabb3::from_min_max(least(from, to), greatest(from, to));
         let mut best: Option<SurfaceHit> = None;
-        self.visit_tagged_solids(&query, false, &mut |s, placed| {
+        self.visit_tagged_solids(&query, false, &mut |s, surface| {
             if let Some(t) = ray_triangle(from, dir, &s.tri)
                 && t <= length
                 && best.is_none_or(|b| t < b.distance)
@@ -1237,7 +1429,7 @@ impl Collision {
                         normal
                     },
                     distance: t,
-                    surface: placed.map_or(Surface::Fixed, Surface::Placed),
+                    surface,
                 });
             }
             true
@@ -1309,11 +1501,14 @@ impl Collision {
     }
 
     /// Visits every solid triangle whose bounds overlap the box from `low`
-    /// to `high`, with the surface it belongs to. Terrain is not visited.
+    /// to `high`, with the surface it belongs to. Terrain is not visited, nor
+    /// are moving platforms: a mark laid on one would stay behind.
     pub fn visit_surfaces(&self, low: V3, high: V3, mut visit: impl FnMut(Triangle, Surface)) {
         let query = Aabb3::from_min_max(low, high);
-        self.visit_tagged_solids(&query, false, &mut |s, placed| {
-            visit(s.tri, placed.map_or(Surface::Fixed, Surface::Placed));
+        self.visit_tagged_solids(&query, false, &mut |s, surface| {
+            if !matches!(surface, Surface::Moving(_)) {
+                visit(s.tri, surface);
+            }
             true
         });
     }
@@ -1323,6 +1518,7 @@ impl Collision {
         match surface {
             Surface::Terrain | Surface::Fixed => true,
             Surface::Placed(i) => self.instances.get(i as usize).is_some_and(|p| p.active),
+            Surface::Moving(i) => (i as usize) < self.platforms.len(),
         }
     }
 
@@ -1887,6 +2083,10 @@ const UNDER_TERRAIN: f32 = 0.5;
 
 /// Clearance under the feet still counted as standing on the floor.
 const LIP: f32 = 0.01;
+/// How near a platform's surface the feet must be to ride it, in metres.
+const RIDE_HEIGHT: f32 = 0.05;
+/// How far from the feet's middle, across, a platform still carries.
+const RIDE_REACH: f32 = 0.35;
 /// A spawn point with a floor this far below it, or less, stands as it is.
 const SPAWN_FLOOR_BELOW: f32 = 3.0;
 /// How far above a spawn point with no floor under it the nearest floor is
@@ -2063,6 +2263,7 @@ fn barycentric(p: V3, a: V3, b: V3, c: V3) -> Option<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::Round;
 
     /// A floor of two triangles at `y`, `half` metres each way.
     fn floor(y: f32, half: f32) -> Vec<Triangle> {
@@ -2103,6 +2304,135 @@ mod tests {
         assert_eq!(from_model(&model).len(), 2);
         let passable: std::collections::HashSet<String> = ["portal".to_string()].into();
         assert_eq!(from_model_skipping(&model, &passable).len(), 1);
+    }
+
+    /// A 4 m square lift that waits 3 s at y = 0 and 3 s at y = 10, at 2 m/s,
+    /// over a fixed floor at 0 with a landing at z > 2, y = 10.
+    fn lift_shaft() -> Collision {
+        use crate::platforms::Stop;
+        let stop = |y: f32| Stop {
+            at: Transform::new(V3::new(0.0, y, 0.0), Quat::IDENTITY),
+            hold_secs: 3.0,
+            speed: 2.0,
+        };
+        let path = PlatformPath::new(&[stop(0.0), stop(10.0)], Round::BackAndForth).unwrap();
+        let mut c = Collision::from_triangles(floor(0.0, 20.0));
+        c.add_placed(
+            &floor(0.0, 2.0),
+            V3::new(0.0, 10.0, 4.0),
+            Quat::IDENTITY,
+            V3::new(1.0, 1.0, 1.0),
+        );
+        c.add_platform(
+            floor(0.0, 2.0),
+            Arc::new(path),
+            Transform::IDENTITY,
+            V3::new(1.0, 1.0, 1.0),
+        );
+        c
+    }
+
+    /// One frame: the lift moves with what stands on it, then the body steps.
+    fn ride(c: &Collision, m: &mut Motion, step: V3) {
+        let dt = 1.0 / 60.0;
+        let (was, now) = (c.platform_secs(), c.platform_secs() + f64::from(dt));
+        if let Some(i) = c.platform_under(m) {
+            m.feet = c.ride_platform(i, m.feet, was, now);
+        }
+        c.set_platform_secs(now);
+        c.step(&Body::default(), m, step, dt);
+    }
+
+    #[test]
+    fn a_lift_carries_whoever_stands_on_it_up_and_down() {
+        let c = lift_shaft();
+        let mut m = Motion {
+            grounded: true,
+            ..Motion::default()
+        };
+        let mut beside = Motion {
+            feet: V3::new(6.0, 0.0, 0.0),
+            grounded: true,
+            ..Motion::default()
+        };
+        // Up (3 to 8 s), the wait (to 11 s), and down (to 16 s).
+        while c.platform_secs() < 20.0 {
+            ride(&c, &mut m, V3::ZERO);
+            let lift = c.platforms[0].path.at(c.platform_secs()).translation.y;
+            assert!(m.grounded, "fell at {} s", c.platform_secs());
+            assert!(
+                (m.feet.y - lift).abs() < 0.02,
+                "{} on {lift} at {} s",
+                m.feet.y,
+                c.platform_secs()
+            );
+            c.step(&Body::default(), &mut beside, V3::ZERO, 1.0 / 60.0);
+            assert_eq!(beside.feet.y, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_rider_walks_off_at_the_top() {
+        let c = lift_shaft();
+        let mut m = Motion {
+            grounded: true,
+            ..Motion::default()
+        };
+        while c.platform_secs() < 8.5 {
+            ride(&c, &mut m, V3::ZERO);
+        }
+        for _ in 0..60 {
+            ride(&c, &mut m, V3::new(0.0, 0.0, 0.06));
+        }
+        // The lift leaves without them.
+        while c.platform_secs() < 13.0 {
+            ride(&c, &mut m, V3::ZERO);
+        }
+        assert!((m.feet.y - 10.0).abs() < 0.02, "at {}", m.feet.y);
+        assert_eq!(c.platform_under(&m), None);
+    }
+
+    #[test]
+    fn a_jump_on_a_lift_lands_on_it() {
+        for start in [4.0, 12.0] {
+            let c = lift_shaft();
+            c.set_platform_secs(start);
+            let mut m = Motion {
+                feet: c.platforms[0].path.at(start).translation,
+                grounded: true,
+                ..Motion::default()
+            };
+            assert!((c.platform_velocity(&m).y.abs() - 2.0).abs() < 0.05);
+            m.velocity_y = Body::default().jump;
+            m.grounded = false;
+            let mut left = false;
+            for _ in 0..90 {
+                ride(&c, &mut m, V3::ZERO);
+                left |= !m.grounded;
+            }
+            let lift = c.platforms[0].path.at(c.platform_secs()).translation.y;
+            assert!(left && m.grounded, "jumped at {start} s");
+            assert!((m.feet.y - lift).abs() < 0.02, "{} on {lift}", m.feet.y);
+        }
+    }
+
+    #[test]
+    fn moving_a_platform_copies_nothing_and_moves_it_in_every_copy() {
+        let c = Arc::new(lift_shaft());
+        let weak = Arc::downgrade(&c);
+        let copy = Collision::clone(&c);
+        c.set_platform_secs(8.0);
+        assert!(weak.upgrade().is_some_and(|w| Arc::ptr_eq(&w, &c)));
+        assert_eq!(copy.platform_secs(), 8.0);
+        assert!(Arc::ptr_eq(&copy.platforms[0].model, &c.platforms[0].model));
+        // The lift is up in both: a line down the shaft meets it at the top.
+        for c in [&*c, &copy] {
+            let hit = c
+                .segment_hit(V3::new(0.5, 12.0, 0.0), V3::new(0.5, 8.0, 0.0))
+                .unwrap();
+            assert_eq!(hit.surface, Surface::Moving(0));
+            assert!((hit.point.y - 10.0).abs() < 1e-3);
+        }
     }
 
     #[test]

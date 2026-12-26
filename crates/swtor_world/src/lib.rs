@@ -30,6 +30,7 @@ pub mod names;
 pub mod occlusion;
 pub mod palette;
 pub mod pcs;
+pub mod platforms;
 pub mod preset;
 pub mod rest;
 pub mod retarget;

@@ -833,7 +833,7 @@ fn main() {
         (
             update_terrain_lod,
             grass::stream,
-            move_on_paths,
+            (move_on_paths, move_platforms),
             step_npc_patrols,
             stream_area_npcs,
             pop::update_sim_pop,
