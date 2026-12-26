@@ -60,6 +60,9 @@ pub fn find(id: &str) -> Option<&'static Finish> {
 const METAL_DIFFUSE: f32 = 0.5;
 /// Added to a painted metal's own colour for its gloss map.
 const METAL_GLOSS: f32 = 0.1;
+/// How strong every surface's shine is, out of the full strength that looks
+/// like polished metal: a little worn suits the game's own hilts better.
+const SHINE: f32 = 0.8;
 /// The converter's average roughness: a part's wear is what differs from it.
 const PLAIN_ROUGH: f32 = 0.42;
 
@@ -119,7 +122,7 @@ pub fn paint(model: &Model, mask: &Picture, main: &Finish, accent: &Finish) -> P
             let keep = 1.0 - cover * metal * (1.0 - METAL_DIFFUSE);
             for c in colour {
                 diffuse.push(byte(c * keep));
-                gloss.push(byte(mix(power * 0.2, c + METAL_GLOSS, metal)));
+                gloss.push(byte(SHINE * mix(power * 0.2, c + METAL_GLOSS, metal)));
             }
             diffuse.push(255);
             gloss.push(byte(power));
