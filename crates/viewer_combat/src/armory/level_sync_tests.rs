@@ -1,0 +1,275 @@
+//! Level sync from area to area, through the systems the game runs: [`arm`]
+//! as each area loads and [`follow_player_level`] while it is played. The
+//! install is an empty folder and the tables are made up.
+
+use super::*;
+use bevy::ecs::system::RunSystemOnce;
+use fmt_swtor::gom::known::{self, ItemGrade};
+use std::sync::Arc;
+
+/// Areas without a limit and with one of level 10.
+const HOME: &str = "1";
+const STARTER_PLANET: &str = "2";
+const LIMIT: u8 = 10;
+
+/// Premium items rate four times their level, and a rating buys as many
+/// points of a stat as its own number.
+fn tables() -> swtor_combat_data::combat::Tables {
+    let area = |id, level_sync| known::AreaInfo {
+        name: String::new(),
+        id: Some(id),
+        level_sync,
+    };
+    swtor_combat_data::combat::Tables {
+        rating: known::RatingTable {
+            steps: (1..=400)
+                .map(|rating| known::RatingStep {
+                    stat: rating as f32,
+                    ..Default::default()
+                })
+                .collect(),
+        },
+        item_ratings: known::ItemRatings {
+            by_level: (1..=80).map(|level| ((level, 3), level * 4)).collect(),
+            to_level: (1..=80).map(|level| ((3, level * 4), level)).collect(),
+        },
+        armor: known::ArmorTable {
+            by_weight: vec![(
+                known::ARMOR_LIGHT,
+                vec![(
+                    3,
+                    (1..=80)
+                        .map(|level| (level, vec![(7, level * 10)]))
+                        .collect(),
+                )],
+            )],
+        },
+        areas: known::AreaInfos {
+            areas: vec![area(1, None), area(2, Some(LIMIT))],
+        },
+        ..Default::default()
+    }
+}
+
+/// A premium chest piece of an item level.
+fn chest(level: i64) -> PlayerGear {
+    PlayerGear {
+        parts: vec![WornPart {
+            grade: ItemGrade {
+                quality: 3,
+                item_level: level,
+                rating: Some(level * 4),
+            },
+            // Endurance, Critical.
+            stats: vec![(5, level as f32 * 4.0), (156, level as f32 * 4.0)],
+            armour: Some((known::ARMOR_LIGHT, 7)),
+        }],
+        armor_rating: level as u32 * 10,
+    }
+}
+
+/// The player's numbers that level sync changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Numbers {
+    max_hp: i64,
+    crit: i64,
+    armour_rating: i64,
+}
+
+struct Run {
+    app: App,
+    /// The gear is kept in a static, so one test has it at a time.
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Run {
+    /// A saved character of `level` in `gear`, loaded into `area`.
+    fn load(level: u8, gear: PlayerGear, area: &str) -> Run {
+        let turn = GEAR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        *PLAYER_GEAR.lock().unwrap() = Some(gear);
+        *PLAYER_WEAPON.lock().unwrap() = None;
+        set_equipped_mainhand_record(None);
+
+        let dir = std::env::temp_dir().join("openhero_level_sync_test");
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&dir).expect("empty test install"));
+        let mut game = crate::new_game(false);
+        game.player_level = level;
+
+        let loadout = game.menu.gameplay.loadout;
+        let discipline = game.menu.gameplay.discipline_key().to_string();
+        let class = kit_of(input::options::loadouts()[loadout].0, &discipline);
+        // One kit does for every level: these tests are about the sheet.
+        let kit = Arc::new(swtor_combat_data::arsenal::Kit {
+            bar: vec![play::rotation::ability("Strike")],
+            ..Default::default()
+        });
+        let utilities = game.menu.gameplay.utilities;
+        let kits = (1..=80)
+            .flat_map(|own| [(own, own), (own, own.min(LIMIT))])
+            .map(|levels| {
+                let key = (class.advanced, discipline.clone(), levels, utilities, None);
+                (key, kit.clone())
+            })
+            .collect();
+        let armory = Armory {
+            player: std::sync::Mutex::new(kits),
+            foes: Default::default(),
+            practice: Default::default(),
+            tables: tables(),
+            keys: Default::default(),
+            actions: None,
+            catalog: Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install)),
+            factions: Default::default(),
+            area_enemies: Default::default(),
+            encounter_delays: Default::default(),
+            encounter_music: Default::default(),
+            attitudes: Default::default(),
+        };
+        let mut app = App::new();
+        app.insert_resource(game)
+            .insert_resource(viewer::SharedInstall(install.clone()))
+            .insert_resource(ArmReady(std::sync::Mutex::new(Some(ArmPrep {
+                armory,
+                armed_count: 1,
+                enemies: Default::default(),
+                sounds: Default::default(),
+                log: vec![],
+                marks: String::new(),
+                started: std::time::Instant::now(),
+                install,
+                loadout,
+                discipline,
+            }))));
+        let mut run = Run { app, _turn: turn };
+        run.travel(area);
+        run
+    }
+
+    fn travel(&mut self, id: &str) {
+        self.app.insert_resource(viewer::AreaPlay {
+            id: id.into(),
+            area: fmt_swtor::area::Area {
+                rooms: vec![],
+                assets: vec![],
+                paths: vec![],
+                name: String::new(),
+                id: id.parse().unwrap(),
+            },
+        });
+        self.app.world_mut().run_system_once(arm).unwrap();
+        self.play();
+    }
+
+    /// One frame in the area.
+    fn play(&mut self) {
+        let world = self.app.world_mut();
+        world.run_system_once(follow_player_level).unwrap();
+    }
+
+    fn level_up(&mut self) {
+        self.app.world_mut().resource_mut::<Game>().player_level += 1;
+        self.play();
+    }
+
+    /// Puts on `gear`, as the panel sync does when the inventory changed.
+    fn wear(&mut self, gear: PlayerGear) {
+        self.app
+            .world_mut()
+            .resource_scope(|world, mut game: Mut<Game>| {
+                let level = game.stats_level;
+                sync_player_gear(&mut game, world.resource::<Armory>(), gear, level);
+            });
+        self.play();
+    }
+
+    /// The level fought at, and the numbers there.
+    fn now(&self) -> (u8, Numbers) {
+        let game = self.app.world().resource::<Game>();
+        let me = game.world.unit(PLAYER).unwrap();
+        let numbers = Numbers {
+            max_hp: me.max_hp,
+            crit: i64::from(me.stats.crit),
+            armour_rating: me.armour_rating,
+        };
+        (game.stats_level, numbers)
+    }
+}
+
+/// The numbers of a character of `level` in `gear` where nothing holds them.
+fn unsynced(level: u8, gear: PlayerGear) -> Numbers {
+    let (at, numbers) = Run::load(level, gear, HOME).now();
+    assert_eq!(at, level);
+    numbers
+}
+
+#[test]
+fn a_limited_area_holds_a_character_down_until_they_leave() {
+    let own = unsynced(80, chest(80));
+    let held = unsynced(LIMIT, chest(10));
+    assert!(own.max_hp > held.max_hp && own.crit != held.crit);
+
+    let mut run = Run::load(80, chest(80), HOME);
+    run.travel(STARTER_PLANET);
+    assert_eq!(run.now(), (LIMIT, held), "as a level 10 in level 10 gear");
+    run.travel(HOME);
+    assert_eq!(run.now(), (80, own), "their own numbers again");
+}
+
+#[test]
+fn a_save_in_a_limited_area_loads_held_down() {
+    let own = unsynced(80, chest(80));
+    let held = unsynced(LIMIT, chest(10));
+    let mut run = Run::load(80, chest(80), STARTER_PLANET);
+    assert_eq!(run.now(), (LIMIT, held));
+    run.travel(HOME);
+    assert_eq!(run.now(), (80, own));
+}
+
+#[test]
+fn gear_changed_while_held_down_is_held_down_too() {
+    let mut run = Run::load(80, chest(5), STARTER_PLANET);
+    let weak = run.now();
+    run.wear(chest(80));
+    let strong = run.now();
+    assert!(strong.1.max_hp > weak.1.max_hp, "better up to the limit");
+    drop(run);
+    assert_eq!(strong, (LIMIT, unsynced(LIMIT, chest(10))));
+
+    let mut run = Run::load(80, chest(5), STARTER_PLANET);
+    run.wear(chest(80));
+    run.travel(HOME);
+    let left = run.now();
+    drop(run);
+    assert_eq!(left, (80, unsynced(80, chest(80))), "the new gear in full");
+}
+
+#[test]
+fn a_level_gained_while_held_down_counts_on_leaving() {
+    let own = unsynced(71, chest(60));
+    let mut run = Run::load(70, chest(60), STARTER_PLANET);
+    let before = run.now();
+    run.level_up();
+    assert_eq!(run.now(), before, "still held to the limit");
+    assert_eq!(run.app.world().resource::<Game>().kit_level, 71);
+    run.travel(HOME);
+    assert_eq!(run.now(), (71, own));
+
+    // The level that passes the limit is not fought at.
+    drop(run);
+    let mut run = Run::load(9, chest(5), STARTER_PLANET);
+    run.level_up();
+    let at_limit = run.now();
+    assert_eq!(at_limit.0, 10);
+    run.level_up();
+    assert_eq!(run.now(), at_limit);
+}
+
+#[test]
+fn a_character_at_or_under_the_limit_is_unchanged() {
+    for level in [5, LIMIT] {
+        let own = unsynced(level, chest(5));
+        let run = Run::load(level, chest(5), STARTER_PLANET);
+        assert_eq!(run.now(), (level, own));
+    }
+}

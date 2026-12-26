@@ -6396,6 +6396,7 @@ mod script_selection_tests {
 
     #[test]
     fn sync_player_armor_updates_player_unit_armour_stat() {
+        let _turn = GEAR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = crate::new_game(false);
         sync_player_armor(&mut g, 500, 10);
         let me = g.world.unit(PLAYER).expect("player");
@@ -6970,6 +6971,13 @@ mod script_selection_tests {
         assert!(occluded_atten > 0.1, "occluded sound should remain audible");
     }
 }
+
+/// Held by the tests that set the player's gear, which is in a static.
+#[cfg(test)]
+static GEAR_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod level_sync_tests;
 
 #[cfg(test)]
 mod mission_foe_tests {
