@@ -476,6 +476,18 @@ The ground quickbar has 72 slots, numbered from 1 to 72. Client script `d0006182
 
 Codex entries come from Hydra volumes whose `On Enter` group runs `Grant Codex`. A character gets each entry once. The discovery experience uses the entry's own level, not the player's level. **Emulator only.**
 
+### 9.5 Level sync
+
+`sysAreaInfoTablePrototype` holds one row per area, keyed by the area's internal name. `sysAreaLevelSync` is the highest level a character fights at there, and `sysAreaAreaId` is the area's folder id. Our own census has both fields. A row with no limit, or a limit of 0, leaves the character alone. **Verified** for the fields, **emulator only** for what 0 means.
+
+A character over the limit fights at it. Their base stats, rating curves, base health and standard damage and healing are read at that level. Experience, ability unlocks and loot use the level they earned. **Emulator only.**
+
+Gear is held to the rating of a premium item at the limit (`itmRatings` in `itmRatingTablePrototype`). `itmRatingToItemLevel` turns that rating back into an item level for each quality, which the weapon and armor tables are read at. Endurance, Presence, Mastery, Power, Critical, Defense and Absorption drop with the rating. Accuracy and Alacrity do not. **Emulator only.** The emulator scales these by the ratio of two steps of the rating curve in `cbtStandardRatingInfo`, which is an estimate. Retail gives better gear something more, by an unknown rule.
+
+Flashpoints can also raise a character's level, by mode (`phsNormalModeBolsterLevel` and similar). OpenHero does not do this yet.
+
+OpenHero's code is `crates/swtor_combat_data/src/level_sync.rs`. `tor areas --levels` lists every area's limit.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro

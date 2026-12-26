@@ -3928,9 +3928,14 @@ fn execute_hydra_ability_request(
     let (Some(install), Some(catalog), Some(armory)) = (install, catalog, armory) else {
         return;
     };
-    let Some(def) =
-        resolve_ability_def(cache, install, catalog, armory, abl_record, g.player_level)
-    else {
+    let Some(def) = resolve_ability_def(
+        cache,
+        install,
+        catalog,
+        armory,
+        abl_record,
+        g.combat_level(),
+    ) else {
         if abl_record.to_ascii_lowercase().contains("kolto") {
             apply_kolto_fallback_heal(
                 &mut g.world,
@@ -4011,9 +4016,14 @@ fn execute_placeable_use_ability(
         return;
     };
     let resolved = match (install, catalog, armory) {
-        (Some(install), Some(catalog), Some(armory)) => {
-            resolve_ability_def(cache, install, catalog, armory, &abl_record, g.player_level)
-        }
+        (Some(install), Some(catalog), Some(armory)) => resolve_ability_def(
+            cache,
+            install,
+            catalog,
+            armory,
+            &abl_record,
+            g.combat_level(),
+        ),
         _ => None,
     };
     if let Some(def) = resolved {
@@ -4403,6 +4413,7 @@ pub fn step(
                     g.log.push("unstuck recovery triggered".into());
                 }
             }
+            let level = g.combat_level();
             if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
                 // Keep all three coordinates (including capsule floor height in
                 // centimetres) in sync so `near_npc` works across decks/stairs.
@@ -4412,7 +4423,7 @@ pub fn step(
                 // Abilities that need their user on the ground
                 // (`ablRequiresGroundedCaster`) are refused in the air.
                 me.airborne = !walk.motion.grounded;
-                me.level = g.player_level;
+                me.level = level;
             }
         }
     }

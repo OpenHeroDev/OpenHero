@@ -24,6 +24,8 @@ pub(crate) struct ActiveCompanion {
     pub unit_id: Option<EntityId>,
     pub entity: Option<Entity>,
     pub role: CompanionRole,
+    /// The level it was last set for: the player's, held to the area's limit.
+    pub level: u8,
     pub stance: CompanionStance,
     pub roster: Option<swtor_world::companions::Roster>,
     pub rank_map: Vec<AffectionRankThreshold>,
@@ -52,8 +54,18 @@ pub(crate) fn sync_summoned_companion(
         return;
     };
 
-    // If already spawned for this spec and role, just keep stance synced.
-    if active.spec_id == Some(state.spec_id) && active.role == state.role {
+    // If already spawned for this spec and role, just keep stance synced. It
+    // fights at the player's level and under the area's same limit, so a new
+    // level sets it again, once it is out of the fight.
+    let level = game.combat_level();
+    let fighting = active
+        .unit_id
+        .and_then(|id| game.world.unit(id))
+        .is_some_and(|u| u.in_combat);
+    if active.spec_id == Some(state.spec_id)
+        && active.role == state.role
+        && (active.level == level || fighting)
+    {
         if let Some(uid) = active.unit_id
             && let Some(u) = game.world.units.iter_mut().find(|u| u.id == uid)
             && let Some(cb) = &mut u.companion_brain
@@ -96,7 +108,6 @@ pub(crate) fn sync_summoned_companion(
     let rank = rank_for_affection(&active.rank_map, state.influence);
     let scaling = active.scaling.as_ref().cloned().unwrap_or_default();
     let kit_role = KitRole::from(state.role);
-    let level = game.player_level.max(1);
     let stats = scaling.stats_for(kit_role, comp.stat_pkg_for(kit_role), level, rank);
 
     let mut ability_ids = Vec::new();
@@ -197,6 +208,7 @@ pub(crate) fn sync_summoned_companion(
     active.unit_id = Some(id);
     active.entity = entity;
     active.role = state.role;
+    active.level = level;
 }
 
 fn despawn_active(

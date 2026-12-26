@@ -147,7 +147,7 @@ pub(super) fn sync_companion(
         .map(normalize_portrait_address)
         .unwrap_or_default();
 
-    let level = u32::from(game.player_level.max(1));
+    let level = u32::from(game.combat_level());
     let rank = active
         .map(|a| rank_for_affection(&a.rank_map, state.influence))
         .unwrap_or(1);

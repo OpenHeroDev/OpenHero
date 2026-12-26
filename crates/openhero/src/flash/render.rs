@@ -918,6 +918,7 @@ impl Overlay {
             last_hotkeys: std::array::from_fn(|_| String::new()),
             hotkeys_dirty: true,
             last_missions_hash: None,
+            last_combat_level: 0,
             last_char_sheet_key: None,
             last_origin_answer: None,
             last_name_answer: None,

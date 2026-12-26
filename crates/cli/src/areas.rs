@@ -40,3 +40,30 @@ pub fn show(install: &Install, all: bool) {
         }
     );
 }
+
+/// `tor areas --levels`: each area's level limit, which level sync holds a
+/// stronger character to, and the areas without one.
+pub fn levels(install: &Install) {
+    use fmt_swtor::gom::known;
+    let catalog = swtor_world::catalog::PrototypeCatalog::new(install);
+    let areas = match catalog.fields_by_name(install, known::AREA_INFO_TABLE) {
+        Ok(fields) => known::AreaInfos::from_fields(&fields).areas,
+        Err(error) => {
+            eprintln!("{}: {error}", known::AREA_INFO_TABLE);
+            std::process::exit(1);
+        }
+    };
+    for area in &areas {
+        let id = area.id.map_or("no id".to_string(), |id| id.to_string());
+        let level = area
+            .level_sync
+            .map_or("no limit".to_string(), |level| level.to_string());
+        println!("{id}\t{level}\t{}", area.name);
+    }
+    let limited = areas.iter().filter(|a| a.level_sync.is_some()).count();
+    println!(
+        "\n{} areas, {limited} with a level limit and {} without",
+        areas.len(),
+        areas.len() - limited
+    );
+}

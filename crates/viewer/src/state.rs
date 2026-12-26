@@ -232,8 +232,15 @@ pub struct Game {
     pub destroyed_objects: std::collections::HashSet<u64>,
     pub destroyed_spots: Vec<[f32; 3]>,
     /// The level the player's combat numbers were last set for: the practice
-    /// arena's own level there, 0 before the first arming.
+    /// arena's own level there, 0 before the first arming. Level sync can
+    /// hold it under `player_level`.
     pub stats_level: u8,
+    /// The character's own level when the kit was last set, which decides
+    /// the abilities they have.
+    pub kit_level: u8,
+    /// The highest level a character fights at in this area; `None` where
+    /// the area sets no limit.
+    pub area_level_cap: Option<u8>,
     /// The spawner (`spn.…`) and encounter (`enc.…`) records each foe placed
     /// from an area spawner comes from, which missions' steps show or hide.
     pub foe_spawners: std::collections::HashMap<EntityId, (String, Option<String>)>,
@@ -573,6 +580,20 @@ pub struct Talk {
 }
 
 impl Game {
+    /// The level a character of `level` fights at in this area.
+    pub fn synced_level(&self, level: u8) -> u8 {
+        self.area_level_cap
+            .map_or(level, |cap| level.min(cap))
+            .max(1)
+    }
+
+    /// The level the player fights at in this area: their own, or the
+    /// area's limit when they are over it. Experience, loot, ability unlocks
+    /// and missions keep to `player_level`.
+    pub fn combat_level(&self) -> u8 {
+        self.synced_level(self.player_level)
+    }
+
     /// Closes the conversation. Nodes it entered and the story has not
     /// read yet go to [`Game::talk_tail`], so their quest actions still
     /// apply. `left`: left part way (Escape), not played to its end.

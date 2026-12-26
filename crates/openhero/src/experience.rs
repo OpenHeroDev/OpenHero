@@ -244,8 +244,11 @@ pub(crate) fn grant_with_needs(
         g.player_xp -= needed;
         g.player_level = g.player_level.saturating_add(1);
         let new_level = g.player_level;
+        // Under level sync the character gains the level and fights on at
+        // the area's limit.
+        let combat_level = g.combat_level();
         if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
-            me.level = new_level;
+            me.level = combat_level;
             sim::progression::restore_unit_full(me);
         }
         g.world.events.push(sim::Event::LevelUp {
@@ -423,6 +426,18 @@ mod tests {
         assert_eq!(reserve, 500);
         accumulate_rested_xp(&mut reserve, 1_000, 28_800.0, true); // capped at 1000
         assert_eq!(reserve, 1_000);
+    }
+
+    /// A level gained past the area's limit counts, and the character
+    /// fights on at the limit.
+    #[test]
+    fn a_level_gained_under_level_sync_keeps_the_fighting_level() {
+        let mut g = crate::new_game(false);
+        g.player_level = 12;
+        g.area_level_cap = Some(12);
+        grant_with_needs(&mut g, 100, "quest", 80, |_| 100);
+        assert_eq!(g.player_level, 13);
+        assert_eq!(g.world.unit(PLAYER).unwrap().level, 12);
     }
 
     #[test]

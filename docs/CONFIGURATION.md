@@ -124,6 +124,8 @@ keep their file names hashed and the install ships no hash dictionary, so the
 area folders cannot be listed by reading the install. `tor areas` prints the
 same list without a window. `tor areas --all` also names the listed areas the
 install does not have, which are the beta lobbies and the unfinished maps.
+`tor areas --levels` prints the highest level a character fights at in each
+area, and which areas have no limit.
 Each id is checked by reading its `area.dat`, so an area the install does not
 hold is left out rather than offered and then failed on. `OPENHERO_AREAS`
 points a run at another list, and a hash dictionary (`OPENHERO_NAMES` or

@@ -372,17 +372,21 @@ pub fn player_weapon(
 }
 
 /// Reads an equipped weapon item's damage range from its `itm.*` record name
-/// and the archive weapon table (`cbtWeaponPerLevelPrototype`).
+/// and the archive weapon table (`cbtWeaponPerLevelPrototype`), held to the
+/// item rating `limit` when level sync sets one.
 pub fn weapon_damage_for_record(
     source: &dyn PrototypeSource,
     tables: &Tables,
     record_name: &str,
+    limit: Option<i64>,
 ) -> Option<known::WeaponDamage> {
     let fields = source.fields_by_name(record_name).ok()?;
     let item = known::WeaponItem::from_fields(&fields)?;
+    let grade = known::ItemGrade::from_fields(&fields);
+    let grade = limit.map_or(grade, |limit| tables.item_ratings.limited(grade, limit));
     tables
         .weapon
-        .damage(item.spec, item.quality, item.item_level)
+        .damage(item.spec, item.quality, grade.item_level)
 }
 
 impl Weapon {
@@ -915,6 +919,7 @@ pub fn player_kit_with_utilities(
         kit,
         discipline,
         level,
+        level,
         utility_slots,
         None,
     )
@@ -922,6 +927,10 @@ pub fn player_kit_with_utilities(
 
 /// [`player_kit_with_utilities`], optionally overriding the mainhand weapon
 /// damage with an equipped item's [`known::WeaponDamage`].
+///
+/// `level` is the character's own level, which decides what they have
+/// learned. `combat_level` is the level they fight at: the same, or lower
+/// where an area holds them down (`crate::level_sync`).
 #[allow(clippy::too_many_arguments)]
 pub fn player_kit_with_weapon(
     source: &dyn PrototypeSource,
@@ -930,6 +939,7 @@ pub fn player_kit_with_weapon(
     kit: ClassKit,
     discipline: Option<&str>,
     level: u8,
+    combat_level: u8,
     utility_slots: Option<&[u8; 8]>,
     mainhand_weapon: Option<known::WeaponDamage>,
 ) -> Kit {
@@ -1002,18 +1012,23 @@ pub fn player_kit_with_weapon(
         }
         Some((offered, picked))
     });
-    let weapon = mainhand_weapon.or_else(|| player_weapon(source, tables, kit, level));
+    let weapon = mainhand_weapon.or_else(|| player_weapon(source, tables, kit, combat_level));
     out.weapon = weapon;
     let caster = Caster {
         // A dual-wielder's off-hand weapon is the main hand's twin: the
         // game's off-hand sabers and pistols share the main hand's table.
         off_hand: weapon.filter(|_| kit.weapon.dual_wielding()),
         attacker: Attacker::Player,
-        level,
+        level: combat_level,
         bonus_damage: 0.0,
         weapon,
     };
     let (mut read, unread) = loadout::read_packages(source, &packages);
+    if combat_level < level {
+        for (a, _) in &mut read {
+            a.level_ceiling = Some(combat_level);
+        }
+    }
     if let Some((offered, picked)) = &utility_filter {
         read.retain(|(_, e)| !offered.contains(&e.id) || picked.contains(&e.id));
     }
@@ -2203,6 +2218,7 @@ mod tests {
             names: Default::default(),
             weapon: Default::default(),
             armor: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -2449,6 +2465,26 @@ mod tests {
                 || !kit.bar.contains(&restore2)
                 || !kit.bar.contains(&restore3)
         );
+
+        // Level sync: a level 60 held to 20 keeps every ability, and strikes
+        // for less than at 60.
+        let at = |combat_level| {
+            player_kit_with_weapon(
+                &src,
+                &tables,
+                &keys,
+                knight,
+                None,
+                60,
+                combat_level,
+                None,
+                None,
+            )
+        };
+        let (own, held) = (at(60), at(20));
+        assert_eq!(own.bar, held.bar);
+        let hit = |kit: &Kit| kit.abilities.iter().map(|(d, _)| d.damage).max();
+        assert!(hit(&held) < hit(&own), "{:?} {:?}", hit(&held), hit(&own));
     }
 
     fn effect_record_fields(actions: Vec<Value>) -> Fields {
@@ -2687,12 +2723,32 @@ mod tests {
             tech_power: 0.0,
             energy: true,
         };
-        let kit =
-            player_kit_with_weapon(&src, &tables, &keys, knight, None, 20, None, Some(custom));
+        let kit = player_kit_with_weapon(
+            &src,
+            &tables,
+            &keys,
+            knight,
+            None,
+            20,
+            20,
+            None,
+            Some(custom),
+        );
         let w = kit.weapon.expect("equipped weapon applied");
         assert_eq!(w.min, 420.0);
         assert_eq!(w.max, 680.0);
         assert_eq!(w.force_power, 1_500.0);
+    }
+
+    #[test]
+    fn an_ability_that_names_its_level_is_read_no_higher_than_the_ceiling() {
+        let mut a = crate::abilities::Ability::from_record(
+            "abl.jedi_knight.strike/60/5",
+            &ability_fields(vec![]),
+        );
+        assert_eq!(crate::combat::read_level(&a, 10), 60);
+        a.level_ceiling = Some(10);
+        assert_eq!(crate::combat::read_level(&a, 10), 10);
     }
 
     #[test]

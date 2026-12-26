@@ -628,7 +628,8 @@ pub(super) fn drain_hud_commands(
                     .world
                     .unit(viewer::PLAYER)
                     .map_or(1, |u| u.level.max(1));
-                if let Some(consumable) = inventory.peek_consumable(item_id, player_level) {
+                let cap = game.area_level_cap.filter(|cap| *cap < game.player_level);
+                if let Some(consumable) = inventory.peek_consumable(item_id, player_level, cap) {
                     match consumable {
                         inventory_ui::UseItemOutcome::ConsumedMedpac {
                             item_name,

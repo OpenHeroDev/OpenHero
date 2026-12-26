@@ -67,6 +67,12 @@ pub struct Tables {
     /// Armour ratings by weight, quality, level and slot, from
     /// `cbtArmorPerLevel` (`known::ArmorTable`).
     pub armor: known::ArmorTable,
+    /// Item ratings by level and quality, from `itmRatingTablePrototype`
+    /// (`known::ItemRatings`): what level sync holds gear to.
+    pub item_ratings: known::ItemRatings,
+    /// Each area's level limit, from `sysAreaInfoTablePrototype`
+    /// (`known::AreaInfos`).
+    pub areas: known::AreaInfos,
 }
 
 /// What a character wears, and the ratings the whole set adds up to.
@@ -267,6 +273,15 @@ impl Tables {
             .fields_by_name(known::ARMOR_TABLE)
             .map(|fields| known::ArmorTable::from_fields(&fields))
             .unwrap_or_default();
+        // Without these two, no area holds a character's level down.
+        let item_ratings = source
+            .fields_by_name(known::ITEM_RATING_TABLE)
+            .map(|fields| known::ItemRatings::from_fields(&fields))
+            .unwrap_or_default();
+        let areas = source
+            .fields_by_name(known::AREA_INFO_TABLE)
+            .map(|fields| known::AreaInfos::from_fields(&fields))
+            .unwrap_or_default();
         let names = match source.fields_by_name(known::STAT_DATA) {
             Ok(fields) => known::StatNames::from_fields(&fields),
             Err(error) => {
@@ -284,6 +299,8 @@ impl Tables {
                 names,
                 weapon,
                 armor,
+                item_ratings,
+                areas,
             },
             problems,
         )
@@ -477,7 +494,9 @@ impl Worked {
 /// The level a record's numbers are read at: its own trainable level, else
 /// the attacker's, as the formula list says of skill-tree abilities.
 pub(crate) fn read_level(a: &Ability, attacker_level: u8) -> i64 {
-    ability_level(&a.name).unwrap_or(i64::from(attacker_level.max(1)))
+    let level = ability_level(&a.name).unwrap_or(i64::from(attacker_level.max(1)));
+    a.level_ceiling
+        .map_or(level, |ceiling| level.min(i64::from(ceiling.max(1))))
 }
 
 /// An ability's numbers for one kind at an explicit key and level, not the

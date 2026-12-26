@@ -92,12 +92,20 @@ fn slot_matches(item_slot: u8, target_slot: u8) -> bool {
     )
 }
 
-fn classify_consumable(item: &ItemEntry, record: Option<&str>, player_level: u8) -> UseItemOutcome {
+/// What using a consumable does. Under level sync `cap` is the area's level,
+/// and the item works as one of that level.
+fn classify_consumable(
+    item: &ItemEntry,
+    record: Option<&str>,
+    player_level: u8,
+    cap: Option<u8>,
+) -> UseItemOutcome {
     let lower = item.name.to_ascii_lowercase();
     let rec_lower = record.map(str::to_ascii_lowercase).unwrap_or_default();
     let ability_key = record.unwrap_or(item.name.as_str());
     let ability_id = play::rotation::ability(ability_key);
     let level = ((item.item_rating / 4).clamp(1, 80) as u8).max(player_level.max(1));
+    let level = cap.map_or(level, |cap| level.min(cap.max(1)));
 
     if lower.contains("stim") || rec_lower.contains(".stim.") || rec_lower.contains("_stim") {
         let kind = if lower.contains("proficient") || lower.contains("accuracy") {
@@ -1455,14 +1463,19 @@ impl PlayerInventory {
 
     /// Classifies a bag consumable without removing it from the bag yet, so
     /// combat lockouts and cooldowns can be checked before spending a charge.
-    pub fn peek_consumable(&self, item_id: u32, player_level: u8) -> Option<UseItemOutcome> {
+    pub fn peek_consumable(
+        &self,
+        item_id: u32,
+        player_level: u8,
+        cap: Option<u8>,
+    ) -> Option<UseItemOutcome> {
         let item = self
             .bag
             .iter()
             .flatten()
             .find(|it| it.id == item_id && it.is_consumable)?;
         let record = self.item_records.get(&item_id).map(String::as_str);
-        Some(classify_consumable(item, record, player_level))
+        Some(classify_consumable(item, record, player_level, cap))
     }
 
     /// Consumes one unit of a stackable bag item after its effect succeeds.
@@ -1494,7 +1507,7 @@ impl PlayerInventory {
             let item = self.bag[bag_idx].as_ref().unwrap();
             if item.is_consumable {
                 let record = self.item_records.get(&item_id).map(String::as_str);
-                let outcome = classify_consumable(item, record, 1);
+                let outcome = classify_consumable(item, record, 1, None);
                 let reusable = matches!(
                     &outcome,
                     UseItemOutcome::ConsumedMedpac { spec, .. } if spec.reusable

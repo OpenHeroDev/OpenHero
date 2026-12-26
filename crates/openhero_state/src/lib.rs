@@ -842,6 +842,8 @@ pub fn new_game(scripted: bool) -> Game {
         destroyed_objects: Default::default(),
         destroyed_spots: vec![],
         stats_level: 0,
+        kit_level: 0,
+        area_level_cap: None,
         foe_levels: std::collections::HashMap::new(),
         foe_toughness: std::collections::HashMap::new(),
         player_weapons: None,
