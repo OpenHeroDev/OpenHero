@@ -1096,6 +1096,36 @@ pub fn restore_cutscene(
     *cutscene = CutsceneState::default();
 }
 
+/// What the area NPC `name` goes by, the surest first: the `npc.…` records its
+/// spawner stands there, then its own name and its spawner's record. A
+/// spawner's name need not say who it is.
+fn npc_names(
+    npcs: &[viewer::Npc],
+    name: &str,
+    game_data: Option<(&tor_vfs::Install, &viewer::talk::PrototypeCatalog)>,
+) -> Vec<String> {
+    let spawner_record = npcs.iter().find(|n| n.name == name).map(|n| &n.record);
+    let mut out = Vec::new();
+    if let (Some(record), Some((install, catalog))) = (spawner_record, game_data) {
+        let spawner = viewer::model::Spawner {
+            name: name.to_string(),
+            path: String::new(),
+            fqn: record.clone(),
+            kind: swtor_world::spawners::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        if let Ok(records) = catalog.spawned_records(install, &spawner) {
+            out.extend(records.into_iter().map(|(record, _)| record));
+        }
+    }
+    out.push(name.to_string());
+    out.extend(spawner_record.cloned());
+    out
+}
+
 /// Drives the active cutscene: loads placed area stages into the cutscene
 /// director, runs per-node timelines (camera cuts, auto cameras, stage actor
 /// placement, timed body gestures, and fade-to-black transitions), advances
@@ -1223,6 +1253,17 @@ pub fn film(
             let speakers = swtor_story::cutscene::scene_speakers(c, t.walk.at, &t.speaker_fqns);
             (speakers, records, cast)
         };
+        let npc_names = |name: &str| {
+            let catalog = builder
+                .as_deref()
+                .map(|b| &*b.catalog)
+                .or(shared_catalog.as_deref().map(|c| &*c.0));
+            npc_names(
+                &g.npcs,
+                name,
+                area.as_deref().map(|a| &*a.install).zip(catalog),
+            )
+        };
         let primary_npc = if holocall_open {
             None
         } else {
@@ -1239,6 +1280,24 @@ pub fn film(
             };
             let by_interact = t.npc.as_deref().and_then(resolve_spawner);
             let by_link = by_interact.or_else(|| {
+                // Not one whose own scenes are others of this conversation.
+                let here = reachable_cast(
+                    &t.walk.conversation,
+                    t.walk.at.into_iter().collect(),
+                    &t.speaker_fqns,
+                );
+                let all: Vec<String> = cast_records
+                    .iter()
+                    .chain(t.speaker_fqns.values())
+                    .cloned()
+                    .collect();
+                let elsewhere = |name: &str| {
+                    let names = npc_names(name);
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    !here.is_empty()
+                        && swtor_story::cutscene::main_record(&names, &[], &all, |_| true)
+                            .is_some_and(|who| !here.contains(&who.to_ascii_lowercase()))
+                };
                 let linked = |same: fn(&str, &str) -> bool| {
                     g.npcs
                         .iter()
@@ -1247,6 +1306,7 @@ pub fn film(
                                 .as_deref()
                                 .is_some_and(|c| !c.is_empty() && same(c, &t.name))
                         })
+                        .filter(|npc| !elsewhere(&npc.name))
                         .find_map(|npc| resolve_spawner(&npc.name))
                 };
                 linked(|a, b| a.eq_ignore_ascii_case(b))
@@ -1266,6 +1326,22 @@ pub fn film(
             })
         };
         cutscene.primary_npc = primary_npc;
+        // The record that body plays, so only its own lines go to it, and no
+        // second body is dressed for it below.
+        let mut led_by = primary_npc
+            .and_then(|e| actors.get(e).ok()?.1.spawner.clone())
+            .or_else(|| g.talk.as_ref()?.npc.clone().filter(|_| !holocall_open));
+        let mut primary_fqn = led_by.as_deref().and_then(|name| {
+            let names = npc_names(name);
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            swtor_story::cutscene::main_record(&names, &speakers, &cast_records, |record| {
+                let others = actors.iter().filter_map(|(e, b, _, _, _)| {
+                    let name = b.spawner.as_deref()?;
+                    (Some(e) != primary_npc).then_some((name, ()))
+                });
+                swtor_story::cutscene::body_of(record, &cast, others).is_some()
+            })
+        });
         // Someone spoken to in person stands there solid; only a stage
         // group's holocall role or a timeline's hologram action makes them
         // a projection again.
@@ -1417,6 +1493,14 @@ pub fn film(
                 if already_present && caller_short.is_none() {
                     continue;
                 }
+                // The main NPC is standing there, under whatever name.
+                if primary_npc.is_some()
+                    && primary_fqn
+                        .as_deref()
+                        .is_some_and(|main| norm(main) == short)
+                {
+                    continue;
+                }
                 if let Some(ent) = viewer_bodies::dress_cutscene_actor(
                     &mut commands,
                     g,
@@ -1457,11 +1541,23 @@ pub fn film(
             // With no NPC of the area to lead the scene, its first speaker
             // among those just dressed does.
             if cutscene.primary_npc.is_none() {
-                cutscene.primary_npc = speakers
+                let leader = primary_fqn
                     .iter()
+                    .chain(&speakers)
                     .find_map(|who| dressed.iter().find(|(f, _)| f.eq_ignore_ascii_case(who)))
-                    .or_else(|| dressed.first())
-                    .map(|(_, e)| *e);
+                    .or_else(|| dressed.first());
+                if let Some((record, entity)) = leader {
+                    cutscene.primary_npc = Some(*entity);
+                    led_by = Some(record.clone());
+                    // A caller nobody's lines name says the first speaker's:
+                    // no one else is on the call.
+                    primary_fqn = swtor_story::cutscene::main_record(
+                        &[record],
+                        &speakers,
+                        &cast_records,
+                        |_| false,
+                    );
+                }
             }
         }
         steps.mark("cutscene-only cast");
@@ -1546,38 +1642,6 @@ pub fn film(
                 }
                 None => (player_pose, npc_pose),
             };
-            // The record that body plays, so only its own lines go to it.
-            let led_by = primary_npc
-                .and_then(|e| {
-                    cutscene
-                        .spawned_cast
-                        .iter()
-                        .find(|(_, spawned)| *spawned == e)
-                        .map(|(f, _)| f.clone())
-                        .or_else(|| actors.get(e).ok()?.1.spawner.clone())
-                })
-                .or_else(|| t.npc.clone());
-            let led_by_record = led_by
-                .as_deref()
-                .and_then(|name| g.npcs.iter().find(|n| n.name == name))
-                .map(|n| n.record.clone());
-            let names: Vec<&str> = [led_by.as_deref(), led_by_record.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect();
-            let primary_fqn =
-                swtor_story::cutscene::main_record(&names, &speakers, &cast_records, |record| {
-                    let area = actors.iter().filter_map(|(e, b, _, _, _)| {
-                        let name = b.spawner.as_deref()?;
-                        (Some(e) != primary_npc).then_some((name, e))
-                    });
-                    let spawned = cutscene
-                        .spawned_cast
-                        .iter()
-                        .map(|(f, e)| (f.as_str(), *e))
-                        .filter(|(_, e)| Some(*e) != primary_npc);
-                    swtor_story::cutscene::body_of(record, &cast, area.chain(spawned)).is_some()
-                });
             println!(
                 "cutscene {}: {} leads as {}; speaking here: {}",
                 t.name,

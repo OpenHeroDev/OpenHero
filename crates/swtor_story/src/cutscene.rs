@@ -883,7 +883,7 @@ pub fn scene_speakers(
 
 /// The record the scene's main NPC plays, so its lines are the ones that
 /// record speaks and no one else's. `names` are what its body goes by (its
-/// spawner's name, then the spawner's record). A body no speaker or cast
+/// spawner's name or record), the surest first. A body no speaker or cast
 /// member is named after is taken for the first of `speakers` who has no body
 /// of their own (`has_body`).
 pub fn main_record(
@@ -4450,6 +4450,11 @@ mod tests {
         // Its spawner's record says who it is when its name does not.
         assert_eq!(
             main(&["council_1", "spn.tython.satele_shan"], &[]).as_deref(),
+            Some(SATELE)
+        );
+        // What the spawner stands there comes before what it is called.
+        assert_eq!(
+            main(&[SATELE, "master_kiwiiks"], &[]).as_deref(),
             Some(SATELE)
         );
         assert_eq!(
