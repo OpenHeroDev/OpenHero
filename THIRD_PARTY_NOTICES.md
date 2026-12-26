@@ -123,7 +123,7 @@ and other countries. Linux releases also carry NVIDIA's notices from sections
 9.5 and 9.6 of the DLSS programming guide in `NVIDIA_DLSS_NOTICES.txt`. See
 `LEGAL.md` for the full end-user terms.
 
-## S.A.B.E.R. lightsaber hilt parts (folder `addons/saber-hilts`), an optional addon
+## S.A.B.E.R. lightsaber hilt parts (folder `data/saber-parts`), used by the Lightsaber Workbench
 
 By Joshua Crum (Brisingr / Brisingr42), <https://ko-fi.com/brisingr42>, licensed under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Simplified and textured for

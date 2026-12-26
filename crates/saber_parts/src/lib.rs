@@ -1,13 +1,12 @@
 //! Player-built lightsaber hilts, without the engine.
 //!
-//! - [`catalog`]: the parts found in addons' `saber-parts/` folders.
+//! - [`catalog`]: the parts in OpenHero's own folder and in addons.
 //! - [`design`]: the hilts a character has built (`saber.txt`).
 //! - [`hilt`]: where each part of a design sits and where its blades start.
 //! - [`glb`]: reads the models `scripts/convert-saber-part.py` writes.
 //! - [`finish`]: the materials a player picks from, and painting a part.
 //!
-//! OpenHero ships no parts. Without an addon that has some, or without a
-//! saved design, every saber keeps the look the game gives it.
+//! Without a saved design, every saber keeps the look the game gives it.
 
 pub mod bench;
 pub mod catalog;

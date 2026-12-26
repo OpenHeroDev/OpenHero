@@ -1,5 +1,0 @@
-id saber-hilts
-name S.A.B.E.R. Lightsaber Hilts
-version 0.1
-author Joshua Crum (Brisingr42), converted for OpenHero
-description Lightsaber hilt parts to build a saber from.

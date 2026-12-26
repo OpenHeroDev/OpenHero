@@ -189,7 +189,7 @@ impl View<'_> {
             if self.state.bench.is_none() {
                 self.text(
                     to,
-                    "The addons that are on do not have enough parts. \
+                    "There are not enough parts. \
                      A hilt needs an emitter, a shroud and a pommel.",
                     16.0,
                     theme::TEXT_PRIMARY,

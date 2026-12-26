@@ -1,6 +1,7 @@
 //! The parts there are to build with.
 //!
-//! An addon puts parts in a `saber-parts/` folder: for each one, the
+//! OpenHero's own are in `data/saber-parts`, and an addon can add more in a
+//! `saber-parts/` folder. Either way a folder holds, for each part, the
 //! `<name>.glb` and `<name>_mask.png` that `scripts/convert-saber-part.py`
 //! writes. A `parts.txt` beside them says who made them:
 //!
@@ -18,8 +19,33 @@ use std::path::{Path, PathBuf};
 use crate::glb::{self, Header, MAX_FILE, Model, Picture};
 use crate::{Kind, design::Hilt, finish::FINISHES};
 
-/// The folder in an addon that holds its parts.
+/// The folder that holds parts, in an addon and in OpenHero's own `data`.
 pub const FOLDER: &str = "saber-parts";
+
+/// OpenHero's own parts: `data/saber-parts` under the working folder, else
+/// beside the program, which is where a release keeps it.
+// TODO(#174): move these parts into an addon of their own. Until then this is
+// the only thing that is not already the same for them as for an addon's.
+pub fn built_in() -> Option<PathBuf> {
+    let here = Path::new("data").join(FOLDER);
+    if here.is_dir() {
+        return Some(here);
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&here)))
+        .filter(|dir| dir.is_dir())
+}
+
+/// Every folder of parts there is: OpenHero's own, then those of `addons`,
+/// the folders of the addons that are on, in load order.
+pub fn folders<P: AsRef<Path>>(addons: impl IntoIterator<Item = P>) -> Vec<PathBuf> {
+    let addons = addons.into_iter().map(|a| a.as_ref().join(FOLDER));
+    built_in()
+        .into_iter()
+        .chain(addons.filter(|dir| dir.is_dir()))
+        .collect()
+}
 /// The plain core and connector that are always there. They are drawn by
 /// OpenHero itself, so any addon's emitters and shrouds can be joined.
 pub const PLAIN_CORE: &str = "plain_core";
@@ -142,7 +168,7 @@ fn plain(id: &str, kind: Kind, length: f32) -> Part {
 }
 
 impl Catalog {
-    /// Reads the parts in `folders`, each an addon's `saber-parts/`, in load
+    /// Reads the parts in `folders` (see [`folders`]) in
     /// order: a later part takes the place of an earlier one of its name.
     pub fn read<P: AsRef<Path>>(folders: impl IntoIterator<Item = P>) -> Catalog {
         let mut out = Catalog::default();
@@ -221,8 +247,8 @@ impl Catalog {
         self.parts().filter(move |p| p.header.kind == kind)
     }
 
-    /// Whether any addon has supplied a part.
-    pub fn has_addon_parts(&self) -> bool {
+    /// Whether there is any part besides the plain sections.
+    pub fn has_parts(&self) -> bool {
         self.parts().any(|p| p.file.is_some())
     }
 
@@ -388,9 +414,9 @@ mod tests {
     }
 
     #[test]
-    fn without_addons_only_the_plain_sections_are_there() {
+    fn without_folders_only_the_plain_sections_are_there() {
         let c = Catalog::read(["/nowhere/at/all"]);
-        assert!(!c.has_addon_parts());
+        assert!(!c.has_parts());
         assert!(c.random(1, false).is_none());
         let core = c.load(PLAIN_CORE).unwrap().model;
         // Every triangle faces the way its normals say.

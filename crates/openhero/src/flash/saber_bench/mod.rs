@@ -1,6 +1,6 @@
 //! The lightsaber workbench: a window for building a hilt from the parts
-//! that addons supply (`saber-parts/`, docs/SABERS.md). Without such an addon
-//! nothing opens it.
+//! in `data/saber-parts` and in addons (docs/SABERS.md). Without any, nothing
+//! opens it.
 //!
 //! What the buttons do to the hilt is [`saber_parts::bench`]. This is the
 //! window around it: [`stage`] draws the hilt in 3D and [`draw`] the rest.
@@ -19,7 +19,7 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec};
 use saber_parts::bench::{Act, Bench, Tab};
-use saber_parts::catalog::{Catalog, FOLDER};
+use saber_parts::catalog::{self, Catalog};
 use saber_parts::design::Design;
 use viewer_bodies::Body;
 use viewer_bodies::driven::WeaponFxAnchor;
@@ -43,8 +43,11 @@ pub(crate) fn is_open(o: &Overlay) -> bool {
     o.windows.is_open(ID)
 }
 
-/// Whether an addon that is on has a folder of parts.
+/// Whether there is a folder of parts, OpenHero's own or an addon's.
 pub(crate) fn has_parts() -> bool {
+    if catalog::built_in().is_some() {
+        return true;
+    }
     let (Some(addons), Some(profile)) = (
         tor_vfs::overrides::default_dir(),
         tor_vfs::profile::default_path(),
@@ -55,7 +58,7 @@ pub(crate) fn has_parts() -> bool {
     tor_vfs::package::scan(&addons, &profile)
         .packages
         .iter()
-        .any(|p| p.dir.join(FOLDER).is_dir())
+        .any(|p| p.dir.join(catalog::FOLDER).is_dir())
 }
 
 /// Opens or closes the window. It takes the place of the character sheet and

@@ -8,7 +8,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use saber_parts::catalog::{Catalog, FOLDER};
+use saber_parts::catalog::{self, Catalog};
 use saber_parts::design::{Hilt, Piece};
 use saber_parts::finish::{self, FINISHES};
 use saber_parts::glb::Picture;
@@ -31,16 +31,11 @@ pub fn set_player_hilt_filter(filter: PlayerHiltFilter) {
 /// How much of a hilt must reach past the hand at each end, in metres.
 const GRIP: f32 = 0.04;
 
-/// The parts in the addons that are on. They are read once, and again only
+/// OpenHero's own parts and those in the addons that are on. They are read once, and again only
 /// when the list of addons changes.
 pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
     static READ: Mutex<Option<(Vec<std::path::PathBuf>, Arc<Catalog>)>> = Mutex::new(None);
-    let folders: Vec<_> = install
-        .packages()
-        .iter()
-        .map(|p| p.dir.join(FOLDER))
-        .filter(|dir| dir.is_dir())
-        .collect();
+    let folders = catalog::folders(install.packages().iter().map(|p| &p.dir));
     let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
     match read.as_ref() {
         Some((of, catalog)) if *of == folders => catalog.clone(),

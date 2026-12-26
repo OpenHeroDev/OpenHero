@@ -1,14 +1,11 @@
-//! The parts in this repository's own addon can all be used.
+//! The parts in `data/saber-parts` can all be used.
 
 use saber_parts::Kind;
 use saber_parts::catalog::Catalog;
 
 #[test]
 fn the_bundled_parts_load_and_fit() {
-    let folder = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../addons/saber-hilts/saber-parts"
-    );
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/saber-parts");
     let catalog = Catalog::read([folder]);
     assert_eq!(catalog.problems, Vec::<String>::new());
     for (kind, least) in [

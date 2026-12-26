@@ -21,7 +21,7 @@ Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` sh
 | Menu ID | Title | Shell size | Module | Notes |
 | --- | --- | --- | --- | --- |
 | `openhero_wardrobe` | `WARDROBE` | `1360x840` | `crates/openhero/src/flash/wardrobe_ui.rs` | Outfit slots, 3D preview, 5-column square style tiles with full-bleed icons and top-left uppercase titles, and garment dye controls. |
-| `openhero_saber_bench` | `LIGHTSABER WORKBENCH` | Up to `1360x840`, smaller on a small stage | `crates/openhero/src/flash/saber_bench/` | Builds a lightsaber hilt from addon parts ([SABERS.md](SABERS.md)). It is in the menu only while an addon supplies parts. |
+| `openhero_saber_bench` | `LIGHTSABER WORKBENCH` | Up to `1360x840`, smaller on a small stage | `crates/openhero/src/flash/saber_bench/` | Builds a lightsaber hilt from parts ([SABERS.md](SABERS.md)). |
 | `openhero_character` | None | Fitted to the stage as it opens | `crates/openhero/src/flash/sheet_ui/` | The GEAR, OUTFITTER, COMBAT STYLE, LOADOUTS and COMPANION tabs, with the inventory panel or the ability tree and ability list on the right. |
 | `openhero_inventory` | `INVENTORY` | Fitted to the stage as it opens | `crates/openhero/src/flash/sheet_ui/` | The INVENTORY, MISSION ITEMS and CURRENCY panel alone. |
 | `openhero_escape` | `OPTIONS` | Fitted to the stage as it opens | `crates/openhero/src/flash/game_windows/` | The Escape menu. |

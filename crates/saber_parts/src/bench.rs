@@ -76,7 +76,7 @@ fn turned(from: usize, by: i32, len: usize) -> usize {
 }
 
 impl Bench {
-    /// A plain steel hilt with gold accents. `None` while the addons supply
+    /// A plain steel hilt with gold accents. `None` while there is
     /// no emitter, no shroud or no pommel.
     pub fn new(catalog: &Catalog) -> Option<Bench> {
         let mut choices = Vec::new();

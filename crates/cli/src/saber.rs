@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use saber_parts::Kind;
-use saber_parts::catalog::{Catalog, FOLDER};
+use saber_parts::catalog::{self, Catalog};
 use saber_parts::design::Design;
 use swtor_story::save::{atomic_write_str, char_dir, saber_path};
 
@@ -14,7 +14,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let settings = input::settings_dir().ok_or("there is no settings folder here")?;
     let (profile, _) = tor_vfs::profile::Profile::load(&profile);
     let on = tor_vfs::package::scan(&addons, &profile).packages;
-    let catalog = Catalog::read(on.iter().map(|p| p.dir.join(FOLDER)));
+    let catalog = Catalog::read(catalog::folders(on.iter().map(|p| &p.dir)));
     let clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64);
@@ -109,8 +109,8 @@ fn list(catalog: &Catalog) -> String {
     for problem in &catalog.problems {
         out += &format!("notice: {problem}\n");
     }
-    if !catalog.has_addon_parts() {
-        out += "no addon that is on supplies lightsaber parts\n";
+    if !catalog.has_parts() {
+        out += "there are no lightsaber parts: the data/saber-parts folder is missing\n";
         return out;
     }
     for kind in Kind::ALL {
@@ -138,7 +138,7 @@ mod tests {
     fn a_character_is_given_a_random_saber_and_can_put_it_down() {
         let root = std::env::temp_dir().join(format!("tor_saber_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let parts = root.join(FOLDER);
+        let parts = root.join(catalog::FOLDER);
         std::fs::create_dir_all(&parts).unwrap();
         std::fs::create_dir_all(char_dir(&root, "7")).unwrap();
         for kind in ["emitter", "shroud", "pommel"] {

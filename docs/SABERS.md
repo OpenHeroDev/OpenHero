@@ -1,14 +1,17 @@
 # Built lightsabers
 
-A character can carry a lightsaber built from parts. The parts come from
-addons, so nothing changes until an addon that supplies some is on and a
-character has built a hilt.
+A character can carry a lightsaber built from parts, at the Lightsaber
+Workbench in the Character menu. Nothing changes until a character has built
+one.
 
-This repository holds one, `addons/saber-hilts`: 65 parts of the S.A.B.E.R.
-system by Joshua Crum (Brisingr42), under CC BY-SA 4.0. It is not in the
-release downloads, and it is not on by itself. To use it, copy the
-`saber-hilts` folder into the override folder
-([CONFIGURATION.md](CONFIGURATION.md#folders)) and restart the game.
+OpenHero comes with 65 parts, in `data/saber-parts`: the S.A.B.E.R. system by
+Joshua Crum (Brisingr42), under CC BY-SA 4.0. Addons can add more.
+
+> **For later:** this is meant to be an optional addon, off by default, as
+> SWTOR has no such feature. The parts are built in for now so that it is easy
+> to try. To change it, move `data/saber-parts` into an addon's `saber-parts/`
+> folder and take out `catalog::built_in`. The rest already works from
+> addons. See [issue 174](https://github.com/OpenHeroDev/OpenHero/issues/174).
 
 **Status:** hilts are built at a workbench, saved per character and drawn in
 place of the equipped saber. The workbench and the hilts have been drawn
@@ -18,9 +21,7 @@ game. The plan is in
 
 ## The workbench
 
-While an addon with parts is on, the menu bar's Character menu has a
-**Lightsaber Workbench**. The entry is added as the game starts, so restart
-after turning such an addon on.
+Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 
 - **Parts** pulls the hilt apart at one section and shows the parts before and
   after the picked one. A section that has only one part is left out.
@@ -59,17 +60,13 @@ SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber
 
 ## From the command line
 
-1. Put `addons/saber-hilts`, or another addon with a `saber-parts/` folder, in
-   the override folder
-   ([CONFIGURATION.md](CONFIGURATION.md#folders)).
-2. `tor saber` lists its parts.
-3. `tor saber random <character>` builds that character a saber from random
+1. `tor saber` lists the parts.
+2. `tor saber random <character>` builds that character a saber from random
    parts. `<character>` is the name of their folder in the settings folder's
    `saves`. Add `--double` for a double-bladed one, and `--seed <number>` to
    get the same one again.
-4. Start the game with a lightsaber equipped.
-5. `tor saber off <character>` puts the game's own saber back. Turning the
-   addon off (`tor addon off <id>`) does too, for every character.
+3. Start the game with a lightsaber equipped.
+4. `tor saber off <character>` puts the game's own saber back.
 
 ## What the equipped saber still decides
 

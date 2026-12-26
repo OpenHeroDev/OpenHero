@@ -1,6 +1,6 @@
 [package]
 name = "saber_parts"
-description = "Player-built lightsaber hilts: the parts an addon supplies, the design a character saves, and how the parts join."
+description = "Player-built lightsaber hilts: the parts there are, the design a character saves, and how the parts join."
 version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
