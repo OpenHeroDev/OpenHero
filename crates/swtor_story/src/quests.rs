@@ -936,8 +936,38 @@ impl Missions {
             by_id,
             ..Default::default()
         };
+        out.index_objectives_by_id();
         out.link_related_variables();
         out
+    }
+
+    /// Indexes what each task asks to kill and use by record id, from the
+    /// missions alone. Reading an install indexes again, with the records'
+    /// names and the drops.
+    fn index_objectives_by_id(&mut self) {
+        for (mission, m) in self.missions.iter().enumerate() {
+            for (step, task) in m
+                .steps
+                .iter()
+                .flat_map(|s| s.tasks.iter().map(move |t| (s.number, t)))
+                .filter(|(_, t)| t.item.is_none())
+            {
+                let objective = Objective {
+                    mission,
+                    step,
+                    key: task.key,
+                    count: task.count,
+                };
+                for (records, ids) in [
+                    (&task.kills, &mut self.kills_by_id),
+                    (&task.talks, &mut self.talks_by_id),
+                ] {
+                    for record in records {
+                        ids.entry(*record).or_default().push(objective);
+                    }
+                }
+            }
+        }
     }
 
     /// Shares choice variables (`chose_*`) across sibling missions in the same
@@ -1541,14 +1571,46 @@ impl Missions {
 
     /// Puts a held mission back to the start (the mission log's Reset): the
     /// step a grant puts it at, with no task done.
-    pub fn reset(&self, log: &mut Log, quest: u64) {
+    ///
+    /// A flashpoint's run starts over whole, from its access mission or its
+    /// own: its own mission is taken out, for arriving to give afresh
+    /// ([`Self::grant_entered_area_quests`]). Answers the flashpoint's
+    /// areas, which have to be built again if the player is in one; empty
+    /// for any other mission.
+    pub fn reset(&self, log: &mut Log, quest: u64) -> Vec<u64> {
         if log.step(quest).is_none() {
-            return;
+            return vec![];
+        }
+        // Its own mission is only taken out while a held access mission's
+        // current step would give it back.
+        let gives = |access: u64, inner: u64| {
+            log.step(access).is_some_and(|step| {
+                self.get(access).is_some_and(|m| {
+                    m.tasks_at(step)
+                        .iter()
+                        .any(|t| t.talks.contains(&inner) || t.kills.contains(&inner))
+                        && self.access_to(m).is_some_and(|i| i.id == inner)
+                })
+            })
+        };
+        if let Some(m) = self.get(quest)
+            && log.iter().any(|(access, _)| gives(access, quest))
+        {
+            log.abandon(quest);
+            return m.areas.clone();
+        }
+        let mut areas = vec![];
+        if let Some(inner) = self.get(quest).and_then(|m| self.access_to(m))
+            && log.step(inner.id).is_some()
+        {
+            log.abandon(inner.id);
+            areas = inner.areas.clone();
         }
         let to = self.get(quest).map_or(1, Mission::granted_step);
         log.abandon(quest);
         log.take(quest);
         log.set_step(quest, to);
+        areas
     }
 
     /// A mission's death ticks `record` counts towards.
@@ -2107,9 +2169,81 @@ impl Missions {
                         log.set_variable(m.id, i.variable, 0);
                     }
                 }
-                vec![Change::Completed { mission }]
+                let mut changes = vec![Change::Completed { mission }];
+                changes.extend(self.record_finished(log, m.id));
+                changes
             }
         }
+    }
+
+    /// Mission `quest` has just been finished: every held mission whose
+    /// current step has a task naming it as its object ("Board the Esseles
+    /// and Complete the Flashpoint" names the flashpoint's own mission) does
+    /// that task. [`Self::advance`] calls this itself; a conversation that
+    /// ends a mission outright has to.
+    pub fn record_finished(&self, log: &mut Log, quest: u64) -> Vec<Change> {
+        let mut objectives: Vec<Objective> = vec![];
+        // A task may name the mission both as what to kill and what to use.
+        for o in self
+            .kills_by_id(quest)
+            .iter()
+            .chain(self.talks_by_id(quest))
+        {
+            if !objectives
+                .iter()
+                .any(|had| had.mission == o.mission && had.key == o.key)
+            {
+                objectives.push(*o);
+            }
+        }
+        self.tick(log, &objectives)
+    }
+
+    /// The flashpoint mission `access` gives the way into: the one mission
+    /// its tasks name, when that is repeatable and has areas of its own. A
+    /// weekly naming several missions gives the way into none.
+    fn access_to(&self, access: &Mission) -> Option<&Mission> {
+        let mut named = access
+            .steps
+            .iter()
+            .flat_map(|s| &s.tasks)
+            .flat_map(|t| t.talks.iter().chain(&t.kills))
+            .filter_map(|id| self.get(*id));
+        let inner = named.next()?;
+        (inner.id != access.id
+            && inner.repeatable
+            && !inner.areas.is_empty()
+            && named.all(|m| m.id == inner.id))
+        .then_some(inner)
+    }
+
+    /// The player sets out for `area_id`. When it is a flashpoint whose
+    /// access mission they have finished and may repeat, that is taken
+    /// again, so arriving starts a new run
+    /// ([`Self::grant_entered_area_quests`]). Nothing changes while the
+    /// flashpoint's mission or a way into it is still held. Answers the
+    /// access mission taken and its step.
+    pub fn retake_access(&self, log: &mut Log, area_id: u64) -> Option<(u64, i64)> {
+        let mut finished = None;
+        for (quest, progress) in log.iter() {
+            let Some(access) = self.get(quest) else {
+                continue;
+            };
+            let Some(inner) = self.access_to(access) else {
+                continue;
+            };
+            if !inner.areas.contains(&area_id) {
+                continue;
+            }
+            if progress != Progress::Done || log.step(inner.id).is_some() {
+                return None;
+            }
+            if access.repeatable && finished.is_none() {
+                finished = Some(quest);
+            }
+        }
+        let quest = finished?;
+        self.grant(log, quest).map(|step| (quest, step))
     }
 
     /// Whether every task of `step` has its count. A task's state value is
@@ -4491,6 +4625,152 @@ mod tests {
         assert_eq!(granted, vec![(ARC, 3)]);
         assert_eq!(log.step(ARC), Some(3));
         assert!(log.has_finished(ARC));
+    }
+
+    const RUN_ACCESS: u64 = 100;
+    const RUN: u64 = 101;
+    const RUN_WEEKLY: u64 = 102;
+    const RUN_AREA: u64 = 55;
+
+    /// A flashpoint of two steps, its access mission, and a weekly that asks
+    /// for it or another one, three times.
+    fn flashpoint() -> Missions {
+        let mission = |id: u64, steps: Vec<MissionStep>| Mission {
+            id,
+            name: format!("qst.test.{id}"),
+            repeatable: true,
+            steps,
+            ..Default::default()
+        };
+        let step = |number: i64, task: MissionTask| MissionStep {
+            branch: 1,
+            number,
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(1, number, 1),
+                text: Some("Do it".into()),
+                count: task.count.max(1),
+                ..task
+            }],
+            ..Default::default()
+        };
+        let access = mission(
+            RUN_ACCESS,
+            vec![step(
+                1,
+                MissionTask {
+                    talks: vec![RUN],
+                    kills: vec![RUN],
+                    ..Default::default()
+                },
+            )],
+        );
+        let mut run = mission(
+            RUN,
+            vec![
+                step(
+                    1,
+                    MissionTask {
+                        kills: vec![7],
+                        ..Default::default()
+                    },
+                ),
+                step(
+                    2,
+                    MissionTask {
+                        kills: vec![8],
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        run.areas = vec![RUN_AREA];
+        let mut other = mission(103, vec![]);
+        other.areas = vec![56];
+        let weekly = mission(
+            RUN_WEEKLY,
+            vec![step(
+                1,
+                MissionTask {
+                    talks: vec![RUN, 103],
+                    kills: vec![RUN, 103],
+                    count: 3,
+                    ..Default::default()
+                },
+            )],
+        );
+        Missions::from_list(vec![access, run, other, weekly])
+    }
+
+    #[test]
+    fn finishing_a_flashpoint_finishes_its_access_mission_every_run() {
+        let missions = flashpoint();
+        let weekly_key = task_key(1, 1, 1);
+        let mut log = Log::default();
+        missions.grant(&mut log, RUN_WEEKLY);
+        missions.grant(&mut log, RUN_ACCESS);
+        for run in 1..=2 {
+            assert_eq!(
+                missions.grant_entered_area_quests(&mut log, RUN_AREA),
+                vec![(RUN, 1)]
+            );
+            missions.record_kill_by_id(&mut log, 7);
+            assert_eq!(log.step(RUN_ACCESS), Some(1), "not before the end");
+            assert_eq!(missions.retake_access(&mut log, RUN_AREA), None);
+            let changes = missions.record_kill_by_id(&mut log, 8);
+            for quest in [RUN, RUN_ACCESS] {
+                let mission = missions.index_of(quest).unwrap();
+                assert_eq!(
+                    changes
+                        .iter()
+                        .filter(|c| **c == Change::Completed { mission })
+                        .count(),
+                    1
+                );
+                assert_eq!(log.progress(quest), Some(Progress::Done));
+            }
+            // A task naming it as both kill and use counts it once.
+            assert_eq!(log.task_count(RUN_WEEKLY, weekly_key), run);
+
+            // Being there (a save loaded after the end) starts nothing;
+            // setting out for it again does, though the weekly is held.
+            assert!(missions.grant_entered_area_quests(&mut log, 1).is_empty());
+            assert_eq!(missions.retake_access(&mut log, 56), None);
+            assert_eq!(
+                missions.retake_access(&mut log, RUN_AREA),
+                Some((RUN_ACCESS, 1))
+            );
+        }
+    }
+
+    #[test]
+    fn a_flashpoint_left_midway_keeps_its_step_until_it_is_reset() {
+        let missions = flashpoint();
+        for reset in [RUN_ACCESS, RUN] {
+            let mut log = Log::default();
+            missions.grant(&mut log, RUN_WEEKLY);
+            missions.grant(&mut log, RUN_ACCESS);
+            missions.grant_entered_area_quests(&mut log, RUN_AREA);
+            missions.record_kill_by_id(&mut log, 7);
+            log.set_variable(RUN, 0x65_0005, 1);
+            assert_eq!(missions.retake_access(&mut log, RUN_AREA), None);
+            missions.grant_entered_area_quests(&mut log, RUN_AREA);
+            assert_eq!(log.step(RUN), Some(2), "come back to it");
+
+            assert_eq!(missions.reset(&mut log, reset), vec![RUN_AREA]);
+            assert_eq!(log.step(RUN_ACCESS), Some(1));
+            assert_eq!(log.variable(RUN, 0x65_0005), None);
+            assert_eq!(
+                missions.grant_entered_area_quests(&mut log, RUN_AREA),
+                vec![(RUN, 1)]
+            );
+        }
+        // Without its access mission nothing would give it back: it stays.
+        let mut log = Log::default();
+        missions.grant(&mut log, RUN);
+        missions.record_kill_by_id(&mut log, 7);
+        assert!(missions.reset(&mut log, RUN).is_empty());
+        assert_eq!(log.step(RUN), Some(1));
     }
 
     #[test]

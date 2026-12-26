@@ -844,6 +844,36 @@ fn open_shuttle_picker(world: &mut World, area: &str, exit_record: &str, stops: 
     });
 }
 
+/// The player leaves `here` for `area`: when that is a flashpoint they have
+/// finished, its access mission is taken again, so arriving starts a new
+/// run. Only a trip does this. Loading a save doesn't, nor does building the
+/// same area again.
+fn set_out(world: &mut World, here: Option<&str>, area: &str) {
+    let Ok(area_id) = area.parse::<u64>() else {
+        return;
+    };
+    if here == Some(area) || !world.contains_resource::<crate::QuestIndex>() {
+        return;
+    }
+    world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
+        let Some(missions) = index.loaded() else {
+            return;
+        };
+        let Some(mut game) = world.get_resource_mut::<crate::Game>() else {
+            return;
+        };
+        let Some((quest, step)) = missions.retake_access(&mut game.world.quests, area_id) else {
+            return;
+        };
+        let title = missions
+            .get(quest)
+            .map_or_else(|| format!("{quest:016x}"), |m| m.label().to_string());
+        info!("area exit: took {title} again at step {step}");
+        game.log.push(format!("New mission: {title}"));
+        (openhero_state::hooks().save_quests)(&mut game);
+    });
+}
+
 fn execute_stop(world: &mut World, exit_record: &str, here: &str, stop: ShuttleStop) {
     if has_pre_trip_actions(&stop.actions) {
         let actor_ctx = crate::hydra_runner::ActorContext {
@@ -888,6 +918,7 @@ fn execute_stop(world: &mut World, exit_record: &str, here: &str, stop: ShuttleS
             |p| format!("{} {:?}", p.name, p.position)
         )
     );
+    set_out(world, Some(here), &stop.trip.area);
     crate::area_switch::switch_area(
         world,
         crate::area_stream::AreaChoice {
@@ -1170,6 +1201,10 @@ pub fn travel_when_asked(world: &mut World) {
                 |p| p.name.clone()
             )
         );
+        let here = world
+            .get_resource::<viewer::AreaPlay>()
+            .map(|a| a.id.clone());
+        set_out(world, here.as_deref(), &trip.area);
         crate::area_switch::switch_area(
             world,
             crate::area_stream::AreaChoice {
@@ -1234,6 +1269,7 @@ pub fn travel_when_asked(world: &mut World) {
                 board_ship(world, &here, from, dest, spawn);
                 return;
             }
+            set_out(world, Some(&here), &dest);
             crate::area_switch::switch_area(
                 world,
                 crate::area_stream::AreaChoice { id: dest, spawn },

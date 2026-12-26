@@ -1779,6 +1779,9 @@ pub enum EncounterKey {
 #[derive(Default)]
 pub struct CombatHydraState {
     area: String,
+    /// Which loading of the area this is for: a flashpoint started over
+    /// loads the same area again, with its encounters not yet cleared.
+    generation: u32,
     spawned_units: std::collections::HashSet<EntityId>,
     engaged_units: std::collections::HashSet<EntityId>,
     engaged_encounters: std::collections::HashSet<EncounterKey>,
@@ -4121,7 +4124,11 @@ impl sim::route::Routes for CollisionRoutes {
 pub fn step(
     mut game: ResMut<Game>,
     mut walk: ResMut<Walk>,
-    (time, area_play): (Res<Time<Fixed>>, Option<Res<AreaPlay>>),
+    (time, area_play, generation): (
+        Res<Time<Fixed>>,
+        Option<Res<AreaPlay>>,
+        Option<Res<openhero_state::AreaGeneration>>,
+    ),
     keys: Res<ButtonInput<KeyCode>>,
     (pending, pending_npcs, pending_enemies, door_colliders, unlock_scripts): (
         Option<Res<PendingAreaBuild>>,
@@ -4177,9 +4184,12 @@ pub fn step(
     }
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     set_current_area_id(area_id);
-    if hydra_state.area != area_id {
+    let generation = generation.map_or(0, |g| g.0);
+    if hydra_state.area != area_id || hydra_state.generation != generation {
+        gathering.respawns.clear();
         *hydra_state = CombatHydraState {
             area: area_id.to_string(),
+            generation,
             ..Default::default()
         };
     }

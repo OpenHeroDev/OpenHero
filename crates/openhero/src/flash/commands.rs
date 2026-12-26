@@ -1146,16 +1146,39 @@ pub(super) fn drain_hud_commands(
                     .find(|(id, _)| (*id as u32).max(1) == target_id)
                     .map(|(id, _)| id);
                 // Back to the step the mission was handed out at, with no
-                // task done; its empty first step would show no task.
+                // task done; its empty first step would show no task. A
+                // flashpoint the player is in is built again from its start,
+                // so the area agrees with the mission.
                 if let Some(id) = full_id {
                     commands.queue(move |world: &mut World| {
                         world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
                             let Some(missions) = index.missions() else {
                                 return;
                             };
-                            if let Some(mut game) = world.get_resource_mut::<crate::Game>() {
-                                missions.reset(&mut game.world.quests, id);
-                                crate::story::save_quests(&mut game);
+                            let here = world
+                                .get_resource::<viewer::AreaPlay>()
+                                .map(|a| a.id.clone());
+                            let Some(mut game) = world.get_resource_mut::<crate::Game>() else {
+                                return;
+                            };
+                            let mut log = game.world.quests.clone();
+                            let areas = missions.reset(&mut log, id);
+                            let rebuild = here
+                                .filter(|area| area.parse().is_ok_and(|a: u64| areas.contains(&a)));
+                            if rebuild.is_some() && game.defeat.is_some() {
+                                game.log.push(
+                                    "Revive before starting the flashpoint over.".to_string(),
+                                );
+                                return;
+                            }
+                            game.world.quests = log;
+                            crate::story::save_quests(&mut game);
+                            if let Some(area) = rebuild {
+                                game.log.push("Starting the flashpoint over.".to_string());
+                                crate::area_exits::ask_trip(crate::area_exits::Trip {
+                                    area,
+                                    path: None,
+                                });
                             }
                         });
                     });

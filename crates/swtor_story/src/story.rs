@@ -415,22 +415,30 @@ pub fn apply_node_in(
                 events.push(Event::Granted { quest: q, step });
             }
         } else {
+            // Finishing one mission can move on another that waits for it.
+            let quest_of = |mission| missions.by_index(mission).map_or(q, |m| m.id);
             for change in missions.record_node_hook(log, q, hook, count) {
                 events.push(match change {
                     Change::Tick {
+                        mission,
                         step,
                         key,
                         count,
                         needed,
-                        ..
                     } if count >= needed => Event::TaskDone {
-                        quest: q,
+                        quest: quest_of(mission),
                         step,
                         key,
                     },
                     Change::Tick { .. } => continue,
-                    Change::Advanced { from, to, .. } => Event::Advanced { quest: q, from, to },
-                    Change::Completed { .. } => Event::Completed { quest: q },
+                    Change::Advanced { mission, from, to } => Event::Advanced {
+                        quest: quest_of(mission),
+                        from,
+                        to,
+                    },
+                    Change::Completed { mission } => Event::Completed {
+                        quest: quest_of(mission),
+                    },
                 });
             }
         }
@@ -439,6 +447,8 @@ pub fn apply_node_in(
         if log.progress(*q) != Some(Progress::Done) {
             log.finish(*q);
             events.push(Event::Completed { quest: *q });
+            let changes = missions.record_finished(log, *q);
+            events.extend(step_events(missions, changes));
         }
     }
     events
@@ -476,6 +486,26 @@ pub fn expression_result_with(
         (Some(15), Some(v)) => current - v,
         _ => 1,
     }
+}
+
+/// The missions `changes` moved on or finished, each under its own id:
+/// finishing one can move on another that waits for it.
+fn step_events(missions: &Missions, changes: Vec<Change>) -> Vec<Event> {
+    let quest_of = |mission| missions.by_index(mission).map(|m| m.id);
+    changes
+        .into_iter()
+        .filter_map(|change| match change {
+            Change::Advanced { mission, from, to } => Some(Event::Advanced {
+                quest: quest_of(mission)?,
+                from,
+                to,
+            }),
+            Change::Completed { mission } => Some(Event::Completed {
+                quest: quest_of(mission)?,
+            }),
+            Change::Tick { .. } => None,
+        })
+        .collect()
 }
 
 /// A conversation sets one quest variable: the quest's id with its top 16
@@ -516,13 +546,8 @@ fn set_variable(missions: &Missions, log: &mut Log, quest: u64, variable: u64) -
             let had = log.task_count(quest, key);
             log.add_task(quest, key, (count - had).max(0));
             let mut events = vec![Event::TaskDone { quest, step, key }];
-            for change in missions.advance(log, index) {
-                events.push(match change {
-                    Change::Advanced { from, to, .. } => Event::Advanced { quest, from, to },
-                    Change::Completed { .. } => Event::Completed { quest },
-                    Change::Tick { .. } => continue,
-                });
-            }
+            let changes = missions.advance(log, index);
+            events.extend(step_events(missions, changes));
             events
         }
         // A variable no task owns, while the quest is at a step only a
@@ -547,13 +572,8 @@ fn set_variable(missions: &Missions, log: &mut Log, quest: u64, variable: u64) -
                 variable: name(),
             }];
             let intent = crate::quests::intent_of(&name());
-            for change in missions.advance_by_choice(log, index, intent) {
-                events.push(match change {
-                    Change::Advanced { from, to, .. } => Event::Advanced { quest, from, to },
-                    Change::Completed { .. } => Event::Completed { quest },
-                    Change::Tick { .. } => continue,
-                });
-            }
+            let changes = missions.advance_by_choice(log, index, intent);
+            events.extend(step_events(missions, changes));
             events
         }
         _ => vec![Event::Set {
@@ -952,6 +972,49 @@ mod tests {
         flag.grants = vec![DAILY];
         flag.ends = vec![DAILY];
         assert!(apply_node(&missions, &mut log, &flag).is_empty());
+    }
+
+    #[test]
+    fn a_conversation_that_ends_a_flashpoint_finishes_its_access_mission() {
+        use crate::quests::{Mission, MissionStep, MissionTask, Missions};
+        const ACCESS: u64 = 7;
+        const RUN: u64 = 8;
+        let missions = Missions::from_list(vec![
+            Mission {
+                id: ACCESS,
+                name: "qst.access".into(),
+                steps: vec![MissionStep {
+                    branch: 1,
+                    number: 1,
+                    tasks: vec![MissionTask {
+                        number: 1,
+                        key: fmt_swtor::qst::task_key(1, 1, 1),
+                        count: 1,
+                        kills: vec![RUN],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            Mission {
+                id: RUN,
+                name: "qst.run".into(),
+                ..Default::default()
+            },
+        ]);
+        let mut log = Log::default();
+        log.take(ACCESS);
+        log.take(RUN);
+        let mut end = node(1, &[]);
+        end.ends = vec![RUN];
+        assert_eq!(
+            apply_node(&missions, &mut log, &end),
+            vec![
+                Event::Completed { quest: RUN },
+                Event::Completed { quest: ACCESS }
+            ]
+        );
     }
 
     #[test]
