@@ -162,15 +162,18 @@ spawner cannot place an enemy that is not a humanoid, such as a droid or a
 creature, and the log says so. "Remove All Enemies", in the same two places,
 takes every spawned enemy out.
 
-**Restarting a flashpoint.** "Restart The Esseles" and "Restart The Black
-Talon", in the same two places, are for testing. Each forgets everything about
-that flashpoint, also that it was ever finished, takes its mission afresh (the
-solo one) and loads it from the start, from wherever the player is. "Wipe
-Flashpoint Progress" forgets both and leaves the player in place, to test
-boarding for the first time. Experience, credits, items, influence and light
-or dark side points already given stay, but unclaimed rewards from the
-flashpoint go. To start over a run without forgetting the earlier ones, use
-Reset in the mission log.
+**Restarting a flashpoint.** "Restart The Esseles", "Restart The Black Talon"
+and "Restart Assault on Tython" (mostly outdoors), in the same two places, are
+for testing. Each forgets everything about that flashpoint, also that it was
+ever finished, takes its mission afresh (the solo one) and loads it from the
+start, from wherever the player is. The Republic and the Empire fight different
+bosses in Assault on Tython, and the player gets their faction's version; the
+log says when only the other's was found. "Wipe Flashpoint Progress" forgets
+all three and leaves the player in place, to test boarding for the first time.
+Experience, credits, items, influence and light or dark side points already
+given stay, but unclaimed rewards from the flashpoint go. Story missions that
+lead to one (Forged Alliances) stay too. To start over a run without forgetting
+the earlier ones, use Reset in the mission log.
 
 **Practice foes.** `OPENHERO_PRACTICE_FOES=1` adds a set of practice foes to
 an area. They stand in pairs, and both foes in a pair join the fight together.

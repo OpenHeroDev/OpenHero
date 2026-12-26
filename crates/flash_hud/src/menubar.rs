@@ -383,6 +383,11 @@ impl MenubarRegistry {
                 MenubarCategory::Debug,
             ),
             custom_item(
+                "openhero_restart_assault_on_tython",
+                "Restart Assault on Tython",
+                MenubarCategory::Debug,
+            ),
+            custom_item(
                 "openhero_wipe_flashpoints",
                 "Wipe Flashpoint Progress",
                 MenubarCategory::Debug,

@@ -954,9 +954,19 @@ pub(crate) fn option_description_data_with_root(
         &mut out,
         &mut count,
         "Testing",
+        "openhero_restart_assault_on_tython",
+        "Restart Assault on Tython",
+        "Forget all progress in Assault on Tython, take your faction's mission afresh and load it from the start.",
+        false,
+        false,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
         "openhero_wipe_flashpoints",
         "Wipe Flashpoint Progress",
-        "Forget all progress in the Esseles and the Black Talon and stay where you are, to test boarding them for the first time.",
+        "Forget all progress in the Esseles, the Black Talon and Assault on Tython and stay where you are, to test boarding them for the first time.",
         false,
         false,
     );

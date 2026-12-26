@@ -25,13 +25,20 @@ const BLACK_TALON: Flashpoint = Flashpoint {
     name: "The Black Talon",
     area: 4_611_686_027_378_771_320,
 };
+/// One area and mission for both factions, each with a branch and access
+/// missions of its own.
+const TYTHON: Flashpoint = Flashpoint {
+    name: "Assault on Tython",
+    area: 4_611_686_348_053_967_000,
+};
+const ALL: [Flashpoint; 3] = [ESSELES, BLACK_TALON, TYTHON];
 
 /// What a menu item asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Request {
     /// Wipe one, take its mission afresh and load it from its start.
     Restart(&'static str, u64),
-    /// Wipe both and stay here.
+    /// Wipe them all and stay here.
     WipeAll,
 }
 
@@ -42,6 +49,7 @@ impl Request {
         match id {
             "openhero_restart_esseles" => restart(ESSELES),
             "openhero_restart_black_talon" => restart(BLACK_TALON),
+            "openhero_restart_assault_on_tython" => restart(TYTHON),
             "openhero_wipe_flashpoints" => Some(Request::WipeAll),
             _ => None,
         }
@@ -89,7 +97,7 @@ impl Request {
     fn apply(self, missions: &swtor_world::quests::Missions, game: &mut crate::Game) -> Vec<u64> {
         let targets = match self {
             Request::Restart(name, area) => vec![Flashpoint { name, area }],
-            Request::WipeAll => vec![ESSELES, BLACK_TALON],
+            Request::WipeAll => ALL.to_vec(),
         };
         let mut wiped = vec![];
         for f in targets {
@@ -102,13 +110,19 @@ impl Request {
             wiped.extend(missions.flashpoint_missions(f.area));
         }
         if let Request::Restart(name, area) = self {
-            let given = missions
-                .give_flashpoint(&mut game.world.quests, area)
-                .and_then(|(quest, _)| missions.get(quest))
-                .map_or_else(
-                    || format!("{name}: no mission to take, loading it without one."),
-                    |m| format!("New mission: {}", m.label()),
-                );
+            let republic = crate::elevators::player_is_republic().unwrap_or(true);
+            let quest = missions
+                .give_flashpoint(&mut game.world.quests, area, republic)
+                .map(|(quest, _)| quest);
+            if quest.and_then(|q| missions.for_republic(q)) == Some(!republic) {
+                let line = format!("{name}: only the other faction's mission was found.");
+                info!("flashpoint test: {line}");
+                game.log.push(line);
+            }
+            let given = quest.and_then(|q| missions.get(q)).map_or_else(
+                || format!("{name}: no mission to take, loading it without one."),
+                |m| format!("New mission: {}", m.label()),
+            );
             info!("flashpoint test: {given}");
             game.log.push(given);
             // A defeated player starts over alive.
@@ -136,6 +150,7 @@ mod tests {
         for id in [
             "openhero_restart_esseles",
             "openhero_restart_black_talon",
+            "openhero_restart_assault_on_tython",
             "openhero_wipe_flashpoints",
         ] {
             assert!(flash_hud::menubar::find_item(id).is_some(), "{id}");
@@ -157,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn wiping_both_forgets_finished_runs_and_leaves_other_missions() {
+    fn wiping_them_all_forgets_finished_runs_and_leaves_other_missions() {
         use swtor_world::quests::{Mission, Missions};
         let mission = |id: u64, name: &str, area: u64| Mission {
             id,
@@ -169,14 +184,16 @@ mod tests {
             mission(1, "qst.location.flashpoint.a.run", ESSELES.area),
             mission(2, "qst.location.flashpoint.b.run", BLACK_TALON.area),
             mission(3, "qst.location.tython.trial", 9),
+            mission(4, "qst.location.flashpoint.c.republic", TYTHON.area),
+            mission(5, "qst.location.flashpoint.c.imperial", TYTHON.area),
         ]);
         let mut game = crate::new_game(false);
-        for quest in 1..=3 {
+        for quest in 1..=5 {
             game.world.quests.take(quest);
             game.world.quests.finish(quest);
         }
         let wiped = Request::WipeAll.apply(&missions, &mut game);
-        assert_eq!(wiped, vec![1, 2]);
+        assert_eq!(wiped, vec![1, 2, 4, 5]);
         assert_eq!(game.world.quests.finished().collect::<Vec<_>>(), vec![3]);
     }
 }

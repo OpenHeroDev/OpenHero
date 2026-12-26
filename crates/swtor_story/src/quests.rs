@@ -469,6 +469,40 @@ impl Mission {
         here.next_branches.first().and_then(|&b| first_of(b))
     }
 
+    /// Where step `number` leads for one side, when it opens onto a branch
+    /// for each (Assault on Tython: one mission, with bosses of its own for
+    /// the Republic and for the Empire). The branches are told apart by the
+    /// journal, which says whose advance is held up ("... are preventing
+    /// Republic forces from ..."). `None` unless exactly one branch is that
+    /// side's.
+    fn side_step(&self, number: i64, republic: bool) -> Option<i64> {
+        let held_up = |republic: bool| {
+            if republic {
+                "preventing republic forces"
+            } else {
+                "preventing imperial forces"
+            }
+        };
+        let tells = |branch: i64, republic: bool| {
+            self.steps
+                .iter()
+                .filter(|s| s.branch == branch)
+                .filter_map(|s| s.journal_text.as_deref())
+                .any(|t| t.to_ascii_lowercase().contains(held_up(republic)))
+        };
+        let mut sides = self
+            .step(number)?
+            .next_branches
+            .iter()
+            .copied()
+            .filter(|b| tells(*b, republic) && !tells(*b, !republic));
+        let branch = sides.next().filter(|_| sides.next().is_none())?;
+        self.steps
+            .iter()
+            .find(|s| s.branch == branch)
+            .map(|s| s.number)
+    }
+
     fn eval_branch_condition(&self, tokens: &[u64], log: &Log) -> fmt_swtor::cnv::Truth {
         let term = |r: u64| -> Option<i64> {
             if let Some(v) = self.log_variable(log, r) {
@@ -1653,7 +1687,7 @@ impl Missions {
     fn played_beside(&self, inner: &Mission, m: &Mission) -> bool {
         let folder = |m: &Mission| m.name.rsplit_once('.').map(|(f, _)| f.to_string());
         m.id != inner.id
-            && inner.name.contains(".flashpoint.")
+            && inner.name.contains("flashpoint")
             && folder(m) == folder(inner)
             && (m.areas.is_empty() || inner.own_area().is_some_and(|a| m.areas.contains(&a)))
             && !m
@@ -1782,7 +1816,10 @@ impl Missions {
                         continue;
                     };
                     if is_entry_step(inner, start_step, false)
-                        && let Some(next) = inner.next_step_for_log(start_step, log, None, false)
+                        && let Some(next) = self
+                            .for_republic(*q)
+                            .and_then(|republic| inner.side_step(start_step, republic))
+                            .or_else(|| inner.next_step_for_log(start_step, log, None, false))
                     {
                         if let Some(done_step) = inner.step(start_step) {
                             for &v in &done_step.done_sets {
@@ -2289,18 +2326,27 @@ impl Missions {
 
     /// Every mission of the flashpoint in `area_id`: those played in its
     /// area, the others in their folders, and the access missions that lead
-    /// to them. A weekly that only counts the flashpoint is not one.
+    /// to them. A weekly that only counts the flashpoint is not one, nor is
+    /// a story mission that sends the player there (`fpwrapper_…`, Forged
+    /// Alliances), though it may be in the same folder.
     pub fn flashpoint_missions(&self, area_id: u64) -> Vec<u64> {
+        let story = |m: &Mission| {
+            m.name
+                .rsplit('.')
+                .next()
+                .is_some_and(|n| n.starts_with("fpwrapper"))
+        };
         let folder = |m: &Mission| m.name.rsplit_once('.').map(|(f, _)| f.to_string());
         let folders: std::collections::HashSet<String> = self
             .missions
             .iter()
-            .filter(|m| m.areas.contains(&area_id) && m.name.contains(".flashpoint."))
+            .filter(|m| m.areas.contains(&area_id) && m.name.contains("flashpoint"))
             .filter_map(folder)
             .collect();
         let played = |m: &Mission| folder(m).is_some_and(|f| folders.contains(&f));
         self.missions
             .iter()
+            .filter(|m| !story(m))
             .filter(|m| played(m) || self.access_to(m).is_some_and(played))
             .map(|m| m.id)
             .collect()
@@ -2318,10 +2364,32 @@ impl Missions {
         Some(missions.into_iter().filter(|q| log.forget(*q)).count())
     }
 
+    /// Whether `quest` is the Republic's (`Some(true)`) or the Empire's, as
+    /// its name says, or else the name of the mission it gives the way into.
+    /// `None` when neither names one side.
+    pub fn for_republic(&self, quest: u64) -> Option<bool> {
+        let side = |m: &Mission| {
+            let has = |sides: &[&str]| m.name.split(['.', '_']).any(|w| sides.contains(&w));
+            let republic = has(&["republic", "rep", "pub"]);
+            (republic != has(&["empire", "imperial", "imp"])).then_some(republic)
+        };
+        let mission = self.get(quest)?;
+        side(mission).or_else(|| side(self.access_to(mission)?))
+    }
+
     /// For testing: hands out the flashpoint in `area_id`, just wiped, for a
     /// first run: its access mission (the solo one when it has several), or
-    /// its own mission when it has none. Answers the mission and its step.
-    pub fn give_flashpoint(&self, log: &mut Log, area_id: u64) -> Option<(u64, i64)> {
+    /// its own mission when it has none. Two factions can have missions of
+    /// their own in one area (Assault on Tython): the player's is given,
+    /// the other's only when there is no other. Answers the mission and its
+    /// step.
+    pub fn give_flashpoint(
+        &self,
+        log: &mut Log,
+        area_id: u64,
+        republic: bool,
+    ) -> Option<(u64, i64)> {
+        let others = |m: &Mission| self.for_republic(m.id) == Some(!republic);
         let missions: Vec<&Mission> = self
             .flashpoint_missions(area_id)
             .into_iter()
@@ -2334,12 +2402,12 @@ impl Missions {
         let first = missions
             .iter()
             .filter(leads_here)
-            .min_by_key(|m| !m.name.contains("solo"))
+            .min_by_key(|m| (others(m), !m.name.contains("solo")))
             .or_else(|| {
                 missions
                     .iter()
                     .filter(|m| m.areas.contains(&area_id))
-                    .min_by_key(|m| m.hidden)
+                    .min_by_key(|m| (others(m), m.hidden))
             })?;
         self.grant(log, first.id).map(|step| (first.id, step))
     }
@@ -4930,7 +4998,7 @@ mod tests {
             assert!(log.progress(quest).is_some(), "not this flashpoint's");
         }
         assert_eq!(
-            missions.give_flashpoint(&mut log, RUN_AREA),
+            missions.give_flashpoint(&mut log, RUN_AREA, true),
             Some((SOLO, 1))
         );
         assert_eq!(
@@ -4938,6 +5006,84 @@ mod tests {
             vec![(INNER, 1)]
         );
         assert_eq!(missions.wipe_flashpoint(&mut log, 99), None);
+    }
+
+    /// Assault on Tython as the game has it: one mission with a branch for
+    /// each side, access missions for each, and a story mission beside them.
+    #[test]
+    fn each_side_plays_its_own_branch_of_a_shared_flashpoint() {
+        const SHARED: u64 = 10;
+        const STORY: u64 = 11;
+        let step = |branch: i64, at: i64, kill: Option<u64>, journal: &str| MissionStep {
+            branch,
+            number: branch * 1000 + at,
+            journal_text: Some(journal.into()),
+            tasks: vec![MissionTask {
+                number: 1,
+                key: task_key(branch, at, 1),
+                text: Some("Do it".into()),
+                count: 1,
+                kills: kill.into_iter().collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mission = |id: u64, name: &str, steps: Vec<MissionStep>| Mission {
+            id,
+            name: format!("qst.qtr.flashpoint.tython.{name}"),
+            repeatable: true,
+            steps,
+            ..Default::default()
+        };
+        let access = |id: u64, name: &str| {
+            let mut at = step(1, 1, Some(SHARED), "");
+            at.number = 1;
+            mission(id, name, vec![at])
+        };
+        let mut start = step(1, 1, None, "");
+        start.number = 1;
+        start.next_branches = vec![3, 4];
+        let mut shared = mission(
+            SHARED,
+            "flashpoint_tython",
+            vec![
+                start,
+                step(3, 1, Some(31), "Defeat the occupying Imperial forces."),
+                step(3, 2, Some(32), "Shields are preventing Republic forces."),
+                step(4, 1, Some(41), "Defeat the Republic forces."),
+                step(4, 2, Some(42), "Shields are preventing Imperial forces."),
+            ],
+        );
+        shared.areas = vec![RUN_AREA];
+        let missions = Missions::from_list(vec![
+            access(1, "fpaccess_imp_hard_tython"),
+            access(2, "fpaccess_imp_solo_tython"),
+            access(3, "fpaccess_rep_hard_tython"),
+            access(4, "fpaccess_rep_solo_tython"),
+            shared,
+            access(STORY, "fpwrapper_rep_tython_korriban"),
+        ]);
+        for (republic, solo, first, foes) in [(true, 4, 3001, [31, 32]), (false, 2, 4001, [41, 42])]
+        {
+            let mut log = Log::default();
+            log.take(STORY);
+            log.finish(STORY);
+            missions.wipe_flashpoint(&mut log, RUN_AREA);
+            assert!(log.has_finished(STORY), "the story is not wiped");
+            assert_eq!(
+                missions.give_flashpoint(&mut log, RUN_AREA, republic),
+                Some((solo, 1))
+            );
+            assert_eq!(
+                missions.grant_entered_area_quests(&mut log, RUN_AREA),
+                vec![(SHARED, first)]
+            );
+            for foe in foes {
+                missions.record_kill_by_id(&mut log, foe);
+            }
+            assert_eq!(log.progress(SHARED), Some(Progress::Done));
+            assert_eq!(log.progress(solo), Some(Progress::Done));
+        }
     }
 
     #[test]
