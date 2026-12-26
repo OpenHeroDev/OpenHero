@@ -851,6 +851,9 @@ pub(crate) struct Overlay {
     pub(super) tactical_strip: Option<[f32; 4]>,
     /// The same for its ability selector.
     pub(super) tactical_picker: Option<[f32; 4]>,
+    /// The selector stands where the target's name plate would, and shows the
+    /// same, so that plate is not drawn.
+    pub(super) tactical_plate: bool,
     pub(super) panel_drag: bool,
     /// The character sheet should show its COMBAT STYLE tab.
     pub(super) sheet_styles_wanted: bool,

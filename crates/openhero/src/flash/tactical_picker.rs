@@ -2,8 +2,9 @@
 //! three cards, for attacks, Force or tech powers, and items.
 //!
 //! The arrangement is KOTOR's: each card shows one entry, arrows over and
-//! under it turn the card, and the chosen card is bright. It stands over the
-//! target. What a card shows is lined up when it is clicked, and is then used
+//! under it turn the card, and the chosen one is bright. The name and health
+//! are drawn as SWTOR's name plates are, and it stands where the target's own
+//! plate would. What a card shows is lined up when it is clicked, and is then used
 //! by the same rules as a quickbar press (`viewer_combat::tactical`) or a
 //! click in the bag (`cmdUseItem`). The look is the strip's (`tactical_ui`).
 
@@ -17,7 +18,7 @@ use sim::consumables::ConsumableKind;
 use sim::demo::PLAYER;
 
 use super::inventory_ui::PlayerInventory;
-use super::kit::{Middle, Paint, Parent, Right};
+use super::kit::{Middle, Paint, Parent};
 use super::tactical_ui::{self, Icons, Point, layout as strip};
 use super::{Feed, GameUiFont, Overlay, ui_theme};
 
@@ -25,20 +26,20 @@ use super::{Feed, GameUiFont, Overlay, ui_theme};
 mod layout {
     use super::CARDS;
 
-    pub const CARD: (f32, f32) = (92.0, 138.0);
-    pub const GAP: f32 = 10.0;
+    pub const CARD: (f32, f32) = (82.0, 130.0);
+    pub const GAP: f32 = 8.0;
     pub const ARROW: f32 = 30.0;
     pub const ICON: f32 = 66.0;
-    pub const NAME: f32 = 28.0;
-    pub const BAR: f32 = 16.0;
-    pub const CARDS_TOP: f32 = NAME + BAR + 10.0;
+    pub const NAME: f32 = 26.0;
+    pub const BAR: (f32, f32) = (170.0, 9.0);
+    pub const CARDS_TOP: f32 = NAME + BAR.1 + 6.0;
     pub const CAPTION: f32 = 26.0;
 
     pub const WIDTH: f32 = CARDS as f32 * CARD.0 + (CARDS - 1) as f32 * GAP;
     pub const HEIGHT: f32 = CARDS_TOP + CARD.1 + 6.0 + CAPTION;
 
-    /// How far over the target's name plate the selector ends.
-    pub const OVER_TARGET: f32 = 44.0;
+    /// How far over the place of the target's name plate the selector ends.
+    pub const OVER_TARGET: f32 = 14.0;
     pub const MARGIN: f32 = 8.0;
 
     pub fn card_left(n: usize) -> f32 {
@@ -55,9 +56,6 @@ pub(super) struct Root;
 
 #[derive(Component)]
 pub(super) struct HealthFill;
-
-#[derive(Component)]
-pub(super) struct HealthText;
 
 /// What a click does.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
@@ -94,11 +92,9 @@ struct Card {
 struct View {
     screen: Vec2,
     name: String,
-    level: u8,
-    hostile: bool,
+    /// The colour of its name and bar.
+    tone: Color,
     chosen: usize,
-    /// What the second card is called: Force or Tech.
-    powers: &'static str,
     cards: [Option<Card>; CARDS],
 }
 
@@ -107,7 +103,8 @@ pub(super) struct Drawn {
     view: Option<View>,
     root: Option<Entity>,
     at: Vec2,
-    health: Option<(u32, String)>,
+    /// In thousandths.
+    health: u32,
     items: Vec<Item>,
     icons: Icons,
 }
@@ -224,7 +221,6 @@ pub(super) fn update(
     mut buttons: Query<(&Interaction, &Click, &mut BackgroundColor), Clicked>,
     mut nodes: Query<&mut Node>,
     fills: Query<Entity, With<HealthFill>>,
-    mut texts: Query<&mut Text, With<HealthText>>,
     loading: Query<(), With<crate::LoadingScreen>>,
     mut drawn: Local<Drawn>,
 ) {
@@ -247,12 +243,12 @@ pub(super) fn update(
         if let Some(root) = drawn.root.take() {
             commands.entity(root).despawn();
         }
-        (drawn.view, drawn.health) = (None, None);
+        drawn.view = None;
         if let Some(o) = overlay
             .as_deref_mut()
             .filter(|o| o.tactical_picker.is_some())
         {
-            o.tactical_picker = None;
+            (o.tactical_picker, o.tactical_plate) = (None, false);
         }
         return;
     };
@@ -334,21 +330,11 @@ pub(super) fn update(
             turns: list.len() > 1,
         })
     });
-    let force = |p: &Press| {
-        matches!(p, Press::Ability(a)
-            if g.world.ability(*a).is_some_and(|d| d.attack == sim::resolve::Attack::Force))
-    };
     let view = View {
         screen,
         name: crate::hud_bridge::unit_name(unit, &g.foe_names),
-        level: unit.level,
-        hostile: unit.hostile,
+        tone: tone_of(g, unit),
         chosen: picker.card,
-        powers: if lists[1].iter().any(force) {
-            "Force"
-        } else {
-            "Tech"
-        },
         cards,
     };
 
@@ -358,16 +344,13 @@ pub(super) fn update(
         .ok()
         .and_then(|(camera, at)| camera.world_to_viewport(at, head).ok())
         .map(|p| p / ui);
-    let at = place(screen, spot);
+    let (at, over_target) = place(screen, spot);
     let moved = drawn.root.is_none() || (over.is_none() && at != drawn.at);
     if moved {
         drawn.at = at;
     }
 
-    let health = (
-        (share * 1_000.0).ceil() as u32,
-        format!("{}%", (share * 100.0).ceil()),
-    );
+    let health = (share * 1_000.0).ceil() as u32;
     if before.as_ref() != Some(&view) || drawn.root.is_none() {
         if let Some(root) = drawn.root.take() {
             commands.entity(root).despawn();
@@ -378,27 +361,25 @@ pub(super) fn update(
             bold: fonts.1.0.clone(),
             ..default()
         };
-        drawn.root = Some(draw(&mut commands, &paint, &view, drawn.at, &health));
+        drawn.root = Some(draw(&mut commands, &paint, &view, drawn.at, health));
     } else {
         if moved && let Some(mut node) = drawn.root.and_then(|r| nodes.get_mut(r).ok()) {
             (node.left, node.top) = (Val::Px(at.x), Val::Px(at.y));
         }
-        if drawn.health.as_ref() != Some(&health) {
+        if drawn.health != health {
             for fill in &fills {
                 if let Ok(mut node) = nodes.get_mut(fill) {
-                    node.width = Val::Percent(health.0 as f32 * 0.1);
+                    node.width = Val::Percent(health as f32 * 0.1);
                 }
-            }
-            for mut text in &mut texts {
-                text.0.clone_from(&health.1);
             }
         }
     }
-    drawn.health = Some(health);
+    drawn.health = health;
     drawn.view = Some(view);
     if let Some(o) = overlay.as_deref_mut() {
         let (a, b) = (drawn.at / screen, (drawn.at + size) / screen);
         o.tactical_picker = Some([a.x, a.y, b.x, b.y]);
+        o.tactical_plate = over_target;
     }
 }
 
@@ -422,37 +403,47 @@ fn card_under(at: Vec2) -> Option<usize> {
 
 /// The selector's left top corner: over the target's name plate, but between
 /// the pause notice and the strip, and on the screen. With the target out of
-/// view it waits at the top.
-fn place(screen: Vec2, target: Option<Vec2>) -> Vec2 {
+/// view it waits at the top. Also whether it is just over the target, where
+/// it stands in for the name plate.
+fn place(screen: Vec2, target: Option<Vec2>) -> (Vec2, bool) {
     let s = strip::scale(screen.x, screen.y);
     let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
     let margin = layout::MARGIN * s;
     let top = (strip::BANNER_TOP + strip::BANNER.1) * s + margin;
     let bottom = tactical_ui::strip_rect(screen)[1] * screen.y - margin;
     let spot = target.unwrap_or(Vec2::new(screen.x * 0.5, 0.0));
-    Vec2::new(
-        (spot.x - size.x * 0.5).clamp(margin, screen.x - size.x - margin),
-        (spot.y - layout::OVER_TARGET * s - size.y).clamp(top, bottom - size.y),
-    )
-    .round()
+    let wanted = spot - Vec2::new(size.x * 0.5, layout::OVER_TARGET * s + size.y);
+    let at = Vec2::new(
+        wanted.x.clamp(margin, screen.x - size.x - margin),
+        wanted.y.clamp(top, bottom - size.y),
+    );
+    (at.round(), target.is_some() && at == wanted)
+}
+
+/// The colour SWTOR's name plates give a character's name and bar, as the
+/// interface sets it (`external::sync_nameplate`): red for an enemy, yellow
+/// for one that fights only when attacked, green for the player's companion and
+/// blue for any other friend.
+fn tone_of(g: &crate::Game, u: &sim::Unit) -> Color {
+    let companion = g.world.unit(PLAYER).and_then(|me| me.companion);
+    match (u.hostile, u.brain.as_ref().is_some_and(|b| b.aggro <= 0)) {
+        (true, true) => Color::srgb(1.0, 0.85, 0.15),
+        (true, false) => Color::srgb(1.0, 0.15, 0.15),
+        (false, _) if companion == Some(u.id) => Color::srgb(0.15, 1.0, 0.2),
+        (false, _) => Color::srgb(0.25, 0.5, 1.0),
+    }
 }
 
 fn fill_of(click: Click, hovered: bool) -> BackgroundColor {
     BackgroundColor(match (click, hovered) {
-        (Click::Cycle(..), true) => ui_theme::ROW_HOVER_BG,
+        (Click::Cycle(..), true) => ui_theme::ROW_HOVER_BG.with_alpha(0.45),
         (Click::Cycle(..), false) => Color::NONE,
         (Click::Use(_), true) => ui_theme::ROW_SELECTED_BG,
         (Click::Use(_), false) => ui_theme::INPUT_BG,
     })
 }
 
-fn draw(
-    commands: &mut Commands,
-    paint: &Paint,
-    v: &View,
-    at: Vec2,
-    health: &(u32, String),
-) -> Entity {
+fn draw(commands: &mut Commands, paint: &Paint, v: &View, at: Vec2, health: u32) -> Entity {
     let node = Node {
         position_type: PositionType::Absolute,
         left: Val::Px(at.x),
@@ -474,149 +465,113 @@ fn draw(
         .id()
 }
 
-/// The target's name, level and health, as SWTOR's target frame has them.
-fn frame(to: &mut Parent, paint: &Paint, v: &View, health: &(u32, String)) {
-    use layout::*;
-    to.spawn((
-        paint.place(0.0, 0.0, WIDTH, NAME),
-        tactical_ui::fading(tactical_ui::BAND.with_alpha(0.9), 30.0),
-    ));
-    let tone = if v.hostile {
-        ui_theme::TEXT_DANGER
-    } else {
-        ui_theme::TEXT_SUCCESS
-    };
-    let y = NAME * 0.5;
-    paint.write(
-        to,
-        (WIDTH * 0.5, y, WIDTH - 72.0),
-        Middle,
-        v.name.clone(),
-        17.0,
-        tone,
-        true,
-    );
-    let level = v.level.to_string();
-    let muted = ui_theme::TEXT_COUNT;
-    paint.write(to, (WIDTH - 6.0, y, 34.0), Right, level, 14.0, muted, true);
+/// Bold text in the middle of a place, with a thin black edge all round so
+/// that it can be read with nothing behind it.
+fn outlined(
+    to: &mut Parent,
+    paint: &Paint,
+    (x, y, w): (f32, f32, f32),
+    text: &str,
+    size: f32,
+    tone: Color,
+) {
+    let edge = 1.0 / paint.scale.min(1.0);
+    let black = Color::BLACK.with_alpha(0.9);
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let at = (x + dx * edge, y + dy * edge, w);
+        paint.write(to, at, Middle, text, size, black, true);
+    }
+    paint.write(to, (x, y, w), Middle, text, size, tone, true);
+}
 
-    let (top, bottom) = if v.hostile {
-        (Color::srgb(0.86, 0.20, 0.16), Color::srgb(0.42, 0.05, 0.05))
-    } else {
-        (Color::srgb(0.30, 0.76, 0.36), Color::srgb(0.08, 0.34, 0.14))
-    };
+/// The target's name and health, as SWTOR's name plates have them: the name
+/// with nothing behind it over a thin bar in the same colour.
+fn frame(to: &mut Parent, paint: &Paint, v: &View, health: u32) {
+    use layout::*;
+    let at = (WIDTH * 0.5, NAME * 0.5, WIDTH);
+    outlined(to, paint, at, &v.name, 18.0, v.tone);
+    let (w, h) = BAR;
     to.spawn((
         Node {
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_SM * paint.scale.max(0.7)),
-            overflow: Overflow::clip(),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..paint.place(0.0, NAME, WIDTH, BAR)
+            border: UiRect::all(Val::Px(paint.scale.max(1.0))),
+            ..paint.place((WIDTH - w) * 0.5, NAME, w, h)
         },
-        BackgroundColor(ui_theme::INPUT_BG),
-        BorderColor::all(ui_theme::BORDER_PANEL),
+        BackgroundColor(Color::BLACK.with_alpha(0.8)),
+        BorderColor::all(Color::BLACK),
     ))
     .with_children(|b| {
+        // Lit along the top, as the game's bars are.
+        let lit = v.tone.mix(&Color::WHITE, 0.35);
+        let deep = v.tone.mix(&Color::BLACK, 0.45);
         b.spawn((
             HealthFill,
             Node {
-                position_type: PositionType::Absolute,
-                left: Val::ZERO,
-                width: Val::Percent(health.0 as f32 * 0.1),
+                width: Val::Percent(health as f32 * 0.1),
                 height: Val::Percent(100.0),
                 ..default()
             },
             BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                ColorStop::percent(top, 0.0),
-                ColorStop::percent(bottom, 100.0),
+                ColorStop::percent(lit, 0.0),
+                ColorStop::percent(v.tone, 40.0),
+                ColorStop::percent(deep, 100.0),
             ])),
-        ));
-        b.spawn((
-            HealthText,
-            Text::new(health.1.clone()),
-            ui_theme::text_font(tactical_ui::bold(paint), 11.0 * paint.scale),
-            TextColor(ui_theme::TEXT_PRIMARY),
-            tactical_ui::shadow(paint),
         ));
     });
 }
 
-/// One card: an arrow, the entry's icon and another arrow. The chosen one has
-/// a bright rim.
+/// One card: an arrow, the entry's icon and another arrow, with nothing
+/// behind them. The chosen one's icon has a gold rim that glows.
 fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
     use layout::*;
     let (x, y) = (card_left(n), CARDS_TOP);
     let (w, h) = CARD;
-    let chosen = v.chosen == n && v.cards[n].is_some();
-    let mut plate = to.spawn((
-        Node {
-            border: UiRect::all(Val::Px(if chosen {
-                (2.0 * paint.scale).max(1.5)
-            } else {
-                1.0
-            })),
-            border_radius: ui_theme::radius(ui_theme::RADIUS_LG * 1.6 * paint.scale),
-            ..paint.place(x, y, w, h)
-        },
-        ui_theme::panel_gradient(),
-        BorderColor::all(if chosen {
-            ui_theme::BORDER_HOVER
-        } else {
-            ui_theme::BORDER_PANEL
-        }),
-    ));
-    if chosen {
-        plate.insert(ui_theme::active_pill_shadow());
-    } else {
-        plate.insert(ui_theme::card_shadow());
-    }
-
+    let node = tactical_ui::slot_node(paint, x + (w - ICON) * 0.5, y + (h - ICON) * 0.5, ICON);
+    let click = Click::Use(n);
     let Some(shown) = &v.cards[n] else {
-        let tone = ui_theme::TEXT_MUTED;
-        let at = (x + w * 0.5, y + h * 0.5, w);
-        paint.write(to, at, Middle, "None", 13.0, tone, false);
+        to.spawn((
+            node,
+            BackgroundColor(ui_theme::INPUT_BG.with_alpha(0.5)),
+            BorderColor::all(ui_theme::BORDER_SUBTLE),
+        ));
         return;
     };
-    let inset = 3.0;
-    for (by, top, point) in [
-        (-1, y + inset, Point::Up),
-        (1, y + h - ARROW - inset, Point::Down),
-    ] {
-        let place = paint.place(x + inset, top, w - inset * 2.0, ARROW);
-        let tone = if shown.turns {
-            ui_theme::BORDER_ACCENT
-        } else {
-            ui_theme::BORDER_SUBTLE
-        };
-        let mut arrow = to.spawn(Node {
-            border_radius: ui_theme::radius(ui_theme::RADIUS_LG * paint.scale),
-            ..place
-        });
-        if shown.turns {
+    if shown.turns {
+        for (by, top, point) in [(-1, y, Point::Up), (1, y + h - ARROW, Point::Down)] {
             let click = Click::Cycle(n, by);
-            arrow.insert((Button, click, fill_of(click, false)));
+            to.spawn((
+                Button,
+                click,
+                Node {
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_LG * paint.scale),
+                    ..paint.place(x, top, w, ARROW)
+                },
+                fill_of(click, false),
+            ))
+            .with_children(|b| {
+                let middle = ARROW * 0.5 - 3.0 * f32::from(by);
+                for (off, tone) in [
+                    (1.5, Color::BLACK.with_alpha(0.8)),
+                    (0.0, ui_theme::BORDER_ACCENT.with_alpha(1.0)),
+                ] {
+                    let at = (w * 0.5 + off, middle + off);
+                    tactical_ui::chevron(b, paint, at, 16.0, point, tone);
+                }
+            });
         }
-        arrow.with_children(|b| {
-            let middle = (w * 0.5 - inset, ARROW * 0.5 + 3.0 * -f32::from(by));
-            tactical_ui::chevron(b, paint, middle, 15.0, point, tone);
-        });
     }
 
-    let click = Click::Use(n);
-    let left = x + (w - ICON) * 0.5;
-    let rim = if chosen {
-        ui_theme::BORDER_GOLD
+    let (rim, glow) = if v.chosen == n {
+        (ui_theme::BORDER_GOLD, ui_theme::gold_glow())
     } else {
-        ui_theme::BORDER_PANEL
+        (ui_theme::BORDER_PANEL, ui_theme::card_shadow())
     };
-    let node = tactical_ui::slot_node(paint, left, y + (h - ICON) * 0.5, ICON);
     to.spawn((
         Button,
         click,
         node,
         fill_of(click, false),
         BorderColor::all(rim),
+        glow,
     ))
     .with_children(|b| {
         let light = if shown.dim { 0.38 } else { 1.0 };
@@ -635,38 +590,14 @@ fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
     });
 }
 
-/// The chosen entry's name, and which kind of card it is on.
+/// The name of what the chosen card shows.
 fn caption(to: &mut Parent, paint: &Paint, v: &View) {
     use layout::*;
-    let Some(shown) = &v.cards[v.chosen] else {
-        return;
-    };
-    let y = HEIGHT - CAPTION;
-    to.spawn((
-        paint.place(0.0, y, WIDTH, CAPTION),
-        tactical_ui::fading(tactical_ui::BAND.with_alpha(0.9), 30.0),
-    ));
-    let kind = ["Attack", v.powers, "Item"][v.chosen];
-    to.spawn(Node {
-        justify_content: JustifyContent::Center,
-        align_items: AlignItems::Center,
-        column_gap: paint.px(8.0),
-        ..paint.place(0.0, y, WIDTH, CAPTION)
-    })
-    .with_children(|b| {
-        for (text, size, tone) in [
-            (kind, 12.0, ui_theme::TEXT_HEADER_CYAN),
-            (&shown.name, 15.0, ui_theme::TEXT_HEADER_GOLD),
-        ] {
-            b.spawn((
-                Text::new(text),
-                ui_theme::text_font(tactical_ui::bold(paint), size * paint.scale),
-                TextColor(tone),
-                TextLayout::no_wrap(),
-                tactical_ui::shadow(paint),
-            ));
-        }
-    });
+    if let Some(shown) = &v.cards[v.chosen] {
+        let at = (WIDTH * 0.5, HEIGHT - CAPTION * 0.5, WIDTH);
+        let gold = ui_theme::TEXT_HEADER_GOLD;
+        outlined(to, paint, at, &shown.name, 15.0, gold);
+    }
 }
 
 #[cfg(test)]
@@ -750,8 +681,10 @@ mod tests {
             let spots = [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (-3.0, 9.0), (0.5, 0.45)];
             let spots = spots.map(|(x, y)| Some(screen * Vec2::new(x, y)));
             for spot in spots.into_iter().chain([None]) {
-                let at = place(screen, spot);
+                let (at, over) = place(screen, spot);
                 let end = at + size;
+                let free = spot == spots[1] || spot == spots[4];
+                assert_eq!(over, free, "{w}x{h} {spot:?}");
                 assert!(at.x >= 0.0 && end.x <= screen.x, "{w}x{h} {spot:?}");
                 assert!(at.y >= (strip::BANNER_TOP + strip::BANNER.1) * s);
                 assert!(end.y <= tactical_ui::strip_rect(screen)[1] * screen.y);
@@ -792,10 +725,8 @@ mod tests {
         View {
             screen: Vec2::new(1920.0, 1080.0),
             name: "Sith Warrior".into(),
-            level: 12,
-            hostile: true,
+            tone: Color::srgb(1.0, 0.15, 0.15),
             chosen: 0,
-            powers: "Force",
             cards: [card("Slash", true), card("Force Push", false), None],
         }
     }
@@ -807,20 +738,18 @@ mod tests {
             scale: 1.0,
             ..default()
         };
-        let health = (500, "50%".to_string());
-        draw(&mut world.commands(), &paint, &view(), Vec2::ZERO, &health);
+        draw(&mut world.commands(), &paint, &view(), Vec2::ZERO, 500);
         world.flush();
         let mut q = world.query::<&Click>();
         let clicks: Vec<_> = q.iter(&world).copied().collect();
-        assert_eq!(
-            clicks,
-            [
-                Click::Cycle(0, -1),
-                Click::Cycle(0, 1),
-                Click::Use(0),
-                Click::Use(1)
-            ]
-        );
+        let want = [
+            Click::Cycle(0, -1),
+            Click::Cycle(0, 1),
+            Click::Use(0),
+            Click::Use(1),
+        ];
+        assert_eq!(clicks.len(), want.len());
+        assert!(want.iter().all(|c| clicks.contains(c)), "{clicks:?}");
         let middle = |n| Vec2::new(layout::card_left(n) + 5.0, layout::CARDS_TOP + 5.0);
         assert_eq!(
             [0, 1, 2].map(|n| card_under(middle(n))),
@@ -908,7 +837,8 @@ mod tests {
         app.world_mut().resource_mut::<crate::Game>().world.units[1].hp = 250;
         app.update();
         assert_eq!(q.single(app.world()).unwrap(), before);
-        let mut text = app.world_mut().query_filtered::<&Text, With<HealthText>>();
-        assert_eq!(text.single(app.world()).unwrap().0, "25%");
+        let mut fill = app.world_mut().query_filtered::<&Node, With<HealthFill>>();
+        let width = fill.single(app.world()).unwrap().width;
+        assert_eq!(width, Val::Percent(25.0));
     }
 }
