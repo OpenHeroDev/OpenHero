@@ -2217,6 +2217,63 @@ impl Missions {
         .then_some(inner)
     }
 
+    /// Every mission of the flashpoint in `area_id`: those played in its
+    /// area, the others in their folders, and the access missions that lead
+    /// to them. A weekly that only counts the flashpoint is not one.
+    pub fn flashpoint_missions(&self, area_id: u64) -> Vec<u64> {
+        let folder = |m: &Mission| m.name.rsplit_once('.').map(|(f, _)| f.to_string());
+        let folders: std::collections::HashSet<String> = self
+            .missions
+            .iter()
+            .filter(|m| m.areas.contains(&area_id) && m.name.contains(".flashpoint."))
+            .filter_map(folder)
+            .collect();
+        let played = |m: &Mission| folder(m).is_some_and(|f| folders.contains(&f));
+        self.missions
+            .iter()
+            .filter(|m| played(m) || self.access_to(m).is_some_and(played))
+            .map(|m| m.id)
+            .collect()
+    }
+
+    /// For testing: forgets everything about the flashpoint in `area_id`
+    /// ([`Self::flashpoint_missions`]), also that it was ever finished.
+    /// Answers how many missions there were to forget, and `None` when the
+    /// install has no missions for it.
+    pub fn wipe_flashpoint(&self, log: &mut Log, area_id: u64) -> Option<usize> {
+        let missions = self.flashpoint_missions(area_id);
+        if missions.is_empty() {
+            return None;
+        }
+        Some(missions.into_iter().filter(|q| log.forget(*q)).count())
+    }
+
+    /// For testing: hands out the flashpoint in `area_id`, just wiped, for a
+    /// first run: its access mission (the solo one when it has several), or
+    /// its own mission when it has none. Answers the mission and its step.
+    pub fn give_flashpoint(&self, log: &mut Log, area_id: u64) -> Option<(u64, i64)> {
+        let missions: Vec<&Mission> = self
+            .flashpoint_missions(area_id)
+            .into_iter()
+            .filter_map(|q| self.get(q))
+            .collect();
+        let leads_here = |m: &&&Mission| {
+            self.access_to(m)
+                .is_some_and(|inner| inner.areas.contains(&area_id))
+        };
+        let first = missions
+            .iter()
+            .filter(leads_here)
+            .min_by_key(|m| !m.name.contains("solo"))
+            .or_else(|| {
+                missions
+                    .iter()
+                    .filter(|m| m.areas.contains(&area_id))
+                    .min_by_key(|m| m.hidden)
+            })?;
+        self.grant(log, first.id).map(|step| (first.id, step))
+    }
+
     /// The player sets out for `area_id`. When it is a flashpoint whose
     /// access mission they have finished and may repeat, that is taken
     /// again, so arriving starts a new run
@@ -4741,6 +4798,76 @@ mod tests {
                 Some((RUN_ACCESS, 1))
             );
         }
+    }
+
+    #[test]
+    fn a_wiped_flashpoint_is_as_if_never_played() {
+        let mission = |id: u64, name: &str, areas: &[u64], names: &[u64]| Mission {
+            id,
+            name: name.into(),
+            repeatable: true,
+            areas: areas.to_vec(),
+            steps: vec![MissionStep {
+                branch: 1,
+                number: 1,
+                tasks: vec![MissionTask {
+                    number: 1,
+                    key: task_key(1, 1, 1),
+                    text: Some("Do it".into()),
+                    count: 1,
+                    kills: names.to_vec(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        const GROUP: u64 = 1;
+        const SOLO: u64 = 2;
+        const INNER: u64 = 3;
+        const BONUS: u64 = 4;
+        const OTHER: u64 = 5;
+        const WEEKLY: u64 = 6;
+        let missions = Missions::from_list(vec![
+            mission(
+                GROUP,
+                "qst.location.flashpoint.access.a_group",
+                &[],
+                &[INNER],
+            ),
+            mission(SOLO, "qst.location.flashpoint.access.b_solo", &[], &[INNER]),
+            mission(INNER, "qst.location.flashpoint.ship.arc", &[RUN_AREA], &[7]),
+            mission(BONUS, "qst.location.flashpoint.ship.bonus", &[], &[8]),
+            mission(OTHER, "qst.location.flashpoint.base.arc", &[56], &[9]),
+            mission(WEEKLY, "qst.weekly", &[RUN_AREA], &[INNER, OTHER]),
+        ]);
+        let mut log = Log::default();
+        for quest in [GROUP, INNER, BONUS, OTHER, WEEKLY] {
+            missions.grant(&mut log, quest);
+            log.set_variable(quest, quest << 16 | 5, 1);
+        }
+        missions.record_kill_by_id(&mut log, 7);
+        missions.grant(&mut log, INNER);
+        assert!(log.has_finished(INNER));
+
+        assert_eq!(missions.wipe_flashpoint(&mut log, RUN_AREA), Some(3));
+        for quest in [GROUP, SOLO, INNER, BONUS] {
+            assert_eq!(log.progress(quest), None);
+            assert!(!log.has_finished(quest));
+            assert_eq!(log.variable(quest, quest << 16 | 5), None);
+        }
+        for quest in [OTHER, WEEKLY] {
+            assert!(log.progress(quest).is_some(), "not this flashpoint's");
+        }
+        assert_eq!(
+            missions.give_flashpoint(&mut log, RUN_AREA),
+            Some((SOLO, 1))
+        );
+        assert_eq!(
+            missions.grant_entered_area_quests(&mut log, RUN_AREA),
+            vec![(INNER, 1)]
+        );
+        assert_eq!(missions.wipe_flashpoint(&mut log, 99), None);
     }
 
     #[test]

@@ -372,6 +372,21 @@ impl MenubarRegistry {
                 "Reset All Quests",
                 MenubarCategory::Debug,
             ),
+            custom_item(
+                "openhero_restart_esseles",
+                "Restart The Esseles",
+                MenubarCategory::Debug,
+            ),
+            custom_item(
+                "openhero_restart_black_talon",
+                "Restart The Black Talon",
+                MenubarCategory::Debug,
+            ),
+            custom_item(
+                "openhero_wipe_flashpoints",
+                "Wipe Flashpoint Progress",
+                MenubarCategory::Debug,
+            ),
         ];
 
         Self { categories, items }

@@ -181,6 +181,8 @@ mod creator;
 mod cursor_art;
 #[allow(dead_code)]
 mod experience;
+#[cfg(feature = "flash_hud")]
+mod flashpoint_test;
 mod mission_markers;
 mod perf_overlay;
 mod portrait;

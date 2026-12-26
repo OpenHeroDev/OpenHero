@@ -646,6 +646,32 @@ impl PendingRewards {
         self.window_open = false;
     }
 
+    /// Drops the unclaimed rewards of `quests` (a flashpoint wiped for
+    /// testing), closing the window when it shows one of them.
+    pub(crate) fn forget(&mut self, quests: &[u64], thread: Option<&HudThread>) {
+        let shown = self
+            .queue
+            .first()
+            .is_some_and(|r| quests.contains(&r.quest_id));
+        let before = self.queue.len();
+        self.queue.retain(|r| !quests.contains(&r.quest_id));
+        if self.queue.len() == before {
+            return;
+        }
+        let toon = self.loaded_toon.unwrap_or_else(crate::story::current_toon);
+        self.save(toon);
+        if shown
+            && self.window_open
+            && let Some(t) = thread
+        {
+            self.dismiss(t);
+            self.auto_open_suppressed = false;
+        }
+        if let Some(t) = thread {
+            self.sync_count(t);
+        }
+    }
+
     /// Validates and grants the front pending reward.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn accept_front(
@@ -1028,6 +1054,11 @@ mod tests {
             reloaded.queue[0].provided_items[0].fqn.as_deref(),
             Some("itm.test.Relic")
         );
+
+        // Forgetting another mission's rewards leaves this one.
+        let quest = reloaded.queue[0].quest_id;
+        reloaded.forget(&[quest + 1], None);
+        assert_eq!(reloaded.queue.len(), 1);
 
         // Clearing (openhero_reset_quests) empties memory and deletes the file.
         reloaded.clear(None);

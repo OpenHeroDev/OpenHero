@@ -1,0 +1,160 @@
+//! Starting the first two flashpoints over for testing, from the menu bar's
+//! Debug group and the Testing page of the Preferences window.
+//!
+//! The mission log's Reset puts a held run back to its start. This forgets
+//! the flashpoint altogether, also that it was ever finished, so what a
+//! first run does can be tested again. What earlier runs gave (experience,
+//! credits, items, companion influence, light and dark side points) stays.
+
+use bevy::prelude::*;
+
+use crate::flash::mission_reward::PendingRewards;
+
+/// A flashpoint these commands know, by its area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flashpoint {
+    name: &'static str,
+    area: u64,
+}
+
+const ESSELES: Flashpoint = Flashpoint {
+    name: "The Esseles",
+    area: 4_611_686_033_507_370_314,
+};
+const BLACK_TALON: Flashpoint = Flashpoint {
+    name: "The Black Talon",
+    area: 4_611_686_027_378_771_320,
+};
+
+/// What a menu item asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Request {
+    /// Wipe one, take its mission afresh and load it from its start.
+    Restart(&'static str, u64),
+    /// Wipe both and stay here.
+    WipeAll,
+}
+
+impl Request {
+    /// The request of the menu item or option `id`.
+    pub(crate) fn of(id: &str) -> Option<Request> {
+        let restart = |f: Flashpoint| Some(Request::Restart(f.name, f.area));
+        match id {
+            "openhero_restart_esseles" => restart(ESSELES),
+            "openhero_restart_black_talon" => restart(BLACK_TALON),
+            "openhero_wipe_flashpoints" => Some(Request::WipeAll),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn run(self, world: &mut World) {
+        if !world.contains_resource::<crate::QuestIndex>() {
+            return;
+        }
+        world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
+            let missions = index.missions();
+            let wiped = {
+                let Some(mut game) = world.get_resource_mut::<crate::Game>() else {
+                    return;
+                };
+                let Some(missions) = missions else {
+                    game.log
+                        .push("Flashpoints: the game's missions are not read.".to_string());
+                    return;
+                };
+                let wiped = self.apply(missions, &mut game);
+                crate::story::save_quests(&mut game);
+                wiped
+            };
+            if world.contains_resource::<PendingRewards>() {
+                world.resource_scope(|world, mut rewards: Mut<PendingRewards>| {
+                    let overlay = world.get_resource::<crate::flash::Overlay>();
+                    rewards.forget(&wiped, overlay.map(|o| &o.thread));
+                });
+            }
+        });
+    }
+
+    /// Changes the log, and asks for the trip a restart makes. Answers the
+    /// missions wiped.
+    fn apply(self, missions: &swtor_world::quests::Missions, game: &mut crate::Game) -> Vec<u64> {
+        let targets = match self {
+            Request::Restart(name, area) => vec![Flashpoint { name, area }],
+            Request::WipeAll => vec![ESSELES, BLACK_TALON],
+        };
+        let mut wiped = vec![];
+        for f in targets {
+            let line = match missions.wipe_flashpoint(&mut game.world.quests, f.area) {
+                Some(n) => format!("{}: wiped ({n} missions had progress).", f.name),
+                None => format!("{}: found no missions to wipe.", f.name),
+            };
+            info!("flashpoint test: {line}");
+            game.log.push(line);
+            wiped.extend(missions.flashpoint_missions(f.area));
+        }
+        if let Request::Restart(name, area) = self {
+            let given = missions
+                .give_flashpoint(&mut game.world.quests, area)
+                .and_then(|(quest, _)| missions.get(quest))
+                .map_or_else(
+                    || format!("{name}: no mission to take, loading it without one."),
+                    |m| format!("New mission: {}", m.label()),
+                );
+            info!("flashpoint test: {given}");
+            game.log.push(given);
+            // A defeated player starts over alive.
+            if game.defeat.take().is_some()
+                && let Some(at) = game.world.unit(crate::PLAYER).map(|u| u.position)
+            {
+                sim::defeat::revive(&mut game.world, crate::PLAYER, at);
+            }
+            crate::area_exits::ask_trip(crate::area_exits::Trip {
+                area: area.to_string(),
+                path: None,
+            });
+        }
+        wiped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_flashpoint_item_in_the_menu_bar_does_something() {
+        for id in [
+            "openhero_restart_esseles",
+            "openhero_restart_black_talon",
+            "openhero_wipe_flashpoints",
+        ] {
+            assert!(flash_hud::menubar::find_item(id).is_some(), "{id}");
+            assert!(Request::of(id).is_some(), "{id}");
+        }
+        assert_eq!(Request::of("openhero_reset_quests"), None);
+    }
+
+    #[test]
+    fn wiping_both_forgets_finished_runs_and_leaves_other_missions() {
+        use swtor_world::quests::{Mission, Missions};
+        let mission = |id: u64, name: &str, area: u64| Mission {
+            id,
+            name: name.into(),
+            areas: vec![area],
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![
+            mission(1, "qst.location.flashpoint.a.run", ESSELES.area),
+            mission(2, "qst.location.flashpoint.b.run", BLACK_TALON.area),
+            mission(3, "qst.location.tython.trial", 9),
+        ]);
+        let mut game = crate::new_game(false);
+        for quest in 1..=3 {
+            game.world.quests.take(quest);
+            game.world.quests.finish(quest);
+        }
+        let wiped = Request::WipeAll.apply(&missions, &mut game);
+        assert_eq!(wiped, vec![1, 2]);
+        assert_eq!(game.world.quests.finished().collect::<Vec<_>>(), vec![3]);
+    }
+}

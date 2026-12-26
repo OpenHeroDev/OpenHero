@@ -124,6 +124,18 @@ impl Log {
         self.variables.remove(&quest);
     }
 
+    /// Forget a quest altogether, as if it had never been taken: unlike
+    /// [`Log::abandon`], also that it was ever finished. For testing.
+    /// Answers whether there was anything to forget.
+    pub fn forget(&mut self, quest: u64) -> bool {
+        let known = self.quests.contains_key(&quest)
+            || self.finished_before.contains(&quest)
+            || self.variables.contains_key(&quest);
+        self.abandon(quest);
+        self.finished_before.remove(&quest);
+        known
+    }
+
     pub fn progress(&self, quest: u64) -> Option<Progress> {
         self.quests.get(&quest).copied()
     }

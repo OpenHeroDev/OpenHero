@@ -1493,6 +1493,17 @@ pub(super) fn drain_hud_commands(
                     "OpenHero_Testing_GrantStarterCompanion" => {
                         grant_starter_companion(o, game, ctx);
                     }
+                    id if crate::flashpoint_test::Request::of(id).is_some() => {
+                        o.prefs_open = false;
+                        game.flash_prefs_open = false;
+                        o.thread.invoke(
+                            "onChangedPreferencesWindowEnabled",
+                            vec![Value::Bool(false)],
+                        );
+                        if let Some(request) = crate::flashpoint_test::Request::of(id) {
+                            commands.queue(move |world: &mut World| request.run(world));
+                        }
+                    }
                     "openhero_reset_controls" => {
                         let (kb, pad) = input::options::defaults(game.menu.action_style);
                         game.mapper.profiles[input::options::KEYBOARD] = kb;
@@ -1911,6 +1922,11 @@ pub(super) fn drain_hud_commands(
                     }
                     "openhero_test_area" => {
                         commands.insert_resource(crate::TestAreaRequest);
+                    }
+                    id if crate::flashpoint_test::Request::of(id).is_some() => {
+                        if let Some(request) = crate::flashpoint_test::Request::of(id) {
+                            commands.queue(move |world: &mut World| request.run(world));
+                        }
                     }
                     "openhero_reset_quests" => {
                         game.world.quests = sim::quests::Log::default();
