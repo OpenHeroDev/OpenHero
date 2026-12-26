@@ -317,6 +317,12 @@ impl Log {
                     }
                     continue;
                 }
+                Some("companion_off") => {
+                    if !log.companions.read_off_line(line) {
+                        bad.push(line.to_string());
+                    }
+                    continue;
+                }
                 Some("companion") => {
                     match crate::companions::CompanionRoster::parse_line(line) {
                         Some(c) => log.companions.insert(c),
@@ -522,6 +528,7 @@ mod tests {
         log.companions_mut()
             .set_role(kira, crate::companions::CompanionRole::Tank);
         log.companions_mut().set_gear(kira, vec![0xabcd]);
+        log.companions_mut().toggle_ability(kira, 0x77);
         assert!(!log.is_empty());
 
         let (back, bad) = Log::from_text(&log.to_text());

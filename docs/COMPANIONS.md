@@ -253,6 +253,8 @@ The Flash interface already has names for every companion action, which tells us
 | `cmdSelectCompanionRole` | command table | Opens the role picker. |
 | `cmdSetCompanionRole` | command table | Sets the role. |
 | `cmdToggleCompanionQuickbar` | command table | Shows the companion's ability bar. |
+| `cmdCompanionQuickslotPressed` | command table | A slot on that bar was pressed. The first argument is read as the slot, from 1. |
+| `cmdToggleAutoCast` | command table | Switches an ability on or off. The name is all that is known; see below. |
 | `getsCompanionInfluence` | get table | The companion's influence value. |
 | `getsIsCompanionActive` | get table | Whether the companion is out. |
 | `setCompanionRole` | set table | Sets the role from a script. |
@@ -265,6 +267,20 @@ The Flash interface already has names for every companion action, which tells us
 `docs/HUD.md` records the party frame's `mc_companion` element and the `CompanionBar` profile element. The tutorial enum has a companion entry at 30, so the game teaches the player about companions during the first companion mission.
 
 The three stat getters return a label and a number, which is the pair the interface prints beside the role icon.
+
+### Switching abilities on and off
+
+Every ability starts switched on. `cmdToggleAutoCast` switches the companion's ability on or off for the role it is in. A companion never uses a switched-off ability by itself, taunts and heals included (`crates/sim/src/companion_ai.rs`). Pressing its slot uses it whether it is on or off, and in any stance.
+
+- **Aim.** A heal or other friendly ability goes to the friend the player has targeted, or else to the player. Any other goes to the player's enemy, or else to the one the companion is fighting.
+- **Timing.** A press waits up to 3 seconds for the companion's cast or global cooldown to end. If the ability can't be used then, the player is told why.
+- **Saving.** The choices are kept for each companion and role in the character's mission save, in lines of their own: `companion_off <companion> <role> <abilities>`. A save with nothing switched off has no such line, so older saves load as they are.
+
+None of this has been checked in SWTOR. The open points are:
+
+- **The command.** `cmdToggleAutoCast` is taken from the client's command table by its name, and its arguments are not known. OpenHero accepts any argument that names one of the companion's abilities, and logs the arguments when none does.
+- **The light.** The bar's `isAutoCastOn` argument is taken to be what shows the green light.
+- **The start.** Which abilities start switched off is not known. `ablAbilityDataAutoCastActiveByDefault` is true on 162 package records and may hold the answer.
 
 ## 11. What the client does not contain
 
