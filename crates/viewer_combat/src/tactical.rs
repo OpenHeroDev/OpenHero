@@ -102,12 +102,13 @@ pub(crate) fn collect(g: &mut Game) {
 }
 
 /// One sim tick of the line: the first action goes out if it can be used,
-/// and one that never can be is dropped with the game's own refusal message.
-pub(crate) fn use_next(g: &mut Game) {
+/// and one that never can be is dropped. `walking` is whether the player takes
+/// a step this tick. Returns the game's own refusal message for a dropped
+/// action, which the caller adds to the world's events.
+pub(crate) fn use_next(g: &mut Game, walking: bool) -> Option<Event> {
     collect(g);
-    let Some(first) = g.tactical.orders.first() else {
-        return;
-    };
+    let first = g.tactical.orders.first()?;
+    let moving = (walking && !g.world.rooted(PLAYER)) || g.queued.contains(&Intent::Jump);
     // A classic press turns the player to the target as it is used. The
     // facing is checked first here, so turn before asking.
     if let (Press::Ability(a), Aim::Target(t)) = (first.press, first.aim)
@@ -132,7 +133,7 @@ pub(crate) fn use_next(g: &mut Game) {
         tactical,
         ..
     } = g;
-    let next = next(world, PLAYER, &mut tactical.orders, || {
+    let next = next(world, PLAYER, &mut tactical.orders, moving, || {
         rotation.next(&world.view(PLAYER))
     });
     match next {
@@ -140,19 +141,18 @@ pub(crate) fn use_next(g: &mut Game) {
         Next::Item(item) => g.tactical.items.push(item),
         Next::Use { ability, aim } => g.queued.push(Intent::Use { ability, aim }),
         Next::Skipped { ability, why } => {
-            if let Some(ability) = ability {
-                g.world.events.push(Event::Refused {
-                    by: PLAYER,
-                    ability,
-                    why,
-                });
-            }
             g.log.push(format!(
                 "skipped {}: {why:?}",
                 ability.map_or_else(|| "an action".into(), armory::name_of)
             ));
+            return ability.map(|ability| Event::Refused {
+                by: PLAYER,
+                ability,
+                why,
+            });
         }
     }
+    None
 }
 
 /// While paused: a new target counts at once, new uses are lined up, and a
@@ -243,7 +243,7 @@ mod tests {
             combat_input::press(&mut g, Press::Ability(HIT));
             let before = g.queued.clone();
             assert!(before.iter().any(|i| matches!(i, Intent::Use { .. })));
-            use_next(&mut g);
+            use_next(&mut g, false);
             assert_eq!(g.queued, before);
             assert!(g.tactical.orders.is_empty());
             toggle_pause(&mut g);
@@ -274,7 +274,7 @@ mod tests {
             g.tactical.orders.clear();
             press(&mut g, Press::Ability(HIT));
             g.queued.clear();
-            use_next(&mut g);
+            use_next(&mut g, false);
             assert_eq!(
                 g.queued,
                 [Intent::Use {
@@ -291,15 +291,32 @@ mod tests {
         let mut g = game(CombatStyle::Tactical);
         press(&mut g, Press::Ability(HIT));
         g.world.units.retain(|u| u.id != FOE);
-        use_next(&mut g);
+        let said = use_next(&mut g, false);
         assert!(g.tactical.orders.is_empty());
         assert!(matches!(
-            g.world.events.last(),
+            said,
             Some(Event::Refused {
                 why: Refusal::NoTarget,
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_step_or_a_jump_holds_a_cast_back() {
+        let mut g = game(CombatStyle::Tactical);
+        let def = g.world.abilities.iter_mut().find(|d| d.id == HIT).unwrap();
+        def.activation = Some(swtor_prep::combat::Activation::Cast { ms: 1_500 });
+        press(&mut g, Press::Ability(HIT));
+        g.queued.clear();
+        use_next(&mut g, true);
+        assert!(g.queued.is_empty());
+        g.queued.push(Intent::Jump);
+        use_next(&mut g, false);
+        assert_eq!(g.queued, [Intent::Jump]);
+        g.queued.clear();
+        use_next(&mut g, false);
+        assert!(matches!(g.queued[..], [Intent::Use { .. }]));
     }
 
     #[test]

@@ -1647,6 +1647,17 @@ impl PlayerInventory {
         classify_consumable(item, record, player_level, cap)
     }
 
+    /// The bag stack with this id or, once that one is used up, another stack
+    /// of the same item.
+    pub fn stack_like(&self, item_id: u32) -> Option<u32> {
+        let record = self.item_records.get(&item_id);
+        let mut ids = self.bag.iter().flatten().map(|it| it.id);
+        ids.clone().find(|id| *id == item_id).or_else(|| {
+            record?;
+            ids.find(|id| self.item_records.get(id) == record)
+        })
+    }
+
     /// Consumes one unit of a stackable bag item after its effect succeeds.
     pub fn consume_bag_item(&mut self, item_id: u32) -> bool {
         let Some(bag_idx) = self
@@ -2239,6 +2250,27 @@ mod tests {
             }
         );
         assert!(inv.bag[10].is_some());
+    }
+
+    #[test]
+    fn a_used_up_stack_gives_way_to_another_of_the_same_item() {
+        let mut inv = PlayerInventory::default();
+        for (n, id) in [5001, 5002, 5003].into_iter().enumerate() {
+            inv.bag[n] = Some(ItemEntry {
+                id,
+                stack_count: 1,
+                ..Default::default()
+            });
+        }
+        for id in [5001, 5003] {
+            inv.item_records.insert(id, "itm.stim".into());
+        }
+        assert_eq!(inv.stack_like(5001), Some(5001));
+        assert!(inv.consume_bag_item(5001));
+        assert_eq!(inv.stack_like(5001), Some(5003));
+        assert!(inv.consume_bag_item(5003));
+        assert_eq!(inv.stack_like(5001), None);
+        assert_eq!(inv.stack_like(9), None, "nothing known of it");
     }
 
     #[test]

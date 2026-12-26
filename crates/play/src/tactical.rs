@@ -99,6 +99,11 @@ impl Orders {
     pub fn stuck_for(&mut self, now: u64) -> u64 {
         now.saturating_sub(*self.stuck_since.get_or_insert(now))
     }
+
+    /// Forgets how long the first action has been held up.
+    pub fn unstick(&mut self) {
+        self.stuck_since = None;
+    }
 }
 
 /// How many cards the ability selector shows: attacks, powers and items.
