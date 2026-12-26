@@ -370,7 +370,10 @@ pub(crate) fn load_toon_progress(
             }
         }
     }
-    if let Some(id) = game.progress_toon {
+    // An empty quest log has not been read yet, and neither have the points.
+    if let Some(id) = game.progress_toon
+        && !game.world.quests.is_empty()
+    {
         let (light, dark) = game.world.quests.alignment();
         persist_alignment_points(&id.to_string(), light, dark);
     }
