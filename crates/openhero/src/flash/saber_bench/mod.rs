@@ -17,7 +17,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
-use flash_hud::custom_menu::{CustomMenuState, MenuSpec};
+use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec};
 use saber_parts::bench::{Act, Bench, Tab};
 use saber_parts::catalog::{Catalog, FOLDER};
 use saber_parts::design::Design;
@@ -78,12 +78,22 @@ fn window_size(stage: Vec2) -> Vec2 {
     SIZE * (stage * MOST / SIZE).min_element().min(1.0)
 }
 
+/// Sizes the window for the screen as it opens, and keeps one that was moved
+/// on the screen.
 fn fit(o: &mut Overlay) {
-    let size = window_size(super::sheet_ui::stage(o));
-    if let Some(spec) = o.windows.custom_spec_mut(ID)
-        && spec.size != size.to_array()
-    {
+    let stage = super::sheet_ui::stage(o);
+    let size = window_size(stage);
+    let Some(spec) = o.windows.custom_spec_mut(ID) else {
+        return;
+    };
+    let mut anchor = spec.anchor;
+    if anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment {
+        let room = (stage - size).max(Vec2::ZERO);
+        anchor = MenuAnchor::top_left(anchor.x.clamp(0.0, room.x), anchor.y.clamp(0.0, room.y));
+    }
+    if spec.size != size.to_array() || (spec.anchor.x, spec.anchor.y) != (anchor.x, anchor.y) {
         spec.size = size.to_array();
+        spec.anchor = anchor;
         o.windows.set_custom_state(ID, CustomMenuState::Registered);
     }
 }
@@ -217,6 +227,9 @@ fn key_press(tab: Tab, accents: bool, key: KeyCode) -> Option<Press> {
         K::KeyB => Act::Blade,
         K::KeyR => return Some(Press::Random),
         K::KeyF => return Some(Press::Save),
+        // The game does not see the keys while this window is open, so its
+        // own Escape does not close it.
+        K::Escape => return Some(Press::Close),
         _ => return None,
     }))
 }
@@ -235,7 +248,7 @@ fn pad_press(tab: Tab, accents: bool, button: GamepadButton) -> Option<Press> {
         B::North => Act::Blade,
         B::West => return Some(Press::Random),
         B::South => return Some(Press::Save),
-        B::East => return Some(Press::Close),
+        B::East | B::Start => return Some(Press::Close),
         _ => return None,
     }))
 }

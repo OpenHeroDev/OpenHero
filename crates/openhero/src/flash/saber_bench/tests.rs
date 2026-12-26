@@ -49,6 +49,7 @@ fn keys_and_gamepad_do_the_same() {
             (K::KeyB, B::North),
             (K::KeyR, B::West),
             (K::KeyF, B::South),
+            (K::Escape, B::East),
         ] {
             assert_eq!(key_press(tab, false, key), pad_press(tab, false, button));
         }
@@ -68,6 +69,9 @@ fn keys_and_gamepad_do_the_same() {
 ///
 /// `SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero
 /// saber_bench_pictures -- --ignored`
+///
+/// The game's own font is in its files. `SABER_FONT=<a .ttf file>` draws the
+/// words in another.
 #[test]
 #[ignore = "draws pictures; needs a folder of parts and a graphics driver"]
 fn saber_bench_pictures() {
@@ -82,6 +86,8 @@ fn saber_bench_pictures() {
 
     #[derive(Resource)]
     struct Picture(Handle<Image>);
+    #[derive(Resource)]
+    struct Words(Option<Handle<Font>>);
     const WIDE: u32 = 1960;
     const TALL: u32 = 1100;
 
@@ -104,6 +110,11 @@ fn saber_bench_pictures() {
         UiMaterialPlugin::<crate::portrait::PreviewPicture>::default(),
     ));
     crate::portrait::embed_picture_shader(&mut app);
+    let font = std::env::var("SABER_FONT").ok().map(|path| {
+        let font = Font::from_bytes(std::fs::read(path).expect("the font"));
+        app.world_mut().resource_mut::<Assets<Font>>().add(font)
+    });
+    app.insert_resource(Words(font));
     app.insert_resource(SaberBench {
         bench: Bench::with(&catalog, &hilt),
         catalog,
@@ -132,6 +143,7 @@ fn saber_bench_pictures() {
          mut state: ResMut<SaberBench>,
          viewport: Query<&ComputedNode, With<Viewport>>,
          mut root: Query<(&mut Node, &mut Visibility), With<BenchRoot>>,
+         words: Res<Words>,
          mut stores: stage::Stores| {
             let state = &mut *state;
             let root_id = *state
@@ -159,7 +171,7 @@ fn saber_bench_pictures() {
             let view = draw::View {
                 state,
                 scale: TALL as f32 / DESIGN_HEIGHT,
-                font: None,
+                font: words.0.clone(),
             };
             let now = view.fingerprint();
             if now != state.drawn {

@@ -35,6 +35,8 @@ const FILL: f32 = 0.86;
 /// How far a hilt that is not being taken apart leans, blade up.
 const LEAN: f32 = 8.0;
 const BLADE_RADIUS: f32 = 0.011;
+/// How far a blade's round lower end is inside the emitter.
+const BLADE_SUNK: f32 = 0.018;
 /// The glow around a blade's white middle is this many shells, each wider and
 /// fainter than the last.
 const SHELLS: usize = 14;
@@ -409,11 +411,8 @@ impl Stage {
         }
         let rods = self.blade.chunks(SHELLS + 1);
         for ((at, up), rods) in wanted.show.blades.iter().zip(rods) {
-            let half = if *up {
-                BLADE_LENGTH / 2.0
-            } else {
-                -BLADE_LENGTH / 2.0
-            };
+            let half = BLADE_LENGTH / 2.0 - BLADE_SUNK;
+            let half = if *up { half } else { -half };
             for rod in rods {
                 commands
                     .entity(*rod)
