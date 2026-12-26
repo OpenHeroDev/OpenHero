@@ -12,6 +12,7 @@
 //! viewer's own.
 
 mod alignment;
+pub(crate) mod built_saber;
 mod char_stats;
 pub(crate) mod collections;
 mod commands;
@@ -44,6 +45,7 @@ mod panel_data;
 mod panels_sync;
 mod portraits;
 mod render;
+pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
 pub(crate) mod ui_theme;
@@ -1020,6 +1022,7 @@ impl Plugin for FlashHudPlugin {
         }
         crate::story::set_flash_hud_active(true);
         worn_look::install_filter();
+        built_saber::install();
         custom_menus::register_builtin_custom_menus();
         bevy::asset::embedded_asset!(app, "premultiplied_hud.wgsl");
         let mut mod_hot_reload = mod_hot_reload::ModHotReloadState::default();
@@ -1038,6 +1041,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
+            .init_resource::<saber_bench::SaberBench>()
             .init_resource::<sheet_ui::SheetState>()
             .init_resource::<game_windows::WindowsState>()
             .init_resource::<menubar_ui::MenubarState>()
@@ -1101,6 +1105,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     wardrobe::drive,
                     wardrobe_ui::update,
+                    saber_bench::update,
                     sheet_ui::update,
                     game_windows::update,
                     outfitter::sync,

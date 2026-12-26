@@ -467,10 +467,14 @@ mod tests {
         assert_eq!(rested, 0);
     }
 
+    /// Held by the tests that gain a level: they share the list of level-ups.
+    static LEVELLING: Mutex<()> = Mutex::new(());
+
     /// A level gained past the area's limit counts, and the character
     /// fights on at the limit.
     #[test]
     fn a_level_gained_under_level_sync_keeps_the_fighting_level() {
+        let _turn = LEVELLING.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = crate::new_game(false);
         g.player_level = 12;
         g.area_level_cap = Some(12);
@@ -481,6 +485,7 @@ mod tests {
 
     #[test]
     fn grant_emits_level_up_event_and_restores_hp_and_resource() {
+        let _turn = LEVELLING.lock().unwrap_or_else(|e| e.into_inner());
         let _ = drain_level_ups();
         let mut g = crate::new_game(false);
         g.player_level = 1;

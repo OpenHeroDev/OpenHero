@@ -1,0 +1,165 @@
+//! Where each part of a hilt sits, and where its blades start.
+//!
+//! A hilt is a list of parts from its lower end to its upper one. Each part
+//! starts where the one below it ends. A part that is turned over (the lower
+//! half of a double-bladed hilt) is turned half a circle about the axis that
+//! points out of its front, so its front still faces the same way.
+
+use crate::Kind;
+use crate::design::Hilt;
+
+/// Where one part goes, in metres from the hilt's lower end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    /// The height of the part's own origin.
+    pub height: f32,
+    pub turned: bool,
+}
+
+/// Where a blade leaves the hilt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blade {
+    pub height: f32,
+    /// Whether it points up the hilt, or down.
+    pub up: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub length: f32,
+    /// One for each of the hilt's pieces.
+    pub places: Vec<Place>,
+    /// The upper blade first.
+    pub blades: Vec<Blade>,
+}
+
+/// Lays out `hilt`. `part` gives a part's kind and length.
+pub fn layout(hilt: &Hilt, part: impl Fn(&str) -> Option<(Kind, f32)>) -> Result<Layout, String> {
+    let last = hilt.pieces.len().checked_sub(1).ok_or("it has no parts")?;
+    let mut length = 0.0;
+    let mut places = Vec::new();
+    let mut blades = Vec::new();
+    for (i, piece) in hilt.pieces.iter().enumerate() {
+        let (kind, long) =
+            part(&piece.part).ok_or_else(|| format!("no part is called {}", piece.part))?;
+        let long = long * hilt.size;
+        // An end part closes the hilt, so it must be at the end it faces.
+        let end = if piece.turned { 0 } else { last };
+        match kind {
+            Kind::Emitter if i == end => blades.push(Blade {
+                height: if piece.turned { 0.0 } else { length + long },
+                up: !piece.turned,
+            }),
+            Kind::Emitter => return Err(format!("{} would shine into the hilt", piece.part)),
+            Kind::Pommel if i != last - end => {
+                return Err(format!("{} is not at the hilt's end", piece.part));
+            }
+            _ => {}
+        }
+        places.push(Place {
+            height: if piece.turned { length + long } else { length },
+            turned: piece.turned,
+        });
+        length += long;
+    }
+    if blades.is_empty() {
+        return Err("it has no emitter at an end".into());
+    }
+    blades.sort_by_key(|b| !b.up);
+    Ok(Layout {
+        length,
+        places,
+        blades,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::design::Piece;
+
+    fn part(id: &str) -> Option<(Kind, f32)> {
+        Some(match id {
+            "e" => (Kind::Emitter, 0.10),
+            "s" => (Kind::Shroud, 0.13),
+            "c" => (Kind::Core, 0.03),
+            "p" => (Kind::Pommel, 0.04),
+            "j" => (Kind::Connector, 0.05),
+            _ => return None,
+        })
+    }
+
+    fn near(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+    }
+
+    #[test]
+    fn parts_stand_on_each_other_and_the_blade_starts_at_the_top() {
+        let l = layout(&Hilt::single("e", "s", "c", "p"), part).unwrap();
+        for (place, height) in l.places.iter().zip([0.0, 0.04, 0.17, 0.20]) {
+            near(place.height, height);
+            assert!(!place.turned);
+        }
+        near(l.length, 0.30);
+        assert_eq!(l.blades.len(), 1);
+        near(l.blades[0].height, 0.30);
+        assert!(l.blades[0].up);
+    }
+
+    #[test]
+    fn a_double_bladed_hilt_is_the_same_from_both_ends() {
+        for hilt in [
+            Hilt::double("e", "s", "c", None),
+            Hilt::double("e", "s", "c", Some("j")),
+        ] {
+            let l = layout(&hilt, part).unwrap();
+            assert_eq!(l.blades.len(), 2);
+            assert!(l.blades[0].up && !l.blades[1].up);
+            near(l.blades[0].height, l.length);
+            near(l.blades[1].height, 0.0);
+            // A turned part's origin is its upper joint, so the first and
+            // last parts mirror each other about the middle.
+            let (low, high) = (l.places[0], l.places[l.places.len() - 1]);
+            assert!(low.turned && !high.turned);
+            near(low.height, l.length - high.height);
+        }
+    }
+
+    #[test]
+    fn size_scales_the_whole_hilt() {
+        let mut hilt = Hilt::single("e", "s", "c", "p");
+        hilt.size = 1.5;
+        near(layout(&hilt, part).unwrap().length, 0.45);
+    }
+
+    #[test]
+    fn a_hilt_that_cannot_be_built_says_why() {
+        let with = |pieces: &[(&str, bool)]| {
+            let hilt = Hilt {
+                size: 1.0,
+                pieces: pieces
+                    .iter()
+                    .map(|(id, turned)| Piece {
+                        turned: *turned,
+                        ..Piece::new(id)
+                    })
+                    .collect(),
+            };
+            layout(&hilt, part).unwrap_err()
+        };
+        assert_eq!(with(&[]), "it has no parts");
+        assert_eq!(
+            with(&[("p", false), ("s", false)]),
+            "it has no emitter at an end"
+        );
+        assert_eq!(with(&[("gone", false)]), "no part is called gone");
+        assert_eq!(
+            with(&[("e", false), ("s", false)]),
+            "e would shine into the hilt"
+        );
+        assert_eq!(
+            with(&[("s", false), ("p", false), ("e", false)]),
+            "p is not at the hilt's end"
+        );
+    }
+}

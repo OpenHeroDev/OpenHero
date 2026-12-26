@@ -11,6 +11,7 @@ bevy.workspace = true
 fmt_swtor.workspace = true
 input.workspace = true
 play.workspace = true
+saber_parts.workspace = true
 sim.workspace = true
 swtor_prep.workspace = true
 swtor_world.workspace = true

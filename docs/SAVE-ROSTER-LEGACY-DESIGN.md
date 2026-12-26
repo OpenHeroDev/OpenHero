@@ -24,6 +24,7 @@ OpenHero/settings/
         ├── character.look       # Appearance, species, dialogue_alien, Tier 3 BodyMorphs
         ├── quests.txt           # Personal mission log (existing format from main.rs:8722)
         ├── gear.txt             # Equipped itm.* slots + inventory
+        ├── saber.txt            # The lightsaber they built, if any (SABERS.md)
         ├── outfits.txt          # Named wardrobe presets
         ├── companions.txt       # Unlocked companions, active role, Influence 1..=50, summoned alt_id
         ├── travel.txt           # Unlocked Quick Travel / taxi nodes, ship docked planet
