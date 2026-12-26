@@ -265,6 +265,9 @@ pub struct Game {
     /// The player's ability bar, slot by slot. The stand-in abilities fill
     /// it until the install's class loadout is read.
     pub bar: Vec<play::AbilityId>,
+    /// The bar as the player last laid it out in this loadout, kept when the
+    /// kit is built again (`play::bar::arrange`). Empty for the kit's own order.
+    pub bar_layout: Vec<play::AbilityId>,
     /// This frame's main-bar key changes, as (slot counted from 1, held
     /// down). The SWTOR HUD plays its press and release from them.
     pub bar_keys: Vec<(u8, bool)>,

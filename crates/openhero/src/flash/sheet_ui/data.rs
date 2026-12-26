@@ -55,7 +55,8 @@ pub(super) struct Styles {
 pub(super) struct StylesKey {
     pub class: String,
     pub chosen: input::options::Discipline,
-    pub second: Option<String>,
+    /// The character's first and second combat styles.
+    pub own: [Option<String>; 2],
     pub second_unlocked: bool,
     pub slots: [u8; 8],
 }
@@ -71,7 +72,7 @@ pub(super) fn read_styles(
         catalog,
         &key.class,
         key.chosen,
-        key.second.as_deref(),
+        key.own.each_ref().map(Option::as_deref),
         key.second_unlocked,
         &key.slots,
     )?;

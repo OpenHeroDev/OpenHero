@@ -5052,7 +5052,7 @@ pub fn arm_player(
         return;
     }
     add_kit(&mut g.world, &kit);
-    g.bar = kit.bar.clone();
+    g.bar = play::bar::arrange(&g.bar_layout, &kit.bar);
     g.basic = kit.basic.unwrap_or(kit.bar[0]);
     (openhero_state::hooks().set_player_interrupt)(kit.interrupt);
     // The passives the character has at this level, for good: the last

@@ -516,6 +516,17 @@ Items may also ask for a level (`itmMinimumLevel`), a class (`itmRequiredClasses
 
 OpenHero's rules are in `crates/swtor_combat_data/src/gear_rules.rs`.
 
+### 9.9 Combat styles and loadouts
+
+These facts are emulator only unless noted.
+
+- A character has at most two different combat styles, and both use the Force or both use tech.
+- The origin's `chrStoryClassSecondAdvancedClassUnlockQuestId` names the training mission that gives the second style. Its dialogue runs `Unlock Additional Advanced Class`. Player guides say it opens at the end of the class story's third chapter, and then for every character of the legacy. OpenHero does not run that mission yet, so it opens the second style at level 50 instead, which is an estimate.
+- A change of style is refused during combat, a conversation or a change of area. A style changed back to has its last discipline and choices. OpenHero does not check for a conversation.
+- The emulator keeps loadouts only until the player leaves, and one ground quickbar for each character. SWTOR's loadouts also keep gear, the outfit and the quickbar, by player guides.
+
+OpenHero's rules are in `crates/swtor_story/src/loadout_slots.rs`. What SWTOR does when a loadout's item is gone is not known: OpenHero leaves on what is worn there and tells the player.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro

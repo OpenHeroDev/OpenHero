@@ -779,6 +779,11 @@ fn load_slot_into_session(
     if let Some(profile) = SaveProfile::load(&dir, cid) {
         game.player_level = profile.level.clamp(1, u32::from(u8::MAX)) as u8;
         game.player_xp = profile.xp;
+        // Their loadouts too, or the next save would write over them.
+        if let Some(toon) = crate::charselect::toon_of(cid) {
+            crate::charselect::take_up_kit(game, &toon);
+            commands.insert_resource(crate::LoadoutRequest);
+        }
         if let Some(t) = taxis {
             t.set_credits(profile.credits);
             if let Some(saved_taxis) = swtor_world::save::load_discovered_taxis(&dir, cid) {
