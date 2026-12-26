@@ -659,7 +659,6 @@ pub fn dispatch_command(
         }
         "grant codex" => {
             if !arg.is_empty() {
-                actors::record_codex(arg);
                 queues::push_gui(GuiCommand::GrantCodex {
                     codex: arg.to_string(),
                 });

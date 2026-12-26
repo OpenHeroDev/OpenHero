@@ -14,6 +14,7 @@
 mod alignment;
 pub(crate) mod built_saber;
 mod char_stats;
+pub(crate) mod codex;
 pub(crate) mod collections;
 mod commands;
 mod companion_ui;
@@ -894,8 +895,6 @@ pub(crate) struct Overlay {
     /// Scheduled panel-data replay timestamps after a lazy panel SWF opens.
     pub(super) panel_sync_due: Option<std::time::Instant>,
     pub(super) panel_sync_follow_up: Option<std::time::Instant>,
-    /// Last Codex area pushed to `GameData`.
-    pub(super) last_codex_area: Option<String>,
     /// Last loadout index whose disciplines were pushed to `GameData`.
     pub(super) last_discipline_loadout: Option<usize>,
     /// Quantized hash of last pushed map markers so stationary units do not spam Ruffle.
@@ -1047,6 +1046,8 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<vendor::VendorSession>()
             .init_resource::<gifts::Giving>()
             .add_systems(Update, gifts::run.after(FlashSet))
+            .init_resource::<codex::Codex>()
+            .add_systems(Update, codex::run.after(FlashSet))
             .add_systems(
                 Update,
                 companion_ui::regain_lost.after(FlashSet).run_if(

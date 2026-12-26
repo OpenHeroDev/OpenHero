@@ -778,6 +778,7 @@ fn load_slot_into_session(
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no settings dir"))?;
     let meta = restore_save_slot(&dir, cid, slot_id)?;
     crate::flash::built_saber::mark_changed();
+    crate::flash::codex::reload();
 
     if let Some(profile) = SaveProfile::load(&dir, cid) {
         game.player_level = profile.level.clamp(1, u32::from(u8::MAX)) as u8;

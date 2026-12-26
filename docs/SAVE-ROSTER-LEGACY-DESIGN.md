@@ -28,6 +28,7 @@ OpenHero/settings/
         ├── outfits.txt          # Named wardrobe presets
         ├── companions.txt       # Unlocked companions, active role, Influence 1..=50, summoned alt_id
         ├── travel.txt           # Unlocked Quick Travel / taxi nodes, ship docked planet
+        ├── codex.txt            # Found cdx.* codex entries; `new` until read
         ├── crafting.txt         # Learned schem.* schematics & skill levels
         └── mail.txt             # Story mail inbox & claimed flags
 ```

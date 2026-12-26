@@ -476,6 +476,16 @@ The ground quickbar has 72 slots, numbered from 1 to 72. Client script `d0006182
 
 Codex entries come from Hydra volumes whose `On Enter` group runs `Grant Codex`. A character gets each entry once. The discovery experience uses the entry's own level, not the player's level. **Emulator only.**
 
+| Entry level | Experience | Source |
+|---|---|---|
+| none | 0 | Emulator only |
+| 1, 2, 3, 4 | 90, 220, 355, 505 | Emulator only (its captures of the live game) |
+| 5 and up | 150 more per level | Estimate: the last captured step, carried on |
+
+OpenHero keeps what a character has found in `codex.txt` (`swtor_story::codex`). The experience is scaled like any other. An entry's title and text sit in the record's string map under the 64-bit FNV-1a hashes of `NAME` and `TEXT`, and its faction is the hash of `REPUBLIC` or `EMPIRE`. The hash of `TEXT` and both factions match values we had already read from the install. The title's key has not been checked against a codex record; an entry whose title cannot be read shows its record's name.
+
+The Codex window counts, per category, the entries for the character's faction and class. It works these out from the records. The game's own totals (`cdxCategoryTotalsPrototype`) are not read, because it is not known what each level of its tables means. Datacrons are kept as entries, but do not give their permanent bonus yet.
+
 ### 9.5 Level sync
 
 `sysAreaInfoTablePrototype` holds one row per area, keyed by the area's internal name. `sysAreaLevelSync` is the highest level a character fights at there, and `sysAreaAreaId` is the area's folder id. Our own census has both fields. A row with no limit, or a limit of 0, leaves the character alone. **Verified** for the fields, **emulator only** for what 0 means.

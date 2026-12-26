@@ -1,16 +1,11 @@
-//! Live install-backed panel data for Codex, Disciplines, and Minimap / World Map markers.
-
-use std::collections::BTreeMap;
+//! Live install-backed panel data for Disciplines, and Minimap / World Map markers.
 
 use bevy::prelude::Vec3;
 use flash_hud::Value;
-use flash_hud::panels::{CodexCategoryEntry, CodexEntry, DisciplineEntry};
+use flash_hud::panels::DisciplineEntry;
 
 /// Maximum number of map markers sent in one `onSetMapNotes` / `onSetMiniMapNotes` batch.
 const MAX_MAP_MARKERS: usize = 160;
-
-/// Maximum number of Codex entries per category surfaced to the HUD.
-const MAX_CODEX_PER_CATEGORY: usize = 48;
 
 /// Build the Discipline choices list for a base class loadout, from the
 /// install's class roster: its two advanced classes' three disciplines each,
@@ -46,112 +41,6 @@ pub(crate) fn build_discipline_entries(
         });
     }
     out
-}
-
-/// Format an FQN snake_case segment into a readable title (e.g. `persons_of_note` -> `Persons Of Note`).
-fn humanize_segment(raw: &str) -> String {
-    raw.split('_')
-        .filter(|s| !s.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            match chars.next() {
-                Some(first) => {
-                    let mut out = first.to_uppercase().to_string();
-                    out.push_str(chars.as_str());
-                    out
-                }
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Normalize an area name into a lowercase token for matching `cdx.*` FQNs.
-fn area_token(area_name: &str) -> String {
-    area_name
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
-}
-
-/// Group real `cdx.*` record names from `SharedCatalog` into Codex categories and entries.
-///
-/// Entries matching the active area name are surfaced first so the Codex tab
-/// immediately displays relevant lore, locations, bestiary, and persons of note
-/// for the area the player is exploring.
-pub(crate) fn build_codex_from_names(
-    cdx_names: &[String],
-    active_area_name: &str,
-) -> (Vec<CodexCategoryEntry>, Vec<CodexEntry>) {
-    let token = area_token(active_area_name);
-    let mut grouped: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for fqn in cdx_names {
-        let mut parts = fqn.split('.');
-        let Some("cdx") = parts.next() else {
-            continue;
-        };
-        let Some(cat) = parts.next() else {
-            continue;
-        };
-        if cat.is_empty() || cat == "test" || cat == "support" {
-            continue;
-        }
-        grouped
-            .entry(cat.to_string())
-            .or_default()
-            .push(fqn.as_str());
-    }
-
-    let mut categories = Vec::with_capacity(grouped.len());
-    let mut entries = Vec::new();
-    let mut next_id = 1u32;
-
-    for (cat_key, mut fqns) in grouped {
-        let total = fqns.len() as u32;
-        // Prioritize entries matching the active area name.
-        fqns.sort_by_key(|fqn| {
-            let area_match = !token.is_empty() && fqn.to_ascii_lowercase().contains(&token);
-            (!area_match, *fqn)
-        });
-
-        let cat_fqn = format!("cdx.{cat_key}");
-        let cat_name = humanize_segment(&cat_key);
-        let take_count = fqns.len().min(MAX_CODEX_PER_CATEGORY);
-
-        for fqn in fqns.into_iter().take(take_count) {
-            let leaf = fqn.rsplit('.').next().unwrap_or(fqn);
-            let title = humanize_segment(leaf);
-            let region = fqn
-                .split('.')
-                .nth(2)
-                .map(humanize_segment)
-                .unwrap_or_default();
-            let body = if region.is_empty() || region == title {
-                format!("Codex record {fqn}.")
-            } else {
-                format!("{title} — {region} ({cat_name}).\n\nCatalog record: {fqn}")
-            };
-            entries.push(CodexEntry {
-                id: next_id,
-                category_fqn: cat_fqn.clone(),
-                title,
-                body,
-                image: fqn.to_string(),
-            });
-            next_id = next_id.saturating_add(1);
-        }
-
-        categories.push(CodexCategoryEntry {
-            fqn: cat_fqn,
-            name: cat_name,
-            unlocked: take_count as u32,
-            total,
-        });
-    }
-
-    (categories, entries)
 }
 
 /// One world-space marker to pack into `onSetMapNotes` / `onSetMiniMapNotes`.
@@ -347,27 +236,6 @@ mod tests {
             assert_eq!(expected[idx].key, opt.key);
             assert_eq!(expected[idx].advanced, opt.advanced);
         }
-    }
-
-    #[test]
-    fn groups_codex_and_prioritizes_active_area() {
-        let names = vec![
-            "cdx.locations.coruscant.senate_tower".to_string(),
-            "cdx.locations.tython.jedi_temple".to_string(),
-            "cdx.bestiary.tython.flesh_raider".to_string(),
-            "cdx.test.ignored".to_string(),
-        ];
-        let (cats, entries) = build_codex_from_names(&names, "Tython");
-        assert_eq!(cats.len(), 2);
-        assert_eq!(cats[0].fqn, "cdx.bestiary");
-        assert_eq!(cats[1].fqn, "cdx.locations");
-        // Tython location should sort ahead of Coruscant.
-        let loc_entries: Vec<&CodexEntry> = entries
-            .iter()
-            .filter(|e| e.category_fqn == "cdx.locations")
-            .collect();
-        assert_eq!(loc_entries.len(), 2);
-        assert_eq!(loc_entries[0].title, "Jedi Temple");
     }
 
     #[test]
