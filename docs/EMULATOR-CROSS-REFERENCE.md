@@ -506,6 +506,16 @@ The emulator stops spending the reserve while an event doubles experience, and g
 
 OpenHero's code is in `crates/sim/src/progression.rs`, `crates/swtor_world/src/rest.rs` and `crates/openhero/src/experience.rs`.
 
+### 9.8 Who can use an item
+
+`cbtWeaponPrototype` gives each weapon kind the ability its user must have (`cbtWpnDataRequiredAbility`, `4000000a2d7b8787`). A combat style has the ones its base package and `apc.pc_default` hand over (`abl.player.proficiency.weapon.*`). Our census has the field. That the emulator checks it this way when stamping outfits, and finds a style's armor the same way, is **emulator only**.
+
+`itmArmorSpec` and `itmShieldSpec` hold the kind's name in upper case as a 64-bit FNV-1a hash. `LIGHT`, `MEDIUM`, `HEAVY` and `ADAPTIVE` match the numbers we had already, so the off-hand kinds were worked out the same way: `SHIELD`, `SHIELD_FORCE`, `FOCUS` and `GENERATOR`.
+
+Items may also ask for a level (`itmMinimumLevel`), a class (`itmRequiredClasses`) or an alignment tier (`itmRequiredAlignmentTier`, -5 to 5, with -100 of unknown meaning). OpenHero reads a positive tier as light, which has not been checked in the game.
+
+OpenHero's rules are in `crates/swtor_combat_data/src/gear_rules.rs`.
+
 ## 10. Measured retail values
 
 ### 10.1 Aggro

@@ -466,6 +466,20 @@ fn static_advanced_key(key: &str) -> &'static str {
     }
 }
 
+/// The heaviest armor a style wears. The style records carry no field for it,
+/// so this table stands in.
+pub fn armor_weight(advanced: &str) -> i64 {
+    match crate::classes::ClassRoster::options_advanced_key(advanced) {
+        "guardian" | "juggernaut" | "specialist" | "powertech" | "commando" | "mercenary" => {
+            known::ARMOR_HEAVY_STANDARD
+        }
+        "sentinel" | "marauder" | "gunslinger" | "scoundrel" | "operative" | "sniper" => {
+            known::ARMOR_MEDIUM
+        }
+        _ => known::ARMOR_LIGHT,
+    }
+}
+
 /// The main-hand weapon setup for an advanced class key.
 pub fn weapon_for_advanced(advanced: &str) -> Weapon {
     match crate::classes::ClassRoster::options_advanced_key(advanced) {

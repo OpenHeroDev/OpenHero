@@ -416,7 +416,12 @@ impl View<'_> {
 
     fn item_slot(&self, to: &mut Parent, place: (f32, f32), item: &ItemEntry, action: Action) {
         let count = (item.is_consumable || item.stack_count > 1).then_some(item.stack_count.max(1));
-        let ring = data::quality_colour(item.quality);
+        // Red around what the character cannot equip.
+        let ring = if self.inventory.unmet(item).is_empty() {
+            data::quality_colour(item.quality)
+        } else {
+            ui_theme::TEXT_DANGER
+        };
         self.slot(to, place, &item.icon, ring, 1.0, count, action);
     }
 
