@@ -192,7 +192,8 @@ mod tests {
             game.world.quests.take(quest);
             game.world.quests.finish(quest);
         }
-        let wiped = Request::WipeAll.apply(&missions, &mut game);
+        let mut wiped = Request::WipeAll.apply(&missions, &mut game);
+        wiped.sort_unstable();
         assert_eq!(wiped, vec![1, 2, 4, 5]);
         assert_eq!(game.world.quests.finished().collect::<Vec<_>>(), vec![3]);
     }
