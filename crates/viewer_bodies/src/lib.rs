@@ -10384,6 +10384,8 @@ mod m1_tests {
             destroyed_objects: Default::default(),
             destroyed_spots: vec![],
             stats_level: 0,
+            kit_level: 0,
+            area_level_cap: None,
             foe_spawners: Default::default(),
             npc_attitudes: Default::default(),
             phased_units: vec![],

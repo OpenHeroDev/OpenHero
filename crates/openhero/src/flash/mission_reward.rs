@@ -316,7 +316,7 @@ pub(crate) fn player_abilities(
     level: u8,
 ) -> Vec<u64> {
     let kit = swtor_world::arsenal::advanced_kit(class, advanced);
-    let Some(kit) = armory.player_kit(install, kit, discipline, level, None) else {
+    let Some(kit) = armory.player_kit(install, kit, discipline, level, level, None) else {
         return Vec::new();
     };
     let mut ids: Vec<u64> = kit
@@ -812,7 +812,7 @@ pub(super) fn sync(
                         &player.class,
                         player.advanced,
                         player.discipline,
-                        game.stats_level.max(1),
+                        game.kit_level.max(1),
                     );
                     player = player.with_abilities(ids);
                 }

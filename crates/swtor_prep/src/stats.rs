@@ -847,42 +847,6 @@ pub fn sheet(ratings: &Ratings, curves: &Curves) -> Sheet {
     }
 }
 
-/// Planetary or instance Level Sync cap clamping primary and power stats
-/// when a character's level exceeds the zone's effective level ceiling.
-/// Exact retail per-planet caps are server-side, so `for_level` provides
-/// an estimate scaled by the cap level.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LevelSyncCap {
-    pub level: u8,
-    pub mastery: f32,
-    pub endurance: f32,
-    pub power: f32,
-}
-
-impl LevelSyncCap {
-    /// Estimates a planetary Level Sync ceiling for `sync_level`.
-    pub fn for_level(sync_level: u8) -> Self {
-        let lvl = f32::from(sync_level.max(1));
-        Self {
-            level: sync_level.max(1),
-            mastery: (lvl * 16.0).round(),
-            endurance: (lvl * 15.0).round(),
-            power: (lvl * 10.0).round(),
-        }
-    }
-}
-
-/// Clamps `ratings` to `cap` when `ratings.level > cap.level`, lowering
-/// the effective level and capping `mastery`, `endurance`, and `power`.
-pub fn apply_level_sync(ratings: &mut Ratings, cap: &LevelSyncCap) {
-    if ratings.level > cap.level {
-        ratings.level = cap.level;
-        ratings.mastery = ratings.mastery.min(cap.mastery);
-        ratings.endurance = ratings.endurance.min(cap.endurance);
-        ratings.power = ratings.power.min(cap.power);
-    }
-}
-
 /// Account-wide Legacy companion story unlock bonuses (+1% each when
 /// all five companion roles are unlocked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -954,20 +918,16 @@ pub struct SheetExtras {
     pub healing_received_percent: f32,
 }
 
-/// Computes a [`Sheet`] and [`SheetExtras`] with optional Level Sync,
-/// Legacy companion bonuses, Class Buffs, and Guild Perks applied.
+/// Computes a [`Sheet`] and [`SheetExtras`] with optional Legacy
+/// companion bonuses, Class Buffs, and Guild Perks applied.
 pub fn sheet_with_bonuses(
     base_ratings: &Ratings,
     curves: &Curves,
-    level_sync: Option<&LevelSyncCap>,
     legacy: LegacyBonuses,
     class_buffs: ClassBuffs,
     guild_perks: GuildPerks,
 ) -> (Sheet, SheetExtras) {
     let mut ratings = *base_ratings;
-    if let Some(cap) = level_sync {
-        apply_level_sync(&mut ratings, cap);
-    }
     if class_buffs.mastery_endurance {
         ratings.mastery *= 1.05;
         ratings.endurance *= 1.05;
@@ -1231,23 +1191,6 @@ mod sheet_tests {
     }
 
     #[test]
-    fn level_sync_clamps_level_and_primary_stats() {
-        let mut r = Ratings {
-            level: 80,
-            mastery: 9_000.0,
-            endurance: 8_500.0,
-            power: 6_000.0,
-            ..Ratings::default()
-        };
-        let cap = LevelSyncCap::for_level(30);
-        apply_level_sync(&mut r, &cap);
-        assert_eq!(r.level, 30);
-        assert_eq!(r.mastery, cap.mastery);
-        assert_eq!(r.endurance, cap.endurance);
-        assert_eq!(r.power, cap.power);
-    }
-
-    #[test]
     fn legacy_class_buffs_and_guild_zeal_apply_to_sheet() {
         let c = Curves::level_75();
         let base = Ratings {
@@ -1261,7 +1204,6 @@ mod sheet_tests {
         let (plain, plain_extras) = sheet_with_bonuses(
             &base,
             &c,
-            None,
             LegacyBonuses::default(),
             ClassBuffs::default(),
             GuildPerks::default(),
@@ -1269,7 +1211,6 @@ mod sheet_tests {
         let (buffed, extras) = sheet_with_bonuses(
             &base,
             &c,
-            None,
             LegacyBonuses::ALL,
             ClassBuffs::ALL,
             GuildPerks::ZEAL,

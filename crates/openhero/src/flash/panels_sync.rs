@@ -969,7 +969,7 @@ pub(super) fn sync_panels(
                                     &player.class,
                                     player.advanced,
                                     player.discipline,
-                                    game.stats_level.max(1),
+                                    game.kit_level.max(1),
                                 );
                                 player = player.with_abilities(ids);
                             }
@@ -1579,22 +1579,25 @@ pub(super) fn sync_panels(
         {
             inventory.dirty = true;
         }
-        let level_changed = overlay
-            .last_char_sheet_key
-            .as_ref()
-            .is_none_or(|k| k.0 != level);
-        if level_changed {
-            inventory.dirty = true;
-        }
         // What the player wears sets their combat numbers: every worn
         // item's stats through the game's curves, with the combat tables;
         // the armour alone without them.
         // The level the player's kit was armed at: the character's own in
-        // an area, the arena's in practice.
+        // an area, or the area's limit under level sync; the arena's in
+        // practice.
         let combat_level = match game.stats_level {
             0 => level.clamp(1, u32::from(swtor_world::arsenal::MAX_LEVEL)) as u8,
             armed => armed.clamp(1, swtor_world::arsenal::MAX_LEVEL),
         };
+        let level_changed = overlay
+            .last_char_sheet_key
+            .as_ref()
+            .is_none_or(|k| k.0 != level)
+            || overlay.last_combat_level != combat_level;
+        if level_changed {
+            inventory.dirty = true;
+        }
+        overlay.last_combat_level = combat_level;
         let sheet_stale = match crate::armory::player_sheet() {
             Some((ratings, _)) => ratings.level != combat_level,
             None => true,
@@ -1610,13 +1613,18 @@ pub(super) fn sync_panels(
             {
                 let loadout_idx = game.menu.gameplay.loadout;
                 let dis_key = game.menu.gameplay.discipline_key().to_string();
+                // The character's own level: arming applies level sync.
+                let own_level = match game.kit_level {
+                    0 => combat_level,
+                    own => own,
+                };
                 crate::armory::arm_player(
                     &mut game,
                     armory,
                     &install.0,
                     loadout_idx,
                     &dis_key,
-                    Some(combat_level),
+                    Some(own_level),
                 );
             }
             match (armory.as_deref(), install.as_deref(), catalog.as_deref()) {
@@ -1626,6 +1634,10 @@ pub(super) fn sync_panels(
                         &install.0,
                         &catalog.0,
                         &inventory.equipped_records(),
+                        crate::armory::player_armor_weight(
+                            game.menu.gameplay.loadout,
+                            &game.menu.gameplay.discipline_label(),
+                        ),
                         total_armor,
                     );
                     crate::armory::sync_player_gear(&mut game, armory, gear, combat_level);
@@ -1678,16 +1690,17 @@ pub(super) fn sync_panels(
             ));
             // SWTOR's four stat blocks and their tooltips, from the
             // numbers the fight uses (`char_stats`).
-            let mut inputs = super::char_stats::Inputs::from_unit(me, level);
+            let mut inputs = super::char_stats::Inputs::from_unit(me, u32::from(combat_level));
             inputs.armour_rating = f64::from(total_armor);
             if let Some((ratings, sheet)) = crate::armory::player_sheet() {
                 inputs.ratings = ratings;
+                inputs.armour_rating = f64::from(ratings.armour);
                 inputs.alacrity = f64::from(sheet.alacrity_percent);
             }
             if let Some(armory) = armory.as_deref() {
                 use swtor_world::combat::{Attacker, Kind};
                 let key = armory.keys.key(Attacker::Player);
-                let at = i64::from(level.clamp(1, 100));
+                let at = i64::from(combat_level);
                 inputs.standard_damage = armory.tables.at(Kind::Damage, key, at).map(|v| v as f64);
                 inputs.standard_healing =
                     armory.tables.at(Kind::Healing, key, at).map(|v| v as f64);

@@ -768,6 +768,8 @@ pub(crate) struct Overlay {
     pub(super) hotkeys_dirty: bool,
     /// Zero-alloc fingerprint of active missions / untracked set / quest index.
     pub(super) last_missions_hash: Option<u64>,
+    /// The level the sheet's numbers were last set for (`Game::stats_level`).
+    pub(super) last_combat_level: u8,
     /// Zero-alloc scalar key for `CharacterSheetInfo` formatting.
     pub(super) last_char_sheet_key: Option<(u32, String, String, i64, i64, i64, i64, i64, i64)>,
     /// The origin last given as `getsOriginClassName` outside character select.

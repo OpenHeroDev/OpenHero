@@ -285,6 +285,9 @@ pub struct Ability {
     /// to its level), for the records' `HasAbility` conditions: skill-tree
     /// and level passives switch effects on. Empty: none known.
     pub known_abilities: std::sync::Arc<std::collections::BTreeSet<u64>>,
+    /// The highest level its numbers are read at, for a user level sync
+    /// holds down.
+    pub level_ceiling: Option<u8>,
     /// The record ids of the abilities read with it (its packages), with
     /// the id the sim knows each by: a `Dispel` or `HasEffect` naming
     /// another ability means that ability's effects.
@@ -522,6 +525,7 @@ impl Ability {
             uninterruptible: has_uninterruptible_flag(&fields.fields),
             effect_records: vec![],
             known_abilities: Default::default(),
+            level_ceiling: None,
             ability_ids: Default::default(),
             effect_record_ids: vec![],
         }

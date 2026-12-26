@@ -1833,6 +1833,178 @@ impl RatingTable {
     }
 }
 
+/// The table that ties an item's level and quality to its item rating, and
+/// back again.
+pub const ITEM_RATING_TABLE: &str = "itmRatingTablePrototype";
+/// `itmRatings`: item level, then quality, to item rating.
+pub const ITEM_RATINGS: u64 = 0x4000_0013_3983_4246;
+/// `itmRatingToItemLevel`: quality, then item rating, to item level.
+pub const RATING_TO_ITEM_LEVEL: u64 = 0x4000_0041_14b0_5ace;
+/// The premium (green) item quality.
+pub const QUALITY_PREMIUM: i64 = 3;
+
+/// What an item's numbers are looked up by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemGrade {
+    pub quality: i64,
+    pub item_level: i64,
+    /// The rating its record names; `None` when it names none.
+    pub rating: Option<i64>,
+}
+
+impl ItemGrade {
+    pub fn from_fields(f: &Fields) -> Self {
+        let int = |id| field(&f.fields, id).and_then(int_value);
+        ItemGrade {
+            quality: int(ITEM_QUALITY).unwrap_or(1),
+            item_level: int(ITEM_LEVEL).unwrap_or(1),
+            rating: int(ITEM_RATING),
+        }
+    }
+}
+
+/// The install's item ratings by level and quality, both ways round.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemRatings {
+    /// (item level, quality) to rating.
+    pub by_level: std::collections::BTreeMap<(i64, i64), i64>,
+    /// (quality, rating) to item level.
+    pub to_level: std::collections::BTreeMap<(i64, i64), i64>,
+}
+
+impl ItemRatings {
+    pub fn from_fields(f: &Fields) -> Self {
+        let read = |id: u64| {
+            let mut out = std::collections::BTreeMap::new();
+            if let Some(Value::Map(rows)) = field(&f.fields, id) {
+                for (outer, row) in rows {
+                    let (Some(outer), Value::Map(row)) = (int_value(outer), row) else {
+                        continue;
+                    };
+                    for (inner, value) in row {
+                        if let (Some(inner), Some(value)) = (int_value(inner), int_value(value)) {
+                            out.insert((outer, inner), value);
+                        }
+                    }
+                }
+            }
+            out
+        };
+        ItemRatings {
+            by_level: read(ITEM_RATINGS),
+            to_level: read(RATING_TO_ITEM_LEVEL),
+        }
+    }
+
+    /// The item rating level sync holds gear to at a combat level: a premium
+    /// item's rating at that level.
+    pub fn sync_limit(&self, level: u8) -> Option<i64> {
+        self.by_level
+            .get(&(i64::from(level), QUALITY_PREMIUM))
+            .copied()
+            .filter(|rating| *rating > 0)
+    }
+
+    /// The rating of an item: its record's own, or the table's for its level
+    /// and quality.
+    pub fn rating_of(&self, grade: ItemGrade) -> Option<i64> {
+        grade.rating.or_else(|| {
+            self.by_level
+                .get(&(grade.item_level, grade.quality))
+                .copied()
+        })
+    }
+
+    /// An item held to the rating `limit`: the same quality at the item level
+    /// that has that rating. An item at or under the limit is unchanged, and
+    /// so is one with no rating or a quality the table lacks.
+    pub fn limited(&self, grade: ItemGrade, limit: i64) -> ItemGrade {
+        if self.rating_of(grade).is_none_or(|rating| rating <= limit) {
+            return grade;
+        }
+        // A rating the quality skips takes the item level of the step below.
+        let level = self
+            .to_level
+            .range((grade.quality, i64::MIN)..=(grade.quality, limit))
+            .next_back()
+            .or_else(|| {
+                self.to_level
+                    .range((grade.quality, limit)..=(grade.quality, i64::MAX))
+                    .next()
+            })
+            .map(|(_, level)| *level);
+        match level {
+            Some(item_level) => ItemGrade {
+                item_level: item_level.min(grade.item_level),
+                rating: Some(limit),
+                ..grade
+            },
+            None => grade,
+        }
+    }
+}
+
+/// Every area's own settings, `sysAreaInfoTablePrototype`: a map from the
+/// area's internal name to a row.
+pub const AREA_INFO_TABLE: &str = "sysAreaInfoTablePrototype";
+pub const AREA_INFO_LIST: u64 = 0x4000_000e_ef60_b264;
+/// The id of the area's folder. Some rows have none.
+pub const AREA_INFO_ID: u64 = 0x4000_004d_9d6e_ff98;
+/// The highest level a character fights at in the area.
+pub const AREA_INFO_LEVEL_SYNC: u64 = 0x4000_0042_7f38_1fb1;
+
+/// One area's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AreaInfo {
+    pub name: String,
+    pub id: Option<u64>,
+    /// `None` where the area sets no limit.
+    pub level_sync: Option<u8>,
+}
+
+/// The install's area settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AreaInfos {
+    pub areas: Vec<AreaInfo>,
+}
+
+impl AreaInfos {
+    pub fn from_fields(f: &Fields) -> Self {
+        let Some(Value::Map(rows)) = field(&f.fields, AREA_INFO_LIST) else {
+            return AreaInfos::default();
+        };
+        let areas = rows
+            .iter()
+            .filter_map(|(name, row)| {
+                let (Value::Str(name), Value::Object(row)) = (name, row) else {
+                    return None;
+                };
+                Some(AreaInfo {
+                    name: name.clone(),
+                    id: field(row, AREA_INFO_ID).and_then(ref_id),
+                    level_sync: field(row, AREA_INFO_LEVEL_SYNC)
+                        .and_then(int_value)
+                        .and_then(|level| u8::try_from(level).ok())
+                        .filter(|level| *level > 0),
+                })
+            })
+            .collect();
+        AreaInfos { areas }
+    }
+
+    /// The highest level a character fights at in the area whose folder is
+    /// `id`; `None` without a limit. Rows that share an id and disagree take
+    /// the lowest.
+    pub fn level_sync(&self, id: &str) -> Option<u8> {
+        let id: u64 = id.trim().parse().ok()?;
+        self.areas
+            .iter()
+            .filter(|area| area.id == Some(id))
+            .filter_map(|area| area.level_sync)
+            .min()
+    }
+}
+
 /// The client's own rating-to-stat rules. Two objects make the pair.
 ///
 /// `modDerivedStatMappingList` maps a rating stat to a class, and that class
@@ -2160,6 +2332,96 @@ mod table_tests {
         // Non-armour slots and unknown weights return None.
         assert_eq!(t.piece_rating(ARMOR_MEDIUM, 3, 10, 14), None);
         assert_eq!(t.piece_rating(ARMOR_ADAPTIVE, 3, 10, 7), None);
+    }
+
+    #[test]
+    fn an_area_names_the_level_it_holds_characters_to() {
+        let fl = |id, value| Field { id, kind: 0, value };
+        let row = |name: &str, fields: Vec<Field>| (Value::Str(name.into()), Value::Object(fields));
+        let table = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![fl(
+                AREA_INFO_LIST,
+                Value::Map(vec![
+                    row(
+                        "start",
+                        vec![
+                            fl(AREA_INFO_ID, Value::Ref(4_611_686_022_825_732_973)),
+                            fl(AREA_INFO_LEVEL_SYNC, Value::Int(12)),
+                        ],
+                    ),
+                    row("fleet", vec![fl(AREA_INFO_ID, Value::Ref(7))]),
+                    row(
+                        "zero",
+                        vec![
+                            fl(AREA_INFO_ID, Value::Ref(8)),
+                            fl(AREA_INFO_LEVEL_SYNC, Value::Int(0)),
+                        ],
+                    ),
+                    row("no_id", vec![fl(AREA_INFO_LEVEL_SYNC, Value::Int(50))]),
+                ]),
+            )],
+        };
+        let areas = AreaInfos::from_fields(&table);
+        assert_eq!(areas.areas.len(), 4);
+        assert_eq!(areas.level_sync("4611686022825732973"), Some(12));
+        for unlimited in ["7", "8", "9", "arena", ""] {
+            assert_eq!(areas.level_sync(unlimited), None, "{unlimited}");
+        }
+    }
+
+    #[test]
+    fn an_item_over_the_limit_drops_to_that_ratings_item_level() {
+        let fl = |id, value| Field { id, kind: 0, value };
+        let map = |rows: &[(i64, &[(i64, i64)])]| {
+            Value::Map(
+                rows.iter()
+                    .map(|(outer, row)| {
+                        let row = row
+                            .iter()
+                            .map(|(k, v)| (Value::Int(*k), Value::Int(*v)))
+                            .collect();
+                        (Value::Int(*outer), Value::Map(row))
+                    })
+                    .collect(),
+            )
+        };
+        let ratings = ItemRatings::from_fields(&Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                fl(
+                    ITEM_RATINGS,
+                    map(&[(10, &[(3, 40), (5, 48)]), (80, &[(3, 320), (5, 336)])]),
+                ),
+                fl(
+                    RATING_TO_ITEM_LEVEL,
+                    map(&[(3, &[(40, 10), (320, 80)]), (5, &[(38, 8), (48, 10)])]),
+                ),
+            ],
+        });
+        assert_eq!(ratings.sync_limit(10), Some(40));
+        assert_eq!(ratings.sync_limit(11), None);
+        let grade = |quality, item_level, rating| ItemGrade {
+            quality,
+            item_level,
+            rating,
+        };
+        // Its rating comes from the table when its record names none.
+        assert_eq!(
+            ratings.limited(grade(3, 80, None), 40),
+            grade(3, 10, Some(40))
+        );
+        // Artifact quality skips rating 40, so it takes the step below.
+        assert_eq!(
+            ratings.limited(grade(5, 80, Some(336)), 40),
+            grade(5, 8, Some(40))
+        );
+        // At the limit, or of a quality the table lacks: unchanged.
+        for same in [grade(3, 10, Some(40)), grade(9, 80, Some(336))] {
+            assert_eq!(ratings.limited(same, 40), same);
+        }
     }
 
     #[test]

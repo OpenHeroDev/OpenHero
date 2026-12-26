@@ -192,7 +192,7 @@ pub struct Armory {
     /// player only ever has one bar.
     pub player: std::sync::Mutex<
         std::collections::HashMap<
-            (&'static str, String, u8, [u8; 8], Option<String>),
+            (&'static str, String, (u8, u8), [u8; 8], Option<String>),
             std::sync::Arc<swtor_combat_data::arsenal::Kit>,
         >,
     >,
@@ -282,12 +282,15 @@ impl Armory {
     /// The player's kit for a class and discipline, read the first time one is
     /// asked for: its abilities, the string table's names for them, and the
     /// clips their own effect scripts name. `None` when it was built before.
+    /// `level` is the character's own and `combat_level` the one they fight
+    /// at, which level sync can hold lower.
     pub fn player_kit(
         &self,
         install: &tor_vfs::Install,
         class: swtor_combat_data::arsenal::ClassKit,
         discipline: &str,
         level: u8,
+        combat_level: u8,
         utilities: Option<[u8; 8]>,
     ) -> Option<std::sync::Arc<swtor_combat_data::arsenal::Kit>> {
         // `255` in every tier marks the callers that keep every utility, so
@@ -299,7 +302,7 @@ impl Armory {
         let key = (
             class.advanced,
             discipline.to_string(),
-            level,
+            (level, combat_level),
             utilities.unwrap_or([255; 8]),
             equipped_mainhand.clone(),
         );
@@ -312,8 +315,9 @@ impl Armory {
             catalog: &self.catalog,
             install,
         };
+        let limit = swtor_combat_data::level_sync::gear_limit(&self.tables, level, combat_level);
         let mainhand_weapon = equipped_mainhand.as_deref().and_then(|r| {
-            swtor_combat_data::arsenal::weapon_damage_for_record(&source, &self.tables, r)
+            swtor_combat_data::arsenal::weapon_damage_for_record(&source, &self.tables, r, limit)
         });
         let kit = std::sync::Arc::new(swtor_combat_data::arsenal::player_kit_with_weapon(
             &source,
@@ -322,6 +326,7 @@ impl Armory {
             class,
             Some(discipline),
             level,
+            combat_level,
             utilities.as_ref(),
             mainhand_weapon,
         ));
@@ -715,6 +720,7 @@ pub fn prepare_arm(
     loadout: usize,
     discipline: String,
     player_level: Option<u8>,
+    area: Option<&str>,
     utilities: [u8; 8],
 ) -> ArmPrep {
     let started = std::time::Instant::now();
@@ -876,7 +882,17 @@ pub fn prepare_arm(
     // loading screen says the level: read there, it was 0.7-1 s of the
     // loading screen's frame.
     let level = player_level.unwrap_or(armory.practice.level);
-    let armed = armory.player_kit(&install, class, &discipline, level, Some(utilities));
+    let combat_level = area
+        .and_then(|id| armory.tables.areas.level_sync(id))
+        .map_or(level, |cap| level.min(cap));
+    let armed = armory.player_kit(
+        &install,
+        class,
+        &discipline,
+        level,
+        combat_level,
+        Some(utilities),
+    );
     marks.mark("player kit");
 
     // Each ability's sounds, from its effect scripts. Reading the sound files
@@ -958,6 +974,7 @@ pub fn start_arm_build(
     ready: Option<Res<ArmReady>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    choice: Option<Res<openhero_state::AreaChoice>>,
     game: Res<Game>,
 ) {
     if load.is_none() || build.is_some() || ready.is_some() {
@@ -971,6 +988,7 @@ pub fn start_arm_build(
     let discipline = game.menu.gameplay.discipline_key().to_string();
     let utilities = game.menu.gameplay.utilities;
     let level = game.player_level;
+    let area = choice.map(|choice| choice.id.clone());
     info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
     commands.insert_resource(ArmBuild(bevy::tasks::AsyncComputeTaskPool::get().spawn(
         async move {
@@ -980,6 +998,7 @@ pub fn start_arm_build(
                 loadout,
                 discipline,
                 Some(level),
+                area.as_deref(),
                 utilities,
             )
         },
@@ -1022,6 +1041,7 @@ pub fn arm(
         let loadout = game.menu.gameplay.loadout;
         let discipline = game.menu.gameplay.discipline_key().to_string();
         let level = area.is_some().then_some(game.player_level);
+        game.area_level_cap = area_level_cap(armory, area.as_deref());
         arm_player(&mut game, armory, &install.0, loadout, &discipline, level);
         arm_foes(&mut game, armory, &install.0);
         return;
@@ -1040,7 +1060,7 @@ pub fn arm(
             let loadout = game.menu.gameplay.loadout;
             let discipline = game.menu.gameplay.discipline_key().to_string();
             let utilities = game.menu.gameplay.utilities;
-            prepare_arm(install, catalog, loadout, discipline, None, utilities)
+            prepare_arm(install, catalog, loadout, discipline, None, None, utilities)
         }
     };
     let ArmPrep {
@@ -1059,6 +1079,7 @@ pub fn arm(
     commands.insert_resource(enemies);
     commands.insert_resource(sounds);
     let level = area.is_some().then_some(game.player_level);
+    game.area_level_cap = area_level_cap(&armory, area.as_deref());
     arm_player(&mut game, &armory, &install, loadout, &discipline, level);
     arm_foes(&mut game, &armory, &install);
     let line = format!(
@@ -1070,6 +1091,12 @@ pub fn arm(
     game.log.push(line);
     info!("{marks}");
     commands.insert_resource(armory);
+}
+
+/// The highest level a character fights at in the area in play, from the
+/// install; `None` in the practice arena and where the area sets none.
+fn area_level_cap(armory: &Armory, area: Option<&viewer::AreaPlay>) -> Option<u8> {
+    armory.tables.areas.level_sync(&area?.id)
 }
 
 /// Finds the seconds into a caster animation clip when `trigger_id` fires,
@@ -4833,15 +4860,11 @@ pub fn player_armor_weight(loadout: usize, discipline: &str) -> i64 {
     }
 }
 
-/// What the player wears, as the combat numbers read it: every stat the
-/// worn items carry (stat id and value), and the worn armour's total
-/// rating. `None` until the inventory has been read once.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PlayerGear {
-    pub stats: Vec<(i64, f32)>,
-    pub armor_rating: u32,
-}
+pub use swtor_combat_data::level_sync::{PlayerGear, WornPart};
 
+/// What the player wears, as their items have it: level sync is worked out
+/// each time the sheet is set, so leaving a synced area gives everything
+/// back. `None` until the inventory has been read once.
 static PLAYER_GEAR: std::sync::Mutex<Option<PlayerGear>> = std::sync::Mutex::new(None);
 /// The weapon the player's kit strikes with, set by [`arm_player`].
 static PLAYER_WEAPON: std::sync::Mutex<Option<fmt_swtor::gom::known::WeaponDamage>> =
@@ -4891,19 +4914,20 @@ pub fn sync_player_armor(game: &mut Game, total_armor_rating: u32, level: u8) {
 /// Sets `PLAYER`'s combat numbers from what they wear at `level`: their
 /// stats, maximum health and alacrity, through the game's own curves
 /// (`swtor_combat_data::arsenal::player_sheet`). Health keeps its share of the
-/// maximum, so putting on an Endurance piece does not heal or hurt.
+/// maximum, so putting on an Endurance piece does not heal or hurt. A
+/// `level` under the one the kit was armed for (`Game::kit_level`) is level
+/// sync, and holds the gear down too.
 pub fn sync_player_gear(game: &mut Game, armory: &Armory, gear: PlayerGear, level: u8) {
-    let mut ratings = swtor_combat_data::arsenal::player_ratings(
-        level,
-        gear.stats.iter().copied(),
-        gear.armor_rating as f32,
-    );
+    let held = swtor_combat_data::level_sync::gear_limit(&armory.tables, game.kit_level, level)
+        .map(|limit| gear.limited(&armory.tables, limit));
+    let worn = held.as_ref().unwrap_or(&gear);
+    let mut ratings =
+        swtor_combat_data::arsenal::player_ratings(level, worn.stats(), worn.armor_rating as f32);
     // The kit's weapon adds the Force or tech power its row in the weapon
     // table carries, unless a worn item names its own power.
-    let worn_power = gear
-        .stats
-        .iter()
-        .any(|(stat, v)| matches!(*stat, 158 | 161) && *v > 0.0);
+    let worn_power = worn
+        .stats()
+        .any(|(stat, v)| matches!(stat, 158 | 161) && v > 0.0);
     if !worn_power && let Some(w) = PLAYER_WEAPON.lock().ok().and_then(|w| *w) {
         ratings.force_power += w.force_power.max(w.tech_power).max(0.0);
     }
@@ -4928,37 +4952,57 @@ pub fn sync_player_gear(game: &mut Game, armory: &Armory, gear: PlayerGear, leve
 /// What the worn items `records` (game record names) give, as
 /// [`PlayerGear`]: every stat each item carries, a shield generator's
 /// shield chance and absorption by its kind and quality, and the worn
-/// armour's total rating.
+/// armour's total rating. `armor_weight` is the weight adaptive armour takes
+/// on this character ([`player_armor_weight`]).
 pub fn gear_of(
     armory: &Armory,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     records: &[String],
+    armor_weight: i64,
     armor_rating: u32,
 ) -> PlayerGear {
-    let mut stats = Vec::new();
+    use fmt_swtor::gom::known;
+    let mut parts = Vec::new();
     for record in records {
         let Ok(fields) = catalog.fields_by_name(install, record) else {
             continue;
         };
-        stats.extend(swtor_combat_data::combat::item_stats(&fields));
-        let item_rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
+        let item_rec = known::ItemRecord::from_fields(&fields);
+        let slot = item_rec
+            .slot_types
+            .iter()
+            .copied()
+            .find(|slot| known::ARMOR_SLOTS.contains(slot));
+        let mut part = WornPart {
+            grade: known::ItemGrade::from_fields(&fields),
+            stats: swtor_combat_data::combat::item_stats(&fields),
+            armour: item_rec.armor_spec.zip(slot).map(|(weight, slot)| {
+                let adaptive = weight == known::ARMOR_ADAPTIVE;
+                (if adaptive { armor_weight } else { weight }, slot)
+            }),
+        };
         for mod_id in item_rec.enhancement_defaults {
             if let Ok((_, mod_fields)) = catalog.fields_and_name_by_id(install, mod_id) {
-                stats.extend(swtor_combat_data::combat::item_stats(&mod_fields));
+                parts.push(WornPart {
+                    grade: known::ItemGrade::from_fields(&mod_fields),
+                    stats: swtor_combat_data::combat::item_stats(&mod_fields),
+                    armour: None,
+                });
             }
         }
         // A shield generator blocks by its kind and quality; a focus or a
         // generator does not.
-        if let Some(tier) = fmt_swtor::gom::known::shield_item(&fields)
+        if let Some(tier) = known::shield_item(&fields)
             .and_then(|(spec, quality)| armory.tables.shield.for_off_hand(spec, quality))
         {
-            stats.push((118, tier.melee_chance));
-            stats.push((119, tier.melee_absorb));
+            part.stats.push((118, tier.melee_chance));
+            part.stats.push((119, tier.melee_absorb));
         }
+        parts.push(part);
     }
     PlayerGear {
-        stats,
+        parts,
         armor_rating,
     }
 }
@@ -4979,7 +5023,8 @@ fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
 
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
-/// hitters first.
+/// hitters first. `level` is the character's own level, or `None` for the
+/// practice arena's; level sync can have them fight at a lower one.
 pub fn arm_player(
     g: &mut Game,
     armory: &Armory,
@@ -4996,8 +5041,16 @@ pub fn arm_player(
     // In an area or story the character fights at their own level; the
     // practice arena keeps its own.
     let level = level.unwrap_or(armory.practice.level);
+    let combat_level = g.synced_level(level);
     let utilities = g.menu.gameplay.utilities;
-    let Some(kit) = armory.player_kit(install, class, discipline, level, Some(utilities)) else {
+    let Some(kit) = armory.player_kit(
+        install,
+        class,
+        discipline,
+        level,
+        combat_level,
+        Some(utilities),
+    ) else {
         g.log
             .push(format!("loadout: no kit for {} {discipline}", class.class));
         return;
@@ -5050,7 +5103,9 @@ pub fn arm_player(
         .ok()
         .and_then(|g| g.clone())
         .unwrap_or_default();
-    sync_player_gear(g, armory, gear, level);
+    g.kit_level = level;
+    g.stats_level = combat_level;
+    sync_player_gear(g, armory, gear, combat_level);
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.dual_wielding = class.weapon.dual_wielding();
         me.blade = blade_of_class(class.weapon);
@@ -5110,9 +5165,12 @@ pub fn arm_player(
         Ok(rotation) => g.rotation = rotation,
         Err(error) => g.log.push(format!("abilities: rotation: {error:?}")),
     }
-    g.stats_level = level;
+    let synced = match combat_level < level {
+        true => format!(", synced to {combat_level}"),
+        false => String::new(),
+    };
     g.log.push(format!(
-        "loadout: {} {}, {} abilities on the bar, level {level}",
+        "loadout: {} {}, {} abilities on the bar, level {level}{synced}",
         swtor_combat_data::arsenal::display_name(class.class),
         swtor_combat_data::arsenal::display_name(discipline),
         g.bar.len()
@@ -5120,7 +5178,8 @@ pub fn arm_player(
 }
 
 /// In an area or story, keeps the player's combat numbers at the
-/// character's level: once the area is in play, and again at each level
+/// character's level, or at the area's limit when they are over it
+/// (`Game::combat_level`): once the area is in play, and again at each level
 /// gained, the kit and health are set for the new level. A level gained
 /// heals fully, as in SWTOR.
 pub fn follow_player_level(
@@ -5129,7 +5188,9 @@ pub fn follow_player_level(
     shared_install: Option<Res<viewer::SharedInstall>>,
     area: Option<Res<viewer::AreaPlay>>,
 ) {
-    if area.is_none() || game.stats_level == 0 || game.stats_level == game.player_level {
+    let level = game.player_level;
+    let set = game.kit_level == level && game.stats_level == game.combat_level();
+    if area.is_none() || game.stats_level == 0 || set {
         return;
     }
     let (Some(armory), Some(install)) = (armory.as_deref(), shared_install.as_deref()) else {
@@ -5137,7 +5198,6 @@ pub fn follow_player_level(
     };
     let loadout = game.menu.gameplay.loadout;
     let discipline = game.menu.gameplay.discipline_key().to_string();
-    let level = game.player_level;
     arm_player(
         &mut game,
         armory,
@@ -5282,6 +5342,7 @@ pub fn swap_loadout(
             install,
             class,
             discipline,
+            game.kit_level.max(1),
             game.stats_level.max(1),
             Some(game.menu.gameplay.utilities),
         ) {
@@ -6250,6 +6311,7 @@ mod script_selection_tests {
             0,
             String::new(),
             Some(10),
+            None,
             [255; 8],
         );
         let armory = &prep.armory;
@@ -6299,8 +6361,18 @@ mod script_selection_tests {
             .map(|l| l.split('#').next().unwrap_or_default().trim())
             .filter_map(|l| l.split_whitespace().nth(1).map(str::to_string))
             .collect();
-        let gear = gear_of(armory, &install, &catalog, &records, 0);
-        assert!(!gear.stats.is_empty(), "the shipped gear carries stats");
+        let gear = gear_of(
+            armory,
+            &install,
+            &catalog,
+            &records,
+            player_armor_weight(0, ""),
+            0,
+        );
+        assert!(
+            gear.stats().next().is_some(),
+            "the shipped gear carries stats"
+        );
         sync_player_gear(&mut g, armory, gear, 80);
         let me = g.world.unit(PLAYER).unwrap().clone();
         let (ratings, sheet) = player_sheet().expect("a sheet");
@@ -6313,6 +6385,25 @@ mod script_selection_tests {
             me.pace
         );
         assert!(me.stats.crit > 50 && me.stats.surge > 500 && me.pace > 100);
+    }
+
+    /// An area's limit holds down a stronger character only, and leaving
+    /// gives them their own level back.
+    #[test]
+    fn an_area_limit_holds_down_only_a_stronger_character() {
+        let mut g = crate::new_game(false);
+        g.player_level = 80;
+        assert_eq!(g.combat_level(), 80);
+        g.area_level_cap = Some(12);
+        assert_eq!((g.combat_level(), g.player_level), (12, 80));
+        g.area_level_cap = None;
+        assert_eq!(g.combat_level(), 80);
+
+        g.area_level_cap = Some(12);
+        for (own, fights_at) in [(5, 5), (12, 12), (13, 12)] {
+            g.player_level = own;
+            assert_eq!(g.combat_level(), fights_at, "level {own}");
+        }
     }
 
     #[test]
