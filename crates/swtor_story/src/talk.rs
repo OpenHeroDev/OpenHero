@@ -811,6 +811,20 @@ mod tests {
             Some(0),
             "beast not done"
         );
+        // A rival quest that must not have been done ("not", 10).
+        let rival = 0xe000_1111_2222_3333;
+        let barred = 0xe000_4444_5555_6666;
+        quests.insert(
+            barred,
+            Quest {
+                prerequisite: vec![term(rival, 2), 10],
+                ..Default::default()
+            },
+        );
+        assert_eq!(quest_term(term(barred, 4), &quests, &log, 0), Some(1));
+        log.take(rival);
+        log.finish(rival);
+        assert_eq!(quest_term(term(barred, 4), &quests, &log, 0), Some(0));
         log.take(beast);
         assert_eq!(quest_term(term(beast, 1), &quests, &log, 0), Some(1));
         log.finish(beast);

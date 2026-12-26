@@ -1358,31 +1358,60 @@ fn decided_by_choice(n: &Node, term: &dyn Fn(u64) -> Option<i64>) -> bool {
 }
 
 /// Evaluates a compiled condition ([`FULL_CONDITION_STREAM`]), postfix.
-/// Across the install's 622k streams the small tokens are the literals 0
-/// and 1, 8 ("and"), 9 ("or"), 11 ("equals") and 12 ("equals" another
-/// variable: 4,947 of its 5,077 uses compare a variable with one of the
-/// quest's constants, as each Consular hologram talk's four branches
-/// compare `most_recently_used_holo` with `const_northeast` to
-/// `const_southwest`), and a few rarer comparisons (3 to 7) whose meaning
-/// isn't settled, read as unknown. Every other
-/// token is a reference: a class, gender or group term, or a quest
-/// variable (the quest's id without its top 16 bits, shifted up 16, plus
-/// the variable's number), whose value `value` gives (`None`: unknown). A
-/// lone reference counts as true when nonzero. An empty stream holds.
+/// The small tokens are the literals 0 to 2, 16 (the next token is a
+/// literal number, whatever it looks like), and the operators: 3 to 7
+/// (`!=`, `>`, `>=`, `<`, `<=`), 8 ("and"), 9 ("or"), 10 ("not", which
+/// takes one value), 11 ("equals") and 12 ("equals" another variable: 4,947
+/// of its 5,077 uses compare a variable with one of the quest's constants,
+/// as each Consular hologram talk's four branches compare
+/// `most_recently_used_holo` with `const_northeast` to `const_southwest`).
+/// A comparison's left side is the value pushed first.
+///
+/// World scripts compile to the same codes beside their written conditions
+/// ("!=", ">", ...), which is what 3 to 7, 10 and 16 are read from; the
+/// swtor-dx12-emu notes give conversations and prerequisites the same
+/// meanings for 3 to 7 and 10. Any other small token makes the condition
+/// unknown.
+///
+/// Every other token is a reference: a class, gender or group term, or a
+/// quest variable (the quest's id without its top 16 bits, shifted up 16,
+/// plus the variable's number), whose value `value` gives (`None`:
+/// unknown). A lone reference counts as true when nonzero. An empty stream
+/// holds.
 pub fn eval_condition(tokens: &[u64], value: &dyn Fn(u64) -> Option<i64>) -> Truth {
     if tokens.is_empty() {
         return Truth::True;
     }
+    let truth = |v: Option<i64>| v.map(|n| n != 0);
     let mut stack: Vec<Option<i64>> = Vec::new();
-    for &t in tokens {
+    let mut tokens = tokens.iter();
+    while let Some(&t) = tokens.next() {
         match t {
             0..=2 => stack.push(Some(t as i64)),
-            3..=0xfff => {
+            16 => {
+                let Some(&n) = tokens.next() else {
+                    return Truth::Unknown;
+                };
+                stack.push(Some(n as i64));
+            }
+            10 => {
+                let Some(a) = stack.pop() else {
+                    return Truth::Unknown;
+                };
+                stack.push(a.map(|n| i64::from(n == 0)));
+            }
+            3..=9 | 11 | 12 => {
                 let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
                     return Truth::Unknown;
                 };
-                let truth = |v: Option<i64>| v.map(|n| n != 0);
+                let compare =
+                    |holds: fn(&i64, &i64) -> bool| a.zip(b).map(|(a, b)| i64::from(holds(&a, &b)));
                 stack.push(match t {
+                    3 => compare(i64::ne),
+                    4 => compare(i64::gt),
+                    5 => compare(i64::ge),
+                    6 => compare(i64::lt),
+                    7 => compare(i64::le),
                     8 => match (truth(a), truth(b)) {
                         (Some(false), _) | (_, Some(false)) => Some(0),
                         (Some(true), Some(true)) => Some(1),
@@ -1393,10 +1422,10 @@ pub fn eval_condition(tokens: &[u64], value: &dyn Fn(u64) -> Option<i64>) -> Tru
                         (Some(false), Some(false)) => Some(0),
                         _ => None,
                     },
-                    11 | 12 => a.zip(b).map(|(a, b)| i64::from(a == b)),
-                    _ => None,
+                    _ => compare(i64::eq),
                 });
             }
+            13..=0xfff => return Truth::Unknown,
             r => stack.push(value(r)),
         }
     }
@@ -2475,9 +2504,11 @@ mod tests {
         assert_eq!(eval_condition(&either, &knight(None)), Truth::True);
         assert_eq!(eval_condition(&[1, 1, 8], &knight(None)), Truth::True);
         assert_eq!(eval_condition(&[], &knight(None)), Truth::True);
-        // A comparison not settled yet is unknown, never false.
-        let unread = [1, 1, VAR_CD, 0, 3, 8, 8];
-        assert_eq!(eval_condition(&unread, &|_| Some(5)), Truth::Unknown);
+        // The variable's value against 0 with "!=", inside a class list.
+        let not_zero = [1, 1, VAR_CD, 0, 3, 8, 8];
+        assert_eq!(eval_condition(&not_zero, &|_| Some(5)), Truth::True);
+        assert_eq!(eval_condition(&not_zero, &|_| Some(0)), Truth::False);
+        assert_eq!(eval_condition(&not_zero, &|_| None), Truth::Unknown);
         // Garon Jard's branch 46 (the Consular's holograms):
         // `most_recently_used_holo` equals `const_northwest` (2).
         const USED: u64 = 0xaadd_c631_3899_027f;
@@ -2505,6 +2536,51 @@ mod tests {
         assert_eq!(eval_condition(&branch_46, &used(Some(2))), Truth::True);
         assert_eq!(eval_condition(&branch_46, &used(Some(1))), Truth::False);
         assert_eq!(eval_condition(&branch_46, &used(None)), Truth::Unknown);
+    }
+
+    #[test]
+    fn a_condition_reads_comparisons_not_and_numbers() {
+        const A: u64 = 0xa9cb_998f_eba9_00cd;
+        const B: u64 = 0xa9cb_998f_eba9_00ce;
+        let run = |tokens: &[u64], a: Option<i64>, b: Option<i64>| {
+            eval_condition(tokens, &|r| match r {
+                A => a,
+                B => b,
+                _ => None,
+            })
+        };
+        let truth = |holds| if holds { Truth::True } else { Truth::False };
+        // Each code with the left side below, equal to and above the right.
+        for (op, below, equal, above) in [
+            (3, true, false, true),
+            (4, false, false, true),
+            (5, false, true, true),
+            (6, true, false, false),
+            (7, true, true, false),
+            (11, false, true, false),
+            (12, false, true, false),
+        ] {
+            for (left, holds) in [(2, below), (3, equal), (4, above)] {
+                let got = run(&[A, B, op], Some(left), Some(3));
+                assert_eq!(got, truth(holds), "{left} op {op} 3");
+            }
+            assert_eq!(run(&[A, B, op], Some(3), None), Truth::Unknown);
+            assert_eq!(run(&[A, B, op], None, Some(3)), Truth::Unknown);
+            assert_eq!(run(&[A, op], Some(3), None), Truth::Unknown);
+        }
+        // 10 takes one value and leaves an unknown one unknown.
+        assert_eq!(run(&[A, 10], Some(0), None), Truth::True);
+        assert_eq!(run(&[A, 10], Some(7), None), Truth::False);
+        assert_eq!(run(&[A, 10], None, None), Truth::Unknown);
+        assert_eq!(run(&[A, B, 10, 8], Some(1), Some(0)), Truth::True);
+        assert_eq!(run(&[A, B, 9, 10], Some(0), Some(1)), Truth::False);
+        assert_eq!(run(&[10], None, None), Truth::Unknown);
+        // 16 marks a number, which may look like an operator or a literal.
+        assert_eq!(run(&[A, 16, 8, 5], Some(8), None), Truth::True);
+        assert_eq!(run(&[A, 16, 8, 5], Some(7), None), Truth::False);
+        assert_eq!(run(&[A, 16], Some(8), None), Truth::Unknown);
+        // A code nobody has read is unknown, never false.
+        assert_eq!(run(&[A, 1, 13], Some(1), None), Truth::Unknown);
     }
 
     #[test]
