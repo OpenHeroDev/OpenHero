@@ -1,6 +1,7 @@
 use crate::avm2::object::BitmapDataObject;
 use crate::context::RenderContext;
 use crate::display_object::{BoundsMode, DisplayObject, DisplayObjectWeak, TDisplayObject};
+use crate::external::{HostImage, HostImageDetail};
 use bitflags::bitflags;
 use gc_arena::lock::GcRefLock;
 use gc_arena::{Collect, Gc, Mutation};
@@ -8,6 +9,7 @@ use ruffle_render::backend::RenderBackend;
 use ruffle_render::bitmap::{
     Bitmap, BitmapFormat, BitmapHandle, PixelRegion, PixelSnapping, SyncHandle,
 };
+use ruffle_render::matrix::Matrix;
 use ruffle_wstr::WStr;
 use std::cell::Ref;
 use std::fmt::Debug;
@@ -252,6 +254,14 @@ impl<'gc> BitmapData<'gc> {
         Self(data)
     }
 
+    /// A picture the host supplied. (OpenHero patch.)
+    pub fn from_host_image(mc: &Mutation<'gc>, image: HostImage) -> Self {
+        let pixels = host_pixels(&image);
+        let mut data = BitmapRawData::new_with_pixels(image.width, image.height, true, pixels);
+        data.detail = image.detail.map(Detail::Unasked);
+        Self(BitmapRawDataWrapper::new(Gc::new(mc, data.into())))
+    }
+
     pub fn dummy(mc: &Mutation<'gc>) -> Self {
         Self(BitmapRawDataWrapper::dummy(mc))
     }
@@ -369,6 +379,26 @@ impl<'gc> BitmapData<'gc> {
     }
 }
 
+/// The premultiplied pixels of a picture from the host.
+fn host_pixels(image: &HostImage) -> Vec<Color> {
+    image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| Color::rgba(r, g, b, a).to_premultiplied_alpha(true))
+        .collect()
+}
+
+/// More pixels of a host's picture than the movie knows of. (OpenHero patch.)
+enum Detail {
+    Unasked(HostImageDetail),
+    Texture(BitmapHandle, PixelRegion),
+}
+
+/// A picture drawn more than this much enlarged is drawn from its [`Detail`].
+const DETAIL_SCALE: f32 = 1.05;
+
 #[derive(Collect)]
 #[collect(no_drop)]
 pub struct BitmapRawData<'gc> {
@@ -391,6 +421,10 @@ pub struct BitmapRawData<'gc> {
     /// initialization has not yet happened.
     #[collect(require_static)]
     bitmap_handle: Option<BitmapHandle>,
+
+    /// Dropped as soon as the movie draws into the bitmap.
+    #[collect(require_static)]
+    detail: Option<Detail>,
 
     /// The AVM2 side of this `BitmapData`.
     ///
@@ -436,6 +470,7 @@ mod wrapper {
     use std::cell::Ref;
 
     use super::{BitmapRawData, DirtyState, copy_pixels_to_bitmapdata};
+    use ruffle_render::matrix::Matrix;
 
     /// A wrapper type that ensures that we always wait for a pending
     /// GPU -> CPU sync to complete (using `sync_handle`) before accessing
@@ -488,6 +523,7 @@ mod wrapper {
                     transparency: false,
                     disposed: true,
                     bitmap_handle: None,
+                    detail: None,
                     avm2_object: None,
                     display_objects: vec![],
                     dirty_state: DirtyState::Clean,
@@ -511,6 +547,7 @@ mod wrapper {
                 transparency: data.transparency,
                 disposed: data.disposed,
                 bitmap_handle: None,
+                detail: None,
                 avm2_object: None,
                 display_objects: vec![],
                 // We have no GPU texture, so there's no need to mark as dirty
@@ -673,6 +710,23 @@ mod wrapper {
                 return;
             }
 
+            // OpenHero patch: a host's picture drawn enlarged is drawn from
+            // more of its own pixels, always smoothed.
+            let transform = context.transform_stack.transform();
+            if let Some((handle, region)) =
+                inner_bitmap_data.detail_for(&transform.matrix, context.renderer)
+            {
+                let mut transform = transform;
+                transform.matrix *= Matrix::scale(
+                    inner_bitmap_data.width as f32 / region.width() as f32,
+                    inner_bitmap_data.height as f32 / region.height() as f32,
+                );
+                context
+                    .commands
+                    .render_bitmap(handle, transform, true, pixel_snapping, region);
+                return;
+            }
+
             // Note - we do a CPU -> GPU sync, but we do *not* do a GPU -> CPU sync
             // (rendering is done on the GPU, so the CPU pixels don't need to be up-to-date).
             inner_bitmap_data.update_dirty_texture(context.renderer);
@@ -747,6 +801,7 @@ impl<'gc> BitmapRawData<'gc> {
             transparency,
             disposed: false,
             bitmap_handle: None,
+            detail: None,
             avm2_object: None,
             display_objects: vec![],
             dirty_state: DirtyState::Clean,
@@ -767,6 +822,7 @@ impl<'gc> BitmapRawData<'gc> {
             height,
             transparency,
             bitmap_handle: None,
+            detail: None,
             avm2_object: None,
             disposed: false,
             dirty_state: DirtyState::Clean,
@@ -785,6 +841,7 @@ impl<'gc> BitmapRawData<'gc> {
         self.height = 0;
         self.pixels = Vec::new(); // free the CPU pixel buffer
         self.bitmap_handle = None;
+        self.detail = None;
         // There's no longer a handle to update
         self.dirty_state = DirtyState::Clean;
         self.disposed = true;
@@ -798,6 +855,7 @@ impl<'gc> BitmapRawData<'gc> {
         self.width = width;
         self.height = height;
         self.pixels = pixels;
+        self.detail = None;
         if same_size && self.bitmap_handle.is_some() {
             self.dirty_state = DirtyState::CpuModified(PixelRegion::for_whole_size(width, height));
         } else {
@@ -848,12 +906,14 @@ impl<'gc> BitmapRawData<'gc> {
         region: PixelRegion,
     ) {
         self.dirty_state = DirtyState::GpuModified(sync_handle, region);
+        self.detail = None;
         self.inform_display_objects(gc_context);
     }
 
     pub fn set_cpu_dirty(&mut self, gc_context: &Mutation<'gc>, region: PixelRegion) {
         debug_assert!(region.x_max <= self.width);
         debug_assert!(region.y_max <= self.height);
+        self.detail = None;
 
         #[cfg(feature = "egui")]
         self.egui_texture.borrow_mut().take();
@@ -951,6 +1011,37 @@ impl<'gc> BitmapRawData<'gc> {
                 self.dirty_state = DirtyState::Clean
             }
             DirtyState::Clean | DirtyState::GpuModified(_, _) => {}
+        }
+    }
+
+    /// The texture with more of the picture's pixels, if there is one and
+    /// `matrix` enlarges the picture. (OpenHero patch.)
+    fn detail_for(
+        &mut self,
+        matrix: &Matrix,
+        renderer: &mut dyn RenderBackend,
+    ) -> Option<(BitmapHandle, PixelRegion)> {
+        let area = (matrix.a * matrix.d - matrix.b * matrix.c).abs();
+        if self.detail.is_none() || area <= DETAIL_SCALE * DETAIL_SCALE {
+            return None;
+        }
+        if let Some(Detail::Unasked(ask)) = &self.detail {
+            let ask = ask.clone();
+            self.detail = ask()
+                .and_then(crate::external::validate_host_image)
+                .and_then(|image| {
+                    let (width, height) = (image.width, image.height);
+                    let pixels = host_pixels(&image);
+                    let rgba = Color::slice_as_rgba(&pixels);
+                    let bitmap = Bitmap::new(width, height, BitmapFormat::Rgba, rgba);
+                    let handle = renderer.register_bitmap(bitmap).ok()?;
+                    let region = PixelRegion::for_whole_size(width, height);
+                    Some(Detail::Texture(handle, region))
+                });
+        }
+        match &self.detail {
+            Some(Detail::Texture(handle, region)) => Some((handle.clone(), *region)),
+            _ => None,
         }
     }
 

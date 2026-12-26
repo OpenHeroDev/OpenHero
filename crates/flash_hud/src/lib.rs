@@ -43,6 +43,7 @@ pub mod ttf;
 
 mod backends;
 mod bridge;
+mod gpu_clock;
 #[cfg(test)]
 mod import_tests;
 pub mod options;
@@ -240,13 +241,21 @@ pub(crate) fn make_player_hooks(
 
     let pictures = game.clone();
     let image_provider: ruffle_core::external::ImageProvider = Arc::new(move |address: &str| {
-        pictures
-            .image(address)
-            .map(|image| ruffle_core::external::HostImage {
-                width: image.width,
-                height: image.height,
-                rgba: Arc::from(image.rgba.as_slice()),
-            })
+        let host_image = |image: &game::Image| ruffle_core::external::HostImage {
+            width: image.width,
+            height: image.height,
+            rgba: Arc::from(image.rgba.as_slice()),
+            detail: None,
+        };
+        let image = pictures.image(address)?;
+        let (game, address) = (pictures.clone(), address.to_string());
+        Some(ruffle_core::external::HostImage {
+            // Looked up only if the picture is drawn enlarged.
+            detail: Some(Arc::new(move || {
+                game.image_detail(&address).as_deref().map(host_image)
+            })),
+            ..host_image(&image)
+        })
     });
 
     (local_files, translator, image_provider)
@@ -890,6 +899,8 @@ pub struct FlashHud {
     quality_overridden: bool,
     /// Lowers the quality while the picture keeps changing (RP-01).
     motion: MotionQuality,
+    /// Tells `motion` whether that is needed; `None` when the GPU cannot.
+    gpu_clock: Option<gpu_clock::GpuClock>,
     /// Whether `_root.openheroMenuHost` has preloaded `openhero_widget_manifest.swf`.
     custom_menu_host_preloaded: bool,
     /// Visible custom menu bounding rectangles for lock-free hit-testing (`IN-02`).
@@ -897,7 +908,7 @@ pub struct FlashHud {
 }
 
 /// When the HUD is drawn without anti-aliasing: while its picture has kept
-/// changing for a while. Short changes (a hover, a tick of a number) leave the
+/// changing for a while and drawing it is slow. Short changes (a hover, a tick of a number) leave the
 /// quality alone, so text does not flicker between the two.
 #[derive(Debug, Default)]
 struct MotionQuality {
@@ -913,14 +924,20 @@ impl MotionQuality {
     /// How long the picture must keep changing before the quality drops.
     const SUSTAINED: Duration = Duration::from_millis(500);
 
-    /// A changed frame was drawn. Answers whether to lower the quality now.
-    fn drawn(&mut self, now: Instant) -> bool {
+    /// Whether how long the draws take may soon matter.
+    fn wants_timing(&self) -> bool {
+        self.motion.is_some() && !self.low
+    }
+
+    /// A changed frame was drawn, and drawing them is `slow` or not. Answers
+    /// whether to lower the quality now.
+    fn drawn(&mut self, now: Instant, slow: bool) -> bool {
         let since = match self.motion {
             Some((since, last)) if now.duration_since(last) < Self::REST => since,
             _ => now,
         };
         self.motion = Some((since, now));
-        let lower = !self.low && now.duration_since(since) >= Self::SUSTAINED;
+        let lower = slow && !self.low && now.duration_since(since) >= Self::SUSTAINED;
         self.low |= lower;
         lower
     }
@@ -1215,6 +1232,7 @@ impl FlashHud {
         bridge_val.set_viewport_size(width, height);
         let bridge = Rc::new(RefCell::new(bridge_val));
         let trace_enabled = std::env::var_os("OPENHERO_FLASH_TRACE").is_some();
+        let gpu_clock = gpu_blitter.as_ref().and_then(gpu_blit::GpuBlitter::clock);
         let quality_overridden = std::env::var_os("OPENHERO_HUD_QUALITY").is_some();
         let player = PlayerBuilder::new()
             .with_renderer(renderer)
@@ -1287,6 +1305,7 @@ impl FlashHud {
             poison_error: None,
             quality_overridden,
             motion: MotionQuality::default(),
+            gpu_clock,
             custom_menu_host_preloaded: false,
             custom_menu_rects: HashMap::new(),
         })
@@ -2901,6 +2920,7 @@ impl FlashHud {
         &mut self,
     ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView, Arc<()>)> {
         self.gpu_blitter.as_ref()?;
+        self.start_clock();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() || !player.render() {
             return None;
@@ -2926,6 +2946,7 @@ impl FlashHud {
         &mut self,
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
+        self.start_clock();
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         let size = draw_into_target(&mut player, blitter, target, false)?;
@@ -2940,6 +2961,7 @@ impl FlashHud {
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu_into(&mut self, target: &wgpu::TextureView) -> Option<(u32, u32)> {
         self.gpu_blitter.as_ref()?;
+        self.start_clock();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         if !player.needs_render() || !player.render() {
             return None;
@@ -2981,13 +3003,35 @@ impl FlashHud {
         }
     }
 
+    /// Before a draw on the shared GPU: times it if the quality hangs on it.
+    fn start_clock(&mut self) {
+        if let Some(clock) = &mut self.gpu_clock {
+            clock.start(!self.quality_overridden && self.motion.wants_timing());
+        }
+    }
+
     /// Bookkeeping for a frame whose picture differed from the last one.
     fn note_drawn(&mut self) {
         log_panel_drawn(&mut self.panel_open_at);
+        if let Some(clock) = &mut self.gpu_clock {
+            clock.stop();
+        }
+        // Without a clock the HUD plays it safe.
+        let slow = self.gpu_clock.as_ref().is_none_or(|c| c.is_slow());
         if self.stage == Stage::Ready
             && !self.quality_overridden
-            && self.motion.drawn(Instant::now())
+            && self.motion.drawn(Instant::now(), slow)
         {
+            if let Some(clock) = &mut self.gpu_clock {
+                if let Some(took) = clock.typical() {
+                    eprintln!(
+                        "SWTOR HUD is drawn without anti-aliasing while it moves: \
+                         a frame takes the GPU {:.1} ms",
+                        took.as_secs_f64() * 1000.0
+                    );
+                }
+                clock.reset();
+            }
             self.set_quality(ruffle_render::quality::StageQuality::Low);
         }
     }
@@ -3061,8 +3105,9 @@ pub(crate) fn movie_folder() -> Result<std::path::PathBuf, String> {
 /// The HUD's Flash quality: how smoothly its text and shapes are drawn.
 /// High anti-aliases glyph edges as Scaleform's glyph cache does (at Low,
 /// "Sith" reads as "6ith" at 12 px) for about the same drawn-frame cost on
-/// the HUD's own thread. `OPENHERO_HUD_QUALITY` (low, medium, high, best)
-/// overrides it.
+/// the HUD's own thread. A GPU slow at it gets Low while the picture moves (see
+/// [`MotionQuality`]). `OPENHERO_HUD_QUALITY` (low, medium, high, best)
+/// overrides both.
 fn hud_quality() -> ruffle_render::quality::StageQuality {
     use ruffle_render::quality::StageQuality;
     match std::env::var("OPENHERO_HUD_QUALITY")

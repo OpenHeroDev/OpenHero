@@ -33,12 +33,12 @@ mod images;
 mod profiles;
 mod strings;
 
-use images::decode_texture_rgba;
 pub(crate) use images::normalize_image_key;
 pub use images::{
     DEFAULT_IMAGE_SIZE, ParsedImageAddress, builtin_rtt_default_size, decode_pvr, decode_tga,
     parse_image_address, resize, resolve_image_address,
 };
+use images::{decode_texture_rgba, detail_size};
 pub use profiles::{
     MigrationKind, OptionValue, ProfileMigrationOp, ProfileOption, ProfileVersionMigration,
     SavedProfile, discover_profiles, find_swtor_settings_dir, migrate_profile_options,
@@ -907,37 +907,57 @@ impl GameData {
         out
     }
 
-    fn load_image_parsed(&self, parsed: &ParsedImageAddress) -> Option<Arc<Image>> {
+    /// More pixels of a picture [`Self::image`] shrank, for drawing it larger
+    /// than its address asks for. `None` when there are no more.
+    pub fn image_detail(&self, address: &str) -> Option<Arc<Image>> {
+        let parsed = resolve_image_address(address)?;
+        let base = self.base_image(&parsed)?;
+        let (w, h) = detail_size((base.width, base.height), parsed.target_size)?;
+        Some(if (w, h) == (base.width, base.height) {
+            base
+        } else {
+            Arc::new(resize(&base, w, h))
+        })
+    }
+
+    /// The picture's file, decoded, at its own size.
+    fn base_image(&self, parsed: &ParsedImageAddress) -> Option<Arc<Image>> {
         if parsed.is_render_target {
             return None;
         }
-        let base = if let Some(cached) = self.base_images.lock().ok()?.get(&parsed.path) {
-            cached
-        } else if let Some(prefetched) = self
-            .prefetch
-            .lock()
-            .ok()
-            .and_then(|state| state.done.get(&parsed.path).cloned())
-        {
-            if let Ok(mut cache) = self.base_images.lock() {
-                cache.insert(parsed.path.clone(), prefetched.clone());
-            }
-            prefetched
-        } else {
-            // A collection item's plate picture: the store's pictures are not in
-            // the install, so the item's own icon stands in.
-            let path = self
-                .collections()
-                .and_then(|c| c.plate_icon_for(&parsed.path))
-                .map(|icon| format!("gfx/icons/{}.dds", icon.to_ascii_lowercase()))
-                .unwrap_or_else(|| parsed.path.clone());
-            let bytes = self.read(&format!("/resources/{path}"))?;
-            let decoded = Arc::new(decode_texture_rgba(&bytes, &path)?);
-            if let Ok(mut cache) = self.base_images.lock() {
-                cache.insert(parsed.path.clone(), decoded.clone());
-            }
-            decoded
-        };
+        Some(
+            if let Some(cached) = self.base_images.lock().ok()?.get(&parsed.path) {
+                cached
+            } else if let Some(prefetched) = self
+                .prefetch
+                .lock()
+                .ok()
+                .and_then(|state| state.done.get(&parsed.path).cloned())
+            {
+                if let Ok(mut cache) = self.base_images.lock() {
+                    cache.insert(parsed.path.clone(), prefetched.clone());
+                }
+                prefetched
+            } else {
+                // A collection item's plate picture: the store's pictures are not in
+                // the install, so the item's own icon stands in.
+                let path = self
+                    .collections()
+                    .and_then(|c| c.plate_icon_for(&parsed.path))
+                    .map(|icon| format!("gfx/icons/{}.dds", icon.to_ascii_lowercase()))
+                    .unwrap_or_else(|| parsed.path.clone());
+                let bytes = self.read(&format!("/resources/{path}"))?;
+                let decoded = Arc::new(decode_texture_rgba(&bytes, &path)?);
+                if let Ok(mut cache) = self.base_images.lock() {
+                    cache.insert(parsed.path.clone(), decoded.clone());
+                }
+                decoded
+            },
+        )
+    }
+
+    fn load_image_parsed(&self, parsed: &ParsedImageAddress) -> Option<Arc<Image>> {
+        let base = self.base_image(parsed)?;
         let (w, h) = parsed.target_size;
         Some(if w > 0 && h > 0 && (w, h) != (base.width, base.height) {
             Arc::new(resize(&base, w, h))

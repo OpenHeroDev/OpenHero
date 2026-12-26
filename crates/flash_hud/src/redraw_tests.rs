@@ -176,6 +176,9 @@ fn new_gpu() -> Option<SharedGpu> {
         futures::executor::block_on(instance.request_adapter(&Default::default())).ok()?;
     let (device, queue) =
         futures::executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
             required_limits: adapter.limits(),
             ..Default::default()
         }))
@@ -278,20 +281,73 @@ fn quality_drops_only_in_sustained_motion() {
     let at = |ms| start + Duration::from_millis(ms);
     let mut motion = MotionQuality::default();
     // A hover that fades for a third of a second.
-    assert!((0..10).all(|i| !motion.drawn(at(i * 33))));
+    assert!((0..10).all(|i| !motion.drawn(at(i * 33), true)));
     assert!(!motion.settled(at(600)));
     // Two seconds of changes: once, half a second in.
     let lowered: Vec<_> = (0..60)
         .map(|i| 1000 + i * 33)
-        .filter(|ms| motion.drawn(at(*ms)))
+        .filter(|ms| motion.drawn(at(*ms), true))
         .collect();
     assert_eq!(lowered, [1528]);
     let last = 1000 + 59 * 33;
     assert!(!motion.settled(at(last + 100)));
     assert!(motion.settled(at(last + 150)));
     // The one frame drawn at full quality does not start it again.
-    assert!(!motion.drawn(at(last + 160)));
+    assert!(!motion.drawn(at(last + 160), true));
     assert!(!motion.settled(at(last + 400)));
+}
+
+#[test]
+fn quality_stays_while_drawing_is_fast() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut motion = MotionQuality::default();
+    assert!((0..300).all(|i| !motion.drawn(at(i * 33), false)));
+    assert!(!motion.settled(at(300 * 33 + 200)), "it never dropped");
+    // The same picture getting slow in the middle of it.
+    assert!(motion.drawn(at(300 * 33), true));
+}
+
+/// The clock on a real device, a software one will do.
+#[test]
+fn the_gpu_says_how_long_a_draw_takes() {
+    let Some(gpu) = shared_gpu() else {
+        eprintln!("not tested: no GPU");
+        return;
+    };
+    let Some((player, Some(mut blitter))) = player(Some(gpu.clone()), SIDE) else {
+        return;
+    };
+    let Some(mut clock) = blitter.clock() else {
+        eprintln!("not tested: no timestamps");
+        return;
+    };
+    let mut player = player.lock().unwrap();
+    let image = target(&gpu, 1);
+    let mut draw = |clock: &mut crate::gpu_clock::GpuClock, wanted| {
+        clock.start(wanted);
+        player.request_render();
+        assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_some());
+        clock.stop();
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(61));
+    };
+    for _ in 0..6 {
+        draw(&mut clock, false);
+    }
+    assert_eq!(clock.typical(), None, "nothing was asked for");
+    for _ in 0..6 {
+        draw(&mut clock, true);
+    }
+    let took = clock.typical().expect("five draws were timed");
+    assert!(
+        took > Duration::ZERO && took < Duration::from_secs(1),
+        "{took:?}"
+    );
+    clock.reset();
+    assert!(!clock.is_slow());
 }
 
 /// `cargo test --release -p flash_hud -- --ignored --nocapture frame_cost`
@@ -361,4 +417,61 @@ fn the_image_is_right_after_the_host_presented_frames() {
     assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_some());
     assert_ne!(pixel(&gpu, &image), red);
     assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_none());
+}
+
+/// A host's picture is drawn from its own pixels at its size, from the extra
+/// ones when enlarged, and from its own again once the movie changed it.
+#[test]
+fn an_enlarged_picture_is_drawn_from_its_extra_pixels() {
+    use ruffle_core::bitmap::bitmap_data::{BitmapData, Color};
+    use ruffle_core::display_object::{Bitmap, TDisplayObject, TDisplayObjectContainer};
+    use ruffle_core::external::HostImage;
+
+    let Some((player, _)) = player(None, SIDE) else {
+        return;
+    };
+    let mut player = player.lock().unwrap();
+    let plain = |side: u32, colour: [u8; 4]| HostImage {
+        width: side,
+        height: side,
+        rgba: colour.repeat((side * side) as usize).into(),
+        detail: None,
+    };
+    let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = asked.clone();
+    let image = HostImage {
+        detail: Some(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(plain(20, [0, 255, 0, 255]))
+        })),
+        ..plain(10, [0, 0, 255, 255])
+    };
+    let mut show = |scale: f32, change: bool| {
+        player.mutate_with_update_context(|ctx| {
+            let root = ctx.stage.root_clip().unwrap();
+            let data = BitmapData::from_host_image(ctx.gc(), image.clone());
+            if change {
+                let yellow = vec![Color::rgba(255, 255, 0, 255); 100];
+                data.replace_pixels(ctx.gc(), 10, 10, yellow);
+            }
+            let bitmap = Bitmap::new_with_bitmap_data(ctx.gc(), 0, data, false, root.movie());
+            bitmap.set_matrix(ruffle_render::matrix::Matrix::scale(scale, scale));
+            let root = root.as_container().unwrap();
+            root.replace_at_depth(ctx, bitmap.into(), 100);
+        });
+        player.request_render();
+        player.render();
+        let frame = picture(&mut player);
+        let at = |x: u32| {
+            let at = ((5 * SIDE + x) * 4) as usize;
+            [frame[at], frame[at + 1], frame[at + 2]]
+        };
+        // Well inside it, and the last pixel an enlarged one reaches.
+        [at(5), at(14)]
+    };
+    assert_eq!(show(1.0, false)[0], [0, 0, 255]);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(show(1.5, false), [[0, 255, 0]; 2], "as large as before");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(show(1.5, true), [[255, 255, 0]; 2]);
 }

@@ -3999,7 +3999,13 @@ pub struct HostImage {
     pub width: u32,
     pub height: u32,
     pub rgba: std::sync::Arc<[u8]>,
+    /// Gives the same picture with more pixels, asked for once if it is drawn
+    /// enlarged. The movie only ever sees the size above.
+    pub detail: Option<HostImageDetail>,
 }
+
+/// See [`HostImage::detail`].
+pub type HostImageDetail = std::sync::Arc<dyn Fn() -> Option<HostImage> + Send + Sync>;
 
 /// Per-Player text translator hook type (FA-14).
 pub type TextTranslator = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -4013,7 +4019,7 @@ pub static IMAGE_PROVIDER: std::sync::OnceLock<
     Box<dyn Fn(&str) -> Option<HostImage> + Send + Sync>,
 > = std::sync::OnceLock::new();
 
-fn validate_host_image(image: HostImage) -> Option<HostImage> {
+pub(crate) fn validate_host_image(image: HostImage) -> Option<HostImage> {
     if image.width > 0
         && image.height > 0
         && image.rgba.len() == (image.width as usize).saturating_mul(image.height as usize).saturating_mul(4)
