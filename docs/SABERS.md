@@ -23,6 +23,8 @@ game. The plan is in
 
 Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 
+![The workbench's Parts tab](images/saber-workbench-parts.png)
+
 - **Parts** pulls the hilt apart at one section and shows the parts before and
   after the picked one. A section that has only one part is left out.
 - **Materials** sets the main area and the accents of the whole hilt or of one
