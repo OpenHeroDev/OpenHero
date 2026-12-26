@@ -189,6 +189,31 @@ pub const ROWS: &[Row] = &[
         Action::OrderFirst,
         "Last action first (tactical)",
     ),
+    Row::Bind(
+        Action::PickPrevious,
+        Action::PickPrevious,
+        "Selector: previous (tactical)",
+    ),
+    Row::Bind(
+        Action::PickNext,
+        Action::PickNext,
+        "Selector: next (tactical)",
+    ),
+    Row::Bind(
+        Action::PickLeft,
+        Action::PickLeft,
+        "Selector: card left (tactical)",
+    ),
+    Row::Bind(
+        Action::PickRight,
+        Action::PickRight,
+        "Selector: card right (tactical)",
+    ),
+    Row::Bind(
+        Action::PickUse,
+        Action::PickUse,
+        "Selector: line up (tactical)",
+    ),
     Row::Bind(Action::Rotation, Action::Rotation, "One-button rotation"),
     Row::Bind(slot(0, 0), slot(0, 0), "Ability 1"),
     Row::Bind(slot(0, 1), slot(0, 1), "Ability 2"),

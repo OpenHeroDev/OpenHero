@@ -27,6 +27,8 @@ pub(crate) const PILL_BG: Color = Color::srgba(0.052, 0.112, 0.184, 0.92);
 pub(crate) const PILL_ACTIVE_BG: Color = Color::srgba(0.105, 0.295, 0.455, 0.96);
 /// Standard list row fill.
 pub(crate) const ROW_BG: Color = Color::srgba(0.042, 0.088, 0.146, 0.88);
+/// Hovered list row fill.
+pub(crate) const ROW_HOVER_BG: Color = Color::srgba(0.072, 0.156, 0.248, 0.94);
 /// Selected list row fill (paired with [`selected_row_gradient`]).
 pub(crate) const ROW_SELECTED_BG: Color = Color::srgba(0.115, 0.285, 0.435, 0.96);
 

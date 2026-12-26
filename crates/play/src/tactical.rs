@@ -101,19 +101,79 @@ impl Orders {
     }
 }
 
+/// How many cards the ability selector shows: attacks, powers and items.
+pub const CARDS: usize = 3;
+
+/// What a key or button asks of the selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// The card to the right (+1) or the left (-1).
+    Card(i8),
+    /// The chosen card's next (+1) or previous (-1) entry.
+    Cycle(i8),
+    /// Line up what the chosen card shows.
+    Use,
+}
+
+/// The ability selector: which card is chosen, and what each one shows. What
+/// a card can show is the caller's, since it changes with the character.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Picker {
+    pub card: usize,
+    shown: [Option<Press>; CARDS],
+}
+
+impl Picker {
+    /// The place in `list` that `card` shows: the entry it was turned to, or
+    /// the first when that one is no longer there.
+    pub fn at(&self, card: usize, list: &[Press]) -> usize {
+        self.shown[card]
+            .and_then(|p| list.iter().position(|q| *q == p))
+            .unwrap_or(0)
+    }
+
+    /// Turns a card by some entries, round past either end.
+    pub fn cycle(&mut self, card: usize, list: &[Press], by: i8) {
+        if list.is_empty() {
+            return;
+        }
+        let to = self.at(card, list) as isize + by as isize;
+        self.shown[card] = Some(list[to.rem_euclid(list.len() as isize) as usize]);
+    }
+
+    /// Chooses the next card that has something to show, round past the ends.
+    pub fn step(&mut self, by: i8, filled: [bool; CARDS]) {
+        for n in 1..=CARDS as isize {
+            let to = (self.card as isize + by.signum() as isize * n).rem_euclid(CARDS as isize);
+            if filled[to as usize] {
+                self.card = to as usize;
+                return;
+            }
+        }
+    }
+}
+
 /// One player's tactical state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tactical {
     /// The sim is not stepped while this is set.
     pub paused: bool,
     pub orders: Orders,
+    pub picker: Picker,
+    /// Keys and buttons for the selector, for the interface to act on.
+    pub picks: Vec<Pick>,
+    /// Bag items whose turn has come, for the interface to use.
+    pub items: Vec<u32>,
 }
 
 impl Tactical {
     /// Back to running with nothing lined up (a new area, a defeat, another
-    /// combat style).
+    /// combat style). The selector keeps what it shows.
     pub fn reset(&mut self) {
-        *self = Tactical::default();
+        *self = Tactical {
+            picker: std::mem::take(&mut self.picker),
+            ..Default::default()
+        };
     }
 }
 
@@ -141,7 +201,7 @@ mod tests {
         q.iter()
             .map(|o| match o.press {
                 Press::Ability(a) => a.0,
-                Press::Rotation => 0,
+                Press::Rotation | Press::Item(_) => 0,
             })
             .collect()
     }
@@ -190,5 +250,46 @@ mod tests {
         assert_eq!(q.stuck_for(5_000), 0);
         q.remove(0);
         assert_eq!(q.stuck_for(9_000), 0);
+    }
+
+    #[test]
+    fn a_card_turns_round_and_keeps_its_entry_when_the_list_changes() {
+        let list = [1, 2, 3].map(|n| Press::Ability(AbilityId(n)));
+        let mut p = Picker::default();
+        assert_eq!(p.at(0, &list), 0);
+        p.cycle(0, &list, -1);
+        assert_eq!(p.at(0, &list), 2);
+        p.cycle(0, &list, 1);
+        p.cycle(0, &list, 1);
+        assert_eq!(p.at(0, &list), 1);
+        assert_eq!(p.at(0, &list[1..]), 0, "the same entry, one place up");
+        assert_eq!(p.at(0, &list[2..]), 0, "gone: the first instead");
+        assert_eq!(p.at(1, &list), 0, "the other cards stay");
+        p.cycle(0, &[], 1);
+    }
+
+    #[test]
+    fn choosing_a_card_passes_over_empty_ones() {
+        let mut p = Picker::default();
+        p.step(1, [true, false, true]);
+        assert_eq!(p.card, 2);
+        p.step(1, [true, false, true]);
+        assert_eq!(p.card, 0);
+        p.step(-1, [true, true, false]);
+        assert_eq!(p.card, 1);
+        p.step(1, [false; CARDS]);
+        assert_eq!(p.card, 1);
+    }
+
+    #[test]
+    fn a_reset_keeps_what_the_selector_shows() {
+        let list = [Press::Item(4), Press::Item(9)];
+        let mut t = Tactical::default();
+        t.picker.cycle(2, &list, 1);
+        t.paused = true;
+        t.orders.push(order(1));
+        t.reset();
+        assert!(!t.paused && t.orders.is_empty());
+        assert_eq!(t.picker.at(2, &list), 1);
     }
 }

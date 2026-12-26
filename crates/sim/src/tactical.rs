@@ -12,6 +12,8 @@
 //! - a target that has fallen or gone, or an ability the character no longer
 //!   has: skipped at once;
 //! - a cooldown longer than [`PATIENCE_MS`]: skipped at once;
+//! - a bag item: it waits only for a cast to end, since items are off the
+//!   global cooldown. The bag's own rules say whether it does anything;
 //! - anything else (range, line of sight, cost, a short cooldown): it waits
 //!   up to [`PATIENCE_MS`], then is skipped.
 
@@ -34,6 +36,8 @@ pub enum Next {
     Wait,
     /// Use this now. It has left the line.
     Use { ability: AbilityId, aim: Aim },
+    /// Use this bag item now. It has left the line.
+    Item(u32),
     /// It was dropped for this reason. The one-button rotation names no
     /// ability when it found none to use.
     Skipped {
@@ -89,6 +93,22 @@ pub fn next(
     let ability = match first.press {
         Press::Ability(a) => Some(a),
         Press::Rotation => rotation(),
+        Press::Item(item) => {
+            return match world.unit(who) {
+                Some(u) if u.alive() && u.caster.activating.is_some() => Next::Wait,
+                Some(u) if u.alive() => {
+                    orders.remove(0);
+                    Next::Item(item)
+                }
+                _ => {
+                    orders.remove(0);
+                    Next::Skipped {
+                        ability: None,
+                        why: Refusal::Dead,
+                    }
+                }
+            };
+        }
     };
     let refusal = match ability {
         Some(a) => refusal(world, who, a, first.aim),
@@ -460,6 +480,28 @@ mod tests {
         let mut w = world();
         let mut t = Tactical::default();
         line_up(&w, &mut t.orders, HIT);
+        unit(&mut w, ME).hp = 0;
+        assert!(matches!(
+            tick(&mut w, &mut t),
+            Next::Skipped {
+                why: Refusal::Dead,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_item_keeps_its_place_and_needs_no_global_cooldown() {
+        let mut w = world();
+        let mut t = Tactical::default();
+        line_up(&w, &mut t.orders, HIT);
+        let item = order(&w, ME, Press::Item(7), Aim::None, Some(FOE));
+        assert_eq!(item.aim, Aim::None);
+        t.orders.push(item);
+        assert!(matches!(tick(&mut w, &mut t), Next::Use { .. }));
+        assert_eq!(tick(&mut w, &mut t), Next::Item(7));
+        assert_eq!(tick(&mut w, &mut t), Next::Empty);
+        t.orders.push(item);
         unit(&mut w, ME).hp = 0;
         assert!(matches!(
             tick(&mut w, &mut t),

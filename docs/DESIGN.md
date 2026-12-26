@@ -238,7 +238,7 @@ mechanics, so they match the original when we come back to them.
 
 The third combat style, off by default. The pause and the player's own line of
 actions are built; `KOTOR-TACTICAL-MODE-DESIGN.md` has the details and what
-comes next (auto-pauses, the party, the ability selector). The whole plan:
+comes next (auto-pauses and the party). The whole plan:
 
 - **Pause** at any time; the sim simply isn't stepped, so this costs the
   deterministic sim nothing. In co-op, a pause would need everyone's

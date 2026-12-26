@@ -21,7 +21,7 @@ use super::kit::{Middle, Paint, Parent, Right};
 use super::{GameUiFont, Overlay, ui_theme};
 
 /// Every position, in design units: one is a pixel on a 1920 by 1080 screen.
-mod layout {
+pub(super) mod layout {
     use super::CAPACITY;
 
     pub const SCREEN: (f32, f32) = (1920.0, 1080.0);
@@ -97,7 +97,28 @@ struct View {
 pub(super) struct Drawn {
     view: Option<View>,
     waiting_since: Option<Instant>,
-    icons: HashMap<String, Option<Handle<Image>>>,
+    icons: Icons,
+}
+
+/// The icons read so far, by name; `None` where the install has none.
+#[derive(Default)]
+pub(super) struct Icons(HashMap<String, Option<Handle<Image>>>);
+
+impl Icons {
+    pub(super) fn get(
+        &mut self,
+        icon: &str,
+        install: Option<&viewer::SharedInstall>,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<Image>> {
+        let install = install.filter(|_| !icon.is_empty())?;
+        if let Some(known) = self.0.get(icon) {
+            return known.clone();
+        }
+        let read = super::wardrobe_ui::load_icon(&install.0, icon).map(|i| images.add(i));
+        self.0.insert(icon.to_string(), read.clone());
+        read
+    }
 }
 
 type Clicked = (Changed<Interaction>, With<Click>);
@@ -108,7 +129,8 @@ pub(super) fn update(
     mut commands: Commands,
     mut game: ResMut<crate::Game>,
     mut overlay: Option<ResMut<Overlay>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    (windows, ui_scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
+    inventory: Res<super::inventory_ui::PlayerInventory>,
     install: Option<Res<viewer::SharedInstall>>,
     mut images: ResMut<Assets<Image>>,
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
@@ -129,9 +151,6 @@ pub(super) fn update(
             }
         }
     }
-    let covered = overlay
-        .as_deref()
-        .is_some_and(|o| !o.shown || o.modal_open());
     // An action used at once is in the line for a single frame, which would
     // only flicker.
     let waiting = !g.tactical.orders.is_empty();
@@ -139,17 +158,10 @@ pub(super) fn update(
     drawn.waiting_since = since.or_else(|| waiting.then(Instant::now));
     let settled = g.tactical.paused || since.is_some_and(|t| t.elapsed() > SETTLE);
     let fighting = g.world.unit(sim::demo::PLAYER).is_some_and(|u| u.in_combat);
-    let shows = g.style == CombatStyle::Tactical
-        && (g.tactical.paused || fighting || (waiting && settled))
-        && !covered
-        && loading.is_empty()
-        && !crate::charselect::active()
-        && !g.menu.open
-        && !g.flash_prefs_open
-        && !g.creating
-        && g.talk.is_none();
+    let shows = (g.tactical.paused || fighting || (waiting && settled))
+        && may_show(g, overlay.as_deref(), &loading);
     let view = windows.single().ok().filter(|_| shows).map(|w| View {
-        screen: Vec2::new(w.width(), w.height()),
+        screen: Vec2::new(w.width(), w.height()) / ui_scale.0.max(0.01),
         paused: g.tactical.paused,
         resume: resume_key(g),
         cells: g
@@ -164,19 +176,17 @@ pub(super) fn update(
                 },
                 Press::Ability(a) => {
                     let text = crate::armory::effect_text(a);
-                    let icon = install.as_deref().filter(|_| !text.icon.is_empty());
                     Cell {
                         name: text.name.to_string(),
-                        icon: icon.and_then(|install| {
-                            drawn
-                                .icons
-                                .entry(text.icon.to_string())
-                                .or_insert_with_key(|icon| {
-                                    super::wardrobe_ui::load_icon(&install.0, icon)
-                                        .map(|i| images.add(i))
-                                })
-                                .clone()
-                        }),
+                        icon: drawn.icons.get(&text.icon, install.as_deref(), &mut images),
+                    }
+                }
+                Press::Item(id) => {
+                    let item = inventory.bag.iter().flatten().find(|i| i.id == id);
+                    let icon = item.map_or("", |i| &i.icon);
+                    Cell {
+                        name: item.map_or_else(|| "Item".into(), |i| i.name.clone()),
+                        icon: drawn.icons.get(icon, install.as_deref(), &mut images),
                     }
                 }
             })
@@ -197,8 +207,26 @@ pub(super) fn update(
     drawn.view = view;
 }
 
+/// Whether the tactical style's interface may be up at all: not over a window
+/// that takes over, a loading screen or a conversation.
+pub(super) fn may_show(
+    g: &crate::Game,
+    overlay: Option<&Overlay>,
+    loading: &Query<(), With<crate::LoadingScreen>>,
+) -> bool {
+    g.style == CombatStyle::Tactical
+        && !overlay.is_some_and(|o| !o.shown || o.modal_open())
+        && loading.is_empty()
+        && !crate::charselect::active()
+        && !g.menu.open
+        && !g.flash_prefs_open
+        && !g.creating
+        && g.defeat.is_none()
+        && g.talk.is_none()
+}
+
 /// The strip's place as shares of the screen: left, top, right, bottom.
-fn strip_rect(screen: Vec2) -> [f32; 4] {
+pub(super) fn strip_rect(screen: Vec2) -> [f32; 4] {
     let s = layout::scale(screen.x, screen.y);
     let (w, h) = (layout::WIDTH * s, layout::HEIGHT * s);
     let left = (screen.x - w) * 0.5;
@@ -211,10 +239,13 @@ fn strip_rect(screen: Vec2) -> [f32; 4] {
     ]
 }
 
-/// Whether the mouse, in shares of the screen, is over the strip.
+/// Whether the mouse, in shares of the screen, is over the strip or the
+/// ability selector.
 pub(super) fn covers(o: &Overlay, x: f32, y: f32) -> bool {
-    o.tactical_strip
-        .is_some_and(|[l, t, r, b]| (l..=r).contains(&x) && (t..=b).contains(&y))
+    [o.tactical_strip, o.tactical_picker]
+        .into_iter()
+        .flatten()
+        .any(|[l, t, r, b]| (l..=r).contains(&x) && (t..=b).contains(&y))
 }
 
 /// The key or button that ends the pause, for the device last used.
@@ -286,10 +317,10 @@ fn draw(commands: &mut Commands, v: &View, font: Option<Handle<Font>>, bold: Opt
 
 /// The navy behind text that stands on the world. Bluer than a panel, since
 /// the world shows through.
-const BAND: Color = Color::srgb(0.02, 0.075, 0.15);
+pub(super) const BAND: Color = Color::srgb(0.02, 0.075, 0.15);
 
 /// A gradient from side to side that is clear at both ends.
-fn fading(color: Color, solid_from: f32) -> BackgroundGradient {
+pub(super) fn fading(color: Color, solid_from: f32) -> BackgroundGradient {
     let clear = color.with_alpha(0.0);
     let half = color.with_alpha(color.alpha() * 0.6);
     BackgroundGradient::from(LinearGradient::to_right(vec![
@@ -341,11 +372,11 @@ fn banner(to: &mut Parent, paint: &Paint, v: &View) {
     paint.write(to, (mid, 57.0, w), Middle, hint, 15.0, tone, false);
 }
 
-fn bold(paint: &Paint) -> Option<&Handle<Font>> {
+pub(super) fn bold(paint: &Paint) -> Option<&Handle<Font>> {
     paint.bold.as_ref().or(paint.font.as_ref())
 }
 
-fn shadow(paint: &Paint) -> TextShadow {
+pub(super) fn shadow(paint: &Paint) -> TextShadow {
     TextShadow {
         offset: Vec2::splat((1.5 * paint.scale).max(1.0)),
         color: Color::BLACK.with_alpha(0.85),
@@ -392,100 +423,141 @@ fn tray(to: &mut Parent, paint: &Paint, (x, y, w, h): (f32, f32, f32, f32), join
     }
 }
 
+/// Which way a chevron points.
+#[derive(Clone, Copy)]
+pub(super) enum Point {
+    Up,
+    Right,
+    Down,
+}
+
+/// A chevron with its middle at a place: two sides of a square, turned.
+pub(super) fn chevron(
+    to: &mut Parent,
+    paint: &Paint,
+    (x, y): (f32, f32),
+    side: f32,
+    point: Point,
+    color: Color,
+) {
+    let thick = Val::Px((2.5 * paint.scale).max(1.5));
+    let turn = match point {
+        Point::Up => -45.0,
+        Point::Right => 45.0,
+        Point::Down => 135.0,
+    };
+    to.spawn((
+        Node {
+            border: UiRect {
+                top: thick,
+                right: thick,
+                ..default()
+            },
+            ..paint.place(x - side * 0.5, y - side * 0.5, side, side)
+        },
+        UiTransform::from_rotation(Rot2::degrees(turn)),
+        BorderColor::all(color),
+    ));
+}
+
 /// Three points that brighten toward the next action.
 fn points(to: &mut Parent, paint: &Paint, middle: f32) {
-    let thick = Val::Px((2.5 * paint.scale).max(1.5));
     for (n, alpha) in [0.3, 0.6, 1.0].into_iter().enumerate() {
-        let side = 11.0;
-        let x = layout::BAR_W - layout::POINT - 7.0 + n as f32 * 8.0;
-        to.spawn((
-            Node {
-                border: UiRect {
-                    top: thick,
-                    right: thick,
-                    ..default()
-                },
-                ..paint.place(x, middle - side * 0.5, side, side)
-            },
-            UiTransform::from_rotation(Rot2::degrees(45.0)),
-            BorderColor::all(ui_theme::BORDER_ACCENT.with_alpha(alpha)),
-        ));
+        let x = layout::BAR_W - layout::POINT - 1.5 + n as f32 * 8.0;
+        let color = ui_theme::BORDER_ACCENT.with_alpha(alpha);
+        chevron(to, paint, (x, middle), 11.0, Point::Right, color);
     }
 }
 
-/// One place of the line, as a quickbar slot: a steel rim, a dark well, the
-/// icon with light on its upper half, and its number in the corner.
-fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>) {
-    let (x, y, size) = layout::cell(n);
-    let node = Node {
+/// The square of a quickbar slot, whose border is its steel rim.
+pub(super) fn slot_node(paint: &Paint, x: f32, y: f32, size: f32) -> Node {
+    Node {
         border: UiRect::all(Val::Px((2.0 * paint.scale).max(1.0))),
         border_radius: ui_theme::radius(ui_theme::RADIUS_SM * paint.scale.max(0.7)),
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
         overflow: Overflow::clip(),
         ..paint.place(x, y, size, size)
-    };
-    let Some(action) = action else {
-        to.spawn((
-            node,
-            BackgroundColor(ui_theme::INPUT_BG),
-            BorderColor::all(ui_theme::BORDER_SUBTLE),
-        ));
-        return;
-    };
-    let click = Click::Remove(n);
+    }
+}
+
+/// What a slot shows: the icon, or the name when there is none, with light
+/// on its upper half. `light` under 1 darkens it.
+pub(super) fn slot_face(
+    to: &mut Parent,
+    paint: &Paint,
+    size: f32,
+    name: &str,
+    icon: Option<&Handle<Image>>,
+    light: f32,
+) {
     let full = || Node {
         position_type: PositionType::Absolute,
         width: Val::Percent(100.0),
         height: Val::Percent(100.0),
         ..default()
     };
-    let mut made = to.spawn((
-        Button,
-        click,
-        node,
-        BackgroundColor(ui_theme::INPUT_BG),
-        BorderColor::all(border_of(click, false)),
+    match icon {
+        Some(icon) => {
+            let tint = Color::srgb(light, light, light);
+            to.spawn((ImageNode::new(icon.clone()).with_color(tint), full()));
+        }
+        None => {
+            to.spawn((
+                Text::new(name),
+                ui_theme::text_font(paint.font.as_ref(), size * 0.19 * paint.scale),
+                TextColor(ui_theme::TEXT_PRIMARY.with_alpha(light)),
+                TextLayout::justify(Justify::Center),
+            ));
+        }
+    }
+    to.spawn((
+        full(),
+        BackgroundGradient::from(LinearGradient::to_bottom(vec![
+            ColorStop::percent(Color::WHITE.with_alpha(0.055), 0.0),
+            ColorStop::percent(Color::WHITE.with_alpha(0.015), 46.0),
+            ColorStop::percent(Color::BLACK.with_alpha(0.0), 48.0),
+            ColorStop::percent(Color::BLACK.with_alpha(0.38), 100.0),
+        ])),
     ));
+}
+
+/// A number in a slot's corner.
+pub(super) fn corner(to: &mut Parent, paint: &Paint, text: String, size: f32) {
+    to.spawn((
+        Text::new(text),
+        ui_theme::text_font(bold(paint), size * paint.scale),
+        TextColor(ui_theme::TEXT_PRIMARY),
+        shadow(paint),
+        Node {
+            position_type: PositionType::Absolute,
+            right: paint.px(3.0),
+            bottom: paint.px(1.0),
+            ..default()
+        },
+    ));
+}
+
+/// One place of the line, as a quickbar slot: a steel rim, a dark well, the
+/// icon, and its number in the corner.
+fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>) {
+    let (x, y, size) = layout::cell(n);
+    let node = slot_node(paint, x, y, size);
+    let well = BackgroundColor(ui_theme::INPUT_BG);
+    let Some(action) = action else {
+        to.spawn((node, well, BorderColor::all(ui_theme::BORDER_SUBTLE)));
+        return;
+    };
+    let click = Click::Remove(n);
+    let rim = BorderColor::all(border_of(click, false));
+    let mut made = to.spawn((Button, click, node, well, rim));
     if n == 0 {
         made.insert(ui_theme::gold_glow());
     }
     made.with_children(|b| {
-        match &action.icon {
-            Some(icon) => {
-                b.spawn((ImageNode::new(icon.clone()), full()));
-            }
-            None => {
-                b.spawn((
-                    Text::new(action.name.clone()),
-                    ui_theme::text_font(paint.font.as_ref(), size * 0.19 * paint.scale),
-                    TextColor(ui_theme::TEXT_PRIMARY),
-                    TextLayout::justify(Justify::Center),
-                ));
-            }
-        }
-        b.spawn((
-            full(),
-            BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                ColorStop::percent(Color::WHITE.with_alpha(0.055), 0.0),
-                ColorStop::percent(Color::WHITE.with_alpha(0.015), 46.0),
-                ColorStop::percent(Color::BLACK.with_alpha(0.0), 48.0),
-                ColorStop::percent(Color::BLACK.with_alpha(0.38), 100.0),
-            ])),
-        ));
+        slot_face(b, paint, size, &action.name, action.icon.as_ref(), 1.0);
         if n > 0 {
-            b.spawn((
-                Text::new((n + 1).to_string()),
-                ui_theme::text_font(bold(paint), 13.0 * paint.scale),
-                TextColor(ui_theme::TEXT_PRIMARY),
-                shadow(paint),
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: paint.px(3.0),
-                    bottom: paint.px(1.0),
-                    ..default()
-                },
-            ));
+            corner(b, paint, (n + 1).to_string(), 13.0);
         }
     });
 }
