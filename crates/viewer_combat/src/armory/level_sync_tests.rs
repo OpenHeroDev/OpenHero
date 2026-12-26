@@ -126,6 +126,11 @@ impl Run {
             encounter_music: Default::default(),
             attitudes: Default::default(),
         };
+        let sounds = PendingSounds {
+            install: install.clone(),
+            catalog: armory.catalog.clone(),
+            wanted: vec![],
+        };
         let mut app = App::new();
         app.insert_resource(game)
             .insert_resource(viewer::SharedInstall(install.clone()))
@@ -133,7 +138,7 @@ impl Run {
                 armory,
                 armed_count: 1,
                 enemies: Default::default(),
-                sounds: Default::default(),
+                sounds,
                 log: vec![],
                 marks: String::new(),
                 started: std::time::Instant::now(),
