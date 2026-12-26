@@ -106,6 +106,9 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     drawn_frame: Option<(Color, CommandList)>,
     /// OpenHero patch: whether the last `submit_frame` drew.
     frame_was_drawn: bool,
+    /// OpenHero patch: where the next drawn frame notes when the GPU began and
+    /// finished it. See `time_next_frame`.
+    frame_timer: Option<wgpu::QuerySet>,
 }
 
 impl WgpuRenderBackend<SwapChainTarget> {
@@ -255,6 +258,19 @@ impl WgpuRenderBackend<crate::target::TextureTarget> {
 }
 
 impl<T: RenderTarget> WgpuRenderBackend<T> {
+    /// OpenHero patch: has the next frame that is drawn write the GPU's time
+    /// to queries 0 and 1 of `timer`, as it begins and once it is finished. The
+    /// marks go in with the frame's own commands, so what the CPU does to
+    /// prepare it is not counted.
+    pub fn time_next_frame(&mut self, timer: Option<wgpu::QuerySet>) {
+        self.frame_timer = timer;
+    }
+
+    /// Whether the timer given last is still waiting for a frame.
+    pub fn is_frame_timer_waiting(&self) -> bool {
+        self.frame_timer.is_some()
+    }
+
     pub fn new(descriptors: Arc<Descriptors>, target: T) -> Result<Self, Error> {
         if target.width() > descriptors.limits.max_texture_dimension_2d
             || target.height() > descriptors.limits.max_texture_dimension_2d
@@ -324,6 +340,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             damage_rect: None,
             drawn_frame: None,
             frame_was_drawn: false,
+            frame_timer: None,
         })
     }
 
@@ -704,6 +721,11 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             return;
         };
 
+        let frame_timer = self.frame_timer.take();
+        if let Some(timer) = &frame_timer {
+            self.active_frame.command_encoder.write_timestamp(timer, 0);
+        }
+
         for entry in cache_entries {
             let texture = as_texture(&entry.handle);
             let surface = Surface::new(
@@ -810,6 +832,9 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
         self.profiler
             .resolve_queries(&mut self.active_frame.command_encoder);
+        if let Some(timer) = &frame_timer {
+            self.active_frame.command_encoder.write_timestamp(timer, 1);
+        }
         self.active_frame.staging_belt.finish();
 
         self.active_frame

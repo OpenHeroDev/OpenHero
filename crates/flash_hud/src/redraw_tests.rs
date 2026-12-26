@@ -325,13 +325,16 @@ fn the_gpu_says_how_long_a_draw_takes() {
     let mut player = player.lock().unwrap();
     let image = target(&gpu, 1);
     let mut draw = |clock: &mut crate::gpu_clock::GpuClock, wanted| {
-        clock.start(wanted);
+        clock.start(crate::hud_renderer(&mut player).unwrap(), wanted);
+        // The CPU being busy meanwhile must not count.
+        std::thread::sleep(Duration::from_millis(100));
         player.request_render();
         assert!(draw_into_target(&mut player, &mut blitter, &image, false).is_some());
-        clock.stop();
+        clock.stop(crate::hud_renderer(&mut player).unwrap());
         gpu.device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
+        // The next one is measured only after a pause.
         std::thread::sleep(Duration::from_millis(61));
     };
     for _ in 0..6 {
@@ -342,12 +345,16 @@ fn the_gpu_says_how_long_a_draw_takes() {
         draw(&mut clock, true);
     }
     let took = clock.typical().expect("five draws were timed");
-    assert!(
-        took > Duration::ZERO && took < Duration::from_secs(1),
-        "{took:?}"
-    );
+    assert!(took > Duration::ZERO, "{took:?}");
+    assert!(took < Duration::from_millis(100), "{took:?}");
     clock.reset();
     assert!(!clock.is_slow());
+
+    // A frame left out has no time, and does not upset the next one.
+    clock.start(crate::hud_renderer(&mut player).unwrap(), true);
+    assert!(!player.render());
+    clock.stop(crate::hud_renderer(&mut player).unwrap());
+    assert_eq!(clock.typical(), None);
 }
 
 /// `cargo test --release -p flash_hud -- --ignored --nocapture frame_cost`

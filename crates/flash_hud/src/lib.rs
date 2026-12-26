@@ -908,8 +908,9 @@ pub struct FlashHud {
 }
 
 /// When the HUD is drawn without anti-aliasing: while its picture has kept
-/// changing for a while and drawing it is slow. Short changes (a hover, a tick of a number) leave the
-/// quality alone, so text does not flicker between the two.
+/// changing for a while and drawing it is slow. Short changes (a hover, a tick
+/// of a number) leave the quality alone, so text does not flicker between the
+/// two.
 #[derive(Debug, Default)]
 struct MotionQuality {
     /// When the running stretch of changing frames began, and its last frame.
@@ -924,9 +925,13 @@ impl MotionQuality {
     /// How long the picture must keep changing before the quality drops.
     const SUSTAINED: Duration = Duration::from_millis(500);
 
-    /// Whether how long the draws take may soon matter.
-    fn wants_timing(&self) -> bool {
-        self.motion.is_some() && !self.low
+    /// Whether how long the draws take may soon matter: not for a change on
+    /// its own, for which the GPU has often slowed its clock.
+    fn wants_timing(&self, now: Instant) -> bool {
+        !self.low
+            && self
+                .motion
+                .is_some_and(|(_, last)| now.duration_since(last) < Self::REST)
     }
 
     /// A changed frame was drawn, and drawing them is `slow` or not. Answers
@@ -1309,6 +1314,19 @@ impl FlashHud {
             custom_menu_host_preloaded: false,
             custom_menu_rects: HashMap::new(),
         })
+    }
+}
+
+fn hud_renderer(player: &mut Player) -> Option<&mut WgpuRenderBackend<TextureTarget>> {
+    <dyn std::any::Any>::downcast_mut(player.renderer_mut())
+}
+
+/// Before a draw on the shared GPU: has it timed if `wanted`.
+fn start_clock(clock: &mut Option<gpu_clock::GpuClock>, player: &mut Player, wanted: bool) {
+    if let Some(clock) = clock
+        && let Some(renderer) = hud_renderer(player)
+    {
+        clock.start(renderer, wanted);
     }
 }
 
@@ -2920,8 +2938,9 @@ impl FlashHud {
         &mut self,
     ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView, Arc<()>)> {
         self.gpu_blitter.as_ref()?;
-        self.start_clock();
+        let timed = self.wants_timing();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        start_clock(&mut self.gpu_clock, &mut player, timed);
         if !player.needs_render() || !player.render() {
             return None;
         }
@@ -2946,9 +2965,10 @@ impl FlashHud {
         &mut self,
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
-        self.start_clock();
+        let timed = self.wants_timing();
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        start_clock(&mut self.gpu_clock, &mut player, timed);
         let size = draw_into_target(&mut player, blitter, target, false)?;
         drop(player);
         blitter.release_outputs();
@@ -2961,8 +2981,9 @@ impl FlashHud {
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_to_gpu_into(&mut self, target: &wgpu::TextureView) -> Option<(u32, u32)> {
         self.gpu_blitter.as_ref()?;
-        self.start_clock();
+        let timed = self.wants_timing();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        start_clock(&mut self.gpu_clock, &mut player, timed);
         if !player.needs_render() || !player.render() {
             return None;
         }
@@ -3003,18 +3024,19 @@ impl FlashHud {
         }
     }
 
-    /// Before a draw on the shared GPU: times it if the quality hangs on it.
-    fn start_clock(&mut self) {
-        if let Some(clock) = &mut self.gpu_clock {
-            clock.start(!self.quality_overridden && self.motion.wants_timing());
-        }
+    /// Whether the quality may soon hang on how long a draw takes.
+    fn wants_timing(&self) -> bool {
+        !self.quality_overridden && self.motion.wants_timing(Instant::now())
     }
 
     /// Bookkeeping for a frame whose picture differed from the last one.
     fn note_drawn(&mut self) {
         log_panel_drawn(&mut self.panel_open_at);
-        if let Some(clock) = &mut self.gpu_clock {
-            clock.stop();
+        if let Some(clock) = &mut self.gpu_clock
+            && let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
+            && let Some(renderer) = hud_renderer(&mut player)
+        {
+            clock.stop(renderer);
         }
         // Without a clock the HUD plays it safe.
         let slow = self.gpu_clock.as_ref().is_none_or(|c| c.is_slow());

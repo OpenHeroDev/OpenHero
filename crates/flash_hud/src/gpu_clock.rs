@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use ruffle_render_wgpu::wgpu;
+use ruffle_render_wgpu::{backend::WgpuRenderBackend, target::TextureTarget, wgpu};
 
 /// How much GPU time one HUD frame may take before the HUD gives up
 /// anti-aliasing for a moving picture: a fifth of a frame at 60 fps.
@@ -69,27 +69,22 @@ impl GpuClock {
         })
     }
 
-    /// Before each draw. Measures it if `wanted`, now and then.
-    pub fn start(&mut self, wanted: bool) {
+    /// Before each draw by `renderer`. Measures it if `wanted`, now and then.
+    pub fn start(&mut self, renderer: &mut WgpuRenderBackend<TextureTarget>, wanted: bool) {
         self.collect();
         self.started = wanted
             && self.state.load(Ordering::Acquire) == IDLE
             && self.last.is_none_or(|last| last.elapsed() >= EVERY);
-        if self.started {
-            self.last = Some(Instant::now());
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            encoder.write_timestamp(&self.queries, 0);
-            self.queue.submit(Some(encoder.finish()));
-        }
+        renderer.time_next_frame(self.started.then(|| self.queries.clone()));
     }
 
-    /// After a draw that changed the picture.
-    pub fn stop(&mut self) {
-        if !std::mem::take(&mut self.started) {
+    /// After the draw. One that left the picture as it was is not measured.
+    pub fn stop(&mut self, renderer: &WgpuRenderBackend<TextureTarget>) {
+        if !std::mem::take(&mut self.started) || renderer.is_frame_timer_waiting() {
             return;
         }
+        self.last = Some(Instant::now());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.write_timestamp(&self.queries, 1);
         encoder.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
         encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.read, 0, 16);
         self.queue.submit(Some(encoder.finish()));

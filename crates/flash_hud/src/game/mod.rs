@@ -913,11 +913,16 @@ impl GameData {
         let parsed = resolve_image_address(address)?;
         let base = self.base_image(&parsed)?;
         let (w, h) = detail_size((base.width, base.height), parsed.target_size)?;
-        Some(if (w, h) == (base.width, base.height) {
-            base
-        } else {
-            Arc::new(resize(&base, w, h))
-        })
+        if (w, h) == (base.width, base.height) {
+            return Some(base);
+        }
+        let variant_key = format!("{}:{w},{h}", parsed.path);
+        if let Some(found) = self.images.lock().ok()?.get(&variant_key) {
+            return Some(found);
+        }
+        let made = Arc::new(resize(&base, w, h));
+        self.images.lock().ok()?.insert(variant_key, made.clone());
+        Some(made)
     }
 
     /// The picture's file, decoded, at its own size.
