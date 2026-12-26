@@ -3,8 +3,9 @@ use crate::avm2::{Class as Avm2Class, Domain as Avm2Domain};
 use crate::backend::audio::SoundHandle;
 use crate::character::Character;
 use crate::display_object::{Bitmap, DisplayObject, Graphic, MorphShape, Text};
-use crate::import_cache::ImportCache;
 use crate::font::{Font, FontDescriptor, FontLike, FontQuery, FontType};
+use crate::import_cache::ImportCache;
+use crate::shared_art::SharedArt;
 use crate::string::AvmString;
 use crate::tag_utils::{SwfMovie, SwfSlice};
 use gc_arena::{Collect, Mutation};
@@ -17,6 +18,7 @@ use crate::backend::ui::{FontDefinition, UiBackend};
 use crate::font::DefaultFont;
 use fnv::{FnvHashMap, FnvHashSet};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Collect)]
 #[collect(no_drop)]
@@ -101,6 +103,8 @@ pub struct MovieLibrary<'gc> {
     jpeg_tables: Option<SwfSlice>,
     fonts: FontMap<'gc>,
     avm2_domain: Option<Avm2Domain<'gc>>,
+    #[collect(require_static)]
+    shared_art: Option<Rc<SharedArt>>,
 }
 
 impl<'gc> MovieLibrary<'gc> {
@@ -114,14 +118,30 @@ impl<'gc> MovieLibrary<'gc> {
             jpeg_tables: None,
             fonts: Default::default(),
             avm2_domain: None,
+            shared_art: None,
         }
     }
 
     /// Record an imported `SwfMovie` edge without deduplicating `SwfMovie` instances by URL (FA-17).
     pub fn register_imported_movie(&mut self, movie: SwfMovie<'gc>) {
-        if !self.imported_movies.iter().any(|m| SwfMovie::ptr_eq(m, &movie)) {
+        if !self
+            .imported_movies
+            .iter()
+            .any(|m| SwfMovie::ptr_eq(m, &movie))
+        {
             self.imported_movies.push(movie);
         }
+    }
+
+    /// What this movie shares with the other imports of its file, if it is one.
+    /// (OpenHero patch.)
+    pub fn shared_art(&self) -> Option<Rc<SharedArt>> {
+        self.shared_art.clone()
+    }
+
+    /// Must be set before the movie defines anything.
+    pub fn set_shared_art(&mut self, art: Rc<SharedArt>) {
+        self.shared_art = Some(art);
     }
 
     pub fn imported_movies(&self) -> &[SwfMovie<'gc>] {
@@ -153,17 +173,19 @@ impl<'gc> MovieLibrary<'gc> {
 
     /// Registers an export name for a given character ID.
     /// This character will then be instantiable from AVM1.
-    pub fn register_export(&mut self, id: CharacterId, export_name: AvmString<'gc>) {
+    /// Returns `false` if there is no such character.
+    fn register_export(&mut self, id: CharacterId, export_name: AvmString<'gc>) -> bool {
         let character_exists = self.contains_character(id);
         debug_assert!(character_exists);
         if !character_exists {
             tracing::error!(
                 "Tried to register export '{export_name}' for a non-existent character {id}"
             );
-            return;
+            return false;
         }
 
         self.export_characters.insert(export_name, id, false);
+        true
     }
 
     pub fn register_font_name(&mut self, character_id: u16, font_name: &str) {
@@ -424,6 +446,10 @@ pub struct Library<'gc> {
     /// All the movie libraries.
     movie_libraries: MovieLibraries<'gc>,
 
+    /// The first movie to export each name. Movie libraries are never removed
+    /// and keep their exports, so it always still has it. (OpenHero patch.)
+    first_exporters: Avm1PropertyMap<'gc, SwfMovie<'gc>>,
+
     /// A cache of seen device fonts.
     // TODO: Descriptors shouldn't be stored in fonts. Fonts should be a list that we iterate and ask "do you match". A font can have zero or many names.
     device_fonts: FontMap<'gc>,
@@ -462,6 +488,7 @@ impl<'gc> Library<'gc> {
     pub fn empty() -> Self {
         Self {
             movie_libraries: MovieLibraries::new(),
+            first_exporters: Avm1PropertyMap::new(),
             device_fonts: Default::default(),
             global_fonts: Default::default(),
             font_lookup_cache: Default::default(),
@@ -545,19 +572,32 @@ impl<'gc> Library<'gc> {
     /// instantiate it. Scaleform GFx allows dynamically loaded child SWFs to
     /// `attachMovie` symbols exported by shared library SWFs (such as
     /// `ConversionSlotAltBG` in `bwaui_slot.swf` or `mapFilterOption`).
+    /// The first movie to have exported the name provides it.
     pub fn instantiate_by_export_name_any(
         &self,
         export_name: &WStr,
         mc: &Mutation<'gc>,
     ) -> Option<DisplayObject<'gc>> {
-        for movie in self.movie_libraries.known_movies() {
-            if let Some(lib) = self.movie_libraries.get(movie)
-                && lib.character_by_export_name(export_name).is_some()
-            {
-                return lib.instantiate_by_export_name(export_name, mc);
-            }
+        let movie = *self.first_exporters.get(export_name, false)?;
+        self.movie_libraries
+            .get(movie)?
+            .instantiate_by_export_name(export_name, mc)
+    }
+
+    /// Registers an export name for a character of `movie`.
+    pub fn register_export(
+        &mut self,
+        movie: SwfMovie<'gc>,
+        id: CharacterId,
+        export_name: AvmString<'gc>,
+    ) {
+        if self
+            .library_for_movie_mut(movie)
+            .register_export(id, export_name)
+            && !self.first_exporters.contains_key(export_name, false)
+        {
+            self.first_exporters.insert(export_name, movie, false);
         }
-        None
     }
 
     pub fn library_for_movie_mut(&mut self, movie: SwfMovie<'gc>) -> &mut MovieLibrary<'gc> {
