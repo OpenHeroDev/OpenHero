@@ -1162,24 +1162,31 @@ pub(super) fn drain_hud_commands(
                                 return;
                             };
                             let mut log = game.world.quests.clone();
-                            let areas = missions.reset(&mut log, id);
+                            let own_area = missions.reset(&mut log, id);
                             let rebuild = here
-                                .filter(|area| area.parse().is_ok_and(|a: u64| areas.contains(&a)));
+                                .filter(|area| own_area.is_some() && area.parse().ok() == own_area);
                             if rebuild.is_some() && game.defeat.is_some() {
                                 game.log.push(
                                     "Revive before starting the flashpoint over.".to_string(),
                                 );
                                 return;
                             }
-                            game.world.quests = log;
+                            let old = std::mem::replace(&mut game.world.quests, log);
+                            let taken_out: Vec<u64> = old
+                                .iter()
+                                .map(|(q, _)| q)
+                                .filter(|q| game.world.quests.progress(*q).is_none())
+                                .collect();
                             crate::story::save_quests(&mut game);
                             if let Some(area) = rebuild {
                                 game.log.push("Starting the flashpoint over.".to_string());
+                                game.cut_talk();
                                 crate::area_exits::ask_trip(crate::area_exits::Trip {
                                     area,
                                     path: None,
                                 });
                             }
+                            index.started_over.extend(taken_out);
                         });
                     });
                 }
@@ -1494,13 +1501,15 @@ pub(super) fn drain_hud_commands(
                         grant_starter_companion(o, game, ctx);
                     }
                     id if crate::flashpoint_test::Request::of(id).is_some() => {
-                        o.prefs_open = false;
-                        game.flash_prefs_open = false;
-                        o.thread.invoke(
-                            "onChangedPreferencesWindowEnabled",
-                            vec![Value::Bool(false)],
-                        );
-                        if let Some(request) = crate::flashpoint_test::Request::of(id) {
+                        if let Some(request) =
+                            crate::flashpoint_test::Request::of_option(&name, id, val)
+                        {
+                            o.prefs_open = false;
+                            game.flash_prefs_open = false;
+                            o.thread.invoke(
+                                "onChangedPreferencesWindowEnabled",
+                                vec![Value::Bool(false)],
+                            );
                             commands.queue(move |world: &mut World| request.run(world));
                         }
                     }

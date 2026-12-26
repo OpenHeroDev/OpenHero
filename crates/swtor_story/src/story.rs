@@ -488,7 +488,7 @@ pub fn expression_result_with(
     }
 }
 
-/// The missions `changes` moved on or finished, each under its own id:
+/// What `changes` did to each mission, under that mission's own id:
 /// finishing one can move on another that waits for it.
 fn step_events(missions: &Missions, changes: Vec<Change>) -> Vec<Event> {
     let quest_of = |mission| missions.by_index(mission).map(|m| m.id);
@@ -502,6 +502,17 @@ fn step_events(missions: &Missions, changes: Vec<Change>) -> Vec<Event> {
             }),
             Change::Completed { mission } => Some(Event::Completed {
                 quest: quest_of(mission)?,
+            }),
+            Change::Tick {
+                mission,
+                step,
+                key,
+                count,
+                needed,
+            } if count >= needed => Some(Event::TaskDone {
+                quest: quest_of(mission)?,
+                step,
+                key,
             }),
             Change::Tick { .. } => None,
         })
@@ -1012,6 +1023,11 @@ mod tests {
             apply_node(&missions, &mut log, &end),
             vec![
                 Event::Completed { quest: RUN },
+                Event::TaskDone {
+                    quest: ACCESS,
+                    step: 1,
+                    key: fmt_swtor::qst::task_key(1, 1, 1),
+                },
                 Event::Completed { quest: ACCESS }
             ]
         );

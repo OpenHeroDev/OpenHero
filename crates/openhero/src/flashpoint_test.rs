@@ -47,6 +47,14 @@ impl Request {
         }
     }
 
+    /// The request of the Preferences row `id`, only as it is ticked. The
+    /// window sends the row again on Apply, and when it is unticked.
+    pub(crate) fn of_option(command: &str, id: &str, value: &str) -> Option<Request> {
+        (command == "cmdOptionPreChangeCallback" && matches!(value, "true" | "1"))
+            .then(|| Request::of(id))
+            .flatten()
+    }
+
     pub(crate) fn run(self, world: &mut World) {
         if !world.contains_resource::<crate::QuestIndex>() {
             return;
@@ -66,6 +74,7 @@ impl Request {
                 crate::story::save_quests(&mut game);
                 wiped
             };
+            index.started_over.extend(&wiped);
             if world.contains_resource::<PendingRewards>() {
                 world.resource_scope(|world, mut rewards: Mut<PendingRewards>| {
                     let overlay = world.get_resource::<crate::flash::Overlay>();
@@ -108,6 +117,7 @@ impl Request {
             {
                 sim::defeat::revive(&mut game.world, crate::PLAYER, at);
             }
+            game.cut_talk();
             crate::area_exits::ask_trip(crate::area_exits::Trip {
                 area: area.to_string(),
                 path: None,
@@ -132,6 +142,18 @@ mod tests {
             assert!(Request::of(id).is_some(), "{id}");
         }
         assert_eq!(Request::of("openhero_reset_quests"), None);
+    }
+
+    #[test]
+    fn a_preferences_row_acts_once_as_it_is_ticked() {
+        let id = "openhero_wipe_flashpoints";
+        let sent = |command, value| Request::of_option(command, id, value);
+        assert_eq!(
+            sent("cmdOptionPreChangeCallback", "true"),
+            Some(Request::WipeAll)
+        );
+        assert_eq!(sent("cmdOptionPreChangeCallback", "false"), None);
+        assert_eq!(sent("cmdSetOptionValue", "true"), None);
     }
 
     #[test]

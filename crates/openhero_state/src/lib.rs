@@ -21,6 +21,10 @@ pub struct QuestIndex {
     /// first time one is needed. The read is 2.2 s of the launch, and nothing
     /// needs it until a mission ticks or a conversation asks for its step.
     pub pending: Option<std::sync::Mutex<std::sync::mpsc::Receiver<swtor_story::quests::Missions>>>,
+    /// Missions a reset or a test command took out of the log since the
+    /// story last looked: started over, not abandoned, so their failure
+    /// scripts don't run.
+    pub started_over: Vec<u64>,
 }
 
 impl QuestIndex {

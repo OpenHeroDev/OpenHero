@@ -1144,7 +1144,13 @@ pub(crate) fn follow_conversations(
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     crate::combat_input::set_current_area_id(area_id);
     // Detect abandoned or failed missions (removed from `At(step)` without completing)
-    // and fire their Hydra failure/abandon hooks.
+    // and fire their Hydra failure/abandon hooks. One a reset or a test
+    // command took out was neither.
+    if index.loaded().is_some() {
+        for q in std::mem::take(&mut index.started_over) {
+            prev_active_quests.remove(&q);
+        }
+    }
     if let Some(missions) = index.loaded() {
         let mut current_active = std::collections::HashMap::new();
         for (q, p) in game.world.quests.iter() {
@@ -1561,23 +1567,14 @@ fn apply_nodes(
     let mut done = vec![];
     let alignment_before = game.world.quests.alignment();
     for node in nodes {
-        let mut active_steps: std::collections::HashMap<u64, i64> =
-            std::collections::HashMap::new();
-        for &q in &node.ends {
-            if let Some(s) = game.world.quests.step(q) {
-                active_steps.insert(q, s);
-            }
-        }
-        if let Some((q, _)) = &node.action
-            && let Some(s) = game.world.quests.step(*q)
-        {
-            active_steps.insert(*q, s);
-        }
-        if let Some((q, ..)) = node.hook
-            && let Some(s) = game.world.quests.step(q)
-        {
-            active_steps.insert(q, s);
-        }
+        // Every held mission's step: finishing one the node names can finish
+        // another that waits for it.
+        let mut active_steps: std::collections::HashMap<u64, i64> = game
+            .world
+            .quests
+            .iter()
+            .filter_map(|(q, _)| Some((q, game.world.quests.step(q)?)))
+            .collect();
         for event in story::apply_node_in(missions, &mut game.world.quests, node, conversation) {
             match event {
                 Event::Granted { quest, step } => {

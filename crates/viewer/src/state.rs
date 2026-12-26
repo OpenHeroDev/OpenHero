@@ -618,6 +618,16 @@ impl Game {
         }
         self.talk_left = left;
     }
+
+    /// Cuts an open conversation short because the area is about to be built
+    /// again: it counts as left part way, and what it had yet to do is
+    /// dropped.
+    pub fn cut_talk(&mut self) {
+        if self.talk.is_some() {
+            self.close_talk(true);
+            self.talk_tail.clear();
+        }
+    }
 }
 
 impl Talk {
