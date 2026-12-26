@@ -10,7 +10,7 @@ use crate::ai::{
     threshold_allows,
 };
 use crate::companions::CompanionRole;
-use crate::{Alignment, World, dist2, isqrt};
+use crate::{Alignment, Event, Refusal, World, dist2, isqrt};
 use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::Ms;
 
@@ -27,6 +27,19 @@ pub const DEFAULT_PATH_REPLAN_CM: i32 = 100;
 pub const DEFAULT_HEAL_THRESHOLD_PCT: u32 = 80;
 /// Extra threat generated per tank action so the tank holds aggro.
 pub const TANK_EXTRA_THREAT: i64 = 500;
+/// How long an ability the player pressed waits for the companion to finish
+/// what it is doing (its global cooldown or a cast) before it is refused.
+pub const PRESS_WAIT_MS: Ms = 3_000;
+
+/// An ability the player pressed on the companion's quickbar, still to be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    pub ability: AbilityId,
+    /// What the owner had targeted when it was pressed.
+    pub target: Option<EntityId>,
+    /// When it is given up.
+    pub until: Ms,
+}
 
 /// Combat engagement stance for a [`CompanionBrain`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,6 +65,11 @@ pub struct CompanionBrain {
     pub role: CompanionRole,
     /// Ability list in package order.
     pub abilities: Vec<AbilityId>,
+    /// Those of `abilities` the player switched off. The companion never picks
+    /// one by itself, and uses one only when the player presses it.
+    pub switched_off: Vec<AbilityId>,
+    /// The ability the player pressed, until it is used or refused.
+    pub pressed: Option<Press>,
     /// Selection weight (`1..=250`) per ability.
     pub chances: Vec<u32>,
     /// Priority tier per ability (highest first).
@@ -93,6 +111,8 @@ impl CompanionBrain {
             stance: CompanionStance::Follow,
             role,
             abilities,
+            switched_off: Vec::new(),
+            pressed: None,
             chances: Vec::new(),
             priorities: Vec::new(),
             thresholds: Vec::new(),
@@ -219,6 +239,10 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
     }
 
+    if use_pressed(w, idx, id, owner_id, role) {
+        return;
+    }
+
     // Passive stance: never attacks, clears target, returns to owner.
     if stance == CompanionStance::Passive {
         if let Some(u) = w.unit_mut(id) {
@@ -311,7 +335,12 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         let target_on_me = w.unit(t).is_some_and(|u| u.target == Some(id));
         if !target_on_me {
             for i in 0..ability_count {
-                let a = w.units[idx].companion_brain.as_ref().unwrap().abilities[i];
+                let cb = w.units[idx].companion_brain.as_ref().unwrap();
+                let a = cb.abilities[i];
+                // Taunts are not picked by chance, so `chances` cannot stop one.
+                if cb.switched_off.contains(&a) {
+                    continue;
+                }
                 let is_taunt = w.ability(a).is_some_and(|d| d.taunt);
                 if is_taunt
                     && w.check_with_los(id, a, Some(t), Some(los_blocked)).is_ok()
@@ -331,6 +360,9 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     for i in 0..ability_count {
         let (a, priority, threshold, target_thresh, chance) = {
             let cb = w.units[idx].companion_brain.as_ref().unwrap();
+            if cb.switched_off.contains(&cb.abilities[i]) {
+                continue;
+            }
             (
                 cb.abilities[i],
                 cb.priorities.get(i).copied().unwrap_or(0),
@@ -415,6 +447,113 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     );
 }
 
+impl World {
+    /// Has `companion` use `ability` because the player pressed it, switched
+    /// on or off and in any stance. It is aimed at what the owner has targeted
+    /// now, and used on the companion's next turn, or as soon as it finishes
+    /// what it is doing. One that then can't be used is an [`Event::Refused`].
+    pub fn press_companion_ability(
+        &mut self,
+        companion: EntityId,
+        ability: AbilityId,
+    ) -> Result<(), Refusal> {
+        let now = self.now;
+        let owner = self
+            .unit(companion)
+            .and_then(|u| u.companion_brain.as_ref())
+            .map(|cb| cb.owner);
+        let target = owner.and_then(|o| self.unit(o)).and_then(|o| o.target);
+        let u = self.unit_mut(companion).ok_or(Refusal::Dead)?;
+        if !u.alive() {
+            return Err(Refusal::Dead);
+        }
+        let cb = u.companion_brain.as_mut().ok_or(Refusal::UnknownAbility)?;
+        if !cb.abilities.contains(&ability) {
+            return Err(Refusal::UnknownAbility);
+        }
+        cb.pressed = Some(Press {
+            ability,
+            target,
+            until: now + PRESS_WAIT_MS,
+        });
+        Ok(())
+    }
+}
+
+/// Uses the ability the player pressed, if one waits. Returns whether that
+/// took the companion's turn.
+fn use_pressed(
+    w: &mut World,
+    idx: usize,
+    id: EntityId,
+    owner_id: EntityId,
+    role: CompanionRole,
+) -> bool {
+    let now = w.now;
+    let Some(press) = w.units[idx]
+        .companion_brain
+        .as_ref()
+        .and_then(|cb| cb.pressed)
+    else {
+        return false;
+    };
+    // A press left over from before a stun is not used late.
+    let used = if now > press.until {
+        Err(Refusal::Busy)
+    } else {
+        // A friendly ability goes to the friend the owner targeted, or else to
+        // the owner. Any other goes to the owner's enemy, or else to the one
+        // the companion fights.
+        let friendly = w
+            .ability(press.ability)
+            .is_some_and(|d| d.heal.is_some() || d.target_rule == crate::TargetRule::Friendly);
+        let fits = |t: &EntityId| {
+            w.unit(*t)
+                .is_some_and(|t| t.alive() && w.units[idx].opposes(t) != friendly)
+        };
+        let fallback = if friendly {
+            Some(owner_id)
+        } else {
+            w.units[idx].target
+        };
+        let target = press.target.filter(fits).or_else(|| fallback.filter(fits));
+        let facing = target
+            .and_then(|t| w.unit(t))
+            .and_then(|t| facing_toward(w.units[idx].position, t.position));
+        if let Some(facing) = facing
+            && w.units[idx].caster.activating.is_none()
+        {
+            w.units[idx].facing_deg = facing;
+        }
+        w.use_ability(id, press.ability, target.map_or(Aim::None, Aim::Target))
+            .map(|()| target.filter(|_| !friendly))
+    };
+    if matches!(used, Err(Refusal::Gcd | Refusal::Busy)) && now < press.until {
+        return false;
+    }
+    if let Some(cb) = &mut w.units[idx].companion_brain {
+        cb.pressed = None;
+    }
+    match used {
+        Ok(foe) => {
+            if role == CompanionRole::Tank
+                && let Some(foe) = foe
+            {
+                add_tank_threat(w, foe, id, TANK_EXTRA_THREAT);
+            }
+            true
+        }
+        Err(why) => {
+            w.events.push(Event::Refused {
+                by: id,
+                ability: press.ability,
+                why,
+            });
+            false
+        }
+    }
+}
+
 fn pick_combat_target(
     w: &World,
     my_id: EntityId,
@@ -482,6 +621,9 @@ fn try_heal_party(
     for i in 0..ability_count {
         let (a, threshold, chance) = {
             let cb = w.units[idx].companion_brain.as_ref().unwrap();
+            if cb.switched_off.contains(&cb.abilities[i]) {
+                continue;
+            }
             (
                 cb.abilities[i],
                 cb.thresholds.get(i).copied().unwrap_or(0),
@@ -911,5 +1053,154 @@ mod tests {
             8_000,
             "DPS should use burst ability first"
         );
+    }
+
+    const TAUNT: AbilityId = AbilityId(20);
+    const HEAL: AbilityId = AbilityId(10);
+    const HIT: AbilityId = AbilityId(11);
+
+    /// A started fight: the foe is on the wounded owner, and the companion
+    /// has a heal, a taunt and an attack.
+    fn fight(role: CompanionRole, switched_off: &[AbilityId]) -> World {
+        let mut heal = AbilityDef::healing(
+            HEAL,
+            Heal {
+                coefficient: 0.0,
+                standard_health: 20_000.0,
+                share: (0.1, 0.1),
+            },
+            3_000,
+        );
+        heal.target_rule = crate::TargetRule::Friendly;
+        let mut taunt = AbilityDef::instant(TAUNT, 0, 3_000);
+        taunt.taunt = true;
+        let mut w = World::default();
+        w.abilities = vec![heal, taunt, ability(11, 100)];
+        let mut owner = Unit::new(OWNER, 10_000, [0, 0, 0], false);
+        owner.hp = 5_000;
+        owner.in_combat = true;
+        owner.target = Some(FOE);
+        let mut comp = Unit::new(COMP, 8_000, [-200, 0, 0], false);
+        let mut cb = CompanionBrain::new(OWNER, role, vec![HEAL, TAUNT, HIT], 3_000);
+        cb.switched_off = switched_off.to_vec();
+        comp.companion_brain = Some(cb);
+        let mut foe = Unit::new(FOE, 1_000_000, [500, 0, 0], true);
+        foe.target = Some(OWNER);
+        foe.brain = Some(Brain::new([500, 0, 0], vec![], 400));
+        w.units = vec![owner, comp, foe];
+        w
+    }
+
+    fn refused(w: &World) -> Vec<Refusal> {
+        w.events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Refused { by: COMP, why, .. } => Some(*why),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn healed(w: &World) -> bool {
+        w.unit(OWNER).unwrap().hp > 5_000
+    }
+
+    fn taunted(w: &World) -> bool {
+        let brain = w.unit(FOE).unwrap().brain.as_ref().unwrap();
+        brain.forced.is_some_and(|(who, _)| who == COMP)
+    }
+
+    fn hurt(w: &World) -> bool {
+        w.unit(FOE).unwrap().hp < 1_000_000
+    }
+
+    #[test]
+    fn no_role_picks_a_switched_off_ability_by_itself() {
+        for role in [
+            CompanionRole::Tank,
+            CompanionRole::Heal,
+            CompanionRole::Damage,
+        ] {
+            let mut w = fight(role, &[HEAL, TAUNT, HIT]);
+            for _ in 0..200 {
+                w.step(&[]);
+                assert!(!healed(&w) && !taunted(&w) && !hurt(&w), "{role:?}");
+            }
+        }
+        let run = |role, off: &[AbilityId]| {
+            let mut w = fight(role, off);
+            w.step(&[]);
+            (healed(&w), taunted(&w), hurt(&w))
+        };
+        // Switched on, each role does its own job; switched off, it attacks.
+        assert_eq!(run(CompanionRole::Tank, &[]), (false, true, false));
+        assert_eq!(run(CompanionRole::Tank, &[TAUNT]), (false, false, true));
+        assert_eq!(run(CompanionRole::Heal, &[]), (true, false, false));
+        assert_eq!(
+            run(CompanionRole::Heal, &[HEAL, TAUNT]),
+            (false, false, true)
+        );
+    }
+
+    #[test]
+    fn a_pressed_ability_is_used_once_though_switched_off() {
+        for role in [
+            CompanionRole::Tank,
+            CompanionRole::Heal,
+            CompanionRole::Damage,
+        ] {
+            for stance in [CompanionStance::Follow, CompanionStance::Passive] {
+                let all = [HEAL, TAUNT, HIT];
+                let pressed = |a: AbilityId| {
+                    let mut w = fight(role, &all);
+                    let cb = w.unit_mut(COMP).unwrap().companion_brain.as_mut().unwrap();
+                    cb.stance = stance;
+                    w.press_companion_ability(COMP, a).unwrap();
+                    w.step(&[]);
+                    assert!(refused(&w).is_empty(), "{:?}", refused(&w));
+                    let cb = w.unit(COMP).unwrap().companion_brain.as_ref().unwrap();
+                    assert_eq!(cb.pressed, None);
+                    (healed(&w), taunted(&w), hurt(&w))
+                };
+                // The heal goes to the owner, who has an enemy targeted.
+                assert_eq!(pressed(HEAL), (true, false, false));
+                assert_eq!(pressed(TAUNT), (false, true, false));
+                assert_eq!(pressed(HIT), (false, false, true));
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_waits_for_the_global_cooldown() {
+        let mut w = fight(CompanionRole::Damage, &[HEAL, TAUNT]);
+        w.step(&[]);
+        assert!(hurt(&w));
+        w.press_companion_ability(COMP, HEAL).unwrap();
+        w.step(&[]);
+        assert!(!healed(&w), "still on the global cooldown");
+        while w.now < crate::GCD + 500 {
+            w.step(&[]);
+            assert!(refused(&w).is_empty());
+        }
+        assert!(healed(&w));
+    }
+
+    #[test]
+    fn a_press_that_cannot_be_used_is_refused_once() {
+        let mut w = fight(CompanionRole::Tank, &[HEAL, TAUNT, HIT]);
+        w.unit_mut(FOE).unwrap().position = [20_000, 0, 0];
+        w.press_companion_ability(COMP, TAUNT).unwrap();
+        w.step(&[]);
+        assert_eq!(refused(&w), [Refusal::OutOfRange]);
+        w.events.clear();
+        w.step(&[]);
+        assert!(refused(&w).is_empty());
+
+        assert_eq!(
+            w.press_companion_ability(COMP, AbilityId(99)),
+            Err(Refusal::UnknownAbility)
+        );
+        w.unit_mut(COMP).unwrap().hp = 0;
+        assert_eq!(w.press_companion_ability(COMP, HIT), Err(Refusal::Dead));
     }
 }

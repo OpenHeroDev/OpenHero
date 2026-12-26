@@ -129,6 +129,12 @@ pub(super) fn warn_player(o: &Overlay, text: impl Into<String>) {
     );
 }
 
+/// The companion that is out, and its brain.
+fn companion_of(game: &crate::Game) -> Option<(play::EntityId, &sim::ai::CompanionBrain)> {
+    let id = game.world.unit(crate::PLAYER)?.companion?;
+    Some((id, game.world.unit(id)?.companion_brain.as_ref()?))
+}
+
 /// Why the combat style, discipline, choices or loadout cannot change now.
 fn kit_locked(game: &crate::Game) -> Option<&'static str> {
     let me = game.world.unit(crate::PLAYER)?;
@@ -243,6 +249,9 @@ pub(super) fn drain_hud_commands(
     // The docked Bevy windows send the same commands (`sheet_ui`).
     let mut sent = std::mem::take(&mut o.local_commands);
     sent.extend(o.thread.take_commands());
+    // One click may send both `cmdCompanionQuickslotPressed` and
+    // `cmdUseAbility`, so the press is made once, after the commands.
+    let mut companion_press = None;
     for (name, args) in sent {
         // Character select's own (`cssSelect`, `login`, ...) and the
         // creator's go to them.
@@ -274,6 +283,9 @@ pub(super) fn drain_hud_commands(
                 let want = n as u32;
                 if let Some(idx) = game.bar.iter().position(|a| ((a.0 as u32).max(1)) == want) {
                     game.hud_clicks.push(idx as u8);
+                } else if companion_press.is_none() {
+                    companion_press = companion_of(game)
+                        .and_then(|(_, cb)| super::companion_ui::ability_in_args(cb, &args[..1]));
                 }
             }
             // A buff right-clicked in the player's tray: the tray's effect
@@ -2025,18 +2037,23 @@ pub(super) fn drain_hud_commands(
                     .invoke_function("onCompanionQuickbarToggle", vec![Value::Bool(expanded)]);
             }
             ("cmdCompanionQuickslotPressed", _) => {
-                if let Some(slot) = args.first().and_then(arg_u32)
-                    && game.world.companions().summoned().is_some()
-                    && let Some(ab_id) = game
-                        .world
-                        .units
-                        .iter()
-                        .find(|u| u.master == Some(crate::PLAYER) && u.companion_brain.is_some())
-                        .and_then(|u| u.companion_brain.as_ref())
-                        .and_then(|cb| cb.abilities.get(slot.saturating_sub(1) as usize).copied())
-                {
-                    let target = game.world.unit(crate::PLAYER).and_then(|p| p.target);
-                    let _ = (ab_id, target);
+                let slot = args.first().and_then(arg_u32);
+                companion_press = companion_press.or_else(|| {
+                    let (_, cb) = companion_of(game)?;
+                    super::companion_ui::ability_in_slot(cb, slot?)
+                });
+            }
+            // Which argument is the ability is not confirmed, so any that
+            // names one of the companion's abilities counts.
+            ("cmdToggleAutoCast", _) => {
+                let ability = companion_of(game)
+                    .and_then(|(_, cb)| super::companion_ui::ability_in_args(cb, &args));
+                let summoned = game.world.companions().summoned_id();
+                if let (Some(ability), Some(spec)) = (ability, summoned) {
+                    game.world.companions_mut().toggle_ability(spec, ability.0);
+                    crate::story::save_quests(game);
+                } else {
+                    info!("cmdToggleAutoCast {args:?} names no companion ability");
                 }
             }
             ("cmdToggleAllianceWindow", _) => {
@@ -2125,6 +2142,15 @@ pub(super) fn drain_hud_commands(
             }
             _ => debug!("SWTOR HUD sent {name} {args:?}, which nothing answers yet"),
         }
+    }
+    if let Some(ability) = companion_press
+        && let Some(companion) = companion_of(game).map(|(id, _)| id)
+        && game
+            .world
+            .press_companion_ability(companion, ability)
+            .is_err()
+    {
+        warn_player(o, "Your companion cannot act now.");
     }
 }
 

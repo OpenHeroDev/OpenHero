@@ -6,7 +6,7 @@ use crate::{
     to_bevy,
 };
 use bevy::prelude::*;
-use play::EntityId;
+use play::{AbilityId, EntityId};
 use sim::Alignment;
 use sim::ai::{CompanionBrain, CompanionStance};
 use sim::companion_ai::trailing_spot;
@@ -75,6 +75,14 @@ pub(crate) fn sync_summoned_companion(
             && let Some(cb) = &mut u.companion_brain
         {
             cb.stance = active.stance;
+            if !cb
+                .switched_off
+                .iter()
+                .map(|a| a.0)
+                .eq(state.switched_off_now())
+            {
+                cb.switched_off = state.switched_off_now().map(AbilityId).collect();
+            }
         }
         return;
     }
@@ -125,6 +133,7 @@ pub(crate) fn sync_summoned_companion(
         armory.as_deref(),
         resolve_kit_for_install(install, catalog, &comp, kit_role, None),
     ) {
+        name_kit(install, &kit);
         let built = build_kit_abilities(&kit, &arm.tables, &arm.keys, level, &stats);
         for (def, entry) in built {
             if def.range > reach {
@@ -163,6 +172,7 @@ pub(crate) fn sync_summoned_companion(
     unit.stats.armour = stats.armor_per_mille;
     let mut cb = CompanionBrain::new(PLAYER, state.role, ability_ids, reach);
     cb.stance = active.stance;
+    cb.switched_off = state.switched_off_now().map(AbilityId).collect();
     cb.chances = chances;
     cb.priorities = priorities;
     cb.thresholds = thresholds;
@@ -214,6 +224,30 @@ pub(crate) fn sync_summoned_companion(
     active.role = state.role;
     active.level = level;
     active.rank = rank;
+}
+
+/// Remembers the name and icon of each of a kit's abilities, for the
+/// companion's quickbar and the combat log.
+fn name_kit(install: &tor_vfs::Install, kit: &swtor_world::companions::CompanionKit) {
+    let refs: Vec<_> = kit
+        .abilities
+        .iter()
+        .filter_map(|(a, _)| Some((a.id, a.name_ref.clone()?)))
+        .collect();
+    let mut english = swtor_world::abilities::english_names(install, &refs);
+    if let Ok(mut icons) = crate::armory::ABILITY_ICONS.lock() {
+        icons.get_or_insert_with(Default::default).extend(
+            kit.abilities
+                .iter()
+                .filter_map(|(a, _)| Some((a.id, a.numbers.animation.clone()?))),
+        );
+    }
+    for (a, _) in &kit.abilities {
+        let label = english
+            .remove(&a.id)
+            .unwrap_or_else(|| swtor_world::arsenal::display_name(&a.name));
+        crate::armory::remember_name(a.id, label);
+    }
 }
 
 fn despawn_active(

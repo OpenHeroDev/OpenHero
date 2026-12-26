@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::ext::alliance::{AllianceAlertEntry, AllianceContactEntry, AllianceHudState};
 use flash_hud::ext::companion::{CompanionHudState, normalize_portrait_address};
+use play::AbilityId;
+use sim::ai::CompanionBrain;
 use sim::companions::{CompanionRole, CompanionRoster};
 use swtor_world::companions::{
     CompanionScaling, ContactEntry, KitRole, check_reactivation, contact_category_label,
@@ -37,6 +39,44 @@ pub(super) fn sim_role_to_swtor(role: CompanionRole) -> u8 {
     }
 }
 
+/// How many abilities the companion's quickbar holds.
+const QUICKSLOTS: usize = 4;
+
+/// The number the HUD knows an ability by.
+pub(super) fn hud_ability_id(ability: AbilityId) -> u32 {
+    (ability.0 as u32).max(1)
+}
+
+/// What the companion's quickbar shows: its abilities, and whether each is on.
+fn quickslots_of(cb: &CompanionBrain) -> Vec<(AbilityId, bool)> {
+    cb.abilities
+        .iter()
+        .take(QUICKSLOTS)
+        .map(|a| (*a, !cb.switched_off.contains(a)))
+        .collect()
+}
+
+/// The ability in the companion's quickbar slot `slot`, counted from 1.
+pub(super) fn ability_in_slot(cb: &CompanionBrain, slot: u32) -> Option<AbilityId> {
+    let slot = (slot as usize).saturating_sub(1);
+    cb.abilities.iter().take(QUICKSLOTS).nth(slot).copied()
+}
+
+/// The companion's ability that one of a command's arguments names.
+pub(super) fn ability_in_args(cb: &CompanionBrain, args: &[Value]) -> Option<AbilityId> {
+    args.iter().find_map(|arg| {
+        let id = match arg {
+            Value::Number(n) => *n,
+            Value::String(s) => s.trim().parse().ok()?,
+            _ => return None,
+        };
+        cb.abilities
+            .iter()
+            .find(|a| f64::from(hud_ability_id(**a)) == id)
+            .copied()
+    })
+}
+
 /// Snapshot of the last companion state sent to Flash so only changes are emitted.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CompanionHudSnapshot {
@@ -53,7 +93,8 @@ pub(crate) struct CompanionHudSnapshot {
     pub in_combat: bool,
     pub influence: i64,
     pub influence_max: i64,
-    pub quickslots: Vec<u32>,
+    /// The abilities on its quickbar, and whether each is switched on.
+    pub quickslots: Vec<(AbilityId, bool)>,
 }
 
 /// Computes `(damage_stat, damage_tip, surv_stat, surv_tip, support_stat, support_tip)`
@@ -175,7 +216,7 @@ pub(super) fn sync_companion(
             let slots = u
                 .companion_brain
                 .as_ref()
-                .map(|cb| cb.abilities.iter().take(4).map(|a| a.0 as u32).collect())
+                .map(quickslots_of)
                 .unwrap_or_default();
             (
                 (u.hp / 100).max(0),
@@ -321,8 +362,8 @@ pub(super) fn sync_companion(
     if changed_comp || prev.is_some_and(|p| p.quickslots != snap.quickslots) {
         for idx in 0..4usize {
             let slot_num = (idx + 1) as f64;
-            if let Some(&ab_id) = snap.quickslots.get(idx) {
-                let play_id = play::AbilityId(u64::from(ab_id));
+            if let Some(&(play_id, on)) = snap.quickslots.get(idx) {
+                let ab_id = hud_ability_id(play_id);
                 let def = game.world.ability(play_id);
                 let ab_name = crate::armory::name_of(play_id);
                 let ab_icon = crate::armory::icon_of(play_id).unwrap_or_default();
@@ -367,7 +408,7 @@ pub(super) fn sync_companion(
                         cast_time,
                         channel_time,
                         is_modal: false,
-                        is_auto_cast: true,
+                        is_auto_cast: on,
                         on_equip: String::new(),
                         has_effect_proc_visuals: false,
                     },
@@ -386,8 +427,8 @@ pub(super) fn sync_companion(
                         Value::Number(0.0),
                         Value::Number(0.0),
                         Value::Number(1.0),
-                        Value::Bool(false),
-                        Value::Bool(true),
+                        Value::Bool(false), // isQueued
+                        Value::Bool(on),    // isAutoCastOn
                         Value::Number(COMPANION_HUD_ID),
                     ],
                 );
@@ -610,6 +651,38 @@ pub(super) fn sync_alliance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quickbar_abilities_are_found_by_slot_and_hud_id() {
+        let ids = [0xaaaa_0000_0000_0011, 0xbbbb_0000_0000_0012, 13, 14, 15];
+        let mut cb = CompanionBrain::new(
+            sim::demo::PLAYER,
+            CompanionRole::Tank,
+            ids.map(AbilityId).to_vec(),
+            400,
+        );
+        cb.switched_off = vec![AbilityId(ids[1])];
+
+        assert_eq!(
+            quickslots_of(&cb),
+            [
+                (AbilityId(ids[0]), true),
+                (AbilityId(ids[1]), false),
+                (AbilityId(13), true),
+                (AbilityId(14), true),
+            ]
+        );
+        assert_eq!(ability_in_slot(&cb, 2), Some(AbilityId(ids[1])));
+        assert_eq!(ability_in_slot(&cb, 5), None, "the bar holds four");
+        // The HUD holds the low half of an id, and may send other arguments.
+        let args = [Value::Bool(true), Value::Number(2.0), Value::Number(18.0)];
+        assert_eq!(ability_in_args(&cb, &args), Some(AbilityId(ids[1])));
+        assert_eq!(
+            ability_in_args(&cb, &[Value::String("17".into())]),
+            Some(AbilityId(ids[0]))
+        );
+        assert_eq!(ability_in_args(&cb, &[Value::Number(2.0)]), None);
+    }
 
     #[test]
     fn swtor_role_maps_to_sim_combat_role() {

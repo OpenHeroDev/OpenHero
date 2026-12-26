@@ -603,7 +603,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
     let mut chat_lines = Vec::new();
     for e in &w.events {
         if let Event::Refused { by, why, .. } = *e
-            && by == PLAYER
+            && (by == PLAYER || w.unit(PLAYER).is_some_and(|p| p.companion == Some(by)))
         {
             refusal_banners.push(refusal_message(why, player_resource).to_string());
         }

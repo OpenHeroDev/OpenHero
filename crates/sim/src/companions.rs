@@ -1,10 +1,10 @@
 //! Saved per-character companion roster state: unlocked companions, influence,
 //! chosen combat role, active summoned companion, and worn gear references.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Combat role a companion can adopt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
 pub enum CompanionRole {
     Tank = 0,
     #[default]
@@ -42,6 +42,9 @@ pub struct CompanionState {
     pub summoned: bool,
     /// Equipped item GOM ids.
     pub gear: Vec<u64>,
+    /// Abilities the player switched off, by the role they were switched off
+    /// in. The companion uses these only when the player presses them.
+    pub switched_off: BTreeSet<(CompanionRole, u64)>,
 }
 
 impl CompanionState {
@@ -53,7 +56,16 @@ impl CompanionState {
             role: CompanionRole::Damage,
             summoned: false,
             gear: Vec::new(),
+            switched_off: BTreeSet::new(),
         }
+    }
+
+    /// The abilities switched off in the companion's present role.
+    pub fn switched_off_now(&self) -> impl Iterator<Item = u64> + '_ {
+        self.switched_off
+            .iter()
+            .filter(|(role, _)| *role == self.role)
+            .map(|(_, ability)| *ability)
     }
 }
 
@@ -143,6 +155,18 @@ impl CompanionRoster {
         };
         c.role = role;
         true
+    }
+
+    /// Switches `ability` on or off for `spec_id` in its present role, and
+    /// returns whether it is now on. `None` when the roster lacks `spec_id`.
+    pub fn toggle_ability(&mut self, spec_id: u64, ability: u64) -> Option<bool> {
+        let c = self.entries.get_mut(&spec_id)?;
+        let key = (c.role, ability);
+        let on = c.switched_off.remove(&key);
+        if !on {
+            c.switched_off.insert(key);
+        }
+        Some(on)
     }
 
     pub fn set_influence(&mut self, spec_id: u64, influence: i64) -> bool {
@@ -273,7 +297,46 @@ impl CompanionRoster {
             role,
             summoned: unlocked && summoned,
             gear,
+            switched_off: BTreeSet::new(),
         })
+    }
+
+    /// Formats the `companion_off` save lines of `c`: one for each role with
+    /// abilities switched off. They are lines of their own so that a save with
+    /// none reads as it always did, and an older build skips only these.
+    pub fn format_off_lines(c: &CompanionState) -> String {
+        let mut by_role: BTreeMap<CompanionRole, String> = BTreeMap::new();
+        for (role, ability) in &c.switched_off {
+            by_role
+                .entry(*role)
+                .or_default()
+                .push_str(&format!(" {ability:016x}"));
+        }
+        by_role
+            .iter()
+            .map(|(role, ids)| format!("companion_off {:016x} {}{ids}\n", c.spec_id, role.as_str()))
+            .collect()
+    }
+
+    /// Reads a `companion_off` save line into the companion it names, whose
+    /// own line comes first. Returns `false`, changing nothing, when the line
+    /// is malformed or its companion is not in the roster.
+    pub fn read_off_line(&mut self, line: &str) -> bool {
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some("companion_off") {
+            return false;
+        }
+        let spec_id = parts.next().and_then(|s| u64::from_str_radix(s, 16).ok());
+        let role = parts.next().and_then(CompanionRole::parse);
+        let ids: Option<Vec<u64>> = parts.map(|t| u64::from_str_radix(t, 16).ok()).collect();
+        let (Some(spec_id), Some(role), Some(ids)) = (spec_id, role, ids) else {
+            return false;
+        };
+        let Some(c) = self.entries.get_mut(&spec_id) else {
+            return false;
+        };
+        c.switched_off.extend(ids.into_iter().map(|id| (role, id)));
+        true
     }
 
     pub fn to_text(&self) -> String {
@@ -281,6 +344,7 @@ impl CompanionRoster {
         for c in self.entries.values() {
             out.push_str(&Self::format_line(c));
             out.push('\n');
+            out.push_str(&Self::format_off_lines(c));
         }
         out
     }
@@ -293,6 +357,9 @@ impl CompanionRoster {
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
         {
+            if roster.read_off_line(line) {
+                continue;
+            }
             match Self::parse_line(line) {
                 Some(c) => roster.insert(c),
                 None => bad.push(line.to_string()),
@@ -354,5 +421,59 @@ mod tests {
         assert_eq!(reloaded.summoned_id(), Some(KIRA));
         assert_eq!(reloaded.get(KIRA).unwrap().gear, vec![0x1001, 0x1002]);
         assert_eq!(reloaded.get(T7).unwrap().role, CompanionRole::Tank);
+    }
+
+    #[test]
+    fn switched_off_abilities_are_kept_for_each_companion_and_role() {
+        let mut roster = CompanionRoster::default();
+        roster.grant(KIRA);
+        roster.grant(T7);
+        roster.set_gear(KIRA, vec![0x1001]);
+        roster.set_role(KIRA, CompanionRole::Tank);
+        assert_eq!(roster.toggle_ability(KIRA, 7), Some(false));
+        assert_eq!(roster.toggle_ability(KIRA, 8), Some(false));
+        assert_eq!(roster.toggle_ability(KIRA, 8), Some(true));
+        roster.set_role(KIRA, CompanionRole::Heal);
+        assert_eq!(roster.toggle_ability(KIRA, 9), Some(false));
+
+        roster.summon(KIRA);
+        roster.summon(T7);
+        roster.summon(KIRA);
+        let (mut back, bad) = CompanionRoster::from_text(&roster.to_text());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, roster);
+        let off = |r: &CompanionRoster, id| -> Vec<u64> {
+            r.get(id).unwrap().switched_off_now().collect()
+        };
+        assert_eq!(off(&back, KIRA), [9]);
+        back.set_role(KIRA, CompanionRole::Tank);
+        assert_eq!(off(&back, KIRA), [7]);
+        back.set_role(KIRA, CompanionRole::Damage);
+        assert!(off(&back, KIRA).is_empty());
+        assert!(off(&back, T7).is_empty());
+        assert_eq!(back.toggle_ability(0xdead, 7), None);
+    }
+
+    #[test]
+    fn an_older_save_loads_with_every_ability_on() {
+        let old = "companion e000111122223333 1 4250 heal 1 0000000000001001\n";
+        let (roster, bad) = CompanionRoster::from_text(old);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(roster.get(KIRA).unwrap().switched_off.is_empty());
+        assert_eq!(
+            roster.to_text(),
+            old,
+            "nothing off leaves the save as it was"
+        );
+    }
+
+    #[test]
+    fn a_bad_switched_off_line_is_reported_and_changes_nothing() {
+        let text = "companion e000111122223333 1 0 tank 0\n\
+                    companion_off e000111122223333 tank 0007 nope\n\
+                    companion_off e000444455556666 tank 0007\n";
+        let (roster, bad) = CompanionRoster::from_text(text);
+        assert_eq!(bad.len(), 2);
+        assert!(roster.get(KIRA).unwrap().switched_off.is_empty());
     }
 }
