@@ -432,51 +432,74 @@ impl EncounterMusicSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedEncounterMusic {
     pub intro: Option<ZoneMusic>,
-    pub main: Option<ZoneMusic>,
+    /// The cues to choose from: the encounter's own alone, else the pool.
+    pub main: Vec<ZoneMusic>,
     pub success: Option<ZoneMusic>,
 }
 
 impl ResolvedEncounterMusic {
     pub fn has_combat_music(&self) -> bool {
-        self.intro.is_some() || self.main.is_some()
+        self.intro.is_some() || !self.main.is_empty()
     }
 }
 
-/// Fallback combat music cues tried in order when an encounter omits explicit
-/// `spnEncounterMusicCombatMain` metadata.
-pub const DEFAULT_COMBAT_CUES: &[&str] = &[
-    "action.mediumintensity.general_01",
-    "action.highintensity.imperial_07",
-    "action.highintensity.republic_01",
-    "playmusic_action_combat_default",
+/// Families of combat cues for an encounter that names none of its own
+/// (`spnEncounterMusicCombatMain`), in order of preference. Each family is the
+/// numbered cues that start with the name. SWTOR's own choice is not known.
+pub const DEFAULT_COMBAT_FAMILIES: &[&str] = &[
+    "action.mediumintensity.general",
+    "action.highintensity.imperial",
+    "action.highintensity.republic",
 ];
 
-/// Fallback boss/champion combat music cues tried before generic combat cues.
-pub const DEFAULT_BOSS_COMBAT_CUES: &[&str] = &[
-    "action.highintensity.boss_01",
-    "action.highintensity.imperial_07",
-    "action.highintensity.republic_01",
-    "action.mediumintensity.general_01",
+/// The families for a boss or champion.
+pub const DEFAULT_BOSS_COMBAT_FAMILIES: &[&str] = &[
+    "action.highintensity.boss",
+    "action.highintensity.imperial",
+    "action.highintensity.republic",
+    "action.mediumintensity.general",
 ];
 
-/// Resolves a default combat or boss music cue against `bank`.
-pub fn default_combat_music(bank: &MusicBank, is_boss: bool) -> Option<ZoneMusic> {
-    let list = if is_boss {
-        DEFAULT_BOSS_COMBAT_CUES
+/// The one combat cue with no number, for when no family has any.
+const LAST_COMBAT_CUE: &str = "playmusic_action_combat_default";
+
+/// The highest number tried in a family of cues.
+const MAX_CUE_NUMBER: u32 = 40;
+
+/// The pool of default combat or boss cues that `bank` holds. It is the first
+/// family with any music. An ordinary fight adds the next ones until there are
+/// two tracks to choose between; a boss keeps to boss music.
+pub fn default_combat_music(bank: &MusicBank, is_boss: bool) -> Vec<ZoneMusic> {
+    let families = if is_boss {
+        DEFAULT_BOSS_COMBAT_FAMILIES
     } else {
-        DEFAULT_COMBAT_CUES
+        DEFAULT_COMBAT_FAMILIES
     };
-    for &cue in list {
-        if let Some(z) = encounter_music_for_cue(bank, cue) {
-            return Some(z);
+    let enough = if is_boss { 1 } else { 2 };
+    let mut pool: Vec<ZoneMusic> = Vec::new();
+    let mut seen = HashSet::new();
+    for family in families {
+        for n in 1..=MAX_CUE_NUMBER {
+            if let Some(mut cue) = encounter_music_for_cue(bank, &format!("{family}_{n:02}")) {
+                cue.tracks.retain(|t| seen.insert(t.source_id));
+                if !cue.tracks.is_empty() {
+                    pool.push(cue);
+                }
+            }
+        }
+        if seen.len() >= enough {
+            break;
         }
     }
-    None
+    if pool.is_empty() {
+        pool.extend(encounter_music_for_cue(bank, LAST_COMBAT_CUE));
+    }
+    pool
 }
 
 /// Resolves all three encounter combat music phases (`intro`, `main`,
 /// `success`) via [`encounter_music_for_cue`], falling back to
-/// [`default_combat_music`] when no authored main combat cue resolves.
+/// the [`default_combat_music`] pool when no authored main combat cue resolves.
 pub fn resolve_encounter_music(
     bank: &MusicBank,
     spec: Option<&EncounterMusicSpec>,
@@ -488,7 +511,7 @@ pub fn resolve_encounter_music(
     let main = spec
         .and_then(|s| s.main.as_deref())
         .and_then(|c| encounter_music_for_cue(bank, c))
-        .or_else(|| default_combat_music(bank, is_boss));
+        .map_or_else(|| default_combat_music(bank, is_boss), |own| vec![own]);
     let success = spec
         .and_then(|s| s.success.as_deref())
         .and_then(|c| encounter_music_for_cue(bank, c));
@@ -876,13 +899,91 @@ mod tests {
         let resolved = resolve_encounter_music(&bank, Some(&spec), false);
         assert!(resolved.has_combat_music());
         assert_eq!(resolved.intro.unwrap().tracks[0].source_id, 10_001);
-        assert_eq!(resolved.main.unwrap().tracks[0].source_id, 10_002);
+        assert_eq!(resolved.main[0].tracks[0].source_id, 10_002);
         assert_eq!(resolved.success.unwrap().tracks[0].source_id, 10_003);
 
         // Fallback resolves default combat music when spec is None.
         let fallback = resolve_encounter_music(&bank, None, true);
         assert!(fallback.has_combat_music());
-        assert_eq!(fallback.main.unwrap().tracks[0].source_id, 10_002);
+        assert_eq!(fallback.main[0].tracks[0].source_id, 10_002);
+    }
+
+    fn bank_of(cues: &[(&str, &[u32])]) -> MusicBank {
+        let mut bank = MusicBank::default();
+        for (n, (cue, sources)) in cues.iter().enumerate() {
+            let base = (n as u32 + 1) * 1000;
+            bank.events.insert(fnv1_32(cue), vec![base]);
+            bank.actions
+                .insert(base, ActionTarget::Play { target: base + 1 });
+            let tracks: Vec<u32> = (0..sources.len() as u32).map(|i| base + 2 + i).collect();
+            for (&track, &source_id) in tracks.iter().zip(*sources) {
+                bank.track_sources.insert(
+                    track,
+                    TrackSource {
+                        stream_type: 1,
+                        source_id,
+                    },
+                );
+            }
+            bank.segment_tracks.insert(base + 1, tracks);
+        }
+        bank
+    }
+
+    #[test]
+    fn default_combat_music_is_a_pool() {
+        let labels = |bank: &MusicBank, is_boss| -> Vec<String> {
+            default_combat_music(bank, is_boss)
+                .into_iter()
+                .map(|cue| cue.label)
+                .collect()
+        };
+        let general = "playmusic_action_mediumintensity_general_01";
+        let boss = "playmusic_action_highintensity_boss_02";
+        let imperial = "playmusic_action_highintensity_imperial_07";
+
+        // Every numbered cue of the family counts, gaps and all.
+        let bank = bank_of(&[
+            (general, &[1]),
+            ("playmusic_action_mediumintensity_general_04", &[2]),
+            (boss, &[3]),
+            (imperial, &[4]),
+        ]);
+        assert_eq!(
+            labels(&bank, false),
+            [
+                "action.mediumintensity.general_01",
+                "action.mediumintensity.general_04"
+            ]
+        );
+        assert_eq!(labels(&bank, true), ["action.highintensity.boss_02"]);
+
+        // One track is no choice, so an ordinary fight takes the next family.
+        let bank = bank_of(&[(general, &[1]), (imperial, &[4])]);
+        assert_eq!(
+            labels(&bank, false),
+            [
+                "action.mediumintensity.general_01",
+                "action.highintensity.imperial_07"
+            ]
+        );
+        // Two tracks of one cue are.
+        let bank = bank_of(&[(general, &[1, 2]), (imperial, &[4])]);
+        assert_eq!(labels(&bank, false), ["action.mediumintensity.general_01"]);
+
+        let bank = bank_of(&[(LAST_COMBAT_CUE, &[9])]);
+        assert_eq!(labels(&bank, false), [LAST_COMBAT_CUE]);
+        assert!(labels(&bank_of(&[]), true).is_empty());
+
+        // An encounter's own music is not mixed with the pool.
+        let bank = bank_of(&[(general, &[1, 2]), (imperial, &[4])]);
+        let spec = EncounterMusicSpec {
+            main: Some("action.highintensity.imperial_07".into()),
+            ..Default::default()
+        };
+        let own = resolve_encounter_music(&bank, Some(&spec), true).main;
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].tracks[0].source_id, 4);
     }
 
     #[test]
