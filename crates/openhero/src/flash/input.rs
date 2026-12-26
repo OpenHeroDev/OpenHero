@@ -286,7 +286,10 @@ pub(super) fn pointer(
             || (!world_drag_active
                 && cursor_logical.is_some_and(|pos| rf.covers_point_visible(pos, modal_open)))
     });
-    let in_dock = in_char_select_play_dock || in_rust_frame;
+    let nx = (x / f64::from(o.size.0.max(1))) as f32;
+    let ny = (y / f64::from(o.size.1.max(1))) as f32;
+    let in_tactical = !modal_open && !world_drag_active && super::tactical_ui::covers(o, nx, ny);
+    let in_dock = in_char_select_play_dock || in_rust_frame || in_tactical;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)

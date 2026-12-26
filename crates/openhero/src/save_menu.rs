@@ -821,6 +821,7 @@ fn load_slot_into_session(
         me.target = None;
     }
     game.queued.clear();
+    game.tactical.reset();
     game.defeat = None;
 
     if let Some(q) = qt {

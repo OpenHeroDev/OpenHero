@@ -797,6 +797,7 @@ fn main() {
             interact,
             aim,
             ground_aim,
+            viewer_combat::tactical::run_clock,
         )
             .chain()
             .in_set(Stage::Input),

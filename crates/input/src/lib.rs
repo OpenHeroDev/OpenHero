@@ -113,6 +113,14 @@ pub enum Action {
     BreakFree,
     /// In action mode with Dual 5+1 bars: swaps between Front Bar and Back Bar.
     BarSwap,
+    /// In the tactical style: stops the fight, or lets it go on.
+    TacticalPause,
+    /// In the tactical style: cancels the action lined up last.
+    OrderCancel,
+    /// In the tactical style: cancels every lined-up action.
+    OrderClear,
+    /// In the tactical style: moves the action lined up last to the front.
+    OrderFirst,
 }
 
 /// Held buttons that change what other buttons do (gamepad bars).
@@ -283,6 +291,45 @@ impl Profile {
         p
     }
 
+    /// The opt-in tactical style on keyboard and mouse: the classic scheme,
+    /// with Space for the pause, the jump on V, and keys for the line of
+    /// actions.
+    pub fn keyboard_tactical() -> Self {
+        let mut p = Profile::keyboard_mouse();
+        let none = Modifiers::default();
+        p.bind(Source::Key("Space".into()), none, Action::TacticalPause)
+            .bind(Source::Key("KeyV".into()), none, Action::Jump)
+            .bind(Source::Key("Backspace".into()), none, Action::OrderCancel)
+            .bind(
+                Source::Key("Alt+Backspace".into()),
+                none,
+                Action::OrderClear,
+            )
+            .bind(Source::Key("End".into()), none, Action::OrderFirst);
+        p
+    }
+
+    /// The tactical style's gamepad scheme: the classic one, with the pause
+    /// and the line of actions on D-pad left (alone, and with a trigger).
+    pub fn gamepad_tactical() -> Self {
+        use PadButton::DPadLeft;
+        let mut p = Profile::gamepad();
+        let held = |lt, rt| Modifiers { lt, rt };
+        p.bind(
+            Source::Pad(DPadLeft),
+            held(false, false),
+            Action::TacticalPause,
+        )
+        .bind(
+            Source::Pad(DPadLeft),
+            held(true, false),
+            Action::OrderCancel,
+        )
+        .bind(Source::Pad(DPadLeft), held(false, true), Action::OrderFirst)
+        .bind(Source::Pad(DPadLeft), held(true, true), Action::OrderClear);
+        p
+    }
+
     /// A starting gamepad scheme: face buttons are bar slots, triggers pick
     /// the bar, bumpers target, sticks move and look.
     pub fn gamepad() -> Self {
@@ -407,7 +454,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 30] = [
+const SIMPLE_ACTIONS: [(Action, &str); 34] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -438,6 +485,10 @@ const SIMPLE_ACTIONS: [(Action, &str); 30] = [
     (Action::Bash, "bash"),
     (Action::BreakFree, "break_free"),
     (Action::BarSwap, "bar_swap"),
+    (Action::TacticalPause, "tactical_pause"),
+    (Action::OrderCancel, "order_cancel"),
+    (Action::OrderClear, "order_clear"),
+    (Action::OrderFirst, "order_first"),
 ];
 
 impl Action {
@@ -662,6 +713,10 @@ impl HeldActions {
             Action::Bash => 75,
             Action::BreakFree => 76,
             Action::BarSwap => 77,
+            Action::TacticalPause => 78,
+            Action::OrderCancel => 79,
+            Action::OrderClear => 80,
+            Action::OrderFirst => 81,
         };
         Some(1u128 << idx)
     }

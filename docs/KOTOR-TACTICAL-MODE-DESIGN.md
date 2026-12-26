@@ -1,6 +1,37 @@
 # Optional KOTOR-Style Tactical Mode Design
 
-Design plan for an optional, opt-in **KOTOR-style real-time-with-pause (RTwP) tactical mode** (`docs/DESIGN.md §8`) built as an alternative front end over OpenHero's existing deterministic `play` → `sim` pipeline, with its HUD constructed directly from SWTOR's own `main_gfx` sprite slices and nine-slices (`data/ui/*.txt`, `crates/viewer_hud/src/uiart.rs`) rather than Bevy's `bevy_ui` / Taffy layout engine.
+Design plan for an optional, opt-in **KOTOR-style real-time-with-pause (RTwP) tactical mode** (`docs/DESIGN.md §8`), built as another front end over OpenHero's existing deterministic `play` → `sim` pipeline.
+
+## Status
+
+Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pause and the queue, is built. Steps 2 (auto-pauses), 3 (party) and 4 (the whole interface) are not. Where the plan below differs from this section, this section is right.
+
+| Part | Where |
+| :--- | :--- |
+| The line of up to six orders, and the pause | `crates/play/src/tactical.rs` |
+| Which order goes next, and when one is skipped | `crates/sim/src/tactical.rs` |
+| Presses, the pause's clock, turning to the target | `crates/viewer_combat/src/tactical.rs` |
+| The style and its controls | `CombatStyle` in `crates/input/src/options.rs`, `Profile::keyboard_tactical` and `gamepad_tactical` |
+| The banner and the strip | `crates/openhero/src/flash/tactical_ui.rs` |
+
+**The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump or dodge pressed while paused is forgotten.
+
+**Blocked orders.** Each order keeps the target it was given. The first order is checked on every sim tick:
+
+- The global cooldown, a cast of your own, a stagger and a silence hold the line for as long as they last.
+- An order is skipped at once if its target or its user is dead or gone, if the ability is unknown, or if it cannot be used in combat.
+- An order whose cooldown has more than five seconds left is skipped at once.
+- Anything else, such as range, line of sight or resources, waits up to five seconds of game time and is then skipped.
+
+A skipped order shows the game's own message for that refusal. These rules are OpenHero's choice, not KOTOR's or SWTOR's.
+
+### The interface's look
+
+The interface has the arrangement of KOTOR's combat interface in OpenHero's own Bevy theme (`docs/DOCKED-BEVY-PANELS.md`, `crates/openhero/src/flash/ui_theme.rs`). It uses plain Bevy UI, not the sprites that part 2B planned. KOTOR's art and colours are not copied, and ability icons come from the player's SWTOR files.
+
+- **The queue (built).** A bar of waiting actions points right into a larger box with the next action. The nearest action is the next one. A wide CANCEL COMBAT button is underneath.
+  Clicking an action cancels it. Not yet checked in the running game: how the strip sits beside SWTOR's own cast bar and quickbars (its height is one number, `FROM_BOTTOM`).
+- **The ability selector (step 4).** The target's name stands over its health bar. Below it are three tall rounded cards side by side: attacks, Force or tech powers, and items. Each card has an icon in the middle and an arrow above and below to change it. The chosen card has a bright border.
 
 ---
 
@@ -36,6 +67,9 @@ Selectable in Options under **Combat style** (`Classic / Action / KOTOR Tactical
   - Route `input` intents to `party.active`, and let `ai::act` skip any party member that currently has a non-empty `TacticalQueue` (or is `party.active`).
 
 ### B. Sprite-Slice HUD (Minimal Bevy UI)
+
+> Replaced: the interface uses Bevy UI and the shared theme instead. See "The interface's look" above. The table still lists what step 4 needs.
+
 Instead of building a nested `bevy_ui` / Taffy flexbox hierarchy, render the KOTOR tactical interface on a dedicated 2D overlay camera (`Camera2d` + HUD `RenderLayer`) using **`Sprite` + `TextureSlicer` (nine-slice) quads** backed by the SWTOR UI art already loaded by `crates/viewer_hud/src/uiart.rs` from `data/ui/sprites.txt`, `data/ui/slices.txt`, and `data/ui/pictures.txt`:
 
 | KOTOR HUD Element | Existing SWTOR Art Slice (`data/ui/*.txt`) | Layout & Interaction |

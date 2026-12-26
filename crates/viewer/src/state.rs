@@ -86,6 +86,10 @@ pub struct Game {
     pub repeat: Repeater,
     /// A press held for the end of the GCD (`play::queue`).
     pub queue: Queue,
+    /// The combat style in force.
+    pub style: crate::options::CombatStyle,
+    /// The tactical style's pause and lined-up actions; unused in the others.
+    pub tactical: play::tactical::Tactical,
     pub queued: Vec<Intent>,
     /// Sim-space movement this frame, x right / y forward, length ≤ 1.
     pub movement: (f32, f32),

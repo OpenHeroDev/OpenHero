@@ -40,6 +40,7 @@ pub mod reaction;
 pub mod resolve;
 pub mod route;
 pub mod stealth;
+pub mod tactical;
 pub mod tuning;
 
 pub use action::{DodgeState, TelegraphKind};

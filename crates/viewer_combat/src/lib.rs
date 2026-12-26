@@ -63,6 +63,7 @@ pub mod cast;
 pub mod combat_input;
 pub mod loot;
 pub mod loot_tables;
+pub mod tactical;
 pub mod target_ring;
 
 use armory::*;
