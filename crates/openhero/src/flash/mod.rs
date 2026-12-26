@@ -44,6 +44,7 @@ mod panel_data;
 mod panels_sync;
 mod portraits;
 mod render;
+pub(crate) mod saber_bench;
 mod sheet_ui;
 mod sync;
 pub(crate) mod ui_theme;
@@ -1029,6 +1030,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
+            .init_resource::<saber_bench::SaberBench>()
             .init_resource::<sheet_ui::SheetState>()
             .init_resource::<game_windows::WindowsState>()
             .init_resource::<menubar_ui::MenubarState>()
@@ -1092,6 +1094,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     wardrobe::drive,
                     wardrobe_ui::update,
+                    saber_bench::update,
                     sheet_ui::update,
                     game_windows::update,
                     outfitter::sync,

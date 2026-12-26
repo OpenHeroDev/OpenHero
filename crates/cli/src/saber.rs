@@ -6,7 +6,7 @@ use std::path::Path;
 use saber_parts::Kind;
 use saber_parts::catalog::{Catalog, FOLDER};
 use saber_parts::design::Design;
-use swtor_world::save::{atomic_write_str, char_dir, saber_path};
+use swtor_story::save::{atomic_write_str, char_dir, saber_path};
 
 pub fn run(args: &[String]) -> Result<String, String> {
     let addons = tor_vfs::overrides::default_dir().ok_or("there is no override folder here")?;

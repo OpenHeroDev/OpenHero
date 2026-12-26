@@ -9,7 +9,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use saber_parts::catalog::{Catalog, FOLDER};
-use saber_parts::design::Hilt;
+use saber_parts::design::{Hilt, Piece};
 use saber_parts::finish::{self, FINISHES};
 use saber_parts::glb::Picture;
 use viewer::materials::CharacterShader;
@@ -196,13 +196,41 @@ pub fn hilt_pieces(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Result<Vec<OutfitPiece>, String> {
-    // Every part is made before any is added, so a part that cannot be read
-    // leaves nothing behind.
-    let made = made(hilt, catalog)?;
-    Ok(made
+    let placed: Vec<(&Piece, Transform)> = hilt
+        .pieces
         .iter()
         .zip(&layout.places)
-        .map(|(part, place)| {
+        .map(|(piece, place)| {
+            let own = Transform::from_translation(Vec3::Y * place.height)
+                .with_scale(Vec3::splat(hilt.size));
+            (piece, at * own)
+        })
+        .collect();
+    pieces(&placed, catalog, meshes, materials, images)
+}
+
+/// Reads and paints parts, so that drawing them next takes no time. This is
+/// the slow half of [`pieces`], and can be done on another thread.
+pub fn prepare(parts: &[Piece], catalog: &Catalog) -> Result<(), String> {
+    made(parts.iter(), catalog).map(drop)
+}
+
+/// Parts to draw, each with its own origin's place. A part that is turned
+/// over is turned here.
+pub fn pieces(
+    placed: &[(&Piece, Transform)],
+    catalog: &Catalog,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> Result<Vec<OutfitPiece>, String> {
+    // Every part is made before any is added, so a part that cannot be read
+    // leaves nothing behind.
+    let made = made(placed.iter().map(|(piece, _)| *piece), catalog)?;
+    Ok(made
+        .iter()
+        .zip(placed)
+        .map(|(part, (piece, at))| {
             let mut add = |image: &Image| images.add(image.clone());
             let material = materials.add(StandardMaterial {
                 base_color_texture: Some(add(&part.diffuse)),
@@ -220,7 +248,7 @@ pub fn hilt_pieces(
                 palette_mask: Some(add(&part.mask)),
                 uses_fur: false,
             };
-            let turn = if place.turned {
+            let turn = if piece.turned {
                 Quat::from_rotation_z(std::f32::consts::PI)
             } else {
                 Quat::IDENTITY
@@ -232,12 +260,7 @@ pub fn hilt_pieces(
                 material,
                 is_eye: false,
                 shader: Some(shader),
-                transform: at
-                    * Transform {
-                        translation: Vec3::Y * place.height,
-                        rotation: turn,
-                        scale: Vec3::splat(hilt.size),
-                    },
+                transform: *at * Transform::from_rotation(turn),
                 weapon_fx: None,
             }
         })
@@ -262,11 +285,12 @@ static MADE: Mutex<Vec<(MadeKey, Arc<Made>)>> = Mutex::new(Vec::new());
 /// Two double-bladed hilts' worth.
 const MADE_KEPT: usize = 14;
 
-fn made(hilt: &Hilt, catalog: &Catalog) -> Result<Vec<Arc<Made>>, String> {
+fn made<'a>(
+    pieces: impl Iterator<Item = &'a Piece>,
+    catalog: &Catalog,
+) -> Result<Vec<Arc<Made>>, String> {
     let mut kept = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    let keys: Vec<MadeKey> = hilt
-        .pieces
-        .iter()
+    let keys: Vec<MadeKey> = pieces
         .map(|p| (p.part.clone(), p.main.clone(), p.accent.clone()))
         .collect();
     let mut new: Vec<&MadeKey> = keys
@@ -296,7 +320,7 @@ fn made(hilt: &Hilt, catalog: &Catalog) -> Result<Vec<Arc<Made>>, String> {
         .map(|(_, made)| made.clone())
         .collect();
     let extra = kept.len().saturating_sub(MADE_KEPT);
-    // This hilt's parts are the ones to keep.
+    // The parts asked for now are the ones to keep.
     kept.sort_by_key(|(k, _)| keys.contains(k));
     kept.drain(..extra);
     Ok(out)

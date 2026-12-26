@@ -1,0 +1,522 @@
+//! The workbench window's inside, in plain Bevy UI: the tabs, the hilt's
+//! sections, the picture of the hilt, the part or the materials picked, and
+//! the hints, which are buttons too.
+
+use bevy::prelude::*;
+use bevy::ui_render::prelude::MaterialNode;
+use saber_parts::bench::{Act, Tab};
+use saber_parts::finish::{FINISHES, Finish};
+
+use super::ui_theme::{self as theme, ButtonKind};
+use super::{BenchRoot, Press, SaberBench, Viewport};
+
+type Parent<'a> = ChildSpawnerCommands<'a>;
+
+pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
+    commands
+        .spawn((
+            BenchRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                flex_direction: FlexDirection::Column,
+                border_radius: theme::radius(theme::RADIUS_SM),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(theme::PANEL_BG),
+            theme::panel_gradient(),
+            GlobalZIndex(20),
+            Visibility::Hidden,
+        ))
+        .id()
+}
+
+/// A material's colour as its swatch shows it: the middle of a metal's
+/// swatch is its highlight.
+fn swatch(finish: &Finish) -> [Color; 2] {
+    let [r, g, b] = finish.colour;
+    let light = |c: f32| {
+        if finish.metal {
+            c * 2.6 + 0.10
+        } else {
+            c * 1.25
+        }
+    };
+    [
+        Color::linear_rgb(r, g, b),
+        Color::linear_rgb(light(r).min(1.0), light(g).min(1.0), light(b).min(1.0)),
+    ]
+}
+
+fn title(word: &str) -> String {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
+}
+
+/// Everything one drawing of the window shows.
+pub(super) struct View<'a> {
+    pub state: &'a SaberBench,
+    pub scale: f32,
+    pub font: Option<Handle<Font>>,
+}
+
+impl View<'_> {
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let s = self.state;
+        if let Some(b) = &s.bench {
+            (b.tab, b.double, b.accents, b.lit, b.section()).hash(&mut h);
+            (b.place(&s.catalog), b.finish(&s.catalog)).hash(&mut h);
+            b.sections(&s.catalog).hash(&mut h);
+        }
+        (s.pad, s.carried, &s.said, &s.stage.problem).hash(&mut h);
+        (s.saved.is_some(), s.unsaved()).hash(&mut h);
+        s.stage.picture.as_ref().map(Handle::id).hash(&mut h);
+        s.stage.frame().map(|f| f.map(f32::to_bits)).hash(&mut h);
+        (self.scale.to_bits(), self.font.is_some()).hash(&mut h);
+        h.finish().max(1)
+    }
+
+    fn px(&self, n: f32) -> Val {
+        Val::Px(n * self.scale)
+    }
+
+    fn text(&self, to: &mut Parent, text: impl Into<String>, size: f32, tone: Color) {
+        to.spawn((
+            Text::new(text),
+            theme::text_font(self.font.as_ref(), size * self.scale),
+            TextColor(tone),
+        ));
+    }
+
+    fn row(&self, gap: f32) -> Node {
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: self.px(gap),
+            flex_shrink: 0.0,
+            ..default()
+        }
+    }
+
+    /// A row that keeps its middle in the middle: three equal columns.
+    fn thirds(&self, to: &mut Parent, parts: [&dyn Fn(&mut Parent); 3]) {
+        to.spawn(Node {
+            width: Val::Percent(100.0),
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|row| {
+            let sides = [
+                JustifyContent::FlexStart,
+                JustifyContent::Center,
+                JustifyContent::FlexEnd,
+            ];
+            for (part, justify_content) in parts.into_iter().zip(sides) {
+                row.spawn(Node {
+                    flex_basis: Val::Px(0.0),
+                    flex_grow: 1.0,
+                    justify_content,
+                    ..self.row(14.0)
+                })
+                .with_children(|c| part(c));
+            }
+        });
+    }
+
+    fn pill(&self, to: &mut Parent, label: &str, press: Press, on: bool, size: f32) {
+        let (bg, border, tone) = theme::pill_colors(on);
+        let (border, tone) = if on {
+            (theme::BORDER_GOLD, theme::TEXT_HEADER_GOLD)
+        } else {
+            (border, tone)
+        };
+        to.spawn((
+            Button,
+            press,
+            Node {
+                padding: UiRect::axes(self.px(size), self.px(size * 0.4)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: theme::radius(theme::RADIUS_MD),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(bg),
+            BorderColor::all(border),
+        ))
+        .with_children(|b| self.text(b, label, size, tone));
+    }
+
+    /// A key or gamepad button beside what it does.
+    fn hint(&self, to: &mut Parent, [key, pad]: [&str; 2], label: &str, press: Option<Press>) {
+        let mut made = to.spawn(self.row(6.0));
+        if let Some(press) = press {
+            made.insert((Button, press));
+        }
+        made.with_children(|h| {
+            let (bg, border, _) = theme::button_colors(ButtonKind::Secondary, true);
+            h.spawn((
+                Node {
+                    padding: UiRect::axes(self.px(6.0), self.px(2.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: theme::radius(theme::RADIUS_SM),
+                    ..default()
+                },
+                BackgroundColor(bg),
+                BorderColor::all(border),
+            ))
+            .with_children(|k| {
+                let name = if self.state.pad { pad } else { key };
+                self.text(k, name, 12.0, theme::TEXT_PRIMARY);
+            });
+            self.text(h, label, 13.0, theme::TEXT_COUNT);
+        });
+    }
+
+    pub fn draw(&self, root: &mut Parent) {
+        root.spawn(Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(self.px(16.0)),
+            row_gap: self.px(10.0),
+            ..default()
+        })
+        .with_children(|to| {
+            if self.state.bench.is_none() {
+                self.text(
+                    to,
+                    "The addons that are on do not have enough parts. \
+                     A hilt needs an emitter, a shroud and a pommel.",
+                    16.0,
+                    theme::TEXT_PRIMARY,
+                );
+                return;
+            }
+            self.tabs(to);
+            self.sections(to);
+            self.hilt(to);
+            self.picked(to);
+            to.spawn(theme::divider_node());
+            self.hints(to);
+        });
+    }
+
+    fn tabs(&self, to: &mut Parent) {
+        let Some(bench) = &self.state.bench else {
+            return;
+        };
+        self.thirds(
+            to,
+            [
+                &|_| {},
+                &|mid| {
+                    self.hint(mid, ["Q", "LB"], "", Some(Press::Bench(Act::TurnTab(-1))));
+                    for tab in Tab::ALL {
+                        let name = match tab {
+                            Tab::Parts => "PARTS",
+                            Tab::Materials => "MATERIALS",
+                            Tab::Blade => "BLADE",
+                        };
+                        let press = Press::Bench(Act::Tab(tab));
+                        self.pill(mid, name, press, bench.tab == tab, 17.0);
+                    }
+                    self.hint(mid, ["E", "RB"], "", Some(Press::Bench(Act::TurnTab(1))));
+                },
+                &|end| {
+                    for (name, double) in [("Single-Bladed", false), ("Double-Bladed", true)] {
+                        let press = Press::Bench(Act::Double(double));
+                        self.pill(end, name, press, bench.double == double, 13.0);
+                    }
+                },
+            ],
+        );
+    }
+
+    fn sections(&self, to: &mut Parent) {
+        let Some(bench) = &self.state.bench else {
+            return;
+        };
+        let catalog = &self.state.catalog;
+        let mut of = Vec::new();
+        match bench.tab {
+            Tab::Parts => of.extend(bench.part_sections(catalog).into_iter().map(Some)),
+            Tab::Materials => {
+                of.push(None);
+                of.extend(bench.sections(catalog).into_iter().map(Some));
+            }
+            Tab::Blade => {}
+        }
+        to.spawn(Node {
+            justify_content: JustifyContent::Center,
+            // The hilt stays where it is on a tab without sections.
+            min_height: self.px(27.0),
+            ..self.row(8.0)
+        })
+        .with_children(|row| {
+            for kind in of {
+                let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
+                let press = Press::Bench(Act::Section(kind));
+                self.pill(row, &name, press, bench.section() == kind, 13.0);
+            }
+        });
+    }
+
+    /// The picture of the hilt, and over it the frame around the part picked
+    /// and the arrows to the parts beside it.
+    fn hilt(&self, to: &mut Parent) {
+        let stage = &self.state.stage;
+        to.spawn((
+            Viewport,
+            Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_height: Val::Px(0.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: theme::radius(theme::RADIUS_MD),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(theme::PANEL_BG),
+            theme::tile_backdrop_gradient(),
+            BorderColor::all(theme::BORDER_SUBTLE),
+        ))
+        .with_children(|v| {
+            let Some(picture) = &stage.picture else {
+                return;
+            };
+            v.spawn((
+                MaterialNode(picture.clone()),
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+            ));
+            let Some([left, top, right, bottom]) = stage.frame() else {
+                return;
+            };
+            let within = |top: f32, bottom: f32| Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(left * 100.0),
+                width: Val::Percent((right - left) * 100.0),
+                top: Val::Percent(top * 100.0),
+                height: Val::Percent((bottom - top) * 100.0),
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: theme::radius(theme::RADIUS_LG),
+                ..default()
+            };
+            v.spawn((within(top, bottom), BorderColor::all(theme::BORDER_GOLD)));
+            // The parts beside it are buttons, each with an arrow at its
+            // outer edge.
+            for (by, from, to, align) in [
+                (-1, 0.02, top - 0.01, AlignItems::FlexStart),
+                (1, bottom + 0.01, 0.98, AlignItems::FlexEnd),
+            ] {
+                v.spawn((
+                    Button,
+                    Press::Bench(Act::TurnPart(by)),
+                    Node {
+                        align_items: align,
+                        border: UiRect::ZERO,
+                        ..within(from, to)
+                    },
+                ))
+                .with_children(|b| {
+                    // A square's corner, turned to point up or down.
+                    b.spawn((
+                        Node {
+                            width: self.px(11.0),
+                            height: self.px(11.0),
+                            margin: UiRect::all(self.px(3.0)),
+                            border: UiRect {
+                                left: Val::Px(2.0),
+                                top: Val::Px(2.0),
+                                ..default()
+                            },
+                            ..default()
+                        },
+                        BorderColor::all(theme::TEXT_HEADER_GOLD),
+                        UiTransform::from_rotation(Rot2::degrees(if by < 0 {
+                            45.0
+                        } else {
+                            225.0
+                        })),
+                    ));
+                });
+            }
+        });
+    }
+
+    /// What is picked, by name, and for the materials the row to pick from.
+    fn picked(&self, to: &mut Parent) {
+        let Some(bench) = &self.state.bench else {
+            return;
+        };
+        let catalog = &self.state.catalog;
+        let (small, large, under) = match bench.tab {
+            Tab::Parts => {
+                let kind = bench.section().unwrap_or(saber_parts::Kind::Emitter);
+                let (at, count) = bench.place(catalog);
+                let part = bench.part(catalog, kind);
+                (
+                    format!("{} {} of {count}", title(kind.name()), at + 1),
+                    part.map_or_else(String::new, |p| p.name.clone()),
+                    part.and_then(|p| p.credit.author.as_ref())
+                        .map_or_else(String::new, |by| format!("Made by {by}")),
+                )
+            }
+            Tab::Materials => (
+                if bench.accents { "Accents" } else { "Main" }.to_string(),
+                bench
+                    .finish(catalog)
+                    .map_or("Mixed", |i| FINISHES[i].name)
+                    .to_string(),
+                String::new(),
+            ),
+            Tab::Blade => (
+                "Blade".to_string(),
+                if bench.lit { "On" } else { "Off" }.to_string(),
+                "Its color comes from the crystal in your lightsaber".to_string(),
+            ),
+        };
+        to.spawn(Node {
+            justify_content: JustifyContent::SpaceBetween,
+            min_height: self.px(78.0),
+            ..self.row(20.0)
+        })
+        .with_children(|row| {
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                ..default()
+            })
+            .with_children(|c| {
+                self.text(c, small, 14.0, theme::TEXT_COUNT);
+                self.text(c, large, 30.0, theme::TEXT_HEADER_GOLD);
+                self.text(c, under, 12.0, theme::TEXT_MUTED);
+            });
+            match bench.tab {
+                Tab::Parts => {}
+                Tab::Materials => {
+                    row.spawn(self.row(8.0)).with_children(|r| {
+                        for (name, accents) in [("Main", false), ("Accents", true)] {
+                            let press = Press::Bench(Act::Accents(accents));
+                            self.pill(r, name, press, bench.accents == accents, 14.0);
+                        }
+                    });
+                    self.swatches(row, bench.finish(catalog));
+                }
+                Tab::Blade => {
+                    let name = if bench.lit { "Turn Off" } else { "Turn On" };
+                    self.pill(row, name, Press::Bench(Act::Blade), bench.lit, 15.0);
+                }
+            }
+        });
+    }
+
+    fn swatches(&self, to: &mut Parent, picked: Option<usize>) {
+        to.spawn(self.row(9.0)).with_children(|row| {
+            for (i, finish) in FINISHES.iter().enumerate() {
+                let on = picked == Some(i);
+                let [edge, middle] = swatch(finish);
+                let mut made = row.spawn((
+                    Button,
+                    Press::Bench(Act::Finish(i)),
+                    Node {
+                        width: self.px(42.0),
+                        height: self.px(42.0),
+                        border: UiRect::all(Val::Px(if on { 3.0 } else { 1.0 })),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BackgroundGradient::from(LinearGradient::to_bottom_right(vec![
+                        ColorStop::percent(edge, 15.0),
+                        ColorStop::percent(middle, 45.0),
+                        ColorStop::percent(edge, 80.0),
+                    ])),
+                    BorderColor::all(if on {
+                        theme::TEXT_HEADER_GOLD
+                    } else {
+                        theme::BORDER_PANEL
+                    }),
+                ));
+                if on {
+                    made.insert(theme::gold_glow());
+                }
+            }
+        });
+    }
+
+    /// What the player should know: a problem, whether it is saved, or that
+    /// this hilt does not go on what they carry.
+    fn note(&self) -> (String, Color) {
+        let s = self.state;
+        if let Some(e) = &s.stage.problem {
+            return (
+                format!("This hilt cannot be shown: {e}"),
+                theme::TEXT_DANGER,
+            );
+        }
+        match &s.said {
+            Some(Ok(done)) => return ((*done).to_string(), theme::TEXT_SUCCESS),
+            Some(Err(e)) => return (e.clone(), theme::TEXT_DANGER),
+            None => {}
+        }
+        let double = s.bench.as_ref().is_some_and(|b| b.double);
+        let needs = if double {
+            "a double-bladed saber"
+        } else {
+            "a single-bladed saber"
+        };
+        if s.carried.blades != if double { 2 } else { 1 } {
+            return (format!("This needs {needs}"), theme::TEXT_COUNT);
+        }
+        let saved = if s.unsaved() {
+            "Not saved yet"
+        } else {
+            "Saved"
+        };
+        (saved.to_string(), theme::TEXT_COUNT)
+    }
+
+    fn hints(&self, to: &mut Parent) {
+        let Some(bench) = &self.state.bench else {
+            return;
+        };
+        self.thirds(
+            to,
+            [
+                &|left| match bench.tab {
+                    Tab::Parts => {
+                        self.hint(left, ["Up/Down", "D-pad"], "Part", None);
+                        self.hint(left, ["Left/Right", "LT/RT"], "Section", None);
+                    }
+                    Tab::Materials => {
+                        self.hint(left, ["Left/Right", "D-pad"], "Material", None);
+                        self.hint(left, ["Z/X", "LT/RT"], "Section", None);
+                    }
+                    Tab::Blade => self.hint(left, ["Drag", "Right Stick"], "Turn", None),
+                },
+                &|mid| {
+                    let (words, tone) = self.note();
+                    self.text(mid, words, 14.0, tone);
+                },
+                &|right| {
+                    if self.state.saved.is_some() {
+                        self.pill(right, "Use the Game's Hilt", Press::Restore, false, 12.0);
+                    }
+                    self.hint(right, ["B", "Y"], "Blade", Some(Press::Bench(Act::Blade)));
+                    self.hint(right, ["R", "X"], "Random", Some(Press::Random));
+                    self.hint(right, ["F", "A"], "Save", Some(Press::Save));
+                    self.hint(right, ["Esc", "B"], "Close", Some(Press::Close));
+                },
+            ],
+        );
+    }
+}

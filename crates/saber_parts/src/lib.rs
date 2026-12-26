@@ -9,6 +9,7 @@
 //! OpenHero ships no parts. Without an addon that has some, or without a
 //! saved design, every saber keeps the look the game gives it.
 
+pub mod bench;
 pub mod catalog;
 pub mod design;
 pub mod finish;

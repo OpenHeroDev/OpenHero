@@ -1800,6 +1800,7 @@ pub(super) fn drain_hud_commands(
                             super::wardrobe_ui::WARDROBE_ID,
                         );
                     }
+                    super::saber_bench::ID => super::saber_bench::toggle(o),
                     "openhero_spawner" => {
                         let opening = !o.windows.is_open(super::custom_menus::SPAWNER_ID);
                         super::custom_menus::toggle_builtin_menu(

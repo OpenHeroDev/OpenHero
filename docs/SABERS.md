@@ -4,13 +4,54 @@ A character can carry a lightsaber built from parts. The parts come from
 addons: OpenHero ships none, so nothing changes until an addon supplies some
 and a character has built a hilt.
 
-**Status:** hilts are joined, painted, saved per character and drawn in place
-of the equipped saber. They have been drawn offscreen with the game's
-character shader, but not yet checked in a running game. The workbench screen
-is not built, so for now `tor saber` makes the designs. The plan is in
+**Status:** hilts are built at a workbench, saved per character and drawn in
+place of the equipped saber. The workbench and the hilts have been drawn
+offscreen with the game's character shader, but not yet checked in a running
+game. The plan is in
 [issue 174](https://github.com/OpenHeroDev/OpenHero/issues/174).
 
-## Trying it
+## The workbench
+
+While an addon with parts is on, the menu bar's Character menu has a
+**Lightsaber Workbench**. The entry is added as the game starts, so restart
+after turning such an addon on.
+
+- **Parts** pulls the hilt apart at one section and shows the parts before and
+  after the picked one. A section that has only one part is left out.
+- **Materials** sets the main area and the accents of the whole hilt or of one
+  section.
+- **Blade** shows the whole saber lit. The colour is that of the equipped
+  crystal, and the glow is plainer than the game's own.
+- **Save** puts the hilt in the character's hand at once. **Use the Game's
+  Hilt** takes it away again. A hilt that was not saved is still on the
+  workbench when it is opened again, until the game closes.
+
+| | Keyboard and mouse | Gamepad |
+| --- | --- | --- |
+| Change tab | Q, E | LB, RB |
+| Change section | Z, X (also Left, Right on Parts) | LT, RT |
+| Change part | Up, Down, mouse wheel | D-pad |
+| Change material | Left, Right | D-pad |
+| Main area or accents | Up, Down | D-pad |
+| Turn the hilt | Drag | Right stick |
+| Nearer or farther | Mouse wheel (not on Parts) | |
+| Blade on or off | B | Y |
+| Random hilt | R | X |
+| Save | F | A |
+| Close | Esc | B |
+
+Both hands get the same hilt. A design file with a different hilt for the off
+hand keeps it.
+
+The code is in `crates/saber_parts/src/bench.rs` (what the buttons do) and
+`crates/openhero/src/flash/saber_bench/` (the window). To draw the window to
+pictures without the game:
+
+```bash
+SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber_bench_pictures -- --ignored
+```
+
+## From the command line
 
 1. Put an addon with a `saber-parts/` folder in the override folder
    ([CONFIGURATION.md](CONFIGURATION.md#folders)).

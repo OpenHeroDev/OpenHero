@@ -36,6 +36,7 @@ pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
     match id {
         WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
+        super::saber_bench::ID => Some(super::saber_bench::shell_spec(saved_position)),
         super::sheet_ui::CHARACTER_ID | super::sheet_ui::INVENTORY_ID => {
             super::sheet_ui::shell_spec(id, saved_position)
         }
@@ -78,6 +79,13 @@ pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> O
 /// `OptionPageProvider` in `flash_hud`'s global registries.
 pub(crate) fn register_builtin_custom_menus() {
     flash_hud::menubar::register_custom_item(MOD_MANAGER_ID, "Mod Manager", "options");
+    if super::saber_bench::has_parts() {
+        flash_hud::menubar::register_custom_item(
+            super::saber_bench::ID,
+            "Lightsaber Workbench",
+            "character",
+        );
+    }
     register_option_page_provider(Arc::new(ModOptionsProvider::default()));
 }
 
@@ -486,8 +494,9 @@ pub(crate) struct CustomMenusState {
     pub mod_bridge: ModUiBridge,
 }
 
-const BUILTIN_DOCKED_IDS: [&str; 10] = [
+const BUILTIN_DOCKED_IDS: [&str; 11] = [
     WARDROBE_ID,
+    super::saber_bench::ID,
     super::sheet_ui::CHARACTER_ID,
     super::sheet_ui::INVENTORY_ID,
     SAVE_GAME_ID,

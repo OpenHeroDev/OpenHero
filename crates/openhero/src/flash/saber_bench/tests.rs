@@ -1,0 +1,214 @@
+use super::*;
+use saber_parts::design::Hilt;
+
+fn plain(name: &str) -> Hilt {
+    Hilt::single(name, "a_shroud", "plain_core", "a_pommel")
+}
+
+#[test]
+fn the_window_fits_every_screen() {
+    for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+        let stage = Vec2::new(w as f32, h as f32);
+        let size = window_size(stage);
+        assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
+        assert!((size.x / size.y - SIZE.x / SIZE.y).abs() < 1e-3);
+    }
+    assert!(shell_spec(None).validate().is_ok());
+}
+
+#[test]
+fn both_hands_get_the_hilt_unless_the_off_hand_has_its_own() {
+    let (a, b, c) = (plain("a"), plain("b"), plain("c"));
+    let first = design(None, a.clone(), false);
+    assert_eq!(first.off_hand, Some(a.clone()));
+    // Both follow while they are alike.
+    let second = design(Some(&first), b.clone(), false);
+    assert_eq!(second.off_hand, Some(b.clone()));
+    let own = Design {
+        main_hand: Some(a.clone()),
+        off_hand: Some(c.clone()),
+    };
+    assert_eq!(design(Some(&own), b.clone(), false).off_hand, Some(c));
+    assert_eq!(design(None, a, true).off_hand, None);
+}
+
+#[test]
+fn keys_and_gamepad_do_the_same() {
+    use GamepadButton as B;
+    use KeyCode as K;
+    for tab in Tab::ALL {
+        for (key, button) in [
+            (K::ArrowUp, B::DPadUp),
+            (K::ArrowDown, B::DPadDown),
+            (K::ArrowLeft, B::DPadLeft),
+            (K::ArrowRight, B::DPadRight),
+            (K::KeyQ, B::LeftTrigger),
+            (K::KeyE, B::RightTrigger),
+            (K::KeyZ, B::LeftTrigger2),
+            (K::KeyX, B::RightTrigger2),
+            (K::KeyB, B::North),
+            (K::KeyR, B::West),
+            (K::KeyF, B::South),
+        ] {
+            assert_eq!(key_press(tab, false, key), pad_press(tab, false, button));
+        }
+    }
+    assert_eq!(
+        key_press(Tab::Parts, false, K::ArrowDown),
+        Some(Press::Bench(Act::TurnPart(1)))
+    );
+    assert_eq!(
+        key_press(Tab::Materials, true, K::ArrowDown),
+        Some(Press::Bench(Act::Accents(false)))
+    );
+}
+
+/// Draws the window to pictures, one for each tab, without the game: to look
+/// at, not to pass or fail.
+///
+/// `SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero
+/// saber_bench_pictures -- --ignored`
+#[test]
+#[ignore = "draws pictures; needs a folder of parts and a graphics driver"]
+fn saber_bench_pictures() {
+    use bevy::render::render_resource::{TextureFormat, TextureUsages};
+    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+
+    let folder = std::env::var("SABER_PARTS").expect("SABER_PARTS");
+    let out = std::env::var("SABER_OUT").expect("SABER_OUT");
+    let catalog = Arc::new(Catalog::read([folder]));
+    let mut hilt = Hilt::single("fusion_emitter", "hex_shroud", "plain_core", "rook_pommel");
+    hilt = hilt.finished("black", "brass");
+
+    #[derive(Resource)]
+    struct Picture(Handle<Image>);
+    const WIDE: u32 = 1960;
+    const TALL: u32 = 1100;
+
+    let mut app = App::new();
+    #[cfg(target_os = "linux")]
+    crate::insert_dlss_project_id(&mut app);
+    app.add_plugins(
+        DefaultPlugins
+            .set(bevy::window::WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>(),
+    )
+    .add_plugins((
+        viewer::uber::UberPlugin,
+        viewer::uber_hueable::UberHueablePlugin,
+        UiMaterialPlugin::<crate::portrait::PreviewPicture>::default(),
+    ));
+    crate::portrait::embed_picture_shader(&mut app);
+    app.insert_resource(SaberBench {
+        bench: Bench::with(&catalog, &hilt),
+        catalog,
+        colour: [0.25, 0.45, 1.0],
+        carried: Carried { blades: 1 },
+        ..default()
+    })
+    .add_systems(
+        Startup,
+        |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
+            let mut image =
+                Image::new_target_texture(WIDE, TALL, TextureFormat::Rgba8UnormSrgb, None);
+            image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            let image = images.add(image);
+            commands.insert_resource(Picture(image.clone()));
+            commands.spawn((
+                Camera2d,
+                bevy::camera::RenderTarget::Image(image.into()),
+                IsDefaultUiCamera,
+            ));
+        },
+    )
+    .add_systems(
+        Update,
+        |mut commands: Commands,
+         mut state: ResMut<SaberBench>,
+         viewport: Query<&ComputedNode, With<Viewport>>,
+         mut root: Query<(&mut Node, &mut Visibility), With<BenchRoot>>,
+         mut stores: stage::Stores| {
+            let state = &mut *state;
+            let root_id = *state
+                .root
+                .get_or_insert_with(|| draw::spawn_root(&mut commands));
+            if let Ok((mut node, mut seen)) = root.single_mut() {
+                node.width = Val::Percent(100.0);
+                node.height = Val::Percent(100.0);
+                *seen = Visibility::Visible;
+            }
+            let bench = state.bench.as_ref().unwrap();
+            if let Ok(node) = viewport.single() {
+                state.stage.update(
+                    &mut commands,
+                    stage::Wanted {
+                        show: bench.show(&state.catalog).unwrap(),
+                        tab: bench.tab,
+                        blade: bench.lit.then_some(state.colour),
+                    },
+                    node.size().as_uvec2(),
+                    &state.catalog,
+                    &mut stores,
+                );
+            }
+            let view = draw::View {
+                state,
+                scale: TALL as f32 / DESIGN_HEIGHT,
+                font: None,
+            };
+            let now = view.fingerprint();
+            if now != state.drawn {
+                commands
+                    .entity(root_id)
+                    .despawn_children()
+                    .with_children(|to| view.draw(to));
+                state.drawn = now;
+            }
+        },
+    );
+    app.finish();
+    app.cleanup();
+    let steps: [(&str, &[Act]); 5] = [
+        ("parts", &[]),
+        ("shroud", &[Act::TurnSection(1)]),
+        ("materials", &[Act::Tab(Tab::Materials), Act::Blade]),
+        ("blade", &[Act::Tab(Tab::Blade)]),
+        (
+            "double",
+            &[
+                Act::Double(true),
+                Act::Blade,
+                Act::Tab(Tab::Materials),
+                Act::Blade,
+            ],
+        ),
+    ];
+    for (name, acts) in steps {
+        {
+            let mut state = app.world_mut().resource_mut::<SaberBench>();
+            let state = &mut *state;
+            for act in acts {
+                state.bench.as_mut().unwrap().act(&state.catalog, *act);
+            }
+        }
+        for _ in 0..40 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(app.world().resource::<SaberBench>().stage.problem, None);
+        let picture = app.world().resource::<Picture>().0.clone();
+        let to = format!("{out}/bench_{name}.png");
+        app.world_mut()
+            .spawn(Screenshot::image(picture))
+            .observe(save_to_disk(to));
+        for _ in 0..12 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+}

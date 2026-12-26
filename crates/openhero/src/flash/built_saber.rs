@@ -2,6 +2,7 @@
 //! to the body that is dressed as them.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use saber_parts::design::{Design, Hilt};
 
@@ -25,18 +26,52 @@ fn path() -> Option<PathBuf> {
     Some(swtor_world::save::saber_path(&input::settings_dir()?, &id))
 }
 
-fn hilt(off_hand: bool) -> Option<Hilt> {
-    if crate::ccs::active() {
-        return None;
-    }
-    let path = path()?;
+/// Whether the design was changed since the body was last dressed.
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn take_changed() -> bool {
+    CHANGED.swap(false, Ordering::Relaxed)
+}
+
+/// The design of the character being played, if they have built one.
+pub(super) fn load() -> Option<Design> {
+    read(&path()?)
+}
+
+fn read(path: &std::path::Path) -> Option<Design> {
     // No file: they have built none.
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = std::fs::read_to_string(path).ok()?;
     match Design::parse(&text) {
-        Ok(design) => design.hand(off_hand).cloned(),
+        Ok(design) => Some(design),
         Err(e) => {
             bevy::log::warn!("{}: {e}", path.display());
             None
         }
     }
+}
+
+/// Saves the character's design, or with `None` gives them the game's own
+/// hilt back. Their body is then dressed again.
+pub(super) fn save(design: Option<&Design>) -> Result<(), String> {
+    let path = path().ok_or("there is no settings folder")?;
+    let done = match design {
+        Some(design) => path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| swtor_world::save::atomic_write_str(&path, &design.to_text())),
+        None => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        },
+    };
+    done.map_err(|e| format!("{}: {e}", path.display()))?;
+    CHANGED.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+fn hilt(off_hand: bool) -> Option<Hilt> {
+    if crate::ccs::active() {
+        return None;
+    }
+    load()?.hand(off_hand).cloned()
 }
