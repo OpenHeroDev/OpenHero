@@ -7,3 +7,4 @@
 # Never normalise or merge these.
 *.png binary
 *.jpg binary
+*.glb binary

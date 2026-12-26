@@ -1,8 +1,14 @@
 # Built lightsabers
 
 A character can carry a lightsaber built from parts. The parts come from
-addons: OpenHero ships none, so nothing changes until an addon supplies some
-and a character has built a hilt.
+addons, so nothing changes until an addon that supplies some is on and a
+character has built a hilt.
+
+This repository holds one, `addons/saber-hilts`: 65 parts of the S.A.B.E.R.
+system by Joshua Crum (Brisingr42), under CC BY-SA 4.0. It is not in the
+release downloads, and it is not on by itself. To use it, copy the
+`saber-hilts` folder into the override folder
+([CONFIGURATION.md](CONFIGURATION.md#folders)) and restart the game.
 
 **Status:** hilts are built at a workbench, saved per character and drawn in
 place of the equipped saber. The workbench and the hilts have been drawn
@@ -53,7 +59,8 @@ SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber
 
 ## From the command line
 
-1. Put an addon with a `saber-parts/` folder in the override folder
+1. Put `addons/saber-hilts`, or another addon with a `saber-parts/` folder, in
+   the override folder
    ([CONFIGURATION.md](CONFIGURATION.md#folders)).
 2. `tor saber` lists its parts.
 3. `tor saber random <character>` builds that character a saber from random
