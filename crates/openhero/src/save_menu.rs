@@ -698,7 +698,10 @@ fn rebuild_modal_ui(
                         .with_children(|b| {
                             b.spawn((
                                 Text::new("Delete"),
-                                ui_theme::text_font(font.as_ref(), 12.0),
+                                ui_theme::text_font(
+                                    font.as_ref(),
+                                    ui_theme::font_size_clamped(12.0),
+                                ),
                                 TextColor(danger_text),
                                 ui_theme::text_shadow(),
                             ));

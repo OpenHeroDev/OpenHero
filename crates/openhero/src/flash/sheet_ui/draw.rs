@@ -484,7 +484,6 @@ impl View<'_> {
                 },
                 BackgroundColor(ui_theme::TEXT_HEADER_CYAN),
                 ui_theme::scrollbar_thumb_gradient(),
-                ui_theme::scrollbar_glow(),
             ));
         });
     }

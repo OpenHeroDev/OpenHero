@@ -2,7 +2,7 @@
 // `params.x` is the mode:
 //   0: Notched card (cut bottom-right corner, even outline)
 //   1: Selection sweep behind a list row
-//   2: Empty item slot (dark well, rim, corner brackets)
+//   2: Empty item slot (dark well, corner brackets; the node draws the rim)
 //   3: Amber checkbox (`params.y` is 1 when checked)
 //   4: Round amber slider thumb
 #import bevy_ui::ui_vertex_output::UiVertexOutput
@@ -40,8 +40,6 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(color.rgb, color.a * band * fade * 0.35);
     } else if mode == 2 {
         let p = abs(in.uv - vec2<f32>(0.5, 0.5));
-        let outer_d = max(p.x, p.y);
-        let outer_rim = smoothstep(0.465, 0.490, outer_d);
         let arm_h = (1.0 - smoothstep(0.008, 0.018, abs(p.y - 0.24)))
             * smoothstep(0.14, 0.155, p.x)
             * (1.0 - smoothstep(0.245, 0.26, p.x));
@@ -52,7 +50,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
             * smoothstep(0.30, 0.315, p.x)
             * (1.0 - smoothstep(0.37, 0.385, p.x));
         let reticle = clamp(max(max(arm_h, arm_v), diag_tick), 0.0, 1.0);
-        let line_mix = clamp(max(outer_rim * 0.90, reticle * 0.48), 0.0, 1.0);
+        let line_mix = clamp(reticle * 0.48, 0.0, 1.0);
         let rgb = mix(color.rgb, border_color.rgb, line_mix);
         let alpha = mix(color.a, border_color.a, line_mix);
         return vec4<f32>(rgb, alpha);

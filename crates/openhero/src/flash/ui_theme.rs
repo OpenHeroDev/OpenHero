@@ -283,7 +283,7 @@ pub(crate) fn button_gradient(kind: ButtonKind) -> BackgroundGradient {
 pub(crate) fn selected_row_gradient() -> BackgroundGradient {
     BackgroundGradient::from(LinearGradient::to_right(vec![
         ColorStop::percent(Color::srgba(0.06, 0.18, 0.30, 0.88), 0.0),
-        ColorStop::percent(Color::srgba(0.16, 0.52, 0.76, 0.94), 28.0),
+        ColorStop::percent(Color::srgba(0.09, 0.32, 0.49, 0.94), 28.0),
         ColorStop::percent(Color::srgba(0.07, 0.22, 0.36, 0.88), 70.0),
         ColorStop::percent(Color::srgba(0.02, 0.07, 0.13, 0.82), 100.0),
     ]))
@@ -366,17 +366,6 @@ pub(crate) fn muted_cyan_glow() -> BoxShadow {
     )
 }
 
-/// Soft vertical cyan bloom around glowing scrollbar thumbs.
-pub(crate) fn scrollbar_glow() -> BoxShadow {
-    BoxShadow::new(
-        Color::srgba(0.45, 0.88, 1.00, 0.42),
-        Val::Px(0.0),
-        Val::Px(0.0),
-        Val::Px(1.0),
-        Val::Px(5.0),
-    )
-}
-
 // ---------------------------------------------------------------------------
 // Dividers
 // ---------------------------------------------------------------------------
@@ -445,7 +434,7 @@ impl SwtorWidgetMaterial {
     /// Mode `1`: SWTOR horizontal cyan selection sweep.
     pub(crate) fn row_sweep() -> Self {
         Self {
-            color: Color::srgba(0.14, 0.56, 0.84, 0.92).into(),
+            color: Color::srgba(0.12, 0.44, 0.66, 0.92).into(),
             border_color: Color::srgba(0.84, 0.97, 1.00, 1.0).into(),
             params: Vec4::new(1.0, 1.0, 1.0, 0.0),
         }
@@ -582,7 +571,6 @@ mod tests {
         assert!(!gold_glow().0.is_empty());
         assert!(!cyan_glow().0.is_empty());
         assert!(!muted_cyan_glow().0.is_empty());
-        assert!(!scrollbar_glow().0.is_empty());
     }
 
     #[test]
