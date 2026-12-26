@@ -4,7 +4,7 @@ use gc_arena::{Collect, Gc, GcWeak, Mutation};
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use swf::{Fixed8, HeaderExt, Rectangle, Twips};
 use url::Url;
 
@@ -120,7 +120,50 @@ pub struct SwfMovieData {
     sandbox_type: SandboxType,
 }
 
+/// The unpacked contents of a movie, for making more movies of the same file.
+/// Does not keep the contents: they go with the last movie that uses them.
+/// (OpenHero patch.)
+pub struct UnpackedSwf {
+    header: HeaderExt,
+    data: Weak<SwfBufAndVersion>,
+    compressed_len: usize,
+}
+
+impl UnpackedSwf {
+    /// Whether a movie still uses the contents.
+    pub fn is_alive(&self) -> bool {
+        self.data.strong_count() > 0
+    }
+}
+
 impl SwfMovieData {
+    /// This movie's contents, for [`Self::from_unpacked`]. (OpenHero patch.)
+    pub fn unpacked(&self) -> UnpackedSwf {
+        UnpackedSwf {
+            header: self.header.clone(),
+            data: Arc::downgrade(&self.data),
+            compressed_len: self.compressed_len,
+        }
+    }
+
+    /// What [`Self::from_data`] makes of a file at `url`, from contents another
+    /// movie of that file unpacked, or `None` once they are gone. Only the
+    /// read-only bytes are shared. (OpenHero patch.)
+    pub fn from_unpacked(
+        unpacked: &UnpackedSwf,
+        url: String,
+        loader_url: Option<String>,
+    ) -> Option<Self> {
+        Some(Self::from_parts(
+            unpacked.header.clone(),
+            unpacked.data.upgrade()?,
+            unpacked.compressed_len,
+            url,
+            loader_url,
+            None,
+        ))
+    }
+
     /// Construct an empty movie.
     pub fn empty(swf_version: u8, loader_url: Option<String>) -> Self {
         let url = "file:///".to_string();
@@ -236,7 +279,26 @@ impl SwfMovieData {
     ) -> Result<Self, swf::error::Error> {
         let compressed_len = swf_data.len();
         let swf_buf = swf::read::decompress_swf(swf_data)?;
-        let encoding = swf::SwfStr::encoding_for_version(swf_buf.header.version());
+        let data = Arc::new((swf_buf.data, swf_buf.header.version()));
+        Ok(Self::from_parts(
+            swf_buf.header,
+            data,
+            compressed_len,
+            url,
+            loader_url,
+            load_bytes_info,
+        ))
+    }
+
+    fn from_parts(
+        header: HeaderExt,
+        data: Arc<SwfBufAndVersion>,
+        compressed_len: usize,
+        url: String,
+        loader_url: Option<String>,
+        load_bytes_info: Option<LoadBytesInfo>,
+    ) -> Self {
+        let encoding = swf::SwfStr::encoding_for_version(header.version());
 
         // The loader SWF has full control over the tags of a SWF loaded using
         // `Loader.loadBytes`, so if we were to use the sandbox type declared in
@@ -245,11 +307,11 @@ impl SwfMovieData {
         // a child SWF with different sandboxing.
         let sandbox_type = load_bytes_info
             .map(|i| i.loader_sandbox_type)
-            .unwrap_or_else(|| SandboxType::infer(url.as_str(), &swf_buf.header));
+            .unwrap_or_else(|| SandboxType::infer(url.as_str(), &header));
 
         let mut movie = Self {
-            data: Arc::new((swf_buf.data, swf_buf.header.version())),
-            header: swf_buf.header,
+            data,
+            header,
             url,
             loader_url,
             parameters: Vec::new(),
@@ -261,7 +323,7 @@ impl SwfMovieData {
             sandbox_type,
         };
         movie.append_parameters_from_url();
-        Ok(movie)
+        movie
     }
 
     /// Construct a movie based on a loaded image (JPEG, GIF or PNG).

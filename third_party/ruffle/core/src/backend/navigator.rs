@@ -604,7 +604,7 @@ pub fn resolve_url_with_relative_base_path<NavigatorType: NavigatorBackend>(
 /// bytes, or `None` to fall through to the disk. (OpenHero patch.)
 /// Per-Player zero-copy local file provider hook (FA-14 / AS-03).
 pub type LocalFileProvider =
-    std::sync::Arc<dyn Fn(&Path) -> Option<std::sync::Arc<[u8]>> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&Path) -> Option<std::sync::Arc<Vec<u8>>> + Send + Sync>;
 
 /// Process-wide fallback local file provider (kept for backwards compatibility;
 /// prefer `NullNavigatorBackend::with_local_files`).
@@ -619,21 +619,21 @@ pub fn read_local_file(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
-/// Read a local file through the per-navigator provider first (zero-copy `Arc<[u8]>`),
+/// Read a local file through the per-navigator provider first (zero-copy `Arc<Vec<u8>>`),
 /// then the global `LOCAL_FILES` fallback, then disk (FA-14 / AS-03).
 pub fn read_local_file_with(
     navigator: &dyn NavigatorBackend,
     path: &Path,
-) -> std::io::Result<std::sync::Arc<[u8]>> {
+) -> std::io::Result<std::sync::Arc<Vec<u8>>> {
     if let Some(provider) = navigator.local_file_provider()
         && let Some(bytes) = provider(path)
     {
         return Ok(bytes);
     }
     if let Some(bytes) = LOCAL_FILES.get().and_then(|provider| provider(path)) {
-        return Ok(std::sync::Arc::from(bytes));
+        return Ok(std::sync::Arc::new(bytes));
     }
-    std::fs::read(path).map(std::sync::Arc::from)
+    std::fs::read(path).map(std::sync::Arc::new)
 }
 
 pub fn fetch_path<NavigatorType: NavigatorBackend>(

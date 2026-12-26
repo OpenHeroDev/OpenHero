@@ -837,11 +837,16 @@ impl<'gc> MovieClip<'gc> {
                 self.finish_importing();
                 return Ok(true);
             }
-            if let Ok(body) =
-                crate::backend::navigator::read_local_file_with(context.navigator, &path)
+            let nested = context.library.is_nested_import();
+            let started = web_time::Instant::now();
+            let body = crate::backend::navigator::read_local_file_with(context.navigator, &path);
+            let imports = context.library.import_cache_mut();
+            imports.stats_mut().reading += started.elapsed();
+            // Each import is a movie of its own, but those of one file share
+            // its unpacked bytes.
+            if let Ok(body) = body
                 && matches!(ContentType::sniff(&body), ContentType::Swf)
-                && let Ok(data) =
-                    SwfMovieData::from_data(&body, url.to_string(), Some(url.to_string()), None)
+                && let Ok(data) = imports.movie(&url_key, body, url.to_string())
             {
                 tracing::info!("Importing local movie at once: {}", url);
                 let movie = SwfMovie::new(context.gc(), data);
@@ -871,6 +876,23 @@ impl<'gc> MovieClip<'gc> {
                     .library_for_movie_mut(self.movie())
                     .clear_imports();
                 self.finish_importing();
+                // The time of an import inside another is in the outer one's.
+                if !nested {
+                    let stats = context.library.import_cache_mut().stats_mut();
+                    stats.total += started.elapsed();
+                    let ms = |t: web_time::Duration| t.as_secs_f64() * 1000.0;
+                    tracing::info!(
+                        "Imports so far: {} in {:.1} ms (reading {:.1} ms, unpacking {:.1} ms); \
+                         {} reused {:.1} MB already unpacked, which saved about {:.1} ms",
+                        stats.imports,
+                        ms(stats.total),
+                        ms(stats.reading),
+                        ms(stats.unpacking),
+                        stats.reused,
+                        stats.reused_bytes as f64 / 1e6,
+                        ms(stats.unpacking_saved),
+                    );
+                }
                 return Ok(true);
             }
             context.library.end_import(&url_key);
