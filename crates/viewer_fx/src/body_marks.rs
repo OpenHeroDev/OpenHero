@@ -58,14 +58,15 @@ const SWEEP: f32 = 0.2;
 const SETTLE: f32 = 0.1;
 /// How near the blade's middle line skin has to be to be cut, in metres.
 const TOUCH: f32 = 0.06;
-/// How far a blade is slid to reach a target it does not touch, in metres.
-const REACH: f32 = 5.0;
+/// How far a blade is slid to reach a target the attack hit but the blade
+/// does not touch, in metres.
+const REACH: f32 = 5.0 * 4.0 / 3.0;
 /// A blade slid onto a target is also lowered to this share of its height,
 /// so that a raised blade cuts the chest and not the air over the head.
 const CHEST: f32 = 0.78;
 /// A blow whose blade never meets the body cuts the skin nearest to it, when
 /// that is within this distance.
-const NEAR: f32 = 0.6;
+const NEAR: f32 = 0.8;
 /// The most a path moves in one frame and is still the same cut.
 const MAX_STEP: f32 = 0.35;
 /// The longest a cut gets, in metres.
@@ -1155,7 +1156,10 @@ mod tests {
             skin.at.x < -0.1 && (skin.at.y - 1.4).abs() < TOUCH,
             "{skin:?}"
         );
-        let far = blade(-9.0, 1.4, 0.0);
+        // An attack's target is reached from 6.6 m.
+        let edge = blade(-6.5, 1.4, 0.0);
+        assert!(contact(&[&post], &still, edge, (Vec3::ZERO, 2.0), true).is_some());
+        let far = blade(-6.7, 1.4, 0.0);
         assert!(contact(&[&post], &still, far, (Vec3::ZERO, 2.0), true).is_none());
     }
 
