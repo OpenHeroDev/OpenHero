@@ -8,11 +8,9 @@ It reads straight from the game's files for everything it possibly can.  Edge ca
 
 Current focus is authenticity to the game.  Everybody's favorite HeroEngine game from a recently-defunct development team has combat I hate, but I can deal with that later.  The agent is building with hooks for alternative modes in mind (notably a KOTOR-style mode and an action-camera mode along the lines of ESO), but fidelity is the immediate priority.
 
-**An important caveat: I can't code.**  I have a month's worth of Claude leftover from a job that laid me off, and I am morally opposed to giving Anthropic any of my own money.
+**An important caveat: I can't code all that much.**  I have a month or two's worth of Claude leftover from a job that laid me off, and I am morally opposed to giving Anthropic any of my own money.
 
-I can read code, and I can do some light lua and java work, but that's where it ends.
-
-When the month ends, my contribution to this project ends and it's in everybody else's hands.
+I have experience with game/software development, but not much on the coding front outside of web design.  I know good coding practices and project organization, but not, you know, Rust.
 
 - **No game data is included**. Don't want to ruffle any feathers.
 
