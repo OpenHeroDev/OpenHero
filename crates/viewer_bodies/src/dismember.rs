@@ -227,6 +227,11 @@ pub struct Severed {
     wounds: Option<Entity>,
 }
 
+/// A mark on a body's skin: a child of the body with a mesh of its own, held
+/// by the same joints. The layers of one mark share their mesh.
+#[derive(Component)]
+pub struct SkinMark;
+
 /// The caps over a body's wounds.
 #[derive(Component)]
 pub struct Wounds {
@@ -1077,7 +1082,11 @@ pub fn dismember(
         Option<&Severed>,
         Option<&Children>,
     )>,
-    (skins, cut_ones): (Query<(&Mesh3d, &SkinnedMesh)>, Query<(), With<Severed>>),
+    (skins, marks, cut_ones): (
+        Query<(&Mesh3d, &SkinnedMesh)>,
+        Query<&Mesh3d, With<SkinMark>>,
+        Query<(), With<Severed>>,
+    ),
     (mut meshes, mut materials, mut images): (
         ResMut<Assets<Mesh>>,
         ResMut<Assets<StandardMaterial>>,
@@ -1196,21 +1205,24 @@ pub fn dismember(
                 commands.entity(made.piece).try_insert(Mesh3d(parted));
             }
         }
-        // The marks a lightsaber left on the skin are children of the body,
-        // held by the same joints. They are small, and get no caps.
-        let marks = children.into_iter().flatten().copied();
-        for mark in marks.filter(|c| !body.pieces.contains(c)) {
-            let Ok((mesh3d, _)) = skins.get(mark) else {
+        // The marks on the skin are small, and get no caps. Their own meshes
+        // change, because the killing blow's mark still grows.
+        let mut parted_marks = HashSet::new();
+        for mark in children.into_iter().flatten() {
+            let Ok(mesh3d) = marks.get(*mark) else {
                 continue;
             };
+            if !parted_marks.insert(mesh3d.0.id()) {
+                continue;
+            }
             let parted = meshes.get(&mesh3d.0).and_then(|m| {
                 let (skin, sliced) = sliced(m, skin_of(m)?, &flat, &in_limb);
                 part(m, &skin, &sliced, &cut)
             });
-            if let Some(parted) = parted {
-                whole.push((mark, mesh3d.0.clone()));
-                let parted = meshes.add(parted);
-                commands.entity(mark).try_insert(Mesh3d(parted));
+            if let Some(parted) = parted
+                && let Some(mut mesh) = meshes.get_mut(&mesh3d.0)
+            {
+                *mesh = parted;
             }
         }
         let wounds = held.zip(caps_mesh(&caps)).map(|(skinned, mesh)| {

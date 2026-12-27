@@ -980,6 +980,7 @@ fn lay(
         let entity = commands
             .spawn((
                 Name::new(name),
+                viewer_bodies::dismember::SkinMark,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 skin.clone(),

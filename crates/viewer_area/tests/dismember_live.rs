@@ -628,6 +628,53 @@ fn a_scene_stops_a_cut_that_was_already_picked() {
     assert!(!falls(&app), "it falls with its death animation");
 }
 
+/// The marks on a body's skin are parted with it, and keep the mesh that the
+/// killing blow's own mark still grows in.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn a_mark_on_the_skin_is_cut_and_keeps_its_mesh() {
+    let (mut app, root) = stage(FOES[0]);
+    let world = app.world_mut();
+    // A copy of each piece stands in for a mark, some of them across the waist.
+    let pieces = world.get::<SkinnedBody>(root).unwrap().pieces.clone();
+    let of = |world: &World, piece: Entity| world.get::<Mesh3d>(piece).unwrap().0.clone();
+    let count = |world: &World, mesh: &Handle<Mesh>| {
+        let mesh = world.resource::<Assets<Mesh>>().get(mesh).expect("kept");
+        mesh.count_vertices()
+    };
+    let mut marks = Vec::new();
+    for piece in pieces {
+        let skin = world.get::<SkinnedMesh>(piece).unwrap().clone();
+        let whole = of(world, piece);
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let copy = meshes.get(&whole).unwrap().clone();
+        let copy = meshes.add(copy);
+        let layers = [(); 2].map(|()| {
+            let layer = (dismember::SkinMark, Mesh3d(copy.clone()), skin.clone());
+            world.spawn((layer, ChildOf(root))).id()
+        });
+        marks.push((piece, count(world, &whole), copy, layers));
+    }
+    kill(&mut app, Some(Place::Waist));
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(4));
+        app.update();
+    }
+    let world = app.world();
+    assert!(world.get::<Severed>(root).is_some());
+    let mut grown = 0;
+    for (piece, before, copy, layers) in marks {
+        for layer in layers {
+            assert_eq!(of(world, layer), copy);
+        }
+        // Both layers share the mesh, and it is parted once, as the piece is.
+        let parted = count(world, &of(world, piece));
+        assert_eq!(count(world, &copy), parted);
+        grown += usize::from(parted > before);
+    }
+    assert!(grown > 0, "a mark goes across the waist");
+}
+
 /// How far apart the drawn joints of two frames are at most, the cut part's
 /// and its own left out.
 fn jump(
