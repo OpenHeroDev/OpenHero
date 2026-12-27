@@ -54,6 +54,11 @@ pub const COLOURS: [Colour; 12] = [
     ),
 ];
 
+/// The colour that is drawn with the game's gradient called `hue`.
+pub fn of_hue(hue: &str) -> Option<&'static Colour> {
+    COLOURS.iter().find(|c| c.hue.eq_ignore_ascii_case(hue))
+}
+
 pub fn find(id: &str) -> Option<&'static Colour> {
     COLOURS.iter().find(|c| c.id.eq_ignore_ascii_case(id))
 }

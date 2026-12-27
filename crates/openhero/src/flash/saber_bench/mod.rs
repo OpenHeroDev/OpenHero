@@ -19,6 +19,7 @@ use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec};
 use saber_parts::bench::{Act, Bench, Tab};
+use saber_parts::blade::{self, Colour};
 use saber_parts::catalog::{self, Catalog};
 use saber_parts::design::Design;
 use viewer_bodies::Body;
@@ -141,7 +142,8 @@ pub(crate) struct SaberBench {
     catalog: Arc<Catalog>,
     saved: Option<Design>,
     carried: Carried,
-    colour: [f32; 3],
+    /// The colour of the equipped saber's own crystal.
+    own: stage::Glow,
     /// The last save, or why it failed.
     said: Option<Result<&'static str, String>>,
     stage: stage::Stage,
@@ -151,20 +153,32 @@ pub(crate) struct SaberBench {
     drawn: u64,
 }
 
+fn picked_glow(c: &Colour) -> stage::Glow {
+    stage::Glow {
+        colour: c.glow,
+        dark: c.dark,
+    }
+}
+
+/// About how a saber's own blade looks, from the name of its gradient and its
+/// plain colour. The plain colour alone has no cyan, magenta or black.
+fn own_glow(hue: Option<&str>, plain: &str) -> Option<stage::Glow> {
+    use swtor_world::appearance::saber_colour_from_name as named;
+    let hue = hue.unwrap_or_default();
+    if let Some(colour) = blade::of_hue(hue) {
+        return Some(picked_glow(colour));
+    }
+    Some(stage::Glow {
+        colour: named(hue).or_else(|| named(plain))?,
+        dark: ["BLK_", "BLACK"].iter().any(|of| hue.starts_with(of)),
+    })
+}
+
 impl SaberBench {
     /// The blade to show: in the colour picked, else in the equipped saber's.
     fn glow(&self) -> Option<stage::Glow> {
         let bench = self.bench.as_ref().filter(|b| b.lit)?;
-        Some(bench.colour.map_or(
-            stage::Glow {
-                colour: self.colour,
-                dark: false,
-            },
-            |c| stage::Glow {
-                colour: c.glow,
-                dark: c.dark,
-            },
-        ))
+        Some(bench.colour.map_or(self.own, picked_glow))
     }
 
     /// Whether the hilt on the workbench differs from the one saved.
@@ -328,7 +342,7 @@ fn carried(
     blades: &Blades,
     parents: &Query<&'static ChildOf>,
     bodies: &Query<&'static Body>,
-) -> (Carried, [f32; 3]) {
+) -> (Carried, stage::Glow) {
     let main = viewer_bodies::driven::hand_of("mainhand");
     let mut carried = Carried::default();
     let mut colour = None;
@@ -340,10 +354,14 @@ fn carried(
             .find(|e| bodies.get(*e).is_ok_and(|b| b.0 == viewer::PLAYER));
         if body.is_some() && blade.hand == main && *of.get_or_insert(body) == body {
             carried.blades += 1;
-            colour = swtor_world::appearance::saber_colour_from_name(&blade.weapon_color);
+            colour = own_glow(blade.hue_name.as_deref(), &blade.weapon_color);
         }
     }
-    (carried, colour.unwrap_or([0.25, 0.45, 1.0]))
+    let blue = stage::Glow {
+        colour: [0.25, 0.45, 1.0],
+        dark: false,
+    };
+    (carried, colour.unwrap_or(blue))
 }
 
 /// Runs the window: opens and closes it, does what is pressed, and draws it
@@ -397,8 +415,8 @@ pub(super) fn update(
     let own = picked
         .then(viewer_bodies::custom_saber::own_colour)
         .flatten()
-        .and_then(|name| swtor_world::appearance::saber_colour_from_name(&name));
-    (state.carried, state.colour) = (carried, own.unwrap_or(colour));
+        .and_then(|(hue, plain)| own_glow(hue.as_deref(), &plain));
+    (state.carried, state.own) = (carried, own.unwrap_or(colour));
     let root = match state.root {
         Some(root) => root,
         None => {

@@ -63,7 +63,7 @@ pub(super) struct Wanted {
 }
 
 /// A lit blade's colour, and whether its middle is black.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct Glow {
     pub colour: [f32; 3],
     pub dark: bool,

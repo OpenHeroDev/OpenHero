@@ -58,12 +58,13 @@ pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
 }
 
 /// The colour the main hand's equipped saber gives its blade by itself, as
-/// [`crate::WeaponFxSpec::weapon_color`].
-static OWN_COLOUR: Mutex<Option<String>> = Mutex::new(None);
+/// [`crate::WeaponFxSpec`]'s `hue_name` and `weapon_color`.
+static OWN_COLOUR: Mutex<Option<(Option<String>, String)>> = Mutex::new(None);
 
 /// The colour of the blade in the player's main hand without the one picked
-/// for a built hilt. `None` when no hilt was fitted yet.
-pub fn own_colour() -> Option<String> {
+/// for a built hilt: its gradient's name, if it has one, and its plain colour.
+/// `None` when no hilt was fitted yet.
+pub fn own_colour() -> Option<(Option<String>, String)> {
     OWN_COLOUR.lock().ok()?.clone()
 }
 
@@ -81,10 +82,10 @@ pub(crate) fn refit_player(
     let filter = PLAYER_HILT_FILTER.lock().ok().and_then(|f| *f)?;
     let hilt = filter(off_hand)?;
     if !off_hand && let Ok(mut own) = OWN_COLOUR.lock() {
-        *own = part
-            .pieces
-            .iter()
-            .find_map(|p| Some(p.weapon_fx.as_ref()?.weapon_color.clone()));
+        *own = part.pieces.iter().find_map(|p| {
+            let fx = p.weapon_fx.as_ref()?;
+            Some((fx.hue_name.clone(), fx.weapon_color.clone()))
+        });
     }
     let at = std::time::Instant::now();
     let done = refit(part, &hilt, &catalog(install), meshes, materials, images);

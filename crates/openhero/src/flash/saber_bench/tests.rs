@@ -34,6 +34,23 @@ fn both_hands_get_the_hilt_unless_the_off_hand_has_its_own() {
 }
 
 #[test]
+fn a_crystals_own_colour_is_shown() {
+    for (hue, plain, like) in [
+        ("LTBLUE", "blue", "cyan"),
+        ("MAGENTA", "purple", "magenta"),
+        ("BLK_RED", "red", "black-red"),
+        ("RED", "red", "red"),
+    ] {
+        let like = picked_glow(blade::find(like).unwrap());
+        assert_eq!(own_glow(Some(hue), plain), Some(like), "{hue}");
+    }
+    // One the workbench does not offer has its plain colour.
+    let green = own_glow(Some("BLK_GREEN"), "green").unwrap();
+    assert!(green.dark);
+    assert_eq!(green.colour, own_glow(None, "green").unwrap().colour);
+}
+
+#[test]
 fn keys_and_gamepad_do_the_same() {
     use GamepadButton as B;
     use KeyCode as K;
@@ -97,7 +114,7 @@ fn the_players_own_main_hand_saber_is_the_one_carried() {
         .unwrap();
     assert_eq!(has.blades, 2);
     assert_eq!(
-        Some(colour),
+        Some(colour.colour),
         swtor_world::appearance::saber_colour_from_name("green")
     );
 }
@@ -156,7 +173,7 @@ fn saber_bench_pictures() {
     app.insert_resource(SaberBench {
         bench: Bench::with(&catalog, &hilt),
         catalog,
-        colour: [0.25, 0.45, 1.0],
+        own: own_glow(Some("BLUE"), "blue").unwrap(),
         carried: Carried { blades: 1 },
         ..default()
     })
