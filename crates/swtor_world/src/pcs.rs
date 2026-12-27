@@ -36,11 +36,12 @@ const BODY_CODES: [&str; 8] = ["bms", "bmn", "bma", "bmf", "bfs", "bfn", "bfa", 
 
 /// The order SWTOR's Customize page lists its sliders in, after the body
 /// type and the head: the slot types in the game's own order.
-pub const SLIDER_ORDER: [&str; 8] = [
+pub const SLIDER_ORDER: [&str; 9] = [
     "age",
     "complexion",
     "eyecolor",
     "facehair",
+    "beard",
     "facepaint",
     "hair",
     "haircolor",
@@ -49,7 +50,14 @@ pub const SLIDER_ORDER: [&str; 8] = [
 
 /// The slots that paint on, or set into, the head itself: an NPC's head
 /// takes none of them ([`Sliders::offered`]).
-const ON_THE_HEAD: [&str; 5] = ["age", "complexion", "eyecolor", "facehair", "facepaint"];
+const ON_THE_HEAD: [&str; 6] = [
+    "age",
+    "complexion",
+    "eyecolor",
+    "facehair",
+    "beard",
+    "facepaint",
+];
 
 /// A 64-bit FNV-1a hash: how a record names a body type (`BMN`).
 fn fnv1a(text: &str) -> u64 {
@@ -428,7 +436,9 @@ impl Draft {
                 continue;
             };
             let pick = self.picks.get(slot).copied().unwrap_or(0).min(last);
-            if let Some(c) = self.sliders.options.get(&offered[pick]) {
+            if let Some(c) = self.sliders.options.get(&offered[pick])
+                && (c.slot.model != 0 || !c.slot.attachments.is_empty())
+            {
                 slots.push(c.slot.clone());
             }
         }

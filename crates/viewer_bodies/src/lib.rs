@@ -600,6 +600,7 @@ pub fn is_head_part(slot: &str) -> bool {
         "head"
             | "face"
             | "facehair"
+            | "beard"
             | "cybernetics"
             | "hair"
             | "eyes"
@@ -917,6 +918,7 @@ fn dress_part_shapes(
     // tool reads them, so an NPC here wears the colours the look tool
     // previews.
     let is_hair_slot = part.slot == "hair"
+        || part.slot == "beard"
         || (part.slot == "facehair"
             && !part.mesh.to_ascii_lowercase().contains("cyber")
             && !part
@@ -2369,6 +2371,7 @@ impl AreaLook {
         let mut jobs: Vec<MaterialJob> = Vec::new();
         for part in &self.outfit.parts {
             let is_hair_slot = part.slot == "hair"
+                || part.slot == "beard"
                 || (part.slot == "facehair"
                     && !part.mesh.to_ascii_lowercase().contains("cyber")
                     && !part
@@ -2456,6 +2459,7 @@ impl<'a> LookSkins<'a> {
         let mut out = vec![];
         for part in &look.outfit.parts {
             let is_hair_slot = part.slot == "hair"
+                || part.slot == "beard"
                 || (part.slot == "facehair"
                     && !part.mesh.to_ascii_lowercase().contains("cyber")
                     && !part

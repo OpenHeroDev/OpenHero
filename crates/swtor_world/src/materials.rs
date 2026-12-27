@@ -1559,6 +1559,11 @@ impl Library {
             Alpha::Multiply
         } else if is_fx_alpha_blend {
             Alpha::Blend
+        } else if shader == ShaderKind::Skin {
+            // SkinB uses diffuse alpha as the rim-light mask rather than
+            // opacity; honouring AlphaMode=Test punches holes in faces such
+            // as the Bith mouth/eye region.
+            Alpha::Opaque
         } else {
             alpha(&look)
         };
@@ -3512,7 +3517,8 @@ mod tests {
         let mut saw_garment = false;
 
         for part in &outfit.parts {
-            let is_hair_slot = part.slot == "hair" || part.slot == "facehair";
+            let is_hair_slot =
+                part.slot == "hair" || part.slot == "facehair" || part.slot == "beard";
             let hair_dye = is_hair_slot.then(|| dyes.get("hair").copied()).flatten();
             let part_dye = if is_hair_slot {
                 None

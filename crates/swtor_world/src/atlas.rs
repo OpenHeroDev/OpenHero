@@ -1092,7 +1092,8 @@ mod tests {
             let Some(mat_path) = part.material.as_deref() else {
                 continue;
             };
-            let is_hair_slot = part.slot == "hair" || part.slot == "facehair";
+            let is_hair_slot =
+                part.slot == "hair" || part.slot == "facehair" || part.slot == "beard";
             let hair_dye = is_hair_slot.then(|| dyes.get("hair").copied()).flatten();
             let part_dye = if is_hair_slot {
                 None

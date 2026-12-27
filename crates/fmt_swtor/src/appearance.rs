@@ -696,7 +696,7 @@ pub struct Outfit {
 /// a character can wear implants and facial hair at once.
 pub fn index_folder(slot: &str) -> &str {
     match slot {
-        "cybernetics" => "facehair",
+        "cybernetics" | "beard" => "facehair",
         other => other,
     }
 }
@@ -723,7 +723,16 @@ pub fn outfit_from(appearance: &Appearance, indexes: &[Index]) -> Outfit {
             outfit.no_index.push(slot.slot.clone());
             continue;
         };
-        match part_from(slot, index, &appearance.body_type) {
+        let resolved = part_from(slot, index, &appearance.body_type).or_else(|why| {
+            if folder == "head"
+                && let Some(face_index) = indexes.iter().find(|index| index.slot() == "face")
+                && face_index.entry(slot.model).is_some()
+            {
+                return part_from(slot, face_index, &appearance.body_type);
+            }
+            Err(why)
+        });
+        match resolved {
             Ok(part) => outfit.parts.push(part),
             Err(why) => outfit.unresolved.push(format!("{}: {why}", slot.slot)),
         }
