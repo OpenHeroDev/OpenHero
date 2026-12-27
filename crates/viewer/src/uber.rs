@@ -628,6 +628,7 @@ pub fn pack_world_row3(
     rim_strength: f32,
     sky_refl_strength: f32,
     fog: SwtorFogParams,
+    room_light: SwtorRoomLightParams,
     is_custom: bool,
 ) {
     let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -675,7 +676,18 @@ pub fn pack_world_row3(
     pixels[p6] = to_u8(fog.sky_boost * 0.5);
     pixels[p6 + 1] = if fog.enabled { 255 } else { 0 };
     pixels[p6 + 2] = 0;
-    pixels[p6 + 3] = 255;
+    pixels[p6 + 3] = if room_light.use_room_dir { 255 } else { 0 };
+
+    // Texel 7: per-room primary light direction (`dir * 0.5 + 0.5`) and
+    // `sample_shadows` flag so indoor `Uber`/vegetation surfaces keep their
+    // own room directional light and disable sun shadow sampling when the room
+    // has `shadows == false`.
+    let light_dir = Vec3::from(room_light.light_dir).normalize_or(Vec3::Y);
+    let p7 = (3 * RAMP_WIDTH + 7) * 4;
+    pixels[p7] = to_u8(light_dir.x * 0.5 + 0.5);
+    pixels[p7 + 1] = to_u8(light_dir.y * 0.5 + 0.5);
+    pixels[p7 + 2] = to_u8(light_dir.z * 0.5 + 0.5);
+    pixels[p7 + 3] = if room_light.sample_shadows { 255 } else { 0 };
 }
 
 /// Builds the 64x4 RGBA8 2D lighting ramp curve buffer for [`SwtorRampTexture`].
@@ -798,6 +810,7 @@ pub fn default_ramp_image() -> Image {
         0.55,
         0.30,
         SwtorFogParams::default(),
+        SwtorRoomLightParams::default(),
         false,
     );
     make_ramp_image(pixels)
@@ -1301,5 +1314,31 @@ mod tests {
         assert!((uniform.css_ambient_color.x - 0.193).abs() < 1e-6);
         assert!((uniform.fog_distances.y - 1450.25).abs() < 1e-6);
         assert_eq!(uniform.shadow_override.x, 0.0);
+    }
+
+    #[test]
+    fn pack_world_row3_encodes_room_light_direction_and_shadow_flag() {
+        let mut pixels = vec![0u8; RAMP_WIDTH * RAMP_HEIGHT * 4];
+        pack_world_row3(
+            &mut pixels,
+            [1.0, 1.0, 1.0],
+            1.0,
+            0.55,
+            0.30,
+            SwtorFogParams::default(),
+            SwtorRoomLightParams {
+                light_dir: [0.0, 1.0, 0.0],
+                use_room_dir: true,
+                sample_shadows: false,
+            },
+            true,
+        );
+        let p6 = (3 * RAMP_WIDTH + 6) * 4;
+        let p7 = (3 * RAMP_WIDTH + 7) * 4;
+        assert_eq!(pixels[p6 + 3], 255, "use_room_dir flag must be set");
+        assert!((pixels[p7] as i32 - 128).abs() <= 1);
+        assert_eq!(pixels[p7 + 1], 255);
+        assert!((pixels[p7 + 2] as i32 - 128).abs() <= 1);
+        assert_eq!(pixels[p7 + 3], 0, "sample_shadows must be 0 for indoor room");
     }
 }

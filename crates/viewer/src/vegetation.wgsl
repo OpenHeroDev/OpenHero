@@ -23,18 +23,17 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_lighting::{
-    apply_swtor_vegetation_lighting_with_lamps,
-    swtor_is_fully_fogged,
+    apply_swtor_vegetation_lighting_with_lamps_and_fog,
     swtor_linear_to_srgb,
+    swtor_prepare_fog,
 }
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_SPEED_TREE,
-    swtor_eval_uber_local_light_one,
+    swtor_eval_diffuse_local_light_one,
     swtor_light_cell,
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
-    swtor_set_local_specular_aa,
 }
 #endif
 
@@ -134,10 +133,9 @@ fn fragment(
     ), pbr_input.world_position);
     let N_lit = normalize(pbr_input.N);
     let geom_N = normalize(pbr_input.world_normal);
-    let V_lit = normalize(pbr_input.V);
-    swtor_set_local_specular_aa(N_lit);
+    let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
     var lamps = vec3<f32>(0.0);
-    if !swtor_is_fully_fogged(pbr_input.world_position.xyz, ramp_texture) {
+    if !fog.fully_fogged {
         let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
         for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
             let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
@@ -147,20 +145,21 @@ fn fragment(
             if !near.reaches {
                 continue;
             }
-            lamps = lamps + swtor_eval_uber_local_light_one(
-                pbr_input, N_lit, geom_N, V_lit, diffuse_srgb, vec4<f32>(0.0), view_z,
-                63.0, true, SWTOR_SURFACE_SPEED_TREE,
+            lamps = lamps + swtor_eval_diffuse_local_light_one(
+                pbr_input, N_lit, geom_N, diffuse_srgb, view_z,
+                true, SWTOR_SURFACE_SPEED_TREE,
                 swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
                 swtor_falloff_ramp_texture, ramp_sampler,
             );
         }
     }
-    out.color = apply_swtor_vegetation_lighting_with_lamps(
+    out.color = apply_swtor_vegetation_lighting_with_lamps_and_fog(
         pbr_input,
         ramp_texture,
         ramp_sampler,
         veg_ext.translucency,
         lamps,
+        fog,
     );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

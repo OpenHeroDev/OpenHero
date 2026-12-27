@@ -2812,6 +2812,25 @@ pub fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
 }
 
 /// Opens the area picker, or starts loading what the run asked for.
+/// Maximum Euclidean distance from `anchor` to the 8 corners of `bounds`.
+pub(crate) fn sky_box_corner_extent(anchor: Vec3, min: [f32; 3], max: [f32; 3]) -> f32 {
+    let dx = (min[0] - anchor.x).abs().max((max[0] - anchor.x).abs());
+    let dy = (min[1] - anchor.y).abs().max((max[1] - anchor.y).abs());
+    let dz = (min[2] - anchor.z).abs().max((max[2] - anchor.z).abs());
+    Vec3::new(dx, dy, dz).length()
+}
+
+/// Uniform scale factor that places a skyscene of radius `extent` at
+/// [`SKY_DEPTH`], scaling down when `extent > SKY_DEPTH` so outer shells do not
+/// clip past the 10,000 m far plane.
+pub(crate) fn compute_sky_scale(extent: f32) -> f32 {
+    if extent > 1.0 {
+        (SKY_DEPTH / extent).clamp(1e-3, SKY_DEPTH)
+    } else {
+        1.0
+    }
+}
+
 /// How far out a skyscene part is drawn, in metres: behind every area's
 /// geometry, and inside the 10,000 m far plane with room for a dome's own
 /// size.
@@ -4441,14 +4460,13 @@ pub fn show_area(
                 let placement = &placed[part.placement];
                 let lower = placement.room.to_ascii_lowercase();
                 if let Some(&anchor) = sky_anchors.get(&lower) {
-                    let raw_offset = Vec3::from(placement.position) - anchor;
-                    let part_extent = raw_offset.length().max(
-                        Vec3::from(part.bounds.max).distance(Vec3::from(part.bounds.min)) * 0.5,
-                    );
+                    let part_extent =
+                        sky_box_corner_extent(anchor, part.bounds.min, part.bounds.max);
                     let entry = sky_extents.entry(lower).or_insert(0.0);
                     *entry = entry.max(part_extent);
                 }
             }
+            const SKY_FX_RADIUS_MARGIN_M: f32 = 5.0;
             let sky_fx_by_room: Vec<(String, Vec3, Vec<swtor_world::lighting::PlacedEffect>)> =
                 if let Some(parsed) = parsed_area.as_deref()
                     && parsed.0.area_id == id
@@ -4464,7 +4482,9 @@ pub fn show_area(
                             let entry = sky_extents.entry(room_lower.clone()).or_insert(0.0);
                             for fx in &fxs {
                                 let raw_offset = Vec3::from(fx.position) - anchor;
-                                *entry = entry.max(raw_offset.length());
+                                let fx_margin = Vec3::from(fx.scale).abs().max_element().max(1.0)
+                                    * SKY_FX_RADIUS_MARGIN_M;
+                                *entry = entry.max(raw_offset.length() + fx_margin);
                             }
                             Some((room_lower.clone(), anchor, fxs))
                         })
@@ -4474,14 +4494,7 @@ pub fn show_area(
                 };
             let sky_scales: std::collections::HashMap<String, f32> = sky_extents
                 .into_iter()
-                .map(|(room, extent)| {
-                    let scale = if extent > 1.0 {
-                        (SKY_DEPTH / extent).clamp(1.0, SKY_DEPTH)
-                    } else {
-                        1.0
-                    };
-                    (room, scale)
-                })
+                .map(|(room, extent)| (room, compute_sky_scale(extent)))
                 .collect();
             for (room_lower, anchor, fxs) in sky_fx_by_room {
                 let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
@@ -10301,5 +10314,24 @@ mod med_center_tests {
             skin_b.id(),
             "cached room transition A -> B must restore skin_b directly"
         );
+    }
+
+    #[test]
+    fn sky_extent_uses_farthest_box_corner_and_scales_down_oversized_domes() {
+        let anchor = bevy::prelude::Vec3::ZERO;
+        // Off-center box from [40, 0, 0] to [80, 30, 0]: farthest corner is (80, 30, 0).
+        let extent = super::sky_box_corner_extent(anchor, [40.0, 0.0, 0.0], [80.0, 30.0, 0.0]);
+        let expected = bevy::prelude::Vec3::new(80.0, 30.0, 0.0).length();
+        assert!((extent - expected).abs() < 1e-4);
+
+        // Oversized skybox authored beyond SKY_DEPTH (7000 m) must scale down below 1.0
+        // so it stays inside the 10,000 m far clip plane.
+        let down_scale = super::compute_sky_scale(14_000.0);
+        assert!((down_scale - 0.5).abs() < 1e-4);
+        assert!(down_scale * 14_000.0 <= super::SKY_DEPTH + 1e-2);
+
+        // Smaller authored skybox scales up to SKY_DEPTH.
+        let up_scale = super::compute_sky_scale(100.0);
+        assert!((up_scale - 70.0).abs() < 1e-4);
     }
 }

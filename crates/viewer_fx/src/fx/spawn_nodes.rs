@@ -522,7 +522,7 @@ pub(super) fn spawn_model_node(
     let root = commands
         .spawn((
             tf,
-            Visibility::Visible,
+            Visibility::Inherited,
             FxNode,
             FxTimedMesh {
                 age: 0.0,

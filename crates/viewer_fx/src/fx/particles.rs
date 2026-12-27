@@ -49,6 +49,11 @@ pub struct FxPointLight {
     pub(super) duration: f32,
     pub(super) base_intensity: f32,
     pub(super) base_swtor_intensity: f32,
+    pub(super) zero_intensity_curve: bool,
+    /// Lower values take priority when the active FX light cap is reached
+    /// (`0` for character/combat-attached lights such as lightsabers, `1` for
+    /// ambient world FX lights).
+    pub(super) priority: u8,
     pub(super) intensity_curve: Curve<f32>,
     pub(super) color_curve: Curve<[f32; 4]>,
     pub(super) fade_in: Option<Curve<f32>>,

@@ -72,9 +72,15 @@ pub struct SkydomeMesh;
 
 /// Marks a skyscene `.fxp` root entity whose spawned FX children should
 /// inherit its visibility (controlled by `sync_skyscene`) and render unlit
-/// without distance fog via [`SkydomeMesh`].
+/// without distance fog while keeping their live `StandardMaterial` intact
+/// for `FxTimedMesh` animation.
 #[derive(Component, Clone, Copy, Default)]
 pub struct SkysceneFxRoot;
+
+/// Marker placed on [`SkysceneFxRoot`] mesh children once their live
+/// `StandardMaterial` has been configured as unlit and fog-free.
+#[derive(Component, Clone, Copy, Default)]
+struct SkysceneFxPrepared;
 
 #[derive(Resource, Default)]
 struct UpgradedSkydomes(HashMap<AssetId<StandardMaterial>, Handle<SkydomeMaterial>>);
@@ -130,7 +136,11 @@ fn prepare_skyscene_fx_children(
     roots: Query<&Children, With<SkysceneFxRoot>>,
     children_q: Query<&Children>,
     mut vis_q: Query<&mut Visibility>,
-    mat_q: Query<(), (With<MeshMaterial3d<StandardMaterial>>, Without<SkydomeMesh>)>,
+    mat_q: Query<
+        &MeshMaterial3d<StandardMaterial>,
+        (Without<SkysceneFxPrepared>, Without<SkydomeMesh>),
+    >,
+    mut standard: ResMut<Assets<StandardMaterial>>,
 ) {
     let mut stack = Vec::new();
     for children in &roots {
@@ -142,10 +152,20 @@ fn prepare_skyscene_fx_children(
         {
             *vis = Visibility::Inherited;
         }
-        if mat_q.contains(entity) {
-            commands
-                .entity(entity)
-                .try_insert((SkydomeMesh, NotShadowCaster, bevy::light::NotShadowReceiver));
+        if let Ok(mat_handle) = mat_q.get(entity) {
+            if let Some(mut mat) = standard.get_mut(&mat_handle.0) {
+                if mat.fog_enabled {
+                    mat.fog_enabled = false;
+                }
+                if !mat.unlit {
+                    mat.unlit = true;
+                }
+            }
+            commands.entity(entity).try_insert((
+                SkysceneFxPrepared,
+                NotShadowCaster,
+                bevy::light::NotShadowReceiver,
+            ));
         }
         if let Ok(children) = children_q.get(entity) {
             stack.extend(children.iter());
@@ -226,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn skyscene_fx_root_propagates_inherited_visibility_and_skydome_mesh() {
+    fn skyscene_fx_root_propagates_inherited_visibility_and_keeps_live_standard_material() {
         let mut app = App::new();
         app.add_systems(Update, prepare_skyscene_fx_children);
 
@@ -236,7 +256,7 @@ mod tests {
 
         let child = app
             .world_mut()
-            .spawn((Visibility::Visible, MeshMaterial3d(mat)))
+            .spawn((Visibility::Visible, MeshMaterial3d(mat.clone())))
             .id();
         let root = app
             .world_mut()
@@ -254,6 +274,17 @@ mod tests {
             *app.world().entity(child).get::<Visibility>().unwrap(),
             Visibility::Inherited
         );
-        assert!(app.world().entity(child).contains::<SkydomeMesh>());
+        assert!(
+            !app.world().entity(child).contains::<SkydomeMesh>(),
+            "skyscene FX children must stay on their live StandardMaterial for FxTimedMesh updates"
+        );
+        assert!(app.world().entity(child).contains::<SkysceneFxPrepared>());
+        let live = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&mat)
+            .unwrap();
+        assert!(!live.fog_enabled);
+        assert!(live.unlit);
     }
 }

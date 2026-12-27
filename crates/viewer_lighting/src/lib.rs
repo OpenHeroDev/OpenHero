@@ -472,6 +472,7 @@ pub fn build_zone_ramp_pixels(
         colors_start_m: (lighting.fog_colors_start * 10.0).clamp(0.0, 512.0),
         colors_end_m: (lighting.fog_colors_end * 10.0).clamp(1.0, 1024.0),
     };
+    let (light_dir, sample_shadows) = primary_light_dir_and_shadows(lighting);
     viewer::uber::pack_world_row3(
         &mut pixels,
         [1.0, 1.0, 1.0],
@@ -479,6 +480,11 @@ pub fn build_zone_ramp_pixels(
         rim,
         sky_refl,
         fog,
+        viewer::uber::SwtorRoomLightParams {
+            light_dir: light_dir.to_array(),
+            use_room_dir: true,
+            sample_shadows,
+        },
         true,
     );
     pixels
@@ -905,6 +911,7 @@ pub fn sync_swtor_ramp(
                 0.55,
                 0.30,
                 viewer::uber::SwtorFogParams::default(),
+                viewer::uber::SwtorRoomLightParams::default(),
                 false,
             );
             sync_state.target_pixels = studio_pixels;

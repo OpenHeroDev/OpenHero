@@ -213,6 +213,7 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::grass::GrassField,
     );
     world.insert_resource(viewer::Walk::default());
+    world.insert_resource(viewer_lighting::FloorRooms::default());
     world.insert_resource(crate::uploads::StagedUploads::default());
     world.insert_resource(crate::pop::SimPopArea::default());
     world.insert_resource(crate::area_stream::PendingPropMaterials::default());

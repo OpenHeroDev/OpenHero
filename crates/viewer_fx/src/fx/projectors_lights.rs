@@ -711,7 +711,7 @@ pub(super) fn spawn_projector_node(
                 Transform::from_translation(vert_pos)
                     .with_rotation(vert_rot)
                     .with_scale(base_scale),
-                Visibility::Visible,
+                Visibility::Inherited,
                 NotShadowCaster,
                 FxNode,
                 FxTimedMesh {
@@ -875,7 +875,7 @@ pub(super) fn spawn_projector_node(
                 Mesh3d(ground_mesh),
                 MeshMaterial3d(mat1.clone()),
                 l1_tf,
-                Visibility::Visible,
+                Visibility::Inherited,
                 NotShadowCaster,
                 FxNode,
                 FxTimedMesh {
@@ -1378,13 +1378,19 @@ pub(super) fn spawn_light_node(
     let sampled_intensity = l.intensity.sample_at(0.0, l.duration).max(0.0);
     // Some authored FX lights (such as `lightsaber_light` in `all_lightsaber_dynamic`)
     // author `_fxIntensity = 0` with `_fxHowToStart = FADEIN` and `_fxFadeIn` ramping
-    // `0 -> 1`. Treat zero-intensity `fade_in` lights as targeting `1.0` so `fade_in`
-    // brings the light up instead of multiplying `0.0 * fade_in == 0.0`.
-    let raw_intensity = if sampled_intensity <= 1e-4 && l.fade_in.is_some() {
+    // `0 -> 1`. Detect an all-zero intensity curve once at spawn so `fade_in` brings
+    // the light up to `1.0` without distorting non-constant curves that start at `0.0`.
+    let zero_intensity_curve = l.intensity.keys.is_empty()
+        || l.intensity.keys.iter().all(|k| k.value <= 1e-4);
+    let raw_intensity = if zero_intensity_curve && l.fade_in.is_some() {
         1.0
     } else {
         sampled_intensity
     };
+    let is_character_attached = inst.target_entity.is_some()
+        || inst.caster.0 != 0
+        || inst.owner_caster.0 != 0;
+    let priority = if is_character_attached { 0 } else { 1 };
     let init_mult = l
         .fade_in
         .as_ref()
@@ -1420,6 +1426,8 @@ pub(super) fn spawn_light_node(
         },
         base_intensity: base_lumens,
         base_swtor_intensity: raw_intensity,
+        zero_intensity_curve,
+        priority,
         intensity_curve: l.intensity.clone(),
         color_curve: l.color.clone(),
         fade_in: l.fade_in.clone(),

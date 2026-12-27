@@ -1353,68 +1353,80 @@ pub fn room_mesh_bounds_from_parts(
             .push((b.min, b.max));
     }
     let mut out = std::collections::HashMap::with_capacity(by_room.len());
-    let mut values: Vec<f32> = Vec::new();
     for (room, boxes) in by_room {
-        if boxes.is_empty() {
-            continue;
+        if let Some(bounds) = room_bounds_from_boxes(&boxes) {
+            out.insert(room, bounds);
         }
-        let mut min = [f32::INFINITY; 3];
-        let mut max = [f32::NEG_INFINITY; 3];
-        if boxes.len() < 4 {
-            for (lo, hi) in &boxes {
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(lo[axis]);
-                    max[axis] = max[axis].max(hi[axis]);
-                }
+    }
+    out
+}
+
+fn room_bounds_from_boxes(boxes: &[([f32; 3], [f32; 3])]) -> Option<([f32; 3], [f32; 3])> {
+    if boxes.is_empty() {
+        return None;
+    }
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    if boxes.len() < 4 {
+        for (lo, hi) in boxes {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(lo[axis]);
+                max[axis] = max[axis].max(hi[axis]);
             }
-            out.insert(room, (min, max));
-            continue;
         }
-        let mut fence_lo = [0.0f32; 3];
-        let mut fence_hi = [0.0f32; 3];
-        for axis in 0..3 {
-            values.clear();
-            values.extend(boxes.iter().map(|(lo, hi)| 0.5 * (lo[axis] + hi[axis])));
-            let last = values.len() - 1;
-            let q1_idx = (last as f32 * 0.25).round() as usize;
-            let q3_idx = (last as f32 * 0.75).round() as usize;
-            let (_, &mut q1, right) = values.select_nth_unstable_by(q1_idx, f32::total_cmp);
-            let q3 = if q3_idx == q1_idx {
-                q1
-            } else {
-                *right
-                    .select_nth_unstable_by(q3_idx - q1_idx - 1, f32::total_cmp)
-                    .1
-            };
-            let margin = (q3 - q1).max(10.0) * 1.5;
-            fence_lo[axis] = q1 - margin;
-            fence_hi[axis] = q3 + margin;
-        }
-        let mut any = false;
-        for (lo, hi) in &boxes {
-            let inside = (0..3).all(|a| {
+        return Some((min, max));
+    }
+    let mut values: Vec<f32> = Vec::with_capacity(boxes.len());
+    let mut fence_lo = [0.0f32; 3];
+    let mut fence_hi = [0.0f32; 3];
+    for axis in 0..3 {
+        values.clear();
+        values.extend(boxes.iter().map(|(lo, hi)| 0.5 * (lo[axis] + hi[axis])));
+        let last = values.len() - 1;
+        let q1_idx = (last as f32 * 0.25).round() as usize;
+        let q3_idx = (last as f32 * 0.75).round() as usize;
+        let (_, &mut q1, right) = values.select_nth_unstable_by(q1_idx, f32::total_cmp);
+        let q3 = if q3_idx == q1_idx {
+            q1
+        } else {
+            *right
+                .select_nth_unstable_by(q3_idx - q1_idx - 1, f32::total_cmp)
+                .1
+        };
+        let margin = (q3 - q1).max(10.0) * 1.5;
+        fence_lo[axis] = q1 - margin;
+        fence_hi[axis] = q3 + margin;
+    }
+    const LARGE_SHELL_DIAGONAL_M: f32 = 15.0;
+    let mut any = false;
+    for (lo, hi) in boxes {
+        let dx = hi[0] - lo[0];
+        let dy = hi[1] - lo[1];
+        let dz = hi[2] - lo[2];
+        let is_large_shell =
+            dx * dx + dy * dy + dz * dz > LARGE_SHELL_DIAGONAL_M * LARGE_SHELL_DIAGONAL_M;
+        let inside = is_large_shell
+            || (0..3).all(|a| {
                 let c = 0.5 * (lo[a] + hi[a]);
                 c >= fence_lo[a] && c <= fence_hi[a]
             });
-            if inside {
-                any = true;
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(lo[axis]);
-                    max[axis] = max[axis].max(hi[axis]);
-                }
+        if inside {
+            any = true;
+            for axis in 0..3 {
+                min[axis] = min[axis].min(lo[axis]);
+                max[axis] = max[axis].max(hi[axis]);
             }
         }
-        if !any {
-            for (lo, hi) in &boxes {
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(lo[axis]);
-                    max[axis] = max[axis].max(hi[axis]);
-                }
-            }
-        }
-        out.insert(room, (min, max));
     }
-    out
+    if !any {
+        for (lo, hi) in boxes {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(lo[axis]);
+                max[axis] = max[axis].max(hi[axis]);
+            }
+        }
+    }
+    Some((min, max))
 }
 
 /// Refines room zone bounding boxes using actual world-space mesh bounds per
@@ -1602,8 +1614,10 @@ impl RoomTracker {
             if !floor_z.lighting.outdoor {
                 match self.current_zone {
                     None => {
-                        self.current_zone = Some(floor_idx);
-                        return Some(floor_idx);
+                        if floor_z.distance(pos) <= INDOOR_DOORWAY_MARGIN_M {
+                            self.current_zone = Some(floor_idx);
+                            return Some(floor_idx);
+                        }
                     }
                     Some(cur_idx) if cur_idx == floor_idx => {
                         return Some(cur_idx);
@@ -1618,9 +1632,14 @@ impl RoomTracker {
                             rooms_joined(&cur_lower, cur_is_outdoor_fallback, &floor_lower);
                         let accept = if cur_z.lighting.outdoor {
                             // Walking from outdoors onto an indoor floor (e.g.
-                            // cave mouth or tomb floor): accept unless a portal
+                            // cave mouth or tomb floor): accept when within
+                            // doorway reach of the room, unless a portal
                             // connects them and we haven't stepped inside yet.
-                            !joined || floor_z.depth(pos) >= ROOM_SWITCH_MARGIN_M
+                            if joined {
+                                floor_z.depth(pos) >= ROOM_SWITCH_MARGIN_M
+                            } else {
+                                floor_z.distance(pos) <= INDOOR_DOORWAY_MARGIN_M
+                            }
                         } else if !joined {
                             // Two indoor rooms not linked by a portal (stacked
                             // cave or missing portal): accept immediately when
@@ -3845,6 +3864,66 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn room_tracker_rejects_distant_indoor_floor_on_initial_lookup() {
+        let mut indoor = Lighting::of(&Profile::read("room", SHIP).unwrap());
+        indoor.outdoor = false;
+        let mut outdoor_light = indoor.clone();
+        outdoor_light.outdoor = true;
+
+        let zones = vec![
+            RoomZone {
+                room: "Area".into(),
+                min: [-100.0, -10.0, -100.0],
+                max: [100.0, 100.0, 100.0],
+                lighting: outdoor_light,
+            },
+            RoomZone {
+                room: "basement".into(),
+                min: [-10.0, 0.0, -10.0],
+                max: [10.0, 5.0, 10.0],
+                lighting: indoor,
+            },
+        ];
+        let outdoor_set = std::collections::HashSet::from(["area".to_string()]);
+        let indoor_set = std::collections::HashSet::from(["basement".to_string()]);
+
+        let mut tracker = RoomTracker::default();
+        // Standing on an outdoor bridge 15 m above the basement roof (y = 20).
+        // Even if the downward ray hits the basement floor, RoomTracker must not
+        // classify the bridge as the basement when current_zone is None.
+        let picked = tracker.update(
+            &zones,
+            |z| z,
+            &[],
+            &outdoor_set,
+            &indoor_set,
+            [0.0, 20.0, 0.0],
+            Some("basement"),
+            true,
+        );
+        assert_eq!(picked, Some(0));
+    }
+
+    #[test]
+    fn room_bounds_from_boxes_keeps_large_shell_outside_prop_iqr() {
+        let boxes = vec![
+            ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            ([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]),
+            ([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]),
+            ([3.0, 0.0, 0.0], [4.0, 1.0, 1.0]),
+            ([4.0, 0.0, 0.0], [5.0, 1.0, 1.0]),
+            // Stray tiny outlier prop far away: should still be filtered out.
+            ([120.0, 0.0, 0.0], [121.0, 1.0, 1.0]),
+            // Large hangar shell mesh centered at x = 40 (outside IQR fence): must be kept.
+            ([20.0, 0.0, -10.0], [60.0, 12.0, 10.0]),
+        ];
+        let (min, max) = room_bounds_from_boxes(&boxes).expect("bounds");
+        assert_eq!(min[0], 0.0);
+        assert_eq!(max[0], 60.0, "large shell mesh must not be dropped by IQR filter");
+        assert!(max[0] < 100.0, "small far outlier prop must still be filtered");
     }
 
     #[test]

@@ -16,17 +16,22 @@ struct PendingLightUpdate {
     color: Color,
 }
 
-/// Returns the set of entities allowed to cast light this frame, keeping at most
-/// `max_active` nearest lights to the camera.
+/// Returns the set of entities allowed to cast light this frame, prioritizing
+/// lower priority tier values (character/combat lights before ambient FX) and
+/// then nearest distance to the camera.
 fn select_nearest_fx_lights(
-    candidates: &mut Vec<(Entity, f32)>,
+    candidates: &mut Vec<(Entity, u8, f32)>,
     max_active: usize,
 ) -> std::collections::HashSet<Entity> {
     if candidates.len() > max_active {
-        candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        candidates.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
         candidates.truncate(max_active);
     }
-    candidates.iter().map(|(e, _)| *e).collect()
+    candidates.iter().map(|(e, _, _)| *e).collect()
 }
 
 /// Advances timed meshes, point lights and lightning beams.
@@ -73,8 +78,8 @@ pub fn step_fx(
         if tm.age < tm.delay {
             continue;
         }
-        if *vis != Visibility::Visible {
-            *vis = Visibility::Visible;
+        if *vis == Visibility::Hidden {
+            *vis = Visibility::Inherited;
         }
         let elapsed = tm.age - tm.delay;
         if tm.stopping {
@@ -238,7 +243,7 @@ pub fn step_fx(
     }
 
     let mut pending_lights: Vec<PendingLightUpdate> = Vec::new();
-    let mut active_candidates: Vec<(Entity, f32)> = Vec::new();
+    let mut active_candidates: Vec<(Entity, u8, f32)> = Vec::new();
 
     for (entity, mut l, _, _, _, gtf) in &mut lights {
         l.age += dt;
@@ -284,8 +289,7 @@ pub fn step_fx(
             }
         }
         let curve_intensity = l.intensity_curve.sample_at(elapsed, l.duration).max(0.0);
-        let use_base = l.intensity_curve.keys.is_empty()
-            || (curve_intensity <= 1e-4 && l.fade_in.is_some() && l.base_swtor_intensity > 1e-4);
+        let use_base = l.zero_intensity_curve && l.base_swtor_intensity > 1e-4;
         let curve_lumens = crate::fx_eval::fx_light_lumens(curve_intensity);
         let base_lumens = if use_base {
             l.base_intensity
@@ -312,7 +316,7 @@ pub fn step_fx(
             _ => (0.0, None),
         };
         if next_swtor_intensity > 1e-4 {
-            active_candidates.push((entity, dist_sq));
+            active_candidates.push((entity, l.priority, dist_sq));
         }
         pending_lights.push(PendingLightUpdate {
             entity,
@@ -435,7 +439,7 @@ mod tests {
         for d in [15.0f32, 2.0, 9.0, 1.0, 25.0, 4.0] {
             let e = world.spawn_empty().id();
             entities.push((e, d));
-            candidates.push((e, d * d));
+            candidates.push((e, 1u8, d * d));
         }
         let kept = select_nearest_fx_lights(&mut candidates, 3);
         assert_eq!(kept.len(), 3);
@@ -444,5 +448,23 @@ mod tests {
         assert!(kept.contains(&entities[5].0)); // d=4.0
         assert!(!kept.contains(&entities[0].0)); // d=15.0
         assert!(!kept.contains(&entities[4].0)); // d=25.0
+    }
+
+    #[test]
+    fn select_nearest_fx_lights_prioritizes_character_lights_over_ambient() {
+        let mut world = World::new();
+        let saber = world.spawn_empty().id();
+        let ambient_near = world.spawn_empty().id();
+        let ambient_mid = world.spawn_empty().id();
+        let mut candidates = vec![
+            (ambient_near, 1u8, 1.0),
+            (ambient_mid, 1u8, 4.0),
+            (saber, 0u8, 25.0),
+        ];
+        let kept = select_nearest_fx_lights(&mut candidates, 2);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&saber));
+        assert!(kept.contains(&ambient_near));
+        assert!(!kept.contains(&ambient_mid));
     }
 }
