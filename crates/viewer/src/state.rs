@@ -411,11 +411,12 @@ impl Walk {
     }
 
     /// Moves the area's lifts and platforms on by `dt` seconds, with every
-    /// capsule that stands on one. Returns the units, other than the player,
-    /// that were carried, and whether the player was.
-    pub fn advance_platforms(&mut self, dt: f32) -> (bool, Vec<EntityId>) {
+    /// capsule that stands on one. Populates `carried` with the units, other
+    /// than the player, that were carried, and returns whether the player was.
+    pub fn advance_platforms(&mut self, dt: f32, carried: &mut Vec<EntityId>) -> bool {
+        carried.clear();
         if !self.collision.has_platforms() {
-            return (false, Vec::new());
+            return false;
         }
         let was: f64 = self.collision.platform_secs();
         let now: f64 = was + f64::from(dt.max(0.0));
@@ -430,14 +431,13 @@ impl Walk {
             moved
         };
         let player: bool = carry(&mut self.motion);
-        let mut carried: Vec<EntityId> = Vec::new();
         for (id, foe) in self.foes.iter_mut() {
             if carry(&mut foe.motion) {
                 carried.push(*id);
             }
         }
         self.collision.set_platform_secs(now);
-        (player, carried)
+        player
     }
 
     pub fn jump(&mut self) {

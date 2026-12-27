@@ -139,13 +139,13 @@ fn swtor_read_diffuse_tint(ramp_tex: SwtorTexture) -> vec3<f32> {
 /// `texel (7, 3)` = `(dir * 0.5 + 0.5, sample_shadows)`).
 fn swtor_resolve_world_room_light(
     ramp_tex: SwtorTexture,
+    use_room_dir: f32,
     fallback_dir: vec3<f32>,
     global_casts_shadows: bool,
 ) -> vec4<f32> {
-    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
     var sample_shadows = select(0.0, 1.0, global_casts_shadows);
     var dir = fallback_dir;
-    if t6.w > 0.5 {
+    if use_room_dir > 0.5 {
         let t7 = tex_load(ramp_tex, vec2<i32>(7, 3));
         if t7.w > 0.5 {
             sample_shadows = select(0.0, 1.0, global_casts_shadows);
@@ -871,8 +871,20 @@ fn apply_swtor_uber_lighting(
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
 ) -> vec4<f32> {
+    let N = normalize(in.N);
+    let V = normalize(in.V);
+    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
+    let gloss = swtor_extract_gloss_srgb(in, diffuse_srgb);
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), in.world_position);
+    let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_uber_lighting(
         in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, true, vec3<f32>(0.0),
+        fog, N, V, diffuse_srgb, gloss, view_z,
     );
 }
 
@@ -886,12 +898,46 @@ fn apply_swtor_uber_lighting_with_lamps(
     apply_contrast_gamma: bool,
     local_srgb: vec3<f32>,
 ) -> vec4<f32> {
+    let N = normalize(in.N);
+    let V = normalize(in.V);
+    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
+    let gloss = swtor_extract_gloss_srgb(in, diffuse_srgb);
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), in.world_position);
+    let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_uber_lighting(
         in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, false, local_srgb,
+        fog, N, V, diffuse_srgb, gloss, view_z,
     );
 }
 
-/// The two above: the local lamps are worked out here when `clustered_lamps`,
+/// [`apply_swtor_uber_lighting_with_lamps`] reusing fog parameters and
+/// surface inputs already prepared by the caller.
+fn apply_swtor_uber_lighting_with_lamps_and_fog(
+    in: PbrInput,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
+    spec_power_scale: f32,
+    apply_contrast_gamma: bool,
+    local_srgb: vec3<f32>,
+    fog: SwtorPreparedFog,
+    N: vec3<f32>,
+    V: vec3<f32>,
+    diffuse_srgb: vec3<f32>,
+    gloss: vec4<f32>,
+    view_z: f32,
+) -> vec4<f32> {
+    return swtor_uber_lighting(
+        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, false, local_srgb,
+        fog, N, V, diffuse_srgb, gloss, view_z,
+    );
+}
+
+/// The three above: the local lamps are worked out here when `clustered_lamps`,
 /// and are `lamps_srgb` otherwise.
 fn swtor_uber_lighting(
     in: PbrInput,
@@ -901,46 +947,29 @@ fn swtor_uber_lighting(
     apply_contrast_gamma: bool,
     clustered_lamps: bool,
     lamps_srgb: vec3<f32>,
+    fog: SwtorPreparedFog,
+    N: vec3<f32>,
+    V: vec3<f32>,
+    diffuse_srgb: vec3<f32>,
+    gloss: vec4<f32>,
+    view_z: f32,
 ) -> vec4<f32> {
-    let N = normalize(in.N);
-    let V = normalize(in.V);
     let max_spec_power = swtor_specular_aa_max_power(N);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let gloss = swtor_extract_gloss_srgb(in, diffuse_srgb);
 
     // Cache row-3 ramp loads once per fragment.
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
-    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
+    let t2 = fog.t2;
+    let t3 = fog.t3;
+    let t4 = fog.t4;
+    let t5 = fog.t5;
+    let t6 = fog.t6;
     let quality_tier = select(1u, select(0u, 2u, t6.z > 0.75), t6.z > 0.1);
     let rim_scale = select(1.0, room_params.x, room_params.w > 0.5);
     let sky_refl_scale = select(0.35, room_params.y, room_params.w > 0.5);
-
-    var t2 = vec4<f32>(0.0);
-    var t3 = vec4<f32>(0.0);
-    var t4 = vec4<f32>(0.0);
-    var t5 = vec4<f32>(0.0);
-    var fog_cached = false;
-    var fog_val = vec4<f32>(0.0);
-    var fully_fogged = false;
-    if t6.y >= 0.5 {
-        t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
-        t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
-        t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
-        t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
-        if t4.w >= 0.999 {
-            fog_val = swtor_eval_fog(in.world_position.xyz, t2, t3, t4, t5, t6);
-            fog_cached = true;
-            fully_fogged = fog_val.w >= 0.999;
-        }
-    }
-
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
+    let fog_cached = fog.fog_cached;
+    var fog_val = fog.fog_val;
+    let fully_fogged = fog.fully_fogged;
 
     let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
     let n_dir = view_bindings::lights.n_directional_lights;
@@ -954,7 +983,7 @@ fn swtor_uber_lighting(
             let global_casts_shadows =
                 ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
             let room_light =
-                swtor_resolve_world_room_light(ramp_tex, global_dir, global_casts_shadows);
+                swtor_resolve_world_room_light(ramp_tex, t6.w, global_dir, global_casts_shadows);
             let L = room_light.xyz;
             let ndotl = dot(N, L);
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
@@ -1059,9 +1088,18 @@ fn apply_swtor_vegetation_lighting(
     ramp_samp: SwtorSampler,
     translucency: f32,
 ) -> vec4<f32> {
+    let N = normalize(in.N);
+    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), in.world_position);
     let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_vegetation_lighting(
         in, ramp_tex, ramp_samp, translucency, true, vec3<f32>(0.0), fog,
+        N, diffuse_srgb, view_z,
     );
 }
 
@@ -1074,14 +1112,23 @@ fn apply_swtor_vegetation_lighting_with_lamps(
     translucency: f32,
     local_srgb: vec3<f32>,
 ) -> vec4<f32> {
+    let N = normalize(in.N);
+    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), in.world_position);
     let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_vegetation_lighting(
         in, ramp_tex, ramp_samp, translucency, false, local_srgb, fog,
+        N, diffuse_srgb, view_z,
     );
 }
 
-/// [`apply_swtor_vegetation_lighting_with_lamps`] reusing fog parameters
-/// already loaded via [`swtor_prepare_fog`].
+/// [`apply_swtor_vegetation_lighting_with_lamps`] reusing fog parameters and
+/// surface inputs already prepared by the caller.
 fn apply_swtor_vegetation_lighting_with_lamps_and_fog(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -1089,9 +1136,13 @@ fn apply_swtor_vegetation_lighting_with_lamps_and_fog(
     translucency: f32,
     local_srgb: vec3<f32>,
     fog: SwtorPreparedFog,
+    N: vec3<f32>,
+    diffuse_srgb: vec3<f32>,
+    view_z: f32,
 ) -> vec4<f32> {
     return swtor_vegetation_lighting(
         in, ramp_tex, ramp_samp, translucency, false, local_srgb, fog,
+        N, diffuse_srgb, view_z,
     );
 }
 
@@ -1111,10 +1162,11 @@ fn swtor_vegetation_lighting(
     clustered_lamps: bool,
     lamps_srgb: vec3<f32>,
     fog: SwtorPreparedFog,
+    N: vec3<f32>,
+    diffuse_srgb: vec3<f32>,
+    view_z: f32,
 ) -> vec4<f32> {
-    let N = normalize(in.N);
     let V = normalize(in.V);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
     let t2 = fog.t2;
@@ -1126,13 +1178,6 @@ fn swtor_vegetation_lighting(
     let fog_cached = fog.fog_cached;
     var fog_val = fog.fog_val;
     let fully_fogged = fog.fully_fogged;
-
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
 
     let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
     let n_dir = view_bindings::lights.n_directional_lights;
@@ -1146,7 +1191,7 @@ fn swtor_vegetation_lighting(
             let global_casts_shadows =
                 ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
             let room_light =
-                swtor_resolve_world_room_light(ramp_tex, global_dir, global_casts_shadows);
+                swtor_resolve_world_room_light(ramp_tex, t6.w, global_dir, global_casts_shadows);
             let L = room_light.xyz;
             let ndotl = dot(N, L);
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);

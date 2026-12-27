@@ -160,6 +160,9 @@ fn fragment(
         veg_ext.translucency,
         lamps,
         fog,
+        N_lit,
+        diffuse_srgb,
+        view_z,
     );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

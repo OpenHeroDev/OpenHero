@@ -4301,6 +4301,7 @@ pub fn step(
         mut placeable_epoch,
         mut guard_looks_seen,
         mut gathering,
+        mut carried_buf,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -4314,6 +4315,7 @@ pub fn step(
             >,
         >,
         Local<GatheringRuntime>,
+        Local<Vec<EntityId>>,
     ),
 ) {
     if pending.is_some() {
@@ -4354,11 +4356,11 @@ pub fn step(
     let (now, busy) = (g.world.now, busy_until(&g.world));
     // Lifts and platforms move first, with whoever stands on them, so that
     // the steps below are only what each one walks.
-    let (player_carried, carried) = walk.advance_platforms(time.delta_secs());
+    let player_carried = walk.advance_platforms(time.delta_secs(), &mut carried_buf);
     if player_carried && let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.position = area_place(walk.motion.feet);
     }
-    for id in carried {
+    for &id in carried_buf.iter() {
         if let Some(foe) = walk.foes.get(&id)
             && let Some(unit) = g.world.units.iter_mut().find(|u| u.id == id)
         {

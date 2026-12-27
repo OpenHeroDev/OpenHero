@@ -41,6 +41,9 @@ fn touch_clicks(
     windows: Query<&Window>,
     mut fingers: Local<Fingers>,
 ) {
+    if touches.is_empty() {
+        return;
+    }
     let batch: Vec<&TouchInput> = touches.read().collect();
     for (i, touch) in batch.iter().enumerate() {
         let state = match touch.phase {

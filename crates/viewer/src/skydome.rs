@@ -133,7 +133,26 @@ impl Plugin for SkydomePlugin {
 
 fn prepare_skyscene_fx_children(
     mut commands: Commands,
-    roots: Query<&Children, With<SkysceneFxRoot>>,
+    roots_all: Query<(), With<SkysceneFxRoot>>,
+    changed_roots: Query<
+        &Children,
+        (
+            With<SkysceneFxRoot>,
+            Or<(Changed<Children>, Added<SkysceneFxRoot>)>,
+        ),
+    >,
+    changed_nodes: Query<
+        Entity,
+        (
+            Without<SkysceneFxRoot>,
+            Or<(
+                Changed<Children>,
+                Added<MeshMaterial3d<StandardMaterial>>,
+                Changed<Visibility>,
+            )>,
+        ),
+    >,
+    parent_q: Query<&ChildOf>,
     children_q: Query<&Children>,
     mut vis_q: Query<&mut Visibility>,
     mat_q: Query<
@@ -141,10 +160,25 @@ fn prepare_skyscene_fx_children(
         (Without<SkysceneFxPrepared>, Without<SkydomeMesh>),
     >,
     mut standard: ResMut<Assets<StandardMaterial>>,
+    mut stack: Local<Vec<Entity>>,
 ) {
-    let mut stack = Vec::new();
-    for children in &roots {
+    if roots_all.is_empty() {
+        return;
+    }
+    stack.clear();
+    for children in &changed_roots {
         stack.extend(children.iter());
+    }
+    for entity in &changed_nodes {
+        let mut cur = entity;
+        while let Ok(child_of) = parent_q.get(cur) {
+            let parent = child_of.parent();
+            if roots_all.contains(parent) {
+                stack.push(entity);
+                break;
+            }
+            cur = parent;
+        }
     }
     while let Some(entity) = stack.pop() {
         if let Ok(mut vis) = vis_q.get_mut(entity)
