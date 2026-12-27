@@ -2706,7 +2706,7 @@ fn main() {
             }
             for (h, o) in i.overridden() {
                 let shown = i
-                    .name(*h)
+                    .name(h)
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("{h:016x}"));
                 if filter

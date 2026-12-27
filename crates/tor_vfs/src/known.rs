@@ -240,7 +240,7 @@ mod tests {
             .map(|(p, d)| (file_hash(p), *d, true))
             .collect();
         std::fs::write(dir.0.join("Assets/a.tor"), myp::build(&built)).unwrap();
-        let mut i = Install::open(&dir.0).unwrap();
+        let i = Install::open(&dir.0).unwrap();
         i.set_override_dir(None);
         (dir, i)
     }

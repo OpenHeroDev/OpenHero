@@ -1290,7 +1290,7 @@ pub(crate) mod tests {
         let file = std::fs::File::options().write(true).open(&tor).unwrap();
         file.set_modified(time).unwrap();
         drop(file);
-        let mut i = Install::open(&dir.0).unwrap();
+        let i = Install::open(&dir.0).unwrap();
         i.set_override_dir(None);
         (dir, i)
     }
@@ -1425,7 +1425,7 @@ pub(crate) mod tests {
 
     #[test]
     fn mod_packages_are_read_and_their_files_apply() {
-        let (d, mut i) = install(&[("/resources/art/a.dds", b"original", false)]);
+        let (d, i) = install(&[("/resources/art/a.dds", b"original", false)]);
         let ov = d.0.join("override");
         let files = ov.join("tuning/files/resources/art");
         std::fs::create_dir_all(&files).unwrap();
@@ -1464,7 +1464,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_addon_turned_off_changes_nothing_and_comes_back() {
-        let (d, mut i) = install(&[
+        let (d, i) = install(&[
             ("/resources/a.dds", b"original a", false),
             ("/resources/b.dds", b"original b", false),
         ]);
@@ -1515,7 +1515,7 @@ pub(crate) mod tests {
         );
 
         // A restart: the choice is read back from the file.
-        let mut again = Install::open(&d.0).unwrap();
+        let again = Install::open(&d.0).unwrap();
         again.set_override_dir(Some(ov));
         again.set_profile_path(Some(profile));
         assert!(ids(&again).is_empty());
@@ -1585,7 +1585,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_addon_left_out_replaces_no_files() {
-        let (d, mut i) = install(&[("/resources/a.dds", b"original", false)]);
+        let (d, i) = install(&[("/resources/a.dds", b"original", false)]);
         let ov = d.0.join("override");
         let files = ov.join("needy/files/resources");
         std::fs::create_dir_all(&files).unwrap();
@@ -1601,7 +1601,7 @@ pub(crate) mod tests {
 
     #[test]
     fn each_mod_has_its_own_fingerprint() {
-        let (d, mut i) = install(&[
+        let (d, i) = install(&[
             ("/resources/a.dds", b"original a", false),
             ("/resources/b.dds", b"original b", false),
             ("/resources/c.dds", b"original c", false),
@@ -1666,7 +1666,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_overlay_only_mod_is_not_a_stock_game() {
-        let (d, mut i) = install(&[("/resources/a.dds", b"a", false)]);
+        let (d, i) = install(&[("/resources/a.dds", b"a", false)]);
         let ov = d.0.join("override");
         let p = ov.join("tuning");
         std::fs::create_dir_all(p.join("records")).unwrap();
@@ -1712,7 +1712,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_packages_record_overlays_are_read_and_reported() {
-        let (d, mut i) = install(&[("/resources/a.dds", b"a", false)]);
+        let (d, i) = install(&[("/resources/a.dds", b"a", false)]);
         let ov = d.0.join("override");
         let p = ov.join("tuning");
         std::fs::create_dir_all(p.join("records")).unwrap();
@@ -1758,7 +1758,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_packages_looks_are_read_and_fingerprinted() {
-        let (d, mut i) = install(&[]);
+        let (d, i) = install(&[]);
         let ov = d.0.join("override");
         let p = ov.join("restyle");
         std::fs::create_dir_all(p.join("looks")).unwrap();
@@ -1784,7 +1784,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_look_naming_a_missing_file_is_a_warning() {
-        let (d, mut i) = install(&[]);
+        let (d, i) = install(&[]);
         let ov = d.0.join("override");
         let p = ov.join("restyle");
         std::fs::create_dir_all(p.join("records")).unwrap();
@@ -1824,7 +1824,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_look_whose_file_cannot_be_read_is_a_warning() {
-        let (d, mut i) = install(&[]);
+        let (d, i) = install(&[]);
         let ov = d.0.join("override");
         let p = ov.join("restyle");
         std::fs::create_dir_all(p.join("records")).unwrap();
@@ -1860,7 +1860,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_renamed_folder_and_a_guardless_overlay_are_notes() {
-        let (d, mut i) = install(&[]);
+        let (d, i) = install(&[]);
         let ov = d.0.join("override");
         let p = ov.join("the-folder");
         std::fs::create_dir_all(p.join("records")).unwrap();

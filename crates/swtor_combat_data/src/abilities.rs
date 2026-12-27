@@ -1308,7 +1308,7 @@ mod tests {
             tor_vfs::myp::build(&[(tor_vfs::hash::file_hash(&path), &record, false)]),
         )
         .unwrap();
-        let mut install = tor_vfs::Install::open(&dir).unwrap();
+        let install = tor_vfs::Install::open(&dir).unwrap();
         install.set_override_dir(None);
         let catalog = PrototypeCatalog::with_abilities(&install);
 

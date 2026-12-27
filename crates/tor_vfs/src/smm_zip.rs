@@ -390,7 +390,7 @@ pub fn read_entry_prefix(entry: &ZipEntryMeta, n: usize) -> Result<Vec<u8>, Erro
 
 /// Finds `settings.txt` (case-insensitive) at zip root or inside a single
 /// top-level wrapper directory. Returns `(entry, Option<wrapper_prefix>)`.
-fn find_settings<'a>(entries: &'a [ZipEntryMeta]) -> Option<(&'a ZipEntryMeta, Option<String>)> {
+fn find_settings(entries: &[ZipEntryMeta]) -> Option<(&ZipEntryMeta, Option<String>)> {
     if let Some(e) = entries
         .iter()
         .find(|e| e.member.eq_ignore_ascii_case("settings.txt"))
@@ -429,8 +429,7 @@ fn split_args(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in line.chars() {
         match c {
             '"' => {
                 in_quotes = !in_quotes;

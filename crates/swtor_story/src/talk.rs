@@ -1123,7 +1123,7 @@ mod tests {
             myp::build(&[(hash, bucket, false)]),
         )
         .unwrap();
-        let mut install = Install::open(&path).unwrap();
+        let install = Install::open(&path).unwrap();
         install.set_override_dir(None);
         (TempDir(path), install)
     }

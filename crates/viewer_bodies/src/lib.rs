@@ -12511,7 +12511,7 @@ mod m1_tests {
                 tor_vfs::myp::build(&built),
             )
             .unwrap();
-            let mut install = tor_vfs::Install::open(dir).unwrap();
+            let install = tor_vfs::Install::open(dir).unwrap();
             install.set_override_dir(None);
             install
         }
@@ -12603,7 +12603,7 @@ mod m1_tests {
             tor_vfs::myp::build(&[]),
         )
         .unwrap();
-        let mut install_empty = tor_vfs::Install::open(&empty_dir).unwrap();
+        let install_empty = tor_vfs::Install::open(&empty_dir).unwrap();
         install_empty.set_override_dir(None);
         let none_built = Default::default();
         assert!(prepare_look_skins(&install_empty, &look, &[], &none_built).is_empty());
@@ -12806,7 +12806,7 @@ mod m1_tests {
         )
         .unwrap();
         std::fs::create_dir_all(dir.join("Assets")).unwrap();
-        let mut install = tor_vfs::Install::open(&dir).unwrap();
+        let install = tor_vfs::Install::open(&dir).unwrap();
         install.set_override_dir(Some(dir.clone()));
 
         let twilek_part = viewer::appearance::Part {
@@ -13246,7 +13246,7 @@ mod m1_tests {
                 tor_vfs::myp::build(&built),
             )
             .unwrap();
-            let mut install = tor_vfs::Install::open(dir).unwrap();
+            let install = tor_vfs::Install::open(dir).unwrap();
             install.set_override_dir(None);
             install
         }

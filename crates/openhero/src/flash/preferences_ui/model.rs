@@ -853,7 +853,8 @@ fn sorted_bindings_for_action(profile: &Profile, action: Action) -> Vec<Binding>
     let mut list: Vec<Binding> = profile
         .binds
         .iter()
-        .filter_map(|(b, a)| (*a == action).then(|| b.clone()))
+        .filter(|(_, a)| **a == action)
+        .map(|(b, _)| b.clone())
         .collect();
     list.sort_by_key(Binding::to_text);
     list
