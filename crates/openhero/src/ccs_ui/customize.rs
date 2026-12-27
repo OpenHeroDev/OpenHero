@@ -73,6 +73,7 @@ pub(crate) struct CustomizeInputState {
     caret_timer: f32,
     caret_visible: bool,
     name_error_dismissed: bool,
+    last_name_state: Option<(u64, bool, bool)>,
 }
 
 fn species_tile_border(selected: bool) -> Color {
@@ -635,11 +636,12 @@ pub(crate) fn update_customize(
         return;
     }
 
-    let snap = ccs::snapshot();
-    if snap.step != CcsStep::Customize {
+    if ccs::step() != CcsStep::Customize {
         input.typed.clear();
         return;
     }
+
+    let mut snap_cache: Option<crate::ccs::CcsSnapshot> = None;
 
     let cursor = input
         .windows
@@ -725,41 +727,44 @@ pub(crate) fn update_customize(
             state.caret_visible = !state.caret_visible;
         }
 
-        let mut name = snap.name.clone();
-        let mut changed = false;
-        for ev in input.typed.read() {
-            if ev.state != ButtonState::Pressed {
-                continue;
-            }
-            match &ev.logical_key {
-                Key::Backspace => {
-                    if name.pop().is_some() {
-                        changed = true;
-                    }
+        if !input.typed.is_empty() {
+            let snap = snap_cache.get_or_insert_with(ccs::snapshot);
+            let mut name = snap.name.clone();
+            let mut changed = false;
+            for ev in input.typed.read() {
+                if ev.state != ButtonState::Pressed {
+                    continue;
                 }
-                Key::Escape | Key::Enter => {
-                    ui_state.name_focused = false;
-                }
-                Key::Space => {
-                    if name.chars().count() < MAX_NAME_CHARS {
-                        name.push(' ');
-                        changed = true;
-                    }
-                }
-                Key::Character(text) => {
-                    for ch in text.chars().filter(|c| !c.is_control()) {
-                        if name.chars().count() < MAX_NAME_CHARS {
-                            name.push(ch);
+                match &ev.logical_key {
+                    Key::Backspace => {
+                        if name.pop().is_some() {
                             changed = true;
                         }
                     }
+                    Key::Escape | Key::Enter => {
+                        ui_state.name_focused = false;
+                    }
+                    Key::Space => {
+                        if name.chars().count() < MAX_NAME_CHARS {
+                            name.push(' ');
+                            changed = true;
+                        }
+                    }
+                    Key::Character(text) => {
+                        for ch in text.chars().filter(|c| !c.is_control()) {
+                            if name.chars().count() < MAX_NAME_CHARS {
+                                name.push(ch);
+                                changed = true;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        if changed {
-            state.name_error_dismissed = false;
-            ccs::push_action(CcsAction::SetName(name));
+            if changed {
+                state.name_error_dismissed = false;
+                ccs::push_action(CcsAction::SetName(name));
+            }
         }
     } else {
         input.typed.clear();
@@ -767,9 +772,10 @@ pub(crate) fn update_customize(
     }
 
     // Sync visuals on snapshot revision or focus/caret changes.
-    let needs_sync =
-        state.last_revision != snap.revision || state.last_focused != ui_state.name_focused;
+    let revision = ccs::revision();
+    let needs_sync = state.last_revision != revision || state.last_focused != ui_state.name_focused;
     if needs_sync {
+        let snap = snap_cache.get_or_insert_with(ccs::snapshot);
         state.last_revision = snap.revision;
         state.last_focused = ui_state.name_focused;
 
@@ -807,18 +813,23 @@ pub(crate) fn update_customize(
         }
     }
 
-    // Always keep NameInputText in sync with caret blink and name edits.
-    for (mut text, mut color) in &mut nodes.name_text_q {
-        if ui_state.name_focused {
-            let caret = if state.caret_visible { "|" } else { "" };
-            text.0 = format!("{}{}", snap.name, caret);
-            color.0 = TEXT_PRIMARY;
-        } else if snap.name.is_empty() {
-            text.0 = "Enter character name...".to_string();
-            color.0 = TEXT_MUTED;
-        } else {
-            text.0 = snap.name.clone();
-            color.0 = TEXT_PRIMARY;
+    // Keep NameInputText in sync with caret blink and name edits.
+    let name_state = (revision, ui_state.name_focused, state.caret_visible);
+    if state.last_name_state != Some(name_state) {
+        let snap = snap_cache.get_or_insert_with(ccs::snapshot);
+        state.last_name_state = Some((snap.revision, ui_state.name_focused, state.caret_visible));
+        for (mut text, mut color) in &mut nodes.name_text_q {
+            if ui_state.name_focused {
+                let caret = if state.caret_visible { "|" } else { "" };
+                text.0 = format!("{}{}", snap.name, caret);
+                color.0 = TEXT_PRIMARY;
+            } else if snap.name.is_empty() {
+                text.0 = "Enter character name...".to_string();
+                color.0 = TEXT_MUTED;
+            } else {
+                text.0 = snap.name.clone();
+                color.0 = TEXT_PRIMARY;
+            }
         }
     }
 }

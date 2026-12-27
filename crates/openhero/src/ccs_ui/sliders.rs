@@ -85,6 +85,7 @@ pub(crate) struct SliderInputState {
     repeat: Option<ArrowRepeat>,
     last_revision: u64,
     last_keys: Vec<(usize, String, usize)>,
+    last_thumb: Option<(f32, f32, bool)>,
 }
 
 /// Normalized `[0.0, 1.0]` center position along the slider rail for a 1-based
@@ -586,14 +587,16 @@ pub(crate) fn update_sliders(
         return;
     }
 
-    let snap = ccs::snapshot();
-    if snap.step != CcsStep::Customize {
+    if ccs::step() != CcsStep::Customize {
         state.dragging = None;
         state.last_drag_value = None;
         state.dragging_scrollbar = false;
         state.repeat = None;
+        state.last_thumb = None;
         return;
     }
+
+    let mut snap_cache: Option<crate::ccs::CcsSnapshot> = None;
 
     let Ok((list_entity, list_node, list_at, mut scroll_pos, list_children)) = list_q.single_mut()
     else {
@@ -660,15 +663,21 @@ pub(crate) fn update_sliders(
     if needs_scroll {
         let thumb_frac = (view_h / content_h).clamp(0.10, 1.0);
         let scroll_frac = (scroll_pos.y / max_scroll).clamp(0.0, 1.0);
-        for (mut node, mut bg) in &mut q.scrollbar_thumb {
-            node.top = Val::Percent(scroll_frac * (1.0 - thumb_frac) * 100.0);
-            node.height = Val::Percent(thumb_frac * 100.0);
-            bg.0 = if state.dragging_scrollbar {
-                BORDER_ACCENT
-            } else {
-                BORDER_PANEL
-            };
+        let thumb_state = (scroll_frac, thumb_frac, state.dragging_scrollbar);
+        if state.last_thumb != Some(thumb_state) {
+            state.last_thumb = Some(thumb_state);
+            for (mut node, mut bg) in &mut q.scrollbar_thumb {
+                node.top = Val::Percent(scroll_frac * (1.0 - thumb_frac) * 100.0);
+                node.height = Val::Percent(thumb_frac * 100.0);
+                bg.0 = if state.dragging_scrollbar {
+                    BORDER_ACCENT
+                } else {
+                    BORDER_PANEL
+                };
+            }
         }
+    } else {
+        state.last_thumb = None;
     }
 
     // Padlock toggles.
@@ -694,6 +703,7 @@ pub(crate) fn update_sliders(
             Some(ref mut rep) if rep.index == index && rep.delta == delta => {
                 if now >= rep.next_fire {
                     rep.next_fire = now + ARROW_REPEAT_INTERVAL;
+                    let snap = snap_cache.get_or_insert_with(ccs::snapshot);
                     if let Some(sl) = snap.sliders.iter().find(|s| s.index == index) {
                         step_slider_value(sl, delta);
                     }
@@ -705,6 +715,7 @@ pub(crate) fn update_sliders(
                     delta,
                     next_fire: now + ARROW_REPEAT_DELAY,
                 });
+                let snap = snap_cache.get_or_insert_with(ccs::snapshot);
                 if let Some(sl) = snap.sliders.iter().find(|s| s.index == index) {
                     step_slider_value(sl, delta);
                 }
@@ -723,6 +734,7 @@ pub(crate) fn update_sliders(
             .iter()
             .find(|(_, node, at)| node.contains_point(**at, pos))
     {
+        let snap = snap_cache.get_or_insert_with(ccs::snapshot);
         let unlocked = snap
             .sliders
             .iter()
@@ -739,25 +751,28 @@ pub(crate) fn update_sliders(
             if let Some(pos) = cursor
                 && let Some((_, node, at)) = q.tracks.iter().find(|(t, _, _)| t.index == drag_idx)
                 && let Some(norm) = node.normalize_point(*at, pos)
-                && let Some(sl) = snap.sliders.iter().find(|s| s.index == drag_idx)
-                && sl.count > 0
-                && !sl.locked
             {
-                let ratio = (norm.x + 0.5).clamp(0.0, 1.0);
-                let value = if sl.count <= 1 {
-                    1
-                } else {
-                    1 + (ratio * (sl.count - 1) as f32).round() as usize
-                }
-                .clamp(1, sl.count);
+                let snap = snap_cache.get_or_insert_with(ccs::snapshot);
+                if let Some(sl) = snap.sliders.iter().find(|s| s.index == drag_idx)
+                    && sl.count > 0
+                    && !sl.locked
+                {
+                    let ratio = (norm.x + 0.5).clamp(0.0, 1.0);
+                    let value = if sl.count <= 1 {
+                        1
+                    } else {
+                        1 + (ratio * (sl.count - 1) as f32).round() as usize
+                    }
+                    .clamp(1, sl.count);
 
-                if state.last_drag_value != Some(value) && value != sl.value {
-                    state.last_drag_value = Some(value);
-                    ccs::push_action(CcsAction::SetSlider {
-                        index: drag_idx,
-                        value,
-                    });
-                    ui_sound::request("play_gui_interface_buttonclick");
+                    if state.last_drag_value != Some(value) && value != sl.value {
+                        state.last_drag_value = Some(value);
+                        ccs::push_action(CcsAction::SetSlider {
+                            index: drag_idx,
+                            value,
+                        });
+                        ui_sound::request("play_gui_interface_buttonclick");
+                    }
                 }
             }
         } else {
@@ -767,6 +782,11 @@ pub(crate) fn update_sliders(
     }
 
     // Sync slider UI when snapshot revision changes.
+    let revision = ccs::revision();
+    if state.last_revision == revision {
+        return;
+    }
+    let snap = snap_cache.get_or_insert_with(ccs::snapshot);
     let keys: Vec<(usize, String, usize)> = snap
         .sliders
         .iter()
@@ -779,6 +799,7 @@ pub(crate) fn update_sliders(
         state.dragging = None;
         state.last_drag_value = None;
         state.repeat = None;
+        state.last_thumb = None;
         if let Some(children) = list_children {
             for child in children.iter() {
                 commands.entity(child).despawn();
@@ -792,9 +813,6 @@ pub(crate) fn update_sliders(
         return;
     }
 
-    if state.last_revision == snap.revision {
-        return;
-    }
     state.last_revision = snap.revision;
 
     for sl in &snap.sliders {

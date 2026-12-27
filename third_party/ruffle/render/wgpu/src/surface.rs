@@ -89,7 +89,7 @@ impl Surface {
         chunk_buffers: &'global mut ChunkBuffers,
         draw_encoder: &'encoder mut Scope<'global, wgpu::CommandEncoder>,
         meshes: &'global Vec<Mesh>,
-        commands: CommandList,
+        commands: &CommandList,
         layer: LayerRef<'encoder>,
         texture_pool: &'global mut TexturePool,
     ) {
@@ -122,7 +122,7 @@ impl Surface {
         render_target_mode: RenderTargetMode,
         descriptors: &'encoder Descriptors,
         meshes: &'encoder Vec<Mesh>,
-        commands: CommandList,
+        commands: &CommandList,
         staging_belt: &'encoder mut wgpu::util::StagingBelt,
         chunk_buffers: &'encoder mut ChunkBuffers,
         draw_encoder: &'encoder mut Scope<'global, wgpu::CommandEncoder>,

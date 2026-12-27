@@ -837,6 +837,8 @@ pub(crate) struct Overlay {
     pub(super) last_companion: Option<companion_ui::CompanionHudSnapshot>,
     /// Cached contact list read from `contactsPrototype`.
     pub(super) alliance_contacts: Vec<swtor_world::companions::ContactEntry>,
+    /// Dirty-check hash of the last Alliance HUD state sent to `thread`.
+    pub(super) last_alliance_key: Option<u64>,
     /// Whether the Alliance / Contacts window is open.
     pub(super) alliance_open: bool,
     /// Window open flags for keyboard and menubar toggles.

@@ -257,8 +257,10 @@ pub(super) fn swap_hud_gpu_texture(
                 live.clear();
             }
         }
-        guard.published_live_preview =
-            next_live.map(|(id, w, h, _, addrs)| (id, w, h, addrs.clone()));
+        if live_changed {
+            guard.published_live_preview =
+                next_live.map(|(id, w, h, _, addrs)| (id, w, h, addrs.clone()));
+        }
     }
     // A frame only goes into a texture of its own size. A waiting frame that
     // no longer fits is dropped, which is what the old size check did.
@@ -962,6 +964,7 @@ impl Overlay {
             last_char_sheet: flash_hud::panels::CharacterSheetInfo::default(),
             last_companion: None,
             alliance_contacts: Vec::new(),
+            last_alliance_key: None,
             alliance_open: false,
             char_sheet_open: false,
             inventory_open: false,

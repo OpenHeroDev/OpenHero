@@ -374,6 +374,7 @@ pub(super) fn update(
     mut world: World,
     hands: Hands,
     mut stores: stage::Stores,
+    mut last_place: Local<Option<[f32; 4]>>,
 ) {
     let Some(mut overlay) = overlay else { return };
     let state = &mut *state;
@@ -399,6 +400,7 @@ pub(super) fn update(
             commands.entity(root).despawn();
             state.stage.clear(&mut commands);
             state.turning = false;
+            *last_place = None;
         }
         return;
     }
@@ -439,25 +441,29 @@ pub(super) fn update(
     let Ok((mut node, mut seen)) = world.root.get_mut(root) else {
         return;
     };
-    let Some([left, top, right, bottom]) = place else {
+    let Some(place_arr) = place else {
         seen.set_if_neq(Visibility::Hidden);
         state.turning = false;
         return;
     };
+    let [left, top, right, bottom] = place_arr;
     let (wide, tall) = ((right - left).max(0.001), (bottom - top).max(0.001));
-    node.left = Val::Percent(left * 100.0);
-    node.top = Val::Percent(top * 100.0);
-    node.width = Val::Percent(wide * 100.0);
-    node.height = Val::Percent(tall * 100.0);
+    if *last_place != Some(place_arr) {
+        *last_place = Some(place_arr);
+        node.left = Val::Percent(left * 100.0);
+        node.top = Val::Percent(top * 100.0);
+        node.width = Val::Percent(wide * 100.0);
+        node.height = Val::Percent(tall * 100.0);
+    }
     seen.set_if_neq(Visibility::Visible);
 
     // --- What the player does ---
-    let mut presses: Vec<Press> = world
-        .buttons
-        .iter()
-        .filter(|(i, _)| **i == Interaction::Pressed)
-        .map(|(_, p)| *p)
-        .collect();
+    let mut presses = Vec::new();
+    for (inter, press) in &world.buttons {
+        if *inter == Interaction::Pressed {
+            presses.push(*press);
+        }
+    }
     let clicked = !presses.is_empty();
     let (tab, accents) = state
         .bench

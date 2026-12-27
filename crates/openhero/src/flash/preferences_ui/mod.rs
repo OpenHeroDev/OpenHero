@@ -180,6 +180,7 @@ pub(crate) struct PreferencesState {
     pub active_slider: Option<SliderId>,
     pub drawn: u64,
     pub was_hidden: bool,
+    pub last_place_scale: Option<([f32; 4], f32)>,
 }
 
 impl Default for PreferencesState {
@@ -201,6 +202,7 @@ impl Default for PreferencesState {
             active_slider: None,
             drawn: 0,
             was_hidden: true,
+            last_place_scale: None,
         }
     }
 }
@@ -480,6 +482,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         q.typed.clear();
         if let Some(root) = env.state.root.take() {
             commands.entity(root).despawn();
+            env.state.last_place_scale = None;
         }
         menubar_ui::clear_drag(&mut env.menubar, &mut q.ghost_q);
         env.state.draft = None;
@@ -548,12 +551,15 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     let scale = compute_ui_scale(logical_win, ui, place);
 
     if let Ok((mut node, mut vis)) = q.root_q.get_mut(root) {
-        node.left = Val::Percent(place[0] * 100.0);
-        node.top = Val::Percent(place[1] * 100.0);
-        node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
-        node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
-        node.padding = UiRect::all(Val::Px(8.0 * scale));
-        node.row_gap = Val::Px(6.0 * scale);
+        if env.state.last_place_scale != Some((place, scale)) {
+            env.state.last_place_scale = Some((place, scale));
+            node.left = Val::Percent(place[0] * 100.0);
+            node.top = Val::Percent(place[1] * 100.0);
+            node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
+            node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
+            node.padding = UiRect::all(Val::Px(8.0 * scale));
+            node.row_gap = Val::Px(6.0 * scale);
+        }
         if *vis != Visibility::Visible {
             *vis = Visibility::Visible;
         }
@@ -1023,7 +1029,8 @@ fn compute_fingerprint(
         d.dirty.hash(&mut h);
     }
     addons_page::compute_fingerprint(catalog, &state.addons, has_font).hash(&mut h);
-    menubar.config.to_text().hash(&mut h);
+    menubar.config.enabled.hash(&mut h);
+    menubar.config.items.hash(&mut h);
     ((scale * 1000.0).round() as i32).hash(&mut h);
     has_font.hash(&mut h);
     h.finish()

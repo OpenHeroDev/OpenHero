@@ -26,7 +26,7 @@
 //! character select's list under the name typed, and starts them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use bevy::prelude::*;
@@ -78,6 +78,7 @@ static SESSION: AtomicU32 = AtomicU32::new(0);
 /// Monotonically incremented whenever any observable field of [`CcsSnapshot`]
 /// changes, so `ccs_ui` only rebuilds or refreshes when needed.
 static REVISION: AtomicU64 = AtomicU64::new(1);
+static STEP: AtomicU8 = AtomicU8::new(CcsStep::Allegiance as u8);
 
 fn bump_revision() {
     REVISION.fetch_add(1, Ordering::Relaxed);
@@ -98,6 +99,7 @@ pub(crate) fn activate() {
     if let Ok(mut p) = PICKS.lock() {
         *p = None;
     }
+    STEP.store(CcsStep::Allegiance as u8, Ordering::Relaxed);
     if let Ok(mut a) = ACTIONS.lock() {
         a.clear();
     }
@@ -1164,7 +1166,9 @@ fn picks() -> Picks {
 
 fn with_picks(f: impl FnOnce(&mut Picks)) {
     if let Ok(mut slot) = PICKS.lock() {
-        f(slot.get_or_insert_with(Picks::default));
+        let p = slot.get_or_insert_with(Picks::default);
+        f(p);
+        STEP.store(p.step as u8, Ordering::Relaxed);
     }
 }
 
@@ -1370,6 +1374,31 @@ pub(crate) fn push_action(action: CcsAction) {
     if queue_for_act && let Ok(mut q) = ACTIONS.lock() {
         q.push(action);
     }
+}
+
+/// Returns the current character creator revision counter without locking.
+pub(crate) fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+/// Returns the current character creator step without locking.
+pub(crate) fn step() -> CcsStep {
+    match STEP.load(Ordering::Relaxed) {
+        1 => CcsStep::GameMode,
+        2 => CcsStep::Allegiance,
+        3 => CcsStep::Origin,
+        _ => CcsStep::Customize,
+    }
+}
+
+/// Returns whether the 3D character preview is visible in the current step.
+pub(crate) fn show_character() -> bool {
+    matches!(step(), CcsStep::Origin | CcsStep::Customize)
+}
+
+/// Returns whether the character creator camera is zoomed in.
+pub(crate) fn zoomed() -> bool {
+    ZOOM.load(Ordering::Relaxed)
 }
 
 /// Returns a consistent snapshot of the current character creator state.

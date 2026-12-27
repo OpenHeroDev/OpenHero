@@ -706,8 +706,6 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             return;
         }
         self.frame_was_drawn = true;
-        // A swap chain hands out another texture each time.
-        self.drawn_frame = T::KEEPS_PICTURE.then(|| (clear, commands.clone()));
 
         let Some(frame_output) = self.target.get_next_texture() else {
             // Attempt to recreate the swap chain in this case.
@@ -748,7 +746,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                     ),
                     &self.descriptors,
                     &self.meshes,
-                    entry.commands,
+                    &entry.commands,
                     &mut self.active_frame.staging_belt,
                     &mut self.chunk_buffers,
                     &mut self
@@ -777,7 +775,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                     ),
                     &self.descriptors,
                     &self.meshes,
-                    entry.commands,
+                    &entry.commands,
                     &mut self.active_frame.staging_belt,
                     &mut self.chunk_buffers,
                     &mut scope.scope("Draw to CAB"),
@@ -826,10 +824,12 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 .profiler
                 .scope("Frame commands", &mut self.active_frame.command_encoder),
             &self.meshes,
-            commands,
+            &commands,
             LayerRef::None,
             &mut self.texture_pool,
         );
+        // A swap chain hands out another texture each time.
+        self.drawn_frame = T::KEEPS_PICTURE.then_some((clear, commands));
         self.profiler
             .resolve_queries(&mut self.active_frame.command_encoder);
         if let Some(timer) = &frame_timer {
@@ -1005,7 +1005,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 .profiler
                 .scope("Offscreen commands", &mut self.active_frame.command_encoder),
             &self.meshes,
-            commands,
+            &commands,
             LayerRef::Current,
             &mut self.offscreen_texture_pool,
         );

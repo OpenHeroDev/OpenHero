@@ -127,6 +127,7 @@ pub(super) fn char_select_play_dock(
     mut label_q: Query<&mut TextFont, With<CharSelectPlayBtnLabel>>,
     resume_q: Query<&Interaction, (With<CharSelectResumeBtn>, Changed<Interaction>)>,
     load_q: Query<&Interaction, (With<CharSelectLoadBtn>, Changed<Interaction>)>,
+    mut last_layout: Local<Option<([f32; 4], (u32, u32), f32)>>,
 ) {
     let Ok((mut node, mut vis)) = dock_q.single_mut() else {
         return;
@@ -154,21 +155,24 @@ pub(super) fn char_select_play_dock(
     };
 
     let [x0, y0, x1, y1] = char_select_play_dock_rect(raw, hud_size);
-    let hud_w = hud_size.0.max(1) as f32;
-    let hud_h = hud_size.1.max(1) as f32;
-    node.left = Val::Percent((x0 / hud_w * 100.0).clamp(0.0, 100.0));
-    node.top = Val::Percent((y0 / hud_h * 100.0).clamp(0.0, 100.0));
-    node.width = Val::Percent(((x1 - x0).max(1.0) / hud_w * 100.0).clamp(0.0, 100.0));
-    node.height = Val::Percent(((y1 - y0).max(1.0) / hud_h * 100.0).clamp(0.0, 100.0));
-    if *vis != Visibility::Visible {
-        *vis = Visibility::Visible;
-    }
-
     let win_sf = windows.single().map(|w| w.scale_factor()).unwrap_or(1.0);
     let btn_h_logical = ((y1 - y0) * 0.5) / win_sf.max(0.1) / ui_scale.0.max(0.1);
     let font_px = (btn_h_logical * 0.44).clamp(9.0, 14.0);
-    for mut tf in &mut label_q {
-        tf.font_size = FontSize::Px(font_px);
+    let layout = (raw, hud_size, font_px);
+    if *last_layout != Some(layout) {
+        *last_layout = Some(layout);
+        let hud_w = hud_size.0.max(1) as f32;
+        let hud_h = hud_size.1.max(1) as f32;
+        node.left = Val::Percent((x0 / hud_w * 100.0).clamp(0.0, 100.0));
+        node.top = Val::Percent((y0 / hud_h * 100.0).clamp(0.0, 100.0));
+        node.width = Val::Percent(((x1 - x0).max(1.0) / hud_w * 100.0).clamp(0.0, 100.0));
+        node.height = Val::Percent(((y1 - y0).max(1.0) / hud_h * 100.0).clamp(0.0, 100.0));
+        for mut tf in &mut label_q {
+            tf.font_size = FontSize::Px(font_px);
+        }
+    }
+    if *vis != Visibility::Visible {
+        *vis = Visibility::Visible;
     }
 
     if resume_q.iter().any(|i| *i == Interaction::Pressed) {

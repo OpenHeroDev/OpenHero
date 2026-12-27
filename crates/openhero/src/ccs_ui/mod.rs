@@ -102,15 +102,18 @@ pub(crate) fn sync_ui(
         return;
     }
 
-    let snap = ccs::snapshot();
-    let step_changed = ui_state.step != Some(snap.step);
-    let rev_changed = ui_state.revision != snap.revision;
+    let step = ccs::step();
+    let revision = ccs::revision();
+    let step_changed = ui_state.step != Some(step);
+    let rev_changed = ui_state.revision != revision;
     let should_rebuild =
-        !ui_state.active || step_changed || (snap.step != CcsStep::Customize && rev_changed);
+        !ui_state.active || step_changed || (step != CcsStep::Customize && rev_changed);
 
     if !should_rebuild {
         return;
     }
+
+    let snap = ccs::snapshot();
 
     for entity in &roots {
         commands.entity(entity).despawn();
@@ -531,8 +534,9 @@ pub(crate) fn handle_input(
     allegiance::handle_allegiance_clicks(&time, &mut ui_state, faction_cards);
     origin::handle_origin_clicks(origin_tiles, style_tiles);
 
-    let snap = ccs::snapshot();
-    if snap.show_character {
+    let show_character = ccs::show_character();
+    let zoomed = ccs::zoomed();
+    if show_character {
         for (inter, btn) in &cam.rotate_q {
             if *inter == Interaction::Pressed {
                 ccs::push_action(CcsAction::Rotate(btn.delta));
@@ -540,7 +544,7 @@ pub(crate) fn handle_input(
         }
 
         if cam.zoom_btn_q.iter().any(|i| *i == Interaction::Pressed) {
-            let next_zoom = !snap.zoomed;
+            let next_zoom = !zoomed;
             ccs::push_action(CcsAction::ToggleZoom);
             crate::ui_sound::request(if next_zoom {
                 "play_gui_interface_zoomin"
@@ -549,7 +553,7 @@ pub(crate) fn handle_input(
             });
         }
 
-        let zoom_label = if snap.zoomed { "ZOOM OUT" } else { "ZOOM IN" };
+        let zoom_label = if zoomed { "ZOOM OUT" } else { "ZOOM IN" };
         for mut text in &mut cam.zoom_text_q {
             if text.0 != zoom_label {
                 text.0 = zoom_label.to_string();
@@ -595,7 +599,7 @@ pub(crate) fn handle_input(
 
         if cam.wheel.delta.y != 0.0 && over_viewport {
             let zoom_in = cam.wheel.delta.y > 0.0;
-            if zoom_in != snap.zoomed {
+            if zoom_in != zoomed {
                 ccs::push_action(CcsAction::SetZoom(zoom_in));
                 crate::ui_sound::request(if zoom_in {
                     "play_gui_interface_zoomin"

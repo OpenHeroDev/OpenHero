@@ -575,6 +575,45 @@ pub(super) fn sync_alliance(
     let rank_map = active.map(|a| a.rank_map.as_slice()).unwrap_or(&[]);
     let roster_state = game.world.companions();
     let summoned_id = roster_state.summoned_id();
+
+    let dirty_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        o.alliance_contacts.len().hash(&mut h);
+        rank_map.len().hash(&mut h);
+        here_area_id.hash(&mut h);
+        summoned_id.hash(&mut h);
+        for c in &o.alliance_contacts {
+            c.id.hash(&mut h);
+            let saved = c.npc_spec.and_then(|s| roster_state.get(s));
+            let unlocked = saved.is_some_and(|s| s.unlocked);
+            unlocked.hash(&mut h);
+            (c.npc_spec.is_some() && c.npc_spec == summoned_id).hash(&mut h);
+            saved.map_or(0, |s| s.influence).hash(&mut h);
+            saved.map_or(4, |s| sim_role_to_swtor(s.role)).hash(&mut h);
+            if let Some(q) = c.quest_id {
+                matches!(
+                    game.world.quests.progress(q),
+                    Some(sim::quests::Progress::Done)
+                )
+                .hash(&mut h);
+            }
+            for al in &c.alerts {
+                if let Some(q) = al.quest_id {
+                    matches!(
+                        game.world.quests.progress(q),
+                        Some(sim::quests::Progress::Done)
+                    )
+                    .hash(&mut h);
+                }
+            }
+        }
+        h.finish()
+    };
+    if o.last_alliance_key == Some(dirty_key) {
+        return;
+    }
+
     let mut contacts_out = Vec::with_capacity(o.alliance_contacts.len());
     let mut alerts_out = Vec::new();
     let mut active_fqn = String::new();
@@ -694,6 +733,7 @@ pub(super) fn sync_alliance(
         alerts: alerts_out,
         active_contact_fqn: active_fqn,
     };
+    o.last_alliance_key = Some(dirty_key);
     if o.thread.alliance_state() != next_state {
         o.thread.set_alliance_state(next_state);
         o.thread.invoke("onAllianceContactsUpdated", Vec::new());

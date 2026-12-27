@@ -11,7 +11,7 @@ use crate::surface::target::{CommandTarget, PoolOrArcTexture};
 use crate::{Descriptors, PosUvVertex, as_texture};
 use ruffle_render::backend::ShapeHandle;
 use ruffle_render::bitmap::{BitmapHandle, PixelRegion, PixelSnapping};
-use ruffle_render::commands::{CommandHandler, CommandList, RenderBlendMode};
+use ruffle_render::commands::{Command, CommandHandler, CommandList, RenderBlendMode};
 use ruffle_render::lines::{emulate_line, emulate_line_rect};
 use ruffle_render::matrix::Matrix;
 use ruffle_render::transform::Transform;
@@ -34,7 +34,7 @@ pub fn execute_blends<'a, 'encoder, 'global: 'encoder>(
     surface: &'a Surface,
     target: &'a CommandTarget,
     render_mask_state: &'a mut MaskState,
-    commands: CommandList,
+    commands: &CommandList,
     descriptors: &'encoder Descriptors,
     staging_belt: &'encoder mut wgpu::util::StagingBelt,
     chunk_buffers: &'encoder mut ChunkBuffers,
@@ -146,9 +146,166 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
 
     /// Streams every command to `self.target`, flushing blends immediately so
     /// temporary textures return to `self.texture_pool` right away.
-    fn execute_blends(&mut self, commands: CommandList) {
-        commands.execute(self);
+    fn execute_blends(&mut self, commands: &CommandList) {
+        self.execute_command_list(commands);
         self.flush_current();
+    }
+
+    fn execute_command_list(&mut self, commands: &CommandList) {
+        for command in &commands.commands {
+            match command {
+                Command::RenderBitmap {
+                    bitmap,
+                    transform,
+                    smoothing,
+                    pixel_snapping,
+                    region,
+                } => self.render_bitmap(
+                    bitmap.clone(),
+                    transform.clone(),
+                    *smoothing,
+                    *pixel_snapping,
+                    *region,
+                ),
+                Command::RenderShape { shape, transform } => {
+                    self.render_shape(shape.clone(), transform.clone())
+                }
+                Command::RenderStage3D { bitmap, transform } => {
+                    self.render_stage3d(bitmap.clone(), transform.clone())
+                }
+                Command::DrawRect { color, matrix } => self.draw_rect(*color, *matrix),
+                Command::DrawLine { color, matrix } => self.draw_line(*color, *matrix),
+                Command::DrawLineRect { color, matrix } => self.draw_line_rect(*color, *matrix),
+                Command::PushMask => self.push_mask(),
+                Command::ActivateMask => self.activate_mask(),
+                Command::DeactivateMask => self.deactivate_mask(),
+                Command::PopMask => self.pop_mask(),
+                Command::Blend(commands, blend_mode) => self.blend_ref(commands, blend_mode),
+                Command::RenderAlphaMask {
+                    maskee_commands,
+                    mask_commands,
+                } => self.render_alpha_mask_ref(maskee_commands, mask_commands),
+            }
+        }
+    }
+
+    fn blend_ref(&mut self, commands: &CommandList, blend_mode: &RenderBlendMode) {
+        let surface = Surface::new(
+            self.descriptors,
+            self.surface.quality(),
+            self.target.width(),
+            self.target.height(),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let target_layer = if let RenderBlendMode::Builtin(BlendMode::Layer) = blend_mode {
+            LayerRef::Current
+        } else {
+            match self.nearest_layer {
+                LayerRef::Current => LayerRef::Parent(self.target),
+                layer => layer,
+            }
+        };
+        let blend_type = BlendType::from(blend_mode.clone());
+        // We currently do not support shader blends in masks. In order not to
+        // break other parts of the scene, we just fall back to a normal blend.
+        //
+        // TODO Add support for shader blends in masks.
+        let is_shader_blend_in_mask =
+            self.mask_state.count > 0 && matches!(blend_type, BlendType::Shader(_));
+        let blend_type = if is_shader_blend_in_mask {
+            BlendType::Trivial(TrivialBlend::Normal)
+        } else {
+            blend_type
+        };
+
+        if matches!(blend_type, BlendType::Complex(_) | BlendType::Shader(_))
+            || matches!(target_layer, LayerRef::Parent(_))
+        {
+            self.flush_current();
+        }
+
+        let clear_color = blend_type.default_color();
+        let sub_target = surface.draw_commands(
+            RenderTargetMode::FreshWithColor(clear_color),
+            self.descriptors,
+            self.meshes,
+            commands,
+            self.staging_belt,
+            self.chunk_buffers,
+            self.draw_encoder,
+            target_layer,
+            self.texture_pool,
+        );
+        sub_target.ensure_cleared(self.draw_encoder);
+
+        match blend_type {
+            BlendType::Trivial(blend_mode) => {
+                let transform = Transform {
+                    matrix: Matrix::scale(sub_target.width() as f32, sub_target.height() as f32),
+                    tz: 0.0,
+                    color_transform: Default::default(),
+                    perspective_projection: None,
+                };
+                let texture = sub_target.take_color_texture();
+                let bind_group = self
+                    .descriptors
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        layout: &self.descriptors.bind_layouts.bitmap,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(texture.view()),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(
+                                    self.descriptors.bitmap_samplers.get_sampler(false, false),
+                                ),
+                            },
+                        ],
+                        label: None,
+                    });
+                self.add_to_current(
+                    &transform,
+                    &mut None,
+                    DrawVertices::PosUvQuad,
+                    |draw_offsets| DrawCommand::RenderTexture {
+                        _texture: Some(texture),
+                        binds: bind_group,
+                        draw_offsets,
+                        blend_mode,
+                        render_stage3d: false,
+                    },
+                );
+                self.flush_current();
+            }
+            blend_type => {
+                self.flush_current();
+                let chunk_blend_mode = match blend_type {
+                    BlendType::Complex(complex) => ChunkBlendMode::Complex(complex),
+                    BlendType::Shader(shader) => ChunkBlendMode::Shader(shader),
+                    _ => unreachable!(),
+                };
+                let chunk = Chunk::Blend {
+                    texture: sub_target.take_color_texture(),
+                    blend_mode: chunk_blend_mode,
+                    needs_stencil: self.mask_state.count > 0,
+                };
+                self.surface.execute_chunk(
+                    self.target,
+                    chunk,
+                    self.render_mask_state,
+                    self.descriptors,
+                    self.staging_belt,
+                    self.chunk_buffers,
+                    self.draw_encoder,
+                    self.nearest_layer,
+                    self.texture_pool,
+                );
+                self.needs_stencil = self.mask_state.count > 0;
+            }
+        }
     }
 
     fn push_command(&mut self, command: DrawCommand) {
@@ -205,122 +362,7 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
 
 impl CommandHandler for WgpuCommandHandler<'_, '_, '_> {
     fn blend(&mut self, commands: CommandList, blend_mode: RenderBlendMode) {
-        let surface = Surface::new(
-            self.descriptors,
-            self.surface.quality(),
-            self.target.width(),
-            self.target.height(),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
-        let target_layer = if let RenderBlendMode::Builtin(BlendMode::Layer) = &blend_mode {
-            LayerRef::Current
-        } else {
-            match self.nearest_layer {
-                LayerRef::Current => LayerRef::Parent(self.target),
-                layer => layer,
-            }
-        };
-        let blend_type = BlendType::from(blend_mode);
-        // We currently do not support shader blends in masks. In order not to
-        // break other parts of the scene, we just fall back to a normal blend.
-        //
-        // TODO Add support for shader blends in masks.
-        let is_shader_blend_in_mask =
-            self.mask_state.count > 0 && matches!(blend_type, BlendType::Shader(_));
-        let blend_type = if is_shader_blend_in_mask {
-            BlendType::Trivial(TrivialBlend::Normal)
-        } else {
-            blend_type
-        };
-
-        if matches!(blend_type, BlendType::Complex(_) | BlendType::Shader(_))
-            || matches!(target_layer, LayerRef::Parent(_))
-        {
-            self.flush_current();
-        }
-
-        let clear_color = blend_type.default_color();
-        let sub_target = surface.draw_commands(
-            RenderTargetMode::FreshWithColor(clear_color),
-            self.descriptors,
-            self.meshes,
-            commands,
-            self.staging_belt,
-            self.chunk_buffers,
-            self.draw_encoder,
-            target_layer,
-            self.texture_pool,
-        );
-        sub_target.ensure_cleared(self.draw_encoder);
-
-        match blend_type {
-            BlendType::Trivial(blend_mode) => {
-                let transform = Transform {
-                    matrix: Matrix::scale(sub_target.width() as f32, sub_target.height() as f32),
-                    tz: 0.0,
-                    color_transform: Default::default(),
-                    perspective_projection: None,
-                };
-                let texture = sub_target.take_color_texture();
-                let bind_group =
-                    self.descriptors
-                        .device
-                        .create_bind_group(&wgpu::BindGroupDescriptor {
-                            layout: &self.descriptors.bind_layouts.bitmap,
-                            entries: &[
-                                wgpu::BindGroupEntry {
-                                    binding: 0,
-                                    resource: wgpu::BindingResource::TextureView(texture.view()),
-                                },
-                                wgpu::BindGroupEntry {
-                                    binding: 1,
-                                    resource: wgpu::BindingResource::Sampler(
-                                        self.descriptors.bitmap_samplers.get_sampler(false, false),
-                                    ),
-                                },
-                            ],
-                            label: None,
-                        });
-                self.add_to_current(
-                    &transform,
-                    &mut None,
-                    DrawVertices::PosUvQuad,
-                    |draw_offsets| DrawCommand::RenderTexture {
-                        _texture: Some(texture),
-                        binds: bind_group,
-                        draw_offsets,
-                        blend_mode,
-                        render_stage3d: false,
-                    },
-                );
-                self.flush_current();
-            }
-            blend_type => {
-                self.flush_current();
-                let chunk_blend_mode = match blend_type {
-                    BlendType::Complex(complex) => ChunkBlendMode::Complex(complex),
-                    BlendType::Shader(shader) => ChunkBlendMode::Shader(shader),
-                    _ => unreachable!(),
-                };
-                let chunk = Chunk::Blend {
-                    texture: sub_target.take_color_texture(),
-                    blend_mode: chunk_blend_mode,
-                    needs_stencil: self.mask_state.count > 0,
-                };
-                self.surface.execute_chunk(
-                    self.target,
-                    chunk,
-                    self.render_mask_state,
-                    self.descriptors,
-                    self.staging_belt,
-                    self.chunk_buffers,
-                    self.draw_encoder,
-                    self.nearest_layer,
-                    self.texture_pool,
-                );
-                self.needs_stencil = self.mask_state.count > 0;
-            }
-        }
+        self.blend_ref(&commands, &blend_mode);
     }
 
     fn render_bitmap(
@@ -562,6 +604,12 @@ impl CommandHandler for WgpuCommandHandler<'_, '_, '_> {
     }
 
     fn render_alpha_mask(&mut self, maskee_commands: CommandList, mask_commands: CommandList) {
+        self.render_alpha_mask_ref(&maskee_commands, &mask_commands);
+    }
+}
+
+impl WgpuCommandHandler<'_, '_, '_> {
+    fn render_alpha_mask_ref(&mut self, maskee_commands: &CommandList, mask_commands: &CommandList) {
         let surface = Surface::new(
             self.descriptors,
             self.surface.quality(),
