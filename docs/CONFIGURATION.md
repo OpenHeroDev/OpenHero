@@ -42,11 +42,10 @@ The same page has nine options that SWTOR does not have:
 - **Dismemberment** lets a killing blow with a lightsaber cut an enemy apart.
   It is off by default. The blow cuts off the head, an arm, a leg or the upper
   body, and the wound glows for 3 seconds. Each cut plays one of four of the
-  game's own lightsaber hit sounds. Only the
-  swings of a lightsaber in the hand do this. A thrown lightsaber, a Force
-  power and damage over time never do. Only hostile humanoids of weak,
-  standard and strong rank are cut. Players, companions, droids, creatures,
-  elites, champions and bosses stay whole.
+  game's own lightsaber hit sounds. Only the swings of a lightsaber in the hand
+  do this. A thrown lightsaber, a Force power and damage over time never do.
+  Only hostile humanoids of weak, standard and strong rank are cut. Players,
+  companions, droids, creatures, elites, champions and bosses stay whole.
 
   A character that the story needs again also stays whole. That is anyone who
   has a conversation, appears in a cutscene, shares a name with someone who

@@ -568,7 +568,7 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
         record_bool(
             "openhero_saber_smear",
             "Lightsaber Smear",
-            "A lightsaber that is swung fast leaves a white fan of light with a rim in the blade's colour, as in the films. SWTOR does not have this effect.",
+            "A lightsaber that is swung fast leaves a white fan of light with a rim in the blade's color, as in the films. SWTOR does not have this effect.",
             false,
             g.saber_smear,
         ),

@@ -14,9 +14,8 @@ Joshua Crum (Brisingr42), under CC BY-SA 4.0. Addons can add more.
 > addons. See [issue 174](https://github.com/OpenHeroDev/OpenHero/issues/174).
 
 **Status:** hilts are built at a workbench, saved per character and drawn in
-place of the equipped saber. The workbench and the hilts have been drawn
-offscreen with the game's character shader, but not yet checked in a running
-game. The plan is in
+place of the equipped saber. Both have been used in a running game. The plan
+is in
 [issue 174](https://github.com/OpenHeroDev/OpenHero/issues/174).
 
 ## The workbench
@@ -89,11 +88,10 @@ parts can therefore be shorter than the equipped saber's.
 Without a picked colour the blade has the equipped crystal's. A player's saber
 with no crystal has a blue blade.
 
-The blade
-leaves the built hilt from the same point as the game's own hilt, so the hand
-stays the same distance below it. A hilt too short for that moves down until
-the hand is on it. A double-bladed hilt is centred between the game's two
-blades.
+The blade leaves the built hilt from the same point as the game's own hilt, so
+the hand stays the same distance below it. A hilt too short for that moves
+down until the hand is on it. A double-bladed hilt is centred between the
+game's two blades.
 
 The equipped saber keeps its own look, and the log says why, when:
 

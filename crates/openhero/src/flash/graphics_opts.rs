@@ -118,8 +118,8 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, lightsaber marks and smear, dismemberment, the colour-blind filter and the upscaler
-    // options are not part of any preset.
+    // Gamma, lightsaber marks and smear, dismemberment, the colour-blind
+    // filter and the upscaler options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
