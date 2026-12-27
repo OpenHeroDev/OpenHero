@@ -2353,8 +2353,14 @@ pub fn prefetch_look_models(install: &tor_vfs::Install, look: &mut AreaLook) {
     if let Some(melee) = &look.weapons.melee {
         paths.push(melee.clone());
     }
+    if let Some(melee_offhand) = &look.weapons.melee_offhand {
+        paths.push(melee_offhand.clone());
+    }
     if let Some(ranged) = &look.weapons.ranged {
         paths.push(ranged.clone());
+    }
+    if let Some(ranged_offhand) = &look.weapons.ranged_offhand {
+        paths.push(ranged_offhand.clone());
     }
     for path in paths {
         let key = path.to_ascii_lowercase();
@@ -3552,8 +3558,48 @@ pub fn arriving_player_look(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
 ) -> Option<AreaLook> {
-    let appearance = player_appearance(install, catalog, &env_player()?).ok()?;
-    Some(player_look(install, catalog, &appearance))
+    arriving_player_plan(install, catalog).map(|(_, look)| look)
+}
+
+/// The player record or saved look path chosen for arrival together with its
+/// [`AreaLook`] and weapon models/materials.
+pub fn arriving_player_plan(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+) -> Option<(String, AreaLook)> {
+    let name = env_player()?;
+    let weapon_record = filter_player_weapons(install, catalog);
+    let mtime = look_file_mtime(&name);
+    if let Some(look) = cached_arriving_look(&name, mtime, weapon_record.as_deref()) {
+        return Some((name, look));
+    }
+    let appearance = player_appearance(install, catalog, &name).ok()?;
+    let mut look = player_look(install, catalog, &appearance);
+    let wrec = weapon_record.as_deref().unwrap_or(&name);
+    let (weapons, _) = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
+    look.weapons = weapons;
+    prefetch_look_models(install, &mut look);
+    for path in [
+        look.weapons.melee.as_deref(),
+        look.weapons.melee_offhand.as_deref(),
+        look.weapons.ranged.as_deref(),
+        look.weapons.ranged_offhand.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(model) = look.prefetched_models.get(&path.to_ascii_lowercase())
+            && let Some(mat_path) = model
+                .model
+                .materials
+                .first()
+                .and_then(|mat| fmt_swtor::mat::install_path(mat))
+            && !look.weapon_materials.contains(&mat_path)
+        {
+            look.weapon_materials.push(mat_path);
+        }
+    }
+    Some((name, look))
 }
 
 /// The look [`dress_unit`] would dress the player's `appearance` in.
@@ -3582,6 +3628,11 @@ pub fn player_look(
 /// what [`dress_env_player`] takes before it dresses the player.
 #[derive(Default)]
 pub struct PlayerPrefetch {
+    /// The `env_player` name or `look:<path>` this prefetch was built for.
+    pub name: String,
+    /// The precomputed look (outfit, skin, dyes, face, weapons) so the main
+    /// thread does not recompute them.
+    pub look: Option<AreaLook>,
     pub libraries: Vec<swtor_world::materials::Library>,
     pub images: Vec<((usize, bool), Image)>,
     pub skins: Vec<viewer::materials::PreparedSkin>,
@@ -3590,7 +3641,7 @@ pub struct PlayerPrefetch {
 }
 
 /// A look's models read, and their meshes and cloth built, on a worker.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PreparedModels {
     models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
     /// Keyed as [`OutfitMeshCache`] keys them, without the ones the cache
@@ -3606,6 +3657,7 @@ type ClothCache =
     std::collections::HashMap<(String, String), std::sync::Arc<swtor_physics::cloth::BoundCloth>>;
 
 /// One model's meshes, built on a worker.
+#[derive(Clone)]
 struct PreparedPieces {
     is_cloth: bool,
     joints: ClothJoints,
@@ -3776,6 +3828,175 @@ pub fn prefetch_player(install: &tor_vfs::Install, look: &mut AreaLook) -> Playe
     prefetch_player_beyond(install, look, &mut LookCache::default())
 }
 
+/// [`PlayerPrefetch`] for an arriving player, reusing cached CPU-side look
+/// and mesh data when the same character loads again and system memory allows.
+/// Holds no GPU textures across screens.
+pub fn prefetch_arriving_player(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    name: &str,
+    look: &mut AreaLook,
+) -> PlayerPrefetch {
+    let weapon_record = filter_player_weapons(install, catalog);
+    let mtime = look_file_mtime(name);
+    let (mut cache, cached_models) = take_player_look_cache(name, mtime, weapon_record.as_deref());
+    let mut made = if let Some(models) = cached_models {
+        // Reuse CPU-side meshes and models; still decode material/image data
+        // into fresh CPU-only structures for this screen's library.
+        let jobs = cache.new_materials(look.material_jobs());
+        let libraries: Vec<_> = decode_look_materials(install, &jobs)
+            .into_iter()
+            .map(|(lib, _)| lib)
+            .collect();
+        let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
+        let painted = LookSkins::of(look, &mut cache.skins);
+        let skins = if painted.is_empty() {
+            vec![]
+        } else {
+            let textures = cache.skin_textures(&painted.paths(), LOOK_CACHE_SKIN_BYTES);
+            for library in &libraries {
+                textures.share_materials(library, &painted.paths());
+            }
+            painted.paint_with(install, textures)
+        };
+        PlayerPrefetch {
+            name: name.to_string(),
+            look: Some(look.clone()),
+            images: viewer::materials::prebuild_images(&maps),
+            skins,
+            models,
+            libraries,
+        }
+    } else {
+        let mut made = prefetch_player_beyond(install, look, &mut cache);
+        made.name = name.to_string();
+        made.look = Some(look.clone());
+        made
+    };
+    store_player_look_cache(
+        name.to_string(),
+        mtime,
+        weapon_record,
+        look.clone(),
+        made.models.clone(),
+        cache,
+    );
+    made.look = Some(look.clone());
+    made
+}
+
+/// CPU-only cache of the last player look so reloading the same screen reuses
+/// the parsed look, meshes, cloth, and skin source textures without keeping
+/// any GPU textures alive.
+struct CachedPlayerLook {
+    name: String,
+    look_mtime: Option<std::time::SystemTime>,
+    weapon_record: Option<String>,
+    look: AreaLook,
+    models: PreparedModels,
+    cache: LookCache,
+}
+
+static PLAYER_LOOK_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<CachedPlayerLook>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Minimum available system RAM (512 MiB) required to retain the CPU-side
+/// player look cache across screen reloads.
+const MIN_AVAILABLE_RAM_KB: u64 = 512 * 1024;
+
+fn parse_mem_available_kb(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let rest = line.strip_prefix("MemAvailable:")?;
+        rest.split_whitespace().next()?.parse::<u64>().ok()
+    })
+}
+
+fn memory_allows_player_cache() -> bool {
+    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+        return true;
+    };
+    parse_mem_available_kb(&meminfo).is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
+}
+
+fn look_file_mtime(name: &str) -> Option<std::time::SystemTime> {
+    let path = name.strip_prefix(LOOK_PREFIX)?;
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn cached_arriving_look(
+    name: &str,
+    look_mtime: Option<std::time::SystemTime>,
+    weapon_record: Option<&str>,
+) -> Option<AreaLook> {
+    if !memory_allows_player_cache() {
+        if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
+            *slot = None;
+        }
+        return None;
+    }
+    let guard = PLAYER_LOOK_CACHE.lock().ok()?;
+    let entry = guard.as_ref()?;
+    if entry.name == name
+        && entry.look_mtime == look_mtime
+        && entry.weapon_record.as_deref() == weapon_record
+    {
+        Some(entry.look.clone())
+    } else {
+        None
+    }
+}
+
+fn take_player_look_cache(
+    name: &str,
+    look_mtime: Option<std::time::SystemTime>,
+    weapon_record: Option<&str>,
+) -> (LookCache, Option<PreparedModels>) {
+    if !memory_allows_player_cache() {
+        if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
+            *slot = None;
+        }
+        return (LookCache::default(), None);
+    }
+    let Ok(mut guard) = PLAYER_LOOK_CACHE.lock() else {
+        return (LookCache::default(), None);
+    };
+    let Some(mut entry) = guard.take() else {
+        return (LookCache::default(), None);
+    };
+    if entry.name == name
+        && entry.look_mtime == look_mtime
+        && entry.weapon_record.as_deref() == weapon_record
+    {
+        entry.cache.library_replaced();
+        (entry.cache, Some(entry.models))
+    } else {
+        (LookCache::default(), None)
+    }
+}
+
+fn store_player_look_cache(
+    name: String,
+    look_mtime: Option<std::time::SystemTime>,
+    weapon_record: Option<String>,
+    look: AreaLook,
+    models: PreparedModels,
+    cache: LookCache,
+) {
+    if !memory_allows_player_cache() {
+        return;
+    }
+    if let Ok(mut guard) = PLAYER_LOOK_CACHE.lock() {
+        *guard = Some(CachedPlayerLook {
+            name,
+            look_mtime,
+            weapon_record,
+            look,
+            models,
+            cache,
+        });
+    }
+}
+
 /// [`prefetch_player`] without the materials and skins `cache` says the
 /// library already has. What is made here joins it.
 pub fn prefetch_player_beyond(
@@ -3813,6 +4034,8 @@ pub fn prefetch_player_beyond(
         painted.paint_with(install, textures)
     };
     PlayerPrefetch {
+        name: String::new(),
+        look: None,
         images: viewer::materials::prebuild_images(&maps),
         skins,
         models,
@@ -3990,6 +4213,8 @@ pub fn prefetch_cast_looks(
                     .collect();
                 let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
                 let made = PlayerPrefetch {
+                    name: record.clone(),
+                    look: Some(look.clone()),
                     images: viewer::materials::prebuild_images(&maps),
                     skins: prepare_look_skins(&install, &look, &libraries, &Default::default()),
                     models: Default::default(),
@@ -4042,6 +4267,8 @@ pub fn dress_player(
         name,
         &mut OutfitMeshCache::default(),
         &ReadModels::new(),
+        None,
+        vec![],
     )
 }
 
@@ -4061,17 +4288,25 @@ fn dress_player_with(
     name: &str,
     mesh_cache: &mut OutfitMeshCache,
     models: &ReadModels,
+    prefetched_look: Option<&AreaLook>,
+    pre_steps: Vec<String>,
 ) -> Option<Entity> {
-    let appearance = match player_appearance(install, catalog, name) {
-        Ok(appearance) => appearance,
-        Err(e) => {
-            let line = format!("player {name}: {e}");
-            println!("{line}");
-            game.log.push(line);
-            return None;
+    let mut step = DressSteps::with_initial("player", pre_steps);
+    let appearance = if prefetched_look.is_some() {
+        None
+    } else {
+        match player_appearance(install, catalog, name) {
+            Ok(appearance) => Some(appearance),
+            Err(e) => {
+                let line = format!("player {name}: {e}");
+                println!("{line}");
+                game.log.push(line);
+                return None;
+            }
         }
     };
-    dress_unit_with(
+    step.mark("appearance");
+    dress_unit_with_inner(
         commands,
         game,
         install,
@@ -4083,10 +4318,12 @@ fn dress_player_with(
         materials,
         images,
         name,
-        &appearance,
+        appearance.as_ref(),
         PLAYER,
         mesh_cache,
         models,
+        prefetched_look,
+        Some(step),
     )
 }
 
@@ -4387,6 +4624,91 @@ pub fn dress_unit(
 
 /// As [`dress_unit`], with the models a worker made ahead. Whatever is not
 /// among them is read here.
+/// Resolves the weapons and ranged crystal colour for `weapon_record` on
+/// `body_type`, shared by the worker prefetch and main-thread dressing.
+fn resolve_weapons(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    weapon_record: &str,
+    body_type: &str,
+) -> (swtor_world::appearance::WeaponMeshes, Option<String>) {
+    // `item:<item>[+<item>]`: `itm.` records' own weapons, a main-hand one
+    // and an off-hand one, each by its id or its name. The character
+    // creator's preview weapons and the starting weapons are such.
+    let mut r_color: Option<String> = None;
+    let w = if let Some(ids) = weapon_record.strip_prefix("item:") {
+        let mesh = |id: Option<u64>, off_hand: bool| {
+            let item_id = id?;
+            let path =
+                swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let melee = driven::melee_model(&name);
+            let is_saber = melee && name.contains("saber");
+            let (fx_spec, hue, wc) = swtor_world::appearance::weapon_fx_from_item(
+                install, catalog, item_id, is_saber,
+            );
+            let sound_type =
+                swtor_world::appearance::weapon_sound_type_from_item(install, catalog, item_id);
+            let stow = swtor_world::appearance::weapon_stow_from_item(
+                install, catalog, item_id, off_hand,
+            );
+            Some((path, melee, fx_spec, hue, wc, sound_type, stow))
+        };
+        let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
+        let id = |item: &str| {
+            item.parse()
+                .ok()
+                .or_else(|| catalog.id_by_name(install, item))
+        };
+        let main = mesh(id(main), false);
+        let off = mesh(id(off), true);
+        let mut w = swtor_world::appearance::WeaponMeshes::default();
+        if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = main {
+            if melee {
+                w.melee = Some(path);
+                w.melee_fx_spec = fx_spec;
+                w.melee_hue = hue;
+                w.melee_weapon_color = wc;
+                w.melee_sound_type = sound_type;
+                w.melee_stow = stow;
+            } else {
+                w.ranged = Some(path);
+                w.ranged_sound_type = sound_type;
+                w.ranged_stow = stow;
+                r_color = hue.or(wc);
+            }
+        }
+        if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = off {
+            if melee {
+                w.melee_offhand = Some(path);
+                w.melee_offhand_fx_spec = fx_spec;
+                w.melee_offhand_hue = hue;
+                w.melee_offhand_weapon_color = wc;
+                w.melee_offhand_sound_type = sound_type;
+                w.melee_offhand_stow = stow;
+            } else {
+                w.ranged_offhand = Some(path);
+                w.ranged_offhand_sound_type = sound_type;
+                w.ranged_offhand_stow = stow;
+                if r_color.is_none() {
+                    r_color = hue.or(wc);
+                }
+            }
+        }
+        w
+    } else {
+        catalog
+            .fields_by_name(install, weapon_record)
+            .ok()
+            .map(|record| {
+                r_color = ranged_color_from_record(install, catalog, &record, body_type);
+                viewer::appearance::weapon_meshes_for_record(install, catalog, &record, body_type)
+            })
+            .unwrap_or_default()
+    };
+    (w, r_color)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dress_unit_with(
     commands: &mut Commands,
@@ -4405,6 +4727,32 @@ fn dress_unit_with(
     mesh_cache: &mut OutfitMeshCache,
     models: &ReadModels,
 ) -> Option<Entity> {
+    dress_unit_with_inner(
+        commands, game, install, catalog, sets, clip_names, library, meshes, materials, images,
+        name, Some(appearance), id, mesh_cache, models, None, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dress_unit_with_inner(
+    commands: &mut Commands,
+    game: &mut Game,
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    sets: &mut std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    clip_names: &mut Option<String>,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    name: &str,
+    appearance: Option<&fmt_swtor::appearance::Appearance>,
+    id: EntityId,
+    mesh_cache: &mut OutfitMeshCache,
+    models: &ReadModels,
+    prefetched_look: Option<&AreaLook>,
+    existing_step: Option<DressSteps<'_>>,
+) -> Option<Entity> {
     let who = if id == PLAYER {
         "player".to_string()
     } else {
@@ -4414,14 +4762,26 @@ fn dress_unit_with(
         println!("{line}");
         game.log.push(line);
     };
-    let mut step = DressSteps::new(&who);
-    let appearance = appearance.clone();
-    let mut outfit = viewer::appearance::outfit_for_appearance(install, &appearance);
-    outfit.player = id == PLAYER;
-    let skin = viewer::appearance::skin_colour(install, &appearance);
-    let skin_palette = viewer::appearance::skin_palette_with_catalog(install, catalog, &appearance);
-    let dyes = viewer::appearance::look_dyes_with_catalog(install, catalog, &appearance);
-    let face = viewer::appearance::face_layers(install, &appearance);
+    let mut step = existing_step.unwrap_or_else(|| DressSteps::new(&who));
+    let (outfit, skin, skin_palette, dyes, face) = if let Some(look) = prefetched_look {
+        (
+            look.outfit.clone(),
+            look.skin,
+            look.skin_palette.clone(),
+            look.dyes.clone(),
+            look.face.clone(),
+        )
+    } else {
+        let appearance = appearance?;
+        let mut outfit = viewer::appearance::outfit_for_appearance(install, appearance);
+        outfit.player = id == PLAYER;
+        let skin = viewer::appearance::skin_colour(install, appearance);
+        let skin_palette =
+            viewer::appearance::skin_palette_with_catalog(install, catalog, appearance);
+        let dyes = viewer::appearance::look_dyes_with_catalog(install, catalog, appearance);
+        let face = viewer::appearance::face_layers(install, appearance);
+        (outfit, skin, skin_palette, dyes, face)
+    };
     step.mark("outfit, skin, dyes, face");
     let set = body_set(install, game, sets, clip_names, &outfit.body_type)?;
     step.mark("body set");
@@ -4451,89 +4811,7 @@ fn dress_unit_with(
         (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
-    let (weapons, ranged_color) = {
-        // `item:<item>[+<item>]`: `itm.` records' own weapons, a main-hand one
-        // and an off-hand one, each by its id or its name. The character
-        // creator's preview weapons and the starting weapons are such.
-        let mut r_color: Option<String> = None;
-        let w = if let Some(ids) = weapon_record.strip_prefix("item:") {
-            let mesh = |id: Option<u64>, off_hand: bool| {
-                let item_id = id?;
-                let path =
-                    swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
-                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-                let melee = driven::melee_model(&name);
-                let is_saber = melee && name.contains("saber");
-                let (fx_spec, hue, wc) = swtor_world::appearance::weapon_fx_from_item(
-                    install, catalog, item_id, is_saber,
-                );
-                let sound_type =
-                    swtor_world::appearance::weapon_sound_type_from_item(install, catalog, item_id);
-                let stow = swtor_world::appearance::weapon_stow_from_item(
-                    install, catalog, item_id, off_hand,
-                );
-                Some((path, melee, fx_spec, hue, wc, sound_type, stow))
-            };
-            let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
-            let id = |item: &str| {
-                item.parse()
-                    .ok()
-                    .or_else(|| catalog.id_by_name(install, item))
-            };
-            let main = mesh(id(main), false);
-            let off = mesh(id(off), true);
-            let mut w = swtor_world::appearance::WeaponMeshes::default();
-            if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = main {
-                if melee {
-                    w.melee = Some(path);
-                    w.melee_fx_spec = fx_spec;
-                    w.melee_hue = hue;
-                    w.melee_weapon_color = wc;
-                    w.melee_sound_type = sound_type;
-                    w.melee_stow = stow;
-                } else {
-                    w.ranged = Some(path);
-                    w.ranged_sound_type = sound_type;
-                    w.ranged_stow = stow;
-                    r_color = hue.or(wc);
-                }
-            }
-            if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = off {
-                if melee {
-                    w.melee_offhand = Some(path);
-                    w.melee_offhand_fx_spec = fx_spec;
-                    w.melee_offhand_hue = hue;
-                    w.melee_offhand_weapon_color = wc;
-                    w.melee_offhand_sound_type = sound_type;
-                    w.melee_offhand_stow = stow;
-                } else {
-                    w.ranged_offhand = Some(path);
-                    w.ranged_offhand_sound_type = sound_type;
-                    w.ranged_offhand_stow = stow;
-                    if r_color.is_none() {
-                        r_color = hue.or(wc);
-                    }
-                }
-            }
-            w
-        } else {
-            catalog
-                .fields_by_name(install, &weapon_record)
-                .ok()
-                .map(|record| {
-                    r_color =
-                        ranged_color_from_record(install, catalog, &record, &outfit.body_type);
-                    viewer::appearance::weapon_meshes_for_record(
-                        install,
-                        catalog,
-                        &record,
-                        &outfit.body_type,
-                    )
-                })
-                .unwrap_or_default()
-        };
-        (w, r_color)
-    };
+    let (weapons, ranged_color) = resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
     // A lightsaber with no color crystal names no colour, and its blade would
     // be drawn white. The player's is blue.
     let plain_hue = |path: &Option<String>| {
@@ -4591,9 +4869,18 @@ fn dress_unit_with(
         let Some(path) = path else {
             continue;
         };
-        if let Some(mut part) =
-            weapon_assets(install, path, slot, wfx, library, meshes, materials, images)
-        {
+        let prefetched_model = models.get(&path.to_ascii_lowercase()).map(|p| &p.model);
+        if let Some(mut part) = weapon_assets_with_model(
+            install,
+            path,
+            slot,
+            wfx,
+            prefetched_model,
+            library,
+            meshes,
+            materials,
+            images,
+        ) {
             // A lightsaber the player built takes the equipped one's place.
             if id == PLAYER
                 && wfx.is_some()
@@ -4700,10 +4987,14 @@ struct DressSteps<'a> {
 
 impl<'a> DressSteps<'a> {
     fn new(who: &'a str) -> Self {
+        Self::with_initial(who, vec![])
+    }
+
+    fn with_initial(who: &'a str, taken: Vec<String>) -> Self {
         DressSteps {
             who,
             last: std::time::Instant::now(),
-            taken: vec![],
+            taken,
         }
     }
 
@@ -4762,9 +5053,29 @@ pub fn dress_env_player(
     // screen's worker: dressing the player took about a second of the
     // arrival's frame otherwise.
     let mut mesh_cache = OutfitMeshCache::default();
-    let models = prefetched
-        .map(|made| made.give(&mut library, meshes, &mut mesh_cache))
-        .unwrap_or_default();
+    let matched_prefetch = prefetched.filter(|made| {
+        from_env
+            .as_deref()
+            .is_some_and(|name| made.name.is_empty() || made.name == name)
+    });
+    let give_started = std::time::Instant::now();
+    let (models, prefetched_look) = match matched_prefetch {
+        Some(mut made) => {
+            let look = made.look.take();
+            let models = made.give(&mut library, meshes, &mut mesh_cache);
+            (models, look)
+        }
+        None => (ReadModels::new(), None),
+    };
+    let give_ms = give_started.elapsed().as_secs_f64() * 1000.0;
+    let pre_steps = vec![format!(
+        "give {give_ms:.0} ms ({})",
+        if prefetched_look.is_some() {
+            "prefetched"
+        } else {
+            "cold"
+        }
+    )];
     let mut active = None;
     if let Some(name) = &from_env
         && let Some(entity) = dress_player_with(
@@ -4781,6 +5092,8 @@ pub fn dress_env_player(
             name,
             &mut mesh_cache,
             &models,
+            prefetched_look.as_ref(),
+            pre_steps,
         )
     {
         slots[0].body = Some(entity);
@@ -9065,6 +9378,67 @@ mod tests {
             kira
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meminfo_available_kb_parses_and_checks_budget() {
+        let plenty = "MemTotal:       16384000 kB\nMemAvailable:    8192000 kB\n";
+        assert_eq!(parse_mem_available_kb(plenty), Some(8_192_000));
+        let low = "MemTotal:        2048000 kB\nMemAvailable:     102400 kB\n";
+        assert_eq!(parse_mem_available_kb(low), Some(102_400));
+        assert!(parse_mem_available_kb(low).unwrap() < MIN_AVAILABLE_RAM_KB);
+        assert_eq!(parse_mem_available_kb("MemTotal: 100 kB\n"), None);
+    }
+
+    #[test]
+    fn player_look_cache_reuses_same_character_and_invalidates_on_change() {
+        let look = AreaLook {
+            outfit: viewer::appearance::Outfit::default(),
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: Default::default(),
+            weapons: Default::default(),
+            weapon_materials: vec![],
+            prefetched_models: Default::default(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+        let mut models = PreparedModels::default();
+        models.pieces.insert(
+            ("bfa".into(), "head.gr2".into()),
+            PreparedPieces {
+                is_cloth: false,
+                joints: Default::default(),
+                meshes: vec![],
+            },
+        );
+        store_player_look_cache(
+            DEFAULT_PLAYER_MODEL.to_string(),
+            None,
+            None,
+            look.clone(),
+            models.clone(),
+            LookCache::default(),
+        );
+        // Same character: reused when memory allows.
+        if memory_allows_player_cache() {
+            assert!(cached_arriving_look(DEFAULT_PLAYER_MODEL, None, None).is_some());
+            let (_, reused) = take_player_look_cache(DEFAULT_PLAYER_MODEL, None, None);
+            assert!(reused.is_some_and(|m| m.pieces.contains_key(&("bfa".into(), "head.gr2".into()))));
+        }
+        // Different character or changed weapon record: invalidated.
+        store_player_look_cache(
+            DEFAULT_PLAYER_MODEL.to_string(),
+            None,
+            None,
+            look,
+            models,
+            LookCache::default(),
+        );
+        assert!(cached_arriving_look("npc.other", None, None).is_none());
+        let (_, missed) = take_player_look_cache("npc.other", None, None);
+        assert!(missed.is_none());
     }
 }
 
