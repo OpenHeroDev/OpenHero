@@ -3565,21 +3565,35 @@ pub fn arriving_player_look(
     arriving_player_plan(install, catalog).map(|(_, look)| look)
 }
 
+/// Who arrives and all they wear. A look made for one is good for another
+/// arrival only when nothing here changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrivingPlayer {
+    /// The player record or `look:<path>`.
+    name: String,
+    weapon_record: Option<String>,
+    appearance: fmt_swtor::appearance::Appearance,
+}
+
 /// The player record or saved look path chosen for arrival together with its
 /// [`AreaLook`] and weapon models/materials.
 pub fn arriving_player_plan(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
-) -> Option<(String, AreaLook)> {
+) -> Option<(ArrivingPlayer, AreaLook)> {
     let name = env_player()?;
-    let weapon_record = filter_player_weapons(install, catalog);
-    let mtime = look_file_mtime(&name);
-    if let Some(look) = cached_arriving_look(&name, mtime, weapon_record.as_deref()) {
-        return Some((name, look));
+    // Read each time, also for a cached look: it holds the gear worn now, and
+    // the HUD notes which gear the body was dressed in as it is read.
+    let who = ArrivingPlayer {
+        appearance: player_appearance(install, catalog, &name).ok()?,
+        weapon_record: filter_player_weapons(install, catalog),
+        name,
+    };
+    if let Some(look) = cached_arriving_look(&who) {
+        return Some((who, look));
     }
-    let appearance = player_appearance(install, catalog, &name).ok()?;
-    let mut look = player_look(install, catalog, &appearance);
-    let wrec = weapon_record.as_deref().unwrap_or(&name);
+    let mut look = player_look(install, catalog, &who.appearance);
+    let wrec = who.weapon_record.as_deref().unwrap_or(&who.name);
     let (weapons, _) = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
     look.weapons = weapons;
     prefetch_look_models(install, &mut look);
@@ -3603,7 +3617,7 @@ pub fn arriving_player_plan(
             look.weapon_materials.push(mat_path);
         }
     }
-    Some((name, look))
+    Some((who, look))
 }
 
 /// The look [`dress_unit`] would dress the player's `appearance` in.
@@ -3837,13 +3851,10 @@ pub fn prefetch_player(install: &tor_vfs::Install, look: &mut AreaLook) -> Playe
 /// Holds no GPU textures across screens.
 pub fn prefetch_arriving_player(
     install: &tor_vfs::Install,
-    catalog: &viewer::talk::PrototypeCatalog,
-    name: &str,
+    who: &ArrivingPlayer,
     look: &mut AreaLook,
 ) -> PlayerPrefetch {
-    let weapon_record = filter_player_weapons(install, catalog);
-    let mtime = look_file_mtime(name);
-    let (mut cache, cached_models) = take_player_look_cache(name, mtime, weapon_record.as_deref());
+    let (mut cache, cached_models) = take_player_look_cache(who);
     let mut made = if let Some(models) = cached_models {
         // Reuse CPU-side meshes and models; still decode material/image data
         // into fresh CPU-only structures for this screen's library.
@@ -3864,7 +3875,7 @@ pub fn prefetch_arriving_player(
             painted.paint_with(install, textures)
         };
         PlayerPrefetch {
-            name: name.to_string(),
+            name: who.name.clone(),
             look: Some(look.clone()),
             images: viewer::materials::prebuild_images(&maps),
             skins,
@@ -3873,18 +3884,11 @@ pub fn prefetch_arriving_player(
         }
     } else {
         let mut made = prefetch_player_beyond(install, look, &mut cache);
-        made.name = name.to_string();
+        made.name = who.name.clone();
         made.look = Some(look.clone());
         made
     };
-    store_player_look_cache(
-        name.to_string(),
-        mtime,
-        weapon_record,
-        look.clone(),
-        made.models.clone(),
-        cache,
-    );
+    store_player_look_cache(who.clone(), look.clone(), made.models.clone(), cache);
     made.look = Some(look.clone());
     made
 }
@@ -3893,9 +3897,7 @@ pub fn prefetch_arriving_player(
 /// the parsed look, meshes, cloth, and skin source textures without keeping
 /// any GPU textures alive.
 struct CachedPlayerLook {
-    name: String,
-    look_mtime: Option<std::time::SystemTime>,
-    weapon_record: Option<String>,
+    who: ArrivingPlayer,
     look: AreaLook,
     models: PreparedModels,
     cache: LookCache,
@@ -3922,16 +3924,7 @@ fn memory_allows_player_cache() -> bool {
     parse_mem_available_kb(&meminfo).is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
 }
 
-fn look_file_mtime(name: &str) -> Option<std::time::SystemTime> {
-    let path = name.strip_prefix(LOOK_PREFIX)?;
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
-fn cached_arriving_look(
-    name: &str,
-    look_mtime: Option<std::time::SystemTime>,
-    weapon_record: Option<&str>,
-) -> Option<AreaLook> {
+fn cached_arriving_look(who: &ArrivingPlayer) -> Option<AreaLook> {
     if !memory_allows_player_cache() {
         if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
             *slot = None;
@@ -3940,21 +3933,14 @@ fn cached_arriving_look(
     }
     let guard = PLAYER_LOOK_CACHE.lock().ok()?;
     let entry = guard.as_ref()?;
-    if entry.name == name
-        && entry.look_mtime == look_mtime
-        && entry.weapon_record.as_deref() == weapon_record
-    {
+    if entry.who == *who {
         Some(entry.look.clone())
     } else {
         None
     }
 }
 
-fn take_player_look_cache(
-    name: &str,
-    look_mtime: Option<std::time::SystemTime>,
-    weapon_record: Option<&str>,
-) -> (LookCache, Option<PreparedModels>) {
+fn take_player_look_cache(who: &ArrivingPlayer) -> (LookCache, Option<PreparedModels>) {
     if !memory_allows_player_cache() {
         if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
             *slot = None;
@@ -3967,10 +3953,7 @@ fn take_player_look_cache(
     let Some(mut entry) = guard.take() else {
         return (LookCache::default(), None);
     };
-    if entry.name == name
-        && entry.look_mtime == look_mtime
-        && entry.weapon_record.as_deref() == weapon_record
-    {
+    if entry.who == *who {
         entry.cache.library_replaced();
         (entry.cache, Some(entry.models))
     } else {
@@ -3979,9 +3962,7 @@ fn take_player_look_cache(
 }
 
 fn store_player_look_cache(
-    name: String,
-    look_mtime: Option<std::time::SystemTime>,
-    weapon_record: Option<String>,
+    who: ArrivingPlayer,
     look: AreaLook,
     models: PreparedModels,
     cache: LookCache,
@@ -3991,9 +3972,7 @@ fn store_player_look_cache(
     }
     if let Ok(mut guard) = PLAYER_LOOK_CACHE.lock() {
         *guard = Some(CachedPlayerLook {
-            name,
-            look_mtime,
-            weapon_record,
+            who,
             look,
             models,
             cache,
@@ -4783,7 +4762,7 @@ fn dress_unit_with_inner(
         (
             look.outfit.clone(),
             look.skin,
-            look.skin_palette.clone(),
+            look.skin_palette,
             look.dyes.clone(),
             look.face.clone(),
         )
@@ -9409,6 +9388,14 @@ mod tests {
 
     #[test]
     fn player_look_cache_reuses_same_character_and_invalidates_on_change() {
+        let who = ArrivingPlayer {
+            name: DEFAULT_PLAYER_MODEL.to_string(),
+            weapon_record: None,
+            appearance: fmt_swtor::appearance::Appearance {
+                body_type: "bfa".into(),
+                slots: vec![],
+            },
+        };
         let look = AreaLook {
             outfit: viewer::appearance::Outfit::default(),
             skin: None,
@@ -9431,32 +9418,37 @@ mod tests {
             },
         );
         store_player_look_cache(
-            DEFAULT_PLAYER_MODEL.to_string(),
-            None,
-            None,
+            who.clone(),
             look.clone(),
             models.clone(),
             LookCache::default(),
         );
         // Same character: reused when memory allows.
         if memory_allows_player_cache() {
-            assert!(cached_arriving_look(DEFAULT_PLAYER_MODEL, None, None).is_some());
-            let (_, reused) = take_player_look_cache(DEFAULT_PLAYER_MODEL, None, None);
+            assert!(cached_arriving_look(&who).is_some());
+            let (_, reused) = take_player_look_cache(&who);
             assert!(
                 reused.is_some_and(|m| m.pieces.contains_key(&("bfa".into(), "head.gr2".into())))
             );
         }
-        // Different character or changed weapon record: invalidated.
-        store_player_look_cache(
-            DEFAULT_PLAYER_MODEL.to_string(),
-            None,
-            None,
-            look,
-            models,
-            LookCache::default(),
-        );
-        assert!(cached_arriving_look("npc.other", None, None).is_none());
-        let (_, missed) = take_player_look_cache("npc.other", None, None);
+        // Another character, other clothes or another weapon: made anew.
+        store_player_look_cache(who.clone(), look, models, LookCache::default());
+        let mut other = who.clone();
+        other.name = "npc.other".into();
+        let mut armed = who.clone();
+        armed.weapon_record = Some("item:1".into());
+        let mut dressed = who.clone();
+        dressed.appearance.slots.push(fmt_swtor::appearance::Slot {
+            slot: "chest".into(),
+            model: 7,
+            material: Some(1),
+            attachments: vec![],
+            hues: vec![],
+        });
+        for changed in [&other, &armed, &dressed] {
+            assert!(cached_arriving_look(changed).is_none());
+        }
+        let (_, missed) = take_player_look_cache(&dressed);
         assert!(missed.is_none());
     }
 }

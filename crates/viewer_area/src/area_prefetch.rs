@@ -359,9 +359,9 @@ pub fn start_look_prefetch(
         let skins_ms = started.elapsed().as_secs_f64() * 1000.0;
         let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
-        let player = player_plan.as_mut().map(|(name, look)| {
-            viewer_bodies::prefetch_arriving_player(&install, &catalog, name, look)
-        });
+        let player = player_plan
+            .as_mut()
+            .map(|(who, look)| viewer_bodies::prefetch_arriving_player(&install, who, look));
         let empty_mesh_keys = std::collections::HashSet::new();
         let player_ms = started.elapsed().as_secs_f64() * 1000.0;
         let prepared: std::collections::HashMap<_, _> = each_on_a_core(
