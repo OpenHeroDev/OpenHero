@@ -33,7 +33,7 @@ use crate::saber_marks::BLADE_LENGTH;
 
 /// How much time a fan covers, in seconds: how long a film camera's shutter is
 /// open for one frame.
-pub const SHUTTER: f32 = 1.0 / 48.0;
+pub const SHUTTER: f64 = 1.0 / 48.0;
 /// How fast a blade has to turn for its fan to start to show, and to show in
 /// full, in radians a second.
 const TURN: (f32, f32) = (12.0, 17.0);
@@ -102,7 +102,7 @@ const MOST_SLICES: usize = 32;
 const RANGE: f32 = 40.0;
 /// How long a blade has been lit before it has a fan, in seconds. It grows
 /// out of its hilt in this time.
-const IGNITE_SECS: f32 = 0.25;
+const IGNITE_SECS: f64 = 0.25;
 /// A blade that turns further than this in one frame was put there, by a
 /// change of clip for example, in radians.
 const JUMP: f32 = 2.6;
@@ -110,7 +110,8 @@ const JUMP: f32 = 2.6;
 /// A blade at one moment, measured from the body that holds it.
 #[derive(Debug, Clone, Copy)]
 struct Pose {
-    at: f32,
+    /// In seconds. An `f32` is too coarse for a fan after some hours.
+    at: f64,
     hilt: Vec3,
     /// The way it points.
     way: Vec3,
@@ -126,7 +127,7 @@ pub struct Colours {
 
 /// A lit blade that is followed.
 struct Blade {
-    since: f32,
+    since: f64,
     colours: Colours,
     /// The newest last. The first may be older than the fan.
     poses: VecDeque<Pose>,
@@ -185,7 +186,7 @@ impl Colours {
 }
 
 impl Blade {
-    fn new(now: f32, colours: Colours) -> Self {
+    fn new(now: f64, colours: Colours) -> Self {
         Blade {
             since: now,
             colours,
@@ -223,23 +224,23 @@ impl Blade {
         let mut covered = 0.0;
         for (a, b) in self.poses.iter().zip(self.poses.iter().skip(1)) {
             let angle = a.way.angle_between(b.way);
-            let start = ((from - a.at) / (b.at - a.at)).clamp(0.0, 1.0);
+            let start = ((from - a.at) / (b.at - a.at)).clamp(0.0, 1.0) as f32;
             turned += angle * (1.0 - start);
-            covered += (b.at - a.at) * (1.0 - start);
+            covered += (b.at - a.at) as f32 * (1.0 - start);
             let slices = ((angle * (1.0 - start) / SLICE).ceil() as usize).clamp(1, MOST_SLICES);
             let turn = Quat::from_rotation_arc(a.way, b.way);
             let first = usize::from(!edges.is_empty());
             edges.extend((first..=slices).map(|i| {
                 let t = start + (1.0 - start) * i as f32 / slices as f32;
                 Pose {
-                    at: a.at + (b.at - a.at) * t,
+                    at: a.at + (b.at - a.at) * f64::from(t),
                     hilt: a.hilt.lerp(b.hilt, t),
                     way: Quat::IDENTITY.slerp(turn, t) * a.way,
                 }
             }));
         }
         // A blade that was only just lit or found has no fan yet.
-        (covered > SHUTTER * 0.5).then(|| (edges, turned / covered))
+        (covered > SHUTTER as f32 * 0.5).then(|| (edges, turned / covered))
     }
 }
 
@@ -278,9 +279,9 @@ impl Fans {
         for side in SIDE.iter().skip(1).rev() {
             column(oldest, back * side.at, *side, OLDEST * strength);
         }
-        let span = (newest.at - oldest.at).max(1e-4);
+        let span = (newest.at - oldest.at).max(1e-4) as f32;
         for edge in edges {
-            let solid = OLDEST + (1.0 - OLDEST) * (edge.at - oldest.at) / span;
+            let solid = OLDEST + (1.0 - OLDEST) * (edge.at - oldest.at) as f32 / span;
             column(edge, Vec3::ZERO, SIDE[0], solid * strength);
         }
         let rows = ALONG.len() as u32;
@@ -331,7 +332,7 @@ pub fn smear_blades(
     if !on && state.blades.is_empty() && !state.shown {
         return;
     }
-    let now = time.elapsed_secs();
+    let now = time.elapsed_secs_f64();
     let mut fans = Fans::default();
     (state.fans, state.fastest) = (0, 0.0);
     let mut lit = HashSet::new();
@@ -443,11 +444,13 @@ mod tests {
 
     /// A blade that turns at `speed` around its hilt, seen at `fps`.
     fn turning(speed: f32, fps: f32) -> Blade {
-        let mut blade = Blade::new(0.0, colours());
+        let mut blade = Blade::new(36_000.0, colours());
         for i in 0..(fps * 0.5) as usize {
             let at = i as f32 / fps;
+            // Ten hours into a session.
+            let now = 36_000.0 + f64::from(i as u32) / f64::from(fps);
             blade.follow(Pose {
-                at,
+                at: now,
                 hilt: Vec3::Y,
                 way: Quat::from_rotation_y(speed * at) * Vec3::X,
             });
@@ -464,7 +467,10 @@ mod tests {
                 .windows(2)
                 .map(|e| e[0].way.angle_between(e[1].way))
                 .sum();
-            assert!((wide - 12.0 * SHUTTER).abs() < 0.01, "{fps} fps: {wide}");
+            assert!(
+                (wide - 12.0 * SHUTTER as f32).abs() < 0.01,
+                "{fps} fps: {wide}"
+            );
             // Round, and every edge as long as the blade.
             assert!(
                 edges
