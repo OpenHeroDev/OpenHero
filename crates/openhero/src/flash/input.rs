@@ -16,9 +16,7 @@ fn scripted(key: KeyCode) -> bool {
 
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
-use super::{
-    Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui,
-};
+use super::{Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui};
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
 /// always gets the cursor's moves, so its buttons can light up and go dark.

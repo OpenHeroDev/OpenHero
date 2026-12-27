@@ -346,14 +346,8 @@ pub(super) enum PrefAction {
     ToggleDropdown(DropdownId),
     SelectDropdown(DropdownId, usize),
     SelectKeyBindProfile(KeyBindProfileKind),
-    BeginKeyBindCapture {
-        action: input::Action,
-        slot: usize,
-    },
-    ClearKeyBindSlot {
-        action: input::Action,
-        slot: usize,
-    },
+    BeginKeyBindCapture { action: input::Action, slot: usize },
+    ClearKeyBindSlot { action: input::Action, slot: usize },
     ResetKeyBindRow(input::Action),
     Testing(TestingAction),
     FooterCancel,
@@ -428,11 +422,20 @@ pub(super) struct PrefsQueries<'w, 's> {
         (&'static mut Node, &'static mut Visibility),
         (With<menubar_ui::MenubarDragGhost>, Without<PrefsRoot>),
     >,
-    pub mb_toggles:
-        Query<'w, 's, (&'static Interaction, &'static menubar_ui::CategoryToggle), Changed<Interaction>>,
-    pub mb_hide_btns:
-        Query<'w, 's, (&'static Interaction, &'static menubar_ui::ItemHideBtn), Changed<Interaction>>,
-    pub mb_resets: Query<'w, 's, &'static Interaction, (With<menubar_ui::ResetBtn>, Changed<Interaction>)>,
+    pub mb_toggles: Query<
+        'w,
+        's,
+        (&'static Interaction, &'static menubar_ui::CategoryToggle),
+        Changed<Interaction>,
+    >,
+    pub mb_hide_btns: Query<
+        'w,
+        's,
+        (&'static Interaction, &'static menubar_ui::ItemHideBtn),
+        Changed<Interaction>,
+    >,
+    pub mb_resets:
+        Query<'w, 's, &'static Interaction, (With<menubar_ui::ResetBtn>, Changed<Interaction>)>,
     pub mb_rows: Query<'w, 's, (&'static Interaction, &'static menubar_ui::ItemRow)>,
     pub mb_cols: Query<'w, 's, (&'static Interaction, &'static menubar_ui::CategoryColumn)>,
     pub toggle_writer: MessageWriter<'w, AddonToggleRequest>,
@@ -565,7 +568,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     if let Some(capture) = env.state.capture.clone() {
         let mut captured_binding = None;
         let mut cancelled = false;
-        let shift = env.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let shift = env
+            .keys
+            .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         let alt = env.keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         let ctrl = env
             .keys
@@ -867,12 +872,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                 }
             }
             PrefAction::Testing(act) => {
-                handle_testing_action(
-                    act,
-                    &mut overlay,
-                    &mut env.game,
-                    env.state.draft.as_mut(),
-                );
+                handle_testing_action(act, &mut overlay, &mut env.game, env.state.draft.as_mut());
                 force_rebuild = true;
             }
             PrefAction::FooterCancel => {
@@ -1058,9 +1058,17 @@ fn handle_testing_action(
         return;
     }
     let (cmd, id, val) = match act {
-        TestingAction::CharacterCreator => ("cmdOptionPreChangeCallback", "openhero_char_creator", "true"),
+        TestingAction::CharacterCreator => (
+            "cmdOptionPreChangeCallback",
+            "openhero_char_creator",
+            "true",
+        ),
         TestingAction::SpawnEnemy => ("cmdOptionPreChangeCallback", "openhero_spawn_enemy", "true"),
-        TestingAction::RemoveEnemies => ("cmdOptionPreChangeCallback", "openhero_remove_enemies", "true"),
+        TestingAction::RemoveEnemies => (
+            "cmdOptionPreChangeCallback",
+            "openhero_remove_enemies",
+            "true",
+        ),
         TestingAction::MapPicker => ("cmdOptionPreChangeCallback", "openhero_map_picker", "true"),
         TestingAction::TestArea => ("cmdOptionPreChangeCallback", "openhero_test_area", "true"),
         TestingAction::GrantStarterCompanion => (
@@ -1068,7 +1076,11 @@ fn handle_testing_action(
             "OpenHero_Testing_GrantStarterCompanion",
             "true",
         ),
-        TestingAction::RestartEsseles => ("cmdOptionPreChangeCallback", "openhero_restart_esseles", "true"),
+        TestingAction::RestartEsseles => (
+            "cmdOptionPreChangeCallback",
+            "openhero_restart_esseles",
+            "true",
+        ),
         TestingAction::RestartBlackTalon => (
             "cmdOptionPreChangeCallback",
             "openhero_restart_black_talon",
@@ -1092,7 +1104,10 @@ fn handle_testing_action(
     let _ = game;
     overlay.local_commands.push((
         cmd.to_string(),
-        vec![Value::String(id.to_string()), Value::String(val.to_string())],
+        vec![
+            Value::String(id.to_string()),
+            Value::String(val.to_string()),
+        ],
     ));
 }
 
@@ -1142,7 +1157,10 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::UnlockAllAppearances => gp.unlock_all_appearances,
         BoolId::Custom(key) => matches!(
             s.custom_values.get(key),
-            Some(OptionControlKind::Bool { current_val: true, .. })
+            Some(OptionControlKind::Bool {
+                current_val: true,
+                ..
+            })
         ),
     }
 }
@@ -1333,7 +1351,8 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::Gamma => s.gameplay.graphics.gamma = v,
         SliderId::UpscaleSharpness => s.gameplay.graphics.upscale_sharpness = v,
         SliderId::ShadowCascades => {
-            s.gameplay.graphics.shadow_cascades = (v.round() as usize).clamp(1, opts::MAX_SHADOW_CASCADES);
+            s.gameplay.graphics.shadow_cascades =
+                (v.round() as usize).clamp(1, opts::MAX_SHADOW_CASCADES);
             preset_owned = true;
         }
         SliderId::ShadowDistance => {
@@ -1347,8 +1366,8 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
             preset_owned = true;
         }
         SliderId::DismembermentRate => {
-            s.gameplay.graphics.dismemberment_rate =
-                (v.round() as u32).clamp(opts::DISMEMBERMENT_RATE_MIN, opts::DISMEMBERMENT_RATE_MAX);
+            s.gameplay.graphics.dismemberment_rate = (v.round() as u32)
+                .clamp(opts::DISMEMBERMENT_RATE_MIN, opts::DISMEMBERMENT_RATE_MAX);
         }
         SliderId::AbilityQueueMs => {
             s.gameplay.ability_queue_ms = (((v.round() as u32) + 125) / 250 * 250).min(1000);
@@ -1426,11 +1445,17 @@ pub(super) fn dropdown_options(
         }
         DropdownId::GraphicsPreset => (
             gr.preset.min(opts::GRAPHICS_PRESETS.len() - 1),
-            opts::GRAPHICS_PRESETS.iter().map(|x| (*x).to_string()).collect(),
+            opts::GRAPHICS_PRESETS
+                .iter()
+                .map(|x| (*x).to_string())
+                .collect(),
         ),
         DropdownId::AntiAliasing => (
             gr.anti_aliasing.min(opts::ANTI_ALIASING.len() - 1),
-            opts::ANTI_ALIASING.iter().map(|x| (*x).to_string()).collect(),
+            opts::ANTI_ALIASING
+                .iter()
+                .map(|x| (*x).to_string())
+                .collect(),
         ),
         DropdownId::Upscaler => (
             gr.upscaler.min(opts::UPSCALERS.len() - 1),
@@ -1447,11 +1472,17 @@ pub(super) fn dropdown_options(
         ),
         DropdownId::UpscaleQuality => (
             gr.upscale_quality.min(opts::UPSCALE_QUALITY.len() - 1),
-            opts::UPSCALE_QUALITY.iter().map(|(n, _)| (*n).to_string()).collect(),
+            opts::UPSCALE_QUALITY
+                .iter()
+                .map(|(n, _)| (*n).to_string())
+                .collect(),
         ),
         DropdownId::Anisotropy => (
             gr.anisotropy.min(opts::ANISOTROPY.len() - 1),
-            opts::ANISOTROPY.iter().map(|(n, _)| (*n).to_string()).collect(),
+            opts::ANISOTROPY
+                .iter()
+                .map(|(n, _)| (*n).to_string())
+                .collect(),
         ),
         DropdownId::Colorblind => (
             gr.colorblind.min(opts::COLORBLIND.len() - 1),
@@ -1485,15 +1516,24 @@ pub(super) fn dropdown_options(
         }
         DropdownId::ViewDistance => (
             gr.view_distance.min(opts::VIEW_DISTANCE.len() - 1),
-            opts::VIEW_DISTANCE.iter().map(|(n, _)| (*n).to_string()).collect(),
+            opts::VIEW_DISTANCE
+                .iter()
+                .map(|(n, _)| (*n).to_string())
+                .collect(),
         ),
         DropdownId::PropDetail => (
             gp.prop_detail.min(opts::PROP_DETAIL.len() - 1),
-            opts::PROP_DETAIL.iter().map(|(_, n, _)| (*n).to_string()).collect(),
+            opts::PROP_DETAIL
+                .iter()
+                .map(|(_, n, _)| (*n).to_string())
+                .collect(),
         ),
         DropdownId::GrassQuality => (
             gr.grass_quality.min(opts::GRASS_QUALITY.len() - 1),
-            opts::GRASS_QUALITY.iter().map(|(n, _)| (*n).to_string()).collect(),
+            opts::GRASS_QUALITY
+                .iter()
+                .map(|(n, _)| (*n).to_string())
+                .collect(),
         ),
         DropdownId::SkinNormalStrength => (
             s.subtitle
@@ -1509,11 +1549,7 @@ pub(super) fn dropdown_options(
             vec!["Classic".to_string(), "Action".to_string()],
         ),
         DropdownId::QuickCastGround => {
-            let items = vec![
-                "Off".to_string(),
-                "Automatic".to_string(),
-                "On".to_string(),
-            ];
+            let items = vec!["Off".to_string(), "Automatic".to_string(), "On".to_string()];
             let idx = match gp.quick_cast_ground {
                 opts::QuickCastGround::Off => 0,
                 opts::QuickCastGround::Automatic => 1,
@@ -1577,7 +1613,10 @@ pub(super) fn dropdown_options(
         }
         DropdownId::SimPop => (
             gp.sim_pop.min(opts::SIM_POP.len() - 1),
-            opts::SIM_POP.iter().map(|(_, n)| (*n).to_string()).collect(),
+            opts::SIM_POP
+                .iter()
+                .map(|(_, n)| (*n).to_string())
+                .collect(),
         ),
         DropdownId::FxQuality => {
             let items = vec![

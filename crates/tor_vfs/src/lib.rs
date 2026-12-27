@@ -664,7 +664,12 @@ impl Install {
         self.rescan_overrides_locked(&mut st)
     }
 
-    fn classify_diff(&self, changed: &[u64], old_map: &HashMap<u64, overrides::Loose>, new_map: &HashMap<u64, overrides::Loose>) -> ReloadDiff {
+    fn classify_diff(
+        &self,
+        changed: &[u64],
+        old_map: &HashMap<u64, overrides::Loose>,
+        new_map: &HashMap<u64, overrides::Loose>,
+    ) -> ReloadDiff {
         let mut diff = ReloadDiff {
             changed_hashes: changed.to_vec(),
             ..Default::default()
@@ -689,9 +694,9 @@ impl Install {
                 diff.affects_fx = true;
                 continue;
             }
-            let is_dynamic = name.as_deref().is_some_and(|n| {
-                n.contains("/art/dynamic/") || n.contains("/character/")
-            });
+            let is_dynamic = name
+                .as_deref()
+                .is_some_and(|n| n.contains("/art/dynamic/") || n.contains("/character/"));
             if is_dynamic {
                 diff.affects_characters = true;
                 continue;
@@ -2206,7 +2211,9 @@ replace /resources/art/dynamic/weapon/model/electroblade_b.gr2 SubFolder/cv_blad
 
         // Disable via Arc<Install>-compatible &self method and verify revert to vanilla.
         let arc_install = std::sync::Arc::new(i);
-        let diff_off = arc_install.set_addon_on("classic-vibroswords", false).unwrap();
+        let diff_off = arc_install
+            .set_addon_on("classic-vibroswords", false)
+            .unwrap();
         assert!(!diff_off.is_empty());
         assert!(diff_off.affects_characters);
         assert!(diff_off.changed_hashes.contains(&ha));
@@ -2216,9 +2223,14 @@ replace /resources/art/dynamic/weapon/model/electroblade_b.gr2 SubFolder/cv_blad
         assert_ne!(arc_install.content_key(ha), modded_key);
 
         // Re-enable and verify modded bytes return.
-        let diff_on = arc_install.set_addon_on("classic-vibroswords", true).unwrap();
+        let diff_on = arc_install
+            .set_addon_on("classic-vibroswords", true)
+            .unwrap();
         assert!(!diff_on.is_empty());
-        assert_eq!(&*arc_install.read_hash(ha).unwrap().unwrap(), b"modded_blade_mesh");
+        assert_eq!(
+            &*arc_install.read_hash(ha).unwrap().unwrap(),
+            b"modded_blade_mesh"
+        );
     }
 
     #[test]
@@ -2258,7 +2270,10 @@ replace /resources/art/fx/textures/bolt.dds textures/bolt.dds\n";
         let pkgs = i.packages();
         assert_eq!(pkgs.len(), 2);
 
-        let robes = pkgs.iter().find(|p| p.id() == "jedi-robes-complete").unwrap();
+        let robes = pkgs
+            .iter()
+            .find(|p| p.id() == "jedi-robes-complete")
+            .unwrap();
         assert!(!robes.live_reloadable);
         assert!(robes.requires_restart);
         assert_eq!(robes.node_override_count, 1);
@@ -2296,15 +2311,27 @@ replace /resources/art/fx/textures/bolt.dds textures/bolt.dds\n";
         // Restart-required OpenHero package (has .wem audio)
         let audio = ov.join("saber-audio");
         std::fs::create_dir_all(audio.join("files/resources/bnk")).unwrap();
-        std::fs::write(audio.join("addon.txt"), "id saber-audio\nname Saber Audio\n").unwrap();
+        std::fs::write(
+            audio.join("addon.txt"),
+            "id saber-audio\nname Saber Audio\n",
+        )
+        .unwrap();
         std::fs::write(audio.join("files/resources/bnk/hit.wem"), b"wem").unwrap();
 
         let found = package::scan(&ov, &profile::Profile::default());
-        let p_live = found.packages.iter().find(|p| p.id() == "hd-armor").unwrap();
+        let p_live = found
+            .packages
+            .iter()
+            .find(|p| p.id() == "hd-armor")
+            .unwrap();
         assert!(p_live.live_reloadable);
         assert!(!p_live.requires_restart);
 
-        let p_audio = found.packages.iter().find(|p| p.id() == "saber-audio").unwrap();
+        let p_audio = found
+            .packages
+            .iter()
+            .find(|p| p.id() == "saber-audio")
+            .unwrap();
         assert!(!p_audio.live_reloadable);
         assert!(p_audio.requires_restart);
     }

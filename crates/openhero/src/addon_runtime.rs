@@ -116,8 +116,8 @@ fn build_addon_view(
     all_notices: &[String],
 ) -> AddonView {
     let id = pkg.id().to_string();
-    let restart_required_pending = pkg.requires_restart
-        && (enabled != boot_restart_state.get(&id).copied().unwrap_or(false));
+    let restart_required_pending =
+        pkg.requires_restart && (enabled != boot_restart_state.get(&id).copied().unwrap_or(false));
     let notices: Vec<String> = all_notices
         .iter()
         .filter(|line| line.contains(&id))
@@ -333,9 +333,7 @@ fn process_addon_requests(world: &mut World) {
                     "Rescanned addons ({count} found) and reloaded the changed models and textures."
                 )
             } else {
-                format!(
-                    "Rescanned addons ({count} found). No live model or texture files changed."
-                )
+                format!("Rescanned addons ({count} found). No live model or texture files changed.")
             },
             is_warning: false,
         });
@@ -544,8 +542,8 @@ fn requeue_live_area_npcs(world: &mut World, install: &std::sync::Arc<tor_vfs::I
 
     let mut dressed: Vec<(Entity, String)> = Vec::new();
     {
-        let mut query =
-            world.query_filtered::<(Entity, &viewer_bodies::NpcSpawner), With<viewer_bodies::AreaNpc>>();
+        let mut query = world
+            .query_filtered::<(Entity, &viewer_bodies::NpcSpawner), With<viewer_bodies::AreaNpc>>();
         for (entity, spawner) in query.iter(world) {
             dressed.push((entity, spawner.0.clone()));
         }

@@ -225,7 +225,11 @@ pub(crate) fn build_page(
                         ui_theme::button_gradient(ButtonKind::Secondary),
                         BorderColor::all(rescan_border),
                     ))
-                    .with_child((Text::new("Rescan"), tf(11.5), TextColor(rescan_text)));
+                    .with_child((
+                        Text::new("Rescan"),
+                        tf(11.5),
+                        TextColor(rescan_text),
+                    ));
                 });
 
             toolbar
@@ -291,8 +295,8 @@ pub(crate) fn build_page(
 
     // Restart-required or live-reload status banner.
     if !pending_names.is_empty() || catalog.last_banner.is_some() {
-        let is_danger = pending_names.is_empty()
-            && catalog.last_banner.as_ref().is_some_and(|b| b.is_warning);
+        let is_danger =
+            pending_names.is_empty() && catalog.last_banner.as_ref().is_some_and(|b| b.is_warning);
         let accent = if is_danger {
             ui_theme::TEXT_DANGER
         } else {
@@ -589,9 +593,7 @@ pub(crate) fn build_page(
                 let text = if notice_count == 1 {
                     format!("Package notice: {first}")
                 } else {
-                    format!(
-                        "{notice_count} package notices were reported. First notice: {first}"
-                    )
+                    format!("{notice_count} package notices were reported. First notice: {first}")
                 };
                 summary.spawn((Text::new(text), tf(11.5), TextColor(ui_theme::TEXT_DANGER)));
             }
@@ -613,7 +615,9 @@ pub(crate) fn handle_typing(state: &mut AddonsPageState, key: &KeyboardInput) ->
         _ => {
             if let Some(text) = &key.text {
                 let prev = state.search.clone();
-                state.search.extend(text.chars().filter(|c| !c.is_control()));
+                state
+                    .search
+                    .extend(text.chars().filter(|c| !c.is_control()));
                 state.search = state.search.chars().take(MAX_SEARCH_CHARS).collect();
                 state.search != prev
             } else {

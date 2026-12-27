@@ -12,9 +12,9 @@ use flash_hud::options::OptionControlKind;
 
 use crate::addon_runtime::AddonCatalog;
 
-use super::menubar_ui;
 use super::super::ui_theme::{self, ButtonKind};
 use super::addons_page;
+use super::menubar_ui;
 use super::model::{
     GameCategory, KeyBindCategory, KeyBindProfileKind, PreferencesSnapshot, PrefsTab, SidebarItem,
     action_slots, format_binding, keybind_rows, sidebar_items,
@@ -259,7 +259,13 @@ fn build_content_pane(
                 SidebarItem::Game(GameCategory::Testing) => build_testing_page(scroll, ctx, snap),
                 SidebarItem::KeyBind(cat) => build_keybinds_page(scroll, ctx, snap, *cat),
                 SidebarItem::AddonsInstalled => {
-                    addons_page::build_page(scroll, catalog, &ctx.state.addons, ctx.font, ctx.scale);
+                    addons_page::build_page(
+                        scroll,
+                        catalog,
+                        &ctx.state.addons,
+                        ctx.font,
+                        ctx.scale,
+                    );
                 }
                 SidebarItem::CustomPage { tab, page } => {
                     build_custom_page(scroll, ctx, snap, tab, page);
@@ -458,11 +464,7 @@ fn build_tab_strip(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
                 btn.with_child((
                     Text::new(tab.label()),
                     ctx.tf_bold(11.5),
-                    TextColor(if active {
-                        ui_theme::TEXT_PRIMARY
-                    } else {
-                        text
-                    }),
+                    TextColor(if active { ui_theme::TEXT_PRIMARY } else { text }),
                 ));
             }
         });
@@ -537,18 +539,16 @@ fn draw_checkbox(
     id: BoolId,
     enabled: bool,
 ) {
-    let mut row = parent.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            min_width: Val::Px(0.0),
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            column_gap: ctx.px(7.0),
-            padding: UiRect::axes(ctx.px(3.0), ctx.px(2.5)),
-            flex_shrink: 0.0,
-            ..default()
-        },
-    ));
+    let mut row = parent.spawn((Node {
+        width: Val::Percent(100.0),
+        min_width: Val::Px(0.0),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        column_gap: ctx.px(7.0),
+        padding: UiRect::axes(ctx.px(3.0), ctx.px(2.5)),
+        flex_shrink: 0.0,
+        ..default()
+    },));
     if enabled {
         row.insert((Button, PrefAction::ToggleBool(id)));
     }
@@ -778,7 +778,11 @@ fn draw_dropdown(
                     flex_shrink: 0.0,
                     ..default()
                 },
-                BackgroundColor(if is_open { ui_theme::PILL_ACTIVE_BG } else { bg }),
+                BackgroundColor(if is_open {
+                    ui_theme::PILL_ACTIVE_BG
+                } else {
+                    bg
+                }),
                 BorderColor::all(if is_open {
                     ui_theme::BORDER_ACCENT
                 } else {
@@ -872,7 +876,11 @@ fn draw_dimmed_stub(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, label: &st
             BorderColor::all(ui_theme::BORDER_SUBTLE),
         ))
         .with_children(|row| {
-            row.spawn((Text::new(label), ctx.tf(11.5), TextColor(ui_theme::TEXT_MUTED)));
+            row.spawn((
+                Text::new(label),
+                ctx.tf(11.5),
+                TextColor(ui_theme::TEXT_MUTED),
+            ));
             row.spawn((
                 Text::new(value),
                 ctx.tf(11.0),
@@ -955,7 +963,14 @@ fn build_graphics_page(
                 DropdownId::GraphicsPreset,
                 true,
             );
-            draw_dropdown(r, ctx, snap, "Anti Aliasing", DropdownId::AntiAliasing, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Anti Aliasing",
+                DropdownId::AntiAliasing,
+                true,
+            );
             draw_dropdown(r, ctx, snap, "Upscaler", DropdownId::Upscaler, true);
             draw_dropdown(
                 r,
@@ -973,15 +988,36 @@ fn build_graphics_page(
                 SliderId::UpscaleSharpness,
                 upscaler_on,
             );
-            draw_dropdown(r, ctx, snap, "Texture Anisotropy", DropdownId::Anisotropy, true);
-            draw_dropdown(r, ctx, snap, "Colorblind Filter", DropdownId::Colorblind, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Texture Anisotropy",
+                DropdownId::Anisotropy,
+                true,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Colorblind Filter",
+                DropdownId::Colorblind,
+                true,
+            );
         });
         checkbox_grid(card, ctx, snap, &[("Bloom", BoolId::Bloom, true)]);
     });
 
     section_card(parent, ctx, "SHADOWS & WORLD", |card| {
         control_row(card, ctx, |r| {
-            draw_dropdown(r, ctx, snap, "Shadow Quality", DropdownId::ShadowQuality, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Shadow Quality",
+                DropdownId::ShadowQuality,
+                true,
+            );
             draw_dropdown(
                 r,
                 ctx,
@@ -1006,7 +1042,14 @@ fn build_graphics_page(
                 SliderId::ShadowDistance,
                 shadows_on,
             );
-            draw_dropdown(r, ctx, snap, "View Distance", DropdownId::ViewDistance, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "View Distance",
+                DropdownId::ViewDistance,
+                true,
+            );
             draw_dropdown(r, ctx, snap, "Prop Detail", DropdownId::PropDetail, true);
             draw_dropdown(
                 r,
@@ -1025,7 +1068,12 @@ fn build_graphics_page(
                 clutter_on,
             );
         });
-        checkbox_grid(card, ctx, snap, &[("Ground Clutter", BoolId::GroundClutter, true)]);
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Ground Clutter", BoolId::GroundClutter, true)],
+        );
     });
 
     section_card(parent, ctx, "OPENHERO EFFECTS & VISUALS", |card| {
@@ -1065,14 +1113,19 @@ fn build_graphics_page(
         });
     });
 
-    section_card(parent, ctx, "SWTOR ENGINE OPTIONS (UNIMPLEMENTED)", |card| {
-        control_row(card, ctx, |r| {
-            draw_dimmed_stub(r, ctx, "Shader Complexity", "Not Implemented");
-            draw_dimmed_stub(r, ctx, "Character Level of Detail", "Not Implemented");
-            draw_dimmed_stub(r, ctx, "Texture Atlasing", "Not Implemented");
-            draw_dimmed_stub(r, ctx, "Tree Quality", "Not Implemented");
-        });
-    });
+    section_card(
+        parent,
+        ctx,
+        "SWTOR ENGINE OPTIONS (UNIMPLEMENTED)",
+        |card| {
+            control_row(card, ctx, |r| {
+                draw_dimmed_stub(r, ctx, "Shader Complexity", "Not Implemented");
+                draw_dimmed_stub(r, ctx, "Character Level of Detail", "Not Implemented");
+                draw_dimmed_stub(r, ctx, "Texture Atlasing", "Not Implemented");
+                draw_dimmed_stub(r, ctx, "Tree Quality", "Not Implemented");
+            });
+        },
+    );
 }
 
 fn build_controls_page(
@@ -1109,10 +1162,22 @@ fn build_controls_page(
     section_card(parent, ctx, "MOUSE & GAMEPAD", |card| {
         control_row(card, ctx, |r| {
             draw_slider(r, ctx, snap, "Mouse Look Speed", SliderId::MouseSpeed, true);
-            draw_slider(r, ctx, snap, "Gamepad Look Speed", SliderId::StickSpeed, true);
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Gamepad Look Speed",
+                SliderId::StickSpeed,
+                true,
+            );
             draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
         });
-        checkbox_grid(card, ctx, snap, &[("Invert Mouse / Look Y", BoolId::InvertY, true)]);
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Invert Mouse / Look Y", BoolId::InvertY, true)],
+        );
         control_row(card, ctx, |r| {
             draw_dimmed_stub(r, ctx, "Enable Camera Pivot", "Not Implemented");
             draw_dimmed_stub(r, ctx, "Invert Mouse Horizontal", "Not Implemented");
@@ -1171,8 +1236,16 @@ fn build_controls_page(
                 ("Dynamic Sprint/Dodge FOV", BoolId::ActionDynamicFov, true),
                 ("Free Orbit Out of Combat", BoolId::ActionFreeOrbitOoc, true),
                 ("Double-Tap Roll Dodge", BoolId::ActionDoubleTapDodge, true),
-                ("Hold Attack Repeats Light", BoolId::ActionHoldRepeatLight, true),
-                ("Contextual Interact Prompt", BoolId::ActionInteractPrompt, true),
+                (
+                    "Hold Attack Repeats Light",
+                    BoolId::ActionHoldRepeatLight,
+                    true,
+                ),
+                (
+                    "Contextual Interact Prompt",
+                    BoolId::ActionInteractPrompt,
+                    true,
+                ),
                 ("Minimal Action HUD", BoolId::ActionMinimalHud, true),
                 ("Top Compass Bar", BoolId::ActionTopCompass, true),
             ],
@@ -1180,16 +1253,26 @@ fn build_controls_page(
     });
 }
 
-fn build_ui_page(
-    parent: &mut ChildSpawnerCommands,
-    ctx: &DrawCtx,
-    snap: &PreferencesSnapshot,
-) {
+fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
     section_card(parent, ctx, "HUD & FLYTEXT", |card| {
         control_row(card, ctx, |r| {
-            draw_dropdown(r, ctx, snap, "HUD Layout Profile", DropdownId::HudProfile, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "HUD Layout Profile",
+                DropdownId::HudProfile,
+                true,
+            );
             draw_slider(r, ctx, snap, "Global HUD Scale", SliderId::HudScale, true);
-            draw_slider(r, ctx, snap, "Flytext Scale", SliderId::FlytextScale, snap.flytext_enabled);
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Flytext Scale",
+                SliderId::FlytextScale,
+                snap.flytext_enabled,
+            );
         });
         checkbox_grid(
             card,
@@ -1207,7 +1290,14 @@ fn build_ui_page(
             &[("Show Subtitles Above Wheel", BoolId::SubtitlesAbove, true)],
         );
         control_row(card, ctx, |r| {
-            draw_slider(r, ctx, snap, "Subtitle Text Scale", SliderId::SubtitleScale, true);
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Subtitle Text Scale",
+                SliderId::SubtitleScale,
+                true,
+            );
             draw_slider(
                 r,
                 ctx,
@@ -1227,13 +1317,23 @@ fn build_ui_page(
         });
     });
 
-    section_card(parent, ctx, "SWTOR INTERFACE OPTIONS (UNIMPLEMENTED)", |card| {
-        control_row(card, ctx, |r| {
-            draw_dimmed_stub(r, ctx, "Show Cooldown Text", "Not Implemented");
-            draw_dimmed_stub(r, ctx, "Enable Movable Secondary Window", "Not Implemented");
-            draw_dimmed_stub(r, ctx, "Show Alignment Gain in Conversation", "Not Implemented");
-        });
-    });
+    section_card(
+        parent,
+        ctx,
+        "SWTOR INTERFACE OPTIONS (UNIMPLEMENTED)",
+        |card| {
+            control_row(card, ctx, |r| {
+                draw_dimmed_stub(r, ctx, "Show Cooldown Text", "Not Implemented");
+                draw_dimmed_stub(r, ctx, "Enable Movable Secondary Window", "Not Implemented");
+                draw_dimmed_stub(
+                    r,
+                    ctx,
+                    "Show Alignment Gain in Conversation",
+                    "Not Implemented",
+                );
+            });
+        },
+    );
 }
 
 fn build_nameplates_page(
@@ -1248,11 +1348,19 @@ fn build_nameplates_page(
             snap,
             &[
                 ("Show Player Nameplate", BoolId::NameplateShowSelf, true),
-                ("Show Friendly NPCs", BoolId::NameplateShowFriendlyNpcs, true),
+                (
+                    "Show Friendly NPCs",
+                    BoolId::NameplateShowFriendlyNpcs,
+                    true,
+                ),
                 ("Show Enemy NPCs", BoolId::NameplateShowEnemyNpcs, true),
                 ("Show Companion", BoolId::NameplateShowCompanion, true),
                 ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
-                ("Scale With Distance", BoolId::NameplateScaleWithDistance, true),
+                (
+                    "Scale With Distance",
+                    BoolId::NameplateScaleWithDistance,
+                    true,
+                ),
             ],
         );
     });
@@ -1263,7 +1371,11 @@ fn build_nameplates_page(
             ctx,
             snap,
             &[
-                ("Friendly Health Bars", BoolId::NameplateFriendlyHealthBar, true),
+                (
+                    "Friendly Health Bars",
+                    BoolId::NameplateFriendlyHealthBar,
+                    true,
+                ),
                 ("Enemy Health Bars", BoolId::NameplateEnemyHealthBar, true),
                 (
                     "Show Health Bar Only When Damaged",
@@ -1317,8 +1429,22 @@ fn build_testing_page(
             draw_dropdown(r, ctx, snap, "Class Loadout", DropdownId::Loadout, true);
             draw_dropdown(r, ctx, snap, "Discipline", DropdownId::Discipline, true);
             draw_dropdown(r, ctx, snap, "Player Model", DropdownId::PlayerModel, true);
-            draw_dropdown(r, ctx, snap, "Simulated Population", DropdownId::SimPop, true);
-            draw_dropdown(r, ctx, snap, "Combat FX Quality", DropdownId::FxQuality, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Simulated Population",
+                DropdownId::SimPop,
+                true,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Combat FX Quality",
+                DropdownId::FxQuality,
+                true,
+            );
             draw_slider(r, ctx, snap, "Combat FX Limit", SliderId::FxLimit, true);
         });
         checkbox_grid(
@@ -1583,7 +1709,9 @@ fn build_keybinds_page(
                             TextColor(ui_theme::TEXT_HEADER_GOLD),
                         ));
                         let capturing = ctx.state.capture.as_ref().is_some_and(|c| {
-                            c.profile == ctx.state.kb_profile && c.action == action && c.slot == slot
+                            c.profile == ctx.state.kb_profile
+                                && c.action == action
+                                && c.slot == slot
                         });
                         let (label, text_color, bg, border) = if capturing {
                             (
@@ -1623,7 +1751,11 @@ fn build_keybinds_page(
                             BackgroundColor(bg),
                             BorderColor::all(border),
                         ))
-                        .with_child((Text::new(label), ctx.tf(11.0), TextColor(text_color)));
+                        .with_child((
+                            Text::new(label),
+                            ctx.tf(11.0),
+                            TextColor(text_color),
+                        ));
 
                         if slots[slot].is_some() {
                             let (c_bg, c_border, c_text) =
@@ -1641,7 +1773,11 @@ fn build_keybinds_page(
                                 BackgroundColor(c_bg),
                                 BorderColor::all(c_border),
                             ))
-                            .with_child((Text::new("×"), ctx.tf(10.5), TextColor(c_text)));
+                            .with_child((
+                                Text::new("×"),
+                                ctx.tf(10.5),
+                                TextColor(c_text),
+                            ));
                         }
                     }
                 });

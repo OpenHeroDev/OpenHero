@@ -342,10 +342,7 @@ pub fn scan<S: std::hash::BuildHasher>(
     }
 
     enum Candidate<'a> {
-        Disk {
-            path: PathBuf,
-            rel: PathBuf,
-        },
+        Disk { path: PathBuf, rel: PathBuf },
         Zip(&'a crate::smm_zip::ZipAssetOverride),
     }
 
@@ -371,26 +368,27 @@ pub fn scan<S: std::hash::BuildHasher>(
     let mut beaten: Vec<(u64, PathBuf)> = vec![];
     let mut notices = vec![];
 
-    let resolve_base = |base: &str, file_for_notice: &Path, notices: &mut Vec<Notice>| -> Option<u64> {
-        match by_base.get(base).map(|v| v.as_slice()) {
-            Some([one]) => Some(hash::file_hash(one)),
-            Some(many) => {
-                let mut candidates: Vec<String> = many.iter().map(|s| s.to_string()).collect();
-                candidates.sort();
-                notices.push(Notice::OverrideAmbiguous {
-                    file: file_for_notice.to_path_buf(),
-                    candidates,
-                });
-                None
+    let resolve_base =
+        |base: &str, file_for_notice: &Path, notices: &mut Vec<Notice>| -> Option<u64> {
+            match by_base.get(base).map(|v| v.as_slice()) {
+                Some([one]) => Some(hash::file_hash(one)),
+                Some(many) => {
+                    let mut candidates: Vec<String> = many.iter().map(|s| s.to_string()).collect();
+                    candidates.sort();
+                    notices.push(Notice::OverrideAmbiguous {
+                        file: file_for_notice.to_path_buf(),
+                        candidates,
+                    });
+                    None
+                }
+                None => {
+                    notices.push(Notice::OverrideUnmatched {
+                        file: file_for_notice.to_path_buf(),
+                    });
+                    None
+                }
             }
-            None => {
-                notices.push(Notice::OverrideUnmatched {
-                    file: file_for_notice.to_path_buf(),
-                });
-                None
-            }
-        }
-    };
+        };
 
     for (_, owner, cand) in items {
         let (h, flat, loose) = match cand {
@@ -428,10 +426,7 @@ pub fn scan<S: std::hash::BuildHasher>(
                     ZipAssetTarget::Hash(h) => (Some(*h), false),
                     ZipAssetTarget::GamePath(p) => (Some(hash::file_hash(p)), false),
                     ZipAssetTarget::Basename(base) => {
-                        let notice_path = asset
-                            .entry
-                            .zip_path
-                            .join(&asset.entry.member);
+                        let notice_path = asset.entry.zip_path.join(&asset.entry.member);
                         (resolve_base(base, &notice_path, &mut notices), true)
                     }
                 };

@@ -220,7 +220,9 @@ pub fn read_central_directory(zip_path: &Path) -> Result<Vec<ZipEntryMeta>, Stri
     let mut pos = 0usize;
     while pos + 46 <= cd.len() {
         if read_u32_le(&cd, pos) != SIG_CD {
-            return Err(format!("invalid central directory signature at offset {pos}"));
+            return Err(format!(
+                "invalid central directory signature at offset {pos}"
+            ));
         }
         let flags = read_u16_le(&cd, pos + 8);
         let method = read_u16_le(&cd, pos + 10);
@@ -396,9 +398,9 @@ fn find_settings<'a>(entries: &'a [ZipEntryMeta]) -> Option<(&'a ZipEntryMeta, O
         return Some((e, None));
     }
     let first_seg = entries.first()?.member.split('/').next()?;
-    let all_under_wrapper = entries
-        .iter()
-        .all(|e| e.member.starts_with(first_seg) && e.member.as_bytes().get(first_seg.len()) == Some(&b'/'));
+    let all_under_wrapper = entries.iter().all(|e| {
+        e.member.starts_with(first_seg) && e.member.as_bytes().get(first_seg.len()) == Some(&b'/')
+    });
     if !all_under_wrapper {
         return None;
     }
@@ -680,10 +682,8 @@ mod tests {
 
     #[test]
     fn variant3_wrapped_resources_path_resolves_to_game_path() {
-        let zip_bytes = build_stored_zip(&[(
-            "WrapperDir/Resources/Art/Dynamic/Test/foo.dds",
-            b"DDS test",
-        )]);
+        let zip_bytes =
+            build_stored_zip(&[("WrapperDir/Resources/Art/Dynamic/Test/foo.dds", b"DDS test")]);
         let path = std::env::temp_dir().join("tor_vfs_variant3_wrapped_resources_test.zip");
         {
             let mut f = std::fs::File::create(&path).expect("create temp zip");

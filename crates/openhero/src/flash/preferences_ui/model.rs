@@ -209,10 +209,7 @@ pub(crate) fn load_custom_pages() -> Vec<CustomOptionPage> {
     let Ok(reg) = OptionPageRegistry::global().read() else {
         return Vec::new();
     };
-    reg.providers()
-        .iter()
-        .flat_map(|p| p.pages())
-        .collect()
+    reg.providers().iter().flat_map(|p| p.pages()).collect()
 }
 
 /// Dispatches a custom `OptionPageProvider` option change through
@@ -530,7 +527,9 @@ impl PreferencesDraft {
                     }
                 }
             }
-            SidebarItem::Game(GameCategory::Menubar | GameCategory::Sound | GameCategory::SocialChat)
+            SidebarItem::Game(
+                GameCategory::Menubar | GameCategory::Sound | GameCategory::SocialChat,
+            )
             | SidebarItem::AddonsInstalled => {}
         }
         self.recompute_dirty();
@@ -576,12 +575,7 @@ impl PreferencesDraft {
                 super::super::commands::warn_player(overlay, reason);
             } else {
                 super::super::commands::choose_kit(
-                    commands,
-                    overlay,
-                    game,
-                    inventory,
-                    want_kit,
-                    false,
+                    commands, overlay, game, inventory, want_kit, false,
                 );
             }
             self.draft.gameplay.loadout = game.menu.gameplay.loadout;
