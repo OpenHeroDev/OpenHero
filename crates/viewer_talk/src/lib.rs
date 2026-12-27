@@ -65,6 +65,14 @@ struct PreloadedAssets {
     missing_fxa: Vec<String>,
 }
 
+#[derive(Default)]
+struct CachedAreaCast {
+    cast: swtor_story::cutscene::AreaCast,
+    /// Per-NPC `(phased_out as u8) | ((near as u8) << 1)` flags from the last build.
+    states: Vec<u8>,
+    had_aliases: bool,
+}
+
 /// Async preload state for the active conversation: loads `Director` and
 /// one-node-ahead gesture clips, FaceFX lines, and reachable cast records on
 /// `AsyncComputeTaskPool` so conversation opens and node transitions do not
@@ -78,6 +86,7 @@ pub struct CutscenePreloadState {
     companion_exclusions: Option<std::collections::HashSet<u64>>,
     companion_entities: [Option<Entity>; 4],
     companion_fqns: [Option<String>; 4],
+    area_cast: Option<CachedAreaCast>,
 }
 
 impl CutscenePreloadState {
@@ -88,6 +97,48 @@ impl CutscenePreloadState {
         self.pending_assets = None;
         self.companion_entities = [None; 4];
         self.companion_fqns = Default::default();
+        self.area_cast = None;
+    }
+
+    /// Returns the cached [`swtor_story::cutscene::AreaCast`], rebuilding it
+    /// only when NPC count, phasing, 65 m proximity, or `aliases` change.
+    fn area_cast(
+        &mut self,
+        g: &viewer::Game,
+        aliases: Option<&Res<SpeakerAliases>>,
+    ) -> &swtor_story::cutscene::AreaCast {
+        let me = g.world.unit(PLAYER).map(|u| u.position);
+        const STREAM_RADIUS_SQ: f64 = 6_500.0 * 6_500.0;
+        let near = |at: [i32; 3]| {
+            me.is_none_or(|me| {
+                let dx = f64::from(at[0]) - f64::from(me[0]);
+                let dy = f64::from(at[1]) - f64::from(me[1]);
+                let dz = f64::from(at[2]) - f64::from(me[2]);
+                dx * dx + dy * dy + dz * dz < STREAM_RADIUS_SQ
+            })
+        };
+        let npc_state = |n: &viewer::Npc| (n.phased_out as u8) | ((near(n.position) as u8) << 1);
+        let has_aliases = aliases.is_some();
+        let aliases_changed = aliases.is_some_and(|a| a.is_changed());
+        let valid = self.area_cast.as_ref().is_some_and(|cached| {
+            cached.had_aliases == has_aliases
+                && !aliases_changed
+                && cached.states.len() == g.npcs.len()
+                && cached
+                    .states
+                    .iter()
+                    .zip(g.npcs.iter())
+                    .all(|(&s, n)| s == npc_state(n))
+        });
+        if !valid {
+            let cast = area_cast(g, aliases.map(|a| &**a));
+            let cache = self.area_cast.get_or_insert_with(CachedAreaCast::default);
+            cache.cast = cast;
+            cache.had_aliases = has_aliases;
+            cache.states.clear();
+            cache.states.extend(g.npcs.iter().map(npc_state));
+        }
+        &self.area_cast.as_ref().unwrap().cast
     }
 }
 
@@ -1106,11 +1157,10 @@ fn area_cast(
     let me = g.world.unit(PLAYER).map(|u| u.position);
     let near = |at: [i32; 3]| {
         me.is_none_or(|me| {
-            (0..3)
-                .map(|i| (f64::from(at[i]) - f64::from(me[i])).powi(2))
-                .sum::<f64>()
-                .sqrt()
-                < 6_500.0
+            let dx = f64::from(at[0]) - f64::from(me[0]);
+            let dy = f64::from(at[1]) - f64::from(me[1]);
+            let dz = f64::from(at[2]) - f64::from(me[2]);
+            dx * dx + dy * dy + dz * dz < 6_500.0 * 6_500.0
         })
     };
     let drawn_as = |n: &viewer::Npc| aliases.and_then(|a| a.0.get(&n.name));
@@ -1299,7 +1349,7 @@ pub fn film(
                 area.as_deref().map(|a| &*a.install).zip(catalog),
             )
         };
-        let area_cast = area_cast(g, aliases.as_deref());
+        let area_cast = preload.area_cast(g, aliases.as_ref());
         let twin = |body: Entity| {
             homes
                 .get(body)
@@ -2374,18 +2424,20 @@ pub fn film(
 
     steps.mark("director step");
     // Helper to locate an actor entity for a cutscene target.
-    let spawned_cast = cutscene.spawned_cast.clone();
     // In a holocom call the caller is its projection, not its body elsewhere.
     let projection_first = g.holocall.is_some();
+    let empty_cast = std::collections::HashSet::new();
     let scene_cast = g
         .talk
         .as_ref()
         .and_then(|t| t.director.as_ref())
-        .map(|d| d.cast_names.clone())
-        .unwrap_or_default();
-    let area_cast = area_cast(g, aliases.as_deref());
+        .map_or(&empty_cast, |d| &d.cast_names);
+    preload.area_cast(g, aliases.as_ref());
+    let area_cast = &preload.area_cast.as_ref().unwrap().cast;
     let find_target = |target: &swtor_story::cutscene::ActorTarget,
                        primary: Option<Entity>,
+                       spawned_cast: &[(String, Entity)],
+                       companion_entities: &[Option<Entity>],
                        actors: &Query<(
         Entity,
         &mut SkinnedBody,
@@ -2402,15 +2454,9 @@ pub fn film(
                 })
                 .map(|(e, _, _, _, _)| e),
             swtor_story::cutscene::ActorTarget::PrimaryNpc => primary,
-            swtor_story::cutscene::ActorTarget::Companion(slot) => {
-                slot.checked_sub(1).and_then(|idx| {
-                    preload
-                        .companion_entities
-                        .get(idx as usize)
-                        .copied()
-                        .flatten()
-                })
-            }
+            swtor_story::cutscene::ActorTarget::Companion(slot) => slot
+                .checked_sub(1)
+                .and_then(|idx| companion_entities.get(idx as usize).copied().flatten()),
             swtor_story::cutscene::ActorTarget::Party(_) => None,
             swtor_story::cutscene::ActorTarget::CastNpc(fqn) => {
                 if fqn.starts_with("unknown:") {
@@ -2511,7 +2557,16 @@ pub fn film(
         // utility stand-in that only carries effects never comes.
         let dressed_later = matches!(target, ActorTarget::CastNpc(fqn)
             if (fqn.starts_with("npc.") || fqn.starts_with("plc.")) && !fqn.contains(".utility."));
-        if !dressed_later || find_target(target, cutscene.primary_npc, &actors).is_some() {
+        if !dressed_later
+            || find_target(
+                target,
+                cutscene.primary_npc,
+                &cutscene.spawned_cast,
+                &preload.companion_entities,
+                &actors,
+            )
+            .is_some()
+        {
             return true;
         }
         if cutscene.waiting.len() < 128 {
@@ -2602,7 +2657,14 @@ pub fn film(
                 // and move with it. One not drawn yet plays where its mark is.
                 let on = match &target {
                     swtor_story::cutscene::ActorTarget::Player => Some(PLAYER),
-                    other => find_target(other, cutscene.primary_npc, &actors).and_then(|e| {
+                    other => find_target(
+                        other,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    )
+                    .and_then(|e| {
                         let (_, _, body, _, _) = actors.get(e).ok()?;
                         Some(viewer_bodies::fx::actor_fx_id(&mut commands, e, body))
                     }),
@@ -2681,7 +2743,13 @@ pub fn film(
                             .marks
                             .push((fqn.clone(), Vec3::from(pose.position)));
                     }
-                    let entity = find_target(&other, cutscene.primary_npc, &actors);
+                    let entity = find_target(
+                        &other,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    );
                     if let Some(entity) = entity {
                         cutscene.scene_hidden.remove(&entity);
                     }
@@ -2759,7 +2827,13 @@ pub fn film(
                 let Some(area) = area.as_deref() else {
                     continue;
                 };
-                let Some(entity) = find_target(&target, cutscene.primary_npc, &actors) else {
+                let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                ) else {
                     continue;
                 };
                 let player_mark = cutscene.player_pose.map(|p| Vec3::from(p.position));
@@ -2913,7 +2987,13 @@ pub fn film(
                 let Some(area) = area.as_deref() else {
                     continue;
                 };
-                let Some(entity) = find_target(&target, cutscene.primary_npc, &actors) else {
+                let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                ) else {
                     continue;
                 };
                 if let Ok((_, mut body, _, _, _)) = actors.get_mut(entity) {
@@ -2951,7 +3031,13 @@ pub fn film(
                 }
             }
             swtor_story::cutscene::CutsceneEvent::EquipWeapon { target, weapon } => {
-                let Some(entity) = find_target(&target, cutscene.primary_npc, &actors) else {
+                let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                ) else {
                     continue;
                 };
                 if let Ok((_, mut body, _, _, _)) = actors.get_mut(entity) {
@@ -3009,7 +3095,13 @@ pub fn film(
                 }
             }
             swtor_story::cutscene::CutsceneEvent::HideHelmet { target, hidden } => {
-                let Some(entity) = find_target(&target, cutscene.primary_npc, &actors) else {
+                let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                ) else {
                     continue;
                 };
                 if let Ok((_, mut body, _, _, _)) = actors.get_mut(entity) {
@@ -3047,21 +3139,37 @@ pub fn film(
                 }
             }
             swtor_story::cutscene::CutsceneEvent::LookAt { target, look_at } => {
-                let Some(entity) = find_target(&target, cutscene.primary_npc, &actors) else {
+                let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                ) else {
                     continue;
                 };
                 let resolved = match look_at {
                     swtor_story::cutscene::LookAtTarget::Off => None,
-                    swtor_story::cutscene::LookAtTarget::Actor(ref whom) => {
-                        find_target(whom, cutscene.primary_npc, &actors)
-                    }
+                    swtor_story::cutscene::LookAtTarget::Actor(ref whom) => find_target(
+                        whom,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    ),
                 };
                 if let Ok((_, mut body, _, _, _)) = actors.get_mut(entity) {
                     body.look_at_target = Some(resolved);
                 }
             }
             swtor_story::cutscene::CutsceneEvent::HideActor { target, hidden } => {
-                let entity = find_target(&target, cutscene.primary_npc, &actors);
+                let entity = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                );
                 if let Some(entity) = entity {
                     if hidden {
                         cutscene.scene_hidden.insert(entity);
@@ -3161,7 +3269,13 @@ pub fn film(
                 cutscene.shakes.push((intensity, duration));
             }
             swtor_story::cutscene::CutsceneEvent::ScaleActor { target, scale } => {
-                let entity = find_target(&target, cutscene.primary_npc, &actors);
+                let entity = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                );
                 println!(
                     "cutscene scale: {target:?} -> {scale} ({})",
                     if entity.is_some() { "found" } else { "missing" }
@@ -3204,8 +3318,14 @@ pub fn film(
                     swtor_story::cutscene::ActorTarget::Player => cutscene
                         .player_pose
                         .map(|p| Vec3::from(p.position) + Vec3::Y),
-                    other => find_target(other, cutscene.primary_npc, &actors)
-                        .and_then(|e| actors.get(e).ok())
+                    other => find_target(
+                        other,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    )
+                    .and_then(|e| actors.get(e).ok())
                         .map(|(_, _, _, tr, _)| tr.translation + Vec3::Y),
                 };
                 for fx in &parsed.effects {
@@ -3250,7 +3370,13 @@ pub fn film(
                 enabled,
                 ghost,
             } => {
-                if let Some(entity) = find_target(&target, cutscene.primary_npc, &actors) {
+                if let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                ) {
                     let is_force_ghost = ghost
                         || g.talk.as_ref().is_some_and(|t| {
                             t.walk
@@ -3279,7 +3405,15 @@ pub fn film(
                 }
                 let msg = format!(
                     "cutscene hologram: {target:?} -> {enabled} (actor {})",
-                    if find_target(&target, cutscene.primary_npc, &actors).is_some() {
+                    if find_target(
+                        &target,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    )
+                    .is_some()
+                    {
                         "found"
                     } else {
                         "missing"
@@ -3346,7 +3480,13 @@ pub fn film(
                 };
                 // A group the scene names by its actor hides that actor's
                 // body; a named group is kept for the placeables it covers.
-                if let Some(entity) = find_target(&target, cutscene.primary_npc, &actors)
+                if let Some(entity) = find_target(
+                    &target,
+                    cutscene.primary_npc,
+                    &cutscene.spawned_cast,
+                    &preload.companion_entities,
+                    &actors,
+                )
                     && let Ok((_, _, _, transform, mut vis)) = actors.get_mut(entity)
                 {
                     cutscene
@@ -3383,7 +3523,13 @@ pub fn film(
         .and_then(|t| t.director.as_ref())
         .and_then(|d| d.holocall.as_ref())
         && let Some(pose) = h.caller_pose
-        && let Some(entity) = find_target(&h.caller, cutscene.primary_npc, &actors)
+        && let Some(entity) = find_target(
+            &h.caller,
+            cutscene.primary_npc,
+            &cutscene.spawned_cast,
+            &preload.companion_entities,
+            &actors,
+        )
         && let Ok((_, _, _, mut transform, _)) = actors.get_mut(entity)
     {
         let at = Vec3::from(pose.position);

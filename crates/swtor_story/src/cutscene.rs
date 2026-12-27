@@ -803,6 +803,32 @@ pub fn actor_name(record: &str) -> String {
         .collect()
 }
 
+/// Runs `f` with the normalized [`actor_name`] of `record` without heap
+/// allocation for names up to 128 ASCII alphanumeric bytes.
+fn with_actor_name<R>(record: &str, f: impl FnOnce(&str) -> R) -> R {
+    let tail = record.rsplit('.').next().unwrap_or(record);
+    let mut buf = [0u8; 128];
+    let mut len = 0;
+    let mut iter = tail
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|b| b.to_ascii_lowercase());
+    for b in iter.by_ref() {
+        if len < buf.len() {
+            buf[len] = b;
+            len += 1;
+        } else {
+            let mut owned = String::with_capacity(len + 32);
+            owned.push_str(std::str::from_utf8(&buf[..len]).unwrap());
+            owned.push(b as char);
+            owned.extend(iter.map(|c| c as char));
+            return f(&owned);
+        }
+    }
+    let s = std::str::from_utf8(&buf[..len]).unwrap();
+    f(s)
+}
+
 /// Whether a body called `body` may stand in for the actor `wanted` though
 /// its name says more (a stage's own variant, `overseer_harkun_intro` for
 /// `overseer_harkun`). One that is itself in the `cast` under its whole name
@@ -824,12 +850,24 @@ pub fn body_of<'a, T>(
     }
     let mut variant = None;
     for (name, body) in bodies {
-        let name = actor_name(name);
-        if name == wanted {
-            return Some(body);
+        enum Match {
+            Exact,
+            Variant,
+            None,
         }
-        if variant.is_none() && is_variant(&name, &wanted, cast) {
-            variant = Some(body);
+        let matched = with_actor_name(name, |norm| {
+            if norm == wanted {
+                Match::Exact
+            } else if variant.is_none() && is_variant(norm, &wanted, cast) {
+                Match::Variant
+            } else {
+                Match::None
+            }
+        });
+        match matched {
+            Match::Exact => return Some(body),
+            Match::Variant => variant = Some(body),
+            Match::None => {}
         }
     }
     variant
@@ -890,13 +928,51 @@ impl AreaCast {
         cast: &HashSet<String>,
         bodies: impl IntoIterator<Item = (&'a str, T)>,
     ) -> Option<T> {
-        let (away, present): (Vec<_>, Vec<_>) = bodies
-            .into_iter()
-            .partition(|(name, _)| self.away.contains(*name));
-        if let Some(body) = body_of(wanted, cast, present) {
-            return Some(body);
-        }
         let short = actor_name(wanted);
+        if short.is_empty() {
+            return None;
+        }
+        let mut present_variant = None;
+        let mut away_exact = None;
+        let mut away_variant = None;
+        for (name, body) in bodies {
+            let is_away = self.away.contains(name);
+            enum Match {
+                Exact,
+                Variant,
+                None,
+            }
+            let check_variant = if is_away {
+                away_exact.is_none() && away_variant.is_none()
+            } else {
+                present_variant.is_none()
+            };
+            let matched = with_actor_name(name, |norm| {
+                if norm == short {
+                    Match::Exact
+                } else if check_variant && is_variant(norm, &short, cast) {
+                    Match::Variant
+                } else {
+                    Match::None
+                }
+            });
+            if is_away {
+                match matched {
+                    Match::Exact if away_exact.is_none() => away_exact = Some(body),
+                    Match::Variant if away_variant.is_none() => away_variant = Some(body),
+                    _ => {}
+                }
+            } else {
+                match matched {
+                    Match::Exact => return Some(body),
+                    Match::Variant => present_variant = Some(body),
+                    Match::None => {}
+                }
+            }
+        }
+        if present_variant.is_some() {
+            return present_variant;
+        }
         let coming = self
             .here
             .iter()
@@ -904,7 +980,7 @@ impl AreaCast {
         if coming {
             return None;
         }
-        body_of(wanted, cast, away)
+        away_exact.or(away_variant)
     }
 }
 

@@ -928,7 +928,7 @@ pub enum Change {
 }
 
 /// A place where one record's death or interaction counts towards a task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Objective {
     pub mission: usize,
     pub step: i64,
@@ -944,6 +944,8 @@ pub struct Missions {
     by_name_lower: HashMap<String, usize>,
     by_id: HashMap<u64, usize>,
     kills_by_name: HashMap<String, Vec<Objective>>,
+    /// Inverted index from objective to the kill target names attached to it.
+    kill_names_by_objective: HashMap<Objective, Vec<String>>,
     talks_by_name: HashMap<String, Vec<Objective>>,
     kills_by_id: HashMap<u64, Vec<Objective>>,
     talks_by_id: HashMap<u64, Vec<Objective>>,
@@ -1793,9 +1795,9 @@ impl Missions {
                 continue;
             }
             let left = self
-                .kills_by_name
-                .iter()
-                .any(|(name, tasks)| tasks.contains(o) && stands(name));
+                .kill_names_by_objective
+                .get(o)
+                .is_some_and(|names| names.iter().any(|name| stands(name)));
             if !left {
                 // The tick below is the last of them.
                 if missing > 1 {
@@ -2965,6 +2967,15 @@ impl Missions {
             }
         }
         self.phase_defaults = phase_defaults(install, catalog, phased.keys().copied());
+        self.kill_names_by_objective.clear();
+        for (name, tasks) in &by_name.0 {
+            for &objective in tasks {
+                let names = self.kill_names_by_objective.entry(objective).or_default();
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
         self.kills_by_name = by_name.0;
         self.talks_by_name = by_name.1;
         self.kills_by_id = by_id.0;

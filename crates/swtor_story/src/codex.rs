@@ -77,6 +77,10 @@ impl Found {
         self.entries.contains_key(&key(name))
     }
 
+    pub(crate) fn has_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
     pub fn is_unread(&self, name: &str) -> bool {
         self.entries.get(&key(name)).copied().unwrap_or(false)
     }
@@ -144,6 +148,10 @@ pub struct Entry {
     /// The story classes it is for (`jedi_knight`); empty for everyone.
     classes: Vec<&'static str>,
     counted: bool,
+    /// Precomputed normalized record name (`key(&name)`) for fast lookups and sorting.
+    name_key: String,
+    /// Precomputed lowercase title for allocation-free category sorting.
+    title_lower: String,
 }
 
 impl Entry {
@@ -264,11 +272,14 @@ impl Catalog {
                     .map(str::to_string)
             };
             let at = out.entries.len();
+            let title = text(NAME)
+                .unwrap_or_else(|| readable(name.rsplit('.').next().unwrap_or(name)));
+            let name_key = key(name);
+            let title_lower = title.to_lowercase();
             out.entries.push(Entry {
                 id: u32::try_from(at + 1).unwrap_or(u32::MAX),
                 name: name.to_string(),
-                title: text(NAME)
-                    .unwrap_or_else(|| readable(name.rsplit('.').next().unwrap_or(name))),
+                title,
                 text: text(TEXT).unwrap_or_default(),
                 // The movie finds the picture by its name; an entry without
                 // one of its own has its record's.
@@ -277,8 +288,10 @@ impl Catalog {
                 faction: record.faction,
                 classes: story_classes(fields, classes),
                 counted: !matches!(field(fields, UNCOUNTED), Some(Value::Bool(true))),
+                name_key: name_key.clone(),
+                title_lower,
             });
-            out.by_name.insert(key(name), at);
+            out.by_name.insert(name_key, at);
         }
         out
     }
@@ -292,6 +305,18 @@ impl Catalog {
     }
 
     pub fn by_id(&self, id: u32) -> Option<&Entry> {
+        let entry = id
+            .checked_sub(1)
+            .and_then(|i| self.entries.get(i as usize))
+            .filter(|e| e.id == id);
+        if entry.is_some() {
+            return entry;
+        }
+        debug_assert!(
+            self.entries.iter().all(|e| e.id != id),
+            "codex entry id {id} is not at index {}",
+            id.saturating_sub(1)
+        );
         self.entries.iter().find(|e| e.id == id)
     }
 
@@ -310,7 +335,7 @@ impl Catalog {
             .collect();
         let mut out: BTreeMap<&str, Category> = BTreeMap::new();
         for entry in &self.entries {
-            let has = found.has(&entry.name);
+            let has = found.has_key(&entry.name_key);
             // One found counts even where the character was not meant to
             // find it, so that no one has more than there are.
             if !has && !entry.counts_for(who) {
@@ -330,9 +355,10 @@ impl Catalog {
         }
         let mut out: Vec<Category> = out.into_values().collect();
         for category in &mut out {
-            category.found.sort_by_key(|e| {
-                let here = !area.is_empty() && key(&e.name).contains(&area);
-                (!here, e.title.to_lowercase())
+            category.found.sort_by(|a, b| {
+                let a_here = !area.is_empty() && a.name_key.contains(&area);
+                let b_here = !area.is_empty() && b.name_key.contains(&area);
+                (!a_here, a.title_lower.as_str()).cmp(&(!b_here, b.title_lower.as_str()))
             });
         }
         out
