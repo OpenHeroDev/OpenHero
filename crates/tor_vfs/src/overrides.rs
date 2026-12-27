@@ -28,35 +28,114 @@
 //! `~/.local/share/OpenHero/override`). Files are read from disk when
 //! asked for; nothing is copied.
 
-use crate::package::Package;
+use crate::package::{AddonFormat, Package};
+use crate::smm_zip::{ZipAssetTarget, ZipEntryMeta};
 use crate::{Notice, hash};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// One loose file standing in for a game file.
+/// Where an override file's bytes come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverrideSource {
+    File(PathBuf),
+    ZipEntry {
+        zip_path: PathBuf,
+        member: String,
+        local_header_offset: u64,
+        compressed_size: u64,
+        uncompressed_size: u64,
+        crc32: u32,
+        method: u16,
+    },
+}
+
+/// One loose file or zip entry standing in for a game file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loose {
-    pub path: PathBuf,
+    pub source: OverrideSource,
     pub size: u32,
-    /// FNV-1a of the contents, so caches and co-op peers see a changed addon.
+    /// FNV-1a of the contents (or CRC32 for zip entries), so caches and co-op peers see a changed addon.
     pub checksum: u32,
 }
 
 impl Loose {
+    pub fn display_path(&self) -> String {
+        match &self.source {
+            OverrideSource::File(p) => p.display().to_string(),
+            OverrideSource::ZipEntry {
+                zip_path, member, ..
+            } => format!("{}!/{member}", zip_path.display()),
+        }
+    }
+
+    pub fn extension_lower(&self) -> Option<String> {
+        let s = match &self.source {
+            OverrideSource::File(p) => p.extension()?.to_str()?,
+            OverrideSource::ZipEntry { member, .. } => {
+                let file = member.rsplit('/').next().unwrap_or(member);
+                file.rsplit_once('.')?.1
+            }
+        };
+        Some(s.to_ascii_lowercase())
+    }
+
     pub fn read(&self) -> Result<Vec<u8>, crate::myp::Error> {
-        std::fs::read(&self.path)
-            .map_err(|e| crate::myp::Error::Io(format!("{}: {e}", self.path.display())))
+        match &self.source {
+            OverrideSource::File(path) => std::fs::read(path)
+                .map_err(|e| crate::myp::Error::Io(format!("{}: {e}", path.display()))),
+            OverrideSource::ZipEntry {
+                zip_path,
+                member,
+                local_header_offset,
+                compressed_size,
+                uncompressed_size,
+                crc32,
+                method,
+            } => crate::smm_zip::read_entry(&ZipEntryMeta {
+                zip_path: zip_path.clone(),
+                member: member.clone(),
+                local_header_offset: *local_header_offset,
+                compressed_size: *compressed_size,
+                uncompressed_size: *uncompressed_size,
+                crc32: *crc32,
+                method: *method,
+            }),
+        }
     }
 
     pub fn read_prefix(&self, n: usize) -> Result<Vec<u8>, crate::myp::Error> {
-        use std::io::Read;
-        let file = std::fs::File::open(&self.path)
-            .map_err(|e| crate::myp::Error::Io(format!("{}: {e}", self.path.display())))?;
-        let mut buf = Vec::with_capacity(n.min(self.size as usize));
-        file.take(n as u64)
-            .read_to_end(&mut buf)
-            .map_err(|e| crate::myp::Error::Io(format!("{}: {e}", self.path.display())))?;
-        Ok(buf)
+        match &self.source {
+            OverrideSource::File(path) => {
+                use std::io::Read;
+                let file = std::fs::File::open(path)
+                    .map_err(|e| crate::myp::Error::Io(format!("{}: {e}", path.display())))?;
+                let mut buf = Vec::with_capacity(n.min(self.size as usize));
+                file.take(n as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| crate::myp::Error::Io(format!("{}: {e}", path.display())))?;
+                Ok(buf)
+            }
+            OverrideSource::ZipEntry {
+                zip_path,
+                member,
+                local_header_offset,
+                compressed_size,
+                uncompressed_size,
+                crc32,
+                method,
+            } => crate::smm_zip::read_entry_prefix(
+                &ZipEntryMeta {
+                    zip_path: zip_path.clone(),
+                    member: member.clone(),
+                    local_header_offset: *local_header_offset,
+                    compressed_size: *compressed_size,
+                    uncompressed_size: *uncompressed_size,
+                    crc32: *crc32,
+                    method: *method,
+                },
+                n,
+            ),
+        }
     }
 }
 
@@ -129,6 +208,14 @@ fn walk(
                 walk(&p, base, owner, out)
             }
         } else {
+            if at_root
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
+                // `.zip` files at the override root are SMM packages scanned by `package::scan`.
+                continue;
+            }
             let rel = p.strip_prefix(base).unwrap_or(p.as_path()).to_path_buf();
             out.push((p, rel, owner.map(Path::to_path_buf)))
         }
@@ -228,15 +315,24 @@ pub fn scan<S: std::hash::BuildHasher>(
         }
     }
     files.retain(|(_, _, owner)| rank(owner).is_some());
-    files.sort_by_key(|(_, _, owner)| rank(owner));
-    if files.is_empty() {
+
+    let has_zip_assets = loading
+        .iter()
+        .any(|p| p.format == AddonFormat::SwtorModManagerZip && !p.zip_assets.is_empty());
+    if files.is_empty() && !has_zip_assets {
         return Scan::default();
     }
+
     // Only build the 800k-entry basename index if there is actually a flat
-    // non-hash override file that needs basename resolution.
+    // non-hash override file or basename zip entry that needs basename resolution.
     let needs_by_base = files
         .iter()
-        .any(|(f, rel, _)| rel.components().count() == 1 && hash_name(f).is_none());
+        .any(|(f, rel, _)| rel.components().count() == 1 && hash_name(f).is_none())
+        || loading.iter().any(|p| {
+            p.zip_assets
+                .iter()
+                .any(|a| matches!(a.target, ZipAssetTarget::Basename(_)))
+        });
     let mut by_base: HashMap<String, Vec<&str>> = HashMap::new();
     if needs_by_base {
         for n in names.values() {
@@ -244,59 +340,128 @@ pub fn scan<S: std::hash::BuildHasher>(
             by_base.entry(base).or_default().push(n);
         }
     }
+
+    enum Candidate<'a> {
+        Disk {
+            path: PathBuf,
+            rel: PathBuf,
+        },
+        Zip(&'a crate::smm_zip::ZipAssetOverride),
+    }
+
+    let mut items: Vec<(usize, Option<PathBuf>, Candidate<'_>)> =
+        Vec::with_capacity(files.len() + 64);
+    for (f, rel, owner) in files {
+        let r = rank(&owner).unwrap();
+        items.push((r, owner, Candidate::Disk { path: f, rel }));
+    }
+    for (idx, pkg) in loading.iter().enumerate() {
+        if pkg.format == AddonFormat::SwtorModManagerZip {
+            for asset in &pkg.zip_assets {
+                items.push((idx, Some(pkg.dir.clone()), Candidate::Zip(asset)));
+            }
+        }
+    }
+    items.sort_by_key(|(r, _, _)| *r);
+
     let mut map = HashMap::new();
     // Who won each hash: a package, or the folder's own loose files.
     let mut winner: HashMap<u64, Option<PathBuf>> = HashMap::new();
     // Each file a package replaced and something later replaced again.
     let mut beaten: Vec<(u64, PathBuf)> = vec![];
     let mut notices = vec![];
-    for (f, rel, owner) in files {
-        let flat = rel.components().count() == 1;
-        let target = if let Some(h) = hash_name(&f) {
-            Some(h)
-        } else if !flat {
-            let path = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
-            Some(hash::file_hash(&path))
-        } else {
-            let base = f
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            match by_base.get(&base).map(|v| v.as_slice()) {
-                Some([one]) => Some(hash::file_hash(one)),
-                Some(many) => {
-                    let mut candidates: Vec<String> = many.iter().map(|s| s.to_string()).collect();
-                    candidates.sort();
-                    notices.push(Notice::OverrideAmbiguous {
-                        file: f.clone(),
-                        candidates,
-                    });
-                    None
-                }
-                None => {
-                    notices.push(Notice::OverrideUnmatched { file: f.clone() });
-                    None
-                }
+
+    let resolve_base = |base: &str, file_for_notice: &Path, notices: &mut Vec<Notice>| -> Option<u64> {
+        match by_base.get(base).map(|v| v.as_slice()) {
+            Some([one]) => Some(hash::file_hash(one)),
+            Some(many) => {
+                let mut candidates: Vec<String> = many.iter().map(|s| s.to_string()).collect();
+                candidates.sort();
+                notices.push(Notice::OverrideAmbiguous {
+                    file: file_for_notice.to_path_buf(),
+                    candidates,
+                });
+                None
             }
-        };
-        let Some(h) = target else { continue };
-        let Ok(bytes) = std::fs::read(&f) else {
-            continue;
+            None => {
+                notices.push(Notice::OverrideUnmatched {
+                    file: file_for_notice.to_path_buf(),
+                });
+                None
+            }
+        }
+    };
+
+    for (_, owner, cand) in items {
+        let (h, flat, loose) = match cand {
+            Candidate::Disk { path: f, rel } => {
+                let flat = rel.components().count() == 1;
+                let target = if let Some(h) = hash_name(&f) {
+                    Some(h)
+                } else if !flat {
+                    let path = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+                    Some(hash::file_hash(&path))
+                } else {
+                    let base = f
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .to_ascii_lowercase();
+                    resolve_base(&base, &f, &mut notices)
+                };
+                let Some(h) = target else { continue };
+                let Ok(bytes) = std::fs::read(&f) else {
+                    continue;
+                };
+                (
+                    h,
+                    flat,
+                    Loose {
+                        source: OverrideSource::File(f),
+                        size: bytes.len() as u32,
+                        checksum: fnv32(&bytes),
+                    },
+                )
+            }
+            Candidate::Zip(asset) => {
+                let (target, flat) = match &asset.target {
+                    ZipAssetTarget::Hash(h) => (Some(*h), false),
+                    ZipAssetTarget::GamePath(p) => (Some(hash::file_hash(p)), false),
+                    ZipAssetTarget::Basename(base) => {
+                        let notice_path = asset
+                            .entry
+                            .zip_path
+                            .join(&asset.entry.member);
+                        (resolve_base(base, &notice_path, &mut notices), true)
+                    }
+                };
+                let Some(h) = target else { continue };
+                let e = &asset.entry;
+                (
+                    h,
+                    flat,
+                    Loose {
+                        source: OverrideSource::ZipEntry {
+                            zip_path: e.zip_path.clone(),
+                            member: e.member.clone(),
+                            local_header_offset: e.local_header_offset,
+                            compressed_size: e.compressed_size,
+                            uncompressed_size: e.uncompressed_size,
+                            crc32: e.crc32,
+                            method: e.method,
+                        },
+                        size: e.uncompressed_size as u32,
+                        checksum: e.crc32,
+                    },
+                )
+            }
         };
         // Of one package's own files (or the loose ones), an exact (nested
         // or hash) file beats a flat one for the same target.
         if flat && winner.get(&h) == Some(&owner) {
             continue;
         }
-        map.insert(
-            h,
-            Loose {
-                path: f,
-                size: bytes.len() as u32,
-                checksum: fnv32(&bytes),
-            },
-        );
+        map.insert(h, loose);
         if let Some(Some(before)) = winner.insert(h, owner.clone())
             && owner.as_ref() != Some(&before)
         {

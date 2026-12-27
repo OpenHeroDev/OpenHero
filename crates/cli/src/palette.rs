@@ -329,7 +329,7 @@ pub(crate) fn area_ids(install: &Install) -> Vec<String> {
     for hash in install
         .iter()
         .map(|(hash, _)| *hash)
-        .chain(install.overridden().map(|(hash, _)| *hash))
+        .chain(install.overridden().into_iter().map(|(hash, _)| hash))
     {
         if let Some(id) = install.name(hash).and_then(areas::area_id) {
             ids.insert(id);

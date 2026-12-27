@@ -2719,7 +2719,7 @@ fn main() {
                     "{:>10}  Loose  {}  [override: {}]",
                     o.size,
                     shown,
-                    o.path.display()
+                    o.display_path()
                 );
             }
             eprintln!("{} entries", i.len());
@@ -3598,8 +3598,9 @@ fn main() {
                     shown.join(", ")
                 );
             }
-            if !i.packages_off().is_empty() {
-                let shown: Vec<&str> = i.packages_off().iter().map(|p| p.id()).collect();
+            let off = i.packages_off();
+            if !off.is_empty() {
+                let shown: Vec<&str> = off.iter().map(|p| p.id()).collect();
                 println!("{} addons off: {}", shown.len(), shown.join(", "));
             }
             let look_files = i.looks().iter().map(|(_, files)| files.len()).sum();
