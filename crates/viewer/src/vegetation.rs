@@ -39,6 +39,7 @@ pub fn register_wind(material: AssetId<StandardMaterial>, params1: [f32; 4], par
 }
 
 use crate::bindless::Bindless;
+use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
 /// A `StandardMaterial` extended with SWTOR ramp lighting and backlit foliage translucency.
@@ -58,7 +59,7 @@ pub struct VegetationMaterialUniform {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(100, VegetationMaterialUniform, binding_array(131))]
-#[bindless(index_table(range(100..103), binding(130)))]
+#[bindless(index_table(range(100..106), binding(130)))]
 pub struct VegetationMaterialExt {
     pub translucency: f32,
     pub wrap_strength: f32,
@@ -67,6 +68,12 @@ pub struct VegetationMaterialExt {
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
+    #[texture(103, filterable = false)]
+    pub local_lights: Handle<Image>,
+    #[texture(104)]
+    pub gobo_atlas_texture: Handle<Image>,
+    #[texture(105)]
+    pub falloff_ramp_texture: Handle<Image>,
     pub wind1: Vec4,
     pub wind2: Vec4,
 }
@@ -79,6 +86,9 @@ impl Default for VegetationMaterialExt {
             fade_start: 0.0,
             fade_end: 0.0,
             ramp_texture: Handle::default(),
+            local_lights: Handle::default(),
+            gobo_atlas_texture: Handle::default(),
+            falloff_ramp_texture: Handle::default(),
             wind1: Vec4::ZERO,
             wind2: Vec4::ZERO,
         }
@@ -217,6 +227,7 @@ fn upgrade_vegetation_materials(
     mut vegs: ResMut<Assets<VegetationMaterial>>,
     mut cache: ResMut<UpgradedVegetation>,
     ramp: Res<SwtorRampTexture>,
+    local_lights: Res<SwtorLocalLightsResource>,
 ) {
     for (entity, mat, room_light, fade) in &query {
         let id = mat.0.id();
@@ -245,6 +256,9 @@ fn upgrade_vegetation_materials(
                     fade_start,
                     fade_end,
                     ramp_texture: ramp_handle,
+                    local_lights: local_lights.lights.clone(),
+                    gobo_atlas_texture: local_lights.gobo_atlas.clone(),
+                    falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
                     wind1,
                     wind2,
                     ..default()

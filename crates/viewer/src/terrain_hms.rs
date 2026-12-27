@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
 /// A `StandardMaterial` extended with multi-layer `.hms` terrain blending.
@@ -44,6 +45,12 @@ pub struct HmsTerrainExt {
     #[texture(105)]
     #[sampler(106)]
     pub ramp_texture: Handle<Image>,
+    #[texture(107, filterable = false)]
+    pub local_lights: Handle<Image>,
+    #[texture(108)]
+    pub gobo_atlas_texture: Handle<Image>,
+    #[texture(109)]
+    pub falloff_ramp_texture: Handle<Image>,
 }
 
 impl Default for HmsTerrainExt {
@@ -58,6 +65,9 @@ impl Default for HmsTerrainExt {
             cliff_texture: None,
             accent_texture: None,
             ramp_texture: Handle::default(),
+            local_lights: Handle::default(),
+            gobo_atlas_texture: Handle::default(),
+            falloff_ramp_texture: Handle::default(),
         }
     }
 }
@@ -142,6 +152,7 @@ fn upgrade_hms_terrain_materials(
     mut terrains: ResMut<Assets<HmsTerrainMaterial>>,
     mut cache: ResMut<UpgradedTerrain>,
     ramp: Res<SwtorRampTexture>,
+    local_lights: Res<SwtorLocalLightsResource>,
 ) {
     for (entity, mat, hms, room_light) in &query {
         let id = mat.0.id();
@@ -158,6 +169,9 @@ fn upgrade_hms_terrain_materials(
                 cliff_texture: hms.cliff_texture.clone(),
                 accent_texture: hms.accent_texture.clone(),
                 ramp_texture: ramp_handle,
+                local_lights: local_lights.lights.clone(),
+                gobo_atlas_texture: local_lights.gobo_atlas.clone(),
+                falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
                 ..default()
             };
             let handle = terrains.add(HmsTerrainMaterial {

@@ -983,6 +983,33 @@ fn swtor_uber_lighting(
     return vec4<f32>(final_linear, in.material.base_color.a);
 }
 
+/// Evaluates SWTOR's `Grass` and `Vegetation` lighting model using Bevy's
+/// clustered local lights.
+fn apply_swtor_vegetation_lighting(
+    in: PbrInput,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
+    translucency: f32,
+) -> vec4<f32> {
+    return swtor_vegetation_lighting(
+        in, ramp_tex, ramp_samp, translucency, true, vec3<f32>(0.0),
+    );
+}
+
+/// [`apply_swtor_vegetation_lighting`] with the local lamps' light, in sRGB,
+/// worked out by the caller from the SWTOR spatial light grid.
+fn apply_swtor_vegetation_lighting_with_lamps(
+    in: PbrInput,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
+    translucency: f32,
+    local_srgb: vec3<f32>,
+) -> vec4<f32> {
+    return swtor_vegetation_lighting(
+        in, ramp_tex, ramp_samp, translucency, false, local_srgb,
+    );
+}
+
 /// Evaluates SWTOR's `Grass` and `Vegetation` lighting model.
 ///
 /// Unlike `Uber`, foliage and grass shaders do not apply the `1.05` ramp
@@ -991,11 +1018,13 @@ fn swtor_uber_lighting(
 /// `diffuseLightColor`, add shadow-gated directional backlit translucency when
 /// looking toward the primary light, and apply the dynamic per-pixel contrast
 /// curve (`1.08 - 0.13 * (ndotl * shadow + backlit_luma)`).
-fn apply_swtor_vegetation_lighting(
+fn swtor_vegetation_lighting(
     in: PbrInput,
     ramp_tex: SwtorTexture,
     ramp_samp: SwtorSampler,
     translucency: f32,
+    clustered_lamps: bool,
+    lamps_srgb: vec3<f32>,
 ) -> vec4<f32> {
     let N = normalize(in.N);
     let V = normalize(in.V);
@@ -1076,10 +1105,14 @@ fn apply_swtor_vegetation_lighting(
         }
 
         // Additive local point and spot lights (diffuse only, no specular glare on foliage).
-        lit_srgb = lit_srgb + swtor_evaluate_local_lights(
-            in, N, V, diffuse_srgb, vec4<f32>(0.0), view_z,
-            63.0, 1e6, true, fully_fogged, ramp_tex, ramp_samp,
-        );
+        if clustered_lamps {
+            lit_srgb = lit_srgb + swtor_evaluate_local_lights(
+                in, N, V, diffuse_srgb, vec4<f32>(0.0), view_z,
+                63.0, 1e6, true, fully_fogged, ramp_tex, ramp_samp,
+            );
+        } else {
+            lit_srgb = lit_srgb + lamps_srgb;
+        }
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.

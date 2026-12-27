@@ -18,10 +18,25 @@
 #else
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings as view_bindings,
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
-#import viewer::swtor_lighting::apply_swtor_uber_lighting
+#import viewer::swtor_lighting::{
+    apply_swtor_uber_lighting_with_lamps,
+    swtor_extract_gloss,
+    swtor_is_fully_fogged,
+    swtor_linear_to_srgb,
+}
+#import viewer::swtor_char_lighting::{
+    SWTOR_SURFACE_HEIGHTMAP,
+    swtor_eval_uber_local_light_one,
+    swtor_light_cell,
+    swtor_light_cell_index,
+    swtor_listed_light,
+    swtor_listed_light_near,
+    swtor_set_local_specular_aa,
+}
 #endif
 
 struct HmsTerrainUniform {
@@ -51,6 +66,14 @@ var accent_sampler: sampler;
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var ramp_sampler: sampler;
+#ifndef PREPASS_PIPELINE
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var swtor_local_lights: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var swtor_gobo_atlas_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
+var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
 
 fn macro_blend(xz: vec2<f32>) -> f32 {
     let p = xz * hms_ext.macro_scale;
@@ -95,12 +118,44 @@ fn fragment(
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;
     } else {
-        out.color = apply_swtor_uber_lighting(
+        let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
+        let gloss = swtor_extract_gloss(pbr_input);
+        let view_z = dot(vec4<f32>(
+            view_bindings::view.view_from_world[0].z,
+            view_bindings::view.view_from_world[1].z,
+            view_bindings::view.view_from_world[2].z,
+            view_bindings::view.view_from_world[3].z,
+        ), pbr_input.world_position);
+        let N_lit = normalize(pbr_input.N);
+        let geom_N = normalize(pbr_input.world_normal);
+        let V_lit = normalize(pbr_input.V);
+        swtor_set_local_specular_aa(N_lit);
+        var lamps = vec3<f32>(0.0);
+        if !swtor_is_fully_fogged(pbr_input.world_position.xyz, ramp_texture) {
+            let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+            for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+                let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+                let near = swtor_listed_light_near(
+                    swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_HEIGHTMAP,
+                );
+                if !near.reaches {
+                    continue;
+                }
+                lamps = lamps + swtor_eval_uber_local_light_one(
+                    pbr_input, N_lit, geom_N, V_lit, diffuse_srgb, gloss, view_z,
+                    63.0, true, SWTOR_SURFACE_HEIGHTMAP,
+                    swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
+                    swtor_falloff_ramp_texture, ramp_sampler,
+                );
+            }
+        }
+        out.color = apply_swtor_uber_lighting_with_lamps(
             pbr_input,
             ramp_texture,
             ramp_sampler,
             63.0,
             true,
+            lamps,
         );
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
