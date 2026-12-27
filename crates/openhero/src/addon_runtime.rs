@@ -414,6 +414,9 @@ fn apply_reload_diff(
         creator.clear_caches();
     }
 
+    // The player's look kept between areas was made from the old files.
+    viewer_bodies::clear_player_look_cache();
+
     // 3. VFX textures and models.
     if diff.affects_fx
         && let Some(mut fx_cache) = world.get_resource_mut::<viewer_fx::fx::FxTextureCache>()

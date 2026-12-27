@@ -3932,6 +3932,14 @@ fn memory_allows_player_cache() -> bool {
     parse_mem_available_kb(&meminfo).is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
 }
 
+/// Forgets the look kept between areas. Call it when the files a look is made
+/// from change, such as when an addon is turned on or off.
+pub fn clear_player_look_cache() {
+    if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
+        *slot = None;
+    }
+}
+
 fn cached_arriving_look(who: &ArrivingPlayer) -> Option<AreaLook> {
     if !memory_allows_player_cache() {
         if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
@@ -9450,6 +9458,14 @@ mod tests {
             );
         }
         // Another character, other clothes or another weapon: made anew.
+        store_player_look_cache(
+            who.clone(),
+            look.clone(),
+            models.clone(),
+            LookCache::default(),
+        );
+        clear_player_look_cache();
+        assert!(cached_arriving_look(&who).is_none());
         store_player_look_cache(who.clone(), look, models, LookCache::default());
         let mut other = who.clone();
         other.name = "npc.other".into();
