@@ -22,7 +22,7 @@ use tor_vfs::Install;
 fn main() {
     let root = std::env::var("OPENHERO_GAME_DIR").expect("set OPENHERO_GAME_DIR");
     let install = Install::open(std::path::Path::new(&root)).expect("the install opens");
-    for notice in &install.notices {
+    for notice in &install.all_notices() {
         println!("notice: {notice:?}");
     }
     let catalog = PrototypeCatalog::new(&install);

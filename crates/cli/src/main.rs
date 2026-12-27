@@ -3582,7 +3582,8 @@ fn main() {
         },
         Some("check") => {
             let i = open(None);
-            for n in &i.notices {
+            let notices = i.all_notices();
+            for n in &notices {
                 let kind = if n.is_warning() { "notice" } else { "note" };
                 println!("{kind}: {}", n.describe());
             }
@@ -3657,7 +3658,7 @@ fn main() {
                 }
             }
             println!("{} archives, {} entries", i.archives.len(), i.len());
-            if i.notices.iter().any(|n| n.is_warning()) || warned {
+            if notices.iter().any(|n| n.is_warning()) || warned {
                 std::process::exit(1);
             }
         }

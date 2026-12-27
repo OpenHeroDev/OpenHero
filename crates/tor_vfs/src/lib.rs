@@ -622,7 +622,6 @@ impl Install {
             }
         }
         me.rescan_overrides();
-        me.notices.extend(me.override_notices());
         Ok(me)
     }
 
