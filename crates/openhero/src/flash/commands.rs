@@ -2172,6 +2172,66 @@ pub(super) fn drain_hud_commands(
                 }) {
                     o.thread
                         .invoke("asAllianceViewContact", vec![Value::Number(cid as f64)]);
+                    if let Some(contact) = o.alliance_contacts.iter().find(|c| c.id == cid)
+                        && let Some(area_id) = contact.area_id
+                        && contact.area_available
+                    {
+                        let area_str = area_id.to_string();
+                        let map_note_id = contact.map_note_id;
+                        let contact_name = contact.name.clone();
+                        commands.queue(move |world: &mut World| {
+                            let same_area = world
+                                .get_resource::<viewer::AreaPlay>()
+                                .is_some_and(|a| a.id == area_str);
+                            if same_area {
+                                if let (Some(note_id), Some(inst), Some(cat)) = (
+                                    map_note_id,
+                                    world.get_resource::<viewer::SharedInstall>(),
+                                    world.get_resource::<viewer::SharedCatalog>(),
+                                ) && let Some(note) =
+                                    swtor_world::map_notes::load(&inst.0, &cat.0, &area_str)
+                                        .into_iter()
+                                        .find(|n| n.id == note_id)
+                                {
+                                    let target_feet = {
+                                        let mut feet = fmt_swtor::math::V3::from_array(note.at);
+                                        if let Some(mut walk) =
+                                            world.get_resource_mut::<crate::Walk>()
+                                        {
+                                            feet = walk.collision.spawn_feet(&walk.body, feet);
+                                            walk.motion = viewer::collision::Motion {
+                                                feet,
+                                                ..Default::default()
+                                            };
+                                        }
+                                        feet
+                                    };
+                                    if let Some(mut g) = world.get_resource_mut::<crate::Game>() {
+                                        let sim_at = viewer::from_bevy(viewer::area_to_bevy(
+                                            target_feet,
+                                        ))
+                                        .map(|x| x.round() as i32);
+                                        if let Some(me) = g
+                                            .world
+                                            .units
+                                            .iter_mut()
+                                            .find(|u| u.id == sim::demo::PLAYER)
+                                        {
+                                            me.position = sim_at;
+                                        }
+                                        g.log.push(format!("Traveled to {contact_name}."));
+                                    }
+                                }
+                            } else {
+                                crate::area_exits::ask_galaxy_trip(
+                                    crate::area_exits::GalaxyTrip::To {
+                                        area: area_str,
+                                        script: None,
+                                    },
+                                );
+                            }
+                        });
+                    }
                 }
             }
             ("cmdPlaySound", _) => {
