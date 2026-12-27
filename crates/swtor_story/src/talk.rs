@@ -316,8 +316,8 @@ impl Walk {
         self.conversation
             .nodes
             .iter()
-            .flat_map(|n| n.condition.iter().copied())
-            .filter(|&r| r > 0xfff && fmt_swtor::cnv::player_term(r, "", false).is_none())
+            .flat_map(|n| fmt_swtor::cnv::condition_references(&n.condition))
+            .filter(|&r| fmt_swtor::cnv::player_term(r, "", false).is_none())
             .collect()
     }
 
