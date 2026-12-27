@@ -6,9 +6,9 @@ OpenHero runs Star Wars The Old Republic's Scaleform HUD inside Ruffle and rende
 
 Shipped Scaleform windows expose target rectangles through `PrefsDockState` in `third_party/ruffle/core/src/external.rs`. `HudThread` updates `PrefsDockState` on each tick, and `SharedHudGpuBridge` synchronizes `overlay.frame_dock` and `overlay.frame_size` with each rendered GPU frame so docked Bevy nodes never drift behind or ahead of the Scaleform texture during window drags or resizes.
 
-1. `PreferencesWindow` `OpenHero` -> `Menubar` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::menubar_dock`) docks the drag-and-drop menubar customizer over `mc_scrollListMask` (`PrefsDockState::rect` when `open` and `menubar_page_active` are `true`).
-2. `PreferencesWindow` `OpenHero` -> `Testing` (`crates/openhero/src/flash/menubar_ui.rs` and `crates/openhero/src/flash/docks.rs::issue_dock`) docks the issue report button over `PrefsDockState::rect` when `open` and `testing_page_active` are `true`.
-3. `CharacterSelect` (`crates/openhero/src/flash/docks.rs::char_select_play_dock`) docks `RESUME` and `LOAD` buttons over `btnPlay` (`PrefsDockState::char_select_play_rect`), where `LOAD` opens the `openhero_load_game` window for the selected character.
+1. `CharacterSelect` (`crates/openhero/src/flash/docks.rs::char_select_play_dock`) docks `RESUME` and `LOAD` buttons over `btnPlay` (`PrefsDockState::char_select_play_rect`), where `LOAD` opens the `openhero_load_game` window for the selected character.
+
+The old `PreferencesWindow` overlays (`menubar_dock` and `issue_dock`) are removed because the Preferences window now runs in Bevy UI (`openhero_preferences`).
 
 ## Docking inside custom Flash window shells
 
@@ -20,6 +20,7 @@ Data-heavy OpenHero tools mount an empty-interior `WindowChrome::DockedPanel` sh
 
 | Menu ID | Title | Shell size | Module | Notes |
 | --- | --- | --- | --- | --- |
+| `openhero_preferences` | `PREFERENCES` | Fitted to the stage as it opens | `crates/openhero/src/flash/preferences_ui/` | `Game`, `Key Bindings`, and `Addons` tabs; embeds the Menubar Customizer, Testing actions, and `OptionPageProvider` pages. |
 | `openhero_wardrobe` | `WARDROBE` | `1360x840` | `crates/openhero/src/flash/wardrobe_ui.rs` | Outfit slots, 3D preview, 5-column square style tiles with full-bleed icons and top-left uppercase titles, and garment dye controls. |
 | `openhero_saber_bench` | `LIGHTSABER WORKBENCH` | Up to `1360x840`, smaller on a small stage | `crates/openhero/src/flash/saber_bench/` | Builds a lightsaber hilt from parts ([SABERS.md](SABERS.md)). |
 | `openhero_character` | None | Fitted to the stage as it opens | `crates/openhero/src/flash/sheet_ui/` | The GEAR, OUTFITTER, COMBAT STYLE, LOADOUTS and COMPANION tabs, with the inventory panel or the ability tree and ability list on the right. |
@@ -98,6 +99,11 @@ Keep a window in Flash when it works, or when most of it is animated artwork tha
 
 Stop opening the Flash movie, and remove the host code that only served it. This includes repairs, injected buttons and data sent only to that movie. Check first that no other movie reads the same data. Write down each old piece that stays and why it stays.
 
+For Preferences, the Flash `PreferencesWindow` movie and the standalone `openhero_mod_manager` window are replaced by `openhero_preferences`. Two legacy option modules remain intentionally:
+
+- `crates/input/src/options.rs` stays because the `OPENHERO_FLASH_HUD=0` fallback options screen still uses it.
+- `crates/flash_hud/src/options.rs` stays because `OptionPageRegistry` is used by custom option page providers and by the Flash HUD option helpers and tests.
+
 ### Checking the result
 
 - Test that the layout stays inside its frame at 1280 by 720, 1920 by 1080, 2560 by 1440 and 3840 by 2160.
@@ -118,7 +124,7 @@ Docked Bevy panels share a dark-navy glass theme defined in `crates/openhero/src
 
 ## Pointer and keyboard routing
 
-In `crates/openhero/src/flash/input.rs`, `pointer` checks whether the cursor falls inside any active `PrefsDockState` dock rect or any open docked window interior via `docks::modern_window_covers`. When the cursor is inside an active dock interior and no Ruffle drag is held (`!o.held`), `pointer` sends `Mouse::Leave` to Ruffle, sets `game.hud_pointer = true`, and returns early so Bevy handles clicks, hovers, and scroll wheels inside the panel. Over the Flash titlebar, `X` close button, and outer frame, `modern_window_covers` returns `false` so Ruffle handles dragging and closing.
+In `crates/openhero/src/flash/input.rs`, `pointer` checks whether the cursor falls inside the Character Select play dock rect or any open docked window interior via `docks::modern_window_covers`. When the cursor is inside an active dock interior and no Ruffle drag is held (`!o.held`), `pointer` sends `Mouse::Leave` to Ruffle, sets `game.hud_pointer = true`, and returns early so Bevy handles clicks, hovers, and scroll wheels inside the panel. Over the Flash titlebar, `X` close button, and outer frame, `modern_window_covers` returns `false` so Ruffle handles dragging and closing.
 
 ## Custom menubar registry
 

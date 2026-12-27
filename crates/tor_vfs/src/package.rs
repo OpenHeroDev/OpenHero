@@ -272,6 +272,66 @@ fn id_problem(id: &str) -> Option<String> {
     None
 }
 
+/// Whether an addon came from an OpenHero directory or an SMM `.zip` archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AddonFormat {
+    #[default]
+    OpenHero,
+    SwtorModManagerZip,
+}
+
+/// Returns `true` if `ext` (case-insensitive, without leading dot) is a
+/// hot-reloadable texture, model, material, or FX asset.
+pub fn is_hot_reloadable_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "dds" | "gr2" | "mat" | "tex" | "fxspec" | "prt" | "clo" | "xml" | "rul"
+    )
+}
+
+fn count_and_check_files(dir: &Path, count: &mut usize, all_hot_reloadable: &mut bool) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.filter_map(|e| e.ok()) {
+        let p = entry.path();
+        if p.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
+        if p.is_dir() {
+            count_and_check_files(&p, count, all_hot_reloadable);
+        } else {
+            *count += 1;
+            let ok = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_hot_reloadable_ext);
+            if !ok {
+                *all_hot_reloadable = false;
+            }
+        }
+    }
+}
+
+fn classify_openhero_package(dir: &Path, manifest: &Manifest) -> (bool, usize) {
+    let mut file_count = 0usize;
+    let mut all_hot_reloadable = true;
+    let files_dir = dir.join("files");
+    if files_dir.is_dir() {
+        count_and_check_files(&files_dir, &mut file_count, &mut all_hot_reloadable);
+    }
+    let has_restart_dir = ["records", "looks", "nodes", "data", "saber-parts"]
+        .iter()
+        .any(|d| dir.join(d).is_dir());
+    let live_reloadable = all_hot_reloadable
+        && !has_restart_dir
+        && manifest.ui_menus.is_empty()
+        && manifest.affects != Affects::Sim;
+    (live_reloadable, file_count)
+}
+
 /// A package found in the addon folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -282,6 +342,16 @@ pub struct Package {
     /// the ids that differ instead of only saying the sets do. 0 only when
     /// the package changes nothing.
     pub fingerprint: u64,
+    pub format: AddonFormat,
+    pub live_reloadable: bool,
+    pub requires_restart: bool,
+    pub description: String,
+    pub author: String,
+    pub version: String,
+    pub file_count: usize,
+    pub node_override_count: usize,
+    pub zip_assets: Vec<crate::smm_zip::ZipAssetOverride>,
+    pub zip_node_overrides: Vec<crate::smm_zip::ZipNodeOverride>,
 }
 
 impl Package {
@@ -333,6 +403,69 @@ pub fn scan(dir: &Path, profile: &Profile) -> Scan {
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     for path in entries {
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let scanned = match crate::smm_zip::scan_zip(&path) {
+                Ok(s) => s,
+                Err(message) => {
+                    notices.push(Notice::PackageBroken {
+                        dir: path.clone(),
+                        file,
+                        line: 0,
+                        message,
+                    });
+                    continue;
+                }
+            };
+            let file_count = scanned.assets.len();
+            let node_override_count = scanned.node_overrides.len();
+            let live_reloadable = scanned.node_overrides.is_empty()
+                && scanned.extensions.iter().all(|e| is_hot_reloadable_ext(e));
+            let requires_restart = !live_reloadable;
+            let manifest = Manifest {
+                id: scanned.id,
+                name: scanned.name,
+                version: None,
+                author: None,
+                description: if scanned.description.is_empty() {
+                    None
+                } else {
+                    Some(scanned.description.clone())
+                },
+                affects: Affects::Cosmetic,
+                requires: vec![],
+                after: vec![],
+                ui_menus: vec![],
+            };
+            let pkg = Package {
+                dir: path,
+                manifest,
+                fingerprint: 0,
+                format: AddonFormat::SwtorModManagerZip,
+                live_reloadable,
+                requires_restart,
+                description: scanned.description,
+                author: String::new(),
+                version: String::new(),
+                file_count,
+                node_override_count,
+                zip_assets: scanned.assets,
+                zip_node_overrides: scanned.node_overrides,
+            };
+            if !profile.is_on(pkg.id()) {
+                off.push(pkg);
+            } else {
+                found.push(pkg);
+            }
+            continue;
+        }
         if !path.is_dir() {
             continue;
         }
@@ -365,30 +498,42 @@ pub fn scan(dir: &Path, profile: &Profile) -> Scan {
                 continue;
             }
         };
-        if !profile.is_on(&manifest.id) {
-            off.push(Package {
-                dir: path,
-                manifest,
-                fingerprint: 0,
-            });
+        let (live_reloadable, file_count) = classify_openhero_package(&path, &manifest);
+        let requires_restart = !live_reloadable;
+        let description = manifest.description.clone().unwrap_or_default();
+        let author = manifest.author.clone().unwrap_or_default();
+        let version = manifest.version.clone().unwrap_or_default();
+        let pkg = Package {
+            dir: path.clone(),
+            manifest,
+            fingerprint: 0,
+            format: AddonFormat::OpenHero,
+            live_reloadable,
+            requires_restart,
+            description,
+            author,
+            version,
+            file_count,
+            node_override_count: 0,
+            zip_assets: vec![],
+            zip_node_overrides: vec![],
+        };
+        if !profile.is_on(pkg.id()) {
+            off.push(pkg);
             continue;
         }
         // The folder may be renamed; the id is the identity, so a mismatch
         // is worth saying and not worth breaking the addon over.
         if let Some(folder) = path.file_name().map(|n| n.to_string_lossy().into_owned())
-            && folder != manifest.id
+            && folder != pkg.manifest.id
         {
             notices.push(Notice::PackageIdMismatch {
-                dir: path.clone(),
-                id: manifest.id.clone(),
+                dir: path,
+                id: pkg.manifest.id.clone(),
                 folder,
             });
         }
-        found.push(Package {
-            dir: path,
-            manifest,
-            fingerprint: 0,
-        });
+        found.push(pkg);
     }
     // One id, one package: the first by folder name is the one that loads.
     let mut by_id: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();

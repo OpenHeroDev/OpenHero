@@ -24,6 +24,7 @@ pub mod overrides;
 pub mod package;
 pub mod priority;
 pub mod profile;
+pub mod smm_zip;
 
 use memmap2::Mmap;
 use std::borrow::Cow;
@@ -339,36 +340,47 @@ pub struct Archive {
     map: Mmap,
 }
 
+/// What changed in `Install` overrides after a toggle or rescan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReloadDiff {
+    pub changed_hashes: Vec<u64>,
+    pub affects_characters: bool,
+    pub affects_world_textures: bool,
+    pub affects_world_models: bool,
+    pub affects_fx: bool,
+}
+
+impl ReloadDiff {
+    pub fn is_empty(&self) -> bool {
+        self.changed_hashes.is_empty()
+    }
+}
+
+#[derive(Debug, Default)]
+struct OverrideState {
+    override_dir: Option<PathBuf>,
+    overrides: HashMap<u64, overrides::Loose>,
+    override_notices: Vec<Notice>,
+    profile_path: Option<PathBuf>,
+    profile: profile::Profile,
+    packages: Vec<package::Package>,
+    packages_off: Vec<package::Package>,
+    local_overrides: Option<u64>,
+    overlays: Vec<overlay::Layer>,
+    look_files: Vec<(PathBuf, Vec<overlay::LookFile>)>,
+}
+
 pub struct Install {
     pub root: PathBuf,
     pub archives: Vec<Archive>,
     pub notices: Vec<Notice>,
     index: hash::U64Map<Located>,
     names: hash::U64Map<Box<str>>,
-    /// The addon folder, if any, and what it replaces (by name hash).
-    pub override_dir: Option<PathBuf>,
-    overrides: HashMap<u64, overrides::Loose>,
-    override_notices: Vec<Notice>,
-    /// The file that says which addons are on, if any (`profile`).
-    profile_path: Option<PathBuf>,
-    profile: profile::Profile,
-    /// The packages in the folder that are on, in load order.
-    packages: Vec<package::Package>,
-    /// The packages in the folder that are off.
-    packages_off: Vec<package::Package>,
-    /// What loose files at the folder's own root replace (`_local`): the
-    /// anonymous edit, fingerprinted like a package so co-op can name it.
-    local_overrides: Option<u64>,
-    /// `records/*.txt` layer files, in package load order. Read, not applied:
-    /// nothing here decodes the game's records (`docs/MODS.md` §4).
-    overlays: Vec<overlay::Layer>,
+    /// Mutable override/addon state behind an `RwLock` so `Arc<Install>` can reload live.
+    state: std::sync::RwLock<OverrideState>,
     /// What each file starts with, so a sweep over every entry does not
     /// open them all. Saved when the install is dropped.
     kinds: std::sync::Mutex<cache::Kinds>,
-    /// Each package's `looks/*.txt` and the folder they belong to, in load
-    /// order: the appearance records a `look` line names. Read, not parsed:
-    /// a slot is `fmt_swtor::appearance`'s business.
-    look_files: Vec<(PathBuf, Vec<overlay::LookFile>)>,
 }
 
 /// FNV-1a: stable across Rust versions and platforms, unlike std's hasher.
@@ -533,17 +545,12 @@ impl Install {
             notices: vec![],
             index: hash::U64Map::with_capacity_and_hasher(total_entries, Default::default()),
             names: hash::U64Map::default(),
-            override_dir: overrides::default_dir(),
-            overrides: HashMap::new(),
-            override_notices: vec![],
-            profile_path: profile::default_path(),
-            profile: profile::Profile::default(),
-            packages: vec![],
-            packages_off: vec![],
-            local_overrides: None,
-            overlays: vec![],
+            state: std::sync::RwLock::new(OverrideState {
+                override_dir: overrides::default_dir(),
+                profile_path: profile::default_path(),
+                ..Default::default()
+            }),
             kinds: std::sync::Mutex::new(cache::Kinds::lazy(root)),
-            look_files: vec![],
         };
         for ((p, record), pre_map) in paths.iter().zip(records).zip(pre_maps.drain(..)) {
             match record {
@@ -615,72 +622,125 @@ impl Install {
             }
         }
         me.rescan_overrides();
+        me.notices.extend(me.override_notices());
         Ok(me)
     }
 
+    pub fn override_dir(&self) -> Option<PathBuf> {
+        self.state.read().unwrap().override_dir.clone()
+    }
+
     /// Uses `dir` as the addon folder (or none), and scans it.
-    pub fn set_override_dir(&mut self, dir: Option<PathBuf>) {
-        self.override_dir = dir;
+    pub fn set_override_dir(&self, dir: Option<PathBuf>) {
+        self.state.write().unwrap().override_dir = dir;
         self.rescan_overrides();
     }
 
     /// Uses the file at `path` to say which addons are on (or none: all are),
     /// and scans the folder with it.
-    pub fn set_profile_path(&mut self, path: Option<PathBuf>) {
-        self.profile_path = path;
+    pub fn set_profile_path(&self, path: Option<PathBuf>) {
+        self.state.write().unwrap().profile_path = path;
         self.rescan_overrides();
     }
 
     /// Turns the addon `id` on or off, saves the choice, and scans the folder
     /// with it. When it cannot be saved, nothing changes.
-    pub fn set_addon_on(&mut self, id: &str, on: bool) -> std::io::Result<()> {
-        let mut chosen = self.profile.clone();
+    pub fn set_addon_on(&self, id: &str, on: bool) -> std::io::Result<ReloadDiff> {
+        let mut st = self.state.write().unwrap();
+        let mut chosen = st.profile.clone();
         chosen.set(id, on);
-        if let Some(path) = &self.profile_path {
+        if let Some(path) = &st.profile_path {
             chosen.save(path)?;
         }
-        self.profile = chosen;
-        self.rescan_overrides();
-        Ok(())
+        st.profile = chosen;
+        Ok(self.rescan_overrides_locked(&mut st))
     }
 
     /// Reads the addon folder again: after a player adds or removes addons, or
     /// after loading names (flat files are matched by name). Cheap enough
     /// to call whenever the folder changes.
-    pub fn rescan_overrides(&mut self) {
-        self.notices.retain(|n| {
-            !matches!(
-                n,
-                Notice::OverrideAmbiguous { .. }
-                    | Notice::OverrideUnmatched { .. }
-                    | Notice::PackageBroken { .. }
-                    | Notice::PackageDuplicateId { .. }
-                    | Notice::PackageMissingRequires { .. }
-                    | Notice::PackageRequiresInactive { .. }
-                    | Notice::PackageConflict { .. }
-                    | Notice::ProfileBroken { .. }
-                    | Notice::PackageOrderCycle { .. }
-                    | Notice::PackageCosmeticButSim { .. }
-                    | Notice::PackageIdMismatch { .. }
-                    | Notice::OverlayBroken { .. }
-                    | Notice::OverlayUnguarded { .. }
-                    | Notice::LookMissing { .. }
-                    | Notice::LookUnreadable { .. }
-            )
-        });
+    pub fn rescan_overrides(&self) -> ReloadDiff {
+        let mut st = self.state.write().unwrap();
+        self.rescan_overrides_locked(&mut st)
+    }
+
+    fn classify_diff(&self, changed: &[u64], old_map: &HashMap<u64, overrides::Loose>, new_map: &HashMap<u64, overrides::Loose>) -> ReloadDiff {
+        let mut diff = ReloadDiff {
+            changed_hashes: changed.to_vec(),
+            ..Default::default()
+        };
+        for &h in changed {
+            let name = self.names.get(&h).map(|s| s.to_ascii_lowercase());
+            let ext = name
+                .as_deref()
+                .and_then(|n| n.rsplit_once('.').map(|(_, e)| e.to_string()))
+                .or_else(|| {
+                    new_map
+                        .get(&h)
+                        .or_else(|| old_map.get(&h))
+                        .and_then(|l| l.extension_lower())
+                });
+            let ext_s = ext.as_deref().unwrap_or("");
+            let is_fx = matches!(ext_s, "fxspec" | "prt" | "clo" | "rul")
+                || name
+                    .as_deref()
+                    .is_some_and(|n| n.contains("/art/fx/") || n.contains("/fx/"));
+            if is_fx {
+                diff.affects_fx = true;
+                continue;
+            }
+            let is_dynamic = name.as_deref().is_some_and(|n| {
+                n.contains("/art/dynamic/") || n.contains("/character/")
+            });
+            if is_dynamic {
+                diff.affects_characters = true;
+                continue;
+            }
+            if name.as_deref().is_some_and(|n| n.contains("/art/shaders/")) {
+                diff.affects_characters = true;
+                diff.affects_world_textures = true;
+                continue;
+            }
+            let is_static_world = name
+                .as_deref()
+                .is_some_and(|n| n.contains("/art/static/") || n.contains("/world/"));
+            if ext_s == "gr2" {
+                if is_static_world {
+                    diff.affects_world_models = true;
+                } else if name.is_none() {
+                    diff.affects_characters = true;
+                    diff.affects_world_models = true;
+                } else {
+                    diff.affects_world_models = true;
+                }
+            } else if matches!(ext_s, "dds" | "tex" | "mat" | "xml") {
+                if is_static_world {
+                    diff.affects_world_textures = true;
+                } else if name.is_none() {
+                    diff.affects_characters = true;
+                    diff.affects_world_textures = true;
+                } else {
+                    diff.affects_world_textures = true;
+                }
+            }
+        }
+        diff
+    }
+
+    fn rescan_overrides_locked(&self, st: &mut OverrideState) -> ReloadDiff {
         let mut profile_notices = vec![];
-        if let Some(path) = &self.profile_path {
+        if let Some(path) = &st.profile_path {
             let (profile, problems) = profile::Profile::load(path);
-            self.profile = profile;
+            st.profile = profile;
             profile_notices.extend(problems.into_iter().map(|p| Notice::ProfileBroken {
                 file: path.clone(),
                 line: p.line,
                 message: p.message,
             }));
         }
-        let (scanned, found) = match &self.override_dir {
+        let (scanned, found) = match &st.override_dir {
             Some(d) => {
-                let found = package::scan(d, &self.profile);
+                let found = package::scan(d, &st.profile);
                 (overrides::scan(d, &self.names, &found.packages), found)
             }
             None => Default::default(),
@@ -765,60 +825,88 @@ impl Install {
             overlay::overlaps(&overlays).into_iter(),
         ));
         let overlays = overlays.into_iter().map(|(_, layer)| layer).collect();
-        self.overrides = files;
-        self.local_overrides = local;
-        self.packages = packages;
-        self.packages_off = off;
-        self.overlays = overlays;
-        self.look_files = look_files;
-        self.override_notices = notices.clone();
-        self.notices.extend(notices);
+
+        let mut changed: Vec<u64> = Vec::new();
+        for (h, new_l) in &files {
+            if st.overrides.get(h) != Some(new_l) {
+                changed.push(*h);
+            }
+        }
+        for h in st.overrides.keys() {
+            if !files.contains_key(h) {
+                changed.push(*h);
+            }
+        }
+        changed.sort_unstable();
+        let diff = self.classify_diff(&changed, &st.overrides, &files);
+
+        st.overrides = files;
+        st.local_overrides = local;
+        st.packages = packages;
+        st.packages_off = off;
+        st.overlays = overlays;
+        st.look_files = look_files;
+        st.override_notices = notices;
+        diff
     }
 
     /// Every file the addon folder replaces or adds: (hash, the loose file).
-    pub fn overridden(&self) -> impl Iterator<Item = (&u64, &overrides::Loose)> {
-        self.overrides.iter()
+    pub fn overridden(&self) -> Vec<(u64, overrides::Loose)> {
+        self.state
+            .read()
+            .unwrap()
+            .overrides
+            .iter()
+            .map(|(h, l)| (*h, l.clone()))
+            .collect()
     }
 
     /// The addon folder's packages that are on, in load order
     /// (`package::scan`).
-    pub fn packages(&self) -> &[package::Package] {
-        &self.packages
+    pub fn packages(&self) -> Vec<package::Package> {
+        self.state.read().unwrap().packages.clone()
     }
 
     /// The addon folder's packages the player has turned off. Nothing of
     /// theirs is used.
-    pub fn packages_off(&self) -> &[package::Package] {
-        &self.packages_off
+    pub fn packages_off(&self) -> Vec<package::Package> {
+        self.state.read().unwrap().packages_off.clone()
     }
 
-    /// The `records/*.txt` layers, in package load order. They are read but
-    /// not applied: no reader hands this crate a record's fields yet, and the
-    /// field names a path uses are the record reader's to resolve.
-    pub fn overlays(&self) -> &[overlay::Layer] {
-        &self.overlays
+    /// The `records/*.txt` layers, in package load order.
+    pub fn overlays(&self) -> Vec<overlay::Layer> {
+        self.state.read().unwrap().overlays.clone()
     }
 
     /// Each package's `looks/*.txt` under the folder they were read from, in
-    /// package load order: what a `look` line names, for
-    /// `swtor_world::looks::apply` to wear over a record's appearance. A
-    /// package with no `looks/` is not listed.
-    pub fn looks(&self) -> &[(PathBuf, Vec<overlay::LookFile>)] {
-        &self.look_files
+    /// package load order.
+    pub fn looks(&self) -> Vec<(PathBuf, Vec<overlay::LookFile>)> {
+        self.state.read().unwrap().look_files.clone()
+    }
+
+    /// Current override/addon notices from the latest scan.
+    pub fn override_notices(&self) -> Vec<Notice> {
+        self.state.read().unwrap().override_notices.clone()
+    }
+
+    /// Archive notices plus current override/addon notices.
+    pub fn all_notices(&self) -> Vec<Notice> {
+        let mut out = self.notices.clone();
+        out.extend(self.state.read().unwrap().override_notices.iter().cloned());
+        out
     }
 
     /// Each addon and what it changes: packages in load order, then `_local`
-    /// for loose files at the folder's own root. This is the comparison co-op
-    /// needs to name the addons that differ (`package::differing`) instead of
-    /// only saying the sets do.
-    pub fn addons(&self) -> Vec<(&str, u64)> {
-        let mut out: Vec<(&str, u64)> = self
+    /// for loose files at the folder's own root.
+    pub fn addons(&self) -> Vec<(String, u64)> {
+        let st = self.state.read().unwrap();
+        let mut out: Vec<(String, u64)> = st
             .packages
             .iter()
-            .map(|p| (p.id(), p.fingerprint))
+            .map(|p| (p.id().to_string(), p.fingerprint))
             .collect();
-        if let Some(fp) = self.local_overrides {
-            out.push((overrides::LOCAL, fp));
+        if let Some(fp) = st.local_overrides {
+            out.push((overrides::LOCAL.to_string(), fp));
         }
         out
     }
@@ -826,7 +914,7 @@ impl Install {
     /// What a hash holds, from the addon folder if an addon replaces it. Key
     /// caches by this, so removing an addon brings the original back.
     pub fn content_key(&self, h: u64) -> Option<ContentKey> {
-        if let Some(o) = self.overrides.get(&h) {
+        if let Some(o) = self.state.read().unwrap().overrides.get(&h) {
             return Some(ContentKey {
                 hash: h,
                 crc: o.checksum,
@@ -899,11 +987,11 @@ impl Install {
             .map(|a| format!("{}\t{}\n", a.name, fingerprint_text(&a.fingerprint)))
             .collect();
         // Addons change what the game reads too: co-op peers and caches must see it.
-        if !self.overrides.is_empty() {
-            out += &format!(
-                "override\t{:016x}\n",
-                overrides::fingerprint(&self.overrides)
-            );
+        {
+            let st = self.state.read().unwrap();
+            if !st.overrides.is_empty() {
+                out += &format!("override\t{:016x}\n", overrides::fingerprint(&st.overrides));
+            }
         }
         // One line per addon, so a peer (or a saved run) can name what differs
         // and an added or removed addon is a change like any other.
@@ -991,7 +1079,8 @@ impl Install {
     /// A file's contents: the addon folder's copy if there is one, else the
     /// archives', read in place.
     pub fn read_hash(&self, h: u64) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
-        if let Some(o) = self.overrides.get(&h) {
+        let ov = self.state.read().unwrap().overrides.get(&h).cloned();
+        if let Some(o) = ov {
             return Some(o.read().map(Cow::Owned));
         }
         let l = self.index.get(&h)?;
@@ -1012,9 +1101,10 @@ impl Install {
     /// are remembered, so the second sweep over 800,000 entries reads the
     /// handful that match and none of the rest.
     pub fn read_hash_prefix(&self, h: u64, n: usize) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
+        let has_override = self.state.read().unwrap().overrides.contains_key(&h);
         if n <= 4
             && let Some(l) = self.index.get(&h)
-            && !self.overrides.contains_key(&h)
+            && !has_override
             && l.entry.size >= 4
         {
             let (crc, size) = (l.entry.crc, l.entry.size);
@@ -1039,7 +1129,8 @@ impl Install {
 
     /// Returns the first 4 magic bytes of a file by hash without heap allocation on cache hits.
     pub fn read_hash_magic(&self, h: u64) -> Option<[u8; 4]> {
-        if let Some(o) = self.overrides.get(&h) {
+        let ov = self.state.read().unwrap().overrides.get(&h).cloned();
+        if let Some(o) = ov {
             let bytes = o.read_prefix(4).ok()?;
             return bytes.get(..4).and_then(|b| b.try_into().ok());
         }
@@ -1064,7 +1155,8 @@ impl Install {
     }
 
     fn read_hash_prefix_raw(&self, h: u64, n: usize) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
-        if let Some(o) = self.overrides.get(&h) {
+        let ov = self.state.read().unwrap().overrides.get(&h).cloned();
+        if let Some(o) = ov {
             return Some(o.read_prefix(n).map(Cow::Owned));
         }
         let l = self.index.get(&h)?;
@@ -1079,7 +1171,8 @@ impl Install {
     /// The first `n` bytes only: for checking a file's magic and version.
     pub fn read_prefix(&self, path: &str, n: usize) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
         let h = hash::game_path_hash(path);
-        if let Some(o) = self.overrides.get(&h) {
+        let ov = self.state.read().unwrap().overrides.get(&h).cloned();
+        if let Some(o) = ov {
             return Some(o.read_prefix(n).map(Cow::Owned));
         }
         let l = self.index.get(&h)?;
@@ -1138,7 +1231,7 @@ impl Install {
 
     /// Loads the cached `game_clip_names` list if the animation archives are unchanged and no overrides are active.
     pub fn load_clip_names_cache(&self) -> Option<String> {
-        if !self.overrides.is_empty() {
+        if !self.state.read().unwrap().overrides.is_empty() {
             return None;
         }
         cache::load_clip_names(&self.root, self.clip_names_stamp())
@@ -1146,7 +1239,7 @@ impl Install {
 
     /// Saves the `game_clip_names` list for future launches unless overrides are active.
     pub fn save_clip_names_cache(&self, text: &str) {
-        if !self.overrides.is_empty() {
+        if !self.state.read().unwrap().overrides.is_empty() {
             return;
         }
         cache::save_clip_names(&self.root, self.clip_names_stamp(), text);
@@ -1275,10 +1368,10 @@ pub(crate) mod tests {
             &*i.read_prefix("/resources/art/a.dds", 5).unwrap().unwrap(),
             b"modde"
         );
-        assert!(i.notices.iter().any(
+        assert!(i.all_notices().iter().any(
             |n| matches!(n, Notice::OverrideAmbiguous { candidates, .. } if candidates.len() == 2)
         ));
-        assert!(i.notices.iter().any(
+        assert!(i.all_notices().iter().any(
             |n| matches!(n, Notice::OverrideUnmatched { file } if file.ends_with("nothing.txt"))
         ));
         assert!(
@@ -1347,22 +1440,22 @@ pub(crate) mod tests {
         assert_eq!(read(&i, "/resources/art/a.dds"), b"modded");
         assert_eq!(i.packages().len(), 1);
         assert_eq!(i.packages()[0].id(), "tuning");
-        assert!(i.notices.is_empty(), "{:?}", i.notices);
+        assert!(i.all_notices().is_empty(), "{:?}", i.all_notices());
         // A broken manifest is a notice, and fixing it clears it on rescan.
         std::fs::write(ov.join("tuning/mod.txt"), b"id Tuning speed fast\n").unwrap();
         i.rescan_overrides();
         assert!(i.packages().is_empty());
         assert!(
-            i.notices
+            i.all_notices()
                 .iter()
                 .any(|n| matches!(n, Notice::PackageBroken { message, .. } if message.contains("start with a lower-case"))),
             "{:?}",
-            i.notices
+            i.all_notices()
         );
         std::fs::write(ov.join("tuning/mod.txt"), b"id tuning\n").unwrap();
         i.rescan_overrides();
         assert_eq!(i.packages().len(), 1);
-        assert!(i.notices.is_empty(), "{:?}", i.notices);
+        assert!(i.all_notices().is_empty(), "{:?}", i.all_notices());
     }
 
     #[test]
@@ -1391,7 +1484,7 @@ pub(crate) mod tests {
         }
         let profile = d.0.join("settings/addons/default.txt");
         i.set_profile_path(Some(profile.clone()));
-        let stock = (i.manifest(), i.notices.len());
+        let stock = (i.manifest(), i.all_notices().len());
         i.set_override_dir(Some(ov.clone()));
         let read = |i: &Install, p: &str| i.read(p).unwrap().unwrap().into_owned();
         let ids = |i: &Install| -> Vec<String> {
@@ -1408,11 +1501,11 @@ pub(crate) mod tests {
         assert_eq!(ids(&i), ["two"], "co-op peers don't see it either");
         assert_eq!(i.packages_off()[0].id(), "one");
         assert_eq!((i.overlays().len(), i.looks().len()), (0, 0));
-        assert!(i.notices.is_empty(), "{:?}", i.notices);
+        assert!(i.all_notices().is_empty(), "{:?}", i.all_notices());
 
         i.set_addon_on("two", false).unwrap();
         assert_eq!(
-            (i.manifest(), i.notices.len()),
+            (i.manifest(), i.all_notices().len()),
             stock,
             "the game's own again"
         );
@@ -1455,7 +1548,7 @@ pub(crate) mod tests {
         i.load_names(NAME);
         let read = |i: &Install| i.read(NAME).unwrap().unwrap().into_owned();
         let said =
-            |i: &Install| -> Vec<String> { i.notices.iter().map(Notice::describe).collect() };
+            |i: &Install| -> Vec<String> { i.all_notices().iter().map(Notice::describe).collect() };
         assert_eq!(read(&i), b"aaa", "the later in load order wins");
         assert_eq!(
             said(&i),
@@ -1464,7 +1557,7 @@ pub(crate) mod tests {
                 "aaa wins over zzz: both change abl.one cooldown",
             ]
         );
-        assert!(!i.notices.iter().any(Notice::is_warning));
+        assert!(!i.all_notices().iter().any(Notice::is_warning));
 
         // A loose file is the last word over both.
         std::fs::create_dir_all(ov.join("resources")).unwrap();
@@ -1526,7 +1619,7 @@ pub(crate) mod tests {
         .unwrap();
         i.set_override_dir(Some(ov.clone()));
         let mods = i.addons();
-        let ids: Vec<&str> = mods.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<&str> = mods.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(
             ids,
             ["one", "two", "_local"],
@@ -1633,27 +1726,28 @@ pub(crate) mod tests {
         .unwrap();
         std::fs::write(p.join("records/README.md"), "not an overlay\n").unwrap();
         i.set_override_dir(Some(ov));
-        let records: Vec<&str> = i.overlays().iter().map(|l| l.record.as_str()).collect();
+        let overlays = i.overlays();
+        let records: Vec<&str> = overlays.iter().map(|l| l.record.as_str()).collect();
         assert_eq!(records, ["abl.one", "abl.two"], "by file name; .md ignored");
         assert_eq!(
             i.overlays()[0].ops.len(),
             0,
             "the unreadable line is skipped"
         );
-        assert!(i.notices.iter().any(|n| matches!(
+        assert!(i.all_notices().iter().any(|n| matches!(
             n,
             Notice::OverlayBroken { line: 2, message, .. }
                 if message.contains("not an overlay line") && n.is_warning()
         )));
         assert!(
-            i.notices
+            i.all_notices()
                 .iter()
                 .any(|n| matches!(n, Notice::OverlayUnguarded { file, .. }
                     if file.ends_with("broken.txt") && !n.is_warning())),
             "a guardless overlay is a note: {:?}",
-            i.notices
+            i.all_notices()
         );
-        assert!(!i.notices.iter().any(
+        assert!(!i.all_notices().iter().any(
             |n| matches!(n, Notice::OverlayUnguarded { file, .. } if file.ends_with("guarded.txt"))
         ));
     }
@@ -1694,16 +1788,16 @@ pub(crate) mod tests {
         std::fs::write(p.join("records/x.txt"), "record npp.one\nlook gone.txt\n").unwrap();
         i.set_override_dir(Some(ov));
         assert!(
-            i.notices.iter().any(|n| matches!(
+            i.all_notices().iter().any(|n| matches!(
                 n,
                 Notice::LookMissing { file, line: 2, look }
                     if look.as_str() == "gone.txt" && file.ends_with("x.txt")
             )),
             "{:?}",
-            i.notices
+            i.all_notices()
         );
-        let found = i
-            .notices
+        let all = i.all_notices();
+        let found = all
             .iter()
             .find(|n| matches!(n, Notice::LookMissing { .. }))
             .unwrap();
@@ -1716,11 +1810,11 @@ pub(crate) mod tests {
         std::fs::write(p.join("looks/gone.txt"), "body bfn\n").unwrap();
         i.rescan_overrides();
         assert!(
-            !i.notices
+            !i.all_notices()
                 .iter()
                 .any(|n| matches!(n, Notice::LookMissing { .. })),
             "{:?}",
-            i.notices
+            i.all_notices()
         );
     }
 
@@ -1737,23 +1831,23 @@ pub(crate) mod tests {
         std::fs::write(p.join("looks/bad.txt"), [0xff, 0xfe]).unwrap();
         i.set_override_dir(Some(ov));
         assert!(
-            i.notices.iter().any(|n| matches!(
+            i.all_notices().iter().any(|n| matches!(
                 n,
                 Notice::LookUnreadable { file, line: 2, look, message }
                     if look.as_str() == "bad.txt" && file.ends_with("x.txt") && !message.is_empty()
             )),
             "{:?}",
-            i.notices
+            i.all_notices()
         );
         assert!(
-            !i.notices
+            !i.all_notices()
                 .iter()
                 .any(|n| matches!(n, Notice::LookMissing { .. })),
             "the file is there; it just cannot be read: {:?}",
-            i.notices
+            i.all_notices()
         );
-        let found = i
-            .notices
+        let all = i.all_notices();
+        let found = all
             .iter()
             .find(|n| matches!(n, Notice::LookUnreadable { .. }))
             .unwrap();
@@ -1772,16 +1866,16 @@ pub(crate) mod tests {
         std::fs::write(p.join("records/x.txt"), "record abl.one\nset cooldown 1\n").unwrap();
         i.set_override_dir(Some(ov));
         assert!(
-            i.notices
+            i.all_notices()
                 .iter()
                 .any(|n| matches!(n, Notice::PackageIdMismatch { .. })),
             "{:?}",
-            i.notices
+            i.all_notices()
         );
         assert!(
-            !i.notices.iter().any(|n| n.is_warning()),
+            !i.all_notices().iter().any(|n| n.is_warning()),
             "neither is a failure: {:?}",
-            i.notices
+            i.all_notices()
         );
         // A broken package still is.
         let bad = d.0.join("override/zz-bad");
@@ -1789,7 +1883,7 @@ pub(crate) mod tests {
         std::fs::write(bad.join("mod.txt"), "no such key 1\n").unwrap();
         i.rescan_overrides();
         assert!(
-            i.notices
+            i.all_notices()
                 .iter()
                 .any(|n| matches!(n, Notice::PackageBroken { .. }) && n.is_warning())
         );
@@ -1985,6 +2079,234 @@ pub(crate) mod tests {
             inst.name(hash::file_hash("/resources/b.dds")),
             Some("/resources/b.dds")
         );
+    }
+
+    /// Minimal clean-room ZIP builder for tests (`(member_name, data, deflate)`).
+    fn build_test_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data, deflate) in entries {
+            let local_offset = out.len() as u32;
+            let method: u16 = if *deflate { 8 } else { 0 };
+            let comp = if *deflate {
+                miniz_oxide::deflate::compress_to_vec(data, 6)
+            } else {
+                data.to_vec()
+            };
+            // Simple CRC32 (IEEE 802.3)
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in *data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            crc = !crc;
+
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len() as u16;
+            let comp_len = comp.len() as u32;
+            let uncomp_len = data.len() as u32;
+
+            // Local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&comp_len.to_le_bytes());
+            out.extend_from_slice(&uncomp_len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(&comp);
+
+            // Central directory header
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&method.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&comp_len.to_le_bytes());
+            cd.extend_from_slice(&uncomp_len.to_le_bytes());
+            cd.extend_from_slice(&name_len.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&cd);
+        // EOCD
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn smm_zip_replace_fanout_and_live_toggle_revert() {
+        let weapon_a = "/resources/art/dynamic/weapon/model/electroblade_a.gr2";
+        let weapon_b = "/resources/art/dynamic/weapon/model/electroblade_b.gr2";
+        let (d, mut i) = install(&[
+            (weapon_a, b"vanilla_a", false),
+            (weapon_b, b"vanilla_b", false),
+        ]);
+        i.load_names(&format!("{weapon_a}\n{weapon_b}\n"));
+
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+        let settings = "\
+#-----WEAPONS-----\r\n\
+#Classic Vibroswords : Replaces electroblades with classic blades.\r\n\
+replace /resources/art/dynamic/weapon/model/electroblade_a.gr2 SubFolder/cv_blade.gr2\r\n\
+replace /resources/art/dynamic/weapon/model/electroblade_b.gr2 SubFolder/cv_blade.gr2\r\n";
+        let zip_bytes = build_test_zip(&[
+            ("SETTINGS.txt", settings.as_bytes(), true),
+            ("SubFolder/cv_blade.gr2", b"modded_blade_mesh", true),
+        ]);
+        std::fs::write(ov.join("Classic Vibroswords.zip"), zip_bytes).unwrap();
+        i.set_profile_path(Some(d.0.join("settings/addons/default.txt")));
+        i.set_override_dir(Some(ov));
+
+        let pkgs = i.packages();
+        assert_eq!(pkgs.len(), 1);
+        let p = &pkgs[0];
+        assert_eq!(p.format, package::AddonFormat::SwtorModManagerZip);
+        assert_eq!(p.id(), "classic-vibroswords");
+        assert_eq!(p.manifest.name, "Classic Vibroswords");
+        assert_eq!(p.description, "Replaces electroblades with classic blades.");
+        assert!(p.live_reloadable);
+        assert!(!p.requires_restart);
+        assert_eq!(p.file_count, 2);
+        assert_eq!(p.node_override_count, 0);
+
+        let ha = hash::file_hash(weapon_a);
+        let hb = hash::file_hash(weapon_b);
+        assert_eq!(&*i.read_hash(ha).unwrap().unwrap(), b"modded_blade_mesh");
+        assert_eq!(&*i.read_hash(hb).unwrap().unwrap(), b"modded_blade_mesh");
+        assert_eq!(&*i.read_hash_prefix(ha, 6).unwrap().unwrap(), b"modded");
+        let modded_key = i.content_key(ha);
+
+        // Disable via Arc<Install>-compatible &self method and verify revert to vanilla.
+        let arc_install = std::sync::Arc::new(i);
+        let diff_off = arc_install.set_addon_on("classic-vibroswords", false).unwrap();
+        assert!(!diff_off.is_empty());
+        assert!(diff_off.affects_characters);
+        assert!(diff_off.changed_hashes.contains(&ha));
+        assert!(diff_off.changed_hashes.contains(&hb));
+        assert_eq!(&*arc_install.read_hash(ha).unwrap().unwrap(), b"vanilla_a");
+        assert_eq!(&*arc_install.read_hash(hb).unwrap().unwrap(), b"vanilla_b");
+        assert_ne!(arc_install.content_key(ha), modded_key);
+
+        // Re-enable and verify modded bytes return.
+        let diff_on = arc_install.set_addon_on("classic-vibroswords", true).unwrap();
+        assert!(!diff_on.is_empty());
+        assert_eq!(&*arc_install.read_hash(ha).unwrap().unwrap(), b"modded_blade_mesh");
+    }
+
+    #[test]
+    fn smm_zip_replacenode_and_raw_asset_variants() {
+        let head_gr2 = "/resources/art/dynamic/head/model/head_bfn_lana_a01.gr2";
+        let fx_tex = "/resources/art/fx/textures/bolt.dds";
+        let (d, mut i) = install(&[
+            (head_gr2, b"vanilla_head", false),
+            (fx_tex, b"vanilla_fx", false),
+        ]);
+        i.load_names(&format!("{head_gr2}\n{fx_tex}\n"));
+
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+
+        // Variant 2: replacenode in wrapper directory
+        let node_settings = "\
+#Jedi Robes Complete\n\
+replacenode ipp.example.robe nodes/robe.node\n\
+replace /resources/art/fx/textures/bolt.dds textures/bolt.dds\n";
+        let node_zip = build_test_zip(&[
+            ("JediRobes/settings.txt", node_settings.as_bytes(), false),
+            ("JediRobes/nodes/robe.node", b"\x01\x02\x03\x04", false),
+            ("JediRobes/textures/bolt.dds", b"modded_fx_dds", false),
+        ]);
+        std::fs::write(ov.join("Jedi Robes Complete.zip"), node_zip).unwrap();
+
+        // Variant 3: raw asset zip with no settings.txt (stored + deflated)
+        let raw_zip = build_test_zip(&[(
+            "Alana/Companion/Lana/ClassicHead/head_bfn_lana_a01.gr2",
+            b"lana_classic_head_mesh",
+            true,
+        )]);
+        std::fs::write(ov.join("Lana Classic Head.zip"), raw_zip).unwrap();
+
+        i.set_override_dir(Some(ov));
+        let pkgs = i.packages();
+        assert_eq!(pkgs.len(), 2);
+
+        let robes = pkgs.iter().find(|p| p.id() == "jedi-robes-complete").unwrap();
+        assert!(!robes.live_reloadable);
+        assert!(robes.requires_restart);
+        assert_eq!(robes.node_override_count, 1);
+
+        let lana = pkgs.iter().find(|p| p.id() == "lana-classic-head").unwrap();
+        assert!(lana.live_reloadable);
+        assert!(!lana.requires_restart);
+        assert_eq!(lana.node_override_count, 0);
+
+        assert_eq!(
+            &*i.read_hash(hash::file_hash(head_gr2)).unwrap().unwrap(),
+            b"lana_classic_head_mesh"
+        );
+        assert_eq!(
+            &*i.read_hash(hash::file_hash(fx_tex)).unwrap().unwrap(),
+            b"modded_fx_dds"
+        );
+    }
+
+    #[test]
+    fn smm_zip_rejects_path_traversal_and_classifies_openhero_packages() {
+        let d = tempdir::Dir::new();
+        let bad_zip = build_test_zip(&[("../../evil.dds", b"bad", false)]);
+        let bad_path = d.0.join("bad.zip");
+        std::fs::write(&bad_path, bad_zip).unwrap();
+        assert!(smm_zip::scan_zip(&bad_path).is_err());
+
+        let ov = d.0.join("override");
+        // Live-reloadable OpenHero package (only .dds/.gr2 under files/)
+        let live = ov.join("hd-armor");
+        std::fs::create_dir_all(live.join("files/resources/art")).unwrap();
+        std::fs::write(live.join("addon.txt"), "id hd-armor\nname HD Armor\n").unwrap();
+        std::fs::write(live.join("files/resources/art/a.dds"), b"dds").unwrap();
+
+        // Restart-required OpenHero package (has .wem audio)
+        let audio = ov.join("saber-audio");
+        std::fs::create_dir_all(audio.join("files/resources/bnk")).unwrap();
+        std::fs::write(audio.join("addon.txt"), "id saber-audio\nname Saber Audio\n").unwrap();
+        std::fs::write(audio.join("files/resources/bnk/hit.wem"), b"wem").unwrap();
+
+        let found = package::scan(&ov, &profile::Profile::default());
+        let p_live = found.packages.iter().find(|p| p.id() == "hd-armor").unwrap();
+        assert!(p_live.live_reloadable);
+        assert!(!p_live.requires_restart);
+
+        let p_audio = found.packages.iter().find(|p| p.id() == "saber-audio").unwrap();
+        assert!(!p_audio.live_reloadable);
+        assert!(p_audio.requires_restart);
     }
 
     /// A temporary folder without a dependency.

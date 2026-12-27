@@ -27,7 +27,7 @@ I have experience with game/software development, but not much on the coding fro
   with enemies, loot and levelling.
 - **Story.** Missions, voiced conversations and cutscenes, and companions.
 - **Travel.** Area doors, elevators, taxis and the galaxy map.
-- **Interface.** The game's own HUD, inventory, maps and menus.
+- **Interface.** The game's own HUD, inventory, maps, menus, and docked Preferences and Addons window.
 
 OpenHero is still in development. There is no multiplayer or space combat,
 most of crafting is missing, and many features have not been checked fully in

@@ -41,7 +41,7 @@ impl UiMaterial for PremultipliedHudMaterial {
 }
 
 use super::maps::{MINIMAP_SIZE, MINIMAP_ZOOM_DEFAULT, SMALLMAP_SIZE, WORLDMAP_SIZE};
-use super::{Feed, Overlay, SavedProfiles, menubar_ui};
+use super::{Feed, Overlay, SavedProfiles};
 
 #[derive(Component)]
 pub(super) struct OverlayNode;
@@ -572,7 +572,6 @@ pub(super) fn start(
         .map(|root| flash_hud::game::discover_profiles(&root))
         .unwrap_or_default();
     commands.insert_resource(SavedProfiles(saved.0));
-    menubar_ui::setup_dock(&mut commands);
     super::docks::setup_char_select_dock(&mut commands, None);
     commands.insert_resource(Overlay::fresh(
         thread,
@@ -925,12 +924,12 @@ impl Overlay {
             cursor: None,
             held: false,
             prefs_open: false,
-            dock_open: false,
             frame_dock: flash_hud::PrefsDockState::default(),
             frame_rects: Arc::default(),
             frame_size: size,
             wardrobe_open: false,
             wardrobe_typing: false,
+            prefs_typing: false,
             last_options: None,
             last_options_hash: None,
             last_dialog: flash_hud::dialog::DialogState::default(),

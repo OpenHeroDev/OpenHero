@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use fmt_swtor::appearance::{Appearance, Slot};
@@ -49,6 +50,13 @@ pub(crate) struct Worn {
 static WORN: Mutex<Option<Worn>> = Mutex::new(None);
 /// The worn state the body was last dressed in.
 static APPLIED: Mutex<Option<Worn>> = Mutex::new(None);
+/// Set when an addon hot-reload requires the player body to be re-dressed.
+static REDRESS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Schedules the player's body to be dressed again on the next frame.
+pub(crate) fn request_redress() {
+    REDRESS_REQUESTED.store(true, Ordering::Release);
+}
 
 pub(crate) fn set_worn(worn: Worn) {
     if let Ok(mut w) = WORN.lock()
@@ -420,10 +428,11 @@ pub(super) fn redress(
     // built again only when what is worn changed since.
     let applied = APPLIED.lock().ok().and_then(|a| a.clone());
     let rebuilt_saber = super::built_saber::take_changed();
-    if applied.as_ref() == Some(&worn) && !rebuilt_saber {
+    let forced = REDRESS_REQUESTED.swap(false, Ordering::AcqRel);
+    if applied.as_ref() == Some(&worn) && !rebuilt_saber && !forced {
         return;
     }
-    if applied.is_none() && !rebuilt_saber {
+    if applied.is_none() && !rebuilt_saber && !forced {
         // The body was not dressed through the filter (a test model built
         // before it was set): take it as it is.
         if let Ok(mut a) = APPLIED.lock() {

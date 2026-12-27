@@ -45,6 +45,7 @@ pub(crate) mod outfitter;
 mod panel_data;
 mod panels_sync;
 mod portraits;
+pub mod preferences_ui;
 mod render;
 pub(crate) mod saber_bench;
 mod sheet_ui;
@@ -53,7 +54,7 @@ pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
 mod wardrobe_ui;
-mod worn_look;
+pub(crate) mod worn_look;
 
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
@@ -760,8 +761,6 @@ pub(crate) struct Overlay {
     pub(super) held: bool,
     /// Whether SWTOR's `PreferencesWindow` is currently open (toggled by F10).
     pub(crate) prefs_open: bool,
-    /// Last `PrefsDockState::open` observed from `HudThread`.
-    pub(super) dock_open: bool,
     /// Dock state and HUD dimensions locked to the exact frame being presented
     /// on screen, so docked Bevy panels never lag or drift behind Flash windows.
     pub(super) frame_dock: flash_hud::PrefsDockState,
@@ -771,6 +770,8 @@ pub(crate) struct Overlay {
     pub(crate) wardrobe_open: bool,
     /// Whether one of the wardrobe's text boxes has the keys.
     pub(super) wardrobe_typing: bool,
+    /// Whether the Bevy Preferences window has a text box or keybind capture active.
+    pub(super) prefs_typing: bool,
     /// Last OpenHero options snapshot pushed to `HudThread`.
     pub(super) last_options: Option<flash_hud::OpenHeroOptions>,
     /// Zero-alloc fingerprint of `build_options` inputs.
@@ -966,9 +967,13 @@ impl Overlay {
             || self.death_window_open
     }
 
-    /// Whether a text field of the HUD or the wardrobe takes the keys.
+    /// Whether a text field of the HUD, the wardrobe, or Preferences takes the keys.
     pub(crate) fn typing(&self) -> bool {
-        self.wardrobe_typing || self.sheet_typing || self.panel_typing || self.thread.text_focused()
+        self.wardrobe_typing
+            || self.prefs_typing
+            || self.sheet_typing
+            || self.panel_typing
+            || self.thread.text_focused()
     }
 
     /// Open or close a HUD panel once its data has been sent, so the window's
@@ -1060,6 +1065,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
+            .init_resource::<preferences_ui::PreferencesState>()
             .init_resource::<saber_bench::SaberBench>()
             .init_resource::<sheet_ui::SheetState>()
             .init_resource::<game_windows::WindowsState>()
@@ -1109,8 +1115,6 @@ impl Plugin for FlashHudPlugin {
                     ),
                     render::show,
                     (
-                        docks::menubar_dock,
-                        docks::issue_dock,
                         docks::char_select_play_dock,
                         docks::step_aside,
                     ),
@@ -1124,6 +1128,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     wardrobe::drive,
                     wardrobe_ui::update,
+                    preferences_ui::update,
                     saber_bench::update,
                     sheet_ui::update,
                     game_windows::update,

@@ -136,7 +136,7 @@ fn companion_of(game: &crate::Game) -> Option<(play::EntityId, &sim::ai::Compani
 }
 
 /// Why the combat style, discipline, choices or loadout cannot change now.
-fn kit_locked(game: &crate::Game) -> Option<&'static str> {
+pub(super) fn kit_locked(game: &crate::Game) -> Option<&'static str> {
     let me = game.world.unit(crate::PLAYER)?;
     if !me.alive() {
         Some("You cannot change that while defeated.")
@@ -190,7 +190,7 @@ fn put_on(
 /// Fights as discipline `di` of class kit `li`. One of the active combat style
 /// starts with its own choices; another style comes back as it was left. With
 /// `any` discipline, it is the one that style last used.
-fn choose_kit(
+pub(super) fn choose_kit(
     commands: &mut Commands,
     o: &mut Overlay,
     game: &mut crate::Game,
@@ -1457,21 +1457,11 @@ pub(super) fn drain_hud_commands(
                         }
                     }
                     "openhero_char_creator" => {
-                        o.prefs_open = false;
-                        game.flash_prefs_open = false;
-                        o.thread.invoke(
-                            "onChangedPreferencesWindowEnabled",
-                            vec![Value::Bool(false)],
-                        );
+                        super::preferences_ui::close(o, game);
                         commands.insert_resource(crate::creator::CreatorRequest);
                     }
                     "openhero_spawn_enemy" => {
-                        o.prefs_open = false;
-                        game.flash_prefs_open = false;
-                        o.thread.invoke(
-                            "onChangedPreferencesWindowEnabled",
-                            vec![Value::Bool(false)],
-                        );
+                        super::preferences_ui::close(o, game);
                         super::custom_menus::open_builtin_menu(o, super::custom_menus::SPAWNER_ID);
                         commands.insert_resource(crate::spawner::OpenRequest);
                     }
@@ -1479,32 +1469,17 @@ pub(super) fn drain_hud_commands(
                         commands.insert_resource(crate::spawner::RemoveRequest);
                     }
                     "openhero_map_picker" => {
-                        o.prefs_open = false;
-                        game.flash_prefs_open = false;
-                        o.thread.invoke(
-                            "onChangedPreferencesWindowEnabled",
-                            vec![Value::Bool(false)],
-                        );
+                        super::preferences_ui::close(o, game);
                         super::custom_menus::open_builtin_menu(o, super::custom_menus::TRAVEL_ID);
                         commands.insert_resource(crate::area_stream::OpenPickerRequest);
                     }
                     "openhero_test_area" => {
-                        o.prefs_open = false;
-                        game.flash_prefs_open = false;
-                        o.thread.invoke(
-                            "onChangedPreferencesWindowEnabled",
-                            vec![Value::Bool(false)],
-                        );
+                        super::preferences_ui::close(o, game);
                         commands.insert_resource(crate::TestAreaRequest);
                     }
                     "openhero_story_class" => {
                         if let Some(class) = crate::story::class_of_label(val) {
-                            o.prefs_open = false;
-                            game.flash_prefs_open = false;
-                            o.thread.invoke(
-                                "onChangedPreferencesWindowEnabled",
-                                vec![Value::Bool(false)],
-                            );
+                            super::preferences_ui::close(o, game);
                             commands.insert_resource(crate::story::StoryTestRequest(class));
                         }
                     }
@@ -1515,12 +1490,7 @@ pub(super) fn drain_hud_commands(
                         if let Some(request) =
                             crate::flashpoint_test::Request::of_option(&name, id, val)
                         {
-                            o.prefs_open = false;
-                            game.flash_prefs_open = false;
-                            o.thread.invoke(
-                                "onChangedPreferencesWindowEnabled",
-                                vec![Value::Bool(false)],
-                            );
+                            super::preferences_ui::close(o, game);
                             commands.queue(move |world: &mut World| request.run(world));
                         }
                     }
@@ -1604,8 +1574,7 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("OnCancelChangeOptionValues", _) => {
-                o.prefs_open = false;
-                game.flash_prefs_open = false;
+                super::preferences_ui::close(o, game);
             }
             ("cmdToggleLayoutWindow", _) => {
                 o.layout_editor_open = !o.layout_editor_open;
@@ -1647,8 +1616,7 @@ pub(super) fn drain_hud_commands(
                     Some("ship") => o.ship_open = false,
                     Some("crew_skills") => o.crew_skills_open = false,
                     Some("prefs") => {
-                        o.prefs_open = false;
-                        game.flash_prefs_open = false;
+                        super::preferences_ui::close(o, game);
                     }
                     Some("map") => o.map_open = false,
                     Some("layout") => o.layout_editor_open = false,
@@ -1846,11 +1814,7 @@ pub(super) fn drain_hud_commands(
                 };
                 let open = number(1) == 1;
                 if number(0) == 2 {
-                    o.prefs_open = open;
-                    game.flash_prefs_open = open;
-                    if open {
-                        super::close_escape_menu(o);
-                    }
+                    super::preferences_ui::set_open(o, game, open);
                 }
             }
             // The game options' Quit Game.
@@ -1993,12 +1957,13 @@ pub(super) fn drain_hud_commands(
                         );
                     }
                     "preferences" => {
-                        o.prefs_open = !o.prefs_open;
-                        game.flash_prefs_open = o.prefs_open;
-                        o.thread.invoke(
-                            "onChangedPreferencesWindowEnabled",
-                            vec![Value::Bool(o.prefs_open)],
-                        );
+                        super::preferences_ui::toggle(o, game);
+                    }
+                    "openhero_addons" | "openhero_mod_manager" => {
+                        super::preferences_ui::open_addons(o, game);
+                    }
+                    id if id == super::preferences_ui::PREFERENCES_ID => {
+                        super::preferences_ui::toggle(o, game);
                     }
                     "ship" => {
                         o.ship_open = !o.ship_open;
@@ -2238,13 +2203,6 @@ pub(super) fn drain_hud_commands(
                 {
                     crate::ui_sound::request(sound);
                 }
-                if let Some(Value::String(sound)) = args.first()
-                    && o.prefs_open
-                    && sound.to_ascii_lowercase().contains("close")
-                {
-                    o.prefs_open = false;
-                    game.flash_prefs_open = false;
-                }
             }
             _ => debug!("SWTOR HUD sent {name} {args:?}, which nothing answers yet"),
         }
@@ -2304,12 +2262,7 @@ fn grant_starter_companion(o: &mut Overlay, game: &mut crate::Game, ctx: &mut Co
     if let Some(comp) = found {
         game.world.companions_mut().grant(comp.spec);
         game.world.companions_mut().summon(comp.spec);
-        o.prefs_open = false;
-        game.flash_prefs_open = false;
-        o.thread.invoke(
-            "onChangedPreferencesWindowEnabled",
-            vec![Value::Bool(false)],
-        );
+        super::preferences_ui::close(o, game);
         let comp_name = comp.display.as_deref().unwrap_or(display);
         let msg = format!("companion: granted and summoned {comp_name} ({class_label})");
         println!("{msg}");

@@ -1179,11 +1179,15 @@ fn poll_control(
                         .unwrap_or(true);
                     let ok = match panel.as_str() {
                         "preferences" | "prefs" => {
-                            game.flash_prefs_open = open;
-                            o.thread.invoke(
-                                "onChangedPreferencesWindowEnabled",
-                                vec![flash_hud::Value::Bool(open)],
-                            );
+                            crate::flash::preferences_ui::set_open(o, &mut game, open);
+                            true
+                        }
+                        "addons" | "openhero_addons" | "mod_manager" => {
+                            if open {
+                                crate::flash::preferences_ui::open_addons(o, &mut game);
+                            } else {
+                                crate::flash::preferences_ui::close(o, &mut game);
+                            }
                             true
                         }
                         "character" | "character_sheet" => {

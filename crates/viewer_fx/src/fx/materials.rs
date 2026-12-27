@@ -560,6 +560,22 @@ pub(super) fn hash_str_opt(s: Option<&str>) -> u64 {
 }
 
 impl FxTextureCache {
+    /// Drops cached FX textures, models, billboard materials, and pending
+    /// background prewarm state so toggled FX addons take effect live.
+    pub fn clear_for_reload(&mut self) {
+        self.by_key.clear();
+        self.models.clear();
+        self.billboard_materials.clear();
+        let state = prewarm_state();
+        if let Ok(mut guard) = state.inner.lock() {
+            guard.seen_tex.clear();
+            guard.seen_models.clear();
+            guard.pending.clear();
+            guard.completed.clear();
+        }
+        PREWARM_READY.store(false, Ordering::Release);
+    }
+
     /// Registers the active install for background FX pre-warming and absorbs
     /// any completed textures/meshes without blocking the frame thread.
     pub(super) fn drain_prewarm(

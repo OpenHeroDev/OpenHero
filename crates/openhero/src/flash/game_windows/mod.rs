@@ -206,7 +206,7 @@ enum Entry {
     Editor,
     Save,
     Load,
-    Mods,
+    Addons,
     Logout,
     Quit,
 }
@@ -218,7 +218,7 @@ const MENU: [(Entry, &str); 9] = [
     (Entry::Editor, "INTERFACE EDITOR"),
     (Entry::Save, "SAVE GAME"),
     (Entry::Load, "LOAD GAME"),
-    (Entry::Mods, "MOD MANAGER"),
+    (Entry::Addons, "ADDONS"),
     (Entry::Logout, "EXIT TO MAIN MENU"),
     (Entry::Quit, "QUIT GAME"),
 ];
@@ -920,8 +920,7 @@ fn choose(entry: Entry, o: &mut Overlay, game: &mut crate::Game) {
     match entry {
         Entry::Update => {}
         Entry::Tutorials => o.thread.invoke("onRequestOpenTutorialWindow", vec![]),
-        // `input::pointer` tells the movie.
-        Entry::Preferences => game.flash_prefs_open = true,
+        Entry::Preferences => super::preferences_ui::open(o, game),
         Entry::Editor => {
             o.layout_editor_open = true;
             o.thread
@@ -929,7 +928,7 @@ fn choose(entry: Entry, o: &mut Overlay, game: &mut crate::Game) {
         }
         Entry::Save => send(o, "cmdOpenHeroSaveMenu", save("save")),
         Entry::Load => send(o, "cmdOpenHeroSaveMenu", save("load")),
-        Entry::Mods => custom_menus::toggle_builtin_menu(o, custom_menus::MOD_MANAGER_ID),
+        Entry::Addons => super::preferences_ui::open_addons(o, game),
         Entry::Logout => send(o, "cmdLogout", vec![]),
         Entry::Quit => send(o, "cmdQuitGame", vec![]),
     }

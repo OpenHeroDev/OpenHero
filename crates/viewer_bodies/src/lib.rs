@@ -341,6 +341,14 @@ impl OutfitMeshCache {
         self.pieces.keys().cloned().collect()
     }
 
+    /// Drops all cached outfit meshes and bound cloth definitions so newly
+    /// toggled model addons take effect on the next dress pass.
+    pub fn clear(&mut self) {
+        self.pieces.clear();
+        self.cloth.clear();
+        self.cloth_pieces.clear();
+    }
+
     /// The meshes a worker built for the cloth model `key`, if they were
     /// built with the joints it has now.
     fn cloth_pieces_for(
@@ -4032,6 +4040,16 @@ impl LookCache {
     pub fn library_replaced(&mut self) {
         self.materials.clear();
         self.skins.clear();
+    }
+
+    /// Drops every cached model, mesh, material job, painted skin, and skin
+    /// texture library so a hot-reload reads fresh assets from the install.
+    pub fn clear(&mut self) {
+        self.models.clear();
+        self.meshes = Default::default();
+        self.materials.clear();
+        self.skins.clear();
+        self.skin_textures = None;
     }
 
     /// The textures skins are painted from. Past `most` bytes of them, only
