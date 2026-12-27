@@ -1180,6 +1180,47 @@ pub fn sync_hydra_placeable_states(
     }
 }
 
+/// How far the player falls with nothing below before being put back, in
+/// metres.
+const VOID_FALL_M: f32 = 15.0;
+
+/// A player who has got out of the area's geometry falls for ever, and a save
+/// made on the way down brings them back there. With nothing left to land on
+/// they go back to where they last stood, or when that isn't known (the save)
+/// to the medical center nearest on the map.
+fn put_back_from_the_void(g: &mut Game, walk: &mut Walk) {
+    let feet = walk.motion.feet;
+    if walk.motion.grounded
+        || walk.motion.fall_distance < VOID_FALL_M
+        || !walk.collision.nothing_below(&walk.body, feet)
+    {
+        return;
+    }
+    let across = |c: &[i32; 3]| {
+        let at = to_bevy(*c);
+        (at.x - feet.x).hypot(at.z - feet.z)
+    };
+    let back = walk.motion.last_ground.or_else(|| {
+        g.med_centers
+            .iter()
+            .min_by(|a, b| across(a).total_cmp(&across(b)))
+            .map(|c| {
+                walk.collision
+                    .spawn_feet(&walk.body, bevy_to_area(to_bevy(*c)))
+            })
+    });
+    let Some(back) = back else {
+        return;
+    };
+    info!("out of the world at {feet:?}: put back at {back:?}");
+    g.log
+        .push("you fell out of the world and were put back".into());
+    walk.motion = viewer::collision::Motion {
+        feet: back,
+        ..Default::default()
+    };
+}
+
 /// Uses the nearest usable object in reach (mission object, loot chest, terminal,
 /// area exit, or unlocked door): a channel when its use takes time, else at once.
 fn use_near_object(
@@ -4504,6 +4545,8 @@ pub fn step(
                     );
                 }
                 if walk.motion.unstuck_triggered {
+                    // Wedged between two slopes: let them jump out.
+                    walk.motion.grounded = walk.motion.slipping;
                     walk.motion.velocity_y = 0.0;
                     walk.motion.velocity_xz = [0.0, 0.0];
                     walk.motion.falling = false;
@@ -4511,6 +4554,7 @@ pub fn step(
                     walk.motion.stuck_timer = 0.0;
                     g.log.push("unstuck recovery triggered".into());
                 }
+                put_back_from_the_void(g, &mut walk);
             }
             let level = g.combat_level();
             if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {

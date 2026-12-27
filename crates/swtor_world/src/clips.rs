@@ -685,6 +685,21 @@ pub fn character_spec(
     read
 }
 
+/// The skeleton a body type's own specification names
+/// (`/resources/art/dynamic/spec/<body_type>.dyc`), without its ending:
+/// `bmnnew` for `assassin`.
+pub fn spec_skeleton(install: &Install, body_type: &str) -> Option<String> {
+    let path = format!(
+        "/resources/art/dynamic/spec/{}.dyc",
+        body_type.trim().to_ascii_lowercase()
+    );
+    let bytes = install.read(&path)?.ok()?;
+    let named = fmt_swtor::rules::DynamicCharacterSpec::parse(&bytes)
+        .skeleton?
+        .to_ascii_lowercase();
+    named.strip_suffix("_skeleton.gr2").map(str::to_string)
+}
+
 /// The folder that holds a body type's clips, such as
 /// `/resources/anim/droid/battle` for `battledroid`.
 ///

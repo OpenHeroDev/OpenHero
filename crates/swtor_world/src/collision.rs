@@ -1131,6 +1131,10 @@ impl Collision {
 
     /// One tick for a capsule with explicit casting/channeling awareness for
     /// ground snapping, matching the native character movement pipeline.
+    ///
+    /// A tick that would carry the capsule further than it can check is taken
+    /// in parts: a slow frame's fall went past the floor by more than the
+    /// height the feet can step up, and the player fell out of the world.
     pub fn step_with_cast_state(
         &self,
         body: &Body,
@@ -1139,7 +1143,62 @@ impl Collision {
         dt: f32,
         casting_or_channeling: bool,
     ) {
+        const MOST_PARTS: f32 = 32.0;
         let dt = dt.clamp(0.0, 0.1);
+        let [vx, vz] = motion.velocity_xz;
+        let across = horizontal.x.hypot(horizontal.z).max(if motion.grounded {
+            0.0
+        } else {
+            vx.hypot(vz) * dt
+        });
+        let down = if motion.grounded {
+            0.0
+        } else {
+            ((-motion.velocity_y).max(0.0) + body.gravity * dt).min(TERMINAL) * dt
+        };
+        let parts = (across / (body.radius * 0.8).max(0.01))
+            .max(down / (body.step * 0.8).max(0.01))
+            .ceil()
+            .clamp(1.0, MOST_PARTS);
+        let (from, teleported) = (motion.feet, motion.teleport_delta);
+        // As much air control over the whole tick, however many parts.
+        let air_control = 1.0 - (1.0 - dt).powf(1.0 / parts);
+        let mut unstuck = false;
+        for _ in 0..parts as usize {
+            self.step_part(
+                body,
+                motion,
+                horizontal * (1.0 / parts),
+                dt / parts,
+                air_control,
+                casting_or_channeling,
+            );
+            unstuck |= motion.unstuck_triggered;
+        }
+        if parts > 1.0 {
+            motion.unstuck_triggered = unstuck;
+            motion.prev_feet = from;
+            motion.measured_velocity = if dt > 1e-6 {
+                (motion.feet - from - teleported) * (1.0 / dt)
+            } else {
+                V3::ZERO
+            };
+        }
+        if motion.grounded {
+            motion.last_ground = Some(motion.feet);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_part(
+        &self,
+        body: &Body,
+        motion: &mut Motion,
+        horizontal: V3,
+        dt: f32,
+        air_control: f32,
+        casting_or_channeling: bool,
+    ) {
         let prev_feet = motion.feet;
         motion.prev_feet = prev_feet;
         motion.unstuck_triggered = false;
@@ -1259,10 +1318,10 @@ impl Collision {
         } else {
             // Airborne freefall integrator matching the native solver:
             //   vy = max(vy - gravity * dt, -TERMINAL)
-            //   alpha = min(dt, 1.0)
+            //   alpha = min(dt, 1.0), over the whole tick
             //   vx += (desired_vx - vx) * alpha; vz += (desired_vz - vz) * alpha
             //   snap |v| < AIR_VEL_SNAP to 0.0
-            let alpha = dt.min(1.0);
+            let alpha = air_control;
             let mut vx =
                 motion.velocity_xz[0] + (desired_vel_xz[0] - motion.velocity_xz[0]) * alpha;
             let mut vz =
@@ -1297,6 +1356,8 @@ impl Collision {
                 motion.fall_distance = 0.0;
             }
         }
+
+        self.keep_above_terrain(body, motion, prev_feet);
 
         // Horizontal boundary leashing: if enabled and XZ moves outside
         // max_radius^2 by more than 1e-8 m^2, restore XZ to prev_feet while
@@ -1373,7 +1434,93 @@ impl Collision {
             }
             true
         });
+        if let Some((y, upright)) = self.terrain_height_at(feet)
+            && upright < body.stand
+            && y >= feet.y - GROUND_SNAP_PROBE
+            && y <= feet.y + body.step + LIP
+            && best.is_none_or(|(by, _)| y > by)
+        {
+            let normal = self.terrain_normal(feet);
+            if normal.y > 0.15 {
+                best = Some((y, normal));
+            }
+        }
         best
+    }
+
+    /// Keeps a capsule that was above the terrain from going into it. Ground
+    /// too steep to stand on is no floor, so without this a hillside was
+    /// walked into like air, and what is under it is the void. A shallow way
+    /// in slides back down the slope; a deep one (a cliff) is stopped as by a
+    /// wall, keeping the part of the move that runs along it.
+    ///
+    /// A cave's or a tomb's floor carries on under the terrain it is dug
+    /// into: over one, the way in is left open.
+    fn keep_above_terrain(&self, body: &Body, motion: &mut Motion, from: V3) {
+        /// How far below the feet a cave's floor counts, as for a jump into
+        /// its mouth.
+        const CAVE_FLOOR_BELOW: f32 = 4.0;
+        if motion.grounded || self.terrain.is_empty() {
+            return;
+        }
+        let under = |p: V3| {
+            self.terrain_height_at(p)
+                .map(|(y, _)| y - p.y)
+                .filter(|depth| *depth > LIP)
+        };
+        if self.under_terrain(from) || under(motion.feet).is_none() {
+            return;
+        }
+        if self
+            .solid_floor_under(motion.feet, body)
+            .is_some_and(|y| y >= motion.feet.y - CAVE_FLOOR_BELOW)
+        {
+            return;
+        }
+        if under(motion.feet).is_some_and(|depth| depth > body.step) {
+            let normal = self.terrain_normal(motion.feet);
+            let (dx, dz) = (motion.feet.x - from.x, motion.feet.z - from.z);
+            let level = normal.x.hypot(normal.z).max(1e-6);
+            let (nx, nz) = (normal.x / level, normal.z / level);
+            let into = (dx * nx + dz * nz).min(0.0);
+            let along = V3::new(
+                from.x + dx - nx * into,
+                motion.feet.y,
+                from.z + dz - nz * into,
+            );
+            motion.feet = if under(along).is_none_or(|depth| depth <= body.step) {
+                along
+            } else {
+                V3::new(from.x, motion.feet.y, from.z)
+            };
+            let [vx, vz] = motion.velocity_xz;
+            let into = (vx * nx + vz * nz).min(0.0);
+            motion.velocity_xz = [vx - nx * into, vz - nz * into];
+        }
+        let Some((y, upright)) = self.terrain_height_at(motion.feet) else {
+            return;
+        };
+        if motion.feet.y >= y - LIP {
+            return;
+        }
+        motion.feet.y = y;
+        motion.fall_distance = 0.0;
+        motion.falling = false;
+        if upright >= body.stand {
+            motion.velocity_y = 0.0;
+            motion.grounded = true;
+            motion.slipping = false;
+            return;
+        }
+        let [vx, vz] = motion.velocity_xz;
+        let (slide, _) = project_slope_slip(
+            V3::new(vx, motion.velocity_y.min(0.0), vz),
+            self.terrain_normal(motion.feet),
+            0.0,
+        );
+        motion.velocity_xz = [slide.x, slide.z];
+        motion.velocity_y = slide.y;
+        motion.slipping = true;
     }
 
     /// Whether geometry that stops the camera, or the ground, lies between
@@ -1413,6 +1560,33 @@ impl Collision {
             }
         }
         false
+    }
+
+    /// Whether there is nothing at all under `feet` to land on, as for one who
+    /// has got out of the area's geometry.
+    pub fn nothing_below(&self, body: &Body, feet: V3) -> bool {
+        let query = Aabb3::from_min_max(
+            V3::new(
+                feet.x - body.radius,
+                f32::NEG_INFINITY,
+                feet.z - body.radius,
+            ),
+            V3::new(
+                feet.x + body.radius,
+                feet.y + body.step,
+                feet.z + body.radius,
+            ),
+        );
+        let clear = self.visit_solids_filtered(&query, false, &mut |solid| {
+            solid
+                .tri
+                .over(feet)
+                .is_none_or(|(y, across)| across > body.radius || y > feet.y + body.step)
+        });
+        clear
+            && self
+                .terrain_height_at(feet)
+                .is_none_or(|(y, _)| y > feet.y + body.step)
     }
 
     /// Whether `p` is below the terrain's surface, as inside a cave.
@@ -1841,6 +2015,19 @@ impl Collision {
     /// The highest floor under the capsule's footprint, as high as the feet
     /// could step onto it.
     fn floor_under(&self, feet: V3, body: &Body) -> Option<f32> {
+        let mut best = self.solid_floor_under(feet, body);
+        if let Some((y, upright)) = self.terrain_height_at(feet)
+            && upright >= body.stand
+            && y <= feet.y + body.step + LIP
+            && best.is_none_or(|b| y > b)
+        {
+            best = Some(y);
+        }
+        best
+    }
+
+    /// [`Self::floor_under`] without the terrain: the floors of models.
+    fn solid_floor_under(&self, feet: V3, body: &Body) -> Option<f32> {
         let mut best: Option<f32> = None;
         let query = Aabb3::from_min_max(
             V3::new(
@@ -1865,13 +2052,6 @@ impl Collision {
             }
             true
         });
-        if let Some((y, upright)) = self.terrain_height_at(feet)
-            && upright >= body.stand
-            && y <= feet.y + body.step + LIP
-            && best.is_none_or(|b| y > b)
-        {
-            best = Some(y);
-        }
         best
     }
 
@@ -2001,6 +2181,9 @@ pub struct Motion {
     pub teleport_delta: V3,
     /// Optional horizontal movement leash.
     pub leash: Option<MovementLeash>,
+    /// Where the feet last stood on the ground since the capsule was put
+    /// where it is.
+    pub last_ground: Option<V3>,
 }
 
 /// Computes the unit downhill vector on a slope with unit `normal`:
@@ -3068,6 +3251,85 @@ mod tests {
             m.feet.z < -4.0,
             "upper-floor wall does not block ground deck: {m:?}"
         );
+    }
+
+    /// Tython's shrine is a valley between hillsides too steep to stand on.
+    #[test]
+    fn a_hillside_too_steep_to_stand_on_is_no_way_into_the_ground() {
+        let body = Body::default();
+        for slope in [1.2, 2.0, 6.0] {
+            let hill = move |x: f32, _: f32| ((x - 5.0).max(0.0) * slope).min(16.0);
+            let mut world = Collision::from_triangles(floor(-500.0, 1.0));
+            world.add_terrain_tiles(&[terrain_tile(hill)]);
+            for (jump, dt, speed) in [
+                (false, 0.016, 7.0),
+                (true, 0.016, 7.0),
+                (true, 0.05, 12.0),
+                (true, 0.1, 14.0),
+            ] {
+                let mut m = Motion {
+                    feet: V3::new(0.0, 0.5, 0.0),
+                    ..Motion::default()
+                };
+                for i in 0..400 {
+                    if jump && m.grounded && i % 9 == 0 {
+                        m.velocity_y = body.jump;
+                        m.grounded = false;
+                    }
+                    let go = V3::new(speed * dt, 0.0, speed * dt * 0.1);
+                    world.step(&body, &mut m, go, dt);
+                    if m.feet.z > 20.0 {
+                        break;
+                    }
+                    let ground = world.terrain_y(m.feet).expect("terrain");
+                    assert!(
+                        m.feet.y > ground - 0.6,
+                        "slope {slope} jump {jump} dt {dt}: {m:?}, ground {ground}"
+                    );
+                }
+            }
+            // A tunnel's own floor runs on under the hill.
+            let mut dug = Collision::from_triangles(floor(0.05, 25.0));
+            dug.add_terrain_tiles(&[terrain_tile(hill)]);
+            let mut m = Motion {
+                feet: V3::new(0.0, 0.05, 0.0),
+                grounded: true,
+                ..Motion::default()
+            };
+            for _ in 0..150 {
+                dug.step(&body, &mut m, V3::new(0.112, 0.0, 0.0), 0.016);
+            }
+            assert!(m.grounded && m.feet.x > 14.0, "slope {slope}: {m:?}");
+        }
+    }
+
+    /// At 10 frames a second a jump's landing moves 1 m a frame, and a dash
+    /// more than the capsule is wide.
+    #[test]
+    fn a_slow_frame_does_not_carry_the_player_through_a_floor_or_a_wall() {
+        let mut world = Collision::from_triangles(floor(0.0, 50.0));
+        world.add_triangles(wall(-8.0, 0.0, 6.0, 20.0));
+        let body = Body::default();
+        for dt in [0.016, 0.05, 0.1] {
+            for drop in [2.0, 7.3, 40.0] {
+                let mut m = Motion {
+                    feet: V3::new(0.0, drop, 0.0),
+                    ..Motion::default()
+                };
+                for _ in 0..200 {
+                    world.step(&body, &mut m, V3::new(0.0, 0.0, 0.0), dt);
+                }
+                assert!(m.grounded && m.feet.y.abs() < 0.05, "{dt} {drop}: {m:?}");
+                assert_eq!(m.last_ground, Some(m.feet));
+                for _ in 0..60 {
+                    world.step(&body, &mut m, V3::new(0.0, 0.0, -14.0 * dt), dt);
+                }
+                assert!(m.feet.z > -8.0, "through the wall at {dt}: {m:?}");
+            }
+        }
+        assert!(!world.nothing_below(&body, V3::new(0.0, 3.0, 0.0)));
+        assert!(world.nothing_below(&body, V3::new(0.0, -3.0, 0.0)));
+        assert!(world.nothing_below(&body, V3::new(80.0, 3.0, 0.0)));
     }
 
     #[test]
