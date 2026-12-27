@@ -61,6 +61,8 @@ use bevy::render::{ExtractSchedule, Render, RenderApp, RenderSystems};
 use flash_hud::HudThread;
 
 pub(crate) use discipline::style_matches_origin;
+#[cfg(test)]
+pub(crate) use live_trace_tests::LIVE_STATE_LOCK;
 use maps::AreaMapCache;
 pub(crate) use maps::{redraw_maps, show_taxi_map};
 pub(crate) use render::{GameUiFont, GameUiFontBold, change_root};

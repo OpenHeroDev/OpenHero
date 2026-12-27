@@ -1,15 +1,34 @@
 //! Unit tests, Bevy UI spawn/layout bounds checks, and compiled-engine live
 //! `.tor` traces for the pure Bevy character creation UI (`crate::ccs_ui`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 
 use super::*;
 use crate::ccs::{self, CAMPAIGN, CcsAction, CcsStep, EMPIRE, FEMALE, MALE, REPUBLIC};
 
-/// Serializes tests that touch `ccs`'s process-wide `PICKS`/`ACTIONS` state.
-static CCS_TEST_LOCK: Mutex<()> = Mutex::new(());
+/// Holds the process-wide state of the creator for one test. The live tests of
+/// the HUD share the lock, because an open creator changes what the player
+/// wears. The creator is closed again before the lock is let go.
+struct CreatorState {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl CreatorState {
+    fn hold() -> Self {
+        let lock = crate::flash::LIVE_STATE_LOCK.lock();
+        CreatorState {
+            _lock: lock.unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+}
+
+impl Drop for CreatorState {
+    fn drop(&mut self) {
+        ccs::deactivate(&mut World::new());
+    }
+}
 
 fn reset_ccs() {
     ccs::activate();
@@ -17,7 +36,7 @@ fn reset_ccs() {
 
 #[test]
 fn state_machine_transitions_and_guards() {
-    let _guard = CCS_TEST_LOCK.lock().unwrap();
+    let _guard = CreatorState::hold();
     reset_ccs();
 
     let s0 = ccs::snapshot();
@@ -101,7 +120,7 @@ fn state_machine_transitions_and_guards() {
 
 #[test]
 fn name_validation_rules_and_random_name() {
-    let _guard = CCS_TEST_LOCK.lock().unwrap();
+    let _guard = CreatorState::hold();
     reset_ccs();
 
     for good in ["Vekra", "Ka'ra", "Jo-ann", "Ben Kenobi", "  Vekra  ", "Zoë"] {
@@ -185,7 +204,7 @@ fn slider_clamping_locking_and_randomize_respects_locks() {
 
     // Simulate padlocking "head" and running randomize 20 times: locked slot
     // must keep its exact pick every time.
-    let locked = vec!["head".to_string()];
+    let locked = ["head".to_string()];
     for seed in 1..=20u64 {
         draft.reseed(seed * 0x9e37_79b9);
         let kept: Vec<_> = draft
@@ -207,7 +226,7 @@ fn slider_clamping_locking_and_randomize_respects_locks() {
 
 #[test]
 fn all_four_screens_spawn_cleanly_in_bevy_world() {
-    let _guard = CCS_TEST_LOCK.lock().unwrap();
+    let _guard = CreatorState::hold();
     reset_ccs();
 
     for step in [
@@ -371,7 +390,7 @@ fn layout_bounds_fit_cleanly_across_resolutions() {
 
 #[test]
 fn live_tor_traces_four_representative_combinations() {
-    let _guard = CCS_TEST_LOCK.lock().unwrap();
+    let _guard = CreatorState::hold();
     let Some(root) = tor_vfs::Install::find() else {
         eprintln!("skipping live .tor trace: SWTOR install not found");
         return;
@@ -604,7 +623,7 @@ fn description_newline_normalization_collapses_single_and_keeps_paragraphs() {
 
 #[test]
 fn show_character_and_rotation_on_character_steps() {
-    let _guard = CCS_TEST_LOCK.lock().unwrap();
+    let _guard = CreatorState::hold();
     reset_ccs();
 
     ccs::push_action(CcsAction::SetStep(CcsStep::GameMode));
@@ -657,7 +676,7 @@ fn slider_tick_and_thumb_alignment_is_exact() {
 
 #[test]
 fn live_tor_near_human_and_alien_species_and_body_filtering() {
-    let _guard = CCS_TEST_LOCK.lock().unwrap();
+    let _guard = CreatorState::hold();
     let Some(root) = tor_vfs::Install::find() else {
         eprintln!("skipping Near-Human/Alien live .tor test: SWTOR install not found");
         return;
