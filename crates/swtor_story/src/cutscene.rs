@@ -835,6 +835,79 @@ pub fn body_of<'a, T>(
     variant
 }
 
+/// The area's own NPCs as the player's missions have them just now. A story
+/// character often stands in an area several times over, a copy for each part
+/// of the story (`ranna_taoven`, `ranna_taoven_alt`, …), with all but one out
+/// of sight.
+#[derive(Debug, Clone, Default)]
+pub struct AreaCast {
+    /// The spawners whose NPC is out of sight.
+    pub away: HashSet<String>,
+    /// The [`actor_name`]s of those in sight near the player, whether or not
+    /// their bodies have loaded.
+    pub here: Vec<String>,
+    /// The records of those out of sight who share their spawner's name with
+    /// one in sight: only by record is a body told to be theirs.
+    pub twins: HashSet<String>,
+}
+
+impl AreaCast {
+    /// `npcs`: each NPC's spawner and its record, whether it is out of sight,
+    /// and whether it is near the player. Of two spawners of one name, the
+    /// one in sight speaks for both.
+    pub fn new<'a>(npcs: impl IntoIterator<Item = (&'a str, &'a str, bool, bool)>) -> AreaCast {
+        let mut out = AreaCast::default();
+        let mut shown = HashSet::new();
+        let mut shown_records = HashSet::new();
+        let mut away_records = Vec::new();
+        for (name, record, away, near) in npcs {
+            if away {
+                out.away.insert(name.to_string());
+                away_records.push((name, record));
+            } else {
+                shown.insert(name.to_string());
+                shown_records.insert(record);
+                if near {
+                    out.here.push(actor_name(name));
+                }
+            }
+        }
+        out.away.retain(|name| !shown.contains(name));
+        out.twins = away_records
+            .into_iter()
+            .filter(|(name, record)| shown.contains(*name) && !shown_records.contains(record))
+            .map(|(_, record)| record.to_string())
+            .collect();
+        out
+    }
+
+    /// [`body_of`], choosing someone in sight over a copy that is not. None
+    /// while the one in sight has yet to load: taking another meanwhile drew
+    /// both once it had.
+    pub fn body_of<'a, T>(
+        &self,
+        wanted: &str,
+        cast: &HashSet<String>,
+        bodies: impl IntoIterator<Item = (&'a str, T)>,
+    ) -> Option<T> {
+        let (away, present): (Vec<_>, Vec<_>) = bodies
+            .into_iter()
+            .partition(|(name, _)| self.away.contains(*name));
+        if let Some(body) = body_of(wanted, cast, present) {
+            return Some(body);
+        }
+        let short = actor_name(wanted);
+        let coming = self
+            .here
+            .iter()
+            .any(|name| *name == short || is_variant(name, &short, cast));
+        if coming {
+            return None;
+        }
+        body_of(wanted, cast, away)
+    }
+}
+
 /// Every actor name a conversation knows, from its cast list and speakers.
 pub fn cast_names<'a>(records: impl IntoIterator<Item = &'a String>) -> HashSet<String> {
     records
@@ -4473,6 +4546,40 @@ mod tests {
             "the first speaker with no body of their own"
         );
         assert_eq!(main(&[], &[]), None);
+    }
+
+    /// The Matriarch's building holds a Ranna for each part of the story.
+    #[test]
+    fn a_scene_takes_the_copy_in_sight() {
+        let cast: HashSet<String> = ["rannataoven", "masterorgusdin"].map(String::from).into();
+        let area = AreaCast::new([
+            ("ranna_taoven", "spn.ranna_taoven", true, true),
+            ("ranna_taoven_alt", "spn.ranna_taoven_alt", false, true),
+            ("ranna_taoven_alt2", "spn.ranna_taoven_alt2", true, true),
+            ("saylew", "enc.saylew", true, true),
+            ("saylew", "spn.saylew", false, true),
+        ]);
+        // Two of one name: the record says which is out of sight.
+        assert!(!area.away.contains("saylew"));
+        assert_eq!(area.twins, HashSet::from(["enc.saylew".to_string()]));
+        let find = |bodies: &[&'static str]| {
+            area.body_of("npc.x.ranna_taoven", &cast, bodies.iter().map(|b| (*b, *b)))
+        };
+        // The exact name is a copy out of sight, whichever loaded first.
+        let all = ["ranna_taoven", "ranna_taoven_alt2", "ranna_taoven_alt"];
+        assert_eq!(find(&all), Some("ranna_taoven_alt"));
+        // The one in sight is still loading: wait for her.
+        assert_eq!(find(&["ranna_taoven", "ranna_taoven_alt2"]), None);
+        // Nobody of the name is in sight: a hidden body plays the part.
+        let gone = AreaCast::new([("master_orgus_din_kneel", "spn.kneel", true, true)]);
+        assert_eq!(
+            gone.body_of(
+                "npc.x.master_orgus_din",
+                &cast,
+                [("master_orgus_din_kneel", 1)]
+            ),
+            Some(1)
+        );
     }
 
     #[test]

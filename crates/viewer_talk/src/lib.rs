@@ -1096,6 +1096,41 @@ pub fn restore_cutscene(
     *cutscene = CutsceneState::default();
 }
 
+/// The area's NPCs as a scene may cast them, near ones being those close
+/// enough for their bodies to load (the NPC streaming radius, 65 m). One drawn
+/// by another's body (`aliases`) goes by that body's name.
+fn area_cast(
+    g: &viewer::Game,
+    aliases: Option<&SpeakerAliases>,
+) -> swtor_story::cutscene::AreaCast {
+    let me = g.world.unit(PLAYER).map(|u| u.position);
+    let near = |at: [i32; 3]| {
+        me.is_none_or(|me| {
+            (0..3)
+                .map(|i| (f64::from(at[i]) - f64::from(me[i])).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                < 6_500.0
+        })
+    };
+    let drawn_as = |n: &viewer::Npc| aliases.and_then(|a| a.0.get(&n.name));
+    let mut cast = swtor_story::cutscene::AreaCast::new(g.npcs.iter().map(|n| {
+        (
+            drawn_as(n).unwrap_or(&n.name).as_str(),
+            n.record.as_str(),
+            n.phased_out,
+            near(n.position),
+        )
+    }));
+    // The body drawn for someone in sight is not its own spawner's alone.
+    for kept in g.npcs.iter().filter(|n| !n.phased_out).filter_map(drawn_as) {
+        for n in g.npcs.iter().filter(|n| n.name == *kept) {
+            cast.twins.remove(&n.record);
+        }
+    }
+    cast
+}
+
 /// What the area NPC `name` goes by, the surest first: the `npc.…` records its
 /// spawner stands there, then its own name and its spawner's record. A
 /// spawner's name need not say who it is.
@@ -1166,7 +1201,7 @@ pub fn film(
         &mut Transform,
         &mut Visibility,
     )>,
-    joints: Query<&GlobalTransform>,
+    (joints, homes): (Query<&GlobalTransform>, Query<&NpcSpawner>),
 ) {
     let now = time.elapsed_secs();
     // Which part of a slow frame took the time, said when it was slow.
@@ -1264,6 +1299,12 @@ pub fn film(
                 area.as_deref().map(|a| &*a.install).zip(catalog),
             )
         };
+        let area_cast = area_cast(g, aliases.as_deref());
+        let twin = |body: Entity| {
+            homes
+                .get(body)
+                .is_ok_and(|home| area_cast.twins.contains(&home.0))
+        };
         let primary_npc = if holocall_open {
             None
         } else {
@@ -1275,7 +1316,7 @@ pub fn film(
                     .unwrap_or(name);
                 actors
                     .iter()
-                    .find(|(_, body, _, _, _)| body.spawner.as_deref() == Some(target))
+                    .find(|(e, body, _, _, _)| body.spawner.as_deref() == Some(target) && !twin(*e))
                     .map(|(e, _, _, _, _)| e)
             };
             let by_interact = t.npc.as_deref().and_then(resolve_spawner);
@@ -1316,11 +1357,12 @@ pub fn film(
                 // A door or a script opened it: whoever speaks first in the
                 // scene that starts here, not in the whole conversation.
                 let first = speakers.first().or_else(|| cast_records.first())?;
-                swtor_story::cutscene::body_of(
+                area_cast.body_of(
                     first,
                     &cast,
                     actors
                         .iter()
+                        .filter(|(e, ..)| !twin(*e))
                         .filter_map(|(e, body, _, _, _)| Some((body.spawner.as_deref()?, e))),
                 )
             })
@@ -2341,6 +2383,7 @@ pub fn film(
         .and_then(|t| t.director.as_ref())
         .map(|d| d.cast_names.clone())
         .unwrap_or_default();
+    let area_cast = area_cast(g, aliases.as_deref());
     let find_target = |target: &swtor_story::cutscene::ActorTarget,
                        primary: Option<Entity>,
                        actors: &Query<(
@@ -2387,8 +2430,13 @@ pub fn film(
                 }
                 let area = actors
                     .iter()
+                    .filter(|(e, ..)| {
+                        !homes
+                            .get(*e)
+                            .is_ok_and(|home| area_cast.twins.contains(&home.0))
+                    })
                     .filter_map(|(e, body, _, _, _)| Some((body.spawner.as_deref()?, e)));
-                swtor_story::cutscene::body_of(fqn, &scene_cast, area.chain(spawned()))
+                area_cast.body_of(fqn, &scene_cast, area.chain(spawned()))
             }
         }
     };

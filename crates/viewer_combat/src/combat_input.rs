@@ -1373,7 +1373,19 @@ pub fn click_target(
     let (Ok(window), Ok((camera, at))) = (windows.single(), camera.single()) else {
         return;
     };
-    // A test script's pointer (`mouse:x,y`), as a fraction of the window.
+    // A test script's pointer (`mouse:x,y`), as a fraction of the window, or
+    // the place on it where a spot in the world shows (`mouse:x,y,z`).
+    if let Some(spot) = SCRIPT_POINTER_AT.lock().ok().and_then(|mut p| p.take())
+        && let Ok(shows) = camera.world_to_viewport(at, spot)
+        && let Ok(mut pointer) = SCRIPT_POINTER.lock()
+    {
+        let fraction = shows / Vec2::new(window.width(), window.height());
+        info!(
+            "pointer: {spot} shows at {:.4},{:.4}",
+            fraction.x, fraction.y
+        );
+        *pointer = Some(fraction);
+    }
     let scripted = SCRIPT_POINTER
         .lock()
         .ok()
@@ -1428,11 +1440,26 @@ pub fn click_target(
         let p_seg = a + v * t;
         Some((p_ray.distance(p_seg), s))
     };
+    // What stands behind a wall is out of the pointer's reach, as it is out of
+    // sight. An object's own model is solid round its middle, so the last of
+    // the way to it does not count.
+    let in_sight = |along: f32, pick: &Pick| {
+        let own = match pick {
+            Pick::Interactable(_) => 2.0,
+            _ => 0.6,
+        };
+        let end = origin + dir * (along - own).max(0.0);
+        let point = |v: Vec3| fmt_swtor::math::V3::new(v.x, v.y, v.z);
+        !walk.collision.segment_blocked(point(origin), point(end))
+    };
     let mut best: Option<(f32, f32, Pick)> = None;
     let mut offer_capsule = |a: Vec3, b: Vec3, radius: f32, pick: Pick| {
         if let Some((dist, along)) = ray_segment(a, b) {
             let hit_radius = radius.max(along * 0.025);
-            if dist <= hit_radius && best.as_ref().is_none_or(|(_, d, _)| along < *d) {
+            if dist <= hit_radius
+                && best.as_ref().is_none_or(|(_, d, _)| along < *d)
+                && in_sight(along, &pick)
+            {
                 best = Some((dist, along, pick));
             }
         }
@@ -1701,6 +1728,10 @@ pub fn click_target(
 /// real one.
 pub static SCRIPT_POINTER: std::sync::Mutex<Option<Vec2>> = std::sync::Mutex::new(None);
 
+/// A spot in the world (metres) a test script points at, until the pointer is
+/// there.
+pub static SCRIPT_POINTER_AT: std::sync::Mutex<Option<Vec3>> = std::sync::Mutex::new(None);
+
 /// What the mouse is over, for the hover glow (`hover_glow`).
 static HOVERED: std::sync::Mutex<Option<Pick>> = std::sync::Mutex::new(None);
 
@@ -1716,7 +1747,7 @@ pub fn hovered() -> Option<Pick> {
 }
 
 /// What a click picked.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pick {
     Unit(EntityId),
     Corpse(EntityId),

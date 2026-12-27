@@ -307,6 +307,7 @@ pub(crate) fn sync_phase_visibility(
             Entity,
             Option<&viewer_bodies::SkinnedBody>,
             Option<&viewer_bodies::Body>,
+            Option<&viewer_bodies::NpcSpawner>,
             &mut Visibility,
         ),
         Or<(With<viewer_bodies::SkinnedBody>, With<viewer_bodies::Body>)>,
@@ -328,9 +329,10 @@ pub(crate) fn sync_phase_visibility(
         HashMap<String, Option<u64>>,
         Option<(Option<String>, usize, HashSet<String>)>,
         bool,
+        HashSet<String>,
     )>,
 ) {
-    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking) = &mut *scratch;
+    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking, twins) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
     };
@@ -461,6 +463,23 @@ pub(crate) fn sync_phase_visibility(
             .map(|n| body(&n.name))
             .filter(|b| !shown.contains(b))
             .collect();
+        // Someone hidden who shares a name with someone shown is told by the
+        // record of their own body, unless that body is the one drawn for
+        // both.
+        let drawn_for_another: HashSet<String> = g
+            .npcs
+            .iter()
+            .filter(|n| !n.phased_out)
+            .filter(|n| body(&n.name) != n.name)
+            .map(|n| body(&n.name))
+            .collect();
+        *twins = swtor_world::cutscene::AreaCast::new(
+            g.npcs
+                .iter()
+                .filter(|n| !drawn_for_another.contains(&n.name))
+                .map(|n| (n.name.as_str(), n.record.as_str(), n.phased_out, false)),
+        )
+        .twins;
 
         let mut foe_out = |id: &play::EntityId| {
             g.foe_spawners.get(id).is_some_and(|(spawner, encounter)| {
@@ -699,7 +718,8 @@ pub(crate) fn sync_phase_visibility(
         }
         &last_cast.as_ref().expect("just populated").2
     });
-    for (entity, skinned, unit, mut shown) in &mut bodies {
+    for (entity, skinned, unit, home, mut shown) in &mut bodies {
+        let twin = home.is_some_and(|home| twins.contains(&home.0));
         // A scene decides itself whether the bodies it has placed are seen.
         // The inquisitor's opening uses the area's own apprentices, which the
         // mission otherwise hides.
@@ -713,6 +733,7 @@ pub(crate) fn sync_phase_visibility(
         if let Some(cast_set) = cast
             && let Some(spawner) = skinned.and_then(|s| s.spawner.as_deref())
             && cast_set.contains(&spawner.to_ascii_lowercase())
+            && !twin
         {
             continue;
         }
@@ -720,7 +741,7 @@ pub(crate) fn sync_phase_visibility(
             .and_then(|s| s.spawner.as_deref())
             .is_some_and(|name| hidden.contains(name));
         let foe = unit.is_some_and(|b| parked_set.contains(&b.0));
-        if named || foe {
+        if named || twin || foe {
             if *shown != Visibility::Hidden {
                 *shown = Visibility::Hidden;
             }
