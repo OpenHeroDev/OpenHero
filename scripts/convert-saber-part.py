@@ -69,14 +69,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("kind", choices=("emitter", "shroud", "pommel"))
+    parser.add_argument("kind", choices=("emitter", "shroud", "pommel", "connector"))
     parser.add_argument("stl", type=Path, help="the part, in millimetres")
     parser.add_argument("--out", type=Path, default=Path("."), help="output folder")
     parser.add_argument("--name", help="output name (default: the kind)")
     parser.add_argument("--axis", choices="xyz", default="y", help="the hilt's long axis")
     parser.add_argument("--flip", action="store_true", help="the blade end points down")
     parser.add_argument("--trim-top", type=float, help="hidden length to drop at the blade end (mm)")
-    parser.add_argument("--trim-bottom", type=float, default=0.0, help="the same at the other end")
+    parser.add_argument("--trim-bottom", type=float, help="the same at the other end")
     parser.add_argument("--overlap", type=float, default=0.0,
                         help="how far the part hangs down over the one below it (mm)")
     parser.add_argument("--overlap-top", type=float, default=0.0,
@@ -107,7 +107,10 @@ def parse_args() -> argparse.Namespace:
     args.triangles = detail["triangles"] if args.triangles is None else args.triangles
     args.texture_size = detail["texture_size"] if args.texture_size is None else args.texture_size
     if args.trim_top is None:
-        args.trim_top = LOCKING_TAB if args.kind == "pommel" else 0.0
+        args.trim_top = LOCKING_TAB if args.kind in ("pommel", "connector") else 0.0
+    if args.trim_bottom is None:
+        # What joins two hilts has a tab at both ends.
+        args.trim_bottom = LOCKING_TAB if args.kind == "connector" else 0.0
     if args.segments < 3:
         parser.error("--segments must be at least 3")
     if not args.stl.is_file():

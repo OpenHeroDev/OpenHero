@@ -7,7 +7,8 @@ This covers every file in this folder. OpenHero's MIT license does not.
 
 Changed for OpenHero: the 3D-print models were rebuilt as light game models
 (scripts/convert-saber-part.py), and textures and color masks were made for
-them. These changed files are shared under the same license.
+them. The Caliburn's crossguards were joined to its emitter. These
+changed files are shared under the same license.
 
 The parts come from these downloads:
 
@@ -23,3 +24,7 @@ The parts come from these downloads:
   Legacy Pack       https://www.thingiverse.com/thing:7363277
   Emitter Pack I    https://www.thingiverse.com/thing:7382771
   Shroud Pack I     https://www.thingiverse.com/thing:7408292
+  Hope Hilt         https://www.thingiverse.com/thing:7379725
+  Survivor Hilt     https://www.thingiverse.com/thing:7385572
+  Caliburn Hilt     https://www.thingiverse.com/thing:7400267
+  Staff Connectors  https://www.thingiverse.com/thing:7366650
