@@ -1007,14 +1007,16 @@ pub fn choose(
         } = &mut *kills;
         making.retain(|who, _| waiting.contains_key(who));
     }
+    // Nobody is cut during a scene, not even by a blow from just before it.
+    if cutscene.active && !kills.waiting.is_empty() {
+        kills.waiting.clear();
+    }
     if kills.waiting.values().all(|k| k.cut.is_some()) {
         return;
     }
-    // Nobody is cut during a scene, or before the story's cast is known.
+    // Nor before the story's cast is known.
     let known = cast.0.as_ref().and_then(|c| c.get());
-    let (Some(install), Some(catalog), Some(cast), false) =
-        (install, catalog, known, cutscene.active)
-    else {
+    let (Some(install), Some(catalog), Some(cast)) = (install, catalog, known) else {
         kills.waiting.retain(|_, k| k.cut.is_some());
         return;
     };

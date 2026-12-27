@@ -607,6 +607,27 @@ fn a_scene_makes_a_cut_body_whole_and_no_one_is_cut_in_one() {
     }
 }
 
+/// A scene that starts while a killing blow is still on its way stops the cut.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn a_scene_stops_a_cut_that_was_already_picked() {
+    let (mut app, root) = stage(FOES[0]);
+    kill(&mut app, Some(Place::Head));
+    app.update();
+    let falls = |app: &App| {
+        let dolls = app.world().resource::<driven::DefeatRagdolls>();
+        dolls.falls.contains_key(&FOE)
+    };
+    assert!(falls(&app), "the cut was picked");
+    app.world_mut().resource_mut::<CutsceneState>().active = true;
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(4));
+        app.update();
+        assert!(app.world().get::<Severed>(root).is_none());
+    }
+    assert!(!falls(&app), "it falls with its death animation");
+}
+
 /// How far apart the drawn joints of two frames are at most, the cut part's
 /// and its own left out.
 fn jump(
