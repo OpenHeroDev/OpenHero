@@ -539,6 +539,22 @@ fn regain(
     }
 }
 
+/// Returns whether a contact's summon button should be disabled due to story
+/// area restrictions (either the current area is a story-restricted instance or
+/// the companion is currently unavailable in the story).
+pub(super) fn is_contact_disabled_for_story_area(
+    unlocked: bool,
+    is_companion: bool,
+    contact_category: i64,
+    here_area_id: Option<&str>,
+) -> bool {
+    const UNAVAILABLE_COMPANIONS_CATEGORY: i64 = 3599878378750234;
+    if here_area_id.is_some_and(crate::armory::is_story_mode_flashpoint) {
+        return true;
+    }
+    is_companion && (!unlocked || contact_category == UNAVAILABLE_COMPANIONS_CATEGORY)
+}
+
 /// Synchronizes the Alliance / Contact list and alerts with `flash_hud`.
 pub(super) fn sync_alliance(
     o: &mut Overlay,
@@ -546,6 +562,7 @@ pub(super) fn sync_alliance(
     active: Option<&crate::companions::ActiveCompanion>,
     install: Option<&tor_vfs::Install>,
     catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
+    here_area_id: Option<&str>,
 ) {
     if o.alliance_contacts.is_empty()
         && let (Some(inst), Some(cat)) = (install, catalog)
@@ -558,7 +575,7 @@ pub(super) fn sync_alliance(
     let rank_map = active.map(|a| a.rank_map.as_slice()).unwrap_or(&[]);
     let roster_state = game.world.companions();
     let summoned_id = roster_state.summoned_id();
-    let mut contacts_out = Vec::new();
+    let mut contacts_out = Vec::with_capacity(o.alliance_contacts.len());
     let mut alerts_out = Vec::new();
     let mut active_fqn = String::new();
 
@@ -572,17 +589,52 @@ pub(super) fn sync_alliance(
         let influence = saved.map_or(0, |s| s.influence);
         let influence_level = rank_for_affection(rank_map, influence);
         let role = saved.map_or(4, |s| sim_role_to_swtor(s.role));
-        let area_name = c
-            .area_id
-            .map(|id| format!("Area {id:#x}"))
-            .unwrap_or_default();
+        let area_name = c.area_name.clone().unwrap_or_default();
         let map_note_label = c.map_note_id.map(|_| c.name.clone()).unwrap_or_default();
+        let active_alert = c.alerts.iter().find(|al| {
+            !al.quest_id.is_some_and(|q| {
+                matches!(
+                    game.world.quests.progress(q),
+                    Some(sim::quests::Progress::Done)
+                )
+            })
+        });
+        let quest_name = active_alert
+            .map(|al| al.name.clone())
+            .or_else(|| {
+                c.quest_id
+                    .filter(|&q| {
+                        !matches!(
+                            game.world.quests.progress(q),
+                            Some(sim::quests::Progress::Done)
+                        )
+                    })
+                    .and_then(|_| c.quest_name.clone())
+            })
+            .unwrap_or_default();
+        let is_companion = c.npc_spec.is_some();
+        let is_disabled_for_story_area = is_contact_disabled_for_story_area(
+            unlocked,
+            is_companion,
+            c.contact_category,
+            here_area_id,
+        );
+        let contact_category_name = if c.contact_category_name.is_empty() {
+            contact_category_label(c.contact_category)
+        } else {
+            c.contact_category_name.clone()
+        };
+        let follower_category_name = if c.follower_category_name.is_empty() {
+            follower_category_label(c.follower_category)
+        } else {
+            c.follower_category_name.clone()
+        };
 
         contacts_out.push(AllianceContactEntry {
             id: c.id,
             fqn: c.record.clone(),
             is_reactivated: unlocked && c.reactivation_conditional_id.is_some(),
-            is_companion: c.npc_spec.is_some(),
+            is_companion,
             is_able_to_be_summoned: unlocked,
             is_ability_to_summon_overridden: false,
             is_able_to_sell: unlocked,
@@ -592,8 +644,8 @@ pub(super) fn sync_alliance(
             } else {
                 format!("Location: {area_name}")
             },
-            description_blurb: contact_category_label(c.contact_category),
-            contact_category: contact_category_label(c.contact_category),
+            description_blurb: contact_category_name.clone(),
+            contact_category: contact_category_name.clone(),
             contact_category_order: c.contact_category as i32,
             current_status: u32::from(unlocked),
             influence,
@@ -602,13 +654,13 @@ pub(super) fn sync_alliance(
             influence_level_max: c.max_influence_level,
             image: c.image.clone(),
             can_dump_inventory: unlocked,
-            quest_name: String::new(),
+            quest_name,
             is_summoned,
-            is_disabled_for_story_area: false,
+            is_disabled_for_story_area,
             companion_role: role,
-            follower_category: follower_category_label(c.follower_category),
+            follower_category: follower_category_name,
             follower_category_order: c.follower_category as i32,
-            can_travel: c.area_id.is_some() && c.map_note_id.is_some(),
+            can_travel: c.area_id.is_some() && c.map_note_id.is_some() && c.area_available,
             map_note_label,
             area_name,
         });
@@ -631,7 +683,7 @@ pub(super) fn sync_alliance(
                 contact_name: c.name.clone(),
                 contact_status: u32::from(unlocked),
                 image: c.image.clone(),
-                category_name: contact_category_label(c.contact_category),
+                category_name: contact_category_name.clone(),
                 description: al.description.clone(),
             });
         }
@@ -729,15 +781,52 @@ mod tests {
             name: "Test".into(),
             image: String::new(),
             contact_category: 0,
+            contact_category_name: "Companions".into(),
             follower_category: 0,
+            follower_category_name: "Followers".into(),
             max_influence: 250_000,
             max_influence_level: 50,
             reactivation_conditional_id: Some(CONDITION),
             map_note_condition_id: None,
             area_id: None,
+            area_name: None,
+            area_available: false,
             map_note_id: None,
+            quest_id: None,
+            quest_name: None,
             alerts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn story_area_availability_follows_swtor_rules() {
+        // Normal area + unlocked companion -> available.
+        assert!(!is_contact_disabled_for_story_area(
+            true,
+            true,
+            3599878378750243,
+            Some("4611686019869492753")
+        ));
+        // Locked / unavailable companion -> disabled.
+        assert!(is_contact_disabled_for_story_area(
+            false,
+            true,
+            3599878378750243,
+            Some("4611686019869492753")
+        ));
+        assert!(is_contact_disabled_for_story_area(
+            true,
+            true,
+            3599878378750234,
+            Some("4611686019869492753")
+        ));
+        // Story-mode flashpoint (The Esseles) -> disabled even when unlocked.
+        assert!(is_contact_disabled_for_story_area(
+            true,
+            true,
+            3599878378750243,
+            Some("4611686033507370314")
+        ));
     }
 
     #[test]

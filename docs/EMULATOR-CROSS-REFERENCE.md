@@ -235,7 +235,7 @@ When an event fires, the runtime checks the groups in order. If the first true g
 
 A condition uses its compiled postfix program when it has one. Otherwise it combines the flat term list with the logical operator, after dropping ignored terms. A malformed program counts as unknown.
 
-The program's codes are 3 `!=`, 4 `>`, 5 `>=`, 6 `<`, 7 `<=`, 8 and, 9 or, 10 not (one value), 11 and 12 `==`, and 16, which marks the next token as a number. These were read on 2026-12-26 from the emulator's `dev` branch, and match what OpenHero had already worked out for world scripts. The emulator reads 3 to 9, 11 and 12 the same way in conversations, and 8 to 10 in mission prerequisites. Not yet checked against conversations in our install.
+The program's codes are 3 `!=`, 4 `>`, 5 `>=`, 6 `<`, 7 `<=`, 8 and, 9 or, 10 not (one value), 11 and 12 `==`, and 16, which marks the next token as a number. These were read on 2026-12-26 from the emulator's `dev` branch, and match what OpenHero had already worked out for world scripts. A census of our live install on 2026-12-27 checked all 10,586 conversations (628,371 non-empty streams) and 3,163 non-empty quest condition streams. Conversations use codes 0, 1, 3 through 9, 11, and 12, and quest prerequisites use codes 8, 9, and 10, with zero other small tokens in either set. Sibling conversation branches and quest prerequisites confirm the meanings and left-first operand order of 3 through 7 and 10.
 
 Conditions have three results, which are true, false and unknown. A false term decides an AND even when another term is unknown. A true term decides an OR even when another term is unknown. NOT leaves an unknown result unknown. When the runtime needs a condition result that is still unknown, it stops choosing a group.
 

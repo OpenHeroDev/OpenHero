@@ -3250,26 +3250,20 @@ pub fn classify_placeable_kind(
     }
 }
 
-/// What the area's placements and parts let the player walk on: every
-/// placement but skybox rooms (`is_sky` takes a lower-case room name),
-/// non-blocking placeables, design helpers, phase barriers, and purely
-/// translucent meshes (except toggleable door/barrier leaves in
-/// `TOGGLEABLE_PLACEABLE_ROOM`), returning both the `Collision` and the
+/// Builds walking collision for an area's placements.
+///
+/// The builder keeps every placement except skybox rooms (`is_sky` takes a
+/// lower-case room name), non-blocking placeables, design helpers, fade
+/// portals, and surfaces whose material `PolyType` is `Ignore` (except
+/// toggleable door and barrier leaves in `TOGGLEABLE_PLACEABLE_ROOM`). It
+/// returns both the `Collision` and the
 /// `placed_index -> Option<walkable_collider_index>` map.
 pub fn walk_collision(
     files: &dyn swtor_world::materials::Files,
     placed: &[viewer::model::Placed],
-    parts: &[swtor_world::areas::PlacedPart],
+    _parts: &[swtor_world::areas::PlacedPart],
     is_sky: &dyn Fn(&str) -> bool,
 ) -> (viewer::collision::Collision, Vec<Option<usize>>) {
-    let mut has_any_part = vec![false; placed.len()];
-    let mut has_solid_part = vec![false; placed.len()];
-    for part in parts {
-        has_any_part[part.placement] = true;
-        if part.occluder.is_some() {
-            has_solid_part[part.placement] = true;
-        }
-    }
     let mut walkable: Vec<&viewer::model::Placed> = Vec::new();
     let mut walkable_placed_indices: Vec<usize> = Vec::new();
     for (idx, p) in placed.iter().enumerate() {
@@ -3279,29 +3273,8 @@ pub fn walk_collision(
         if !swtor_story::placeables::blocks_walking(p) {
             continue;
         }
-        let is_toggleable = p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM;
-        let is_tracked_placeable =
-            is_toggleable || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
         if swtor_world::areas::design_helper(&p.path) || swtor_world::areas::fade_portal(&p.path) {
             continue;
-        }
-        if !is_tracked_placeable {
-            // Exclude non-placeable level-designer phase/barrier meshes so
-            // untracked volumes do not block movement.
-            let lower = p.path.to_ascii_lowercase();
-            if lower.contains("phase")
-                || lower.contains("barrier")
-                || lower.contains("forcefield")
-                || lower.contains("blocker")
-                || lower.contains("story_gate")
-            {
-                continue;
-            }
-            // Let players walk through purely translucent meshes such
-            // as energy curtains and phase walls.
-            if has_any_part[idx] && !has_solid_part[idx] {
-                continue;
-            }
         }
         if p.scale.iter().any(|s| s.abs() < 1e-6) {
             continue;
@@ -3972,10 +3945,9 @@ pub fn show_area(
                 .as_ref()
                 .and_then(|l| l.lighting.skyscene_room.as_deref())
                 .map(str::to_ascii_lowercase);
-            // Compute drawable parts first so we know which placed models are
-            // purely translucent (such as phase-gate forcefields and energy
-            // barriers) and should not block walking. The loading screen's
-            // worker made both when it read the same placements.
+            // Reuse the drawable parts and walking collision that the loading
+            // screen's worker built when the placement count and skybox rooms
+            // still match.
             let parts_started = std::time::Instant::now();
             let worker_walk = prepared.as_mut().and_then(|g| g.walk.take()).filter(|w| {
                 w.placed == placed.len()
@@ -9787,7 +9759,12 @@ mod med_center_tests {
                     vertices: vec![v(-1.0, 0.0), v(1.0, 0.0), v(1.0, 2.0), v(-1.0, 2.0)],
                     indices: vec![0, 1, 2, 0, 2, 3],
                     vertex_size: 24,
-                    pieces: Vec::new(),
+                    pieces: vec![fmt_swtor::gr2::Piece {
+                        first_face: 0,
+                        faces: 2,
+                        material: Some(0),
+                        bounds: Bounds::default(),
+                    }],
                     bones: Vec::new(),
                 }],
                 materials: vec![mat_name.into()],
@@ -9927,6 +9904,192 @@ mod med_center_tests {
             mb_open.feet.z < 0.0,
             "deactivated barrier must allow walking through z={}",
             mb_open.feet.z
+        );
+    }
+
+    #[test]
+    fn walk_collision_blocks_closed_forcefields_and_allows_passable_ones() {
+        use fmt_swtor::gr2::{Bounds, Kind, Mesh as GMesh, Model, Vertex};
+        use swtor_world::materials::Files;
+
+        struct FakeMaterials;
+        impl Files for FakeMaterials {
+            fn read(&self, path: &str) -> Option<Result<Vec<u8>, String>> {
+                match path.trim_start_matches('/') {
+                    "resources/art/shaders/materials/all_vfx_forcefield_suv_blue_01.mat" => Some(Ok(
+                        b"<Material><PolyType>None</PolyType><AlphaMode>Add</AlphaMode></Material>"
+                            .to_vec(),
+                    )),
+                    "resources/art/shaders/materials/all_arch_rep_wallset_containment_mod.mat" => {
+                        Some(Ok(
+                            b"<Material><PolyType>Collide</PolyType><AlphaMode>None</AlphaMode></Material>"
+                                .to_vec(),
+                        ))
+                    }
+                    "resources/art/shaders/materials/passable_curtain.mat" => Some(Ok(
+                        b"<Material><PolyType>Ignore</PolyType><AlphaMode>Add</AlphaMode></Material>"
+                            .to_vec(),
+                    )),
+                    _ => None,
+                }
+            }
+        }
+
+        let wall_model = |mat_name: &str| {
+            let v = |x: f32, y: f32| Vertex {
+                position: [x * 0.1, y * 0.1, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [[0.0, 0.0]; 3],
+                tangent: [0.0; 4],
+                bones: [0; 4],
+                weights: [0.0; 4],
+                colour: [0; 4],
+            };
+            std::sync::Arc::new(Model {
+                kind: Kind::Model,
+                bounds: Bounds::default(),
+                meshes: vec![GMesh {
+                    name: "field".into(),
+                    vertices: vec![v(-1.0, 0.0), v(1.0, 0.0), v(1.0, 2.0), v(-1.0, 2.0)],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    vertex_size: 24,
+                    pieces: vec![fmt_swtor::gr2::Piece {
+                        first_face: 0,
+                        faces: 2,
+                        material: Some(0),
+                        bounds: Bounds::default(),
+                    }],
+                    bones: Vec::new(),
+                }],
+                materials: vec![mat_name.into()],
+                skeleton: Vec::new(),
+                attachments: Vec::new(),
+            })
+        };
+
+        let placed = vec![
+            // 0: static translucent blue force field on Tython (PolyType None, AlphaMode Add) -> blocks
+            viewer::model::Placed {
+                room: "gnarls_new".into(),
+                path: "\\art\\fx\\geometry\\all_vfx_forcefield_blue_suv_02.gr2".into(),
+                position: [0.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: wall_model("all_vfx_forcefield_suv_blue_01"),
+                tint: None,
+                env_blend: None,
+            },
+            // 1: static containment forcefield gate (PolyType Collide, AlphaMode None) -> blocks
+            viewer::model::Placed {
+                room: "gnarls_new".into(),
+                path: "\\art\\static\\area\\all_all\\arch\\all_arch_rep_wallset_rep_containment_forcefield_gate.gr2".into(),
+                position: [10.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: wall_model("all_arch_rep_wallset_containment_mod"),
+                tint: None,
+                env_blend: None,
+            },
+            // 2: static passable energy curtain (PolyType Ignore, AlphaMode Add) -> passable
+            viewer::model::Placed {
+                room: "gnarls_new".into(),
+                path: "\\art\\fx\\geometry\\passable_forcefield.gr2".into(),
+                position: [20.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: wall_model("passable_curtain"),
+                tint: None,
+                env_blend: None,
+            },
+            // 3: toggleable force field placeable -> blocks while active, passable once deactivated
+            viewer::model::Placed {
+                room: swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM.into(),
+                path: "\\art\\fx\\geometry\\all_vfx_forcefield_blue_suv_02.gr2".into(),
+                position: [30.0, 0.0, 0.0],
+                scale: [1.0; 3],
+                rotation: [0.0; 3],
+                model: wall_model("all_vfx_forcefield_suv_blue_01"),
+                tint: None,
+                env_blend: None,
+            },
+        ];
+
+        // Even with occluder: None on the translucent force fields, PolyType governs collision.
+        let parts = vec![
+            swtor_world::areas::PlacedPart {
+                placement: 0,
+                index: 0,
+                material: Some("all_vfx_forcefield_suv_blue_01".into()),
+                bounds: swtor_world::occlusion::Box3::new([-1.0, 0.0, -0.1], [1.0, 2.0, 0.1]),
+                occluder: None,
+            },
+            swtor_world::areas::PlacedPart {
+                placement: 2,
+                index: 0,
+                material: Some("passable_curtain".into()),
+                bounds: swtor_world::occlusion::Box3::new([19.0, 0.0, -0.1], [21.0, 2.0, 0.1]),
+                occluder: None,
+            },
+        ];
+
+        let (mut collision, map) =
+            super::walk_collision(&FakeMaterials, &placed, &parts, &|_| false);
+        assert_eq!(map, vec![Some(0), Some(1), None, Some(2)]);
+
+        let body = viewer::collision::Body::default();
+        let step_through = |col: &viewer::collision::Collision, start_x: f32| {
+            let mut m = viewer::collision::Motion {
+                feet: fmt_swtor::math::V3::new(start_x, 0.0, 0.5),
+                grounded: true,
+                ..Default::default()
+            };
+            for _ in 0..10 {
+                m.grounded = true;
+                m.feet.y = 0.0;
+                col.step(
+                    &body,
+                    &mut m,
+                    fmt_swtor::math::V3::new(0.0, 0.0, -0.1),
+                    0.016,
+                );
+            }
+            m
+        };
+
+        let m_blue = step_through(&collision, 0.0);
+        assert!(
+            m_blue.feet.z > 0.0,
+            "closed static blue forcefield must block walking at z={}",
+            m_blue.feet.z
+        );
+
+        let m_gate = step_through(&collision, 10.0);
+        assert!(
+            m_gate.feet.z > 0.0,
+            "containment forcefield gate must block walking at z={}",
+            m_gate.feet.z
+        );
+
+        let m_ignore = step_through(&collision, 20.0);
+        assert!(
+            m_ignore.feet.z < 0.0,
+            "forcefield with PolyType Ignore must stay passable at z={}",
+            m_ignore.feet.z
+        );
+
+        let m_toggle_closed = step_through(&collision, 30.0);
+        assert!(
+            m_toggle_closed.feet.z > 0.0,
+            "active toggleable forcefield must block walking at z={}",
+            m_toggle_closed.feet.z
+        );
+
+        collision.set_instance_active(2, false);
+        let m_toggle_open = step_through(&collision, 30.0);
+        assert!(
+            m_toggle_open.feet.z < 0.0,
+            "deactivated toggleable forcefield must allow walking through z={}",
+            m_toggle_open.feet.z
         );
     }
 

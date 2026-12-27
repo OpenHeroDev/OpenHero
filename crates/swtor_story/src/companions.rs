@@ -91,6 +91,8 @@ const CNT_CONDITION_ID: u64 = 0x4000_0042_94dc_e533;
 const CNT_AREA_ID: u64 = 0x4000_0042_94dc_e532;
 /// Contact field: `cntMapNoteId`.
 const CNT_MAP_NOTE_ID: u64 = 0x4000_0042_94dc_e531;
+/// Contact field: `cntLocations`.
+const CNT_LOCATIONS: u64 = 0x4000_0042_94dc_e534;
 /// Contact field: `cntAlerts`.
 const CNT_ALERTS: u64 = 0x4000_0042_a063_cae3;
 /// Alert field: `cntAlertOwnerId`.
@@ -221,31 +223,102 @@ pub struct ContactEntry {
     pub name: String,
     pub image: String,
     pub contact_category: i64,
+    pub contact_category_name: String,
     pub follower_category: i64,
+    pub follower_category_name: String,
     pub max_influence: i64,
     pub max_influence_level: u32,
     pub reactivation_conditional_id: Option<u64>,
     pub map_note_condition_id: Option<u64>,
     pub area_id: Option<u64>,
+    pub area_name: Option<String>,
+    pub area_available: bool,
     pub map_note_id: Option<u64>,
+    pub quest_id: Option<u64>,
+    pub quest_name: Option<String>,
     pub alerts: Vec<ContactAlertEntry>,
 }
 
-/// Clean fallback label for `cntContactCategory` (the 16 numeric category IDs
-/// are not yet named in retail string tables).
+/// Verified category names from `/resources/en-us/str/sys/contactcategories.stb`.
+fn known_category_name(category_id: i64) -> Option<&'static str> {
+    match category_id {
+        3599878378750208 => Some("Hoth"),
+        3599878378750209 => Some("Hutta"),
+        3599878378750210 => Some("Korriban"),
+        3599878378750211 => Some("Ord Mantell"),
+        3599878378750212 => Some("Tython"),
+        3599878378750213 => Some("Alderaan"),
+        3599878378750214 => Some("Balmorra"),
+        3599878378750215 => Some("Belsavis"),
+        3599878378750216 => Some("Corellia"),
+        3599878378750217 => Some("Dromund Kaas"),
+        3599878378750218 => Some("Coruscant"),
+        3599878378750219 => Some("Ilum"),
+        3599878378750220 => Some("Nar Shaddaa"),
+        3599878378750221 => Some("Quesh"),
+        3599878378750222 => Some("Tatooine"),
+        3599878378750223 => Some("Taris"),
+        3599878378750224 => Some("Voss"),
+        3599878378750225 => Some("Chapters"),
+        3599878378750226 => Some("Other Followers"),
+        3599878378750227 => Some("Creatures"),
+        3599878378750228 => Some("Droids"),
+        3599878378750229 => Some("Yavin 4"),
+        3599878378750230 => Some("Other Contacts"),
+        3599878378750231 => Some("Odessen"),
+        3599878378750232 => Some("Alliance Specialists"),
+        3599878378750233 => Some("Zakuul"),
+        3599878378750234 => Some("Unavailable Companions"),
+        3599878378750235 => Some("Companions"),
+        3599878378750236 => Some("Recruited Companions"),
+        3599878378750237 => Some("Companions: Bounty Hunter"),
+        3599878378750238 => Some("Companions: Sith Inquisitor"),
+        3599878378750239 => Some("Companions: Sith Warrior"),
+        3599878378750240 => Some("Companions: Trooper"),
+        3599878378750241 => Some("Companions: Smuggler"),
+        3599878378750242 => Some("Companions: Jedi Consular"),
+        3599878378750243 => Some("Companions: Jedi Knight"),
+        3599878378750244 => Some("Companions: Imperial Agent"),
+        3599878378750245 => Some("Companions: Other"),
+        3599878378750246 => Some("Alliance Recruit"),
+        3599878378750247 => Some("Former Companion"),
+        3599878378750248 => Some("Priority Contacts"),
+        3599878378750249 => Some("Class Story"),
+        3599878378750250 => Some("Alliance"),
+        3599878378750251 => Some("War for Iokath"),
+        3599878378750252 => Some("Traitor Among the Chiss"),
+        3599878378750253 => Some("Jedi Under Siege"),
+        3599878378750254 => Some("Onslaught"),
+        3599878378750255 => Some("Rewards"),
+        3599878378750256 => Some("Event"),
+        3599878378750257 => Some("Discovered"),
+        3599878378750258 => Some("Cartel Market"),
+        3599878378750259 => Some("Star Fortress"),
+        3599878378750260 => Some("Legacy of the Sith"),
+        3599878378750261 => Some("Ventures"),
+        _ => None,
+    }
+}
+
+/// Label for `cntContactCategory` from `str.sys.contactcategories`, falling back
+/// to `Category <id>` when an unknown ID is encountered.
 pub fn contact_category_label(category_id: i64) -> String {
     if category_id == 0 {
         "Companions".to_string()
+    } else if let Some(name) = known_category_name(category_id) {
+        name.to_string()
     } else {
         format!("Category {category_id}")
     }
 }
 
-/// Clean fallback label for `cntFollowerCategory` (the 18 numeric category IDs
-/// are not yet named in retail string tables).
+/// Label for `cntFollowerCategory` from `str.sys.contactcategories`, falling back
+/// to `Follower Group <id>` when an unknown ID is encountered.
 pub fn follower_category_label(category_id: i64) -> String {
     if category_id == 0 {
         "Followers".to_string()
+    } else if let Some(name) = known_category_name(category_id) {
+        name.to_string()
     } else {
         format!("Follower Group {category_id}")
     }
@@ -274,6 +347,120 @@ pub fn check_reactivation(
     }
 }
 
+/// Loads a `.stb` string table into a map keyed by both base (high 32-bit) and
+/// full 64-bit string IDs.
+fn load_stb_map(install: &Install, language: &str, table: &str) -> Option<HashMap<u64, String>> {
+    let bytes = install.read(&stb::path(language, table))?.ok()?;
+    let entries = stb::read(&bytes).ok()?;
+    let mut map: HashMap<u64, String> = HashMap::with_capacity(entries.len());
+    for e in entries {
+        if e.text.is_empty() {
+            continue;
+        }
+        let base = e.id & !0xffff_ffff;
+        if e.id & 0xffff_ffff == 0 {
+            map.insert(base, e.text.to_string());
+        } else {
+            map.entry(base).or_insert_with(|| e.text.to_string());
+        }
+        map.entry(e.id).or_insert_with(|| e.text.to_string());
+    }
+    Some(map)
+}
+
+fn stb_lookup(map: &HashMap<u64, String>, id: u64) -> Option<String> {
+    map.get(&id)
+        .or_else(|| map.get(&(id & !0xffff_ffff)))
+        .cloned()
+}
+
+/// Builds a map of `area_id -> readable area name` from `world.*.mapdata` +
+/// `str.sys.worldmap`, falling back to `data/areas.txt`.
+fn build_area_name_map(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    worldmap_strings: Option<&HashMap<u64, String>>,
+) -> HashMap<u64, String> {
+    let mut out = HashMap::new();
+    if let Some(strings) = worldmap_strings {
+        for (_, _, fields) in catalog.records_starting_with(install, "world.") {
+            let meta = fmt_swtor::gom::known::WorldAreaMeta::from_fields(&fields);
+            let Some(area_id) = meta.area_id else {
+                continue;
+            };
+            let root_name = meta
+                .pages
+                .iter()
+                .find(|p| p.parent.is_none_or(|parent| parent == 0))
+                .or_else(|| meta.pages.first())
+                .and_then(|p| p.name_string)
+                .and_then(|sid| stb_lookup(strings, sid));
+            if let Some(name) = root_name {
+                out.entry(area_id).or_insert(name);
+            }
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string("data/areas.txt") {
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((id_str, name)) = line.split_once('\t')
+                && let Ok(id) = id_str.trim().parse::<u64>()
+                && !name.trim().is_empty()
+            {
+                out.entry(id).or_insert_with(|| name.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Resolves a readable area name and whether the area's `area.dat` is present
+/// in `install`.
+fn resolve_area_info(
+    install: &Install,
+    area_id: Option<u64>,
+    area_names: &HashMap<u64, String>,
+) -> (Option<String>, bool) {
+    let Some(id) = area_id else {
+        return (None, false);
+    };
+    let dat_path = format!("/resources/world/areas/{id}/area.dat");
+    let dat_bytes = install.read(&dat_path).and_then(Result::ok);
+    let available = dat_bytes.is_some();
+    let name = area_names.get(&id).cloned().or_else(|| {
+        dat_bytes
+            .as_deref()
+            .and_then(|b| fmt_swtor::area::read_area(b).ok())
+            .map(|a| a.name)
+            .filter(|n| !n.is_empty())
+    });
+    (name, available)
+}
+
+/// Resolves a mission's readable title from `str.qst` via `qstQuestDefinitionGUID`.
+fn resolve_quest_title(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    quest_id: u64,
+    qst_strings: Option<&HashMap<u64, String>>,
+) -> Option<String> {
+    let strings = qst_strings?;
+    let record = catalog.name_by_id(install, quest_id)?;
+    let fields = catalog.fields_by_name(install, &record).ok()?;
+    let sid = fields
+        .fields
+        .iter()
+        .find(|f| f.id == fmt_swtor::qst::TITLE)
+        .and_then(|f| match f.value {
+            Value::Int(i) => Some(i as u64),
+            Value::Ref(r) | Value::Ref2(r) => Some(r),
+            _ => None,
+        })?;
+    stb_lookup(strings, sid)
+}
+
 /// Reads all contact entries from `contactsPrototype` (`cntContactsById`).
 pub fn read_contacts(
     install: &Install,
@@ -283,6 +470,11 @@ pub fn read_contacts(
     let Ok(proto) = catalog.fields_by_name(install, CONTACTS_TABLE) else {
         return Vec::new();
     };
+    let category_strings = load_stb_map(install, "en-us", "sys/contactcategories");
+    let worldmap_strings = load_stb_map(install, "en-us", "sys/worldmap");
+    let qst_strings = load_stb_map(install, "en-us", "qst");
+    let area_names = build_area_name_map(install, catalog, worldmap_strings.as_ref());
+
     let mut out = Vec::new();
     for (key, value) in entries(&proto, CONTACTS_BY_ID) {
         let (Value::Ref(id) | Value::Ref2(id), Value::Ref(nco_id) | Value::Ref2(nco_id)) =
@@ -296,16 +488,15 @@ pub fn read_contacts(
         let Ok(fields) = catalog.fields_by_name(install, &record) else {
             continue;
         };
-        let ref_of = |wanted: u64| {
-            fields
-                .fields
-                .iter()
+        let ref_in = |list: &[fmt_swtor::gom::fields::Field], wanted: u64| {
+            list.iter()
                 .find(|f| f.id == wanted)
                 .and_then(|f| match f.value {
                     Value::Ref(r) | Value::Ref2(r) => Some(r),
                     _ => None,
                 })
         };
+        let ref_of = |wanted: u64| ref_in(&fields.fields, wanted);
         let int_of = |wanted: u64| {
             fields
                 .fields
@@ -342,12 +533,48 @@ pub fn read_contacts(
         let image = str_of(CNT_IMAGE).unwrap_or_default();
         let contact_category = int_of(CNT_CONTACT_CATEGORY).unwrap_or(0);
         let follower_category = int_of(CNT_FOLLOWER_CATEGORY).unwrap_or(0);
+        let contact_category_name = category_strings
+            .as_ref()
+            .and_then(|m| m.get(&(contact_category as u64)).cloned())
+            .unwrap_or_else(|| contact_category_label(contact_category));
+        let follower_category_name = category_strings
+            .as_ref()
+            .and_then(|m| m.get(&(follower_category as u64)).cloned())
+            .unwrap_or_else(|| follower_category_label(follower_category));
         let max_influence = int_of(CNT_MAX_INFLUENCE).unwrap_or(250_000);
         let max_influence_level = int_of(CNT_MAX_INFLUENCE_LEVEL).unwrap_or(50) as u32;
         let reactivation_conditional_id = ref_of(CNT_REACTIVATION_COND_ID);
-        let map_note_condition_id = ref_of(CNT_CONDITION_ID);
-        let area_id = ref_of(CNT_AREA_ID);
-        let map_note_id = ref_of(CNT_MAP_NOTE_ID);
+
+        let mut map_note_condition_id = ref_of(CNT_CONDITION_ID);
+        let mut area_id = ref_of(CNT_AREA_ID);
+        let mut map_note_id = ref_of(CNT_MAP_NOTE_ID);
+        if (area_id.is_none() || map_note_id.is_none())
+            && let Some(Value::List(locs)) = fields
+                .fields
+                .iter()
+                .find(|f| f.id == CNT_LOCATIONS)
+                .map(|f| &f.value)
+        {
+            for loc in locs {
+                let Value::Object(obj) = loc else { continue };
+                let loc_area = ref_in(obj, CNT_AREA_ID);
+                let loc_note = ref_in(obj, CNT_MAP_NOTE_ID);
+                let loc_cond = ref_in(obj, CNT_CONDITION_ID);
+                if loc_area.is_some() || loc_note.is_some() {
+                    if area_id.is_none() {
+                        area_id = loc_area;
+                    }
+                    if map_note_id.is_none() {
+                        map_note_id = loc_note;
+                    }
+                    if map_note_condition_id.is_none() {
+                        map_note_condition_id = loc_cond;
+                    }
+                    break;
+                }
+            }
+        }
+        let (area_name, area_available) = resolve_area_info(install, area_id, &area_names);
 
         let mut alerts = Vec::new();
         if let Some(alert_list) = fields
@@ -361,22 +588,13 @@ pub fn read_contacts(
         {
             for (idx, item) in alert_list.iter().enumerate() {
                 let Value::Object(obj) = item else { continue };
-                let owner_id =
-                    obj.iter()
-                        .find(|f| f.id == CNT_ALERT_OWNER_ID)
-                        .and_then(|f| match f.value {
-                            Value::Ref(r) | Value::Ref2(r) => Some(r),
-                            _ => None,
-                        });
-                let quest_id =
-                    obj.iter()
-                        .find(|f| f.id == CNT_QUEST_ID)
-                        .and_then(|f| match f.value {
-                            Value::Ref(r) | Value::Ref2(r) => Some(r),
-                            _ => None,
-                        });
+                let owner_id = ref_in(obj, CNT_ALERT_OWNER_ID);
+                let quest_id = ref_in(obj, CNT_QUEST_ID);
                 let alert_name = quest_id
-                    .and_then(|q| catalog.name_by_id(install, q))
+                    .and_then(|q| {
+                        resolve_quest_title(install, catalog, q, qst_strings.as_ref())
+                            .or_else(|| catalog.name_by_id(install, q))
+                    })
                     .unwrap_or_else(|| format!("Alert: {name}"));
                 alerts.push(ContactAlertEntry {
                     id: (*id).wrapping_mul(100).wrapping_add(idx as u64 + 1),
@@ -388,6 +606,16 @@ pub fn read_contacts(
             }
         }
 
+        let quest_id = ref_of(CNT_QUEST_ID).or_else(|| alerts.iter().find_map(|a| a.quest_id));
+        let quest_name = quest_id.and_then(|q| {
+            resolve_quest_title(install, catalog, q, qst_strings.as_ref()).or_else(|| {
+                alerts
+                    .iter()
+                    .find(|a| a.quest_id == Some(q))
+                    .map(|a| a.name.clone())
+            })
+        });
+
         out.push(ContactEntry {
             id: *id,
             record,
@@ -395,13 +623,19 @@ pub fn read_contacts(
             name,
             image,
             contact_category,
+            contact_category_name,
             follower_category,
+            follower_category_name,
             max_influence,
             max_influence_level,
             reactivation_conditional_id,
             map_note_condition_id,
             area_id,
+            area_name,
+            area_available,
             map_note_id,
+            quest_id,
+            quest_name,
             alerts,
         });
     }
@@ -1164,28 +1398,11 @@ fn display_name(
 ) -> Option<String> {
     let (table, id) = cnv::string_ref(&fields.fields)?;
     let table = table.strip_prefix("str.").unwrap_or(&table).to_string();
-    let parsed = cache.entry(table.clone()).or_insert_with_key(|table| {
-        let bytes = install.read(&stb::path(language, table))?.ok()?;
-        let entries = stb::read(&bytes).ok()?;
-        let mut map: HashMap<u64, String> = HashMap::with_capacity(entries.len());
-        for e in entries {
-            if e.text.is_empty() {
-                continue;
-            }
-            let base = e.id & !0xffff_ffff;
-            if e.id & 0xffff_ffff == 0 {
-                map.insert(base, e.text.to_string());
-            } else {
-                map.entry(base).or_insert_with(|| e.text.to_string());
-            }
-            map.entry(e.id).or_insert_with(|| e.text.to_string());
-        }
-        Some(map)
-    });
+    let parsed = cache
+        .entry(table.clone())
+        .or_insert_with_key(|table| load_stb_map(install, language, table));
     let map = parsed.as_ref()?;
-    map.get(&(id & !0xffff_ffff))
-        .or_else(|| map.get(&id))
-        .cloned()
+    stb_lookup(map, id)
 }
 
 #[cfg(test)]
@@ -1543,13 +1760,19 @@ mod tests {
             name: "Kira Carsen".into(),
             image: "companions/kira_carsen".into(),
             contact_category: 3599878378750234,
+            contact_category_name: contact_category_label(3599878378750234),
             follower_category: 3599878378750249,
+            follower_category_name: follower_category_label(3599878378750249),
             max_influence: 250_000,
             max_influence_level: 50,
             reactivation_conditional_id: Some(0xe000_9999),
             map_note_condition_id: None,
             area_id: Some(0x1111),
+            area_name: Some("Odessen".into()),
+            area_available: true,
             map_note_id: Some(0x2222),
+            quest_id: None,
+            quest_name: None,
             alerts: Vec::new(),
         };
         let mut roster = sim::companions::CompanionRoster::default();
@@ -1566,11 +1789,44 @@ mod tests {
         assert_eq!(contact_category_label(0), "Companions");
         assert_eq!(
             contact_category_label(3599878378750234),
-            "Category 3599878378750234"
+            "Unavailable Companions"
         );
         assert_eq!(
             follower_category_label(3599878378750249),
-            "Follower Group 3599878378750249"
+            "Class Story"
+        );
+        assert_eq!(
+            contact_category_label(3599878378750232),
+            "Alliance Specialists"
+        );
+        assert_eq!(contact_category_label(999_999), "Category 999999");
+        assert_eq!(follower_category_label(999_999), "Follower Group 999999");
+    }
+
+    #[test]
+    fn stb_lookup_prefers_exact_id_over_shared_high_bits() {
+        let mut map = HashMap::new();
+        map.insert(0x000c_ca12_0000_0000, "Hoth".to_string());
+        map.insert(0x000c_ca12_0000_0100, "Hoth".to_string());
+        map.insert(0x000c_ca12_0000_011a, "Unavailable Companions".to_string());
+        map.insert(0x000c_ca12_0000_0129, "Class Story".to_string());
+
+        assert_eq!(
+            stb_lookup(&map, 0x000c_ca12_0000_0100).as_deref(),
+            Some("Hoth")
+        );
+        assert_eq!(
+            stb_lookup(&map, 0x000c_ca12_0000_011a).as_deref(),
+            Some("Unavailable Companions")
+        );
+        assert_eq!(
+            stb_lookup(&map, 0x000c_ca12_0000_0129).as_deref(),
+            Some("Class Story")
+        );
+        // Falls back to base (high 32 bits) when exact ID is absent (e.g. variant 0).
+        assert_eq!(
+            stb_lookup(&map, 0x000c_ca12_0000_0001).as_deref(),
+            Some("Hoth")
         );
     }
 }

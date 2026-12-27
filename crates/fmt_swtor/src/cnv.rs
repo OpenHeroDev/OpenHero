@@ -1347,14 +1347,31 @@ pub fn player_term(reference: u64, class: &str, female: bool) -> Option<i64> {
     }
 }
 
+/// Yields every reference token in a compiled condition stream, skipping
+/// opcodes, small literals, and the numeric literal that follows opcode `16`.
+pub fn condition_references(tokens: &[u64]) -> impl Iterator<Item = u64> + '_ {
+    let mut iter = tokens.iter().copied();
+    std::iter::from_fn(move || {
+        while let Some(t) = iter.next() {
+            if t == 16 {
+                let _ = iter.next();
+                continue;
+            }
+            if t > 0xfff {
+                return Some(t);
+            }
+        }
+        None
+    })
+}
+
 /// Whether `n`'s condition holds because of something the character
 /// decided: it is true, and it reads a quest variable whose value is known
 /// (not a class, gender or group term).
 fn decided_by_choice(n: &Node, term: &dyn Fn(u64) -> Option<i64>) -> bool {
     eval_condition(&n.condition, term) == Truth::True
-        && n.condition
-            .iter()
-            .any(|&r| r > 0xfff && player_term(r, "", false).is_none() && term(r).is_some())
+        && condition_references(&n.condition)
+            .any(|r| player_term(r, "", false).is_none() && term(r).is_some())
 }
 
 /// Evaluates a compiled condition ([`FULL_CONDITION_STREAM`]), postfix.
@@ -1367,10 +1384,11 @@ fn decided_by_choice(n: &Node, term: &dyn Fn(u64) -> Option<i64>) -> bool {
 /// `most_recently_used_holo` with `const_northeast` to `const_southwest`).
 /// A comparison's left side is the value pushed first.
 ///
-/// World scripts compile to the same codes beside their written conditions
-/// ("!=", ">", ...), which is what 3 to 7, 10 and 16 are read from; the
-/// swtor-dx12-emu notes give conversations and prerequisites the same
-/// meanings for 3 to 7 and 10. Any other small token makes the condition
+/// World scripts, conversations, and quest prerequisites share these codes.
+/// Across the live install's 10,586 conversations (628,371 non-empty streams),
+/// the small tokens are 0, 1, 3 to 9, 11, and 12; across its 3,163 non-empty
+/// quest condition streams, the small tokens are 8, 9, and 10. No other small
+/// token appears in either set, and any other small token makes the condition
 /// unknown.
 ///
 /// Every other token is a reference: a class, gender or group term, or a
@@ -2581,6 +2599,180 @@ mod tests {
         assert_eq!(run(&[A, 16], Some(8), None), Truth::Unknown);
         // A code nobody has read is unknown, never false.
         assert_eq!(run(&[A, 1, 13], Some(1), None), Truth::Unknown);
+    }
+
+    #[test]
+    fn real_game_condition_streams_verify_comparisons_and_not() {
+        // Opcode 3 (!=) vs 12 (==): cnv.alliance.yavin_4.dashade.puzzle_chest
+        // nodes 253 and 254 check whether slot 1 holds a tablet.
+        const SLOT_1: u64 = 8_025_452_500_467_187_992;
+        let occupied = [1, 1, SLOT_1, 0, 3, 8, 8];
+        let empty = [1, 1, SLOT_1, 0, 12, 8, 8];
+        assert_eq!(eval_condition(&occupied, &|_| Some(2)), Truth::True);
+        assert_eq!(eval_condition(&empty, &|_| Some(2)), Truth::False);
+        assert_eq!(eval_condition(&occupied, &|_| Some(0)), Truth::False);
+        assert_eq!(eval_condition(&empty, &|_| Some(0)), Truth::True);
+
+        // Opcode 4 (>): cnv.exp.01.ziost.world.battle_of_xeno_district.captain_kurdest
+        // node 142 (count_heating_rigs > 1) vs sibling 143 (count_heating_rigs == 1).
+        const RIGS: u64 = 6_043_230_008_988_336_398;
+        let more_than_one = [
+            1,
+            1,
+            CLASS_REF_SITH_SORCERER,
+            1,
+            11,
+            CLASS_REF_SITH_WARRIOR,
+            9,
+            CLASS_REF_BOUNTY_HUNTER,
+            9,
+            CLASS_REF_SPY,
+            9,
+            RIGS,
+            1,
+            4,
+            8,
+            8,
+            8,
+        ];
+        let exactly_one = [
+            1,
+            1,
+            CLASS_REF_SITH_SORCERER,
+            1,
+            11,
+            CLASS_REF_SITH_WARRIOR,
+            9,
+            CLASS_REF_BOUNTY_HUNTER,
+            9,
+            CLASS_REF_SPY,
+            9,
+            RIGS,
+            1,
+            11,
+            8,
+            8,
+            8,
+        ];
+        let imp_rigs = |count: i64| {
+            move |r: u64| {
+                if r == RIGS {
+                    Some(count)
+                } else {
+                    player_term(r, "sith_warrior", false)
+                }
+            }
+        };
+        assert_eq!(eval_condition(&more_than_one, &imp_rigs(2)), Truth::True);
+        assert_eq!(eval_condition(&more_than_one, &imp_rigs(1)), Truth::False);
+        assert_eq!(eval_condition(&exactly_one, &imp_rigs(1)), Truth::True);
+
+        // Opcode 5 (>=): cnv.alliance.camp.companions.m1_4x nodes 211..=213
+        // check warzone count against descending tiers 15, 10, and 5.
+        const WZ_COUNT: u64 = 8_778_265_714_277_613_839;
+        const TIER_2: u64 = 8_778_265_714_277_613_840;
+        const TIER_3: u64 = 8_778_265_714_277_613_841;
+        const TIER_4: u64 = 8_778_265_714_277_613_842;
+        let tier4 = [1, 1, WZ_COUNT, TIER_4, 5, 8, 8];
+        let tier3 = [1, 1, WZ_COUNT, TIER_3, 5, 8, 8];
+        let tier2 = [1, 1, WZ_COUNT, TIER_2, 5, 8, 8];
+        let wz = |n: i64| {
+            move |r: u64| match r {
+                WZ_COUNT => Some(n),
+                TIER_2 => Some(5),
+                TIER_3 => Some(10),
+                TIER_4 => Some(15),
+                _ => None,
+            }
+        };
+        assert_eq!(eval_condition(&tier4, &wz(15)), Truth::True);
+        assert_eq!(eval_condition(&tier4, &wz(14)), Truth::False);
+        assert_eq!(eval_condition(&tier3, &wz(10)), Truth::True);
+        assert_eq!(eval_condition(&tier2, &wz(4)), Truth::False);
+
+        // Opcode 6 (<) paired with 5 (>=):
+        // cnv.alliance.desperate_defiance.scene_09_rikan_machine nodes 114 and 205.
+        const ANTAGONIZED: u64 = 5_866_933_058_673_443_162;
+        const THRESHOLD: u64 = 5_866_933_058_673_443_163;
+        let at_least = [1, 1, ANTAGONIZED, THRESHOLD, 5, 8, 8];
+        let below = [1, 1, ANTAGONIZED, THRESHOLD, 6, 8, 8];
+        let sahar = |n: i64| {
+            move |r: u64| match r {
+                ANTAGONIZED => Some(n),
+                THRESHOLD => Some(3),
+                _ => None,
+            }
+        };
+        assert_eq!(eval_condition(&at_least, &sahar(3)), Truth::True);
+        assert_eq!(eval_condition(&below, &sahar(3)), Truth::False);
+        assert_eq!(eval_condition(&at_least, &sahar(2)), Truth::False);
+        assert_eq!(eval_condition(&below, &sahar(2)), Truth::True);
+
+        // Opcode 7 (<=) paired with 5 (>=):
+        // cnv.event.bounty_hunting.shared.mission_terminals.bounty_delivery_terminal
+        // nodes 22..=25 check investigation alignment around neutral (100).
+        const ALIGN: u64 = 2_885_743_641_919_750_402;
+        const DARK_2: u64 = 2_885_743_641_919_750_403; // 95
+        const DARK_1: u64 = 2_885_743_641_919_750_404; // 98
+        const LIGHT_1: u64 = 2_885_743_641_919_750_405; // 102
+        const LIGHT_2: u64 = 2_885_743_641_919_750_406; // 105
+        let light2 = [1, 1, ALIGN, LIGHT_2, 5, 8, 8];
+        let light1 = [1, 1, ALIGN, LIGHT_1, 5, 8, 8];
+        let dark2 = [1, 1, ALIGN, DARK_2, 7, 8, 8];
+        let dark1 = [1, 1, ALIGN, DARK_1, 7, 8, 8];
+        let inv = |score: i64| {
+            move |r: u64| match r {
+                ALIGN => Some(score),
+                DARK_2 => Some(95),
+                DARK_1 => Some(98),
+                LIGHT_1 => Some(102),
+                LIGHT_2 => Some(105),
+                _ => None,
+            }
+        };
+        assert_eq!(eval_condition(&dark2, &inv(95)), Truth::True);
+        assert_eq!(eval_condition(&dark2, &inv(96)), Truth::False);
+        assert_eq!(eval_condition(&dark1, &inv(98)), Truth::True);
+        assert_eq!(eval_condition(&dark1, &inv(100)), Truth::False);
+        assert_eq!(eval_condition(&light1, &inv(100)), Truth::False);
+        assert_eq!(eval_condition(&light1, &inv(102)), Truth::True);
+        assert_eq!(eval_condition(&light2, &inv(105)), Truth::True);
+
+        // Opcode 10 (not): qst.alliance.alerts.companions.khem_val.khem_val_return
+        // prerequisite requires mission_4 completed and neither Zash flag set.
+        const ZASH_TRACKER: u64 = 1_596_048_078_733_115_737;
+        const MISSION_4_DONE: u64 = 10_036_949_684_168_097_794;
+        const ZASH_GLOBAL: u64 = 7_710_980_438_575_874_213;
+        let khem_prereq = [ZASH_TRACKER, 10, MISSION_4_DONE, 8, ZASH_GLOBAL, 10, 8];
+        let khem = |z1: i64, m4: i64, z2: i64| {
+            move |r: u64| match r {
+                ZASH_TRACKER => Some(z1),
+                MISSION_4_DONE => Some(m4),
+                ZASH_GLOBAL => Some(z2),
+                _ => None,
+            }
+        };
+        assert_eq!(eval_condition(&khem_prereq, &khem(0, 1, 0)), Truth::True);
+        assert_eq!(eval_condition(&khem_prereq, &khem(1, 1, 0)), Truth::False);
+        assert_eq!(eval_condition(&khem_prereq, &khem(0, 1, 1)), Truth::False);
+        assert_eq!(eval_condition(&khem_prereq, &khem(0, 0, 0)), Truth::False);
+    }
+
+    #[test]
+    fn condition_references_skips_numeric_literal_after_opcode_16() {
+        const VAR: u64 = 0xa9cb_998f_eba9_00cd;
+        const LARGE_LITERAL: u64 = 50_000;
+        let stream = [VAR, 16, LARGE_LITERAL, 5];
+        let refs: Vec<u64> = condition_references(&stream).collect();
+        assert_eq!(refs, vec![VAR]);
+
+        // A condition comparing two literals via opcode 16 does not count as
+        // decided by a quest variable even when the literal exceeds 0xfff.
+        let literal_only = Node {
+            condition: vec![16, LARGE_LITERAL, 16, LARGE_LITERAL, 11],
+            ..Node::default()
+        };
+        assert!(!decided_by_choice(&literal_only, &|_| Some(1)));
     }
 
     #[test]
