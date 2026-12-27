@@ -3328,7 +3328,52 @@ pub fn ragdoll_to_bevy_frame(f: swtor_physics::driver::ragdoll::Frame) -> Transf
     Transform::from_translation(ragdoll_to_bevy_vec(f.translation)).with_rotation(rot)
 }
 
+/// How a defeated body falls as a ragdoll.
+#[derive(Debug, Clone, Copy)]
+pub struct Fall {
+    /// The way the floor under it faces.
+    pub up: Vec3,
+    /// Whether its death animation moves it until it drops.
+    pub acted: bool,
+}
+
+/// A body goes limp once its hips fall this fast (m/s), when they are this
+/// far down (m).
+const DROPS_AT: (f32, f32) = (0.7, 0.2);
+/// The least and the most its death animation moves it, in seconds.
+const ACTS_FOR: (f64, f64) = (0.15, 0.9);
+/// How long its joints still turn as in the animation once it is limp, and
+/// how strongly at first.
+const EASES_FOR: f64 = 0.35;
+const EASES_BY: f32 = 0.45;
+/// How long the difference between the last pose of the animation and that of
+/// the physics, whose joints cannot stretch, takes to go, in seconds.
+const JOINS_IN: f64 = 0.2;
+
+/// Whether a body goes limp `acted` seconds into its death animation, when
+/// its hips are `down` metres lower than they were and fall at `speed` m/s.
+pub fn goes_limp(acted: f64, speed: f32, down: f32) -> bool {
+    let drops = speed > DROPS_AT.0 && down > DROPS_AT.1 && acted >= ACTS_FOR.0;
+    drops || acted >= ACTS_FOR.1
+}
+
+/// A ragdoll that its death animation still moves.
+#[derive(Clone, Copy)]
+struct Acting {
+    since: f64,
+    last: f64,
+    /// How high the hips were at first, and are now.
+    hips: (f32, f32),
+}
+
 struct ActiveRagdoll {
+    /// Set while its death animation moves it.
+    acting: Option<Acting>,
+    /// When its death animation let it go.
+    let_go: Option<f64>,
+    /// How far each part was from its place in the animation then, in the
+    /// world.
+    apart: Vec<(Vec3, Quat)>,
     id: swtor_physics::driver::ragdoll::Id,
     ground_key: u32,
     template: Arc<swtor_physics::driver::ragdoll::Template>,
@@ -3352,6 +3397,10 @@ pub struct DefeatRagdolls {
     pub world: swtor_physics::driver::ragdoll::World,
     templates: HashMap<String, Option<Arc<swtor_physics::driver::ragdoll::Template>>>,
     active: HashMap<EntityId, ActiveRagdoll>,
+    /// Those whose defeat is a ragdoll's fall. Everyone else falls with
+    /// their death animation. [`crate::dismember`] puts a body here that it
+    /// is about to cut.
+    pub falls: HashMap<EntityId, Fall>,
     next_ground_key: u32,
 }
 
@@ -3373,6 +3422,7 @@ impl DefeatRagdolls {
 
     /// Removes an active ragdoll (on revive or despawn) and its ground patch.
     pub fn remove(&mut self, who: EntityId) {
+        self.falls.remove(&who);
         if let Some(active) = self.active.remove(&who) {
             self.world.remove(active.id);
             self.world.remove_ground_patch(active.ground_key);
@@ -3399,10 +3449,66 @@ impl DefeatRagdolls {
     /// Clears every active ragdoll and its ground patch (e.g. on area change),
     /// keeping cached templates.
     pub fn clear(&mut self) {
+        self.falls.clear();
         for (_, active) in self.active.drain() {
             self.world.remove(active.id);
             self.world.remove_ground_patch(active.ground_key);
         }
+    }
+
+    /// The part called `name` of a ragdoll: its number, and the skeleton
+    /// joint its cut is at.
+    pub fn part_named(&self, who: EntityId, name: &str) -> Option<(usize, usize)> {
+        let parts = &self.active.get(&who)?.template.parts;
+        let part = parts.iter().position(|p| p.name == name)?;
+        Some((part, parts[part].node))
+    }
+
+    /// Whether its death animation still moves a ragdoll.
+    pub fn is_acting(&self, who: EntityId) -> bool {
+        self.active.get(&who).is_some_and(|a| a.acting.is_some())
+    }
+
+    /// Whether a part of the ragdoll was cut off.
+    pub fn is_severed(&self, who: EntityId) -> bool {
+        self.active
+            .get(&who)
+            .is_some_and(|a| self.world.severed(a.id) != 0)
+    }
+
+    /// Cuts `part` off a ragdoll and sends it away at `speed` (m/s), turning
+    /// by `spin` (rad/s), both in Bevy's axes. A piece heavier than 5 kg is
+    /// as much slower as it is heavier. False when it cannot be cut.
+    pub fn sever(&mut self, who: EntityId, part: usize, speed: Vec3, spin: Vec3) -> bool {
+        let Some(active) = self.active.get(&who) else {
+            return false;
+        };
+        let parts = &active.template.parts;
+        // The part and all that hangs on it. Parents come first.
+        let mut loose = vec![false; parts.len()];
+        for (i, p) in parts.iter().enumerate() {
+            loose[i] = i == part || p.parent.is_some_and(|up| loose[up]);
+        }
+        let share: f32 = parts
+            .iter()
+            .zip(&loose)
+            .filter_map(|(p, loose)| loose.then_some(p.mass))
+            .sum();
+        let mass = share * active.template.mass;
+        let mut places = Vec::new();
+        if !self.world.places_into(active.id, &mut places) {
+            return false;
+        }
+        let Some(at) = places.get(part) else {
+            return false;
+        };
+        let light = (5.0 / mass.max(0.1)).min(1.0);
+        // The push is on the cut part alone, and its joints pull the rest
+        // along. The turn is that of a ball of 10 cm and the part's mass.
+        let push = bevy_to_ragdoll_vec(speed) * mass * light;
+        let turn = bevy_to_ragdoll_vec(spin) * (0.4 * mass * 0.01) * light;
+        self.world
+            .sever(active.id, part, (push, at.translation, turn), 0.0)
     }
 
     /// Builds or fetches a cached ragdoll template for `skeleton`.
@@ -3500,17 +3606,23 @@ impl DefeatRagdolls {
         self.next_ground_key = self.next_ground_key.wrapping_add(1).max(1);
         let ground_key = self.next_ground_key;
         let floor_phys = bevy_to_ragdoll_vec(body_transform.translation);
-        self.world.add_ground_patch_for(
+        let fall = self.falls.get(&who).copied();
+        let up = fall.map_or(Vec3::Y, |f| f.up);
+        let acted = fall.is_some_and(|f| f.acted);
+        self.world.add_ground_slab(
             ground_key,
-            [floor_phys.x, floor_phys.y],
-            floor_phys.z,
+            floor_phys,
+            bevy_to_ragdoll_vec(up),
             8.0,
             Some(id),
         );
-        let impulse_world = body_transform.rotation * fatal_impulse_local;
-        // Chest is part 2 in SWTOR_PLAN; apply_fatal_impulse falls back to root part 0.
-        self.world
-            .apply_fatal_impulse(id, bevy_to_ragdoll_vec(impulse_world), 2);
+        // A death animation has the blow in it.
+        if !acted {
+            let impulse_world = body_transform.rotation * fatal_impulse_local;
+            // Chest is part 2 in SWTOR_PLAN; apply_fatal_impulse falls back to root part 0.
+            self.world
+                .apply_fatal_impulse(id, bevy_to_ragdoll_vec(impulse_world), 2);
+        }
 
         // Precompute owning ragdoll part and rest offset for every skeleton bone.
         let n_bones = skeleton.skeleton.len();
@@ -3532,6 +3644,23 @@ impl DefeatRagdolls {
                     .parent
                     .and_then(|p| ((p as usize) < n_bones).then_some(p as usize));
             }
+            // The spine and the pelvis hang from root joints of their own,
+            // which are no part. Those go with the pelvis, the first part.
+            let above_a_part = || {
+                template.parts.iter().any(|p| {
+                    let mut at = skeleton.skeleton.get(p.node).and_then(|b| b.parent);
+                    let mut left = n_bones;
+                    while let Some(up) = at.filter(|_| left > 0) {
+                        if up as usize == bone_idx {
+                            return true;
+                        }
+                        at = skeleton.skeleton.get(up as usize).and_then(|b| b.parent);
+                        left -= 1;
+                    }
+                    false
+                })
+            };
+            let found = found.or_else(|| above_a_part().then_some(0));
             bone_owner[bone_idx] = found;
             if let Some(p_idx) = found {
                 let part_node = template.parts[p_idx].node;
@@ -3545,10 +3674,19 @@ impl DefeatRagdolls {
         }
 
         let sim_places = Vec::with_capacity(start_places.len());
+        let hips = start_places.first().map_or(0.0, |p| p.translation.z);
+        let acting = acted.then_some(Acting {
+            since: f64::NAN,
+            last: 0.0,
+            hips: (hips, hips),
+        });
         let targets = start_places;
         self.active.insert(
             who,
             ActiveRagdoll {
+                acting,
+                let_go: None,
+                apart: Vec::new(),
                 id,
                 ground_key,
                 template,
@@ -3567,7 +3705,7 @@ impl DefeatRagdolls {
         &mut self,
         who: EntityId,
         seconds: f64,
-        muscles: swtor_physics::driver::ragdoll::Muscles,
+        mut muscles: swtor_physics::driver::ragdoll::Muscles,
         body_transform: Transform,
         bone_places: &mut [Transform],
     ) -> bool {
@@ -3576,23 +3714,101 @@ impl DefeatRagdolls {
         };
         let body_mat = body_transform.to_matrix();
         let body_inv = body_mat.inverse();
-        if muscles.hold > 0.0 || muscles.tone > 0.0 {
+        if let Some(at) = active.let_go {
+            let left = (1.0 - (seconds - at) / EASES_FOR).max(0.0) as f32;
+            muscles.hold = 0.0;
+            muscles.tone = EASES_BY * left;
+        }
+        if active.acting.is_some() || muscles.hold > 0.0 || muscles.tone > 0.0 {
             active.targets.clear();
             for part in &active.template.parts {
                 let local = bone_places.get(part.node).copied().unwrap_or_default();
                 let world_t = Transform::from_matrix(body_mat * local.to_matrix());
                 active.targets.push(bevy_to_ragdoll_frame(world_t));
             }
+        }
+        if let Some(acting) = &mut active.acting {
+            // Bones that are no part keep the place the animation has them
+            // in, so nothing jumps when physics takes over.
+            let first = acting.since.is_nan();
+            if first {
+                (acting.since, acting.last) = (seconds, seconds);
+            }
+            let hips = active.targets.first().map_or(0.0, |p| p.translation.z);
+            let step = (seconds - acting.last) as f32;
+            let falls = if step > 1e-4 {
+                (acting.hips.1 - hips) / step
+            } else {
+                0.0
+            };
+            let down = acting.hips.0 - hips;
+            (acting.last, acting.hips.1) = (seconds, hips);
+            let acted = seconds - acting.since;
+            self.world.puppet(active.id, &active.targets, seconds);
+            if goes_limp(acted, falls, down) {
+                self.world.let_go(active.id);
+                active.acting = None;
+                active.let_go = Some(seconds);
+            }
+            for (bone, rest) in active.bone_rest_on_part.iter_mut().enumerate() {
+                let Some(part) = active.bone_owner[bone] else {
+                    continue;
+                };
+                // A cut off part is in the hands of physics already.
+                if self.world.cut_off(active.id, part) {
+                    continue;
+                }
+                let on = active.template.parts[part].node;
+                if let (Some(on), Some(own)) = (bone_places.get(on), bone_places.get(bone)) {
+                    *rest = Transform::from_matrix(on.to_matrix().inverse() * own.to_matrix());
+                }
+            }
+        } else if muscles.hold > 0.0 || muscles.tone > 0.0 {
             self.world
                 .drive(active.id, &active.targets, muscles, seconds);
         }
         if !self.world.places_into(active.id, &mut active.sim_places) {
             return false;
         }
+        if active.let_go == Some(seconds) {
+            let world = &self.world;
+            let ends = active.targets.iter().zip(&active.sim_places).enumerate();
+            active.apart = ends
+                .map(|(part, (acted, simulated))| {
+                    if world.cut_off(active.id, part) {
+                        return (Vec3::ZERO, Quat::IDENTITY);
+                    }
+                    let a = ragdoll_to_bevy_frame(*acted);
+                    let b = ragdoll_to_bevy_frame(*simulated);
+                    (
+                        a.translation - b.translation,
+                        a.rotation * b.rotation.inverse(),
+                    )
+                })
+                .collect();
+        }
+        let left = active.let_go.map_or(0.0, |at| {
+            (1.0 - (seconds - at) / JOINS_IN).clamp(0.0, 1.0) as f32
+        });
         // Write simulated part transforms back to body-local Bevy space.
-        for (part, sim_frame) in active.template.parts.iter().zip(&active.sim_places) {
-            if part.node < bone_places.len() {
-                let world_t = ragdoll_to_bevy_frame(*sim_frame);
+        // While the animation moves the body, that is only the cut off parts.
+        let (world, id, acts) = (&self.world, active.id, active.acting.is_some());
+        let simulated = |part: usize| !acts || world.cut_off(id, part);
+        for (index, (part, sim_frame)) in active
+            .template
+            .parts
+            .iter()
+            .zip(&active.sim_places)
+            .enumerate()
+        {
+            if part.node < bone_places.len() && simulated(index) {
+                let mut world_t = ragdoll_to_bevy_frame(*sim_frame);
+                if left > 0.0
+                    && let Some((off, turn)) = active.apart.get(index)
+                {
+                    world_t.translation += *off * left;
+                    world_t.rotation = Quat::IDENTITY.slerp(*turn, left) * world_t.rotation;
+                }
                 bone_places[part.node] = Transform::from_matrix(body_inv * world_t.to_matrix());
             }
         }
@@ -3602,7 +3818,7 @@ impl DefeatRagdolls {
                 continue;
             };
             let part_node = active.template.parts[p_idx].node;
-            if bone_idx == part_node || part_node >= bone_places.len() {
+            if bone_idx == part_node || part_node >= bone_places.len() || !simulated(p_idx) {
                 continue;
             }
             let part_t = bone_places[part_node];

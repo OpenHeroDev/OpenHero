@@ -234,6 +234,13 @@ pub struct GraphicsOptions {
     pub grass_distance: f64,
     /// Lightsaber blades burn marks into walls, floors and characters.
     pub saber_marks: bool,
+    /// A lightsaber's killing blow can cut a part off an enemy.
+    pub dismemberment: bool,
+    pub decapitation: bool,
+    /// A cut enemy starts its death animation before it goes limp.
+    pub animated_deaths: bool,
+    /// In percent of the killing blows.
+    pub dismemberment_rate: f64,
     pub colorblind: String,
     /// The upscaler's name, such as "FSR 1.0".
     pub upscaler: String,
@@ -265,6 +272,10 @@ impl Default for GraphicsOptions {
             grass_quality: "High".to_string(),
             grass_distance: 50.0,
             saber_marks: true,
+            dismemberment: false,
+            decapitation: true,
+            animated_deaths: true,
+            dismemberment_rate: f64::from(input::options::DEFAULT_DISMEMBERMENT_RATE),
             colorblind: "Off".to_string(),
             upscaler: "Off".to_string(),
             upscale_quality: "Quality".to_string(),
@@ -550,6 +561,37 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "A lightsaber blade burns a glowing mark into each wall and floor it touches, and into each character it touches during an attack. The marks disappear after 10 seconds. SWTOR does not have this effect.",
             true,
             g.saber_marks,
+        ),
+        record_bool(
+            "openhero_dismemberment",
+            "Dismemberment",
+            "A lightsaber's killing blow cuts the head, an arm, a leg or the body in two. Dismemberment Rate sets how often. Only ordinary enemies are cut. Bosses, companions and anyone who appears in a conversation or a cutscene stay whole. SWTOR does not have this effect.",
+            false,
+            g.dismemberment,
+        ),
+        record_float(
+            "openhero_dismemberment_rate",
+            "Dismemberment Rate",
+            "Sets how many of a hundred killing blows with a lightsaber cut an enemy, from 1 to 100. It applies only while Dismemberment is on.",
+            f64::from(input::options::DEFAULT_DISMEMBERMENT_RATE),
+            g.dismemberment_rate,
+            f64::from(input::options::DISMEMBERMENT_RATE_MIN),
+            f64::from(input::options::DISMEMBERMENT_RATE_MAX),
+            1.0,
+        ),
+        record_bool(
+            "openhero_decapitation",
+            "Decapitations",
+            "Lets Dismemberment cut off heads. When this is off, the blow cuts an arm, a leg or the body in two instead.",
+            true,
+            g.decapitation,
+        ),
+        record_bool(
+            "openhero_animated_deaths",
+            "Animated Deaths",
+            "An enemy that loses its head or an arm to Dismemberment starts its own death animation, and goes limp as it drops. When this is off, it goes limp at once. An enemy that is cut through a leg or the waist always goes limp at once.",
+            true,
+            g.animated_deaths,
         ),
         record_enum(
             "openhero_colorblind",

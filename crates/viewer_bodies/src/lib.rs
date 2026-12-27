@@ -13,6 +13,7 @@
 
 pub mod action_anim;
 pub mod custom_saber;
+pub mod dismember;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
@@ -48,6 +49,8 @@ impl Plugin for BodiesPlugin {
             .init_resource::<driven::Bolts>()
             .init_resource::<driven::CombatSoundQueue>()
             .init_resource::<held_hits::HeldHits>()
+            .init_resource::<dismember::Kills>()
+            .init_resource::<dismember::Cast>()
             .init_resource::<fx::FxCues>()
             .init_resource::<fx::FxStops>()
             .init_resource::<fx::FxLookStops>()
@@ -67,6 +70,19 @@ impl Plugin for BodiesPlugin {
                     attach_drivers.before(animate_skinned_bodies),
                     animate_skinned_bodies,
                     (saber_blades, stow_weapons, holster_weapons)
+                        .chain()
+                        .after(animate_skinned_bodies),
+                )
+                    .in_set(Stage::Animation),
+            )
+            .add_systems(
+                Update,
+                (
+                    dismember::read_cast,
+                    (dismember::mend, dismember::choose)
+                        .chain()
+                        .before(animate_skinned_bodies),
+                    (dismember::dismember, dismember::cool)
                         .chain()
                         .after(animate_skinned_bodies),
                 )
@@ -7928,7 +7944,7 @@ pub fn animate_skinned_bodies(
                 // transforms from physics::ragdoll::World while dead.
                 if let (Some(id), Some(d)) = (sim.map(|b| b.0), driven.as_deref()) {
                     if let Some(rag_pose) = d.pose.as_ref().and_then(|p| p.ragdoll) {
-                        if !ragdolls.is_active(id) {
+                        if !ragdolls.is_active(id) && ragdolls.falls.contains_key(&id) {
                             let humanoid = !d.sets().creature;
                             ragdolls.spawn_for_defeat(
                                 id,

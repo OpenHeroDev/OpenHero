@@ -22,7 +22,7 @@ option applies at once except Texture Anisotropy, which applies to textures
 loaded after the change. The distances and amounts behind each choice are
 OpenHero's own, because the game's numbers are not known.
 
-The same page has four options that SWTOR does not have:
+The same page has eight options that SWTOR does not have:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
@@ -35,6 +35,28 @@ The same page has four options that SWTOR does not have:
 - **Lightsaber Marks** turns the marks on walls and floors and the cuts on
   characters on or off. It is on by default. Marks and cuts disappear after
   10 seconds.
+- **Dismemberment** lets a killing blow with a lightsaber cut an enemy apart.
+  It is off by default. The blow cuts off the head, an arm, a leg or the upper
+  body, and the wound glows for 3 seconds. Only the
+  swings of a lightsaber in the hand do this. A thrown lightsaber, a Force
+  power and damage over time never do. Only hostile humanoids of weak,
+  standard and strong rank are cut. Players, companions, droids, creatures,
+  elites, champions and bosses stay whole.
+
+  A character that the story needs again also stays whole. That is anyone who
+  has a conversation, appears in a cutscene, shares a name with someone who
+  does, survives combat by script, or has no name. Nobody is cut during a
+  cutscene.
+
+- **Dismemberment Rate** sets how many of a hundred killing blows cut, from 1
+  to 100. The default is 33.
+- **Decapitations** lets Dismemberment cut off heads. It is on by default. When
+  it is off, the blow cuts another part instead.
+- **Animated Deaths** lets an enemy that loses its head or an arm start its own
+  death animation. The enemy goes limp when its hips begin to drop, or after
+  0.9 seconds. It is on by default. When it is off, the enemy goes limp at
+  once. An enemy that is cut through a leg or the waist always goes limp at
+  once.
 
 ## OpenHero's own options screen
 

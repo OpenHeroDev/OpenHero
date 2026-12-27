@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 23] = [
+const IDS: [&str; 27] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -33,6 +33,10 @@ const IDS: [&str; 23] = [
     "openhero_grass_quality",
     "openhero_grass_distance",
     "openhero_saber_marks",
+    "openhero_dismemberment",
+    "openhero_dismemberment_rate",
+    "openhero_decapitation",
+    "openhero_animated_deaths",
     "openhero_colorblind",
     "openhero_upscaler",
     "openhero_upscale_quality",
@@ -113,12 +117,16 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, lightsaber marks, the colour-blind filter and the upscaler
+    // Gamma, lightsaber marks, dismemberment, the colour-blind filter and the upscaler
     // options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
             | "openhero_saber_marks"
+            | "openhero_dismemberment"
+            | "openhero_dismemberment_rate"
+            | "openhero_decapitation"
+            | "openhero_animated_deaths"
             | "openhero_colorblind"
             | "openhero_upscaler"
             | "openhero_upscale_quality"
@@ -207,6 +215,15 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             }
         }
         "openhero_saber_marks" => g.saber_marks = truthy(val),
+        "openhero_dismemberment" => g.dismemberment = truthy(val),
+        "openhero_animated_deaths" => g.animated_deaths = truthy(val),
+        "openhero_decapitation" => g.decapitation = truthy(val),
+        "openhero_dismemberment_rate" => {
+            if let Some(v) = number(val) {
+                g.dismemberment_rate =
+                    (v.round() as u32).clamp(o::DISMEMBERMENT_RATE_MIN, o::DISMEMBERMENT_RATE_MAX);
+            }
+        }
         "openhero_ground_clutter" => g.ground_clutter = truthy(val),
         "openhero_grass_quality" => {
             if let Some(i) = o::index_of(&o::GRASS_QUALITY.map(|(n, _)| n), val) {
@@ -260,6 +277,14 @@ mod tests {
         let mut gp = Gameplay::default();
         apply_play(&mut gp, "openhero_saber_marks", "false");
         assert!(!gp.graphics.saber_marks);
+        apply_play(&mut gp, "openhero_dismemberment", "true");
+        assert!(gp.graphics.dismemberment);
+        apply_play(&mut gp, "openhero_decapitation", "false");
+        assert!(!gp.graphics.decapitation);
+        apply_play(&mut gp, "openhero_animated_deaths", "false");
+        assert!(!gp.graphics.animated_deaths);
+        apply_play(&mut gp, "openhero_dismemberment_rate", "75");
+        assert_eq!(gp.graphics.dismemberment_rate, 75);
         assert_eq!(gp.graphics.preset_name(), "High");
         // Nor are the upscaler options.
         let mut gp = Gameplay::default();

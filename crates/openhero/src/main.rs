@@ -1001,7 +1001,14 @@ fn main() {
             .run_if(not(resource_exists::<Picking>)),
     )
     .add_systems(FixedUpdate, elevators::hold_still.before(step))
-    .add_systems(FixedUpdate, viewer_fx::body_marks::note_strikes.after(step));
+    .add_systems(
+        FixedUpdate,
+        (
+            viewer_fx::body_marks::note_strikes,
+            viewer_bodies::dismember::note_kills,
+        )
+            .after(step),
+    );
     #[cfg(feature = "flash_hud")]
     app.add_plugins(flash::FlashHudPlugin)
         .configure_sets(Update, flash::FlashSet.in_set(Stage::Hud).after(hud))

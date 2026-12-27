@@ -56,6 +56,8 @@ const ANGULAR_DAMPING: f32 = 0.6;
 const ROUNDEST: f32 = 0.25;
 /// A level face's `user_data`: no ragdoll's.
 const LEVEL: u128 = u128::MAX;
+/// Half the thickness of a ground patch, in metres.
+const SLAB_DEPTH: f32 = 2.0;
 /// A ground patch's `user_data` tag (bit 126 set, bit 127 clear).
 const GROUND_PATCH_TAG: u128 = 1 << 126;
 /// An unowned ground patch's `user_data` (collides with every ragdoll).
@@ -102,6 +104,8 @@ const SLOW_FOR_TOGETHER: f32 = 0.5;
 /// floor for ever: Kashyyyk's Czerka defense turrets did, and each one cost
 /// a physics step every frame for as long as its wreck lay there.
 const LIMP_AT_MOST: f32 = 6.0;
+/// The fastest a body turns when its animation lets it go (rad/s).
+const MOST_SPIN: f32 = 12.0;
 
 /// How strongly a ragdoll follows its targets: `hold` pulls each body to
 /// its target in the world, `tone` turns each toward its target about its
@@ -242,6 +246,9 @@ struct Ragdoll {
     /// The parts cut off the body (bit per part): limp, and touching what
     /// they were cut from.
     cut_off: u64,
+    /// Whether an animation moves the body, all but its cut off parts
+    /// ([`World::puppet`]).
+    puppet: bool,
 }
 
 impl Ragdoll {
@@ -309,6 +316,10 @@ impl PhysicsHooks for Touching<'_> {
         }
         let ragdoll = self.0.get((a >> 8) as usize)?.as_ref()?;
         let (a, b) = ((a & 0xff) as usize, (b & 0xff) as usize);
+        // A puppet would throw a part that starts inside it far away.
+        if ragdoll.puppet && ragdoll.cut(a) != ragdoll.cut(b) {
+            return None;
+        }
         (ragdoll.cut(a) != ragdoll.cut(b) || ragdoll.template.touches(a, b))
             .then_some(SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
@@ -555,6 +566,7 @@ impl World {
             joints,
             hung,
             cut_off: 0,
+            puppet: false,
         };
         if slot == self.ragdolls.len() {
             self.ragdolls.push(Some(ragdoll));
@@ -636,6 +648,80 @@ impl World {
         }
     }
 
+    /// Moves the ragdoll as its animation moves, in place of physics: each
+    /// body is at its target (world, by part) at `seconds`. Parts that are
+    /// cut off fall all the same. It lasts until [`World::let_go`].
+    pub fn puppet(&mut self, id: Id, targets: &[Frame], seconds: f64) {
+        let World {
+            physics,
+            ragdolls,
+            scratch,
+            ..
+        } = self;
+        let Some(ragdoll) = ragdolls.get_mut(id.0 as usize).and_then(Option::as_mut) else {
+            return;
+        };
+        joined_into(&ragdoll.template, targets, &mut scratch.joined);
+        let dt = ragdoll.targets_at.map_or(0.0, |was| (seconds - was) as f32);
+        if dt > 1e-4 {
+            for ((moving, old), new) in ragdoll
+                .moving
+                .iter_mut()
+                .zip(&ragdoll.targets)
+                .zip(&scratch.joined)
+            {
+                *moving = (
+                    thrown((new.translation - old.translation) / dt),
+                    turn(old.rotation, new.rotation) / dt,
+                );
+            }
+        }
+        ragdoll.targets.clone_from(&scratch.joined);
+        ragdoll.targets_at = Some(seconds);
+        ragdoll.muscles = Muscles::LIMP;
+        // It gets its speed from the animation when it is let go.
+        ragdoll.launched = true;
+        let first = !std::mem::replace(&mut ragdoll.puppet, true);
+        for (index, &handle) in ragdoll.bodies.iter().enumerate() {
+            if ragdoll.cut(index) {
+                continue;
+            }
+            let Some(body) = physics.bodies.get_mut(handle) else {
+                continue;
+            };
+            if first {
+                body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+            }
+            let to = pose(ragdoll.targets[index]);
+            body.set_position(to, true);
+            body.set_next_kinematic_position(to);
+        }
+    }
+
+    /// Lets a puppet fall, each body as fast as its animation moved it.
+    pub fn let_go(&mut self, id: Id) {
+        let Some(ragdoll) = self
+            .ragdolls
+            .get_mut(id.0 as usize)
+            .and_then(Option::as_mut)
+        else {
+            return;
+        };
+        if !std::mem::take(&mut ragdoll.puppet) {
+            return;
+        }
+        let cut = ragdoll.cut_off;
+        set_loose(&mut self.physics.bodies, ragdoll, |index| {
+            cut & 1 << index == 0
+        });
+        ragdoll.still_for = None;
+        ragdoll.slow_for = 0.0;
+        ragdoll.limp_for = 0.0;
+        for &handle in &ragdoll.bodies {
+            self.physics.wake_up(handle, true);
+        }
+    }
+
     /// Adds a flat horizontal ground patch (two upward-facing triangles) at
     /// height `z` centered on `center_xy` with half-width `half_extent` under
     /// brush key `key`. Used as a local floor probe beneath a defeated actor
@@ -654,29 +740,39 @@ impl World {
         half_extent: f32,
         owner: Option<Id>,
     ) {
+        let [x, y] = center_xy;
+        self.add_ground_slab(key, Vec3::new(x, y, z), Vec3::Z, half_extent, owner);
+    }
+
+    /// Adds a flat ground patch through `at` that faces `up`, owned by
+    /// `owner` as in [`World::add_ground_patch_for`].
+    ///
+    /// The patch is solid below, so a foot that starts a little under the
+    /// floor is pushed back up.
+    pub fn add_ground_slab(
+        &mut self,
+        key: u32,
+        at: Vec3,
+        up: Vec3,
+        half_extent: f32,
+        owner: Option<Id>,
+    ) {
         if self.faces.contains(&key) {
             return;
         }
-        let h = half_extent.max(0.5);
-        let [cx, cy] = center_xy;
-        let a = Vec3::new(cx - h, cy - h, z);
-        let b = Vec3::new(cx + h, cy - h, z);
-        let c = Vec3::new(cx + h, cy + h, z);
-        let d = Vec3::new(cx - h, cy + h, z);
-        let vertices = [a, b, c, d].map(vector).to_vec();
-        let indices = vec![[0, 1, 2], [0, 2, 3]];
-        let flags = TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED;
-        if let Ok(mesh) = ColliderBuilder::trimesh_with_flags(vertices, indices, flags) {
-            let mesh = mesh
-                .friction(FRICTION)
-                .restitution(BOUNCE)
-                .user_data(patch_user_data(owner))
-                .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
-            let handle = self.physics.insert_collider(mesh, None);
-            self.faces.insert(key);
-            self.level_colliders.push(handle);
-            self.ground_patches.insert(key, handle);
-        }
+        let up = up.try_normalize().unwrap_or(Vec3::Z);
+        let half = half_extent.max(0.5);
+        let place = Frame::new(at - up * SLAB_DEPTH, Quat::from_rotation_arc(Vec3::Z, up));
+        let slab = ColliderBuilder::cuboid(half, half, SLAB_DEPTH)
+            .position(pose(place))
+            .friction(FRICTION)
+            .restitution(BOUNCE)
+            .user_data(patch_user_data(owner))
+            .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS);
+        let handle = self.physics.insert_collider(slab, None);
+        self.faces.insert(key);
+        self.level_colliders.push(handle);
+        self.ground_patches.insert(key, handle);
     }
 
     /// Removes a ground patch previously added under `key`, removing its
@@ -780,6 +876,11 @@ impl World {
             }
         }
         ragdoll.cut_off |= loose;
+        if ragdoll.puppet {
+            set_loose(&mut self.physics.bodies, ragdoll, |index| {
+                loose & 1 << index != 0
+            });
+        }
         let Some(body) = self.physics.bodies.get_mut(ragdoll.bodies[part]) else {
             return true;
         };
@@ -1438,6 +1539,22 @@ fn eased(joint: Joint, (parent, child): (Frame, Frame)) -> Joint {
 fn thrown(velocity: Vec3) -> Vec3 {
     let across = velocity.with_z(0.0).clamp_length_max(MAX_THROW.0);
     across.with_z(velocity.z.clamp(-MAX_THROW.1, MAX_THROW.1))
+}
+
+/// Gives a puppet's bodies that `which` picks over to physics, each as fast
+/// as its animation moved it.
+fn set_loose(bodies: &mut RigidBodySet, ragdoll: &Ragdoll, which: impl Fn(usize) -> bool) {
+    for (index, (&handle, &(linear, angular))) in
+        ragdoll.bodies.iter().zip(&ragdoll.moving).enumerate()
+    {
+        if which(index)
+            && let Some(body) = bodies.get_mut(handle)
+        {
+            body.set_body_type(RigidBodyType::Dynamic, true);
+            body.set_linvel(vector(linear), true);
+            body.set_angvel(vector(angular.clamp_length_max(MOST_SPIN)), true);
+        }
+    }
 }
 
 /// Sets the whole body moving as its animation moves it (its centre of
@@ -2202,6 +2319,27 @@ mod tests {
         );
         assert_eq!(world.level_colliders.len(), start_level);
         assert_eq!(world.faces.len(), start_faces);
+    }
+
+    #[test]
+    fn a_sloped_slab_holds_a_ragdoll_on_its_slope() {
+        let template = multi_limb_template();
+        let places: Vec<Frame> = template
+            .parts
+            .iter()
+            .map(|part| Frame::new(part.rest.translation + Vec3::Z * 0.5, part.rest.rotation))
+            .collect();
+        let mut world = World::new();
+        let id = world.spawn(template, &places, Vec3::ZERO, false);
+        let up = Vec3::new(-0.3, 0.0, 1.0).normalize();
+        world.add_ground_slab(1, Vec3::ZERO, up, 8.0, Some(id));
+        for _ in 0..240 {
+            world.step(1.0 / 60.0);
+        }
+        for place in world.places(id).unwrap() {
+            let over = place.translation.dot(up);
+            assert!((-0.1..1.0).contains(&over), "{over} m over the slope");
+        }
     }
 
     #[test]

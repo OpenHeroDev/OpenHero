@@ -82,6 +82,11 @@ pub const GRASS_QUALITY: [(&str, f32); 3] = [("Low", 0.35), ("Medium", 0.65), ("
 /// [`GRASS_QUALITY`]'s default: High.
 pub const DEFAULT_GRASS_QUALITY: usize = 2;
 
+/// How many of a hundred killing blows cut, its range and default.
+pub const DISMEMBERMENT_RATE_MIN: u32 = 1;
+pub const DISMEMBERMENT_RATE_MAX: u32 = 100;
+pub const DEFAULT_DISMEMBERMENT_RATE: u32 = 33;
+
 /// Grass render distance range and default, in metres.
 pub const GRASS_DISTANCE_MIN: u32 = 10;
 pub const GRASS_DISTANCE_MAX: u32 = 150;
@@ -134,6 +139,14 @@ pub struct Graphics {
     /// When true, a lightsaber blade burns glowing marks into the walls and
     /// floors it touches, and the characters it touches in an attack.
     pub saber_marks: bool,
+    /// When true, a lightsaber's killing blow can cut a part off an enemy.
+    pub dismemberment: bool,
+    /// When true, dismemberment can take a head off.
+    pub decapitation: bool,
+    /// When true, a cut enemy starts its death animation before it goes limp.
+    pub animated_deaths: bool,
+    /// How many of a hundred killing blows cut a part off.
+    pub dismemberment_rate: u32,
 }
 
 impl Default for Graphics {
@@ -157,6 +170,10 @@ impl Default for Graphics {
             upscale_sharpness: DEFAULT_UPSCALE_SHARPNESS,
             show_perf_overlay: false,
             saber_marks: true,
+            dismemberment: false,
+            decapitation: true,
+            animated_deaths: true,
+            dismemberment_rate: DEFAULT_DISMEMBERMENT_RATE,
         }
     }
 }
@@ -351,6 +368,12 @@ impl Graphics {
         UPSCALE_QUALITY[self.upscale_quality()].0
     }
 
+    /// How many of a hundred killing blows cut a part off.
+    pub fn dismemberment_rate(self) -> u32 {
+        self.dismemberment_rate
+            .clamp(DISMEMBERMENT_RATE_MIN, DISMEMBERMENT_RATE_MAX)
+    }
+
     /// The share of the window's width and height the 3D world is drawn at
     /// while an upscaler is on.
     pub fn render_scale(self) -> f32 {
@@ -368,7 +391,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -387,6 +410,10 @@ impl Graphics {
             self.upscale_sharpness(),
             u8::from(self.show_perf_overlay),
             u8::from(self.saber_marks),
+            u8::from(self.dismemberment),
+            u8::from(self.decapitation),
+            u8::from(self.animated_deaths),
+            self.dismemberment_rate(),
         )
     }
 
@@ -478,6 +505,17 @@ impl Graphics {
             }
             "show_perf_overlay" => self.show_perf_overlay = on,
             "saber_marks" => self.saber_marks = on,
+            "dismemberment" => self.dismemberment = on,
+            "animated_deaths" => self.animated_deaths = on,
+            "decapitation" => self.decapitation = on,
+            "dismemberment_rate" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.dismemberment_rate =
+                        (v.round() as u32).clamp(DISMEMBERMENT_RATE_MIN, DISMEMBERMENT_RATE_MAX);
+                }
+            }
             _ => return false,
         }
         true
@@ -520,6 +558,10 @@ mod tests {
             upscale_sharpness: 0.25,
             show_perf_overlay: true,
             saber_marks: false,
+            dismemberment: true,
+            decapitation: false,
+            animated_deaths: false,
+            dismemberment_rate: 80,
         };
         let mut back = Graphics::default();
         for line in g.to_text().lines() {
@@ -538,6 +580,10 @@ mod tests {
         assert!(g.read_line("upscaler", "xess"));
         assert!(g.read_line("upscale_quality", "extreme"));
         assert!(g.read_line("upscale_sharpness", "inf"));
+        assert!(g.read_line("dismemberment_rate", "NaN"));
+        assert_eq!(g.dismemberment_rate, DEFAULT_DISMEMBERMENT_RATE);
+        assert!(g.read_line("dismemberment_rate", "900"));
+        assert_eq!(g.dismemberment_rate, DISMEMBERMENT_RATE_MAX);
         assert!(!g.read_line("loadout", "trooper"));
         assert_eq!(g.anti_aliasing, DEFAULT_ANTI_ALIASING);
         assert_eq!(g.gamma, 1.0);

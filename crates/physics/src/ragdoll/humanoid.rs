@@ -377,7 +377,13 @@ pub const SWTOR_PLAN: Plan = Plan {
     parts: &SWTOR_PARTS,
     mass: MASS,
     hips: ("LeftHip", "RightHip"),
-    stand_ins: &[("Head", "Neck"), ("Chest", "Chest1")],
+    // The game's own skeletons call the hands wrists.
+    stand_ins: &[
+        ("Head", "Neck"),
+        ("Chest", "Chest1"),
+        ("LeftHand", "LeftWrist"),
+        ("RightHand", "RightWrist"),
+    ],
 };
 
 #[cfg(test)]
