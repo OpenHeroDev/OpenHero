@@ -65,6 +65,38 @@ pub struct MissionTask {
     pub hydra_on_increment: Option<(String, String)>,
 }
 
+impl MissionTask {
+    fn starts_with(&self, words: &[&str]) -> bool {
+        self.text
+            .as_deref()
+            .and_then(|t| t.split_whitespace().next())
+            .is_some_and(|first| words.iter().any(|w| first.eq_ignore_ascii_case(w)))
+    }
+
+    /// Whether its line asks for someone's defeat ("Defeat the Flesh Raider
+    /// Ravager Chieftain"). The records alone don't tell: such a task lists
+    /// its foe to use as well.
+    pub fn wants_a_fight(&self) -> bool {
+        !self.kills.is_empty()
+            && self.starts_with(&[
+                "Defeat",
+                "Kill",
+                "Slay",
+                "Eliminate",
+                "Destroy",
+                "Assassinate",
+                "Execute",
+            ])
+    }
+
+    /// Whether its line asks for a talk ("Speak to Master Bela Kiwiiks") that
+    /// neither names who with nor waits for a script's event: only the
+    /// conversation, gated on its state, can do it.
+    pub fn wants_a_talk(&self) -> bool {
+        self.hook.is_none() && self.state.is_some() && self.starts_with(&["Speak", "Talk"])
+    }
+}
+
 /// One thing the map marks for a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MapTarget {
@@ -1743,9 +1775,60 @@ impl Missions {
         self.tick(log, self.kills_by_id(id))
     }
 
+    /// The open tasks `encounter`'s defeat counts towards when nobody they
+    /// name is left (`stands`: whether anyone of an encounter is) are done: a
+    /// task can ask for more groups than the area places ("Clear Lord
+    /// Vivicar's Forces in the Hangar" wants 11 of 9).
+    pub fn record_none_left(
+        &self,
+        log: &mut Log,
+        encounter: &str,
+        stands: impl Fn(&str) -> bool,
+    ) -> Vec<Change> {
+        let mut over = vec![];
+        for o in self.kills(encounter) {
+            let quest = self.missions[o.mission].id;
+            let missing = o.count - log.task_count(quest, o.key);
+            if log.step(quest) != Some(o.step) || missing <= 0 {
+                continue;
+            }
+            let left = self
+                .kills_by_name
+                .iter()
+                .any(|(name, tasks)| tasks.contains(o) && stands(name));
+            if !left {
+                // The tick below is the last of them.
+                if missing > 1 {
+                    log.add_task(quest, o.key, missing - 1);
+                }
+                over.push(*o);
+            }
+        }
+        self.tick(log, &over)
+    }
+
     /// A mission's interaction ticks `record` counts towards.
     pub fn record_interact(&self, log: &mut Log, record: &str) -> Vec<Change> {
         self.tick(log, self.talks(record))
+    }
+
+    /// The player has spoken with `record` to the end. As
+    /// [`Self::record_interact`], but a task to defeat them is not done by
+    /// talking: the Ravager Chieftain's "Defeat …" names him to use as well as
+    /// to kill, and the talk before the fight did it.
+    pub fn record_talk(&self, log: &mut Log, record: &str) -> Vec<Change> {
+        let objectives: Vec<Objective> = self
+            .talks(record)
+            .iter()
+            .filter(|o| {
+                !self.missions[o.mission]
+                    .tasks_at(o.step)
+                    .iter()
+                    .any(|t| t.key == o.key && t.wants_a_fight())
+            })
+            .cloned()
+            .collect();
+        self.tick(log, &objectives)
     }
 
     /// The player has started talking to `record`: the "speak to" tasks
@@ -1781,7 +1864,9 @@ impl Missions {
     /// a Speeder to the Gnarls", "Go to the Jedi Temple") does that task.
     /// A task with no line is the mission's own bookkeeping, done by a
     /// conversation or a script (Dark Temptations' confrontation with
-    /// Ranna points at the Matriarch's building), so arriving doesn't.
+    /// Ranna points at the Matriarch's building), so arriving doesn't. Nor
+    /// does it do a "speak to" ([`MissionTask::wants_a_talk`]): Master Bela
+    /// Kiwiiks waits where the player has just fought.
     pub fn record_arrival(&self, log: &mut Log, page: u64) -> Vec<Change> {
         let mut objectives = vec![];
         for (quest, _) in log.iter() {
@@ -1793,6 +1878,7 @@ impl Missions {
                     && t.text.is_some()
                     && t.kills.is_empty()
                     && t.talks.is_empty()
+                    && !t.wants_a_talk()
                     && log.task_count(quest, t.key) < t.count
                 {
                     objectives.push(Objective {
@@ -2147,7 +2233,7 @@ impl Missions {
             };
             for t in self.missions[index].tasks_at(step) {
                 if t.kills.is_empty()
-                    && !t.talks.is_empty()
+                    && (!t.talks.is_empty() || t.wants_a_talk())
                     && !t.holocall
                     && t.state.is_some_and(|s| states.contains(&s))
                     && log.task_count(*quest, t.key) < t.count
@@ -4194,6 +4280,75 @@ mod tests {
         let sent = |t: &str| missions.sends_by_transport(&log, t);
         assert!(sent("tax.korriban.taxi_wilds_poi01_wilds_taxi_pad_emp"));
         assert!(!sent("tax.korriban.taxi_wilds_poi02_field_research_emp"));
+    }
+
+    /// Enemy Force on the installed mission: the Ravager Chieftain talks,
+    /// then he and his ravagers have to be defeated, and Master Bela Kiwiiks
+    /// spoken to on the spot.
+    #[test]
+    fn talking_to_the_ravager_chieftain_does_not_defeat_him() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        let missions = Missions::load(&install, &catalog, "en-us");
+        let force = missions
+            .find("qst.location.tython.class.jedi_knight.enemy_force")
+            .expect("enemy_force");
+        let chieftain = "enc.location.tython.class.jedi_knight.enemy_force.flesh_raider_leader";
+        let ravagers = format!("{chieftain}_ravagers");
+        let mut log = Log::default();
+        log.take(force.id);
+        log.set_step(force.id, 4);
+        assert!(missions.record_talk(&mut log, chieftain).is_empty());
+        missions.record_kill(&mut log, &ravagers);
+        assert_eq!(log.step(force.id), Some(4));
+        missions.record_kill(&mut log, chieftain);
+        assert_eq!(log.step(force.id), Some(5));
+        // A hangar with fewer groups than its task asks for.
+        let party = missions
+            .iter()
+            .find(|m| {
+                m.name.ends_with(".welcome_party") && m.tasks_at(2).iter().any(|t| t.count == 11)
+            })
+            .expect("welcome_party");
+        let group = missions
+            .kills_by_name
+            .iter()
+            .find(|(name, tasks)| {
+                name.starts_with("enc.")
+                    && tasks
+                        .iter()
+                        .any(|o| missions.missions[o.mission].id == party.id && o.count == 11)
+            })
+            .map(|(name, _)| name.clone())
+            .expect("the hangar's groups");
+        let mut hangar = Log::default();
+        hangar.take(party.id);
+        hangar.set_step(party.id, 2);
+        missions.record_kill(&mut hangar, &group);
+        assert!(
+            missions
+                .record_none_left(&mut hangar, &group, |_| true)
+                .is_empty()
+        );
+        assert_eq!(hangar.step(party.id), Some(2));
+        missions.record_none_left(&mut hangar, &group, |_| false);
+        assert_ne!(hangar.step(party.id), Some(2));
+        // Standing at the shrine is not the talk; her conversation is.
+        let task = &force.tasks_at(5)[0];
+        let page = task.map_page.expect("page");
+        assert!(missions.record_arrival(&mut log, page).is_empty());
+        let tested = [(force.id, vec![task.state.expect("state")])];
+        missions.record_conversation(&mut log, &tested);
+        assert_eq!(log.step(force.id), Some(6));
+        // The step before is a place to arrive at.
+        let shrine = &force.tasks_at(2)[0];
+        log.set_step(force.id, 2);
+        missions.record_arrival(&mut log, shrine.map_page.expect("page"));
+        assert_eq!(log.step(force.id), Some(3));
     }
 
     /// The Tech Cache's choice on the installed mission: sabotaging it takes
