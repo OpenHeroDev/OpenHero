@@ -15,7 +15,7 @@
 
 use crate::finish::FINISHES;
 
-/// How far a hilt may be scaled from its parts' own size.
+/// How far a hilt may be scaled. At 1 it is as long as the equipped saber's.
 pub const SIZES: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 /// No hilt needs more parts than this.
 const MAX_PIECES: usize = 16;

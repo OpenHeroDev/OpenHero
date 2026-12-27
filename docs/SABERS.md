@@ -73,7 +73,15 @@ SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber
 ## What the equipped saber still decides
 
 Only the hilt's look changes. The equipped saber keeps its numbers, its
-sounds, its blade's colour and effects, and where it is stowed. The blade
+sounds, its blade's colour and effects, and where it is stowed.
+
+The built hilt is made as long as the equipped saber's own, so it sits in the
+hand and on the belt as that one does. The parts are the size of a real hilt,
+and the game's hilts are longer and thicker. A hilt is made at most 1.6 times
+as large as its parts, and never smaller than they are. A hilt of few or short
+parts can therefore be shorter than the equipped saber's.
+
+The blade
 leaves the built hilt from the same point as the game's own hilt, so the hand
 stays the same distance below it. A hilt too short for that moves down until
 the hand is on it. A double-bladed hilt is centred between the game's two
@@ -101,7 +109,8 @@ part bane_emitter black brass
 Parts are listed from the hilt's lower end up. After each part's name come the
 materials of its main area and of its accents. `turned` at the end of a line
 turns the part over, for the lower half of a double-bladed hilt.
-`hand offhand` starts a second hilt. `size` (0.5 to 2) scales the hilt.
+`hand offhand` starts a second hilt. `size` (0.5 to 2) scales the hilt
+from the length of the equipped saber's own.
 
 The materials are `steel`, `silver`, `gunmetal`, `black`, `brass`, `gold`,
 `copper`, `red`, `blue`, `leather`, `rubber` and `ivory`

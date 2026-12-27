@@ -1,6 +1,7 @@
 //! Draws the lightsaber a player built in place of the one they have
-//! equipped. The equipped saber still decides everything else: its blade's
-//! colour and effects, its sounds, its numbers and where it is stowed.
+//! equipped. The equipped saber still decides everything else: how long the
+//! hilt is, its blade's colour and effects, its sounds, its numbers and where
+//! it is stowed.
 
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +28,12 @@ pub fn set_player_hilt_filter(filter: PlayerHiltFilter) {
         *slot = Some(filter);
     }
 }
+
+/// How far a hilt is scaled from its parts' own size to be as long as the
+/// equipped saber's. The parts are the size of a real hilt, and the game's
+/// hilts are longer and thicker: most are 32 to 49 cm, against 23 to 41 cm.
+/// Beyond this a hilt of short parts would be too thick for the hand.
+const SCALES: std::ops::RangeInclusive<f32> = 1.0..=1.6;
 
 /// How much of a hilt must reach past the hand at each end, in metres.
 const GRIP: f32 = 0.04;
@@ -128,6 +135,40 @@ fn fit(layout: &saber_parts::hilt::Layout, blades: &[Transform]) -> Result<Fit, 
     })
 }
 
+/// How long a weapon's own hilt is: from its blade's start to its lower end,
+/// or between its two blades. `None` when it cannot be told.
+fn own_length(part: &OutfitPart, blades: &[Transform], meshes: &Assets<Mesh>) -> Option<f32> {
+    let up = blades.first()?.rotation * Vec3::Y;
+    let top = blades[0].translation.dot(up);
+    let low = match blades {
+        [_] => part
+            .pieces
+            .iter()
+            .filter_map(|p| Some((p.transform, meshes.get(p.mesh.as_ref()?)?)))
+            .filter_map(|(at, mesh)| {
+                let points = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+                points
+                    .iter()
+                    .map(|p| (at * Vec3::from_array(*p)).dot(up))
+                    .reduce(f32::min)
+            })
+            .reduce(f32::min)?,
+        _ => blades[1].translation.dot(up),
+    };
+    Some(top - low).filter(|long| *long > 0.0)
+}
+
+/// `hilt` in the size that makes it as long as the equipped weapon's own. Its
+/// own size is on top of that.
+fn sized(hilt: &Hilt, own: Option<f32>, catalog: &Catalog) -> Result<Hilt, String> {
+    let mut hilt = hilt.clone();
+    let long = catalog.layout(&hilt)?.length / hilt.size;
+    if let Some(own) = own {
+        hilt.size *= (own / long).clamp(*SCALES.start(), *SCALES.end());
+    }
+    Ok(hilt)
+}
+
 /// Puts `hilt` in place of a lightsaber's own model. On an error `part` is
 /// as it was.
 pub fn refit(
@@ -138,13 +179,14 @@ pub fn refit(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Result<(), String> {
-    let layout = catalog.layout(hilt)?;
     let anchors: Vec<Transform> = part
         .pieces
         .iter()
         .filter(|p| p.weapon_fx.is_some())
         .map(|p| p.transform)
         .collect();
+    let hilt = &sized(hilt, own_length(part, &anchors, meshes), catalog)?;
+    let layout = catalog.layout(hilt)?;
     let fit = fit(&layout, &anchors)?;
     let mut pieces = hilt_pieces(hilt, &layout, fit.hilt, catalog, meshes, materials, images)?;
 
@@ -554,5 +596,77 @@ mod tests {
         near(at("fx_saber_02"), Vec3::Y * -half);
         near(at("fx_clash_02"), Vec3::Y * -(half + 1.0));
         near(at("other"), Vec3::ZERO);
+    }
+
+    /// Real sabers from the install, fitted with a bundled hilt by the code
+    /// the game runs: the hilt reaches as far as the saber's own at both ends,
+    /// or as far as its parts may be scaled.
+    #[test]
+    fn built_hilts_reach_as_far_as_the_installs_own_sabers() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open the install");
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/saber-parts");
+        let catalog = Catalog::read([folder]);
+        let mut library = viewer::materials::Library::default();
+        let mut assets = (Assets::default(), Assets::default(), Assets::default());
+        for (model, double) in [
+            ("saber_high36_a01_v01", false),
+            ("saber_low01_a01_v01", false),
+            ("saber_jedilow01_a01_v01", false),
+            ("dualsaber_high36_a02_v02", true),
+            ("dualsaber_gs03_a01_v02", true),
+        ] {
+            let path = format!("/resources/art/dynamic/weapon/model/{model}.gr2");
+            let fx = Some(("all_lightsaber_dynamic", Some("RED"), "red"));
+            let mut part = crate::weapon_assets(
+                &install,
+                &path,
+                "mainhand",
+                fx,
+                &mut library,
+                &mut assets.0,
+                &mut assets.1,
+                &mut assets.2,
+            )
+            .expect(model);
+            let places = |part: &OutfitPart| -> Vec<Transform> {
+                let blades = part.pieces.iter().filter(|p| p.weapon_fx.is_some());
+                blades.map(|p| p.transform).collect()
+            };
+            let before = places(&part);
+            let own = own_length(&part, &before, &assets.0).expect("its length");
+            let hilt = if double {
+                Hilt::double("wraith_emitter", "sentinel_shroud", None)
+            } else {
+                Hilt::single("vanguard_emitter", "rook_shroud", "fusion_pommel")
+            };
+            refit(
+                &mut part,
+                &hilt,
+                &catalog,
+                &mut assets.0,
+                &mut assets.1,
+                &mut assets.2,
+            )
+            .expect(model);
+            let after = places(&part);
+            let now = own_length(&part, &after, &assets.0).expect("its length");
+            println!("{model}: its own hilt {own:.3} m, the built one {now:.3} m");
+            // Short parts reach only as far as they may be scaled.
+            let most = catalog.layout(&hilt).unwrap().length * SCALES.end();
+            let short = (own - most).max(0.0);
+            assert!(
+                (own - short - now).abs() < 0.006,
+                "{model}: {own} m, now {now} m"
+            );
+            for (a, b) in before.iter().zip(&after) {
+                assert!(
+                    a.translation.distance(b.translation) < short + 0.006,
+                    "{model}"
+                );
+            }
+        }
     }
 }
