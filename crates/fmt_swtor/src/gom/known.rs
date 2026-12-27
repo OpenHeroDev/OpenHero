@@ -2731,6 +2731,9 @@ pub const CHR_FACTION_OPPOSING_FACTIONS: u64 = 0x4000_000b_93ae_bf77;
 pub const CHR_FACTION_DEFENDED_FACTIONS: u64 = 0x4000_0009_6d06_6cda;
 pub const CHR_FACTION_DEAL_REAL_DAMAGE_TO_NPCS: u64 = 0x4000_0009_930c_01b7;
 pub const CHR_SPEC_MELEE_DISTANCE: u64 = 0x4000_000a_1082_3b5c;
+/// The packages an NPC record names for itself (`npcAbilityPackages`, a list
+/// of `apn.*` ids), beside the one its class package names.
+pub const NPC_ABILITY_PACKAGES: u64 = 0x4000_004e_c802_b2a8;
 pub const CHR_ABILITY_PACKAGE: u64 = 0x4000_000a_1d72_ea3a;
 pub const ABL_PACKAGE_ABILITIES_LIST: u64 = 0x4000_0009_f478_7f5b;
 pub const SPN_ENCOUNTER_SPAWNER_IDS_TO_FQNS: u64 = 0x4000_0003_d9a5_2ab9;
@@ -4540,6 +4543,8 @@ pub struct Npc {
     pub faction: Option<i64>,
     pub class_package: Option<u64>,
     pub ability_package: Option<u64>,
+    /// Its own ability packages (`npcAbilityPackages`).
+    pub ability_packages: Vec<u64>,
     pub movement_package: Option<String>,
     pub wander_package: Option<String>,
     pub aggro_package: Option<String>,
@@ -4575,6 +4580,9 @@ impl Npc {
                 (NPC_FACTION, v) => npc.faction = int_value(v),
                 (NPC_CLASS_PACKAGE, v) => npc.class_package = ref_id(v),
                 (CHR_ABILITY_PACKAGE, v) => npc.ability_package = ref_id(v),
+                (NPC_ABILITY_PACKAGES, Value::List(items)) => {
+                    npc.ability_packages = items.iter().filter_map(ref_id).collect();
+                }
                 (NPC_MOVEMENT_PACKAGE, Value::Str(s)) => npc.movement_package = Some(s.clone()),
                 (NPC_WANDER_PACKAGE, Value::Str(s)) => npc.wander_package = Some(s.clone()),
                 (NPC_AGGRO_PACKAGE, Value::Str(s)) => npc.aggro_package = Some(s.clone()),

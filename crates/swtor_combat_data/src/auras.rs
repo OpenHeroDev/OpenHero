@@ -236,6 +236,22 @@ fn condition_expr(
     Expr::Const(holds(c, known))
 }
 
+/// An `IfHealth` condition as the sim's check, about the caster or `target`.
+fn health_check(c: &effect::Condition, target: Whom) -> Option<Check> {
+    if c.kind != effect::COND_IF_HEALTH {
+        return None;
+    }
+    Some(Check::Health {
+        who: match c.actor {
+            Some(effect::ACTOR_CASTER) => Whom::Source,
+            _ => target,
+        },
+        cmp: c.comparison.unwrap_or(2).clamp(0, 255) as u8,
+        per_mille: c.per_mille?,
+        negated: c.negated,
+    })
+}
+
 /// Evaluates a sub-effect's postfix logic over its conditions' values, as
 /// `effect_program::passes` does: no logic list joins every condition with
 /// AND; a key the map does not hold counts as passing; operands left over
@@ -291,7 +307,14 @@ pub fn gates_with(
         let values: Vec<Expr> = s
             .checks
             .iter()
-            .map(|c| condition_expr(c, known, &previous, ability))
+            .map(|c| {
+                // A record's own gate can ask for health (`IfHealth`), which
+                // the sim judges as the record starts.
+                match health_check(c, Whom::Wearer) {
+                    Some(check) if s.actions.is_empty() => Expr::Runtime(check),
+                    _ => condition_expr(c, known, &previous, ability),
+                }
+            })
             .collect();
         let gate = evaluate_logic(s, &values);
         previous = gate.clone();
@@ -1003,8 +1026,8 @@ impl Build<'_> {
                 None => return Expr::Const(false),
             },
             COND_IF_CHARGES if !c.negated => Check::Charges(c.count.unwrap_or(1).max(0) as u32),
-            COND_IF_HEALTH if !c.negated => match c.per_mille {
-                Some(per_mille) => Check::HealthUnder { who, per_mille },
+            COND_IF_HEALTH => match health_check(c, who) {
+                Some(check) => check,
                 None => return Expr::Const(false),
             },
             // HasSpecifiedResourceAmount: Focus, Force or energy.
@@ -1259,6 +1282,32 @@ impl Build<'_> {
                 known::ACTION_HEAL => {
                     if let Some(p) = action.float(known::PARAM_MULTIPLIER).filter(|p| *p > 0.0) {
                         out.push((to, Deed::Heal(per_mille(p))));
+                    }
+                }
+                // ExecuteHydraHook: the scripts of the effects already on the
+                // target (3) are not looked up.
+                effect::ACTION_EXECUTE_HYDRA_HOOK => {
+                    let owner = action
+                        .int(effect::P_HOOK_OWNER)
+                        .unwrap_or(effect::HOOK_ON_SCRIPT);
+                    let event = action
+                        .strings
+                        .iter()
+                        .find(|(k, _)| *k == effect::P_HOOK_EVENT)
+                        .map(|(_, event)| event.trim())
+                        .unwrap_or("");
+                    let on_target = owner == effect::HOOK_ON_TARGET;
+                    if !event.is_empty()
+                        && (on_target || owner == effect::HOOK_ON_SCRIPT && s.hydra.is_some())
+                    {
+                        out.push((
+                            to,
+                            Deed::Hook {
+                                script: s.hydra,
+                                event: event.to_string(),
+                                on_target,
+                            },
+                        ));
                     }
                 }
                 // Cooldown: a named ability's cooldown starts (`TimerSpec`,
@@ -2124,6 +2173,7 @@ pub fn passives(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Ve
         caster,
         passive: true,
     };
+    let player = matches!(caster.attacker, crate::combat::Attacker::Player);
     let records = &a.effect_records;
     let mut called = BTreeSet::new();
     for (_, _, r) in records {
@@ -2151,6 +2201,11 @@ pub fn passives(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Ve
         if r.lasts() || !gate_with(r, &a.known_abilities, Some(a)) {
             continue;
         }
+        // A player's passives go on once, as the kit is built, which is no
+        // time to judge their health. An enemy's are tried as it is struck.
+        if player && gate_sub(r).is_some_and(|s| s.conditions.contains(&effect::COND_IF_HEALTH)) {
+            continue;
+        }
         for (s, ok) in r
             .subs
             .iter()
@@ -2176,6 +2231,12 @@ pub fn passives(a: &Ability, tables: &Tables, keys: &Keys, caster: Caster) -> Ve
             || !def.meta.is_empty()
             || def.speed.is_some()
             || def.immune != sim::aura::Immunity::default()
+            // An enemy's may only mark it for its other passives and its
+            // attackers' effects, or keep some effects off.
+            || !player
+                && (!def.tags.is_empty()
+                    || !def.immune_tags.is_empty()
+                    || !def.conditional.is_empty())
         {
             out.push(def);
         }
@@ -2611,6 +2672,28 @@ mod tests {
             bonus_damage: 0.0,
             weapon: None,
         }
+    }
+
+    #[test]
+    fn a_records_own_gate_can_ask_for_health() {
+        let gate = sub(
+            vec![Condition {
+                kind: effect::COND_IF_HEALTH,
+                per_mille: Some(300),
+                comparison: Some(5),
+                ..Condition::default()
+            }],
+            vec![],
+        );
+        assert_eq!(
+            gates(&[gate], &BTreeSet::new()),
+            vec![Gate::When(Check::Health {
+                who: Whom::Wearer,
+                cmp: 5,
+                per_mille: 300,
+                negated: false,
+            })]
+        );
     }
 
     #[test]

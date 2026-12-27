@@ -207,9 +207,24 @@ impl World {
             }
             Check::Charges(n) => aura.is_some_and(|a| self.charges_of(a) == *n),
             Check::TickNumber(n) => aura.is_some_and(|a| self.ticks_of(a) == *n),
-            Check::HealthUnder { who, per_mille } => whom(self, *who)
+            Check::Health {
+                who,
+                cmp,
+                per_mille,
+                negated,
+            } => whom(self, *who)
                 .and_then(|w| self.unit(w))
-                .is_some_and(|u| u.hp * 1_000 < u.max_hp * i64::from(*per_mille)),
+                .is_some_and(|u| {
+                    let (has, limit) = (u.hp * 1_000, u.max_hp * i64::from(*per_mille));
+                    let holds = match cmp {
+                        3 => has > limit,
+                        4 => has == limit,
+                        5 => has <= limit,
+                        6 => has >= limit,
+                        _ => has < limit,
+                    };
+                    holds != *negated
+                }),
             Check::Enemy(enemy) => {
                 let other = ctx.other.unwrap_or(source);
                 match (self.unit(wearer), self.unit(other)) {
@@ -403,6 +418,14 @@ impl World {
 
     fn perform_on(&mut self, a: &Aura, r: &Reaction, ctx: Ctx, to: EntityId) {
         for d in &r.deeds {
+            // The blow that kills is still damage taken, but the dead start
+            // nothing new: only what waits for the death itself does.
+            if matches!(d, Deed::Hook { .. } | Deed::Execute(_))
+                && !matches!(r.on, On::PreDeath | On::Removed)
+                && !self.unit(a.source).is_some_and(|u| u.alive())
+            {
+                continue;
+            }
             if let Deed::When { checks, then } = d {
                 let holds = checks
                     .iter()
@@ -540,7 +563,26 @@ impl World {
                         });
                     }
                 }
-                Deed::Execute(ability) => self.execute(a.source, to, *ability),
+                Deed::Execute(ability) => {
+                    // An attack goes at the other side of what happened, or
+                    // at whom its user fights, never at the user.
+                    let attack = self
+                        .ability(*ability)
+                        .is_some_and(|d| d.target_rule == TargetRule::Enemy);
+                    let to = if attack && to == a.source {
+                        let foe = ctx
+                            .other
+                            .filter(|o| *o != a.source)
+                            .or_else(|| self.unit(a.source).and_then(|u| u.target));
+                        match foe {
+                            Some(foe) => foe,
+                            None => continue,
+                        }
+                    } else {
+                        to
+                    };
+                    self.execute(a.source, to, *ability);
+                }
                 Deed::StartCooldown { ability, ms, paced } => {
                     let now = self.now;
                     if let Some(idx) = self.ability_idx_mut(*ability)
@@ -607,6 +649,17 @@ impl World {
                         self.remove_aura(to, id);
                     }
                 }
+                Deed::Hook {
+                    script,
+                    event,
+                    on_target,
+                } => self.events.push(Event::Hook {
+                    by: a.source,
+                    on: to,
+                    script: *script,
+                    event: event.clone(),
+                    on_target: *on_target,
+                }),
                 Deed::BreakCrowdControl => {
                     let now = self.now;
                     if let Some(u) = self.unit_mut(to) {

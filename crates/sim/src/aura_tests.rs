@@ -2289,3 +2289,91 @@ fn if_charges_matches_its_exact_count() {
     assert!(!has(&w, "t.low"));
     assert!(has(&w, "t.high"));
 }
+
+// An enemy's passives.
+
+/// A passive that asks for a script's event at half health, and one that
+/// raises its health.
+fn boss_passives() -> std::sync::Arc<[AuraDef]> {
+    let mut phase = AuraDef::new(ability("t.phase"), PERMANENT);
+    phase.hidden = true;
+    phase.reactions = vec![reaction(
+        On::DamageTaken,
+        vec![Check::Health {
+            who: Whom::Wearer,
+            cmp: 5,
+            per_mille: 500,
+            negated: false,
+        }],
+        Whom::Wearer,
+        vec![
+            Deed::Hook {
+                script: Some(7),
+                event: "phase_two".into(),
+                on_target: false,
+            },
+            Deed::RemoveSelf,
+        ],
+    )];
+    let mut tough = AuraDef::new(ability("t.tough"), PERMANENT);
+    tough.stats = vec![(Stat::MaxHealth, 100)];
+    vec![phase, tough].into()
+}
+
+fn hooks(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Hook { event, script: Some(7), .. } if event == "phase_two"))
+        .count()
+}
+
+#[test]
+fn an_enemys_passives_go_on_when_struck_and_run_its_script_at_half_health() {
+    let mut w = world(vec![strike("t.hit", 30_000, vec![])]);
+    w.unit_mut(FOE).unwrap().passives = boss_passives();
+    assert_eq!(w.auras_on(FOE).count(), 0);
+    let first = use_(&mut w, ME, "t.hit");
+    assert_eq!(w.auras_on(FOE).count(), 2);
+    assert_eq!(w.unit(FOE).unwrap().max_hp, 110_000);
+    assert_eq!(hp(&w, FOE), 80_000);
+    assert_eq!(hooks(&first), 0);
+    // 50,000 of 110,000 is under half, and it happens once.
+    assert_eq!(hooks(&use_(&mut w, ME, "t.hit")), 1);
+    assert_eq!(hooks(&use_(&mut w, ME, "t.hit")), 0);
+    // The next fight starts over.
+    w.settle(FOE);
+    assert_eq!(w.auras_on(FOE).count(), 0);
+    assert_eq!(w.unit(FOE).unwrap().max_hp, 100_000);
+    w.unit_mut(FOE).unwrap().hp = 60_000;
+    assert_eq!(hooks(&use_(&mut w, ME, "t.hit")), 1);
+}
+
+#[test]
+fn a_killing_blow_starts_no_phase_and_a_respawn_brings_the_passives_back() {
+    let mut w = world(vec![strike("t.kill", 200_000, vec![])]);
+    w.unit_mut(FOE).unwrap().passives = boss_passives();
+    assert_eq!(hooks(&use_(&mut w, ME, "t.kill")), 0);
+    assert!(!w.unit(FOE).unwrap().alive());
+    w.reset_unit_for_respawn(FOE);
+    assert_eq!(w.unit(FOE).unwrap().max_hp, 100_000);
+    w.rouse(FOE);
+    assert_eq!(w.auras_on(FOE).count(), 2);
+}
+
+#[test]
+fn an_attack_an_enemys_passive_sets_off_strikes_its_foe() {
+    let mut burst = strike("t.burst", 10_000, vec![]);
+    burst.target_rule = TargetRule::Enemy;
+    let mut w = world(vec![strike("t.hit", 1_000, vec![]), burst]);
+    let mut p = AuraDef::new(ability("t.answer"), PERMANENT);
+    p.reactions = vec![reaction(
+        On::DamageTaken,
+        vec![],
+        Whom::Wearer,
+        vec![Deed::Execute(ability("t.burst"))],
+    )];
+    w.unit_mut(FOE).unwrap().passives = vec![p].into();
+    use_(&mut w, ME, "t.hit");
+    assert_eq!(hp(&w, FOE), 99_000);
+    assert_eq!(hp(&w, ME), 90_000);
+}

@@ -724,6 +724,11 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             }
             return;
         }
+        // The fight is over: its passives start fresh at the next one. One
+        // on its way home keeps them until it has left combat or arrived.
+        if !w.units[idx].in_combat {
+            w.settle(id);
+        }
         if dist2(position, home) > 100 * 100 {
             if was_engaged
                 || w.units[idx]
@@ -745,8 +750,11 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                     max_hp,
                 });
             }
+            if was_engaged {
+                w.settle(id);
+            }
             let u = &mut w.units[idx];
-            u.hp = max_hp;
+            u.hp = u.max_hp;
             u.evading = false;
             if let Some(b) = &mut u.brain {
                 b.pull_anchor = None;
@@ -793,7 +801,8 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             (res, returned)
         };
         if returned_home {
-            w.units[idx].hp = max_hp;
+            w.settle(id);
+            w.units[idx].hp = w.units[idx].max_hp;
             w.events.push(crate::Event::ReturnedHome {
                 who: id,
                 hp,

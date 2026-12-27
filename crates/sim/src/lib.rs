@@ -879,6 +879,12 @@ pub struct Unit {
     /// `None` falls back to the old flat rule: +20% ranged defense and no
     /// cast pushback in cover.
     pub cover_aura: Option<aura::AuraDef>,
+    /// What an enemy's passive abilities keep on it while it fights. They go
+    /// on when it is first struck or enters combat ([`World::rouse`]), so a
+    /// crowd standing about carries none.
+    pub passives: std::sync::Arc<[aura::AuraDef]>,
+    /// Which of [`Unit::passives`] have gone on, a bit each.
+    pub passives_on: u64,
     /// A knockdown holds the unit prone until this time.
     pub knocked_down_until: Ms,
     /// A leap under way. The unit does not move by itself until it lands.
@@ -1038,6 +1044,8 @@ impl Unit {
             airborne: false,
             level: 0,
             cover_aura: None,
+            passives: std::sync::Arc::from([]),
+            passives_on: 0,
             knocked_down_until: 0,
             leaping: None,
             brain: None,
@@ -1254,6 +1262,16 @@ pub enum Event {
         ability: AbilityId,
         amount: Centi,
         critical: bool,
+    },
+    /// An effect asks for a Hydra script's event (`ExecuteHydraHook`).
+    Hook {
+        by: EntityId,
+        on: EntityId,
+        /// The script's record id, when the effect names one.
+        script: Option<u64>,
+        event: String,
+        /// The event may be `on`'s own script's.
+        on_target: bool,
     },
     /// A weapon attack that did not land, and how the target avoided it.
     Defended {
@@ -2282,6 +2300,7 @@ impl World {
                     });
                 }
             }
+            self.rouse(who);
             self.react(who, aura::On::EnterCombat, reaction::Ctx::default());
         }
         engaged.clear();
@@ -2680,6 +2699,7 @@ impl World {
         if !self.unit(inst.target).is_some_and(|u| u.alive()) {
             return;
         }
+        self.rouse(inst.target);
         let strike = Strike {
             attack: inst.attack,
             damage_type: inst.damage_type,
@@ -2867,6 +2887,9 @@ impl World {
         let still_has_auras = self.auras.iter().any(|a| a.target == who);
         if let Some(u) = self.unit_mut(who) {
             u.has_active_auras = still_has_auras;
+            if !temporary_only {
+                u.passives_on = 0;
+            }
             u.target = None;
             u.taunted_by = None;
             u.caster.activating = None;
@@ -2885,6 +2908,61 @@ impl World {
                 b.cached_los_blocked = false;
                 b.cached_flank_deg = None;
             }
+        }
+    }
+
+    /// Puts on `who` the passives that are not on it yet: at the start of a
+    /// fight, and again at the next one for any whose conditions failed.
+    pub fn rouse(&mut self, who: EntityId) {
+        let Some(u) = self.unit(who) else { return };
+        let all = match u.passives.len() {
+            0 => return,
+            n if n >= 64 => u64::MAX,
+            n => (1 << n) - 1,
+        };
+        if u.passives_on == all || !u.alive() {
+            return;
+        }
+        let (passives, on) = (u.passives.clone(), u.passives_on);
+        for (i, def) in passives.iter().take(64).enumerate() {
+            if on & (1 << i) != 0 {
+                continue;
+            }
+            self.apply_aura(who, who, def);
+            if self.auras_on(who).any(|a| a.def.id == def.id)
+                && let Some(u) = self.unit_mut(who)
+            {
+                u.passives_on |= 1 << i;
+            }
+        }
+    }
+
+    /// Takes `who`'s passives off, with what they counted, so its next fight
+    /// starts them fresh.
+    pub fn settle(&mut self, who: EntityId) {
+        let Some(u) = self.unit_mut(who).filter(|u| u.passives_on != 0) else {
+            return;
+        };
+        u.passives_on = 0;
+        let passives = u.passives.clone();
+        let mut health = 0;
+        self.auras.retain(|a| {
+            let mine = a.target == who
+                && a.source == who
+                && a.def.permanent()
+                && passives.iter().any(|p| p.id == a.def.id);
+            if mine {
+                health += a.health_added;
+            }
+            !mine
+        });
+        self.proc_rests
+            .retain(|&(w, id, _, _)| w != who || !passives.iter().any(|p| p.id == id));
+        let left = self.auras.iter().any(|a| a.target == who);
+        if let Some(u) = self.unit_mut(who) {
+            u.has_active_auras = left;
+            u.max_hp = (u.max_hp - health).max(1);
+            u.hp = u.hp.min(u.max_hp);
         }
     }
 
@@ -4580,6 +4658,7 @@ impl World {
         attacker: &Stats,
         damage: Centi,
     ) {
+        self.rouse(t);
         let mut target = self.effective_stats(t, def.attack);
         let pen = self
             .meta(by, def.id, aura::MetaStat::ArmorPen)
@@ -5030,6 +5109,7 @@ impl World {
             && self
                 .unit(t)
                 .is_some_and(|u| u.cover_aura.is_none() || u.cover_facing_deg.is_some());
+        self.rouse(t);
         let mut target = self.effective_stats(t, def.attack);
         let pen = self
             .meta(by, def.id, aura::MetaStat::ArmorPen)

@@ -398,21 +398,46 @@ pub fn class_package_name(class: &str) -> String {
     format!("apc.{class}.base")
 }
 
-/// The ability package an NPC record fights with: its own `apn.…` package
-/// when it names one, else the one its class package names.
-pub fn npc_package(source: &dyn PrototypeSource, npc: &Fields) -> Result<(String, Fields), String> {
+/// The ability packages an NPC record fights with, by name: the one its
+/// class package names first, then the ones the record names for itself
+/// (`npcAbilityPackages`, on 12,574 of the install's NPC records). An error
+/// says why there are none; `problems` gets each one that cannot be read.
+pub fn npc_packages(
+    source: &dyn PrototypeSource,
+    npc: &Fields,
+    problems: &mut Vec<String>,
+) -> Result<Vec<(String, Fields)>, String> {
     let record = known::Npc::from_fields(npc);
-    if let Some(id) = record.ability_package {
-        return source.fields_and_name_by_id(id);
+    let mut ids: Vec<u64> = vec![];
+    if let Some(class) = record.class_package {
+        match source.fields_and_name_by_id(class) {
+            Ok((name, fields)) => match known::Npc::from_fields(&fields).ability_package {
+                Some(id) => ids.push(id),
+                None => problems.push(format!("{name} names no ability package")),
+            },
+            Err(error) => problems.push(error),
+        }
     }
-    let class = record
-        .class_package
-        .ok_or("the record names no class package and no ability package")?;
-    let (class_name, class_fields) = source.fields_and_name_by_id(class)?;
-    let package = known::Npc::from_fields(&class_fields)
+    for id in record
         .ability_package
-        .ok_or_else(|| format!("{class_name} names no ability package"))?;
-    source.fields_and_name_by_id(package)
+        .iter()
+        .chain(&record.ability_packages)
+    {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    let mut out = vec![];
+    for id in ids {
+        match source.fields_and_name_by_id(id) {
+            Ok(package) => out.push(package),
+            Err(error) => problems.push(error),
+        }
+    }
+    if out.is_empty() {
+        return Err("the record has no ability package that can be read".into());
+    }
+    Ok(out)
 }
 
 /// Whether an ability belongs on a fighting bar: it strikes an enemy (target

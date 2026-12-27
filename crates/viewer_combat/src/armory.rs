@@ -3738,6 +3738,7 @@ pub fn spawn_enemy(
     brain.target_thresholds = kit.target_thresholds.clone();
     brain.attack_waves = kit.attack_waves.clone();
     unit.brain = Some(brain);
+    unit.passives = kit.passives.as_slice().into();
     g.world.units.push(unit);
     walk.foes.insert(
         id,
@@ -4204,6 +4205,7 @@ pub fn arm_area_enemies(
                     swtor_story::phases::resolve_visibility(&input, &ps.0, rules).visible
                 });
                 unit.brain = Some(brain);
+                unit.passives = spec.fight.kit.passives.as_slice().into();
                 if phase_visible {
                     g.world.units.push(unit);
                 } else {
@@ -5243,6 +5245,8 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             continue;
         }
         add_kit(&mut g.world, kit);
+        // The last look's passives come off before this one's go in.
+        g.world.settle(id);
         let health = fight.max_hp;
         if let Some(u) = g.world.units.iter_mut().find(|u| u.id == id) {
             let home = u.brain.as_ref().map_or(u.position, |b| b.home);
@@ -5266,6 +5270,7 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             brain.target_thresholds = kit.target_thresholds.clone();
             brain.attack_waves = kit.attack_waves.clone();
             u.brain = Some(brain);
+            u.passives = kit.passives.as_slice().into();
         }
         g.foe_records.insert(id, record.to_string());
         g.foe_levels.insert(id, fight.level);
