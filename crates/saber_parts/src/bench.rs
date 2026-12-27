@@ -310,7 +310,8 @@ impl Bench {
                 self.act(catalog, Act::Finish(now.unwrap_or(0)));
             }
             Act::Double(on) => self.double = on,
-            Act::Connector => self.connector = !self.connector,
+            // Its key does nothing on a hilt that has no place for one.
+            Act::Connector => self.connector ^= self.takes_connector(catalog),
             Act::Blade => self.lit = !self.lit,
             Act::Colour(i) => {
                 self.colour = i.and_then(|i| COLOURS.get(i));
@@ -588,6 +589,8 @@ mod tests {
         let (dir, c) = catalog("direct");
         let mut b = Bench::new(&c).unwrap();
         assert!(!b.takes_connector(&c), "a single-bladed hilt has none");
+        b.act(&c, Act::Connector);
+        assert!(b.connector, "its key does nothing there");
         b.act(&c, Act::Double(true));
         let with = c.layout(&b.hilt(&c)).unwrap();
         b.act(&c, Act::Tab(Tab::Materials));
