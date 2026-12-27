@@ -70,7 +70,7 @@ impl View<'_> {
         let s = self.state;
         if let Some(b) = &s.bench {
             (b.tab, b.double, b.accents, b.lit, b.section()).hash(&mut h);
-            b.colour_place().hash(&mut h);
+            (b.colour_place(), b.connector).hash(&mut h);
             (b.place(&s.catalog), b.finish(&s.catalog)).hash(&mut h);
             b.sections(&s.catalog).hash(&mut h);
         }
@@ -263,6 +263,15 @@ impl View<'_> {
                 let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
                 let press = Press::Bench(Act::Section(kind));
                 self.pill(row, &name, press, bench.section() == kind, 13.0);
+            }
+            if bench.tab == Tab::Parts && bench.takes_connector(catalog) {
+                let on = bench.connector;
+                let name = if on {
+                    "Connector: On"
+                } else {
+                    "Connector: Off"
+                };
+                self.pill(row, name, Press::Bench(Act::Connector), on, 13.0);
             }
         });
     }
@@ -531,6 +540,12 @@ impl View<'_> {
                     Tab::Parts => {
                         self.hint(left, ["Up/Down", "D-pad"], "Part", None);
                         self.hint(left, ["Left/Right", "LT/RT"], "Section", None);
+                        let state = &self.state;
+                        let bench = state.bench.as_ref();
+                        if bench.is_some_and(|b| b.takes_connector(&state.catalog)) {
+                            let press = Press::Bench(Act::Connector);
+                            self.hint(left, ["C", "LS"], "Connector", Some(press));
+                        }
                     }
                     Tab::Materials => {
                         self.hint(left, ["Left/Right", "D-pad"], "Material", None);

@@ -27,6 +27,8 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 
 - **Parts** pulls the hilt apart at one section and shows the parts before and
   after the picked one. A section that has only one part is left out.
+  On a double-bladed hilt with two shrouds, the **Connector** button takes out
+  the connector, so the shrouds join each other, or puts it back.
 - **Materials** sets the main area and the accents of the whole hilt or of one
   section.
 - **Blade** shows the whole saber lit and sets the blade's colour. There are
@@ -43,6 +45,7 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 | Change part | Up, Down, mouse wheel | D-pad |
 | Change material | Left, Right | D-pad |
 | Main area or accents | Up, Down | D-pad |
+| Connector in or out | C | LS |
 | Change blade colour | Left, Right | D-pad |
 | Turn the hilt | Drag | Right stick |
 | Nearer or farther | Mouse wheel (not on Parts) | |

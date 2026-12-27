@@ -249,6 +249,7 @@ fn key_press(tab: Tab, accents: bool, key: KeyCode) -> Option<Press> {
         K::KeyZ => Act::TurnSection(-1),
         K::KeyX => Act::TurnSection(1),
         K::KeyB => Act::Blade,
+        K::KeyC => Act::Connector,
         K::KeyR => return Some(Press::Random),
         K::KeyF => return Some(Press::Save),
         // The game does not see the keys while this window is open, so its
@@ -270,6 +271,7 @@ fn pad_press(tab: Tab, accents: bool, button: GamepadButton) -> Option<Press> {
         B::LeftTrigger2 => Act::TurnSection(-1),
         B::RightTrigger2 => Act::TurnSection(1),
         B::North => Act::Blade,
+        B::LeftThumb => Act::Connector,
         B::West => return Some(Press::Random),
         B::South => return Some(Press::Save),
         B::East | B::Start => return Some(Press::Close),

@@ -35,6 +35,9 @@ pub enum Act {
     TurnFinish(i32),
     Double(bool),
     Blade,
+    /// Puts the connector between a double-bladed hilt's two shrouds, or takes
+    /// it out so that they join each other.
+    Connector,
     /// A blade colour by its place in [`COLOURS`]. `None` is the equipped
     /// saber's own.
     Colour(Option<usize>),
@@ -57,6 +60,8 @@ pub struct Bench {
     pub tab: Tab,
     pub double: bool,
     pub accents: bool,
+    /// Whether a connector joins a double-bladed hilt's two shrouds.
+    pub connector: bool,
     pub lit: bool,
     /// The colour picked for the blade: `None` for the equipped saber's own.
     pub colour: Option<&'static Colour>,
@@ -98,6 +103,7 @@ impl Bench {
             tab: Tab::Parts,
             double: false,
             accents: false,
+            connector: true,
             lit: false,
             colour: None,
             size: 1.0,
@@ -118,6 +124,11 @@ impl Bench {
         self.size = hilt.size;
         self.colour = hilt.blade;
         self.double = hilt.pieces.iter().any(|p| p.turned);
+        let has = |kind| {
+            let of = |p: &&Piece| catalog.get(&p.part).is_some_and(|p| p.header.kind == kind);
+            hilt.pieces.iter().filter(of).count()
+        };
+        self.connector = has(Kind::Shroud) < 2 || has(Kind::Connector) > 0;
         // A section the hilt does not have matches it if it is needed later.
         if let Some(last) = hilt.pieces.last() {
             for choice in &mut self.choices {
@@ -164,7 +175,7 @@ impl Bench {
         let mut out = vec![Kind::Emitter, Kind::Shroud];
         if !self.double {
             out.push(Kind::Pommel);
-        } else if !self.one_shroud(catalog) {
+        } else if self.connector && self.takes_connector(catalog) {
             out.push(Kind::Connector);
         }
         out
@@ -175,6 +186,11 @@ impl Bench {
         let mut out = self.sections(catalog);
         out.retain(|k| *k == Kind::Emitter || catalog.of_kind(*k).nth(1).is_some());
         out
+    }
+
+    /// Whether the hilt has two shrouds, which a connector can go between.
+    pub fn takes_connector(&self, catalog: &Catalog) -> bool {
+        self.double && !self.one_shroud(catalog)
     }
 
     /// Whether the shroud joins at both ends, so a double-bladed hilt has no
@@ -294,6 +310,7 @@ impl Bench {
                 self.act(catalog, Act::Finish(now.unwrap_or(0)));
             }
             Act::Double(on) => self.double = on,
+            Act::Connector => self.connector = !self.connector,
             Act::Blade => self.lit = !self.lit,
             Act::Colour(i) => {
                 self.colour = i.and_then(|i| COLOURS.get(i));
@@ -307,9 +324,9 @@ impl Bench {
             }
             Act::Random(seed) => {
                 if let Some(hilt) = catalog.random(seed, self.double) {
-                    let (size, colour) = (self.size, self.colour);
+                    let (size, colour, connector) = (self.size, self.colour, self.connector);
                     self.take(catalog, &hilt);
-                    (self.size, self.colour) = (size, colour);
+                    (self.size, self.colour, self.connector) = (size, colour, connector);
                 }
             }
         }
@@ -326,6 +343,11 @@ impl Bench {
         } else {
             Hilt::single(emitter, shroud, id(Kind::Pommel))
         };
+        let sections = self.sections(catalog);
+        hilt.pieces.retain(|p| {
+            let kind = catalog.get(&p.part).map(|p| p.header.kind);
+            kind.is_none_or(|k| sections.contains(&k))
+        });
         hilt.size = self.size;
         hilt.blade = self.colour;
         for piece in &mut hilt.pieces {
@@ -558,6 +580,43 @@ mod tests {
         assert_eq!(b.hilt(&c).blade, COLOURS.first());
         b.act(&c, Act::Colour(None));
         assert_eq!(b.hilt(&c).blade, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_shrouds_join_without_a_connector() {
+        let (dir, c) = catalog("direct");
+        let mut b = Bench::new(&c).unwrap();
+        assert!(!b.takes_connector(&c), "a single-bladed hilt has none");
+        b.act(&c, Act::Double(true));
+        let with = c.layout(&b.hilt(&c)).unwrap();
+        b.act(&c, Act::Tab(Tab::Materials));
+        b.act(&c, Act::Section(Some(Kind::Connector)));
+        b.act(&c, Act::Connector);
+        assert_eq!(b.section(), None, "the picked section is gone");
+        let hilt = b.hilt(&c);
+        let parts: Vec<_> = hilt.pieces.iter().map(|p| (&*p.part, p.turned)).collect();
+        let (e, s) = ("a_emitter", "a_shroud");
+        assert_eq!(parts, [(e, true), (s, true), (s, false), (e, false)]);
+        let without = c.layout(&hilt).unwrap();
+        assert_eq!(without.blades.len(), 2);
+        assert!((with.length - without.length - 0.0406).abs() < 1e-6);
+        // It stays out on a saved hilt and on a random one.
+        let mut b = Bench::with(&c, &hilt).unwrap();
+        assert_eq!(b.hilt(&c), hilt);
+        for seed in 0..20 {
+            b.act(&c, Act::Random(seed));
+            assert!(!b.connector && !b.sections(&c).contains(&Kind::Connector));
+        }
+        b.act(&c, Act::Connector);
+        assert!(b.connector);
+        // A shroud that joins at both ends has no place for one.
+        b.act(&c, Act::Tab(Tab::Parts));
+        b.act(&c, Act::Section(Some(Kind::Shroud)));
+        while b.part(&c, Kind::Shroud).unwrap().id != "b_shroud" {
+            b.act(&c, Act::TurnPart(1));
+        }
+        assert!(!b.takes_connector(&c));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

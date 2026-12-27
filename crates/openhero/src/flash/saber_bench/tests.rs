@@ -48,6 +48,7 @@ fn keys_and_gamepad_do_the_same() {
             (K::KeyZ, B::LeftTrigger2),
             (K::KeyX, B::RightTrigger2),
             (K::KeyB, B::North),
+            (K::KeyC, B::LeftThumb),
             (K::KeyR, B::West),
             (K::KeyF, B::South),
             (K::Escape, B::East),
