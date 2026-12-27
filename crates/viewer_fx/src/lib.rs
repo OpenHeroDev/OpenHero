@@ -15,6 +15,7 @@ pub mod fx_budget;
 pub mod fx_eval;
 pub mod projectile_oracle;
 pub mod saber_marks;
+pub mod saber_smear;
 
 use bevy::prelude::*;
 use viewer::*;
@@ -39,6 +40,7 @@ impl Plugin for FxPlugin {
             .init_resource::<fx_budget::FxRelevanceBudget>()
             .init_resource::<projectile_oracle::ProjectileOracle>()
             .init_resource::<saber_marks::SaberMarks>()
+            .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
             .init_resource::<viewer_bodies::held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
@@ -71,7 +73,11 @@ impl Plugin for FxPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (saber_marks::burn_marks, body_marks::mark_bodies)
+                (
+                    saber_marks::burn_marks,
+                    body_marks::mark_bodies,
+                    saber_smear::smear_blades,
+                )
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
             )

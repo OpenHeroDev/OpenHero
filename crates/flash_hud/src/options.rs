@@ -234,6 +234,8 @@ pub struct GraphicsOptions {
     pub grass_distance: f64,
     /// Lightsaber blades burn marks into walls, floors and characters.
     pub saber_marks: bool,
+    /// A fast swing of a lightsaber leaves a fan of light.
+    pub saber_smear: bool,
     /// A lightsaber's killing blow can cut a part off an enemy.
     pub dismemberment: bool,
     pub decapitation: bool,
@@ -272,6 +274,7 @@ impl Default for GraphicsOptions {
             grass_quality: "High".to_string(),
             grass_distance: 50.0,
             saber_marks: true,
+            saber_smear: false,
             dismemberment: false,
             decapitation: true,
             animated_deaths: true,
@@ -561,6 +564,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "A lightsaber blade burns a glowing mark into each wall and floor it touches, and into each character it touches during an attack. The marks disappear after 10 seconds. SWTOR does not have this effect.",
             true,
             g.saber_marks,
+        ),
+        record_bool(
+            "openhero_saber_smear",
+            "Lightsaber Smear",
+            "A lightsaber that is swung fast leaves a white fan of light with a rim in the blade's colour, as in the films. SWTOR does not have this effect.",
+            false,
+            g.saber_smear,
         ),
         record_bool(
             "openhero_dismemberment",

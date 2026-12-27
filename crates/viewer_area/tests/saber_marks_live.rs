@@ -21,6 +21,7 @@ use viewer::{Walk, area_to_bevy, bevy_to_area};
 use viewer_bodies::driven::{ClipBank, Loaded, WeaponFxAnchor};
 use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_assets};
 use viewer_fx::saber_marks::{BLADE_LENGTH, SaberMarks, burn_marks};
+use viewer_fx::saber_smear::{SaberSmears, smear_blades};
 
 /// The Jedi Knight's own ship.
 const SHIP: &str = "4611686051284471420";
@@ -255,4 +256,134 @@ fn swing(
         );
     }
     marks.len()
+}
+
+/// Real swings leave fans, a real idle and a real run leave none, and the
+/// blade's colour is the game's own.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn real_swings_smear_and_carried_blades_do_not() {
+    let root = Install::find().expect("the SWTOR install");
+    let install = Arc::new(Install::open(&root).expect("open the install"));
+    let (anchor_at, _) = blade_anchor(&install);
+    let set = body_type_set(&install, cached_clip_names(&install), "bmnnew").expect("the body");
+    let hand = set.compiled.right_weapon.expect("the right weapon bone");
+    let catalog = PrototypeCatalog::with_abilities(&install);
+    let mut bank = ClipBank::default();
+    let mut clips: Vec<(String, bool)> = Vec::new();
+    for ability in [
+        "abl.jedi_knight.slash",
+        "abl.jedi_knight.blade_storm",
+        "abl.jedi_knight.cyclone_slash",
+        "abl.jedi_knight.zealous_strike",
+        "abl.jedi_knight.sundering_strike",
+    ] {
+        let named = clips_of(&install, &catalog, &set, &mut bank, ability);
+        let one = named.iter().find(|c| c.contains("_saber_"));
+        clips.push((one.or(named.first()).expect(ability).clone(), true));
+    }
+    let have = bank.folder_clips(&install, &set.folder);
+    let mut carried: Vec<&String> = have
+        .iter()
+        .filter(|c| c.contains("saber") && (c.contains("idle") || c.contains("run")))
+        .collect();
+    carried.sort();
+    clips.extend(
+        carried
+            .iter()
+            .step_by((carried.len() / 6).max(1))
+            .map(|c| ((*c).clone(), false)),
+    );
+    for (clip, swings) in &clips {
+        let loaded = bank
+            .clip(&install, &set.folder, &set.skeleton, clip)
+            .expect("the clip loads");
+        let mut line = String::new();
+        for fps in [30.0, 60.0, 144.0] {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                    1.0 / fps,
+                )))
+                .insert_resource(viewer::state::SharedInstall(install.clone()))
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<SaberSmears>()
+                .add_systems(Update, smear_blades);
+            let mut anchor = WeaponFxAnchor::new(
+                "all_lightsaber_dynamic".into(),
+                Some("BLUE".into()),
+                "blue".into(),
+                "RIGHT",
+            );
+            anchor.lit = true;
+            let blade = app
+                .world_mut()
+                .spawn((anchor, GlobalTransform::default()))
+                .id();
+            let hold = (fps / 3.0) as usize;
+            let frames = (loaded.clip.length * fps).ceil() as usize;
+            let (mut shown, mut fastest) = (0, 0.0f32);
+            let mut slowest = Duration::ZERO;
+            for frame in 0..hold + frames {
+                let seconds = frame.saturating_sub(hold) as f32 / fps;
+                let local = viewer::model::sample_local(
+                    &set.skeleton,
+                    &loaded.clip,
+                    &loaded.bones,
+                    seconds,
+                );
+                let world = viewer::model::world_from_local(&set.skeleton, &local);
+                let joints = viewer::model::joint_transforms(&world);
+                *app.world_mut().get_mut::<GlobalTransform>(blade).unwrap() =
+                    GlobalTransform::from(joints[hand] * anchor_at);
+                let before = std::time::Instant::now();
+                app.update();
+                if frame > hold {
+                    slowest = slowest.max(before.elapsed());
+                }
+                let state = app.world().resource::<SaberSmears>();
+                shown += state.fans;
+                fastest = fastest.max(state.fastest);
+            }
+            let share = shown as f32 / frames as f32;
+            line += &format!(
+                " | {fps} fps: fastest {fastest:.1} rad/s, fan {:.0}% of the clip, {slowest:?}",
+                share * 100.0
+            );
+            assert_eq!(shown > 0, *swings, "{clip} at {fps} fps drew {shown} fans");
+        }
+        eprintln!(
+            "{clip} ({:.2} s, swings {swings}){line}",
+            loaded.clip.length
+        );
+    }
+    let hues = viewer_bodies::fx::hue_table(&install);
+    for name in [
+        "RED",
+        "ORANGE",
+        "YELLOW",
+        "GREEN",
+        "MINT_GREEN",
+        "LTBLUE",
+        "BLUE",
+        "PURPLE",
+        "MAGENTA",
+        "WHITE",
+        "BLK_RED",
+        "BLK_BLUE",
+    ] {
+        let anchor = WeaponFxAnchor::new(String::new(), Some(name.into()), "blue".into(), "RIGHT");
+        assert!(
+            hues.get(name).is_some(),
+            "{name} is not in the game's table"
+        );
+        let colours = viewer_fx::saber_smear::colours_of(Some(hues), &anchor);
+        eprintln!(
+            "{name}: core {:.2}, glow {:.2}",
+            colours.core, colours.glow[0]
+        );
+        let dark = colours.core.max_element() < 0.01;
+        assert_eq!(dark, name.starts_with("BLK"));
+    }
 }

@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 27] = [
+const IDS: [&str; 28] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -33,6 +33,7 @@ const IDS: [&str; 27] = [
     "openhero_grass_quality",
     "openhero_grass_distance",
     "openhero_saber_marks",
+    "openhero_saber_smear",
     "openhero_dismemberment",
     "openhero_dismemberment_rate",
     "openhero_decapitation",
@@ -117,12 +118,13 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, lightsaber marks, dismemberment, the colour-blind filter and the upscaler
+    // Gamma, lightsaber marks and smear, dismemberment, the colour-blind filter and the upscaler
     // options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
             | "openhero_saber_marks"
+            | "openhero_saber_smear"
             | "openhero_dismemberment"
             | "openhero_dismemberment_rate"
             | "openhero_decapitation"
@@ -215,6 +217,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             }
         }
         "openhero_saber_marks" => g.saber_marks = truthy(val),
+        "openhero_saber_smear" => g.saber_smear = truthy(val),
         "openhero_dismemberment" => g.dismemberment = truthy(val),
         "openhero_animated_deaths" => g.animated_deaths = truthy(val),
         "openhero_decapitation" => g.decapitation = truthy(val),
@@ -279,6 +282,8 @@ mod tests {
         assert!(!gp.graphics.saber_marks);
         apply_play(&mut gp, "openhero_dismemberment", "true");
         assert!(gp.graphics.dismemberment);
+        apply_play(&mut gp, "openhero_saber_smear", "true");
+        assert!(gp.graphics.saber_smear);
         apply_play(&mut gp, "openhero_decapitation", "false");
         assert!(!gp.graphics.decapitation);
         apply_play(&mut gp, "openhero_animated_deaths", "false");

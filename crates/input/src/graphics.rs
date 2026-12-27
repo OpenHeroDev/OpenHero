@@ -139,6 +139,8 @@ pub struct Graphics {
     /// When true, a lightsaber blade burns glowing marks into the walls and
     /// floors it touches, and the characters it touches in an attack.
     pub saber_marks: bool,
+    /// When true, a fast swing of a lightsaber leaves a fan of light.
+    pub saber_smear: bool,
     /// When true, a lightsaber's killing blow can cut a part off an enemy.
     pub dismemberment: bool,
     /// When true, dismemberment can take a head off.
@@ -170,6 +172,7 @@ impl Default for Graphics {
             upscale_sharpness: DEFAULT_UPSCALE_SHARPNESS,
             show_perf_overlay: false,
             saber_marks: true,
+            saber_smear: false,
             dismemberment: false,
             decapitation: true,
             animated_deaths: true,
@@ -391,7 +394,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -410,6 +413,7 @@ impl Graphics {
             self.upscale_sharpness(),
             u8::from(self.show_perf_overlay),
             u8::from(self.saber_marks),
+            u8::from(self.saber_smear),
             u8::from(self.dismemberment),
             u8::from(self.decapitation),
             u8::from(self.animated_deaths),
@@ -505,6 +509,7 @@ impl Graphics {
             }
             "show_perf_overlay" => self.show_perf_overlay = on,
             "saber_marks" => self.saber_marks = on,
+            "saber_smear" => self.saber_smear = on,
             "dismemberment" => self.dismemberment = on,
             "animated_deaths" => self.animated_deaths = on,
             "decapitation" => self.decapitation = on,
@@ -558,6 +563,7 @@ mod tests {
             upscale_sharpness: 0.25,
             show_perf_overlay: true,
             saber_marks: false,
+            saber_smear: true,
             dismemberment: true,
             decapitation: false,
             animated_deaths: false,
