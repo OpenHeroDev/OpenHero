@@ -1016,7 +1016,6 @@ fn select_to_creator(world: &mut World) {
         viewer::run_env::remove(key);
     }
     crate::ccs::activate();
-    crate::flash::change_root(world, flash_hud::CHARACTER_CREATE_ROOT);
     let choice = crate::area_stream::AreaChoice {
         id: crate::ccs::FRONT_END_AREA.to_string(),
         spawn: None,
@@ -1934,7 +1933,6 @@ pub(crate) fn script(
                     class_info(&crate::charselect::text(args.first()).unwrap_or_default()).key;
                 commands.insert_resource(crate::story::StoryTestRequest(class));
             } else if !take_command(&name, &args)
-                && !crate::ccs::take_command(&name, &args)
                 && !crate::flash::outfitter::take_command(&name, &args)
                 && !crate::flash::collections::take_command(&name, &args)
             {

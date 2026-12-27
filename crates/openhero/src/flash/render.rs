@@ -474,6 +474,9 @@ pub(super) fn start(
             shared,
         )
     };
+    if crate::ccs::active() && !game.flash_prefs_open {
+        thread.set_paused(true);
+    }
     prime(&thread, &game, size);
     let image = images.add(blank(size.0, size.1, !using_shared_gpu));
     let nameplates_image = images.add(blank(size.0, size.1, !using_shared_gpu));
@@ -640,11 +643,15 @@ pub(super) fn mark_hud_material_changed(
 
 pub(super) fn resize(
     mut overlay: ResMut<Overlay>,
+    game: Option<Res<crate::Game>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
     mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
+    if crate::ccs::active() && !game.as_deref().is_some_and(|g| g.flash_prefs_open) {
+        return;
+    }
     let (size, scale_factor) = window_size_and_scale(&windows);
     let changed = size != overlay.size || (scale_factor - overlay.scale_factor).abs() >= 1e-4;
     if changed {
@@ -717,6 +724,9 @@ pub(super) fn show_nameplates(
     mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
+    if crate::ccs::active() {
+        return;
+    }
     let sent_this_frame = std::mem::take(&mut overlay.nameplates_sent_this_frame);
     // The thread says when it has dealt with the places, also when they left
     // the picture as it was, so the wait is never longer than the work.
@@ -768,10 +778,14 @@ pub(super) fn show_nameplates(
 
 pub(super) fn show(
     mut overlay: ResMut<Overlay>,
+    game: Option<Res<crate::Game>>,
     mut images: ResMut<Assets<Image>>,
     mut hud_materials: ResMut<Assets<PremultipliedHudMaterial>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
 ) {
+    if crate::ccs::active() && !game.as_deref().is_some_and(|g| g.flash_prefs_open) {
+        return;
+    }
     // Only request an immediate draw when a live 3D GPU preview is active;
     // discrete inputs already wake the HUD thread directly.
     if gpu_bridge

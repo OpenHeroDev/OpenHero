@@ -43,6 +43,9 @@ pub(super) fn pointer(
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
 ) {
+    if crate::ccs::active() && !game.flash_prefs_open {
+        return;
+    }
     let opts_hash = options_fingerprint(&game, &cmd_ctx.display);
     if overlay.last_options_hash != Some(opts_hash) {
         overlay.last_options_hash = Some(opts_hash);
@@ -532,7 +535,10 @@ pub(super) fn escape(
     let _ = &mut save_menu;
     // Map picker and enemy spawner handle Escape themselves (clearing search
     // filter first, then closing the picker, which hides the Flash shell).
-    if picker.is_some() || enemy_list.is_some() {
+    if picker.is_some()
+        || enemy_list.is_some()
+        || (crate::ccs::active() && !game.flash_prefs_open)
+    {
         return;
     }
     let o = &mut *overlay;
@@ -653,7 +659,7 @@ pub(super) fn forward_keyboard(
 ) {
     if !overlay.shown
         || overlay.wardrobe_typing
-        || game.creating
+        || (!game.flash_prefs_open && (game.creating || crate::ccs::active()))
         || game.menu.open
         || picker.is_some()
         || enemy_list.is_some()

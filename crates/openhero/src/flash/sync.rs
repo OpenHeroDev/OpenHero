@@ -23,6 +23,9 @@ pub(super) fn send(
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
+    if crate::ccs::active() && !game.as_deref().is_some_and(|g| g.flash_prefs_open) {
+        return;
+    }
     if let (Some(g), Some(profiles)) = (game.as_deref_mut(), profiles.as_deref())
         && g.menu.hud_profiles.is_empty()
     {
@@ -976,7 +979,7 @@ pub(super) fn sync_nameplates(
     if !overlay.shown {
         return;
     }
-    let suppressed = creating.is_some() || overlay.last_dialog_active;
+    let suppressed = creating.is_some() || crate::ccs::active() || overlay.last_dialog_active;
     if suppressed {
         // Sent once, when there was something to clear: an empty list every
         // frame made the movie clear itself and draw again.
