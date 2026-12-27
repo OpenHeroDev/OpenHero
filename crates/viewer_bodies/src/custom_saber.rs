@@ -33,7 +33,7 @@ pub fn set_player_hilt_filter(filter: PlayerHiltFilter) {
 /// equipped saber's. The parts are the size of a real hilt, and the game's
 /// hilts are longer and thicker: most are 32 to 49 cm, against 23 to 41 cm.
 /// Beyond this a hilt of short parts would be too thick for the hand.
-const SCALES: std::ops::RangeInclusive<f32> = 1.0..=1.6;
+const SCALES: std::ops::RangeInclusive<f32> = 1.0..=1.4;
 
 /// How much of a hilt must reach past the hand at each end, in metres.
 const GRIP: f32 = 0.04;

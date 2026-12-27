@@ -82,7 +82,7 @@ its numbers, its sounds, its blade's effects and where it is stowed.
 
 The built hilt is made as long as the equipped saber's own, so it sits in the
 hand and on the belt as that one does. The parts are the size of a real hilt,
-and the game's hilts are longer and thicker. A hilt is made at most 1.6 times
+and the game's hilts are longer and thicker. A hilt is made at most 1.4 times
 as large as its parts, and never smaller than they are. A hilt of few or short
 parts can therefore be shorter than the equipped saber's.
 
