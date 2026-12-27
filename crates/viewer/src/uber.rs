@@ -1010,7 +1010,7 @@ impl MaterialExtension for UberMaterialExt {
 
 #[derive(Resource, Default)]
 #[allow(clippy::type_complexity)]
-struct UpgradedUbers(
+pub(crate) struct UpgradedUbers(
     HashMap<
         (
             AssetId<StandardMaterial>,
@@ -1130,7 +1130,7 @@ impl Plugin for UberPlugin {
 }
 
 #[allow(clippy::type_complexity)]
-fn upgrade_uber_materials(
+pub(crate) fn upgrade_uber_materials(
     mut commands: Commands,
     query: Query<
         (

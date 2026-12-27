@@ -4401,6 +4401,87 @@ pub fn show_area(
                 AssetId<StandardMaterial>,
                 Handle<StandardMaterial>,
             > = Default::default();
+            // Compute one uniform `sky_scale` per skyscene room from its
+            // largest part or FX offset so moons, clouds, and mountain rings
+            // stay inside their outer sky dome at their authored relative depth.
+            let mut sky_extents: std::collections::HashMap<String, f32> = Default::default();
+            for part in &parts {
+                let placement = &placed[part.placement];
+                let lower = placement.room.to_ascii_lowercase();
+                if let Some(&anchor) = sky_anchors.get(&lower) {
+                    let raw_offset = Vec3::from(placement.position) - anchor;
+                    let part_extent = raw_offset.length().max(
+                        Vec3::from(part.bounds.max).distance(Vec3::from(part.bounds.min)) * 0.5,
+                    );
+                    let entry = sky_extents.entry(lower).or_insert(0.0);
+                    *entry = entry.max(part_extent);
+                }
+            }
+            let sky_fx_by_room: Vec<(String, Vec3, Vec<swtor_world::lighting::PlacedEffect>)> =
+                if let Some(parsed) = parsed_area.as_deref()
+                    && parsed.0.area_id == id
+                {
+                    sky_anchors
+                        .iter()
+                        .filter_map(|(room_lower, &anchor)| {
+                            let fxs =
+                                swtor_world::lighting::placed_effects_from(&parsed.0, room_lower);
+                            if fxs.is_empty() {
+                                return None;
+                            }
+                            let entry = sky_extents.entry(room_lower.clone()).or_insert(0.0);
+                            for fx in &fxs {
+                                let raw_offset = Vec3::from(fx.position) - anchor;
+                                *entry = entry.max(raw_offset.length());
+                            }
+                            Some((room_lower.clone(), anchor, fxs))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let sky_scales: std::collections::HashMap<String, f32> = sky_extents
+                .into_iter()
+                .map(|(room, extent)| {
+                    let scale = if extent > 1.0 {
+                        (SKY_DEPTH / extent).clamp(1.0, SKY_DEPTH)
+                    } else {
+                        1.0
+                    };
+                    (room, scale)
+                })
+                .collect();
+            for (room_lower, anchor, fxs) in sky_fx_by_room {
+                let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
+                let visible = active_sky.as_deref() == Some(room_lower.as_str());
+                for fx in fxs {
+                    let Some(resolved) = swtor_combat_data::fx::resolve(&install, &fx.spec, false)
+                    else {
+                        continue;
+                    };
+                    let raw_offset = Vec3::from(fx.position) - anchor;
+                    let local_offset = raw_offset * sky_scale;
+                    let marker = commands
+                        .spawn((
+                            Transform::from_translation(local_offset)
+                                .with_rotation(viewer::model::placement_rotation(fx.rotation))
+                                .with_scale(Vec3::from(fx.scale) * sky_scale),
+                            if visible {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            SkyPart {
+                                room: room_lower.clone(),
+                                local_offset,
+                            },
+                            viewer::skydome::SkysceneFxRoot,
+                        ))
+                        .id();
+                    let fx_id = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+                    viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, fx_id);
+                }
+            }
             for part in parts {
                 let placement = &placed[part.placement];
                 let hs = &handles_by_model[model_index[&std::sync::Arc::as_ptr(&placement.model)]];
@@ -4423,44 +4504,29 @@ pub fn show_area(
                     // Skyboxes in SWTOR are pre-lit painted domes/clouds/moons
                     // and must not be washed out by directional sunlight or
                     // DistanceFog.
-                    let base_id = base_mat.id();
-                    let material = if let Some(cached) = sky_mat_cache.get(&base_id) {
-                        cached.clone()
-                    } else if let Some(mat) = materials.get(&base_mat).cloned() {
-                        let h = if mat.fog_enabled || !mat.unlit {
-                            let mut sky_mat = mat;
-                            sky_mat.fog_enabled = false;
-                            sky_mat.unlit = true;
-                            materials.add(sky_mat)
+                    let material = if library.is_skydome(&base_mat) {
+                        base_mat
+                    } else {
+                        let base_id = base_mat.id();
+                        if let Some(cached) = sky_mat_cache.get(&base_id) {
+                            cached.clone()
+                        } else if let Some(mat) = materials.get(&base_mat).cloned() {
+                            let h = if mat.fog_enabled || !mat.unlit {
+                                let mut sky_mat = mat;
+                                sky_mat.fog_enabled = false;
+                                sky_mat.unlit = true;
+                                materials.add(sky_mat)
+                            } else {
+                                base_mat
+                            };
+                            sky_mat_cache.insert(base_id, h.clone());
+                            h
                         } else {
                             base_mat
-                        };
-                        sky_mat_cache.insert(base_id, h.clone());
-                        h
-                    } else {
-                        base_mat
+                        }
                     };
-                    // Scale small skyscene rooms (like space-station backdrops
-                    // authored at 20 m radius) outward to ~600 m so they never
-                    // clip through large interiors, while keeping planetary
-                    // sky domes (already hundreds of metres wide) well inside
-                    // the 10,000 m far clip plane.
                     let raw_offset = Vec3::from(placement.position) - anchor;
-                    let part_extent = raw_offset.length().max(
-                        Vec3::from(part.bounds.max).distance(Vec3::from(part.bounds.min)) * 0.5,
-                    );
-                    // The game draws its skyscene behind the whole world. The
-                    // parts stay centred on the camera, so scaling them out
-                    // changes nothing but depth: each is pushed to about
-                    // SKY_DEPTH, past the farthest area geometry and inside
-                    // the far plane. At their authored few hundred metres,
-                    // Tython's blended mountain cards stood in front of the
-                    // distant temple and it showed through them.
-                    let sky_scale = if part_extent > 1.0 {
-                        (SKY_DEPTH / part_extent).clamp(1.0, SKY_DEPTH)
-                    } else {
-                        1.0
-                    };
+                    let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
                     let local_offset = raw_offset * sky_scale;
                     let visible = active_sky.as_deref() == Some(room_lower.as_str());
                     let (mesh_handle, mesh_aabb, _) = &hs[part.index];
@@ -4479,6 +4545,7 @@ pub fn show_area(
                             room: room_lower,
                             local_offset,
                         },
+                        viewer::skydome::SkydomeMesh,
                         bevy::light::NotShadowCaster,
                         bevy::light::NotShadowReceiver,
                     ));

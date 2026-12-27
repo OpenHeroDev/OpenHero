@@ -70,6 +70,12 @@ impl MaterialExtension for SkydomeMaterialExt {
 #[derive(Component, Clone, Copy, Default)]
 pub struct SkydomeMesh;
 
+/// Marks a skyscene `.fxp` root entity whose spawned FX children should
+/// inherit its visibility (controlled by `sync_skyscene`) and render unlit
+/// without distance fog via [`SkydomeMesh`].
+#[derive(Component, Clone, Copy, Default)]
+pub struct SkysceneFxRoot;
+
 #[derive(Resource, Default)]
 struct UpgradedSkydomes(HashMap<AssetId<StandardMaterial>, Handle<SkydomeMaterial>>);
 
@@ -104,8 +110,46 @@ impl Plugin for SkydomePlugin {
         app.add_plugins(MaterialPlugin::<SkydomeMaterial>::default())
             .init_resource::<UpgradedSkydomes>()
             .init_resource::<SkydomeBloomParams>()
-            .add_systems(PostUpdate, (upgrade_skydome_materials, sync_skydome_bloom))
+            .add_systems(
+                PostUpdate,
+                (
+                    prepare_skyscene_fx_children
+                        .before(upgrade_skydome_materials)
+                        .before(crate::uber::upgrade_uber_materials)
+                        .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+                    upgrade_skydome_materials,
+                    sync_skydome_bloom,
+                ),
+            )
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedSkydomes>);
+    }
+}
+
+fn prepare_skyscene_fx_children(
+    mut commands: Commands,
+    roots: Query<&Children, With<SkysceneFxRoot>>,
+    children_q: Query<&Children>,
+    mut vis_q: Query<&mut Visibility>,
+    mat_q: Query<(), (With<MeshMaterial3d<StandardMaterial>>, Without<SkydomeMesh>)>,
+) {
+    let mut stack = Vec::new();
+    for children in &roots {
+        stack.extend(children.iter());
+    }
+    while let Some(entity) = stack.pop() {
+        if let Ok(mut vis) = vis_q.get_mut(entity)
+            && *vis == Visibility::Visible
+        {
+            *vis = Visibility::Inherited;
+        }
+        if mat_q.contains(entity) {
+            commands
+                .entity(entity)
+                .try_insert((SkydomeMesh, NotShadowCaster, bevy::light::NotShadowReceiver));
+        }
+        if let Ok(children) = children_q.get(entity) {
+            stack.extend(children.iter());
+        }
     }
 }
 
@@ -179,5 +223,37 @@ mod tests {
 
         assert!(!cache.0.contains_key(&gone_mat));
         assert!(cache.0.contains_key(&live_mat));
+    }
+
+    #[test]
+    fn skyscene_fx_root_propagates_inherited_visibility_and_skydome_mesh() {
+        let mut app = App::new();
+        app.add_systems(Update, prepare_skyscene_fx_children);
+
+        let mut mats = Assets::<StandardMaterial>::default();
+        let mat = mats.add(StandardMaterial::default());
+        app.insert_resource(mats);
+
+        let child = app
+            .world_mut()
+            .spawn((Visibility::Visible, MeshMaterial3d(mat)))
+            .id();
+        let root = app
+            .world_mut()
+            .spawn((SkysceneFxRoot, Visibility::Hidden))
+            .add_child(child)
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            *app.world().entity(root).get::<Visibility>().unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            *app.world().entity(child).get::<Visibility>().unwrap(),
+            Visibility::Inherited
+        );
+        assert!(app.world().entity(child).contains::<SkydomeMesh>());
     }
 }

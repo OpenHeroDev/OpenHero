@@ -2075,7 +2075,7 @@ pub fn sky_anchor(install: &Install, area_id: &str, room: &str) -> Option<[f32; 
 
 fn non_empty(text: Option<&str>) -> Option<String> {
     text.map(str::trim)
-        .filter(|text| !text.is_empty())
+        .filter(|text| !text.is_empty() && !text.eq_ignore_ascii_case("<none>"))
         .map(str::to_string)
 }
 
