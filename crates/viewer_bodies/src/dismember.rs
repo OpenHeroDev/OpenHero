@@ -222,6 +222,7 @@ pub struct Cast(pub Option<Arc<OnceLock<SceneCast>>>);
 #[derive(Component)]
 pub struct Severed {
     pub place: Place,
+    /// Measured only for a kill with a forced place.
     pub edge: Edge,
     whole: Vec<(Entity, Handle<Mesh>)>,
     wounds: Option<Entity>,
@@ -703,13 +704,28 @@ fn part(mesh: &Mesh, skin: &Skin, sliced: &Sliced, cut: &Cut) -> Option<Mesh> {
     let (stay, go) = (&sliced.stay, &sliced.go);
     let stays = stay.len() * 3;
     let order: Vec<u32> = stay.iter().chain(go).flatten().copied().collect();
-    let mut changed = !sliced.edges.is_empty();
-    let joints: Vec<[u16; 4]> = order
+    // A corner both sides use gets a vertex for each, so they share none.
+    let mut slots = vec![[u32::MAX; 2]; skin.positions.len()];
+    let mut picks: Vec<(u32, bool)> = Vec::with_capacity(skin.positions.len());
+    let list: Vec<u32> = order
         .iter()
         .enumerate()
         .map(|(i, &v)| {
+            let goes = i >= stays;
+            let slot = &mut slots[v as usize][usize::from(goes)];
+            if *slot == u32::MAX {
+                *slot = picks.len() as u32;
+                picks.push((v, goes));
+            }
+            *slot
+        })
+        .collect();
+    let mut changed = !sliced.edges.is_empty();
+    let joints: Vec<[u16; 4]> = picks
+        .iter()
+        .map(|&(v, goes)| {
             let (joints, weights) = (skin.joints[v as usize], skin.weights[v as usize]);
-            let bound = joints.map(|j| match ((cut.limb)(j), i < stays) {
+            let bound = joints.map(|j| match ((cut.limb)(j), !goes) {
                 (true, true) => cut.stump,
                 (false, false) => cut.root,
                 _ => j,
@@ -721,8 +737,6 @@ fn part(mesh: &Mesh, skin: &Skin, sliced: &Sliced, cut: &Cut) -> Option<Mesh> {
     if !changed {
         return None;
     }
-    // Each corner gets a vertex of its own, with everything it carries, so
-    // the two sides share none.
     let mut out = mesh.clone();
     if !sliced.edges.is_empty() {
         out.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.weights.clone());
@@ -732,14 +746,15 @@ fn part(mesh: &Mesh, skin: &Skin, sliced: &Sliced, cut: &Cut) -> Option<Mesh> {
             }
         }
     }
-    out.try_insert_indices(Indices::U32(order)).ok()?;
+    // Takes the picked vertices with everything they carry.
+    let picks = picks.into_iter().map(|(v, _)| v).collect();
+    out.try_insert_indices(Indices::U32(picks)).ok()?;
     out.try_duplicate_vertices().ok()?;
-    let count = joints.len() as u32;
     out.insert_attribute(
         Mesh::ATTRIBUTE_JOINT_INDEX,
         VertexAttributeValues::Uint16x4(joints),
     );
-    out.insert_indices(Indices::U32((0..count).collect()));
+    out.insert_indices(Indices::U32(list));
     Some(out)
 }
 
@@ -788,6 +803,7 @@ fn caps_of(skin: &Skin, sliced: &Sliced, cut: &Cut, at: Vec3, place: Place) -> [
 fn start(
     body: &SkinnedBody,
     chosen: &Chosen,
+    measure: bool,
     skins: &Query<(&Mesh3d, &SkinnedMesh)>,
     meshes: &Assets<Mesh>,
 ) -> Option<Making> {
@@ -833,13 +849,19 @@ fn start(
             .zip(skins)
             .map(|((piece, of, mesh), skin)| {
                 let (skin, sliced) = sliced(&mesh, skin, &flat, &in_limb);
+                let parted = part(&mesh, &skin, &sliced, &cut);
                 let caps = caps_of(&skin, &sliced, &cut, at, chosen.place);
+                let edge = if measure {
+                    edge_of(&skin, &sliced, &caps, &flat)
+                } else {
+                    Edge::default()
+                };
                 Made {
                     piece,
                     of,
-                    parted: part(&mesh, &skin, &sliced, &cut),
-                    edge: edge_of(&skin, &sliced, &caps, &flat),
+                    parted,
                     caps,
+                    edge,
                 }
             })
             .collect();
@@ -1050,7 +1072,10 @@ pub fn choose(
             return false;
         }
         kill.cut = chosen(body, &places);
-        let started = kill.cut.and_then(|cut| start(body, &cut, &skins, &meshes));
+        let started = kill.cut.and_then(|cut| {
+            let measure = kill.forced.is_some();
+            start(body, &cut, measure, &skins, &meshes)
+        });
         if let Some(started) = started {
             making.insert(*who, started);
             let up = floor_faces(&walk.collision, place.translation);
@@ -1144,7 +1169,7 @@ pub fn dismember(
             })
         };
         let Some((limb, (made, flat))) = made.filter(|(_, made)| same(made)) else {
-            match start(body, &cut, &skins, &meshes) {
+            match start(body, &cut, kill.forced.is_some(), &skins, &meshes) {
                 Some(making) => {
                     kills.making.insert(who, making);
                 }
