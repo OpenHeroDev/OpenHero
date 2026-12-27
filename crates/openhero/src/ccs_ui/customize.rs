@@ -541,7 +541,8 @@ pub(crate) struct CustomizeInput<'w, 's> {
 /// Click queries for [`update_customize`].
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct CustomizeClicks<'w, 's> {
-    species_clicks: Query<'w, 's, (&'static Interaction, &'static SpeciesTile), Changed<Interaction>>,
+    species_clicks:
+        Query<'w, 's, (&'static Interaction, &'static SpeciesTile), Changed<Interaction>>,
     gender_clicks: Query<'w, 's, (&'static Interaction, &'static GenderBtn), Changed<Interaction>>,
     voice_q: Query<'w, 's, &'static Interaction, (With<PlayVoiceBtn>, Changed<Interaction>)>,
     rand_name_q: Query<'w, 's, &'static Interaction, (With<RandomNameBtn>, Changed<Interaction>)>,
@@ -554,18 +555,31 @@ pub(crate) struct CustomizeNodes<'w, 's> {
     species_q: Query<
         'w,
         's,
-        (&'static Interaction, &'static SpeciesTile, &'static mut BorderColor, &'static mut Node),
+        (
+            &'static Interaction,
+            &'static SpeciesTile,
+            &'static mut BorderColor,
+            &'static mut Node,
+        ),
     >,
     tooltip_q: Query<
         'w,
         's,
         &'static mut Text,
-        (With<SpeciesTooltipText>, Without<NameInputText>, Without<NameErrorText>),
+        (
+            With<SpeciesTooltipText>,
+            Without<NameInputText>,
+            Without<NameErrorText>,
+        ),
     >,
     gender_q: Query<
         'w,
         's,
-        (&'static GenderBtn, &'static mut BackgroundColor, &'static mut BorderColor),
+        (
+            &'static GenderBtn,
+            &'static mut BackgroundColor,
+            &'static mut BorderColor,
+        ),
         (Without<SpeciesTile>, Without<NameInputBox>),
     >,
     name_box_q: Query<
@@ -584,14 +598,22 @@ pub(crate) struct CustomizeNodes<'w, 's> {
         'w,
         's,
         (&'static mut Text, &'static mut TextColor),
-        (With<NameInputText>, Without<SpeciesTooltipText>, Without<NameErrorText>),
+        (
+            With<NameInputText>,
+            Without<SpeciesTooltipText>,
+            Without<NameErrorText>,
+        ),
     >,
     error_banner_q: Query<'w, 's, &'static mut Node, (With<NameErrorBanner>, Without<SpeciesTile>)>,
     error_text_q: Query<
         'w,
         's,
         &'static mut Text,
-        (With<NameErrorText>, Without<SpeciesTooltipText>, Without<NameInputText>),
+        (
+            With<NameErrorText>,
+            Without<SpeciesTooltipText>,
+            Without<NameInputText>,
+        ),
     >,
 }
 
@@ -658,14 +680,22 @@ pub(crate) fn update_customize(
     }
 
     // Random Name.
-    if clicks.rand_name_q.iter().any(|i| *i == Interaction::Pressed) {
+    if clicks
+        .rand_name_q
+        .iter()
+        .any(|i| *i == Interaction::Pressed)
+    {
         state.name_error_dismissed = false;
         ccs::push_action(CcsAction::RandomName);
         ui_sound::request("play_gui_interface_buttonclick");
     }
 
     // Randomize Appearance.
-    if clicks.randomize_q.iter().any(|i| *i == Interaction::Pressed) {
+    if clicks
+        .randomize_q
+        .iter()
+        .any(|i| *i == Interaction::Pressed)
+    {
         ccs::push_action(CcsAction::RandomizeAppearance);
         ui_sound::request("play_gui_interface_buttonclick");
     }

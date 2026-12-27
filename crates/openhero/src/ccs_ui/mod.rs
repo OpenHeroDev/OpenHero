@@ -105,9 +105,8 @@ pub(crate) fn sync_ui(
     let snap = ccs::snapshot();
     let step_changed = ui_state.step != Some(snap.step);
     let rev_changed = ui_state.revision != snap.revision;
-    let should_rebuild = !ui_state.active
-        || step_changed
-        || (snap.step != CcsStep::Customize && rev_changed);
+    let should_rebuild =
+        !ui_state.active || step_changed || (snap.step != CcsStep::Customize && rev_changed);
 
     if !should_rebuild {
         return;
@@ -296,7 +295,10 @@ fn spawn_top_bar(
                             ));
                             node.spawn((
                                 Text::new(*label),
-                                ui_theme::text_font(if is_active { bold.or(font) } else { font }, 11.0),
+                                ui_theme::text_font(
+                                    if is_active { bold.or(font) } else { font },
+                                    11.0,
+                                ),
                                 TextColor(text_color),
                             ));
                         });
@@ -482,7 +484,8 @@ pub(crate) struct ShellCameraParams<'w, 's> {
     rotate_q: Query<'w, 's, (&'static Interaction, &'static CameraRotateBtn)>,
     zoom_btn_q: Query<'w, 's, &'static Interaction, (With<CameraZoomBtn>, Changed<Interaction>)>,
     zoom_text_q: Query<'w, 's, &'static mut Text, With<CameraZoomText>>,
-    body_q: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<CcsBodyViewport>>,
+    body_q:
+        Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<CcsBodyViewport>>,
     panels_q: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<CcsUiPanel>>,
 }
 

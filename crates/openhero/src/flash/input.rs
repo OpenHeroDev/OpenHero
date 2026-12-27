@@ -535,9 +535,7 @@ pub(super) fn escape(
     let _ = &mut save_menu;
     // Map picker and enemy spawner handle Escape themselves (clearing search
     // filter first, then closing the picker, which hides the Flash shell).
-    if picker.is_some()
-        || enemy_list.is_some()
-        || (crate::ccs::active() && !game.flash_prefs_open)
+    if picker.is_some() || enemy_list.is_some() || (crate::ccs::active() && !game.flash_prefs_open)
     {
         return;
     }

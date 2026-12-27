@@ -874,10 +874,9 @@ fn append_miraluka_beard_slot(sliders: &mut Sliders, human: &Sliders) {
         if sliders.options.values().any(|e| e.slot == slot) {
             continue;
         }
-        sliders.options.insert(
-            next_id,
-            swtor_world::pcs::Choice { slot, weight: 0 },
-        );
+        sliders
+            .options
+            .insert(next_id, swtor_world::pcs::Choice { slot, weight: 0 });
         next_id += 1;
     }
 }
@@ -1377,10 +1376,7 @@ pub(crate) fn push_action(action: CcsAction) {
 pub(crate) fn snapshot() -> CcsSnapshot {
     let p = picks();
     let list = backgrounds(p.origin);
-    let species_idx = list
-        .iter()
-        .position(|b| b.id == p.background)
-        .unwrap_or(0);
+    let species_idx = list.iter().position(|b| b.id == p.background).unwrap_or(0);
     CcsSnapshot {
         step: p.step,
         game_mode: p.mode,

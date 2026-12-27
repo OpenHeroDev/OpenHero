@@ -877,12 +877,12 @@ impl Catalog {
                                                     if mat.contains("[bt]") || mat.contains("[gen]")
                                                     {
                                                         install
-                                                            .locate(
-                                                                &fmt_swtor::appearance::for_body_type(
-                                                                    &mat, bt,
-                                                                ),
-                                                            )
-                                                            .is_some()
+                                                        .locate(
+                                                            &fmt_swtor::appearance::for_body_type(
+                                                                &mat, bt,
+                                                            ),
+                                                        )
+                                                        .is_some()
                                                     } else {
                                                         install.locate(&mat).is_some()
                                                     }
@@ -1277,9 +1277,9 @@ impl Creator {
                 .chosen(Part::Head)
                 .is_some_and(|h| h.name.starts_with("head_bothan_"));
             if bothan {
-                let (list, own) =
-                    self.catalog
-                        .options(part, self.body_type().code, &SPECIES[0]);
+                let (list, own) = self
+                    .catalog
+                    .options(part, self.body_type().code, &SPECIES[0]);
                 return (std::borrow::Cow::Owned(list), own);
             }
             return (std::borrow::Cow::Borrowed(&[][..]), true);
@@ -2380,13 +2380,21 @@ mod tests {
             .iter()
             .map(|&i| catalog.parts[Part::FacialHair.position()][i].id)
             .collect();
-        assert_eq!(mask_ids, [40], "Miraluka FacialHair should contain only masks");
+        assert_eq!(
+            mask_ids,
+            [40],
+            "Miraluka FacialHair should contain only masks"
+        );
         let (miraluka_beards_m, _) = catalog.options(Part::Beard, "bmn", miraluka);
         let beard_ids_m: Vec<u32> = miraluka_beards_m
             .iter()
             .map(|&i| catalog.parts[Part::Beard.position()][i].id)
             .collect();
-        assert_eq!(beard_ids_m, [41], "Miraluka male Beard should offer human beards");
+        assert_eq!(
+            beard_ids_m,
+            [41],
+            "Miraluka male Beard should offer human beards"
+        );
         let (miraluka_beards_f, _) = catalog.options(Part::Beard, "bfn", miraluka);
         assert!(
             miraluka_beards_f.is_empty(),

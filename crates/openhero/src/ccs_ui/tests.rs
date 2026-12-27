@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::*;
 
 use super::*;
-use crate::ccs::{
-    self, CAMPAIGN, CcsAction, CcsStep, EMPIRE, FEMALE, MALE, REPUBLIC,
-};
+use crate::ccs::{self, CAMPAIGN, CcsAction, CcsStep, EMPIRE, FEMALE, MALE, REPUBLIC};
 
 /// Serializes tests that touch `ccs`'s process-wide `PICKS`/`ACTIONS` state.
 static CCS_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -242,31 +240,54 @@ fn all_four_screens_spawn_cleanly_in_bevy_world() {
                 },
             ))
             .with_children(|root| match step {
-                CcsStep::GameMode => {
-                    game_mode::spawn_game_mode(root, &snap, &mut icons, &mut images, None, None, None)
-                }
-                CcsStep::Allegiance => {
-                    allegiance::spawn_allegiance(root, &snap, &mut icons, &mut images, None, None, None)
-                }
+                CcsStep::GameMode => game_mode::spawn_game_mode(
+                    root,
+                    &snap,
+                    &mut icons,
+                    &mut images,
+                    None,
+                    None,
+                    None,
+                ),
+                CcsStep::Allegiance => allegiance::spawn_allegiance(
+                    root,
+                    &snap,
+                    &mut icons,
+                    &mut images,
+                    None,
+                    None,
+                    None,
+                ),
                 CcsStep::Origin => {
                     origin::spawn_origin(root, &snap, &mut icons, &mut images, None, None, None)
                 }
-                CcsStep::Customize => {
-                    customize::spawn_customize(root, &snap, &mut icons, &mut images, None, None, None)
-                }
+                CcsStep::Customize => customize::spawn_customize(
+                    root,
+                    &snap,
+                    &mut icons,
+                    &mut images,
+                    None,
+                    None,
+                    None,
+                ),
             })
             .id();
         world.flush();
 
         assert!(
-            world.get::<Children>(root_id).is_some_and(|c| !c.is_empty()),
+            world
+                .get::<Children>(root_id)
+                .is_some_and(|c| !c.is_empty()),
             "step {step:?} spawned no UI children"
         );
 
         if step == CcsStep::Origin {
             // Origin/Style tile labels must use centered TextLayout for multi-line wrapping.
             let mut q = world.query::<&TextLayout>();
-            let centered = q.iter(&world).filter(|tl| tl.justify == Justify::Center).count();
+            let centered = q
+                .iter(&world)
+                .filter(|tl| tl.justify == Justify::Center)
+                .count();
             assert!(
                 centered > 0,
                 "Origin screen should spawn centered TextLayout on tile labels"
@@ -276,7 +297,11 @@ fn all_four_screens_spawn_cleanly_in_bevy_world() {
             // Sliders scrollbar track must default to Display::None until content overflows.
             let mut q = world.query_filtered::<&Node, With<sliders::SliderScrollbarTrack>>();
             let tracks: Vec<&Node> = q.iter(&world).collect();
-            assert_eq!(tracks.len(), 1, "Customize should spawn 1 SliderScrollbarTrack");
+            assert_eq!(
+                tracks.len(),
+                1,
+                "Customize should spawn 1 SliderScrollbarTrack"
+            );
             assert_eq!(
                 tracks[0].display,
                 Display::None,
@@ -397,7 +422,10 @@ fn live_tor_traces_four_representative_combinations() {
             .iter()
             .find(|o| o.key == origin_key)
             .unwrap_or_else(|| panic!("origin {origin_key} not found in faction {faction}"));
-        assert!(!origin.name.is_empty(), "{origin_key}: empty localized name");
+        assert!(
+            !origin.name.is_empty(),
+            "{origin_key}: empty localized name"
+        );
         assert!(!origin.line.is_empty(), "{origin_key}: empty line");
         assert!(!origin.desc.is_empty(), "{origin_key}: empty desc");
         assert!(!origin.you_are.is_empty(), "{origin_key}: empty you_are");
@@ -414,7 +442,11 @@ fn live_tor_traces_four_representative_combinations() {
         ccs::push_action(CcsAction::SetOrigin(origin.index));
 
         let styles = ccs::styles_for_origin(origin.index);
-        assert_eq!(styles.len(), 8, "{origin_key}: should offer 8 combat styles");
+        assert_eq!(
+            styles.len(),
+            8,
+            "{origin_key}: should offer 8 combat styles"
+        );
         let style = styles
             .iter()
             .find(|s| s.key == style_key)
@@ -455,8 +487,14 @@ fn live_tor_traces_four_representative_combinations() {
             .find(|b| b.species == want_species)
             .or_else(|| bgs.first())
             .unwrap();
-        assert!(!bg.label.is_empty(), "{origin_key}/{want_species}: empty label");
-        assert!(!bg.image.is_empty(), "{origin_key}/{want_species}: empty image");
+        assert!(
+            !bg.label.is_empty(),
+            "{origin_key}/{want_species}: empty label"
+        );
+        assert!(
+            !bg.image.is_empty(),
+            "{origin_key}/{want_species}: empty image"
+        );
 
         let sp_tex = icons
             .load_larger(&bg.image, Some(&shared), &mut images)
@@ -500,7 +538,9 @@ fn live_tor_traces_four_representative_combinations() {
             .id();
         world.flush();
         assert!(
-            world.get::<Children>(root_id).is_some_and(|c| !c.is_empty()),
+            world
+                .get::<Children>(root_id)
+                .is_some_and(|c| !c.is_empty()),
             "{origin_key}: Customize UI tree empty"
         );
 
@@ -575,12 +615,18 @@ fn show_character_and_rotation_on_character_steps() {
     // Both Origin and Customize display the 3D character and support zoom/rotate.
     for step in [CcsStep::Origin, CcsStep::Customize] {
         ccs::push_action(CcsAction::SetStep(step));
-        assert!(ccs::snapshot().show_character, "expected show_character on {step:?}");
+        assert!(
+            ccs::snapshot().show_character,
+            "expected show_character on {step:?}"
+        );
         ccs::push_action(CcsAction::Rotate(0.25));
         ccs::push_action(CcsAction::SetZoom(true));
         assert!(ccs::snapshot().zoomed, "zoom should work on {step:?}");
         ccs::push_action(CcsAction::ToggleZoom);
-        assert!(!ccs::snapshot().zoomed, "toggle zoom should work on {step:?}");
+        assert!(
+            !ccs::snapshot().zoomed,
+            "toggle zoom should work on {step:?}"
+        );
     }
 }
 
@@ -672,8 +718,8 @@ fn live_tor_near_human_and_alien_species_and_body_filtering() {
     // - zero missing .gr2 meshes (eliminates invisible head bug such as bmn #32)
     // - human/corpse heads (cyber, czerka, joiner, daichyura, uan, voss) are excluded
     // - head_krex_a01 is present and head_krexorn_a02 appears only on bms (not bmn)
-    let head_index = swtor_world::appearance::head_index(&install)
-        .expect("read art/dynamic/head/index.xml");
+    let head_index =
+        swtor_world::appearance::head_index(&install).expect("read art/dynamic/head/index.xml");
     let face_index = swtor_world::appearance::slot_index(&install, "face")
         .expect("read art/dynamic/face/index.xml");
     let mut all_alien_heads = Vec::new();
@@ -808,7 +854,10 @@ fn live_tor_near_human_and_alien_species_and_body_filtering() {
     creator.set_species(nh_idx);
     creator.set_body(5); // bmn
     let nh_comp_count = creator.part_count(swtor_world::creator::Part::Complexion);
-    assert!(nh_comp_count > 10, "Near-Human should have human-UV complexions");
+    assert!(
+        nh_comp_count > 10,
+        "Near-Human should have human-UV complexions"
+    );
     for c in 1..nh_comp_count {
         creator.set_pick(swtor_world::creator::Part::Complexion, c);
         if let Some(asset) = creator.chosen(swtor_world::creator::Part::Complexion) {
@@ -845,7 +894,10 @@ fn live_tor_near_human_and_alien_species_and_body_filtering() {
         .position(|n| n.starts_with("comp_human_"))
         .expect("Zabrak should include appended comp_human_* complexions");
     assert!(
-        first_human > 0 && z_names[..first_human].iter().all(|n| !n.starts_with("comp_human_")),
+        first_human > 0
+            && z_names[..first_human]
+                .iter()
+                .all(|n| !n.starts_with("comp_human_")),
         "Zabrak retail complexions must come before appended human complexions"
     );
 
@@ -1022,7 +1074,10 @@ fn live_tor_near_human_and_alien_species_and_body_filtering() {
             creator.set_pick(swtor_world::creator::Part::Head, h);
             creator
                 .chosen(swtor_world::creator::Part::Head)
-                .is_some_and(|a| a.name.eq_ignore_ascii_case("face_smhelmet29_archetype_med_sm_mtx19"))
+                .is_some_and(|a| {
+                    a.name
+                        .eq_ignore_ascii_case("face_smhelmet29_archetype_med_sm_mtx19")
+                })
         })
         .expect("Pyke Syndicate Helmet on Alien bmn");
     creator.set_pick(swtor_world::creator::Part::Head, pyke_h);

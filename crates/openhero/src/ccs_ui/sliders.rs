@@ -428,7 +428,11 @@ fn spawn_arrow_button(
             BorderColor::all(border),
         ))
         .with_children(|btn| {
-            btn.spawn((Text::new(label), text_font(font, 12.0), TextColor(text_color)));
+            btn.spawn((
+                Text::new(label),
+                text_font(font, 12.0),
+                TextColor(text_color),
+            ));
         });
 }
 
@@ -452,11 +456,23 @@ fn step_slider_value(sl: &SliderInfo, delta: i32) {
 pub(crate) struct SliderQueries<'w, 's> {
     lock_btns: Query<'w, 's, (&'static Interaction, &'static SliderLockBtn), Changed<Interaction>>,
     arrow_btns: Query<'w, 's, (&'static Interaction, &'static SliderArrowBtn)>,
-    tracks: Query<'w, 's, (&'static SliderTrack, &'static ComputedNode, &'static UiGlobalTransform)>,
+    tracks: Query<
+        'w,
+        's,
+        (
+            &'static SliderTrack,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
+    >,
     scrollbar_track: Query<
         'w,
         's,
-        (&'static mut Node, &'static ComputedNode, &'static UiGlobalTransform),
+        (
+            &'static mut Node,
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+        ),
         (
             With<SliderScrollbarTrack>,
             Without<SliderListContainer>,
@@ -479,32 +495,64 @@ pub(crate) struct SliderQueries<'w, 's> {
     value_texts: Query<
         'w,
         's,
-        (&'static SliderValueText, &'static mut Text, &'static mut TextColor),
+        (
+            &'static SliderValueText,
+            &'static mut Text,
+            &'static mut TextColor,
+        ),
         Without<SliderLockText>,
     >,
     lock_btn_styles: Query<
         'w,
         's,
-        (&'static SliderLockBtn, &'static mut BackgroundColor, &'static mut BorderColor),
-        (Without<SliderArrowBtn>, Without<SliderThumb>, Without<SliderScrollbarThumb>),
+        (
+            &'static SliderLockBtn,
+            &'static mut BackgroundColor,
+            &'static mut BorderColor,
+        ),
+        (
+            Without<SliderArrowBtn>,
+            Without<SliderThumb>,
+            Without<SliderScrollbarThumb>,
+        ),
     >,
     lock_texts: Query<
         'w,
         's,
-        (&'static SliderLockText, &'static mut Text, &'static mut TextColor),
+        (
+            &'static SliderLockText,
+            &'static mut Text,
+            &'static mut TextColor,
+        ),
         Without<SliderValueText>,
     >,
     thumbs: Query<
         'w,
         's,
-        (&'static SliderThumb, &'static mut Node, &'static mut BackgroundColor),
-        (Without<SliderLockBtn>, Without<SliderScrollbarThumb>, Without<SliderScrollbarTrack>),
+        (
+            &'static SliderThumb,
+            &'static mut Node,
+            &'static mut BackgroundColor,
+        ),
+        (
+            Without<SliderLockBtn>,
+            Without<SliderScrollbarThumb>,
+            Without<SliderScrollbarTrack>,
+        ),
     >,
     arrow_styles: Query<
         'w,
         's,
-        (&'static SliderArrowBtn, &'static mut BackgroundColor, &'static mut BorderColor),
-        (Without<SliderLockBtn>, Without<SliderThumb>, Without<SliderScrollbarThumb>),
+        (
+            &'static SliderArrowBtn,
+            &'static mut BackgroundColor,
+            &'static mut BorderColor,
+        ),
+        (
+            Without<SliderLockBtn>,
+            Without<SliderThumb>,
+            Without<SliderScrollbarThumb>,
+        ),
     >,
 }
 
