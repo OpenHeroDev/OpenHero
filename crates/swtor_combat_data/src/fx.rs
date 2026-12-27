@@ -4229,7 +4229,9 @@ mod tests {
             "REDCORE_BLACKOUTLINE",
             "TEAL_BLACK",
         ] {
-            let curve = hue_tbl.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            let curve = hue_tbl
+                .get(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
             let rgb = crate::fx_hue::gradient_light_rgb(curve);
             let peak = rgb[0].max(rgb[1]).max(rgb[2]);
             assert!(

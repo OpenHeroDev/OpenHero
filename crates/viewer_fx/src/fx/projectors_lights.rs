@@ -1380,16 +1380,15 @@ pub(super) fn spawn_light_node(
     // author `_fxIntensity = 0` with `_fxHowToStart = FADEIN` and `_fxFadeIn` ramping
     // `0 -> 1`. Detect an all-zero intensity curve once at spawn so `fade_in` brings
     // the light up to `1.0` without distorting non-constant curves that start at `0.0`.
-    let zero_intensity_curve = l.intensity.keys.is_empty()
-        || l.intensity.keys.iter().all(|k| k.value <= 1e-4);
+    let zero_intensity_curve =
+        l.intensity.keys.is_empty() || l.intensity.keys.iter().all(|k| k.value <= 1e-4);
     let raw_intensity = if zero_intensity_curve && l.fade_in.is_some() {
         1.0
     } else {
         sampled_intensity
     };
-    let is_character_attached = inst.target_entity.is_some()
-        || inst.caster.0 != 0
-        || inst.owner_caster.0 != 0;
+    let is_character_attached =
+        inst.target_entity.is_some() || inst.caster.0 != 0 || inst.owner_caster.0 != 0;
     let priority = if is_character_attached { 0 } else { 1 };
     let init_mult = l
         .fade_in
@@ -1400,12 +1399,8 @@ pub(super) fn spawn_light_node(
         })
         .unwrap_or(1.0);
     let init_swtor_intensity = raw_intensity * init_mult;
-    let light_eval = crate::fx_eval::eval_light_params(
-        raw_intensity,
-        l.range_he,
-        l.inner_angle,
-        l.outer_angle,
-    );
+    let light_eval =
+        crate::fx_eval::eval_light_params(raw_intensity, l.range_he, l.inner_angle, l.outer_angle);
     let base_lumens = light_eval.lumens;
     let init_lumens = crate::fx_eval::fx_light_lumens(init_swtor_intensity);
     let range = light_eval.range_m;
@@ -1478,7 +1473,11 @@ pub(super) fn spawn_light_node(
         ramp_v: -1.0,
         room: String::new(),
         restrict_to_room: false,
-        fade: if init_swtor_intensity <= 1e-4 { 0.0 } else { 1.0 },
+        fade: if init_swtor_intensity <= 1e-4 {
+            0.0
+        } else {
+            1.0
+        },
         target_fade: 1.0,
     };
     let char_only = (l.do_characters || l.do_caster || l.do_target)

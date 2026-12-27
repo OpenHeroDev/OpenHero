@@ -1975,8 +1975,7 @@ pub fn shadow_near_lamps(
                             light_range,
                         )
                     });
-            let both_portalized =
-                active_has_portals && cached_portal_rooms.contains(&lamp.room);
+            let both_portalized = active_has_portals && cached_portal_rooms.contains(&lamp.room);
             if !same_room
                 && !portal_visible
                 && !portal_spill
@@ -2184,8 +2183,10 @@ pub fn shadow_near_lamps(
                     )
                 });
         let both_portalized = active_has_portals && cached_portal_rooms.contains(&fx.room);
-        let in_scope =
-            same_room || portal_visible || portal_spill || (!both_portalized && d <= range.max(12.0));
+        let in_scope = same_room
+            || portal_visible
+            || portal_spill
+            || (!both_portalized && d <= range.max(12.0));
         let target = if in_scope && d <= range + 35.0 {
             1.0
         } else {
@@ -4526,7 +4527,12 @@ mod tests {
             cloud_texture: None,
             cloud_mask_texture: None,
             zones: vec![
-                make_test_zone("room_a", [-10.0, 0.0, -5.0], [0.0, 4.0, 5.0], indoor.clone()),
+                make_test_zone(
+                    "room_a",
+                    [-10.0, 0.0, -5.0],
+                    [0.0, 4.0, 5.0],
+                    indoor.clone(),
+                ),
                 make_test_zone("room_b", [0.0, 0.0, -5.0], [10.0, 4.0, 5.0], indoor),
             ],
             portals: Default::default(),
@@ -4549,7 +4555,10 @@ mod tests {
         app.world_mut().spawn((MainCamera, AmbientLight::default()));
 
         app.update();
-        assert_eq!(app.world().resource::<RoomTransition>().active_zone, Some(0));
+        assert_eq!(
+            app.world().resource::<RoomTransition>().active_zone,
+            Some(0)
+        );
 
         // Smooth cutscene camera pan oscillating 0.3 m across the x=0 room boundary
         // stays sticky in room_a without flickering.
@@ -4594,10 +4603,30 @@ mod tests {
             cloud_texture: None,
             cloud_mask_texture: None,
             zones: vec![
-                make_test_zone("r0", [-10.0, -5.0, -10.0], [10.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("r1", [-10.0, -5.0, -20.0], [10.0, 10.0, -10.0], indoor.clone()),
-                make_test_zone("walled_room", [2.0, -5.0, -5.0], [15.0, 10.0, 5.0], indoor.clone()),
-                make_test_zone("unportalized_alcove", [-15.0, -5.0, -5.0], [-5.0, 10.0, 5.0], indoor),
+                make_test_zone(
+                    "r0",
+                    [-10.0, -5.0, -10.0],
+                    [10.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "r1",
+                    [-10.0, -5.0, -20.0],
+                    [10.0, 10.0, -10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "walled_room",
+                    [2.0, -5.0, -5.0],
+                    [15.0, 10.0, 5.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "unportalized_alcove",
+                    [-15.0, -5.0, -5.0],
+                    [-5.0, 10.0, 5.0],
+                    indoor,
+                ),
             ],
             portals: Default::default(),
             portal_quads,
@@ -4715,21 +4744,35 @@ mod tests {
             "1-hop non-restricted lamp reaching doorway must stay lit when looking away"
         );
         assert_eq!(
-            app.world().get::<RoomLamp>(restricted_lamp).unwrap().target_fade,
+            app.world()
+                .get::<RoomLamp>(restricted_lamp)
+                .unwrap()
+                .target_fade,
             0.0,
             "1-hop room-restricted lamp should cull when doorway is behind camera"
         );
         assert_eq!(
-            app.world().get::<RoomLamp>(walled_lamp).unwrap().target_fade,
+            app.world()
+                .get::<RoomLamp>(walled_lamp)
+                .unwrap()
+                .target_fade,
             0.0,
             "lamp behind solid bulkhead must stay culled (no wall bleed)"
         );
         assert!(
-            app.world().get::<RoomLamp>(global_lamp).unwrap().target_fade > 0.5,
+            app.world()
+                .get::<RoomLamp>(global_lamp)
+                .unwrap()
+                .target_fade
+                > 0.5,
             "_everywhere_ lamp must remain active in portalized areas"
         );
         assert!(
-            app.world().get::<RoomLamp>(alcove_lamp).unwrap().target_fade > 0.5,
+            app.world()
+                .get::<RoomLamp>(alcove_lamp)
+                .unwrap()
+                .target_fade
+                > 0.5,
             "nearby lamp in an unportalized cave alcove must not go dark"
         );
     }
@@ -4742,7 +4785,10 @@ mod tests {
         let indoor = make_test_lighting(false, false, 175.0);
 
         let mut portals = std::collections::HashMap::new();
-        portals.insert("outside".into(), ["cave_mouth".into()].into_iter().collect());
+        portals.insert(
+            "outside".into(),
+            ["cave_mouth".into()].into_iter().collect(),
+        );
         portals.insert(
             "cave_mouth".into(),
             ["outside".into(), "cave_mid".into()].into_iter().collect(),
@@ -4753,7 +4799,10 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        portals.insert("cave_deep".into(), ["cave_mid".into()].into_iter().collect());
+        portals.insert(
+            "cave_deep".into(),
+            ["cave_mid".into()].into_iter().collect(),
+        );
 
         let area_lighting = AreaLighting {
             lighting: outdoor.clone(),
@@ -4768,9 +4817,24 @@ mod tests {
             cloud_mask_texture: None,
             zones: vec![
                 make_test_zone("outside", [-20.0, -5.0, -20.0], [20.0, 20.0, 20.0], outdoor),
-                make_test_zone("cave_mouth", [30.0, -5.0, -10.0], [50.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("cave_mid", [60.0, -5.0, -10.0], [80.0, 10.0, 10.0], indoor.clone()),
-                make_test_zone("cave_deep", [100.0, -5.0, -10.0], [120.0, 10.0, 10.0], indoor),
+                make_test_zone(
+                    "cave_mouth",
+                    [30.0, -5.0, -10.0],
+                    [50.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "cave_mid",
+                    [60.0, -5.0, -10.0],
+                    [80.0, 10.0, 10.0],
+                    indoor.clone(),
+                ),
+                make_test_zone(
+                    "cave_deep",
+                    [100.0, -5.0, -10.0],
+                    [120.0, 10.0, 10.0],
+                    indoor,
+                ),
             ],
             portals,
             portal_quads: Vec::new(),
@@ -4805,7 +4869,10 @@ mod tests {
         // Cave mouth (1 hop from outside): keeps outdoor skyscene and sun shadows.
         app.update();
         assert_eq!(
-            app.world().resource::<RoomTransition>().active_sky.as_deref(),
+            app.world()
+                .resource::<RoomTransition>()
+                .active_sky
+                .as_deref(),
             Some("sky_day")
         );
         assert!(

@@ -1339,6 +1339,10 @@ mod tests {
         assert!((pixels[p7] as i32 - 128).abs() <= 1);
         assert_eq!(pixels[p7 + 1], 255);
         assert!((pixels[p7 + 2] as i32 - 128).abs() <= 1);
-        assert_eq!(pixels[p7 + 3], 0, "sample_shadows must be 0 for indoor room");
+        assert_eq!(
+            pixels[p7 + 3],
+            0,
+            "sample_shadows must be 0 for indoor room"
+        );
     }
 }

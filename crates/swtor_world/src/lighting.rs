@@ -1482,8 +1482,8 @@ pub fn lamp_spills_through_direct_portal(
         let Some(other) = portal.other_room(lamp_room) else {
             continue;
         };
-        let connects_active = other == active_room
-            || (active_is_outdoor_fallback && outdoor_rooms.contains(other));
+        let connects_active =
+            other == active_room || (active_is_outdoor_fallback && outdoor_rooms.contains(other));
         if connects_active && portal.distance_to_point(lamp_pos) <= lamp_range {
             return true;
         }
@@ -1625,8 +1625,7 @@ impl RoomTracker {
                     Some(cur_idx) => {
                         let cur_z = zone_of(&zones[cur_idx]);
                         let cur_lower = cur_z.room.to_ascii_lowercase();
-                        let cur_is_outdoor_fallback =
-                            cur_lower == "area" && cur_z.lighting.outdoor;
+                        let cur_is_outdoor_fallback = cur_lower == "area" && cur_z.lighting.outdoor;
                         let floor_lower = floor_z.room.to_ascii_lowercase();
                         let joined =
                             rooms_joined(&cur_lower, cur_is_outdoor_fallback, &floor_lower);
@@ -1650,8 +1649,7 @@ impl RoomTracker {
                             // back on a floor slab that extends slightly past
                             // the doorway plane; only correct if clearly inside
                             // the floor's room and outside the current room.
-                            floor_z.depth(pos) >= ROOM_SWITCH_MARGIN_M
-                                && cur_z.depth(pos) < 0.0
+                            floor_z.depth(pos) >= ROOM_SWITCH_MARGIN_M && cur_z.depth(pos) < 0.0
                         };
                         if accept {
                             self.current_zone = Some(floor_idx);
@@ -1700,8 +1698,7 @@ impl RoomTracker {
                     let best_z = zone_of(&zones[best_idx]);
                     if best_z.depth(pos) >= ROOM_SWITCH_MARGIN_M {
                         let best_lower = best_z.room.to_ascii_lowercase();
-                        let joined =
-                            rooms_joined(&cur_lower, cur_is_outdoor_fallback, &best_lower);
+                        let joined = rooms_joined(&cur_lower, cur_is_outdoor_fallback, &best_lower);
                         if cur_z.lighting.outdoor && !best_z.lighting.outdoor {
                             if !joined {
                                 release = true;
@@ -3922,8 +3919,14 @@ mod tests {
         ];
         let (min, max) = room_bounds_from_boxes(&boxes).expect("bounds");
         assert_eq!(min[0], 0.0);
-        assert_eq!(max[0], 60.0, "large shell mesh must not be dropped by IQR filter");
-        assert!(max[0] < 100.0, "small far outlier prop must still be filtered");
+        assert_eq!(
+            max[0], 60.0,
+            "large shell mesh must not be dropped by IQR filter"
+        );
+        assert!(
+            max[0] < 100.0,
+            "small far outlier prop must still be filtered"
+        );
     }
 
     #[test]

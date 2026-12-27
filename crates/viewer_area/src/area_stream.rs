@@ -2811,7 +2811,6 @@ pub fn tick_loading_screen(pending: Option<ResMut<PendingAreaBuild>>) {
     }
 }
 
-/// Opens the area picker, or starts loading what the run asked for.
 /// Maximum Euclidean distance from `anchor` to the 8 corners of `bounds`.
 pub(crate) fn sky_box_corner_extent(anchor: Vec3, min: [f32; 3], max: [f32; 3]) -> f32 {
     let dx = (min[0] - anchor.x).abs().max((max[0] - anchor.x).abs());
@@ -4010,9 +4009,9 @@ pub fn show_area(
                     continue;
                 };
                 if let Some(p) = placed.get(placed_idx) {
-                    let is_placeable_sentinel =
-                        p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM
-                            || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
+                    let is_placeable_sentinel = p.room
+                        == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM
+                        || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
                     if !is_placeable_sentinel && !p.room.is_empty() {
                         if floor_rooms.by_collider.len() <= col_idx {
                             floor_rooms.by_collider.resize(col_idx + 1, String::new());
