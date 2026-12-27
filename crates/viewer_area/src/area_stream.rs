@@ -3128,6 +3128,34 @@ pub struct DynamicDoorColliders(pub std::collections::HashMap<u64, Vec<usize>>);
 #[derive(Resource, Default)]
 pub struct AreaDoorUnlockScripts(pub std::collections::HashSet<String>);
 
+/// The records of the area's switches: objects whose script changes another
+/// object's state each time they are used, whatever the player's missions (the
+/// panel that opens the Tech Cache's door).
+#[derive(Resource, Debug, Clone, Default)]
+pub struct AreaSwitches(pub std::collections::HashSet<String>);
+
+/// Whether using an object with this script always changes another object's
+/// state.
+pub fn works_another_object(record: &str, script: &swtor_story::hydra::Script) -> bool {
+    script
+        .event_named("On Use")
+        .or_else(|| script.event_named("On Party Gathered"))
+        .is_some_and(|on_use| {
+            on_use.groups.iter().any(|group| {
+                group.conditions.iter().all(|c| c.ignored)
+                    && group.actions.iter().any(|a| {
+                        let name = a.name.trim();
+                        (name.eq_ignore_ascii_case("Transition to State")
+                            || name.eq_ignore_ascii_case("Set Dynamic Placeable State"))
+                            && a.subject.as_ref().is_some_and(|s| {
+                                let other = s.name.trim();
+                                !other.is_empty() && !other.eq_ignore_ascii_case(record)
+                            })
+                    })
+            })
+        })
+}
+
 pub fn door_has_unlock_script(
     unlock_targets: &std::collections::HashSet<String>,
     record: &str,
@@ -3191,6 +3219,8 @@ pub fn classify_placeable_kind(
     let lower = record.to_ascii_lowercase();
     if is_door {
         play::interact::InteractableKind::Door
+    } else if swtor_story::placeables::is_switch_record(record) {
+        play::interact::InteractableKind::Terminal
     } else if swtor_story::placeables::gathering_skill_of(record, None).is_some() {
         play::interact::InteractableKind::MissionObject
     } else if lower.contains("mail") {
@@ -3650,6 +3680,7 @@ pub fn show_area(
                 Vec::new();
             let mut unlock_targets: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut switches: std::collections::HashSet<String> = std::collections::HashSet::new();
             // The medical centers and flashpoint respawn markers a defeated
             // player can return to: each planet's `spn.location.<planet>.medcenter.*`
             // spawners (excluding `_medic_droid` vendor NPCs), flashpoint
@@ -3693,6 +3724,9 @@ pub fn show_area(
                 for info in &infos {
                     if let Some(script) = info.script.as_deref() {
                         collect_unlock_targets_from_script(script, &mut unlock_targets);
+                        if works_another_object(&info.record, script) {
+                            switches.insert(info.record.clone());
+                        }
                     }
                 }
                 if id == "4611686033507370314" {
@@ -4140,6 +4174,7 @@ pub fn show_area(
             }
             commands.insert_resource(DynamicDoorColliders(door_colliders_map));
             commands.insert_resource(AreaDoorUnlockScripts(unlock_targets));
+            commands.insert_resource(AreaSwitches(switches));
             marks.mark("collision");
             // Decode and spawn `.hms` terrain tiles (for outdoor planets such
             // as Tython) and add them as O(1) heightfield colliders.

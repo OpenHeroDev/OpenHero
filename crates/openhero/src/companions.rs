@@ -49,7 +49,14 @@ pub(crate) fn sync_summoned_companion(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    entities: Query<()>,
 ) {
+    // An area clears its units and bodies as it loads: the companion is put
+    // beside the player once it is ready.
+    if !loading.is_empty() || builder.is_none() {
+        return;
+    }
     let summoned = game.world.companions().summoned().cloned();
     let Some(state) = summoned else {
         despawn_active(&mut commands, &mut game, &mut walk, &mut active);
@@ -64,7 +71,12 @@ pub(crate) fn sync_summoned_companion(
         .unit_id
         .and_then(|id| game.world.unit(id))
         .is_some_and(|u| u.in_combat);
-    if active.spec_id == Some(state.spec_id)
+    let here = active
+        .unit_id
+        .is_some_and(|id| game.world.unit(id).is_some())
+        && active.entity.is_none_or(|body| entities.contains(body));
+    if here
+        && active.spec_id == Some(state.spec_id)
         && active.role == state.role
         && (fighting
             || (active.level == level
@@ -180,6 +192,9 @@ pub(crate) fn sync_summoned_companion(
     unit.companion_brain = Some(cb);
 
     game.world.units.push(unit);
+    if let Some(name) = &comp.display {
+        game.foe_names.insert(id, name.clone());
+    }
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         p.companion = Some(id);
     }
@@ -262,12 +277,13 @@ fn despawn_active(
             .auras
             .retain(|a| a.target != uid && a.source != uid);
         walk.foes.remove(&uid);
+        game.foe_names.remove(&uid);
     }
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         p.companion = None;
     }
     if let Some(ent) = active.entity.take() {
-        commands.entity(ent).despawn();
+        commands.entity(ent).try_despawn();
     }
     active.spec_id = None;
 }

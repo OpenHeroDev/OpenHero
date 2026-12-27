@@ -359,6 +359,9 @@ pub fn apply_node_in(
             }
         }
     }
+    if let Some((q, hook, _)) = node.hook {
+        missions.turn_to_hook(log, q, hook);
+    }
     if let Some((q, expression)) = &node.action
         && let Some(variable) = expression.first().copied()
     {

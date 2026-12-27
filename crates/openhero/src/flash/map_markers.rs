@@ -212,6 +212,14 @@ fn is_map_link(note: &AreaNote) -> bool {
     (note.icon == "DefaultMapLink" || note.icon == "Wonkavator") && note.link_map.is_some()
 }
 
+/// Whether an icon is drawn turned the way its note faces. Only the map
+/// links are: their arrow points where the way leads. Every other note has a
+/// facing too (a quick travel point's is the way its console stands), but its
+/// icon is a picture that stays upright.
+fn turns_with_note(icon: &str) -> bool {
+    icon.contains("MapLink")
+}
+
 /// Maps each next-hop `MapPage` id from `live.page_index` to the tracked
 /// quests whose active open tasks lead through that hop.
 fn quest_hops(live: &Live<'_>, held: &[Held<'_>]) -> HashMap<u64, Vec<QuestHop>> {
@@ -432,7 +440,10 @@ pub(crate) fn collect_with_npcs(
 
     let mut world = Vec::new();
     let mut mini = Vec::new();
-    let mut push = |m: MapMarker, on_minimap: bool| {
+    let mut push = |mut m: MapMarker, on_minimap: bool| {
+        if !turns_with_note(&m.icon_frame) {
+            m.rotation_y = 0.0;
+        }
         if on_minimap {
             mini.push(m.clone());
         }
@@ -774,7 +785,7 @@ mod tests {
 
     #[test]
     fn area_icons_show_on_their_page_and_undiscovered_taxis_say_so() {
-        let notes = vec![
+        let mut notes = vec![
             note(
                 "mpn.location.tython.taxi.jeditemple",
                 "Taxi",
@@ -786,6 +797,8 @@ mod tests {
                 [10.0, 0.0, 0.0],
             ),
         ];
+        // The way the travel point's console stands doesn't turn its icon.
+        notes[1].rotation_y = 120.0;
         let log = sim::quests::Log::default();
         let knows = |_: u64| false;
         let offers = |_: &viewer::Npc| Vec::new();
@@ -810,6 +823,7 @@ mod tests {
         let (world, mini) = collect(&live);
         let frames: Vec<&str> = world.iter().map(|m| m.icon_frame.as_str()).collect();
         assert_eq!(frames, ["TaxiUndiscovered", "BindPoint"]);
+        assert_eq!(world[1].rotation_y, 0.0);
         assert_eq!(mini.len(), 2);
         let temple = vec!["map_int_jedi_temple_fl01".to_string()];
         let other = Live {
@@ -1068,6 +1082,7 @@ mod tests {
         assert_eq!(world.len(), 2);
         assert_eq!(mini.len(), 2);
         assert_eq!(world[0].icon_frame, "DefaultMapLink");
+        assert_eq!(world[0].rotation_y, 45.0);
         assert_eq!(world[0].note_type, 0);
         assert_eq!(world[0].tooltip.as_ref().unwrap().0, "Jedi Temple");
         assert_eq!(world[1].icon_frame, "Wonkavator");

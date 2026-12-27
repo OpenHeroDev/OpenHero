@@ -1183,6 +1183,42 @@ impl Missions {
         })
     }
 
+    /// Whether `record`'s own talk is what a held mission waits for: its task
+    /// was done as the talk opened ([`Missions::record_greeting`]), and the
+    /// step that led to has no line of its own, as the talk's choice decides
+    /// it. A player who left the talk without choosing has to be able to
+    /// open it again.
+    pub fn talk_undecided(&self, log: &Log, record: &str) -> bool {
+        self.talks(record).iter().any(|o| {
+            let m = &self.missions[o.mission];
+            let greeted = m
+                .tasks_at(o.step)
+                .iter()
+                .any(|t| t.key == o.key && t.state.is_none() && t.kills.is_empty());
+            let Some(step) = log.step(m.id) else {
+                return false;
+            };
+            let now = m.tasks_at(step);
+            greeted
+                && log.task_count(m.id, o.key) >= o.count
+                && !now.is_empty()
+                && now.iter().all(|t| t.text.is_none())
+        })
+    }
+
+    /// Whether the player has already done a task naming `record` (by name),
+    /// in a held or a done mission.
+    pub fn target_done(&self, log: &Log, record: &str) -> bool {
+        self.talks(record)
+            .iter()
+            .chain(self.kills(record))
+            .any(|o| {
+                let quest = self.missions[o.mission].id;
+                log.progress(quest) == Some(Progress::Done)
+                    || log.task_count(quest, o.key) >= o.count
+            })
+    }
+
     /// The objectives a record's death ticks, by record id.
     pub fn kills_by_id(&self, id: u64) -> &[Objective] {
         self.kills_by_id.get(&id).map_or(&[], Vec::as_slice)
@@ -1958,6 +1994,59 @@ impl Missions {
         self.tick(log, &objectives)
     }
 
+    /// A conversation node is about to fire hook `hook` of mission `quest`:
+    /// a mission waiting at the first step of one branch, when the hook is
+    /// that of another branch the same step opens onto, waits there instead.
+    /// The choice is what tells the branches apart, and the mission had to
+    /// wait somewhere until it was made: at the Tech Cache, taking the
+    /// weapons is branch 2's hook and sabotaging them branch 3's. What the
+    /// branch it leaves had handed over goes back.
+    pub fn turn_to_hook(&self, log: &mut Log, quest: u64, hook: i64) {
+        let (Some(at), Some(m)) = (log.step(quest), self.get(quest)) else {
+            return;
+        };
+        let first_of = |branch: i64| m.steps.iter().find(|s| s.branch == branch);
+        let Some(here) = m.step(at) else {
+            return;
+        };
+        let waiting = !here.tasks.is_empty()
+            && here.tasks.iter().all(|t| {
+                t.text.is_none() && t.state != Some(hook) && log.task_count(quest, t.key) == 0
+            });
+        if !waiting || first_of(here.branch).map(|s| s.number) != Some(at) {
+            return;
+        }
+        let Some(there) = m
+            .steps
+            .iter()
+            .filter(|s| {
+                s.next_branches.contains(&here.branch)
+                    && s.tasks
+                        .iter()
+                        .all(|t| log.task_count(quest, t.key) >= t.count)
+            })
+            .flat_map(|s| &s.next_branches)
+            .filter_map(|&b| first_of(b))
+            .find(|s| s.tasks.iter().any(|t| t.state == Some(hook)))
+        else {
+            return;
+        };
+        for &v in &here.items_given {
+            let held = log.variable(quest, v).unwrap_or(0);
+            log.set_variable(quest, v, (held - 1).max(0));
+        }
+        log.set_step(quest, there.number);
+        for &v in &there.items_given {
+            let max = m
+                .items
+                .iter()
+                .find(|i| i.variable == v)
+                .map_or(1, |i| i.max);
+            let held = log.variable(quest, v).unwrap_or(0);
+            log.set_variable(quest, v, (held + 1).min(max));
+        }
+    }
+
     /// A conversation node has fired hook `hook` of mission `quest` with
     /// `count` ([`fmt_swtor::cnv::NODE_HOOK`]): each open task of the held
     /// mission's current step whose hook id (`qstHookId`, our
@@ -2065,6 +2154,42 @@ impl Missions {
                     && !objectives
                         .iter()
                         .any(|o: &Objective| o.key == t.key && o.mission == index)
+                {
+                    objectives.push(Objective {
+                        mission: index,
+                        step,
+                        key: t.key,
+                        count: t.count,
+                    });
+                }
+            }
+        }
+        self.tick(log, &objectives)
+    }
+
+    /// `npcs` (`npc.` records) spoke in a scene the player opened by using an
+    /// object: each held mission's current "speak with" task for one of them
+    /// is done, as a talk of their own would do it. The Tech Cache's scene
+    /// goes on into the talk with T7, which "Speak with T7" asks for once the
+    /// cache is dealt with. A task with a state is left to
+    /// [`Missions::record_conversation`].
+    pub fn record_spoken(&self, log: &mut Log, npcs: &[String]) -> Vec<Change> {
+        let mut objectives = vec![];
+        for (quest, _) in log.iter() {
+            let (Some(step), Some(&index)) = (log.step(quest), self.by_id.get(&quest)) else {
+                continue;
+            };
+            for t in self.missions[index].tasks_at(step) {
+                let asks_for_one = t.map_targets.iter().any(|target| {
+                    matches!(target, MapTarget::Spawner { record, .. }
+                        if npcs.iter().any(|npc| npc.eq_ignore_ascii_case(record)))
+                });
+                if t.state.is_none()
+                    && t.kills.is_empty()
+                    && !t.talks.is_empty()
+                    && !t.holocall
+                    && asks_for_one
+                    && log.task_count(quest, t.key) < t.count
                 {
                     objectives.push(Objective {
                         mission: index,
@@ -4037,10 +4162,17 @@ mod tests {
         assert!(missions.sends_by_transport(&log, wilds));
         assert!(!missions.sends_by_transport(&log, research));
         assert!(!missions.sends_by_transport(&log, academy));
+        let pad = "spn.location.korriban.taxi.taxi_wilds_poi01_wilds_taxi_pad_emp";
+        assert!(!missions.target_done(&log, pad));
         assert!(missions.record_transport(&mut log, research).is_empty());
         missions.record_transport(&mut log, wilds);
         assert_eq!(log.step(9), Some(3));
         assert!(!missions.sends_by_transport(&log, wilds));
+        // Its task is behind the player now, and still is once the mission
+        // is done.
+        assert!(missions.target_done(&log, pad));
+        log.finish(9);
+        assert!(missions.target_done(&log, pad));
     }
 
     /// The same on the installed mission.
@@ -4062,6 +4194,39 @@ mod tests {
         let sent = |t: &str| missions.sends_by_transport(&log, t);
         assert!(sent("tax.korriban.taxi_wilds_poi01_wilds_taxi_pad_emp"));
         assert!(!sent("tax.korriban.taxi_wilds_poi02_field_research_emp"));
+    }
+
+    /// The Tech Cache's choice on the installed mission: sabotaging it takes
+    /// its own branch, without the weapons the other one hands over.
+    #[test]
+    fn the_tech_caches_choice_takes_its_own_branch() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        let missions = Missions::load(&install, &catalog, "en-us");
+        let savages = missions
+            .find("qst.location.tython.class.jedi_knight.high_tech_savages")
+            .expect("high_tech_savages");
+        let (take, sabotage) = (0x4091_eee4_4710_4812, 0x4091_efe4_4710_49c5);
+        let weapons = savages.step(2001).expect("step 2001").items_given[0];
+        let mut at_choice = Log::default();
+        at_choice.take(savages.id);
+        at_choice.set_step(savages.id, 7);
+        missions.record_greeting(
+            &mut at_choice,
+            "plc.location.tython.class.jedi_knight.high_tech_savages.tech_cache",
+        );
+        let choose = |hook: i64| {
+            let mut log = at_choice.clone();
+            missions.turn_to_hook(&mut log, savages.id, hook);
+            missions.record_node_hook(&mut log, savages.id, hook, 1);
+            (log.step(savages.id), log.variable(savages.id, weapons))
+        };
+        assert_eq!(choose(take), (Some(2002), Some(1)));
+        assert_eq!(choose(sabotage), (Some(3002), Some(0)));
     }
 
     /// A mission shaped like the class ones: an empty first step, then a

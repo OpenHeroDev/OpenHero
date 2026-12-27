@@ -242,17 +242,50 @@ pub const DEFAULT_GATHER_CHANNEL_MS: u64 = 2_000;
 /// Returns true when a placeable record name refers to a door, gate, or airlock.
 pub fn is_door_record(record_name: &str) -> bool {
     let lower = record_name.to_ascii_lowercase();
-    lower.contains("door") || lower.contains("gate") || lower.contains("airlock")
+    (lower.contains("door") || lower.contains("gate") || lower.contains("airlock"))
+        && !is_switch_record(&lower)
+}
+
+/// Returns true when a placeable record is the control that works something
+/// else: a panel, console, button or lever (`…cache_door_panel`). Its name
+/// often holds the name of the door it opens, which comes first: a
+/// `control_room_door` is a door.
+pub fn is_switch_record(record_name: &str) -> bool {
+    const SWITCHES: [&str; 11] = [
+        "panel",
+        "control",
+        "controls",
+        "controller",
+        "ctrl",
+        "console",
+        "terminal",
+        "button",
+        "switch",
+        "lever",
+        "keypad",
+    ];
+    let lower = record_name.to_ascii_lowercase();
+    let own = lower.rsplit('.').next().unwrap_or(&lower);
+    let words: Vec<&str> = own.split('_').collect();
+    let Some(at) = words.iter().rposition(|w| SWITCHES.contains(w)) else {
+        return false;
+    };
+    let after = &words[at + 1..];
+    after.first() != Some(&"room")
+        && !after
+            .iter()
+            .any(|w| w.contains("door") || w.contains("gate") || w.contains("airlock"))
 }
 
 /// Returns true when a placeable record name refers to an energy barrier or forcefield.
 pub fn is_barrier_record(record_name: &str) -> bool {
     let lower = record_name.to_ascii_lowercase();
-    lower.contains("barrier")
+    (lower.contains("barrier")
         || lower.contains("forcefield")
         || lower.contains("phase_wall")
         || lower.contains("story_gate")
-        || lower.contains("lasergate")
+        || lower.contains("lasergate"))
+        && !is_switch_record(&lower)
 }
 
 /// Returns true when a `plc.` prototype carries loot container fields
@@ -1916,6 +1949,31 @@ mod tests {
                 ("/art/doors/leaf_open.gr2", VisualRole::OpenOnly),
             ]
         );
+    }
+
+    #[test]
+    fn a_doors_control_panel_is_a_switch_and_not_a_door() {
+        for switch in [
+            "plc.tython.high_tech_savages.cache_door_panel",
+            "plc.x.security_door_control_panel_2",
+            "plc.x.holding_pens_gate_console_3_inner",
+            "plc.x.warehouse_door_interior_terminal",
+            "plc.x.lasergate_controls_room1",
+        ] {
+            assert!(is_switch_record(switch), "{switch}");
+            assert!(!is_door_record(switch), "{switch}");
+            assert!(!is_barrier_record(switch), "{switch}");
+        }
+        for door in [
+            "plc.tython.high_tech_savages.cache_door",
+            "plc.x.control_room_door",
+            "plc.x.station_door_control_room",
+            "plc.x.terminal_door",
+            "plc.x.kephess_control_panel_gate",
+        ] {
+            assert!(!is_switch_record(door), "{door}");
+            assert!(is_door_record(door), "{door}");
+        }
     }
 
     #[test]

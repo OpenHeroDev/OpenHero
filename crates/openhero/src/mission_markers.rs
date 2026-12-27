@@ -297,9 +297,10 @@ pub(crate) fn sync_phase_visibility(
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
     mut walk: Option<ResMut<viewer::Walk>>,
-    (shared_install, shared_catalog): (
+    (shared_install, shared_catalog, switches): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
+        Option<Res<viewer_area::area_stream::AreaSwitches>>,
     ),
     mut bodies: Query<
         (
@@ -343,6 +344,9 @@ pub(crate) fn sync_phase_visibility(
             comp_fp = comp_fp.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
+    // The area's placeables are tracked once it has loaded them.
+    let tracked = phased_placeables.as_deref().map_or(0, |p| p.entries.len());
+    comp_fp = (comp_fp ^ tracked as u64).wrapping_mul(0x0000_0100_0000_01b3);
     let same = last.as_ref().is_some_and(|(log, n, f, a, epoch, cfp)| {
         *log == g.world.quests
             && *n == g.npcs.len()
@@ -600,17 +604,28 @@ pub(crate) fn sync_phase_visibility(
                     ..Default::default()
                 };
                 let decision = swtor_world::phases::resolve_visibility(&input, overlay, rules);
+                // A door standing open lets the player through.
+                let mut open = false;
+                let mut usable = decision.usable
+                    && entry.door_lock == openhero_state::phases::DoorLock::Unlocked;
                 if let Some(id) = entry.interactable_id
                     && let Some(&idx) = interactable_idx.get(&id)
                 {
                     let item = &mut g.interactables[idx];
+                    usable &= !g.destroyed_objects.contains(&id)
+                        && crate::combat_input::mission_lock(
+                            missions,
+                            &log,
+                            item,
+                            switches.as_deref(),
+                        ) != Some(true);
                     item.phased_out = !decision.visible;
-                    item.restricted = !decision.usable
-                        || entry.door_lock != openhero_state::phases::DoorLock::Unlocked;
+                    item.restricted = !usable;
+                    open = item.kind == play::interact::InteractableKind::Door && !item.closed;
                 }
                 if let Some(col) = col_guard.as_deref_mut() {
                     for &col_idx in &entry.collision_instances {
-                        col.set_instance_active(col_idx, decision.blocks_collision);
+                        col.set_instance_active(col_idx, decision.blocks_collision && !open);
                     }
                 }
                 for (piece_name, entities) in &entry.child_pieces {
@@ -637,9 +652,7 @@ pub(crate) fn sync_phase_visibility(
                 if let Some(marker_ent) = entry.marker_entity
                     && let Ok(mut v) = piece_vis.get_mut(marker_ent)
                 {
-                    let show_marker = decision.visible
-                        && decision.usable
-                        && entry.door_lock == openhero_state::phases::DoorLock::Unlocked;
+                    let show_marker = decision.visible && usable;
                     *v = if show_marker {
                         Visibility::Inherited
                     } else {

@@ -1396,6 +1396,15 @@ pub fn film(
                     candidate_fqns.push(fqn);
                 }
             }
+            // Who the scene's stages have a mark for.
+            let marked: std::collections::HashSet<String> = t
+                .walk
+                .conversation
+                .stage_groups
+                .iter()
+                .flat_map(|group| &group.npcs)
+                .filter_map(|(npc, _)| b.catalog.name_by_id(&area.install, *npc))
+                .collect();
             let fallback_pos = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
             // Resolve companion slots `CC 1`..`CC 4` from the player's roster,
             // respecting `ExcludeFromCinematics` so ship droids stay out.
@@ -1533,6 +1542,12 @@ pub fn film(
                                 }
                             });
                         println!("cutscene holocall: caller projected at {caller_spot}");
+                    } else if marked.contains(&fqn) {
+                        // Hidden until `PlaceActor` puts them on their mark, as
+                        // the companions above: T7's recording at the Tech Cache
+                        // comes late in its scene, and until then the Flesh
+                        // Raider in it stood where the player does.
+                        commands.entity(ent).insert(Visibility::Hidden);
                     }
                     dressed.push((fqn.clone(), ent));
                     cutscene.spawned_cast.push((fqn, ent));
