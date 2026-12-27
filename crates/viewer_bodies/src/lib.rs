@@ -5765,11 +5765,25 @@ pub fn lip_sync(
     cutscene: Res<CutsceneState>,
     mut preloaded: Option<ResMut<PreloadedFaceLines>>,
     mut missing_fxa: Local<std::collections::HashSet<String>>,
+    time: Res<Time>,
+    // The node whose face waits for the scene to be read, and for how long.
+    mut waited: Local<(Option<i64>, f32)>,
     bodies: Query<(Entity, &SkinnedBody, Option<&Body>, &Visibility)>,
 ) {
     let g = &mut *game;
-    let Some(t) = &mut g.talk else { return };
+    let Some(t) = &mut g.talk else {
+        *waited = (None, 0.0);
+        return;
+    };
     if t.faced == t.walk.at {
+        return;
+    }
+    if waited.0 != t.walk.at {
+        *waited = (t.walk.at, 0.0);
+    }
+    // Until then the first line would go to the main NPC, whoever says it.
+    if !cutscene.knows_speakers(&t.name) {
+        waited.1 += time.delta_secs();
         return;
     }
     t.faced = t.walk.at;
@@ -5801,51 +5815,28 @@ pub fn lip_sync(
         // and its speaker would still be the last line's.
         let speaker = node
             .speaker
-            .and_then(|id| t.director.as_ref().and_then(|d| d.named_target(id)));
-        let norm = |s: &str| -> String {
-            s.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .map(|c| c.to_ascii_lowercase())
-                .collect()
-        };
-        let cast_body = match &speaker {
-            Some(swtor_story::cutscene::ActorTarget::CastNpc(fqn)) => {
-                let short = norm(fqn.rsplit('.').next().unwrap_or(fqn));
-                // The body of exactly that name first, as the scene places
-                // it (`corso_riggs`, not `corso_riggs_nc` elsewhere).
-                let named = |exact: bool| {
-                    bodies.iter().find(|(_, body, _, vis)| {
-                        !matches!(**vis, Visibility::Hidden)
-                            && body.spawner.as_deref().is_some_and(|s| {
-                                let s = norm(s);
-                                if exact {
-                                    s == short
-                                } else {
-                                    s.contains(&short)
-                                }
-                            })
-                    })
-                };
-                (!short.is_empty())
-                    .then(|| named(true).or_else(|| named(false)))
-                    .flatten()
-                    .or_else(|| {
-                        cutscene
-                            .spawned_cast
-                            .iter()
-                            .find(|(s, _)| norm(s) == short || norm(s).contains(&short))
-                            .and_then(|(_, e)| bodies.get(*e).ok())
-                    })
-            }
-            _ => None,
-        };
-        // Another cast member's line is never put on the conversation's
-        // NPC (Corso Riggs's lines on Skavak): with no body for that
-        // speaker, no face moves.
+            .and_then(|id| t.director.as_ref().and_then(|d| d.speaker_of(id)));
+        let record = t
+            .director
+            .as_ref()
+            .zip(speaker.as_ref())
+            .and_then(|(d, who)| Some((d.record_of(who)?, &d.cast_names)));
+        let cast_body = record.and_then(|(record, cast)| {
+            let shown = bodies
+                .iter()
+                .filter(|(_, _, _, vis)| !matches!(**vis, Visibility::Hidden))
+                .filter_map(|(e, body, _, _)| Some((body.spawner.as_deref()?, e)));
+            let spawned = cutscene.spawned_cast.iter().map(|(s, e)| (s.as_str(), *e));
+            swtor_story::cutscene::body_of(record, cast, shown.chain(spawned))
+                .and_then(|e| bodies.get(e).ok())
+        });
+        // Another cast member's or a companion's line is never put on the
+        // conversation's NPC (Corso Riggs's lines on Skavak): with no body
+        // for that speaker, no face moves.
         if cast_body.is_none()
-            && let Some(swtor_story::cutscene::ActorTarget::CastNpc(fqn)) = &speaker
+            && let Some((record, _)) = record
         {
-            println!("face: no body for {fqn} (node {node_id})");
+            println!("face: no body for {record} (node {node_id})");
             return;
         }
         let found = cast_body
@@ -5907,7 +5898,8 @@ pub fn lip_sync(
             let said = format!("face: {label} says node {node_id} ({:.1} s)", line.length());
             println!("{said}");
             g.log.push(said);
-            clock.face = 0.0;
+            // As far in as it would be had it not waited.
+            clock.face = waited.1;
             commands.insert_resource(FaceLine {
                 line,
                 body: Some(entity),
