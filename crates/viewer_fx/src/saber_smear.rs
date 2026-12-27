@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use swtor_combat_data::fx_hue::FxHueTable;
 use viewer::{MainCamera, SharedInstall};
@@ -139,6 +139,9 @@ pub struct SaberSmears {
     blades: HashMap<Entity, Blade>,
     drawn: Option<(Entity, Handle<Mesh>)>,
     shown: bool,
+    fans_buf: Fans,
+    edges_buf: Vec<Pose>,
+    lit: HashSet<Entity>,
     /// How many fans the last frame drew, and the fastest turn it saw.
     pub fans: usize,
     pub fastest: f32,
@@ -214,12 +217,11 @@ impl Blade {
         }
     }
 
-    /// The fan's edges from the oldest to the newest, and how fast the blade
-    /// turned over it, in radians a second.
-    fn edges(&self) -> Option<(Vec<Pose>, f32)> {
+    /// How fast the blade turned over the shutter window, in radians a second,
+    /// or `None` if the blade has not been tracked long enough for a fan.
+    fn turn_rate(&self) -> Option<f32> {
         let newest = *self.poses.back()?;
         let from = newest.at - SHUTTER;
-        let mut edges: Vec<Pose> = Vec::new();
         let mut turned = 0.0;
         let mut covered = 0.0;
         for (a, b) in self.poses.iter().zip(self.poses.iter().skip(1)) {
@@ -227,6 +229,21 @@ impl Blade {
             let start = ((from - a.at) / (b.at - a.at)).clamp(0.0, 1.0) as f32;
             turned += angle * (1.0 - start);
             covered += (b.at - a.at) as f32 * (1.0 - start);
+        }
+        // A blade that was only just lit or found has no fan yet.
+        (covered > SHUTTER as f32 * 0.5).then(|| turned / covered)
+    }
+
+    /// Fills `edges` with the fan's edges from the oldest to the newest.
+    fn fill_edges(&self, edges: &mut Vec<Pose>) {
+        edges.clear();
+        let Some(newest) = self.poses.back() else {
+            return;
+        };
+        let from = newest.at - SHUTTER;
+        for (a, b) in self.poses.iter().zip(self.poses.iter().skip(1)) {
+            let angle = a.way.angle_between(b.way);
+            let start = ((from - a.at) / (b.at - a.at)).clamp(0.0, 1.0) as f32;
             let slices = ((angle * (1.0 - start) / SLICE).ceil() as usize).clamp(1, MOST_SLICES);
             let turn = Quat::from_rotation_arc(a.way, b.way);
             let first = usize::from(!edges.is_empty());
@@ -239,8 +256,16 @@ impl Blade {
                 }
             }));
         }
-        // A blade that was only just lit or found has no fan yet.
-        (covered > SHUTTER as f32 * 0.5).then(|| (edges, turned / covered))
+    }
+
+    /// The fan's edges from the oldest to the newest, and how fast the blade
+    /// turned over it, in radians a second.
+    #[cfg(test)]
+    fn edges(&self) -> Option<(Vec<Pose>, f32)> {
+        let turn = self.turn_rate()?;
+        let mut edges = Vec::new();
+        self.fill_edges(&mut edges);
+        Some((edges, turn))
     }
 }
 
@@ -294,15 +319,57 @@ impl Fans {
         }
     }
 
-    fn mesh(self) -> Mesh {
+    fn clear(&mut self) {
+        self.at.clear();
+        self.colours.clear();
+        self.indices.clear();
+    }
+
+    fn to_mesh(&self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; self.at.len()])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.at)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.at.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colours.clone())
+        .with_inserted_indices(Indices::U32(self.indices.clone()))
+    }
+
+    fn write_into(&self, mesh: &mut Mesh) {
+        if let Some(VertexAttributeValues::Float32x3(dst)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        {
+            dst.clear();
+            dst.extend_from_slice(&self.at);
+        } else {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, self.at.clone());
+        }
+        if let Some(VertexAttributeValues::Float32x3(dst)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+        {
+            dst.clear();
+            dst.resize(self.at.len(), [0.0, 1.0, 0.0]);
+        } else {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_NORMAL,
+                vec![[0.0, 1.0, 0.0]; self.at.len()],
+            );
+        }
+        if let Some(VertexAttributeValues::Float32x4(dst)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+        {
+            dst.clear();
+            dst.extend_from_slice(&self.colours);
+        } else {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colours.clone());
+        }
+        if let Some(Indices::U32(dst)) = mesh.indices_mut() {
+            dst.clear();
+            dst.extend_from_slice(&self.indices);
+        } else {
+            mesh.insert_indices(Indices::U32(self.indices.clone()));
+        }
     }
 }
 
@@ -333,9 +400,9 @@ pub fn smear_blades(
         return;
     }
     let now = time.elapsed_secs_f64();
-    let mut fans = Fans::default();
+    state.fans_buf.clear();
     (state.fans, state.fastest) = (0, 0.0);
-    let mut lit = HashSet::new();
+    state.lit.clear();
     if on {
         let eye = camera.iter().next().map(GlobalTransform::translation);
         for (entity, anchor, place, visible) in &anchors {
@@ -355,7 +422,7 @@ pub fn smear_blades(
                 .iter_ancestors(entity)
                 .find_map(|up| bodies.get(up).ok())
                 .map_or(Vec3::ZERO, GlobalTransform::translation);
-            lit.insert(entity);
+            state.lit.insert(entity);
             let blade = state.blades.entry(entity).or_insert_with(|| {
                 let hues = install
                     .as_deref()
@@ -370,18 +437,21 @@ pub fn smear_blades(
             if now - blade.since < IGNITE_SECS {
                 continue;
             }
-            let Some((edges, turn)) = blade.edges() else {
+            let Some(turn) = blade.turn_rate() else {
                 continue;
             };
             state.fastest = state.fastest.max(turn);
             let strength = strength(turn);
             if strength > 0.01 {
-                fans.add(&edges, body, &blade.colours, strength);
+                blade.fill_edges(&mut state.edges_buf);
+                state
+                    .fans_buf
+                    .add(&state.edges_buf, body, &blade.colours, strength);
                 state.fans += 1;
             }
         }
     }
-    state.blades.retain(|entity, _| lit.contains(entity));
+    state.blades.retain(|entity, _| state.lit.contains(entity));
 
     // Leaving an area takes the drawn entity away.
     if let Some((entity, _)) = &state.drawn
@@ -390,7 +460,7 @@ pub fn smear_blades(
         state.drawn = None;
         state.shown = false;
     }
-    if fans.indices.is_empty() {
+    if state.fans_buf.indices.is_empty() {
         if std::mem::take(&mut state.shown)
             && let Some((entity, _)) = &state.drawn
         {
@@ -398,16 +468,15 @@ pub fn smear_blades(
         }
         return;
     }
-    let mesh = fans.mesh();
     if let Some((entity, handle)) = &state.drawn {
         if let Some(mut slot) = meshes.get_mut(handle) {
-            *slot = mesh;
+            state.fans_buf.write_into(&mut slot);
         }
         if !state.shown {
             commands.entity(*entity).try_insert(Visibility::Visible);
         }
     } else {
-        let handle = meshes.add(mesh);
+        let handle = meshes.add(state.fans_buf.to_mesh());
         let material = materials.add(StandardMaterial {
             unlit: true,
             fog_enabled: false,

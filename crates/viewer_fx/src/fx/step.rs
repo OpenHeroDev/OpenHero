@@ -16,22 +16,46 @@ struct PendingLightUpdate {
     color: Color,
 }
 
-/// Returns the set of entities allowed to cast light this frame, prioritizing
-/// lower priority tier values (character/combat lights before ambient FX) and
-/// then nearest distance to the camera.
-fn select_nearest_fx_lights(
+/// Reusable per-frame buffers for FX light selection and updates.
+#[derive(Default)]
+pub struct LightScratch {
+    pending: Vec<PendingLightUpdate>,
+    candidates: Vec<(Entity, u8, f32)>,
+    allowed: std::collections::HashSet<Entity>,
+}
+
+/// Populates `out` with the entities allowed to cast light this frame,
+/// prioritizing lower priority tier values (character/combat lights before
+/// ambient FX) and then nearest distance to the camera.
+fn fill_nearest_fx_lights(
     candidates: &mut Vec<(Entity, u8, f32)>,
     max_active: usize,
-) -> std::collections::HashSet<Entity> {
+    out: &mut std::collections::HashSet<Entity>,
+) {
+    out.clear();
+    if max_active == 0 {
+        candidates.clear();
+        return;
+    }
     if candidates.len() > max_active {
-        candidates.sort_by(|a, b| {
+        candidates.select_nth_unstable_by(max_active - 1, |a, b| {
             a.1.cmp(&b.1)
                 .then_with(|| a.2.total_cmp(&b.2))
                 .then_with(|| a.0.cmp(&b.0))
         });
         candidates.truncate(max_active);
     }
-    candidates.iter().map(|(e, _, _)| *e).collect()
+    out.extend(candidates.iter().map(|(e, _, _)| *e));
+}
+
+#[cfg(test)]
+fn select_nearest_fx_lights(
+    candidates: &mut Vec<(Entity, u8, f32)>,
+    max_active: usize,
+) -> std::collections::HashSet<Entity> {
+    let mut out = std::collections::HashSet::new();
+    fill_nearest_fx_lights(candidates, max_active, &mut out);
+    out
 }
 
 /// Advances timed meshes, point lights and lightning beams.
@@ -69,6 +93,7 @@ pub fn step_fx(
     mut beams: Query<(Entity, &mut FxBeam)>,
     mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
     mut ribbon: Local<super::lightning::Ribbon>,
+    mut light_scratch: Local<LightScratch>,
 ) {
     let dt = time.delta_secs();
     let cam_pos = super::view_camera(cameras.iter()).map(|xf| xf.translation());
@@ -242,8 +267,10 @@ pub fn step_fx(
         }
     }
 
-    let mut pending_lights: Vec<PendingLightUpdate> = Vec::new();
-    let mut active_candidates: Vec<(Entity, u8, f32)> = Vec::new();
+    let light_scratch = &mut *light_scratch;
+    light_scratch.pending.clear();
+    light_scratch.candidates.clear();
+    light_scratch.allowed.clear();
 
     for (entity, mut l, _, _, _, gtf) in &mut lights {
         l.age += dt;
@@ -316,9 +343,9 @@ pub fn step_fx(
             _ => (0.0, None),
         };
         if next_swtor_intensity > 1e-4 {
-            active_candidates.push((entity, l.priority, dist_sq));
+            light_scratch.candidates.push((entity, l.priority, dist_sq));
         }
-        pending_lights.push(PendingLightUpdate {
+        light_scratch.pending.push(PendingLightUpdate {
             entity,
             dist_sq,
             world_rot,
@@ -329,16 +356,22 @@ pub fn step_fx(
         });
     }
 
-    let allowed = (active_candidates.len() > MAX_ACTIVE_FX_LIGHTS && cam_pos.is_some())
-        .then(|| select_nearest_fx_lights(&mut active_candidates, MAX_ACTIVE_FX_LIGHTS));
+    let cap_active = light_scratch.candidates.len() > MAX_ACTIVE_FX_LIGHTS && cam_pos.is_some();
+    if cap_active {
+        fill_nearest_fx_lights(
+            &mut light_scratch.candidates,
+            MAX_ACTIVE_FX_LIGHTS,
+            &mut light_scratch.allowed,
+        );
+    }
 
-    for upd in pending_lights {
+    for upd in light_scratch.pending.drain(..) {
         let Ok((_, _, point, spot, swtor, _)) = lights.get_mut(upd.entity) else {
             continue;
         };
-        let is_allowed = allowed
-            .as_ref()
-            .is_none_or(|set| set.contains(&upd.entity) || upd.next_swtor_intensity <= 1e-4);
+        let is_allowed = !cap_active
+            || light_scratch.allowed.contains(&upd.entity)
+            || upd.next_swtor_intensity <= 1e-4;
         let _ = upd.dist_sq;
         let next_lumens = if is_allowed { upd.next_lumens } else { 0.0 };
         let next_swtor_intensity = if is_allowed {
