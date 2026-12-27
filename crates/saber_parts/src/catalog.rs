@@ -11,6 +11,7 @@
 //! source https://ko-fi.com/brisingr42
 //! name hex_shroud Hex Grip       # what the player reads (optional)
 //! both-ends sentinel_shroud      # a shroud a blade can go on either end of
+//! crossguard oath_emitter        # an emitter with a guard to its sides
 //! ```
 
 use std::collections::BTreeMap;
@@ -69,6 +70,9 @@ pub struct Part {
     /// Whether a shroud joins at both ends, so a double-bladed hilt needs
     /// only one and no connector.
     pub both_ends: bool,
+    /// Whether an emitter has a crossguard. Its model has the guard along X,
+    /// and it is drawn a quarter turn round, along Z.
+    pub crossguard: bool,
     pub credit: Credit,
     /// `None` for the plain sections.
     file: Option<PathBuf>,
@@ -93,6 +97,7 @@ struct Notes {
     credit: Credit,
     names: BTreeMap<String, String>,
     both_ends: Vec<String>,
+    crossguards: Vec<String>,
 }
 
 impl Notes {
@@ -112,6 +117,9 @@ impl Notes {
                 "source" => out.credit.source = text,
                 "both-ends" => out
                     .both_ends
+                    .extend(value.split_whitespace().map(str::to_ascii_lowercase)),
+                "crossguard" => out
+                    .crossguards
                     .extend(value.split_whitespace().map(str::to_ascii_lowercase)),
                 "name" if value.contains(' ') => {
                     let (id, name) = value.split_once(' ').unwrap_or_default();
@@ -162,6 +170,7 @@ fn plain(id: &str, kind: Kind, length: f32) -> Part {
         name: title(id),
         header: Header { kind, length },
         both_ends: true,
+        crossguard: false,
         credit: Credit::default(),
         file: None,
     }
@@ -215,6 +224,7 @@ impl Catalog {
                     let part = Part {
                         name: notes.names.get(&id).cloned().unwrap_or_else(|| title(&id)),
                         both_ends: notes.both_ends.contains(&id),
+                        crossguard: notes.crossguards.contains(&id),
                         credit: notes.credit.clone(),
                         file: Some(file),
                         header,

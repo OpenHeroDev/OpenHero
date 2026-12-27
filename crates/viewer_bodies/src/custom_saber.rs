@@ -275,6 +275,14 @@ pub fn prepare(parts: &[Piece], catalog: &Catalog) -> Result<(), String> {
     made(parts.iter(), catalog).map(drop)
 }
 
+/// How a part is turned: over, for the lower half of a double-bladed hilt,
+/// and a quarter round the hilt when it has a crossguard.
+fn turn_of(over: bool, crossguard: bool) -> Quat {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let over = Quat::from_rotation_z(if over { PI } else { 0.0 });
+    over * Quat::from_rotation_y(if crossguard { FRAC_PI_2 } else { 0.0 })
+}
+
 /// Parts to draw, each with its own origin's place. A part that is turned
 /// over is turned here.
 pub fn pieces(
@@ -308,11 +316,8 @@ pub fn pieces(
                 palette_mask: Some(add(&part.mask)),
                 uses_fur: false,
             };
-            let turn = if piece.turned {
-                Quat::from_rotation_z(std::f32::consts::PI)
-            } else {
-                Quat::IDENTITY
-            };
+            let guard = catalog.get(&piece.part).is_some_and(|p| p.crossguard);
+            let turn = turn_of(piece.turned, guard);
             OutfitPiece {
                 mesh: Some(meshes.add(part.mesh.clone())),
                 has_skin: false,
@@ -565,6 +570,33 @@ mod tests {
                 ("other".into(), at(0.0)),
             ],
             weapon_color: None,
+        }
+    }
+
+    #[test]
+    fn a_crossguard_is_turned_a_quarter_round_the_hilt() {
+        for over in [false, true] {
+            // The guard goes from side to side to front to back.
+            near((turn_of(over, true) * Vec3::X).abs(), Vec3::Z);
+            near((turn_of(over, false) * Vec3::X).abs(), Vec3::X);
+            // The blade's end stays where it was.
+            let up = if over { -Vec3::Y } else { Vec3::Y };
+            near(turn_of(over, true) * Vec3::Y, up);
+        }
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/saber-parts");
+        let catalog = Catalog::read([folder]);
+        // Every bundled emitter with a guard is listed, and no other part.
+        for part in catalog.of_kind(saber_parts::Kind::Emitter) {
+            let model = catalog.load(&part.id).expect("a model").model;
+            let reach = |i: usize| {
+                model
+                    .positions
+                    .iter()
+                    .map(|p| p[i].abs())
+                    .fold(0.0, f32::max)
+            };
+            assert_eq!(part.crossguard, reach(0) > 0.05, "{}", part.id);
+            assert!(!part.crossguard || reach(2) < 0.03, "{}", part.id);
         }
     }
 

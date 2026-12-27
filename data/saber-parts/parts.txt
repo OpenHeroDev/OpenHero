@@ -2,5 +2,6 @@ author Joshua Crum (Brisingr / Brisingr42), changed by OpenHero
 license CC BY-SA 4.0
 source https://ko-fi.com/brisingr42
 both-ends sentinel_shroud
+crossguard caliburn_flat_emitter caliburn_trefoil_emitter monolith_emitter oath_emitter resolve_emitter
 name caliburn_flat_emitter Caliburn Emitter, Flat Guard
 name caliburn_trefoil_emitter Caliburn Emitter, Trefoil Guard

@@ -154,11 +154,14 @@ license CC BY-SA 4.0
 source https://ko-fi.com/brisingr42
 name hex_shroud Hex Grip
 both-ends sentinel_shroud
+crossguard oath_emitter
 ```
 
 `name` gives a part the name a player reads; without it, `hex_shroud` reads as
 "Hex Shroud". `both-ends` lists the shrouds that join at both ends, so that a
-double-bladed hilt needs only one of them. Every part in a folder has the same
+double-bladed hilt needs only one of them. `crossguard` lists the emitters
+with a guard that sticks out along the X axis. OpenHero draws those turned a
+quarter of the way round the hilt. Every part in a folder has the same
 credit, so parts by different people go in different addons.
 
 A plain connector is always there (`plain_connector`). An addon's own are used
