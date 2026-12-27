@@ -299,6 +299,36 @@ fn profiles_equal(a: &Profile, b: &Profile) -> bool {
         && a.chord_triggers == b.chord_triggers
 }
 
+/// Puts the changes made between `original` and `draft` on `onto`, and leaves
+/// everything else there as it was.
+fn carry_profile_changes(original: &Profile, draft: &Profile, onto: &mut Profile) {
+    for (binding, action) in &original.binds {
+        if draft.binds.get(binding) != Some(action) && onto.binds.get(binding) == Some(action) {
+            onto.binds.remove(binding);
+        }
+    }
+    for (binding, action) in &draft.binds {
+        if original.binds.get(binding) != Some(action) {
+            onto.binds.insert(binding.clone(), *action);
+        }
+    }
+    if (draft.dead_zone - original.dead_zone).abs() >= 1e-6 {
+        onto.dead_zone = draft.dead_zone;
+    }
+    if (draft.look_speed - original.look_speed).abs() >= 1e-6 {
+        onto.look_speed = draft.look_speed;
+    }
+    if (draft.mouse_speed - original.mouse_speed).abs() >= 1e-6 {
+        onto.mouse_speed = draft.mouse_speed;
+    }
+    if draft.invert_y != original.invert_y {
+        onto.invert_y = draft.invert_y;
+    }
+    if draft.chord_triggers != original.chord_triggers {
+        onto.chord_triggers = draft.chord_triggers;
+    }
+}
+
 impl PartialEq for PreferencesSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.gameplay == other.gameplay
@@ -637,13 +667,24 @@ impl PreferencesDraft {
 
         let kb_changed = !profiles_equal(&self.draft.kb_profile, &self.original.kb_profile);
         let pad_changed = !profiles_equal(&self.draft.pad_profile, &self.original.pad_profile);
-        if style_changed && !kb_changed && !pad_changed {
-            // `set_style` reloaded the newly active style's profiles from disk.
-            if let Some(kb) = game.mapper.profiles.get(KEYBOARD) {
-                self.draft.kb_profile = kb.clone();
+        if style_changed {
+            // `set_style` loaded the new style's own controls. Only what was
+            // changed on the page goes on top of them.
+            for (index, original, draft) in [
+                (
+                    KEYBOARD,
+                    &self.original.kb_profile,
+                    &mut self.draft.kb_profile,
+                ),
+                (PAD, &self.original.pad_profile, &mut self.draft.pad_profile),
+            ] {
+                if let Some(live) = game.mapper.profiles.get_mut(index) {
+                    carry_profile_changes(original, draft, live);
+                    *draft = live.clone();
+                }
             }
-            if let Some(pad) = game.mapper.profiles.get(PAD) {
-                self.draft.pad_profile = pad.clone();
+            if kb_changed || pad_changed {
+                crate::save_profiles(game);
             }
         } else if kb_changed || pad_changed {
             if game.mapper.profiles.len() > KEYBOARD {
@@ -1221,6 +1262,29 @@ mod tests {
         );
         assert!(ok);
         assert!(provider.flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_new_combat_style_keeps_its_own_keys() {
+        let (classic, _) = opts::defaults(false);
+        let (action, _) = opts::defaults(true);
+        assert_ne!(classic.binds, action.binds);
+        let mut draft = classic.clone();
+        draft.mouse_speed += 0.5;
+        let added = capture_key_binding(KeyCode::F12, false, false, true).unwrap();
+        draft.binds.insert(added.clone(), Action::Sit);
+
+        let mut live = action.clone();
+        carry_profile_changes(&classic, &draft, &mut live);
+        let mut expected = action.clone();
+        expected.mouse_speed = draft.mouse_speed;
+        expected.binds.insert(added, Action::Sit);
+        assert!(profiles_equal(&live, &expected));
+
+        // With nothing changed, the new style's controls stay as they are.
+        let mut untouched = action.clone();
+        carry_profile_changes(&classic, &classic, &mut untouched);
+        assert!(profiles_equal(&untouched, &action));
     }
 
     #[test]
