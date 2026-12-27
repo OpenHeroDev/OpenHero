@@ -4,11 +4,13 @@
 //! - [`design`]: the hilts a character has built (`saber.txt`).
 //! - [`hilt`]: where each part of a design sits and where its blades start.
 //! - [`glb`]: reads the models `scripts/convert-saber-part.py` writes.
+//! - [`blade`]: the blade colours a player picks from.
 //! - [`finish`]: the materials a player picks from, and painting a part.
 //!
 //! Without a saved design, every saber keeps the look the game gives it.
 
 pub mod bench;
+pub mod blade;
 pub mod catalog;
 pub mod design;
 pub mod finish;

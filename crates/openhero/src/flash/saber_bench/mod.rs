@@ -152,6 +152,21 @@ pub(crate) struct SaberBench {
 }
 
 impl SaberBench {
+    /// The blade to show: in the colour picked, else in the equipped saber's.
+    fn glow(&self) -> Option<stage::Glow> {
+        let bench = self.bench.as_ref().filter(|b| b.lit)?;
+        Some(bench.colour.map_or(
+            stage::Glow {
+                colour: self.colour,
+                dark: false,
+            },
+            |c| stage::Glow {
+                colour: c.glow,
+                dark: c.dark,
+            },
+        ))
+    }
+
     /// Whether the hilt on the workbench differs from the one saved.
     fn unsaved(&self) -> bool {
         let Some(bench) = &self.bench else {
@@ -264,14 +279,15 @@ fn pad_press(tab: Tab, accents: bool, button: GamepadButton) -> Option<Press> {
 
 /// The arrow keys and the d-pad: up and down go through the parts, and left
 /// and right along the hilt. For the materials they pick the area and go
-/// along the row.
+/// along the row, and for the blade along its colours.
 fn arrow(tab: Tab, accents: bool, x: i32, y: i32) -> Option<Press> {
     Some(Press::Bench(match (tab, x, y) {
         (Tab::Parts, 0, y) => Act::TurnPart(y),
         (Tab::Parts, x, _) => Act::TurnSection(x),
         (Tab::Materials, 0, _) => Act::Accents(!accents),
         (Tab::Materials, x, _) => Act::TurnFinish(x),
-        (Tab::Blade, ..) => return None,
+        (Tab::Blade, 0, _) => return None,
+        (Tab::Blade, x, _) => Act::TurnColour(x),
     }))
 }
 
@@ -370,7 +386,17 @@ pub(super) fn update(
         return;
     };
     let (carried, colour) = carried(&world.blades, &world.parents, &world.bodies);
-    (state.carried, state.colour) = (carried, colour);
+    // A blade drawn in a picked colour does not tell the saber's own.
+    let picked = state
+        .saved
+        .as_ref()
+        .and_then(|d| d.main_hand.as_ref())
+        .is_some_and(|h| h.blade.is_some());
+    let own = picked
+        .then(viewer_bodies::custom_saber::own_colour)
+        .flatten()
+        .and_then(|name| swtor_world::appearance::saber_colour_from_name(&name));
+    (state.carried, state.colour) = (carried, own.unwrap_or(colour));
     let root = match state.root {
         Some(root) => root,
         None => {
@@ -509,7 +535,7 @@ pub(super) fn update(
                 stage::Wanted {
                     show,
                     tab: bench.tab,
-                    blade: bench.lit.then_some(state.colour),
+                    blade: state.glow(),
                 },
                 size.as_uvec2(),
                 &state.catalog,

@@ -1,7 +1,7 @@
 //! Draws the lightsaber a player built in place of the one they have
 //! equipped. The equipped saber still decides everything else: how long the
-//! hilt is, its blade's colour and effects, its sounds, its numbers and where
-//! it is stowed.
+//! hilt is, its blade's effects, its sounds, its numbers and where it is
+//! stowed, and its blade's colour unless the player picked one.
 
 use std::sync::{Arc, Mutex};
 
@@ -57,6 +57,16 @@ pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
     }
 }
 
+/// The colour the main hand's equipped saber gives its blade by itself, as
+/// [`crate::WeaponFxSpec::weapon_color`].
+static OWN_COLOUR: Mutex<Option<String>> = Mutex::new(None);
+
+/// The colour of the blade in the player's main hand without the one picked
+/// for a built hilt. `None` when no hilt was fitted yet.
+pub fn own_colour() -> Option<String> {
+    OWN_COLOUR.lock().ok()?.clone()
+}
+
 /// Refits the player's equipped saber with the hilt they built for that
 /// hand, and says what it did. `None` when they built none. A hilt that
 /// cannot be drawn leaves the saber as the game has it.
@@ -70,6 +80,12 @@ pub(crate) fn refit_player(
 ) -> Option<String> {
     let filter = PLAYER_HILT_FILTER.lock().ok().and_then(|f| *f)?;
     let hilt = filter(off_hand)?;
+    if !off_hand && let Ok(mut own) = OWN_COLOUR.lock() {
+        *own = part
+            .pieces
+            .iter()
+            .find_map(|p| Some(p.weapon_fx.as_ref()?.weapon_color.clone()));
+    }
     let at = std::time::Instant::now();
     let done = refit(part, &hilt, &catalog(install), meshes, materials, images);
     Some(match done {
@@ -208,6 +224,13 @@ pub fn refit(
                 at.translation += by;
             }
         }
+    }
+    if let Some(colour) = hilt.blade {
+        for fx in part.pieces.iter_mut().filter_map(|p| p.weapon_fx.as_mut()) {
+            fx.hue_name = Some(colour.hue.to_string());
+            fx.weapon_color = swtor_world::appearance::weapon_color_bucket(colour.hue).to_string();
+        }
+        part.weapon_color = Some(colour.hue.to_string());
     }
     let mut starts = fit.blades.iter();
     part.pieces.retain_mut(|piece| {
@@ -600,7 +623,8 @@ mod tests {
 
     /// Real sabers from the install, fitted with a bundled hilt by the code
     /// the game runs: the hilt reaches as far as the saber's own at both ends,
-    /// or as far as its parts may be scaled.
+    /// or as far as its parts may be scaled,
+    /// and every blade colour reaches the blade's effect.
     #[test]
     fn built_hilts_reach_as_far_as_the_installs_own_sabers() {
         let Some(root) = tor_vfs::Install::find() else {
@@ -637,11 +661,12 @@ mod tests {
             };
             let before = places(&part);
             let own = own_length(&part, &before, &assets.0).expect("its length");
-            let hilt = if double {
+            let mut hilt = if double {
                 Hilt::double("wraith_emitter", "sentinel_shroud", None)
             } else {
                 Hilt::single("vanguard_emitter", "rook_shroud", "fusion_pommel")
             };
+            hilt.blade = saber_parts::blade::find("green");
             refit(
                 &mut part,
                 &hilt,
@@ -667,6 +692,26 @@ mod tests {
                     "{model}"
                 );
             }
+            for fx in part.pieces.iter().filter_map(|p| p.weapon_fx.as_ref()) {
+                assert_eq!(fx.hue_name.as_deref(), Some("GREEN"));
+                assert_eq!(fx.weapon_color, "green");
+            }
+        }
+        let hues = swtor_combat_data::fx_hue::FxHueTable::load(&install);
+        let params = crate::weapon_on_params(true, "RIGHT");
+        for colour in &saber_parts::blade::COLOURS {
+            let hue = hues.get(colour.hue).expect(colour.hue);
+            let fx = swtor_combat_data::fx::resolve_with_hue(
+                &install,
+                "all_lightsaber_dynamic",
+                true,
+                &params,
+                Some(hue),
+            )
+            .expect("the blade's effect");
+            let hued: Vec<_> = fx.emitters.iter().filter(|e| e.emitter_use_hue).collect();
+            assert!(!hued.is_empty() && hued.iter().all(|e| e.hue_ramp.is_some()));
+            println!("{}: {:?}", colour.name, hued[0].particle_hues);
         }
     }
 }

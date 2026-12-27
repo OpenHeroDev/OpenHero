@@ -2,6 +2,7 @@
 //! picked for each section of the hilt, and what each button changes.
 
 use crate::Kind;
+use crate::blade::{COLOURS, Colour};
 use crate::catalog::{Catalog, Part};
 use crate::design::{Hilt, Piece};
 use crate::finish::{self, FINISHES};
@@ -34,6 +35,10 @@ pub enum Act {
     TurnFinish(i32),
     Double(bool),
     Blade,
+    /// A blade colour by its place in [`COLOURS`]. `None` is the equipped
+    /// saber's own.
+    Colour(Option<usize>),
+    TurnColour(i32),
     /// A hilt picked by this seed.
     Random(u64),
 }
@@ -53,6 +58,8 @@ pub struct Bench {
     pub double: bool,
     pub accents: bool,
     pub lit: bool,
+    /// The colour picked for the blade: `None` for the equipped saber's own.
+    pub colour: Option<&'static Colour>,
     size: f32,
     /// By the place of the kind in [`Kind::ALL`].
     choices: [Choice; 4],
@@ -92,6 +99,7 @@ impl Bench {
             double: false,
             accents: false,
             lit: false,
+            colour: None,
             size: 1.0,
             choices: choices.try_into().ok()?,
             section: Kind::Emitter,
@@ -108,6 +116,7 @@ impl Bench {
 
     fn take(&mut self, catalog: &Catalog, hilt: &Hilt) {
         self.size = hilt.size;
+        self.colour = hilt.blade;
         self.double = hilt.pieces.iter().any(|p| p.turned);
         // A section the hilt does not have matches it if it is needed later.
         if let Some(last) = hilt.pieces.last() {
@@ -220,6 +229,11 @@ impl Bench {
             .then(|| FINISHES.iter().position(|f| f.id == first))?
     }
 
+    /// The place of the picked blade colour in [`COLOURS`].
+    pub fn colour_place(&self) -> Option<usize> {
+        COLOURS.iter().position(|c| Some(c) == self.colour)
+    }
+
     fn targets(&self, catalog: &Catalog) -> Vec<Kind> {
         self.target
             .map_or_else(|| self.sections(catalog), |t| vec![t])
@@ -281,11 +295,21 @@ impl Bench {
             }
             Act::Double(on) => self.double = on,
             Act::Blade => self.lit = !self.lit,
+            Act::Colour(i) => {
+                self.colour = i.and_then(|i| COLOURS.get(i));
+                self.lit = true;
+            }
+            Act::TurnColour(by) => {
+                // The equipped saber's own is the first in the ring.
+                let now = self.colour_place().map_or(0, |i| i + 1);
+                let to = turned(now, by, COLOURS.len() + 1);
+                self.act(catalog, Act::Colour(to.checked_sub(1)));
+            }
             Act::Random(seed) => {
                 if let Some(hilt) = catalog.random(seed, self.double) {
-                    let size = self.size;
+                    let (size, colour) = (self.size, self.colour);
                     self.take(catalog, &hilt);
-                    self.size = size;
+                    (self.size, self.colour) = (size, colour);
                 }
             }
         }
@@ -303,6 +327,7 @@ impl Bench {
             Hilt::single(emitter, shroud, id(Kind::Pommel))
         };
         hilt.size = self.size;
+        hilt.blade = self.colour;
         for piece in &mut hilt.pieces {
             if let Some(part) = catalog.get(&piece.part) {
                 let choice = self.choice(part.header.kind);
@@ -474,6 +499,7 @@ mod tests {
             for double in [false, true] {
                 let mut hilt = c.random(seed, double).unwrap();
                 hilt.size = 1.25;
+                hilt.blade = COLOURS.get(seed as usize % 13);
                 let b = Bench::with(&c, &hilt).unwrap();
                 assert_eq!(b.hilt(&c), hilt, "seed {seed}");
                 assert!(c.layout(&b.hilt(&c)).is_ok());
@@ -514,6 +540,24 @@ mod tests {
         assert_eq!(b.finish(&c), None, "the accents are mixed");
         b.act(&c, Act::Accents(false));
         assert_eq!(b.finish(&c), Some(3));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn blade_colours_turn_in_a_ring_with_the_sabers_own() {
+        let (dir, c) = catalog("colours");
+        let mut b = Bench::new(&c).unwrap();
+        assert_eq!(b.hilt(&c).blade, None);
+        b.act(&c, Act::TurnColour(-1));
+        assert_eq!(b.colour_place(), Some(COLOURS.len() - 1));
+        assert!(b.lit, "a picked colour is shown");
+        b.act(&c, Act::TurnColour(1));
+        assert_eq!(b.colour_place(), None);
+        b.act(&c, Act::TurnColour(1));
+        b.act(&c, Act::Random(4));
+        assert_eq!(b.hilt(&c).blade, COLOURS.first());
+        b.act(&c, Act::Colour(None));
+        assert_eq!(b.hilt(&c).blade, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

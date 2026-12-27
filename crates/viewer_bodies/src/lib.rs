@@ -4510,17 +4510,28 @@ fn dress_unit_with(
         };
         (w, r_color)
     };
+    // A lightsaber with no color crystal names no colour, and its blade would
+    // be drawn white. The player's is blue.
+    let plain_hue = |path: &Option<String>| {
+        (id == PLAYER && path.as_deref().is_some_and(|p| p.contains("saber"))).then_some("BLUE")
+    };
     let main_wfx = weapons.melee_fx_spec.as_deref().map(|spec| {
         (
             spec,
-            weapons.melee_hue.as_deref(),
+            weapons
+                .melee_hue
+                .as_deref()
+                .or_else(|| plain_hue(&weapons.melee)),
             weapons.melee_weapon_color.as_deref().unwrap_or("blue"),
         )
     });
     let off_wfx = weapons.melee_offhand_fx_spec.as_deref().map(|spec| {
         (
             spec,
-            weapons.melee_offhand_hue.as_deref(),
+            weapons
+                .melee_offhand_hue
+                .as_deref()
+                .or_else(|| plain_hue(&weapons.melee_offhand)),
             weapons
                 .melee_offhand_weapon_color
                 .as_deref()

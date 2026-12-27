@@ -58,8 +58,15 @@ fn shorter(wide: f32) -> f32 {
 pub(super) struct Wanted {
     pub show: Show,
     pub tab: Tab,
-    /// The blade's colour while it is lit.
-    pub blade: Option<[f32; 3]>,
+    /// The blade while it is lit.
+    pub blade: Option<Glow>,
+}
+
+/// A lit blade's colour, and whether its middle is black.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Glow {
+    pub colour: [f32; 3],
+    pub dark: bool,
 }
 
 type Making = Task<Result<(), String>>;
@@ -344,7 +351,7 @@ impl Stage {
         for entity in self.blade.drain(..) {
             commands.entity(entity).despawn();
         }
-        if let Some(colour) = wanted.blade {
+        if let Some(Glow { colour, dark }) = wanted.blade {
             for _ in &wanted.show.blades {
                 let mut rod = |wide: f32, colour: LinearRgba, alpha_mode: AlphaMode| {
                     let radius = BLADE_RADIUS * wide;
@@ -369,7 +376,11 @@ impl Stage {
                 };
                 let [r, g, b] = colour;
                 let pale = |c: f32| 0.75 + 0.25 * c;
-                let core = LinearRgba::rgb(pale(r), pale(g), pale(b));
+                let core = if dark {
+                    LinearRgba::BLACK
+                } else {
+                    LinearRgba::rgb(pale(r), pale(g), pale(b))
+                };
                 self.blade.push(rod(1.0, core, AlphaMode::Opaque));
                 for (wide, bright) in (0..SHELLS).map(shell) {
                     let c = LinearRgba::rgb(r * bright, g * bright, b * bright);

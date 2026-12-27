@@ -3,6 +3,7 @@
 //! ```text
 //! hand mainhand
 //! size 1
+//! blade green
 //! part hex_pommel black brass
 //! part hex_shroud black brass
 //! part bane_emitter black brass
@@ -10,9 +11,11 @@
 //!
 //! Parts are listed from the hilt's lower end up, each with the finish of its
 //! main area and of its accents. `turned` after them turns a part over, for
-//! the lower half of a double-bladed hilt. `hand offhand` starts the second
+//! the lower half of a double-bladed hilt. Without a `blade` line the blade
+//! has the equipped saber's own colour. `hand offhand` starts the second
 //! hilt of a character who carries two.
 
+use crate::blade;
 use crate::finish::FINISHES;
 
 /// How far a hilt may be scaled. At 1 it is as long as the equipped saber's.
@@ -52,6 +55,8 @@ impl Piece {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hilt {
     pub size: f32,
+    /// The colour picked for its blade. `None` is the equipped saber's own.
+    pub blade: Option<&'static blade::Colour>,
     pub pieces: Vec<Piece>,
 }
 
@@ -59,6 +64,7 @@ impl Hilt {
     pub fn single(emitter: &str, shroud: &str, pommel: &str) -> Hilt {
         Hilt {
             size: 1.0,
+            blade: None,
             pieces: [pommel, shroud, emitter].map(Piece::new).to_vec(),
         }
     }
@@ -71,7 +77,11 @@ impl Hilt {
             pieces.extend([Piece::turned(shroud), Piece::new(connector)]);
         }
         pieces.extend([shroud, emitter].map(Piece::new));
-        Hilt { size: 1.0, pieces }
+        Hilt {
+            size: 1.0,
+            blade: None,
+            pieces,
+        }
     }
 
     /// Gives every part the same two finishes.
@@ -120,6 +130,7 @@ impl Design {
                     };
                     hand = Some(slot.insert(Hilt {
                         size: 1.0,
+                        blade: None,
                         pieces: Vec::new(),
                     }));
                 }
@@ -129,6 +140,9 @@ impl Design {
                         .ok()
                         .filter(|s| SIZES.contains(s))
                         .ok_or_else(wrong)?;
+                }
+                ("blade", [colour], Some(hilt)) => {
+                    hilt.blade = Some(blade::find(colour).ok_or_else(wrong)?);
                 }
                 // Hilts were once saved with a plain section below each emitter.
                 ("part", ["plain_core", ..], Some(_)) => {}
@@ -153,6 +167,9 @@ impl Design {
         for (name, hilt) in [("mainhand", &self.main_hand), ("offhand", &self.off_hand)] {
             let Some(hilt) = hilt else { continue };
             out += &format!("hand {name}\nsize {}\n", hilt.size);
+            if let Some(colour) = hilt.blade {
+                out += &format!("blade {}\n", colour.id);
+            }
             for p in &hilt.pieces {
                 let turned = if p.turned { " turned" } else { "" };
                 out += &format!("part {} {} {}{turned}\n", p.part, p.main, p.accent);
@@ -172,7 +189,10 @@ mod tests {
             main_hand: Some(Hilt::double("e", "s", Some("j")).finished("black", "brass")),
             off_hand: Some(Hilt::single("e", "s", "p")),
         };
-        design.main_hand.as_mut().unwrap().size = 1.25;
+        let main = design.main_hand.as_mut().unwrap();
+        main.size = 1.25;
+        main.blade = blade::find("black-red");
+        assert!(main.blade.is_some());
         assert_eq!(Design::parse(&design.to_text()), Ok(design));
         assert_eq!(Design::parse("# nothing yet\n"), Ok(Design::default()));
     }
@@ -190,6 +210,7 @@ mod tests {
             ("part a steel steel", 1),
             ("hand mainhand\nsize 9", 2),
             ("hand mainhand\nsize NaN", 2),
+            ("hand mainhand\nblade plaid", 2),
             ("hand foot", 1),
             ("hand mainhand\n\npart a steel", 3),
             ("hand mainhand\npart a steel steel upside", 2),

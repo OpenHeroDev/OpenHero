@@ -136,6 +136,7 @@ mod tests {
         let with = |pieces: &[(&str, bool)]| {
             let hilt = Hilt {
                 size: 1.0,
+                blade: None,
                 pieces: pieces
                     .iter()
                     .map(|(id, turned)| Piece {

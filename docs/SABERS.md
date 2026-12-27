@@ -29,8 +29,9 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
   after the picked one. A section that has only one part is left out.
 - **Materials** sets the main area and the accents of the whole hilt or of one
   section.
-- **Blade** shows the whole saber lit. The colour is that of the equipped
-  crystal, and the glow is plainer than the game's own.
+- **Blade** shows the whole saber lit and sets the blade's colour. There are
+  12 of the game's own crystal colours. **From Crystal** keeps the colour of
+  the equipped saber's crystal. The glow is plainer than the game's own.
 - **Save** puts the hilt in the character's hand at once. **Use the Game's
   Hilt** takes it away again. A hilt that was not saved is still on the
   workbench when it is opened again, until the game closes.
@@ -42,6 +43,7 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 | Change part | Up, Down, mouse wheel | D-pad |
 | Change material | Left, Right | D-pad |
 | Main area or accents | Up, Down | D-pad |
+| Change blade colour | Left, Right | D-pad |
 | Turn the hilt | Drag | Right stick |
 | Nearer or farther | Mouse wheel (not on Parts) | |
 | Blade on or off | B | Y |
@@ -72,14 +74,17 @@ SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber
 
 ## What the equipped saber still decides
 
-Only the hilt's look changes. The equipped saber keeps its numbers, its
-sounds, its blade's colour and effects, and where it is stowed.
+Only the hilt's look and the blade's colour change. The equipped saber keeps
+its numbers, its sounds, its blade's effects and where it is stowed.
 
 The built hilt is made as long as the equipped saber's own, so it sits in the
 hand and on the belt as that one does. The parts are the size of a real hilt,
 and the game's hilts are longer and thicker. A hilt is made at most 1.6 times
 as large as its parts, and never smaller than they are. A hilt of few or short
 parts can therefore be shorter than the equipped saber's.
+
+Without a picked colour the blade has the equipped crystal's. A player's saber
+with no crystal has a blue blade.
 
 The blade
 leaves the built hilt from the same point as the game's own hilt, so the hand
@@ -101,6 +106,7 @@ of save slots with their gear:
 ```text
 hand mainhand
 size 1
+blade green
 part hex_pommel black brass
 part hex_shroud black brass
 part bane_emitter black brass
@@ -111,6 +117,11 @@ materials of its main area and of its accents. `turned` at the end of a line
 turns the part over, for the lower half of a double-bladed hilt.
 `hand offhand` starts a second hilt. `size` (0.5 to 2) scales the hilt
 from the length of the equipped saber's own.
+
+`blade` is the blade's colour: `red`, `orange`, `yellow`, `green`, `mint`,
+`cyan`, `blue`, `purple`, `magenta`, `white`, `black-red` or `black-blue`
+(`crates/saber_parts/src/blade.rs`). Without that line the blade has the
+equipped saber's own colour.
 
 The materials are `steel`, `silver`, `gunmetal`, `black`, `brass`, `gold`,
 `copper`, `red`, `blue`, `leather`, `rubber` and `ivory`

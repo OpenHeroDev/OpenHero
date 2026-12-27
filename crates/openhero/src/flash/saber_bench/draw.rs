@@ -5,6 +5,7 @@
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
 use saber_parts::bench::{Act, Tab};
+use saber_parts::blade::COLOURS;
 use saber_parts::finish::{FINISHES, Finish};
 
 use super::ui_theme::{self as theme, ButtonKind};
@@ -69,6 +70,7 @@ impl View<'_> {
         let s = self.state;
         if let Some(b) = &s.bench {
             (b.tab, b.double, b.accents, b.lit, b.section()).hash(&mut h);
+            b.colour_place().hash(&mut h);
             (b.place(&s.catalog), b.finish(&s.catalog)).hash(&mut h);
             b.sections(&s.catalog).hash(&mut h);
         }
@@ -381,9 +383,14 @@ impl View<'_> {
                 String::new(),
             ),
             Tab::Blade => (
-                "Blade".to_string(),
-                if bench.lit { "On" } else { "Off" }.to_string(),
-                "Its color comes from the crystal in your lightsaber".to_string(),
+                "Blade Color".to_string(),
+                bench.colour.map_or("From Crystal", |c| c.name).to_string(),
+                if bench.colour.is_none() {
+                    "The color of the crystal in your lightsaber"
+                } else {
+                    ""
+                }
+                .to_string(),
             ),
         };
         to.spawn(Node {
@@ -410,9 +417,11 @@ impl View<'_> {
                             self.pill(r, name, press, bench.accents == accents, 14.0);
                         }
                     });
-                    self.swatches(row, bench.finish(catalog));
+                    let of = FINISHES.iter().map(swatch);
+                    self.swatches(row, of, bench.finish(catalog), Act::Finish);
                 }
                 Tab::Blade => {
+                    self.colours(row, bench.colour_place());
                     let name = if bench.lit { "Turn Off" } else { "Turn On" };
                     self.pill(row, name, Press::Bench(Act::Blade), bench.lit, 15.0);
                 }
@@ -420,14 +429,32 @@ impl View<'_> {
         });
     }
 
-    fn swatches(&self, to: &mut Parent, picked: Option<usize>) {
+    /// The blade's colours, after the one of the saber's own crystal.
+    fn colours(&self, to: &mut Parent, picked: Option<usize>) {
+        let own = Press::Bench(Act::Colour(None));
+        self.pill(to, "From Crystal", own, picked.is_none(), 14.0);
+        let of = COLOURS.iter().map(|c| {
+            let [r, g, b] = c.glow;
+            let middle = if c.dark { Color::BLACK } else { Color::WHITE };
+            [Color::linear_rgb(r, g, b), middle]
+        });
+        self.swatches(to, of, picked, |i| Act::Colour(Some(i)));
+    }
+
+    /// A row of round buttons, each in the colour of its edge and its middle.
+    fn swatches(
+        &self,
+        to: &mut Parent,
+        of: impl Iterator<Item = [Color; 2]>,
+        picked: Option<usize>,
+        act: impl Fn(usize) -> Act,
+    ) {
         to.spawn(self.row(9.0)).with_children(|row| {
-            for (i, finish) in FINISHES.iter().enumerate() {
+            for (i, [edge, middle]) in of.enumerate() {
                 let on = picked == Some(i);
-                let [edge, middle] = swatch(finish);
                 let mut made = row.spawn((
                     Button,
-                    Press::Bench(Act::Finish(i)),
+                    Press::Bench(act(i)),
                     Node {
                         width: self.px(42.0),
                         height: self.px(42.0),
@@ -509,7 +536,10 @@ impl View<'_> {
                         self.hint(left, ["Left/Right", "D-pad"], "Material", None);
                         self.hint(left, ["Z/X", "LT/RT"], "Section", None);
                     }
-                    Tab::Blade => self.hint(left, ["Drag", "Right Stick"], "Turn", None),
+                    Tab::Blade => {
+                        self.hint(left, ["Left/Right", "D-pad"], "Color", None);
+                        self.hint(left, ["Drag", "Right Stick"], "Turn", None);
+                    }
                 },
                 &|mid| {
                     let (words, tone) = self.note();

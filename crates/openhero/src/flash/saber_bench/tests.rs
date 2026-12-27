@@ -60,6 +60,10 @@ fn keys_and_gamepad_do_the_same() {
         Some(Press::Bench(Act::TurnPart(1)))
     );
     assert_eq!(
+        key_press(Tab::Blade, false, K::ArrowRight),
+        Some(Press::Bench(Act::TurnColour(1)))
+    );
+    assert_eq!(
         key_press(Tab::Materials, true, K::ArrowDown),
         Some(Press::Bench(Act::Accents(false)))
     );
@@ -194,7 +198,7 @@ fn saber_bench_pictures() {
                     stage::Wanted {
                         show: bench.show(&state.catalog).unwrap(),
                         tab: bench.tab,
-                        blade: bench.lit.then_some(state.colour),
+                        blade: state.glow(),
                     },
                     node.size().as_uvec2(),
                     &state.catalog,
@@ -218,11 +222,13 @@ fn saber_bench_pictures() {
     );
     app.finish();
     app.cleanup();
-    let steps: [(&str, &[Act]); 5] = [
+    let steps: [(&str, &[Act]); 7] = [
         ("parts", &[]),
         ("shroud", &[Act::TurnSection(1)]),
         ("materials", &[Act::Tab(Tab::Materials), Act::Blade]),
         ("blade", &[Act::Tab(Tab::Blade)]),
+        ("blade_green", &[Act::Colour(Some(3))]),
+        ("blade_black_red", &[Act::Colour(Some(10))]),
         (
             "double",
             &[
