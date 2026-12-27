@@ -3594,7 +3594,7 @@ pub fn show_area(
     parsed_area: Option<Res<ParsedAreaCache>>,
     mut game: ResMut<Game>,
     area_play: Option<Res<AreaPlay>>,
-    area_lighting: Option<Res<AreaLighting>>,
+    mut area_lighting: Option<ResMut<AreaLighting>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -4011,6 +4011,38 @@ pub fn show_area(
                     &platform_models,
                 ) {
                     collider_map[first_placeable + index] = Some(collider);
+                }
+            }
+            let mut floor_rooms = viewer_lighting::FloorRooms::default();
+            for (placed_idx, opt_col) in collider_map.iter().enumerate() {
+                let Some(col_idx) = *opt_col else {
+                    continue;
+                };
+                if let Some(p) = placed.get(placed_idx) {
+                    let is_placeable_sentinel =
+                        p.room == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM
+                            || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
+                    if !is_placeable_sentinel && !p.room.is_empty() {
+                        if floor_rooms.by_collider.len() <= col_idx {
+                            floor_rooms.by_collider.resize(col_idx + 1, String::new());
+                        }
+                        floor_rooms.by_collider[col_idx] = p.room.to_ascii_lowercase();
+                    }
+                }
+            }
+            commands.insert_resource(floor_rooms);
+            if let Some(al) = area_lighting.as_deref_mut() {
+                let mesh_bounds =
+                    swtor_world::lighting::room_mesh_bounds_from_parts(&placed, &parts);
+                let mut raw_zones: Vec<swtor_world::lighting::RoomZone> =
+                    al.zones.iter().map(|z| z.zone.clone()).collect();
+                swtor_world::lighting::refine_room_zones_with_mesh_bounds(
+                    &mut raw_zones,
+                    &mesh_bounds,
+                );
+                for (loaded, refined) in al.zones.iter_mut().zip(raw_zones) {
+                    loaded.zone.min = refined.min;
+                    loaded.zone.max = refined.max;
                 }
             }
             let mut walk = Walk {
@@ -7128,20 +7160,20 @@ pub fn assign_npc_room_lighting(
     }
 }
 
-/// The room zone an [`AreaNpc`] is lit by, kept by [`track_npc_rooms`].
-#[derive(Component, Clone, Copy)]
-pub struct NpcRoomZone(usize);
+/// The room tracker an [`AreaNpc`] is lit by, kept by [`track_npc_rooms`].
+#[derive(Component, Clone, Default)]
+pub struct NpcRoomZone(swtor_world::lighting::RoomTracker);
 
 /// Moves each [`AreaNpc`] to the lighting of the room it stands in.
 ///
 /// The game draws every object with the scheme of the room it is in, so an
 /// NPC that walks through a doorway takes the next room's lighting at once.
-/// Four times a second this picks each NPC's room with the same doorway rule
-/// as the player's ([`swtor_world::lighting::zone_at_sticky`]). When the
-/// room's lighting differs, it swaps the NPC's [`viewer::uber::RoomLighting`],
-/// puts each mesh's source material back and marks the mesh for a rebuild, so
-/// the material upgrades build the NPC's materials again with the new room's
-/// ramp, fog and lights.
+/// Four times a second this picks each NPC's room with the same unified
+/// [`swtor_world::lighting::RoomTracker`] rule as the player and cutscene
+/// cameras (doorway portals -> floor collider owning room -> sticky room
+/// boxes). When the room's lighting differs, it swaps the NPC's
+/// [`viewer::uber::RoomLighting`], reusing cached upgraded materials in place
+/// or marking the mesh for a one-time rebuild on cache miss.
 /// An NPC in hologram, Force ghost or stealth rendering is left until that
 /// effect ends, because those effects keep their own copy of the materials.
 #[allow(clippy::type_complexity)]
@@ -7165,6 +7197,9 @@ enum CachedNpcMaterial {
 pub struct NpcRoomMaterialCache {
     entries:
         std::collections::HashMap<(AssetId<StandardMaterial>, AssetId<Image>), CachedNpcMaterial>,
+    outdoor_rooms: std::collections::HashSet<String>,
+    known_indoor_rooms: std::collections::HashSet<String>,
+    room_sets_built: bool,
     generation: u32,
 }
 
@@ -7175,6 +7210,10 @@ pub fn track_npc_rooms(
     mut since: Local<f32>,
     mut cache: Local<NpcRoomMaterialCache>,
     area_gen: Option<Res<crate::area_switch::AreaGeneration>>,
+    (walk, floor_rooms): (
+        Option<Res<viewer::state::Walk>>,
+        Option<Res<viewer_lighting::FloorRooms>>,
+    ),
     mut npcs: Query<
         (
             Entity,
@@ -7206,6 +7245,9 @@ pub fn track_npc_rooms(
     let cur_gen = area_gen.map_or(0, |g| g.0);
     if cache.generation != cur_gen {
         cache.entries.clear();
+        cache.outdoor_rooms.clear();
+        cache.known_indoor_rooms.clear();
+        cache.room_sets_built = false;
         cache.generation = cur_gen;
     }
     *since += time.delta_secs();
@@ -7219,16 +7261,43 @@ pub fn track_npc_rooms(
     if al.zones.is_empty() {
         return;
     }
+    if !cache.room_sets_built || area_lighting.as_ref().is_some_and(|a| a.is_changed()) {
+        cache.outdoor_rooms.clear();
+        cache.known_indoor_rooms.clear();
+        for z in &al.zones {
+            let key = z.zone.room.to_ascii_lowercase();
+            if z.zone.lighting.outdoor {
+                cache.outdoor_rooms.insert(key);
+            } else {
+                cache.known_indoor_rooms.insert(key);
+            }
+        }
+        cache.room_sets_built = true;
+    }
     for (entity, tf, mut lighting, zone, holo, ghost, stealth) in &mut npcs {
-        let current = zone.as_deref().map(|z| z.0).filter(|&z| z < al.zones.len());
-        let Some(idx) = swtor_world::lighting::zone_at_sticky(
-            al.zones.iter().map(|z| &z.zone),
-            tf.translation().to_array(),
-            current,
+        let pos = tf.translation();
+        let floor_room =
+            viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
+        let mut tracker = zone.as_deref().map(|z| z.0.clone()).unwrap_or_default();
+        let prev_zone = tracker.current_zone.filter(|&z| z < al.zones.len());
+        let Some(idx) = tracker.update(
+            &al.zones,
+            |z| &z.zone,
+            &al.portal_quads,
+            &cache.outdoor_rooms,
+            &cache.known_indoor_rooms,
+            pos.to_array(),
+            floor_room,
+            false,
         ) else {
             continue;
         };
-        if current == Some(idx) {
+        if prev_zone == Some(idx) {
+            if let Some(mut z) = zone {
+                z.0 = tracker;
+            } else {
+                commands.entity(entity).insert(NpcRoomZone(tracker));
+            }
             continue;
         }
         let handle = ramps.for_room(&al.zones[idx].zone.room);
@@ -7236,9 +7305,9 @@ pub fn track_npc_rooms(
         let new_lighting_id = handle.lighting.id();
         if new_lighting_id == old_lighting_id {
             if let Some(mut z) = zone {
-                z.0 = idx;
+                z.0 = tracker;
             } else {
-                commands.entity(entity).insert(NpcRoomZone(idx));
+                commands.entity(entity).insert(NpcRoomZone(tracker));
             }
             continue;
         }
@@ -7247,9 +7316,9 @@ pub fn track_npc_rooms(
         }
         lighting.0 = handle;
         if let Some(mut z) = zone {
-            z.0 = idx;
+            z.0 = tracker;
         } else {
-            commands.entity(entity).insert(NpcRoomZone(idx));
+            commands.entity(entity).insert(NpcRoomZone(tracker));
         }
         for child in children.iter_descendants(entity) {
             let Ok((
@@ -10156,7 +10225,10 @@ mod med_center_tests {
                 AreaNpc,
                 GlobalTransform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
                 viewer::uber::RoomLighting(room_a.clone()),
-                NpcRoomZone(0),
+                NpcRoomZone(swtor_world::lighting::RoomTracker {
+                    current_zone: Some(0),
+                    last_pos: None,
+                }),
             ))
             .add_child(child)
             .id();

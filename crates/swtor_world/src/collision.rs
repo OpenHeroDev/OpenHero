@@ -701,6 +701,14 @@ impl Collision {
             && self.platforms.is_empty()
     }
 
+    /// Returns the original `source_idx` (placement order before BVH
+    /// reordering) for a [`Surface::Placed`] collider index.
+    pub fn placed_source_index(&self, bvh_idx: u32) -> Option<usize> {
+        self.instances
+            .get(bvh_idx as usize)
+            .map(|inst| inst.source_idx as usize)
+    }
+
     /// Adds a lift or moving platform: a model's own triangles, where the
     /// model sits on the platform, and the way the platform goes. Returns
     /// its index for [`Self::set_instance_active`], after those of every

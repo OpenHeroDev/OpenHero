@@ -1305,6 +1305,409 @@ impl RoomZone {
         let dz = (self.max[2] - self.min[2]).max(0.1);
         dx * dy * dz
     }
+
+    /// Expands this room's bounds to include `min..=max` (metres, game axes).
+    pub fn expand_with_bounds(&mut self, min: [f32; 3], max: [f32; 3]) {
+        for axis in 0..3 {
+            if min[axis].is_finite() {
+                self.min[axis] = self.min[axis].min(min[axis]);
+            }
+            if max[axis].is_finite() {
+                self.max[axis] = self.max[axis].max(max[axis]);
+            }
+        }
+    }
+}
+
+/// Computes per-room world-space mesh bounds (`lowercase_room -> (min, max)`
+/// in metres) from loaded [`crate::areas::Placed`] models and their
+/// [`crate::areas::PlacedPart`] world AABBs.
+///
+/// Uses a per-axis Tukey IQR fence on part centres so room shell meshes placed
+/// at the origin are included at full geometry extent while stray far-away
+/// outlier props do not blow up a room's box.
+pub fn room_mesh_bounds_from_parts(
+    placed: &[crate::areas::Placed],
+    parts: &[crate::areas::PlacedPart],
+) -> std::collections::HashMap<String, ([f32; 3], [f32; 3])> {
+    let mut by_room: std::collections::HashMap<String, Vec<([f32; 3], [f32; 3])>> =
+        Default::default();
+    for part in parts {
+        let Some(p) = placed.get(part.placement) else {
+            continue;
+        };
+        if p.room.is_empty()
+            || is_backdrop_room(&p.room)
+            || is_global_room(&p.room)
+            || p.room.starts_with("__")
+        {
+            continue;
+        }
+        let b = part.bounds;
+        if !b.min.iter().all(|v| v.is_finite()) || !b.max.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        by_room
+            .entry(p.room.to_ascii_lowercase())
+            .or_default()
+            .push((b.min, b.max));
+    }
+    let mut out = std::collections::HashMap::with_capacity(by_room.len());
+    let mut values: Vec<f32> = Vec::new();
+    for (room, boxes) in by_room {
+        if boxes.is_empty() {
+            continue;
+        }
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        if boxes.len() < 4 {
+            for (lo, hi) in &boxes {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(lo[axis]);
+                    max[axis] = max[axis].max(hi[axis]);
+                }
+            }
+            out.insert(room, (min, max));
+            continue;
+        }
+        let mut fence_lo = [0.0f32; 3];
+        let mut fence_hi = [0.0f32; 3];
+        for axis in 0..3 {
+            values.clear();
+            values.extend(boxes.iter().map(|(lo, hi)| 0.5 * (lo[axis] + hi[axis])));
+            let last = values.len() - 1;
+            let q1_idx = (last as f32 * 0.25).round() as usize;
+            let q3_idx = (last as f32 * 0.75).round() as usize;
+            let (_, &mut q1, right) = values.select_nth_unstable_by(q1_idx, f32::total_cmp);
+            let q3 = if q3_idx == q1_idx {
+                q1
+            } else {
+                *right
+                    .select_nth_unstable_by(q3_idx - q1_idx - 1, f32::total_cmp)
+                    .1
+            };
+            let margin = (q3 - q1).max(10.0) * 1.5;
+            fence_lo[axis] = q1 - margin;
+            fence_hi[axis] = q3 + margin;
+        }
+        let mut any = false;
+        for (lo, hi) in &boxes {
+            let inside = (0..3).all(|a| {
+                let c = 0.5 * (lo[a] + hi[a]);
+                c >= fence_lo[a] && c <= fence_hi[a]
+            });
+            if inside {
+                any = true;
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(lo[axis]);
+                    max[axis] = max[axis].max(hi[axis]);
+                }
+            }
+        }
+        if !any {
+            for (lo, hi) in &boxes {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(lo[axis]);
+                    max[axis] = max[axis].max(hi[axis]);
+                }
+            }
+        }
+        out.insert(room, (min, max));
+    }
+    out
+}
+
+/// Refines room zone bounding boxes using actual world-space mesh bounds per
+/// room (lowercased room name -> `(min, max)` in metres), replacing origin-only
+/// prop boxes with real geometry extents while preserving the area-wide outdoor
+/// fallback zone.
+pub fn refine_room_zones_with_mesh_bounds(
+    zones: &mut [RoomZone],
+    mesh_bounds: &std::collections::HashMap<String, ([f32; 3], [f32; 3])>,
+) {
+    const VERTICAL_PAD_M: f32 = 0.5;
+    for zone in zones.iter_mut() {
+        let key = zone.room.to_ascii_lowercase();
+        if key == "area" && zone.lighting.outdoor {
+            continue;
+        }
+        if let Some(&(min, max)) = mesh_bounds.get(&key)
+            && min.iter().all(|v| v.is_finite())
+            && max.iter().all(|v| v.is_finite())
+        {
+            zone.min = [min[0], min[1] - VERTICAL_PAD_M, min[2]];
+            zone.max = [max[0], max[1] + VERTICAL_PAD_M, max[2]];
+        }
+    }
+}
+
+/// Whether `room` is a global/everywhere room whose lights and objects apply
+/// across the area regardless of portal connectivity.
+pub fn is_global_room(room: &str) -> bool {
+    room.eq_ignore_ascii_case("_everywhere_") || room.eq_ignore_ascii_case("default")
+}
+
+/// Returns whether a lamp in `lamp_room` at `lamp_pos` with radius `lamp_range`
+/// reaches a direct doorway portal connecting `active_room` (or an outdoor room
+/// when `active_is_outdoor_fallback` is true) to `lamp_room`.
+///
+/// This keeps 1-hop lamps whose light volume physically spills through an open
+/// doorway into the active room lit even when the camera turns away from the
+/// doorway, without allowing lamps behind solid walls to bleed through.
+pub fn lamp_spills_through_direct_portal(
+    portals: &[RoomPortal],
+    active_room: &str,
+    active_is_outdoor_fallback: bool,
+    outdoor_rooms: &std::collections::HashSet<String>,
+    lamp_room: &str,
+    lamp_pos: [f32; 3],
+    lamp_range: f32,
+) -> bool {
+    if lamp_range <= 0.0 || portals.is_empty() {
+        return false;
+    }
+    for portal in portals {
+        let Some(other) = portal.other_room(lamp_room) else {
+            continue;
+        };
+        let connects_active = other == active_room
+            || (active_is_outdoor_fallback && outdoor_rooms.contains(other));
+        if connects_active && portal.distance_to_point(lamp_pos) <= lamp_range {
+            return true;
+        }
+    }
+    false
+}
+
+/// Distance in metres above which a single-frame position delta is treated as
+/// a teleport or hard camera cut rather than continuous movement.
+pub const ROOM_TELEPORT_DISTANCE_M: f32 = 20.0;
+
+/// Unified room tracker shared by the player, NPCs, and cutscene cameras.
+///
+/// Resolution order:
+/// 1. Doorway portal crossings (`\engine\portal.p`) during continuous movement.
+/// 2. The owning room of the solid floor collider underfoot (for spawns,
+///    teleports, missed portals, and stacked/overlapping cave rooms), guarded
+///    against shared exterior hull floors overriding interior rooms and
+///    against portal-threshold floor-slab bounce.
+/// 3. Sticky room bounds (`zone_at_sticky`) as fallback, with early release
+///    for both outdoor and indoor rooms when a portal was missed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RoomTracker {
+    pub current_zone: Option<usize>,
+    pub last_pos: Option<[f32; 3]>,
+}
+
+impl RoomTracker {
+    pub fn reset(&mut self) {
+        self.current_zone = None;
+        self.last_pos = None;
+    }
+
+    /// Advances the tracker to `pos` (world metres) and returns the active
+    /// zone index, if any.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update<Z>(
+        &mut self,
+        zones: &[Z],
+        zone_of: impl Fn(&Z) -> &RoomZone,
+        portals: &[RoomPortal],
+        outdoor_rooms: &std::collections::HashSet<String>,
+        known_indoor_rooms: &std::collections::HashSet<String>,
+        pos: [f32; 3],
+        floor_room: Option<&str>,
+        hard_reset: bool,
+    ) -> Option<usize> {
+        if zones.is_empty() {
+            self.reset();
+            return None;
+        }
+        let jumped = self.last_pos.is_some_and(|prev| {
+            let d = sub3(pos, prev);
+            dot3(d, d) > ROOM_TELEPORT_DISTANCE_M * ROOM_TELEPORT_DISTANCE_M
+        });
+        if hard_reset || jumped {
+            self.current_zone = None;
+            self.last_pos = None;
+        }
+        if self.current_zone.is_some_and(|idx| idx >= zones.len()) {
+            self.current_zone = None;
+        }
+        let prev_pos = self.last_pos;
+        self.last_pos = Some(pos);
+
+        let find_zone = |room: &str| -> Option<usize> {
+            zones
+                .iter()
+                .position(|z| zone_of(z).room.eq_ignore_ascii_case(room))
+        };
+        let outdoor_area_zone = || -> Option<usize> {
+            zones.iter().position(|z| {
+                let rz = zone_of(z);
+                rz.room.eq_ignore_ascii_case("Area") && rz.lighting.outdoor
+            })
+        };
+        let rooms_joined = |room_a: &str, a_is_outdoor_fallback: bool, room_b: &str| -> bool {
+            portals.iter().any(|p| {
+                p.other_room(room_b).is_some_and(|other| {
+                    other == room_a
+                        || (a_is_outdoor_fallback
+                            && (outdoor_rooms.contains(other)
+                                || !known_indoor_rooms.contains(other)))
+                })
+            })
+        };
+
+        // 1. Primary trigger: doorway portal crossing during continuous motion.
+        if let (Some(cur_idx), Some(prev)) = (self.current_zone, prev_pos)
+            && !portals.is_empty()
+        {
+            let delta = sub3(pos, prev);
+            if dot3(delta, delta) > 1e-6 {
+                let cur_z = zone_of(&zones[cur_idx]);
+                let cur_lower = cur_z.room.to_ascii_lowercase();
+                let cur_is_outdoor_fallback = cur_lower == "area" && cur_z.lighting.outdoor;
+                if let Some(next_room) = portal_crossed(
+                    portals,
+                    &cur_lower,
+                    cur_is_outdoor_fallback,
+                    outdoor_rooms,
+                    known_indoor_rooms,
+                    prev,
+                    pos,
+                ) {
+                    let resolved = find_zone(next_room).or_else(|| {
+                        let outside = outdoor_rooms.contains(next_room)
+                            || !known_indoor_rooms.contains(next_room);
+                        outside.then(outdoor_area_zone).flatten()
+                    });
+                    if let Some(idx) = resolved {
+                        self.current_zone = Some(idx);
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+
+        // 2. Floor collider owning room: authoritative on spawns/teleports,
+        //    stacked caves, and missed portals, while guarding against shared
+        //    exterior hull floors and doorway floor-slab bounce.
+        if let Some(floor) = floor_room
+            && !floor.is_empty()
+            && !is_global_room(floor)
+            && let Some(floor_idx) = find_zone(floor)
+        {
+            let floor_z = zone_of(&zones[floor_idx]);
+            if !floor_z.lighting.outdoor {
+                match self.current_zone {
+                    None => {
+                        self.current_zone = Some(floor_idx);
+                        return Some(floor_idx);
+                    }
+                    Some(cur_idx) if cur_idx == floor_idx => {
+                        return Some(cur_idx);
+                    }
+                    Some(cur_idx) => {
+                        let cur_z = zone_of(&zones[cur_idx]);
+                        let cur_lower = cur_z.room.to_ascii_lowercase();
+                        let cur_is_outdoor_fallback =
+                            cur_lower == "area" && cur_z.lighting.outdoor;
+                        let floor_lower = floor_z.room.to_ascii_lowercase();
+                        let joined =
+                            rooms_joined(&cur_lower, cur_is_outdoor_fallback, &floor_lower);
+                        let accept = if cur_z.lighting.outdoor {
+                            // Walking from outdoors onto an indoor floor (e.g.
+                            // cave mouth or tomb floor): accept unless a portal
+                            // connects them and we haven't stepped inside yet.
+                            !joined || floor_z.depth(pos) >= ROOM_SWITCH_MARGIN_M
+                        } else if !joined {
+                            // Two indoor rooms not linked by a portal (stacked
+                            // cave or missing portal): accept immediately when
+                            // within doorway reach of the floor's room.
+                            floor_z.distance(pos) <= INDOOR_DOORWAY_MARGIN_M
+                        } else {
+                            // Two portal-linked indoor rooms: avoid bouncing
+                            // back on a floor slab that extends slightly past
+                            // the doorway plane; only correct if clearly inside
+                            // the floor's room and outside the current room.
+                            floor_z.depth(pos) >= ROOM_SWITCH_MARGIN_M
+                                && cur_z.depth(pos) < 0.0
+                        };
+                        if accept {
+                            self.current_zone = Some(floor_idx);
+                            return Some(floor_idx);
+                        }
+                    }
+                }
+            } else {
+                // Outdoor floor collider (e.g. shared ship exterior hull or
+                // outdoor bridge): accept only if room boxes do not place the
+                // point inside an indoor room.
+                let box_best = zone_at_iter(zones.iter().map(&zone_of), pos);
+                let box_is_indoor = box_best.is_some_and(|i| !zone_of(&zones[i]).lighting.outdoor);
+                if !box_is_indoor {
+                    if self.current_zone.is_none() || self.current_zone == Some(floor_idx) {
+                        self.current_zone = Some(floor_idx);
+                        return Some(floor_idx);
+                    }
+                    if let Some(cur_idx) = self.current_zone {
+                        let cur_z = zone_of(&zones[cur_idx]);
+                        if cur_z.distance(pos) > INDOOR_DOORWAY_MARGIN_M + ROOM_SWITCH_MARGIN_M {
+                            self.current_zone = Some(floor_idx);
+                            return Some(floor_idx);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Portal-zone stickiness with early release for missed portals in
+        //    both outdoor and indoor rooms.
+        if let Some(cur_idx) = self.current_zone
+            && !portals.is_empty()
+        {
+            let cur_z = zone_of(&zones[cur_idx]);
+            let cur_lower = cur_z.room.to_ascii_lowercase();
+            let cur_is_outdoor_fallback = cur_lower == "area" && cur_z.lighting.outdoor;
+            let has_doorway = portals
+                .iter()
+                .any(|p| p.other_room(&cur_lower).is_some() || cur_is_outdoor_fallback);
+            if has_doorway && cur_z.distance(pos) <= 15.0 {
+                let mut release = false;
+                if let Some(best_idx) = zone_at_iter(zones.iter().map(&zone_of), pos)
+                    && best_idx != cur_idx
+                {
+                    let best_z = zone_of(&zones[best_idx]);
+                    if best_z.depth(pos) >= ROOM_SWITCH_MARGIN_M {
+                        let best_lower = best_z.room.to_ascii_lowercase();
+                        let joined =
+                            rooms_joined(&cur_lower, cur_is_outdoor_fallback, &best_lower);
+                        if cur_z.lighting.outdoor && !best_z.lighting.outdoor {
+                            if !joined {
+                                release = true;
+                            }
+                        } else if !cur_z.lighting.outdoor && !best_z.lighting.outdoor {
+                            let cur_dist = cur_z.distance(pos);
+                            if (!joined && cur_dist > ROOM_SWITCH_MARGIN_M)
+                                || cur_dist > INDOOR_DOORWAY_MARGIN_M + ROOM_SWITCH_MARGIN_M
+                            {
+                                release = true;
+                            }
+                        }
+                    }
+                }
+                if !release {
+                    return Some(cur_idx);
+                }
+            }
+        }
+
+        // 4. Fallback: sticky room bounding boxes.
+        let picked = zone_at_sticky(zones.iter().map(&zone_of), pos, self.current_zone);
+        self.current_zone = picked;
+        picked
+    }
 }
 
 fn is_backdrop_room(name: &str) -> bool {
@@ -3221,6 +3624,292 @@ mod tests {
             }
         }
         assert_eq!(room, "spc_ps_jedi_int_cockpit");
+        Ok(())
+    }
+
+    #[test]
+    fn room_tracker_switches_on_missed_indoor_portal_without_waiting_15m() {
+        let indoor = Lighting::of(&Profile::read("room", SHIP).unwrap());
+        let zones = vec![
+            RoomZone {
+                room: "room_a".into(),
+                min: [-10.0, 0.0, -5.0],
+                max: [0.0, 4.0, 5.0],
+                lighting: indoor.clone(),
+            },
+            RoomZone {
+                room: "room_b".into(),
+                min: [0.0, 0.0, -5.0],
+                max: [10.0, 4.0, 5.0],
+                lighting: indoor.clone(),
+            },
+            RoomZone {
+                room: "room_c".into(),
+                min: [-10.0, 0.0, 5.0],
+                max: [0.0, 4.0, 15.0],
+                lighting: indoor,
+            },
+        ];
+        // room_a has a portal to room_c, but NO portal to room_b (missing portal).
+        let portals = vec![make_vertical_portal(
+            "room_a",
+            "room_c",
+            [-5.0, 2.0, 5.0],
+            2.0,
+            2.0,
+        )];
+        let outdoor = std::collections::HashSet::new();
+        let indoor_set = std::collections::HashSet::from([
+            "room_a".to_string(),
+            "room_b".to_string(),
+            "room_c".to_string(),
+        ]);
+
+        let mut tracker = RoomTracker::default();
+        assert_eq!(
+            tracker.update(
+                &zones,
+                |z| z,
+                &portals,
+                &outdoor,
+                &indoor_set,
+                [-5.0, 1.0, 0.0],
+                None,
+                true,
+            ),
+            Some(0)
+        );
+        // Walk across into room_b (only 1.5 m outside room_a, NOT 15 m).
+        assert_eq!(
+            tracker.update(
+                &zones,
+                |z| z,
+                &portals,
+                &outdoor,
+                &indoor_set,
+                [1.5, 1.0, 0.0],
+                None,
+                false,
+            ),
+            Some(1),
+            "entering an unlinked indoor room without a portal must switch promptly instead of sticking for 15 m"
+        );
+    }
+
+    #[test]
+    fn room_tracker_uses_floor_owner_for_stacked_caves_and_guards_ship_hull() {
+        let mut indoor = Lighting::of(&Profile::read("room", SHIP).unwrap());
+        indoor.outdoor = false;
+        let mut outdoor_light = indoor.clone();
+        outdoor_light.outdoor = true;
+
+        // Overlapping/stacked cave rooms + an enclosing outdoor hull.
+        let zones = vec![
+            RoomZone {
+                room: "ship_hull".into(),
+                min: [-20.0, -5.0, -20.0],
+                max: [20.0, 20.0, 20.0],
+                lighting: outdoor_light,
+            },
+            RoomZone {
+                room: "cave_lower".into(),
+                min: [-10.0, 0.0, -10.0],
+                max: [10.0, 6.0, 10.0],
+                lighting: indoor.clone(),
+            },
+            RoomZone {
+                room: "cave_upper".into(),
+                min: [-10.0, 4.0, -10.0],
+                max: [10.0, 10.0, 10.0],
+                lighting: indoor,
+            },
+        ];
+        let outdoor_set = std::collections::HashSet::from(["ship_hull".to_string()]);
+        let indoor_set =
+            std::collections::HashSet::from(["cave_lower".to_string(), "cave_upper".to_string()]);
+
+        // In the vertical overlap band (y = 5.0), floor owner disambiguates cave_upper vs cave_lower.
+        let mut tracker = RoomTracker::default();
+        assert_eq!(
+            tracker.update(
+                &zones,
+                |z| z,
+                &[],
+                &outdoor_set,
+                &indoor_set,
+                [0.0, 5.0, 0.0],
+                Some("cave_upper"),
+                true,
+            ),
+            Some(2)
+        );
+        // Moving onto cave_lower's floor switches immediately even without a portal.
+        assert_eq!(
+            tracker.update(
+                &zones,
+                |z| z,
+                &[],
+                &outdoor_set,
+                &indoor_set,
+                [0.5, 4.5, 0.0],
+                Some("cave_lower"),
+                false,
+            ),
+            Some(1)
+        );
+        // Standing on a shared outdoor hull floor inside an indoor room must NOT
+        // override the indoor room with the outdoor hull.
+        assert_eq!(
+            tracker.update(
+                &zones,
+                |z| z,
+                &[],
+                &outdoor_set,
+                &indoor_set,
+                [0.6, 2.0, 0.0],
+                Some("ship_hull"),
+                false,
+            ),
+            Some(1),
+            "shared exterior hull collider must not override interior room lighting"
+        );
+    }
+
+    #[test]
+    fn lamp_spills_through_direct_portal_and_blocks_solid_walls() {
+        let portals = vec![
+            make_vertical_portal("r0", "r1", [0.0, 1.5, -10.0], 2.0, 2.0),
+            make_vertical_portal("r1", "r2", [0.0, 1.5, -20.0], 2.0, 2.0),
+        ];
+        let outdoor = std::collections::HashSet::new();
+        // Lamp in r1 at z = -12 with range 8 reaches portal at z = -10.
+        assert!(lamp_spills_through_direct_portal(
+            &portals,
+            "r0",
+            false,
+            &outdoor,
+            "r1",
+            [0.0, 2.0, -12.0],
+            8.0,
+        ));
+        // Lamp in r1 too far from portal (z = -18, range 4) does not spill into r0.
+        assert!(!lamp_spills_through_direct_portal(
+            &portals,
+            "r0",
+            false,
+            &outdoor,
+            "r1",
+            [0.0, 2.0, -18.0],
+            4.0,
+        ));
+        // Lamp in r2 (2 hops away, no direct portal to r0) never spills into r0.
+        assert!(!lamp_spills_through_direct_portal(
+            &portals,
+            "r0",
+            false,
+            &outdoor,
+            "r2",
+            [0.0, 2.0, -11.0],
+            20.0,
+        ));
+    }
+
+    #[test]
+    fn live_audit_four_areas_room_detection_portals_and_zones() -> Result<(), String> {
+        let Some(root) = Install::find() else {
+            return Ok(());
+        };
+        let install = Install::open(&root).map_err(|error| error.to_string())?;
+        for (label, area_id) in [
+            ("jedi_knight_ship", "4611686051284476033"),
+            ("korriban_tomb", "4611686022825732973"),
+            ("tython", "4611686019869492753"),
+            ("republic_fleet", "4611686198204660000"),
+        ] {
+            let Ok(parsed) = crate::areas::ParsedArea::read(&install, area_id) else {
+                continue;
+            };
+            let zones = room_zones_from(&parsed)?;
+            let portals = room_portals_from(&parsed);
+            let quads = room_portal_quads_from(&parsed);
+            assert!(!zones.is_empty(), "{label}: expected room zones");
+            assert!(!portals.is_empty(), "{label}: expected portal graph");
+            assert!(!quads.is_empty(), "{label}: expected portal quads");
+            if label == "jedi_knight_ship" {
+                // Engine and lounge are separated by a solid bulkhead with no direct portal.
+                let engine_neighbors = portals.get("spc_ps_jedi_int_engine");
+                assert!(
+                    engine_neighbors.is_none_or(|n| !n.contains("spc_ps_jedi_int_lounge")),
+                    "engine and lounge must not share a direct portal"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn skyscene_room_none_sentinel_is_treated_as_absent() {
+        let raw = "~0|3|13|skyscene_room|6|<none>|10|is_outdoor|5|false|16|illumination_map|0||";
+        let profile = Profile::read("Area", raw).expect("parse profile");
+        let lighting = Lighting::of(&profile);
+        assert_eq!(lighting.skyscene_room, None);
+    }
+
+    #[test]
+    fn live_odessen_and_tython_skyscene_data() -> Result<(), String> {
+        let Some(root) = Install::find() else {
+            return Ok(());
+        };
+        let install = Install::open(&root).map_err(|error| error.to_string())?;
+
+        if let Ok(odessen) = crate::areas::ParsedArea::read(&install, "4611686303496684003") {
+            let zones = room_zones_from(&odessen)?;
+            assert!(
+                zones
+                    .iter()
+                    .all(|z| z.lighting.skyscene_room.as_deref() != Some("<none>")),
+                "Odessen zones must not expose <none> as a skyscene room"
+            );
+            let ext = zones
+                .iter()
+                .find(|z| z.room.eq_ignore_ascii_case("ext_main_platform"))
+                .expect("Odessen ext_main_platform zone");
+            assert_eq!(ext.lighting.skyscene_room.as_deref(), Some("z_skybox"));
+            assert!(
+                sky_anchor_from(&odessen, "z_skybox").is_some(),
+                "Odessen z_skybox must have a camera anchor"
+            );
+            let fx = placed_effects_from(&odessen, "z_skybox");
+            assert!(
+                fx.iter()
+                    .any(|e| e.spec.to_ascii_lowercase().contains("env_ode_skyscene_c9")),
+                "Odessen z_skybox must include env_ode_skyscene_c9 fxplaceable"
+            );
+        }
+
+        if let Ok(tython) = crate::areas::ParsedArea::read(&install, "4611686019869492753") {
+            assert!(
+                sky_anchor_from(&tython, "skyscene").is_some(),
+                "Tython skyscene must have a camera anchor"
+            );
+            let fx = placed_effects_from(&tython, "skyscene");
+            assert!(
+                fx.iter()
+                    .any(|e| e.spec.to_ascii_lowercase().contains("sky_tyt_moon_01")),
+                "Tython skyscene must include sky_tyt_moon_01"
+            );
+            assert!(
+                fx.iter()
+                    .any(|e| e.spec.to_ascii_lowercase().contains("sky_tyt_moon_02")),
+                "Tython skyscene must include sky_tyt_moon_02"
+            );
+            assert!(
+                fx.iter()
+                    .any(|e| e.spec.to_ascii_lowercase().contains("sky_tyt_sun_01")),
+                "Tython skyscene must include sky_tyt_sun_01"
+            );
+        }
+
         Ok(())
     }
 }
