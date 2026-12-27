@@ -5,7 +5,6 @@
 //! size 1
 //! part hex_pommel black brass
 //! part hex_shroud black brass
-//! part plain_core steel steel
 //! part bane_emitter black brass
 //! ```
 //!
@@ -57,21 +56,21 @@ pub struct Hilt {
 }
 
 impl Hilt {
-    pub fn single(emitter: &str, shroud: &str, core: &str, pommel: &str) -> Hilt {
+    pub fn single(emitter: &str, shroud: &str, pommel: &str) -> Hilt {
         Hilt {
             size: 1.0,
-            pieces: [pommel, shroud, core, emitter].map(Piece::new).to_vec(),
+            pieces: [pommel, shroud, emitter].map(Piece::new).to_vec(),
         }
     }
 
     /// A double-bladed hilt. With a connector it has a shroud on each side of
     /// it; without one, `shroud` must be a part that joins at both ends.
-    pub fn double(emitter: &str, shroud: &str, core: &str, connector: Option<&str>) -> Hilt {
-        let mut pieces = vec![Piece::turned(emitter), Piece::turned(core)];
+    pub fn double(emitter: &str, shroud: &str, connector: Option<&str>) -> Hilt {
+        let mut pieces = vec![Piece::turned(emitter)];
         if let Some(connector) = connector {
             pieces.extend([Piece::turned(shroud), Piece::new(connector)]);
         }
-        pieces.extend([shroud, core, emitter].map(Piece::new));
+        pieces.extend([shroud, emitter].map(Piece::new));
         Hilt { size: 1.0, pieces }
     }
 
@@ -131,6 +130,8 @@ impl Design {
                         .filter(|s| SIZES.contains(s))
                         .ok_or_else(wrong)?;
                 }
+                // Hilts were once saved with a plain section below each emitter.
+                ("part", ["plain_core", ..], Some(_)) => {}
                 ("part", [part, main, accent, turned @ ..], Some(hilt))
                     if matches!(turned, [] | ["turned"]) && hilt.pieces.len() < MAX_PIECES =>
                 {
@@ -168,12 +169,19 @@ mod tests {
     #[test]
     fn a_saved_design_reads_back_the_same() {
         let mut design = Design {
-            main_hand: Some(Hilt::double("e", "s", "c", Some("j")).finished("black", "brass")),
-            off_hand: Some(Hilt::single("e", "s", "c", "p")),
+            main_hand: Some(Hilt::double("e", "s", Some("j")).finished("black", "brass")),
+            off_hand: Some(Hilt::single("e", "s", "p")),
         };
         design.main_hand.as_mut().unwrap().size = 1.25;
         assert_eq!(Design::parse(&design.to_text()), Ok(design));
         assert_eq!(Design::parse("# nothing yet\n"), Ok(Design::default()));
+    }
+
+    #[test]
+    fn a_hilt_saved_with_cores_loses_them() {
+        let old = "hand mainhand\npart e steel gold turned\npart plain_core steel gold turned\npart s steel gold\npart plain_core steel gold\npart e steel gold\n";
+        let hilt = Design::parse(old).unwrap().main_hand.unwrap();
+        assert_eq!(hilt, Hilt::double("e", "s", None).finished("steel", "gold"));
     }
 
     #[test]

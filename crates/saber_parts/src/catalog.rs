@@ -46,11 +46,11 @@ pub fn folders<P: AsRef<Path>>(addons: impl IntoIterator<Item = P>) -> Vec<PathB
         .chain(addons.filter(|dir| dir.is_dir()))
         .collect()
 }
-/// The plain core and connector that are always there. They are drawn by
-/// OpenHero itself, so any addon's emitters and shrouds can be joined.
-pub const PLAIN_CORE: &str = "plain_core";
+
+/// The plain connector that is always there. It is drawn by OpenHero itself,
+/// so any addon's emitters and shrouds make a double-bladed hilt.
 pub const PLAIN_CONNECTOR: &str = "plain_connector";
-/// The plain sections' radius: that of the parts' joints.
+/// Its radius: that of the parts' joints.
 const PLAIN_RADIUS: f32 = 0.017_78;
 
 /// Who made a part, from its folder's `parts.txt`.
@@ -172,12 +172,8 @@ impl Catalog {
     /// order: a later part takes the place of an earlier one of its name.
     pub fn read<P: AsRef<Path>>(folders: impl IntoIterator<Item = P>) -> Catalog {
         let mut out = Catalog::default();
-        for part in [
-            plain(PLAIN_CORE, Kind::Core, 0.0328),
-            plain(PLAIN_CONNECTOR, Kind::Connector, 0.0406),
-        ] {
-            out.parts.insert(part.id.clone(), part);
-        }
+        let part = plain(PLAIN_CONNECTOR, Kind::Connector, 0.0406);
+        out.parts.insert(part.id.clone(), part);
         for folder in folders {
             out.read_folder(folder.as_ref());
         }
@@ -247,7 +243,7 @@ impl Catalog {
         self.parts().filter(move |p| p.header.kind == kind)
     }
 
-    /// Whether there is any part besides the plain sections.
+    /// Whether there is any part besides the plain connector.
     pub fn has_parts(&self) -> bool {
         self.parts().any(|p| p.file.is_some())
     }
@@ -305,14 +301,13 @@ impl Catalog {
             (!of.is_empty()).then(|| of[roll(of.len())])
         };
         let (emitter, shroud) = (pick(Kind::Emitter)?, pick(Kind::Shroud)?);
-        let core = pick(Kind::Core)?;
         let hilt = if double {
             let connector = pick(Kind::Connector)?;
             let joined = (!shroud.both_ends).then_some(connector.id.as_str());
-            Hilt::double(&emitter.id, &shroud.id, &core.id, joined)
+            Hilt::double(&emitter.id, &shroud.id, joined)
         } else {
             let pommel = pick(Kind::Pommel)?;
-            Hilt::single(&emitter.id, &shroud.id, &core.id, &pommel.id)
+            Hilt::single(&emitter.id, &shroud.id, &pommel.id)
         };
         let main = roll(FINISHES.len());
         let accent = (main + 1 + roll(FINISHES.len() - 1)) % FINISHES.len();
@@ -414,14 +409,14 @@ mod tests {
     }
 
     #[test]
-    fn without_folders_only_the_plain_sections_are_there() {
+    fn without_folders_only_the_plain_connector_is_there() {
         let c = Catalog::read(["/nowhere/at/all"]);
         assert!(!c.has_parts());
         assert!(c.random(1, false).is_none());
-        let core = c.load(PLAIN_CORE).unwrap().model;
+        let plain = c.load(PLAIN_CONNECTOR).unwrap().model;
         // Every triangle faces the way its normals say.
-        for t in core.indices.chunks_exact(3) {
-            let [a, b, d] = [t[0], t[1], t[2]].map(|i| core.positions[i as usize]);
+        for t in plain.indices.chunks_exact(3) {
+            let [a, b, d] = [t[0], t[1], t[2]].map(|i| plain.positions[i as usize]);
             let (u, v) = (
                 [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
                 [d[0] - a[0], d[1] - a[1], d[2] - a[2]],
@@ -431,7 +426,7 @@ mod tests {
                 u[2] * v[0] - u[0] * v[2],
                 u[0] * v[1] - u[1] * v[0],
             ];
-            let n = core.normals[t[0] as usize];
+            let n = plain.normals[t[0] as usize];
             assert!(face[0] * n[0] + face[1] * n[1] + face[2] * n[2] > 0.0);
         }
     }
@@ -457,7 +452,7 @@ mod tests {
             }
         }
         assert_eq!(lengths.len(), 4, "both shrouds, single and double");
-        let gone = Hilt::single("a", "lost", PLAIN_CORE, "d");
+        let gone = Hilt::single("a", "lost", "d");
         assert_eq!(c.layout(&gone).unwrap_err(), "no part is called lost");
     }
 }

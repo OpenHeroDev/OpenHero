@@ -95,7 +95,6 @@ hand mainhand
 size 1
 part hex_pommel black brass
 part hex_shroud black brass
-part plain_core steel steel
 part bane_emitter black brass
 ```
 
@@ -139,8 +138,8 @@ both-ends sentinel_shroud
 double-bladed hilt needs only one of them. Every part in a folder has the same
 credit, so parts by different people go in different addons.
 
-A plain core and a plain connector are always there (`plain_core`,
-`plain_connector`). An addon's own are used beside them.
+A plain connector is always there (`plain_connector`). An addon's own are used
+beside it.
 
 ## Looking at hilts without the game
 

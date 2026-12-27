@@ -55,7 +55,7 @@ pub struct Bench {
     pub lit: bool,
     size: f32,
     /// By the place of the kind in [`Kind::ALL`].
-    choices: [Choice; 5],
+    choices: [Choice; 4],
     /// The section whose part is picked.
     section: Kind,
     /// The section whose materials are picked: `None` for all of them.
@@ -152,7 +152,7 @@ impl Bench {
 
     /// The hilt's sections from its blade down.
     pub fn sections(&self, catalog: &Catalog) -> Vec<Kind> {
-        let mut out = vec![Kind::Emitter, Kind::Core, Kind::Shroud];
+        let mut out = vec![Kind::Emitter, Kind::Shroud];
         if !self.double {
             out.push(Kind::Pommel);
         } else if !self.one_shroud(catalog) {
@@ -295,12 +295,12 @@ impl Bench {
     /// The hilt as it is on the workbench.
     pub fn hilt(&self, catalog: &Catalog) -> Hilt {
         let id = |kind| self.choice(kind).part.as_str();
-        let (emitter, shroud, core) = (id(Kind::Emitter), id(Kind::Shroud), id(Kind::Core));
+        let (emitter, shroud) = (id(Kind::Emitter), id(Kind::Shroud));
         let mut hilt = if self.double {
             let connector = (!self.one_shroud(catalog)).then(|| id(Kind::Connector));
-            Hilt::double(emitter, shroud, core, connector)
+            Hilt::double(emitter, shroud, connector)
         } else {
-            Hilt::single(emitter, shroud, core, id(Kind::Pommel))
+            Hilt::single(emitter, shroud, id(Kind::Pommel))
         };
         hilt.size = self.size;
         for piece in &mut hilt.pieces {
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn a_missing_part_or_no_parts_at_all() {
         let (dir, c) = catalog("missing");
-        let hilt = Hilt::single("gone", "b_shroud", "plain_core", "b_pommel");
+        let hilt = Hilt::single("gone", "b_shroud", "b_pommel");
         let b = Bench::with(&c, &hilt).unwrap();
         assert_eq!(b.part(&c, Kind::Emitter).unwrap().id, "a_emitter");
         assert_eq!(b.part(&c, Kind::Pommel).unwrap().id, "b_pommel");
@@ -544,22 +544,22 @@ mod tests {
         let mut b = Bench::new(&c).unwrap();
         let whole = c.layout(&b.hilt(&c)).unwrap().length;
         let show = b.show(&c).unwrap();
-        // Four parts, and the emitters before and after.
-        assert_eq!(show.pieces.len(), 6);
+        // Three parts, and the emitters before and after.
+        assert_eq!(show.pieces.len(), 5);
         assert!((show.high - whole - GAP).abs() < 1e-6);
         let (low, high) = show.picked.unwrap();
         assert!((high - show.high).abs() < 1e-6 && (high - low - 0.08).abs() < 1e-6);
         assert_eq!(show.blades, [(show.high, true)]);
-        assert!(show.pieces[4].lift > 0.0 && show.pieces[5].lift < 0.0);
+        assert!(show.pieces[3].lift > 0.0 && show.pieces[4].lift < 0.0);
         // A middle part has room on both sides, and of two parts only the
         // other one is beside it.
         b.act(&c, Act::Section(Some(Kind::Shroud)));
         let show = b.show(&c).unwrap();
-        assert_eq!(show.pieces.len(), 5);
+        assert_eq!(show.pieces.len(), 4);
         assert!((show.high - whole - 2.0 * GAP).abs() < 1e-6);
         b.act(&c, Act::Tab(Tab::Materials));
         let show = b.show(&c).unwrap();
-        assert_eq!((show.pieces.len(), show.picked), (4, None));
+        assert_eq!((show.pieces.len(), show.picked), (3, None));
         assert!(!b.lit);
         b.act(&c, Act::TurnTab(1));
         assert!(b.lit, "the blade tab lights it");

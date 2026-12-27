@@ -3,7 +3,7 @@ use bevy::ecs::world::World;
 use saber_parts::design::Hilt;
 
 fn plain(name: &str) -> Hilt {
-    Hilt::single(name, "a_shroud", "plain_core", "a_pommel")
+    Hilt::single(name, "a_shroud", "a_pommel")
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn saber_bench_pictures() {
     let folder = std::env::var("SABER_PARTS").expect("SABER_PARTS");
     let out = std::env::var("SABER_OUT").expect("SABER_OUT");
     let catalog = Arc::new(Catalog::read([folder]));
-    let mut hilt = Hilt::single("fusion_emitter", "hex_shroud", "plain_core", "rook_pommel");
+    let mut hilt = Hilt::single("fusion_emitter", "hex_shroud", "rook_pommel");
     hilt = hilt.finished("black", "brass");
 
     #[derive(Resource)]

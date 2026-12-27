@@ -22,8 +22,6 @@ pub enum Kind {
     Emitter,
     /// The grip.
     Shroud,
-    /// The section between two parts that holds them together.
-    Core,
     /// The closed end.
     Pommel,
     /// What joins the two halves of a double-bladed hilt.
@@ -31,19 +29,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
-        Kind::Emitter,
-        Kind::Shroud,
-        Kind::Core,
-        Kind::Pommel,
-        Kind::Connector,
-    ];
+    pub const ALL: [Kind; 4] = [Kind::Emitter, Kind::Shroud, Kind::Pommel, Kind::Connector];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Emitter => "emitter",
             Kind::Shroud => "shroud",
-            Kind::Core => "core",
             Kind::Pommel => "pommel",
             Kind::Connector => "connector",
         }

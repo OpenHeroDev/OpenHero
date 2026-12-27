@@ -82,7 +82,6 @@ mod tests {
         Some(match id {
             "e" => (Kind::Emitter, 0.10),
             "s" => (Kind::Shroud, 0.13),
-            "c" => (Kind::Core, 0.03),
             "p" => (Kind::Pommel, 0.04),
             "j" => (Kind::Connector, 0.05),
             _ => return None,
@@ -95,22 +94,22 @@ mod tests {
 
     #[test]
     fn parts_stand_on_each_other_and_the_blade_starts_at_the_top() {
-        let l = layout(&Hilt::single("e", "s", "c", "p"), part).unwrap();
-        for (place, height) in l.places.iter().zip([0.0, 0.04, 0.17, 0.20]) {
+        let l = layout(&Hilt::single("e", "s", "p"), part).unwrap();
+        for (place, height) in l.places.iter().zip([0.0, 0.04, 0.17]) {
             near(place.height, height);
             assert!(!place.turned);
         }
-        near(l.length, 0.30);
+        near(l.length, 0.27);
         assert_eq!(l.blades.len(), 1);
-        near(l.blades[0].height, 0.30);
+        near(l.blades[0].height, 0.27);
         assert!(l.blades[0].up);
     }
 
     #[test]
     fn a_double_bladed_hilt_is_the_same_from_both_ends() {
         for hilt in [
-            Hilt::double("e", "s", "c", None),
-            Hilt::double("e", "s", "c", Some("j")),
+            Hilt::double("e", "s", None),
+            Hilt::double("e", "s", Some("j")),
         ] {
             let l = layout(&hilt, part).unwrap();
             assert_eq!(l.blades.len(), 2);
@@ -127,9 +126,9 @@ mod tests {
 
     #[test]
     fn size_scales_the_whole_hilt() {
-        let mut hilt = Hilt::single("e", "s", "c", "p");
+        let mut hilt = Hilt::single("e", "s", "p");
         hilt.size = 1.5;
-        near(layout(&hilt, part).unwrap().length, 0.45);
+        near(layout(&hilt, part).unwrap().length, 0.405);
     }
 
     #[test]

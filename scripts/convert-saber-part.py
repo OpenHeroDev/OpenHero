@@ -17,7 +17,7 @@ It writes two files per part:
 
 The lower joint of each part sits at the origin and the part points up (+Y), in
 metres. `saber_length` in the glTF node's extras is the height at which the
-next part goes: pommel, shroud, core, then emitter.
+next part goes: pommel, shroud, then emitter.
 
 Needs Blender's Python module, whose version must match the Python version:
 
@@ -69,7 +69,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("kind", choices=("emitter", "shroud", "core", "pommel"))
+    parser.add_argument("kind", choices=("emitter", "shroud", "pommel"))
     parser.add_argument("stl", type=Path, help="the part, in millimetres")
     parser.add_argument("--out", type=Path, default=Path("."), help="output folder")
     parser.add_argument("--name", help="output name (default: the kind)")
@@ -80,7 +80,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--overlap", type=float, default=0.0,
                         help="how far the part hangs down over the one below it (mm)")
     parser.add_argument("--overlap-top", type=float, default=0.0,
-                        help="how far a shroud reaches up around the core above it (mm)")
+                        help="how much of a shroud's top is open at the side and needs a "
+                             "plain wall inside, or how far an "
+                             "emitter's guard goes past where the blade starts (mm)")
     parser.add_argument("--accent-depth", type=float, default=0.4,
                         help="how far below the outer surface an accent starts (mm)")
     parser.add_argument("--accent-raised", action="store_true",
@@ -114,8 +116,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--weathering goes from 0 to 1")
     if args.overlap < 0 or args.overlap_top < 0:
         parser.error("overlaps cannot be negative")
-    if args.overlap_top and args.kind != "shroud":
-        parser.error("--overlap-top is for shrouds")
+    if args.overlap_top and args.kind not in ("shroud", "emitter"):
+        parser.error("--overlap-top is for shrouds and emitters")
     if (args.overlap or args.overlap_top) and args.shape == "round":
         parser.error("--overlap and --overlap-top need a free shape")
     args.name = args.name or args.kind
@@ -331,8 +333,8 @@ def build_free(name, part, length, overlap, overlap_top, kind, triangles):
         vertices += [Vector((JOINT_RADIUS * math.cos(math.tau * k / 24), JOINT_RADIUS * math.sin(math.tau * k / 24), height))
                      for k in range(24)]
         faces.append(tuple(range(first, first + 24)))
-    if overlap_top:
-        # The core, standing inside the piece that wraps around it.
+    if overlap_top and kind == "shroud":
+        # The wall that `add_wall` puts inside the open top.
         low = len(vertices)
         for height in (length, length + overlap_top):
             vertices += [Vector(((JOINT_RADIUS - 0.1) * math.cos(math.tau * k / 24),
@@ -568,6 +570,38 @@ def bake(original, built, maps_material, maps, relief, size, shape):
     return textures["mask"].image
 
 
+def add_wall(built, mask, low, high):
+    """Puts a plain round wall inside a shroud's open top, from `low` to `high`
+    (m), so no one looks through it. The next part stands on the shroud."""
+    import numpy as np
+
+    # Its texture is the evenest square of the main area that is not in shade.
+    size, side = mask.size[0], 8
+    red = np.empty(size * size * 4, dtype=np.float32)
+    mask.pixels.foreach_get(red)
+    red = red.reshape(size, size, 4)
+    end = size // side * side
+    squares = red[:end, :end, :3].reshape(size // side, side, size // side, side, 3)
+    good = (squares[..., 0].min(axis=(1, 3)) > 0.9) & (squares[..., 2].min(axis=(1, 3)) > 0.8)
+    spread = squares.std(axis=(1, 3)).sum(axis=2) + ~good * 9
+    row, column = np.unravel_index(spread.argmin(), spread.shape)
+    work = bmesh.new()
+    work.from_mesh(built.data)
+    uv = work.loops.layers.uv.active
+    radius, sides = (JOINT_RADIUS - 0.1) / 1000, 24
+    rings = [[work.verts.new((radius * math.cos(math.tau * k / sides), radius * math.sin(math.tau * k / sides), z))
+              for k in range(sides)] for z in (low, high)]
+    for k in range(sides):
+        n = (k + 1) % sides
+        face = work.faces.new((rings[0][k], rings[0][n], rings[1][n], rings[1][k]))
+        face.smooth = True
+        for loop, (u, v) in zip(face.loops, ((k, 0), (k + 1, 0), (k + 1, 1), (k, 1))):
+            loop[uv].uv = ((column * side + 1 + u / sides * (side - 2)) / size,
+                           (row * side + 1 + v * (side - 2)) / size)
+    work.to_mesh(built.data)
+    work.free()
+
+
 def main(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out.resolve()
@@ -609,6 +643,9 @@ def main(args: argparse.Namespace) -> None:
 
     built.data.transform(Matrix.Scale(0.001, 4))
     built["saber_kind"] = args.kind
+    if args.kind == "shroud" and args.overlap_top:
+        add_wall(built, mask, length / 1000, (length + args.overlap_top) / 1000)
+        length += args.overlap_top
     built["saber_length"] = length / 1000
     original.select_set(False)
     model = out / f"{args.name}.glb"
@@ -619,8 +656,8 @@ def main(args: argparse.Namespace) -> None:
         print(f"warning: {misfit:.0%} of the surface does not fit a round shape. "
               "Try --shape free.")
     if wraps:
-        print("warning: the top end is not a full ring, so it may wrap around the core. "
-              "If so, give the length past the joint with --overlap-top.")
+        print("warning: the top end is not a full ring. If its side is open, give the "
+              "height of the opening with --overlap-top.")
 
 
 if __name__ == "__main__":

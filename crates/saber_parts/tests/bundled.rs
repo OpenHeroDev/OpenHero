@@ -12,7 +12,6 @@ fn the_bundled_parts_load_and_fit() {
         (Kind::Emitter, 20),
         (Kind::Shroud, 20),
         (Kind::Pommel, 15),
-        (Kind::Core, 1),
         (Kind::Connector, 1),
     ] {
         assert!(catalog.of_kind(kind).count() >= least, "{kind:?}");

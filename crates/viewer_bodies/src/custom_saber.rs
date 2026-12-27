@@ -385,7 +385,7 @@ fn image(picture: &Picture, normal: bool) -> Image {
 mod tests {
     use super::*;
     use crate::WeaponFxSpec;
-    use saber_parts::catalog::{PLAIN_CONNECTOR, PLAIN_CORE};
+    use saber_parts::catalog::PLAIN_CONNECTOR;
     use saber_parts::hilt::{Blade, Layout};
 
     fn layout(length: f32, double: bool) -> Layout {
@@ -514,7 +514,7 @@ mod tests {
         let mut assets = (Assets::default(), Assets::default(), Assets::default());
         let mut part = equipped();
         let mut fit = |part: &mut OutfitPart, emitter: &str| {
-            let hilt = Hilt::double(emitter, "s", PLAIN_CORE, Some(PLAIN_CONNECTOR));
+            let hilt = Hilt::double(emitter, "s", Some(PLAIN_CONNECTOR));
             let done = refit(
                 part,
                 &hilt,
@@ -534,15 +534,15 @@ mod tests {
         let (done, meshes) = fit(&mut part, "e");
         done.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        // Seven parts drawn, and the two blades kept.
-        assert_eq!((part.pieces.len(), meshes), (9, 7));
+        // Five parts drawn, and the two blades kept.
+        assert_eq!((part.pieces.len(), meshes), (7, 5));
         let blades: Vec<_> = part
             .pieces
             .iter()
             .filter(|p| p.weapon_fx.is_some())
             .map(|p| p.transform.translation)
             .collect();
-        let half = (4.0 * 0.1 + 2.0 * 0.0328 + 0.0406) / 2.0;
+        let half = (4.0 * 0.1 + 0.0406) / 2.0;
         near(blades[0], Vec3::Y * half);
         near(blades[1], Vec3::Y * -half);
         let at = |name: &str| {
