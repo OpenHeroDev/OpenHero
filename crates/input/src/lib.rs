@@ -792,14 +792,15 @@ impl Mapper {
         };
     }
 
-    /// The chord a key makes with the Ctrl and Alt keys held now, such as
-    /// `Alt+KeyF`. `None` when no modifier is held or `s` is not a key or is
-    /// a modifier itself.
+    /// The chord a key makes with the Ctrl, Alt, and Shift keys held now,
+    /// such as `Alt+KeyF` or `Shift+KeyF`. `None` when no modifier is held or
+    /// `s` is not a key or is a modifier itself.
     fn chord_of(&self, s: &Source) -> Option<Source> {
         let Source::Key(k) = s else { return None };
         const CTRL: [&str; 2] = ["ControlLeft", "ControlRight"];
         const ALT: [&str; 2] = ["AltLeft", "AltRight"];
-        if CTRL.contains(&k.as_str()) || ALT.contains(&k.as_str()) {
+        const SHIFT: [&str; 2] = ["ShiftLeft", "ShiftRight"];
+        if CTRL.contains(&k.as_str()) || ALT.contains(&k.as_str()) || SHIFT.contains(&k.as_str()) {
             return None;
         }
         let held = |names: [&str; 2]| {
@@ -813,6 +814,9 @@ impl Mapper {
         }
         if held(ALT) {
             prefix.push_str("Alt+");
+        }
+        if held(SHIFT) {
+            prefix.push_str("Shift+");
         }
         (!prefix.is_empty()).then(|| Source::Key(format!("{prefix}{k}")))
     }
@@ -967,6 +971,26 @@ mod tests {
         m.press(key("ControlLeft"));
         m.press(key("F1"));
         assert_eq!(m.finish(0.016).pressed, vec![Action::TargetSelf]);
+    }
+
+    #[test]
+    fn shift_chords_fire_without_breaking_standalone_shift() {
+        let key = |k: &str| Source::Key(k.into());
+        let mut p = Profile::keyboard_action();
+        p.bind(key("Shift+KeyF"), Modifiers::default(), Action::FocusTarget);
+        let mut m = Mapper::new(vec![p]);
+
+        m.press(key("ShiftLeft"));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::Dodge]);
+
+        m.press(key("KeyF"));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::FocusTarget]);
+
+        m.release(key("ShiftLeft"));
+        m.release(key("KeyF"));
+        let released = m.finish(0.016).released;
+        assert!(released.contains(&Action::Dodge));
+        assert!(released.contains(&Action::FocusTarget));
     }
 
     #[test]

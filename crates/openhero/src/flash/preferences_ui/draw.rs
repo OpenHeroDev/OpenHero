@@ -1,0 +1,1738 @@
+//! Bevy UI layout and widget builders for the Preferences window.
+//!
+//! Matches the SWTOR Preferences two-pane aesthetic using `ui_theme` tokens:
+//! left category sidebar (~24% width with gold active highlight and `▶`),
+//! right scrollable content pane (~76% width with gold-headed section cards),
+//! footer (`CANCEL` / `DEFAULT` on left, `OK` / `APPLY` on right), and bottom
+//! tab strip (`GAME`, `KEY BINDINGS`, `ADDONS`).
+
+use bevy::prelude::*;
+use flash_hud::menubar::MenubarConfig;
+use flash_hud::options::OptionControlKind;
+
+use crate::addon_runtime::AddonCatalog;
+
+use super::menubar_ui;
+use super::super::ui_theme::{self, ButtonKind};
+use super::addons_page;
+use super::model::{
+    GameCategory, KeyBindCategory, KeyBindProfileKind, PreferencesSnapshot, PrefsTab, SidebarItem,
+    action_slots, format_binding, keybind_rows, sidebar_items,
+};
+use super::{
+    BoolId, DropdownId, PrefAction, PreferencesState, PrefsContentScroll, PrefsRoot,
+    PrefsSidebarScroll, SliderId, SliderTrack, TestingAction, dropdown_options, format_slider,
+    get_bool, get_slider, slider_spec,
+};
+
+struct DrawCtx<'a> {
+    state: &'a PreferencesState,
+    font: Option<&'a Handle<Font>>,
+    bold: Option<&'a Handle<Font>>,
+    scale: f32,
+}
+
+impl<'a> DrawCtx<'a> {
+    fn px(&self, v: f32) -> Val {
+        Val::Px(v * self.scale)
+    }
+
+    fn tf(&self, size: f32) -> TextFont {
+        ui_theme::text_font(self.font, size * self.scale)
+    }
+
+    fn tf_bold(&self, size: f32) -> TextFont {
+        ui_theme::text_font(self.bold.or(self.font), size * self.scale)
+    }
+}
+
+pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
+    commands
+        .spawn((
+            PrefsRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(0.0),
+                top: Val::Percent(0.0),
+                width: Val::Percent(0.0),
+                height: Val::Percent(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(ui_theme::PANEL_BG),
+            ui_theme::panel_gradient(),
+            BorderColor::all(ui_theme::BORDER_PANEL),
+            GlobalZIndex(20),
+            Visibility::Hidden,
+        ))
+        .id()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rebuild(
+    commands: &mut Commands,
+    root: Entity,
+    state: &PreferencesState,
+    catalog: Option<&AddonCatalog>,
+    menubar: &MenubarConfig,
+    font: Option<&Handle<Font>>,
+    bold: Option<&Handle<Font>>,
+    scale: f32,
+) {
+    let ctx = DrawCtx {
+        state,
+        font,
+        bold,
+        scale: scale.clamp(0.35, 2.0),
+    };
+    let Some(draft_state) = state.draft.as_ref() else {
+        return;
+    };
+    let snap = &draft_state.draft;
+    let custom_pages = &snap.custom_pages;
+    let items = sidebar_items(state.tab, custom_pages);
+
+    commands.entity(root).despawn_children();
+    commands.entity(root).with_children(|parent| {
+        // Main two-pane body (left sidebar + right content pane).
+        parent
+            .spawn(Node {
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                min_height: Val::Px(0.0),
+                flex_direction: FlexDirection::Row,
+                column_gap: ctx.px(8.0),
+                ..default()
+            })
+            .with_children(|body| {
+                build_sidebar(body, &ctx, &items);
+                build_content_pane(body, &ctx, snap, catalog, menubar);
+            });
+
+        // Footer row (Cancel/Default on left, OK/Apply on right).
+        build_footer(parent, &ctx, draft_state.dirty);
+
+        // Bottom tab strip (GAME, KEY BINDINGS, ADDONS).
+        build_tab_strip(parent, &ctx);
+    });
+}
+
+fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[SidebarItem]) {
+    parent
+        .spawn((
+            PrefsSidebarScroll,
+            ScrollPosition(Vec2::new(0.0, ctx.state.sidebar_scroll_y)),
+            Node {
+                width: Val::Percent(25.0),
+                min_width: ctx.px(145.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                flex_shrink: 0.0,
+                padding: UiRect::all(ctx.px(5.0)),
+                row_gap: ctx.px(2.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            BackgroundColor(ui_theme::CARD_BG),
+            ui_theme::card_gradient(),
+            BorderColor::all(ui_theme::BORDER_PANEL),
+            ui_theme::card_shadow(),
+        ))
+        .with_children(|side| {
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    side.spawn(ui_theme::divider_node());
+                }
+                let active = ctx.state.sidebar == *item;
+                let mut row = side.spawn((
+                    Button,
+                    PrefAction::SelectSidebar(item.clone()),
+                    Node {
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(ctx.px(8.0), ctx.px(5.5)),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(if active { 1.0 } else { 0.0 })),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    BackgroundColor(if active {
+                        ui_theme::ROW_SELECTED_BG
+                    } else {
+                        Color::NONE
+                    }),
+                    BorderColor::all(if active {
+                        ui_theme::BORDER_ACCENT
+                    } else {
+                        Color::NONE
+                    }),
+                ));
+                if active {
+                    row.insert(ui_theme::selected_row_gradient());
+                }
+                row.with_children(|btn| {
+                    btn.spawn((
+                        Text::new(item.label()),
+                        ctx.tf_bold(11.0),
+                        TextColor(if active {
+                            ui_theme::TEXT_HEADER_GOLD
+                        } else {
+                            ui_theme::TEXT_PRIMARY
+                        }),
+                    ));
+                    if active {
+                        btn.spawn((
+                            Text::new("▶"),
+                            ctx.tf(10.0),
+                            TextColor(ui_theme::TEXT_HEADER_GOLD),
+                        ));
+                    }
+                });
+            }
+        });
+}
+
+fn build_content_pane(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    catalog: Option<&AddonCatalog>,
+    menubar: &MenubarConfig,
+) {
+    parent
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(ui_theme::CARD_BG),
+            ui_theme::card_gradient(),
+            BorderColor::all(ui_theme::BORDER_PANEL),
+            ui_theme::card_shadow(),
+        ))
+        .with_children(|pane| {
+            pane.spawn((
+                PrefsContentScroll,
+                ScrollPosition(Vec2::new(0.0, ctx.state.scroll_y)),
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(ctx.px(10.0)),
+                    row_gap: ctx.px(8.0),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+            ))
+            .with_children(|scroll| match &ctx.state.sidebar {
+                SidebarItem::Game(GameCategory::Graphics) => build_graphics_page(scroll, ctx, snap),
+                SidebarItem::Game(GameCategory::ControlsCamera) => {
+                    build_controls_page(scroll, ctx, snap);
+                }
+                SidebarItem::Game(GameCategory::UserInterface) => {
+                    build_ui_page(scroll, ctx, snap);
+                }
+                SidebarItem::Game(GameCategory::Menubar) => {
+                    menubar_ui::build_embedded_page(scroll, menubar, ctx.font, ctx.scale);
+                }
+                SidebarItem::Game(GameCategory::Nameplates) => {
+                    build_nameplates_page(scroll, ctx, snap);
+                }
+                SidebarItem::Game(GameCategory::Sound) => build_sound_page(scroll, ctx),
+                SidebarItem::Game(GameCategory::SocialChat) => build_social_page(scroll, ctx),
+                SidebarItem::Game(GameCategory::Testing) => build_testing_page(scroll, ctx, snap),
+                SidebarItem::KeyBind(cat) => build_keybinds_page(scroll, ctx, snap, *cat),
+                SidebarItem::AddonsInstalled => {
+                    addons_page::build_page(scroll, catalog, &ctx.state.addons, ctx.font, ctx.scale);
+                }
+                SidebarItem::CustomPage { tab, page } => {
+                    build_custom_page(scroll, ctx, snap, tab, page);
+                }
+            });
+        });
+}
+
+fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
+    let immediate = ctx.state.sidebar.is_immediate();
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            column_gap: ctx.px(10.0),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|footer| {
+            if ctx.state.confirm_default {
+                footer
+                    .spawn((
+                        Node {
+                            width: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Row,
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::axes(ctx.px(10.0), ctx.px(6.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.18, 0.14, 0.06, 0.94)),
+                        BorderColor::all(ui_theme::BORDER_GOLD),
+                    ))
+                    .with_children(|bar| {
+                        bar.spawn((
+                            Text::new("Reset all options on the current page to default values?"),
+                            ctx.tf(12.5),
+                            TextColor(ui_theme::TEXT_HEADER_GOLD),
+                        ));
+                        bar.spawn(Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: ctx.px(8.0),
+                            ..default()
+                        })
+                        .with_children(|btns| {
+                            spawn_footer_btn(
+                                btns,
+                                ctx,
+                                "YES, RESET",
+                                ButtonKind::Gold,
+                                true,
+                                PrefAction::FooterConfirmDefaultYes,
+                            );
+                            spawn_footer_btn(
+                                btns,
+                                ctx,
+                                "CANCEL",
+                                ButtonKind::Secondary,
+                                true,
+                                PrefAction::FooterConfirmDefaultNo,
+                            );
+                        });
+                    });
+                return;
+            }
+
+            footer
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: ctx.px(8.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|left| {
+                    spawn_footer_btn(
+                        left,
+                        ctx,
+                        "CANCEL",
+                        ButtonKind::Secondary,
+                        true,
+                        PrefAction::FooterCancel,
+                    );
+                    if !immediate {
+                        spawn_footer_btn(
+                            left,
+                            ctx,
+                            "DEFAULT",
+                            ButtonKind::Secondary,
+                            true,
+                            PrefAction::FooterDefault,
+                        );
+                    }
+                });
+
+            footer
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: ctx.px(8.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|right| {
+                    spawn_footer_btn(
+                        right,
+                        ctx,
+                        "OK",
+                        ButtonKind::Primary,
+                        true,
+                        PrefAction::FooterOk,
+                    );
+                    if !immediate {
+                        spawn_footer_btn(
+                            right,
+                            ctx,
+                            "APPLY",
+                            ButtonKind::Gold,
+                            dirty,
+                            PrefAction::FooterApply,
+                        );
+                    }
+                });
+        });
+}
+
+fn spawn_footer_btn(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+    action: PrefAction,
+) {
+    let (bg, border, text) = ui_theme::button_colors(kind, enabled);
+    let mut btn = parent.spawn((
+        Button,
+        action,
+        Node {
+            min_width: ctx.px(76.0),
+            padding: UiRect::axes(ctx.px(12.0), ctx.px(5.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(bg),
+        BorderColor::all(border),
+    ));
+    if enabled {
+        btn.insert(ui_theme::button_gradient(kind));
+    }
+    btn.with_child((Text::new(label), ctx.tf_bold(11.5), TextColor(text)));
+}
+
+fn build_tab_strip(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Center,
+            column_gap: ctx.px(6.0),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|strip| {
+            for tab in PrefsTab::ALL {
+                let active = ctx.state.tab == tab;
+                let (bg, border, text) = ui_theme::pill_colors(active);
+                let mut btn = strip.spawn((
+                    Button,
+                    PrefAction::SelectTab(tab),
+                    Node {
+                        padding: UiRect::axes(ctx.px(14.0), ctx.px(5.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    BackgroundColor(bg),
+                    BorderColor::all(border),
+                ));
+                if active {
+                    btn.insert((
+                        ui_theme::pill_active_gradient(),
+                        ui_theme::active_pill_shadow(),
+                    ));
+                }
+                btn.with_child((
+                    Text::new(tab.label()),
+                    ctx.tf_bold(11.5),
+                    TextColor(if active {
+                        ui_theme::TEXT_PRIMARY
+                    } else {
+                        text
+                    }),
+                ));
+            }
+        });
+}
+
+// ---------------------------------------------------------------------------
+// Shared section & widget primitives
+// ---------------------------------------------------------------------------
+
+fn section_card(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    title: &str,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(ctx.px(9.0)),
+                row_gap: ctx.px(7.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(ui_theme::PANEL_BG),
+            BorderColor::all(ui_theme::BORDER_SUBTLE),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                Text::new(title),
+                ctx.tf_bold(12.0),
+                TextColor(ui_theme::TEXT_HEADER_GOLD),
+            ));
+            card.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_GOLD));
+            build(card);
+        });
+}
+
+fn checkbox_grid(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    items: &[(&str, BoolId, bool)],
+) {
+    let cols: u16 = if items.len() >= 6 { 3 } else { 2 };
+    parent
+        .spawn(Node {
+            display: Display::Grid,
+            width: Val::Percent(100.0),
+            grid_template_columns: RepeatedGridTrack::flex(cols, 1.0),
+            column_gap: ctx.px(10.0),
+            row_gap: ctx.px(6.0),
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|grid| {
+            for (label, id, enabled) in items {
+                draw_checkbox(grid, ctx, label, get_bool(snap, id), id.clone(), *enabled);
+            }
+        });
+}
+
+fn draw_checkbox(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    checked: bool,
+    id: BoolId,
+    enabled: bool,
+) {
+    let mut row = parent.spawn((
+        Node {
+            width: Val::Percent(100.0),
+            min_width: Val::Px(0.0),
+            flex_direction: FlexDirection::Row,
+            align_items: AlignItems::Center,
+            column_gap: ctx.px(7.0),
+            padding: UiRect::axes(ctx.px(3.0), ctx.px(2.5)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    ));
+    if enabled {
+        row.insert((Button, PrefAction::ToggleBool(id)));
+    }
+    row.with_children(|r| {
+        let box_border = if !enabled {
+            ui_theme::BORDER_SUBTLE
+        } else if checked {
+            ui_theme::BORDER_GOLD
+        } else {
+            ui_theme::BORDER_ACCENT
+        };
+        let box_bg = if !enabled {
+            Color::srgba(0.03, 0.05, 0.08, 0.55)
+        } else if checked {
+            Color::srgba(0.92, 0.72, 0.22, 0.95)
+        } else {
+            ui_theme::INPUT_BG
+        };
+        let mut bx = r.spawn((
+            Node {
+                width: ctx.px(13.0),
+                height: ctx.px(13.0),
+                border: UiRect::all(Val::Px(1.5)),
+                border_radius: ui_theme::radius(2.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(box_bg),
+            BorderColor::all(box_border),
+        ));
+        if checked && enabled {
+            bx.insert(ui_theme::gold_glow());
+        }
+        r.spawn((
+            Text::new(label),
+            ctx.tf(11.5),
+            TextColor(if enabled {
+                ui_theme::TEXT_PRIMARY
+            } else {
+                ui_theme::TEXT_MUTED
+            }),
+        ));
+    });
+}
+
+fn draw_slider(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    label: &str,
+    id: SliderId,
+    enabled: bool,
+) {
+    let (min, max, step) = slider_spec(snap, &id);
+    let val = get_slider(snap, &id);
+    let frac = if (max - min).abs() > 1e-6 {
+        ((val - min) / (max - min)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let text_color = if enabled {
+        ui_theme::TEXT_PRIMARY
+    } else {
+        ui_theme::TEXT_MUTED
+    };
+    let readout_color = if enabled {
+        ui_theme::TEXT_HEADER_GOLD
+    } else {
+        ui_theme::TEXT_MUTED
+    };
+
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            min_width: Val::Px(0.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: ctx.px(3.5),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|col| {
+            col.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: ctx.px(6.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|hdr| {
+                hdr.spawn((Text::new(label), ctx.tf(11.5), TextColor(text_color)));
+                hdr.spawn((
+                    Text::new(format_slider(&id, val)),
+                    ctx.tf(11.5),
+                    TextColor(readout_color),
+                ));
+            });
+
+            col.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: ctx.px(5.0),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|row| {
+                spawn_stepper_btn(row, ctx, "<", id.clone(), -1.0, enabled);
+                let mut track = row.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        min_width: Val::Px(0.0),
+                        height: ctx.px(11.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    BackgroundColor(ui_theme::INPUT_BG),
+                    BorderColor::all(if enabled {
+                        ui_theme::BORDER_PANEL
+                    } else {
+                        ui_theme::BORDER_SUBTLE
+                    }),
+                ));
+                if enabled {
+                    track.insert((
+                        Interaction::None,
+                        SliderTrack {
+                            id: id.clone(),
+                            min,
+                            max,
+                            step,
+                        },
+                    ));
+                }
+                track.with_children(|t| {
+                    t.spawn((
+                        Node {
+                            width: Val::Percent(frac * 100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(if enabled {
+                            Color::srgba(0.92, 0.62, 0.18, 0.90)
+                        } else {
+                            Color::srgba(0.32, 0.38, 0.44, 0.50)
+                        }),
+                    ));
+                });
+                spawn_stepper_btn(row, ctx, ">", id, 1.0, enabled);
+            });
+        });
+}
+
+fn spawn_stepper_btn(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    id: SliderId,
+    dir: f32,
+    enabled: bool,
+) {
+    let (bg, border, text) = ui_theme::button_colors(ButtonKind::Secondary, enabled);
+    let mut btn = parent.spawn((
+        Node {
+            width: ctx.px(18.0),
+            height: ctx.px(18.0),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(2.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(bg),
+        BorderColor::all(border),
+    ));
+    if enabled {
+        btn.insert((Button, PrefAction::StepSlider(id, dir)));
+    }
+    btn.with_child((Text::new(label), ctx.tf(11.0), TextColor(text)));
+}
+
+fn draw_dropdown(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    label: &str,
+    id: DropdownId,
+    enabled: bool,
+) {
+    let (cur_idx, items) = dropdown_options(snap, &id, ctx.state.window_size);
+    let cur_label = items.get(cur_idx).cloned().unwrap_or_default();
+    let is_open = enabled && ctx.state.open_dropdown.as_ref() == Some(&id);
+
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            min_width: Val::Px(0.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: ctx.px(3.5),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|col| {
+            col.spawn((
+                Text::new(label),
+                ctx.tf(11.5),
+                TextColor(if enabled {
+                    ui_theme::TEXT_PRIMARY
+                } else {
+                    ui_theme::TEXT_MUTED
+                }),
+            ));
+            let (bg, border, text) = ui_theme::button_colors(ButtonKind::Secondary, enabled);
+            let mut btn = col.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    padding: UiRect::axes(ctx.px(8.0), ctx.px(4.5)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(if is_open { ui_theme::PILL_ACTIVE_BG } else { bg }),
+                BorderColor::all(if is_open {
+                    ui_theme::BORDER_ACCENT
+                } else {
+                    border
+                }),
+            ));
+            if enabled {
+                btn.insert((Button, PrefAction::ToggleDropdown(id.clone())));
+            }
+            btn.with_children(|b| {
+                b.spawn((Text::new(cur_label), ctx.tf(11.5), TextColor(text)));
+                b.spawn((
+                    Text::new(if is_open { "▲" } else { "▼" }),
+                    ctx.tf(9.5),
+                    TextColor(ui_theme::TEXT_HEADER_CYAN),
+                ));
+            });
+
+            if is_open {
+                col.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(ctx.px(3.0)),
+                        row_gap: ctx.px(2.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    BackgroundColor(ui_theme::INPUT_BG),
+                    BorderColor::all(ui_theme::BORDER_ACCENT),
+                ))
+                .with_children(|menu| {
+                    for (idx, item) in items.iter().enumerate() {
+                        let selected = idx == cur_idx;
+                        let item_enabled = !(id == DropdownId::Upscaler
+                            && input::options::UPSCALERS.get(idx) == Some(&"DLSS")
+                            && !snap.dlss_available);
+                        let mut row = menu.spawn((
+                            Node {
+                                width: Val::Percent(100.0),
+                                padding: UiRect::axes(ctx.px(7.0), ctx.px(3.5)),
+                                border_radius: ui_theme::radius(2.0),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            BackgroundColor(if selected {
+                                ui_theme::ROW_SELECTED_BG
+                            } else {
+                                Color::NONE
+                            }),
+                        ));
+                        if item_enabled {
+                            row.insert((Button, PrefAction::SelectDropdown(id.clone(), idx)));
+                        }
+                        row.with_child((
+                            Text::new(item.clone()),
+                            ctx.tf(11.5),
+                            TextColor(if !item_enabled {
+                                ui_theme::TEXT_MUTED
+                            } else if selected {
+                                ui_theme::TEXT_HEADER_GOLD
+                            } else {
+                                ui_theme::TEXT_PRIMARY
+                            }),
+                        ));
+                    }
+                });
+            }
+        });
+}
+
+fn draw_dimmed_stub(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, label: &str, value: &str) {
+    parent
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: ctx.px(6.0),
+                padding: UiRect::axes(ctx.px(7.0), ctx.px(4.5)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.024, 0.048, 0.080, 0.58)),
+            BorderColor::all(ui_theme::BORDER_SUBTLE),
+        ))
+        .with_children(|row| {
+            row.spawn((Text::new(label), ctx.tf(11.5), TextColor(ui_theme::TEXT_MUTED)));
+            row.spawn((
+                Text::new(value),
+                ctx.tf(11.0),
+                TextColor(Color::srgba(0.45, 0.54, 0.62, 0.72)),
+            ));
+        });
+}
+
+fn control_row(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn(Node {
+            display: Display::Grid,
+            width: Val::Percent(100.0),
+            grid_template_columns: RepeatedGridTrack::flex(2, 1.0),
+            column_gap: ctx.px(12.0),
+            row_gap: ctx.px(8.0),
+            align_items: AlignItems::Start,
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(build);
+}
+
+fn action_grid(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    cols: u16,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn(Node {
+            display: Display::Grid,
+            width: Val::Percent(100.0),
+            grid_template_columns: RepeatedGridTrack::flex(cols, 1.0),
+            column_gap: ctx.px(8.0),
+            row_gap: ctx.px(6.0),
+            align_items: AlignItems::Stretch,
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(build);
+}
+
+// ---------------------------------------------------------------------------
+// Category pages
+// ---------------------------------------------------------------------------
+
+fn build_graphics_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    let gr = &snap.gameplay.graphics;
+    let upscaler_on = gr.upscaler != 0;
+    let shadows_on = gr.shadows;
+    let clutter_on = gr.ground_clutter;
+    let dismember_on = gr.dismemberment;
+
+    section_card(parent, ctx, "DISPLAY", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Window Mode", DropdownId::WindowMode, true);
+            draw_dropdown(r, ctx, snap, "Resolution", DropdownId::Resolution, true);
+            draw_slider(r, ctx, snap, "Frame Rate Limit", SliderId::FrameLimit, true);
+            draw_slider(r, ctx, snap, "Full Screen Gamma", SliderId::Gamma, true);
+        });
+        checkbox_grid(card, ctx, snap, &[("Vertical Sync", BoolId::Vsync, true)]);
+    });
+
+    section_card(parent, ctx, "QUALITY & UPSCALING", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Graphics Quality Preset",
+                DropdownId::GraphicsPreset,
+                true,
+            );
+            draw_dropdown(r, ctx, snap, "Anti Aliasing", DropdownId::AntiAliasing, true);
+            draw_dropdown(r, ctx, snap, "Upscaler", DropdownId::Upscaler, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Upscaling Quality",
+                DropdownId::UpscaleQuality,
+                upscaler_on,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Upscaling Sharpness",
+                SliderId::UpscaleSharpness,
+                upscaler_on,
+            );
+            draw_dropdown(r, ctx, snap, "Texture Anisotropy", DropdownId::Anisotropy, true);
+            draw_dropdown(r, ctx, snap, "Colorblind Filter", DropdownId::Colorblind, true);
+        });
+        checkbox_grid(card, ctx, snap, &[("Bloom", BoolId::Bloom, true)]);
+    });
+
+    section_card(parent, ctx, "SHADOWS & WORLD", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Shadow Quality", DropdownId::ShadowQuality, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Shadow Map Resolution",
+                DropdownId::ShadowMapSize,
+                shadows_on,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Shadow Cascades",
+                SliderId::ShadowCascades,
+                shadows_on,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Shadow Draw Distance",
+                SliderId::ShadowDistance,
+                shadows_on,
+            );
+            draw_dropdown(r, ctx, snap, "View Distance", DropdownId::ViewDistance, true);
+            draw_dropdown(r, ctx, snap, "Prop Detail", DropdownId::PropDetail, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Grass Quality",
+                DropdownId::GrassQuality,
+                clutter_on,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Grass Render Distance",
+                SliderId::GrassDistance,
+                clutter_on,
+            );
+        });
+        checkbox_grid(card, ctx, snap, &[("Ground Clutter", BoolId::GroundClutter, true)]);
+    });
+
+    section_card(parent, ctx, "OPENHERO EFFECTS & VISUALS", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Lightsaber Marks", BoolId::SaberMarks, true),
+                ("Lightsaber Smear", BoolId::SaberSmear, true),
+                ("Dismemberment", BoolId::Dismemberment, true),
+                ("Decapitations", BoolId::Decapitation, dismember_on),
+                ("Animated Deaths", BoolId::AnimatedDeaths, dismember_on),
+                ("Hair & Cloth Physics", BoolId::ClothPhysics, true),
+                ("Performance Overlay", BoolId::ShowPerfOverlay, true),
+                ("Conversation Sharpen", BoolId::CnvSharpen, true),
+                ("Character 2x Upscale", BoolId::CharUpscale2x, true),
+            ],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Dismemberment Rate",
+                SliderId::DismembermentRate,
+                dismember_on,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Skin Normal Strength",
+                DropdownId::SkinNormalStrength,
+                true,
+            );
+        });
+    });
+
+    section_card(parent, ctx, "SWTOR ENGINE OPTIONS (UNIMPLEMENTED)", |card| {
+        control_row(card, ctx, |r| {
+            draw_dimmed_stub(r, ctx, "Shader Complexity", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Character Level of Detail", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Texture Atlasing", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Tree Quality", "Not Implemented");
+        });
+    });
+}
+
+fn build_controls_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "COMBAT & GAMEPLAY", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Combat Style", DropdownId::CombatStyle, true);
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Ability Action Queue Window",
+                SliderId::AbilityQueueMs,
+                true,
+            );
+        });
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Smart Camera", BoolId::SmartCamera, true),
+                ("Auto-Face Target", BoolId::AutoFaceTarget, true),
+                ("Auto-Target Closest Enemy", BoolId::AutoTargetClosest, true),
+                ("Random Flurry Order", BoolId::RandomFlurry, true),
+                ("Require Class Trainer", BoolId::RequireClassTrainer, true),
+            ],
+        );
+    });
+
+    section_card(parent, ctx, "MOUSE & GAMEPAD", |card| {
+        control_row(card, ctx, |r| {
+            draw_slider(r, ctx, snap, "Mouse Look Speed", SliderId::MouseSpeed, true);
+            draw_slider(r, ctx, snap, "Gamepad Look Speed", SliderId::StickSpeed, true);
+            draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
+        });
+        checkbox_grid(card, ctx, snap, &[("Invert Mouse / Look Y", BoolId::InvertY, true)]);
+        control_row(card, ctx, |r| {
+            draw_dimmed_stub(r, ctx, "Enable Camera Pivot", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Invert Mouse Horizontal", "Not Implemented");
+        });
+    });
+
+    section_card(parent, ctx, "ACTION MODE CAMERA & CONTROLS", |card| {
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Shoulder Horizontal Offset",
+                SliderId::ActionShoulderOffset,
+                true,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Shoulder Vertical Offset",
+                SliderId::ActionVerticalOffset,
+                true,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Ground-Target Quick Cast",
+                DropdownId::QuickCastGround,
+                true,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Action Bar Layout",
+                DropdownId::ActionBarStyle,
+                true,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Reticle Opacity",
+                SliderId::ActionReticleOpacity,
+                true,
+            );
+        });
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Left Shoulder Camera", BoolId::ActionShoulderLeft, true),
+                ("Dynamic Sprint/Dodge FOV", BoolId::ActionDynamicFov, true),
+                ("Free Orbit Out of Combat", BoolId::ActionFreeOrbitOoc, true),
+                ("Double-Tap Roll Dodge", BoolId::ActionDoubleTapDodge, true),
+                ("Hold Attack Repeats Light", BoolId::ActionHoldRepeatLight, true),
+                ("Contextual Interact Prompt", BoolId::ActionInteractPrompt, true),
+                ("Minimal Action HUD", BoolId::ActionMinimalHud, true),
+                ("Top Compass Bar", BoolId::ActionTopCompass, true),
+            ],
+        );
+    });
+}
+
+fn build_ui_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "HUD & FLYTEXT", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "HUD Layout Profile", DropdownId::HudProfile, true);
+            draw_slider(r, ctx, snap, "Global HUD Scale", SliderId::HudScale, true);
+            draw_slider(r, ctx, snap, "Flytext Scale", SliderId::FlytextScale, snap.flytext_enabled);
+        });
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Enable Floating Combat Text", BoolId::FlytextEnabled, true)],
+        );
+    });
+
+    section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Show Subtitles Above Wheel", BoolId::SubtitlesAbove, true)],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(r, ctx, snap, "Subtitle Text Scale", SliderId::SubtitleScale, true);
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Subtitle Backing Opacity",
+                SliderId::SubtitleBackground,
+                true,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Speaker Name Colour",
+                DropdownId::SpeakerColour,
+                true,
+            );
+        });
+    });
+
+    section_card(parent, ctx, "SWTOR INTERFACE OPTIONS (UNIMPLEMENTED)", |card| {
+        control_row(card, ctx, |r| {
+            draw_dimmed_stub(r, ctx, "Show Cooldown Text", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Enable Movable Secondary Window", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Show Alignment Gain in Conversation", "Not Implemented");
+        });
+    });
+}
+
+fn build_nameplates_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "NAMEPLATE VISIBILITY", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Show Player Nameplate", BoolId::NameplateShowSelf, true),
+                ("Show Friendly NPCs", BoolId::NameplateShowFriendlyNpcs, true),
+                ("Show Enemy NPCs", BoolId::NameplateShowEnemyNpcs, true),
+                ("Show Companion", BoolId::NameplateShowCompanion, true),
+                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
+                ("Scale With Distance", BoolId::NameplateScaleWithDistance, true),
+            ],
+        );
+    });
+
+    section_card(parent, ctx, "HEALTH BARS", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Friendly Health Bars", BoolId::NameplateFriendlyHealthBar, true),
+                ("Enemy Health Bars", BoolId::NameplateEnemyHealthBar, true),
+                (
+                    "Show Health Bar Only When Damaged",
+                    BoolId::NameplateHealthOnlyDamaged,
+                    true,
+                ),
+            ],
+        );
+    });
+}
+
+fn build_sound_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
+    section_card(parent, ctx, "SOUND (UNIMPLEMENTED)", |card| {
+        card.spawn((
+            Text::new(
+                "Persisted audio volume controls are not yet wired to a user sound settings backend.",
+            ),
+            ctx.tf(12.0),
+            TextColor(ui_theme::TEXT_MUTED),
+        ));
+        control_row(card, ctx, |r| {
+            draw_dimmed_stub(r, ctx, "Enable Sound", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Master Volume", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Music Volume", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Sound Effects Volume", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Voice Volume", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Ambient Volume", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Background Audio", "Not Implemented");
+        });
+    });
+}
+
+fn build_social_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
+    section_card(parent, ctx, "SOCIAL & CHAT (UNIMPLEMENTED)", |card| {
+        control_row(card, ctx, |r| {
+            draw_dimmed_stub(r, ctx, "Auto-Decline Guild Invites", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Auto-Decline Trade Requests", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Enable Profanity Filter", "Not Implemented");
+            draw_dimmed_stub(r, ctx, "Show Chat Timestamps", "Not Implemented");
+        });
+    });
+}
+
+fn build_testing_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "CHARACTER & SIMULATION", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Class Loadout", DropdownId::Loadout, true);
+            draw_dropdown(r, ctx, snap, "Discipline", DropdownId::Discipline, true);
+            draw_dropdown(r, ctx, snap, "Player Model", DropdownId::PlayerModel, true);
+            draw_dropdown(r, ctx, snap, "Simulated Population", DropdownId::SimPop, true);
+            draw_dropdown(r, ctx, snap, "Combat FX Quality", DropdownId::FxQuality, true);
+            draw_slider(r, ctx, snap, "Combat FX Limit", SliderId::FxLimit, true);
+        });
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("God Mode", BoolId::GodMode, true),
+                ("Autoplay AI", BoolId::Autoplay, true),
+                ("Unlock All Appearances", BoolId::UnlockAllAppearances, true),
+            ],
+        );
+    });
+
+    section_card(parent, ctx, "ACTIONS & SCENES (IMMEDIATE)", |card| {
+        action_grid(card, ctx, 3, |r| {
+            spawn_action_btn(
+                r,
+                ctx,
+                "Open Character Creator",
+                ButtonKind::Primary,
+                TestingAction::CharacterCreator,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Spawn Enemy",
+                ButtonKind::Secondary,
+                TestingAction::SpawnEnemy,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Remove All Enemies",
+                ButtonKind::Secondary,
+                TestingAction::RemoveEnemies,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Select Map",
+                ButtonKind::Secondary,
+                TestingAction::MapPicker,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Bounty Hunter Ship (Restart)",
+                ButtonKind::Secondary,
+                TestingAction::TestArea,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Grant Starter Companion",
+                ButtonKind::Secondary,
+                TestingAction::GrantStarterCompanion,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Reset Controls to Defaults",
+                ButtonKind::Danger,
+                TestingAction::ResetControls,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Restart Esseles",
+                ButtonKind::Secondary,
+                TestingAction::RestartEsseles,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Restart Black Talon",
+                ButtonKind::Secondary,
+                TestingAction::RestartBlackTalon,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Restart Assault on Tython",
+                ButtonKind::Secondary,
+                TestingAction::RestartTython,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Wipe Flashpoint Progress",
+                ButtonKind::Danger,
+                TestingAction::WipeFlashpoints,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
+                "Report Issue on GitHub",
+                ButtonKind::Gold,
+                TestingAction::ReportIssue,
+            );
+        });
+    });
+
+    section_card(parent, ctx, "CLASS STORY TEST (RESTART)", |card| {
+        action_grid(card, ctx, 4, |r| {
+            for (_, class_name) in input::options::loadouts() {
+                spawn_action_btn(
+                    r,
+                    ctx,
+                    class_name,
+                    ButtonKind::Secondary,
+                    TestingAction::StoryClass(class_name),
+                );
+            }
+        });
+    });
+}
+
+fn spawn_action_btn(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    label: &str,
+    kind: ButtonKind,
+    action: TestingAction,
+) {
+    let (bg, border, text) = ui_theme::button_colors(kind, true);
+    parent
+        .spawn((
+            Button,
+            PrefAction::Testing(action),
+            Node {
+                width: Val::Percent(100.0),
+                min_width: Val::Px(0.0),
+                padding: UiRect::axes(ctx.px(8.0), ctx.px(5.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                flex_shrink: 0.0,
+                ..default()
+            },
+            BackgroundColor(bg),
+            ui_theme::button_gradient(kind),
+            BorderColor::all(border),
+        ))
+        .with_child((Text::new(label), ctx.tf(11.0), TextColor(text)));
+}
+
+fn build_keybinds_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    cat: KeyBindCategory,
+) {
+    // Profile switcher + hint bar.
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            column_gap: ctx.px(10.0),
+            flex_wrap: FlexWrap::Wrap,
+            row_gap: ctx.px(6.0),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|bar| {
+            bar.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: ctx.px(6.0),
+                ..default()
+            })
+            .with_children(|pills| {
+                for kind in KeyBindProfileKind::ALL {
+                    let active = ctx.state.kb_profile == kind;
+                    let (bg, border, text) = ui_theme::pill_colors(active);
+                    let mut pill = pills.spawn((
+                        Button,
+                        PrefAction::SelectKeyBindProfile(kind),
+                        Node {
+                            padding: UiRect::axes(ctx.px(10.0), ctx.px(5.0)),
+                            border: UiRect::all(Val::Px(1.0)),
+                            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                            ..default()
+                        },
+                        BackgroundColor(bg),
+                        BorderColor::all(border),
+                    ));
+                    if active {
+                        pill.insert((
+                            ui_theme::pill_active_gradient(),
+                            ui_theme::active_pill_shadow(),
+                        ));
+                    }
+                    pill.with_child((Text::new(kind.label()), ctx.tf(12.0), TextColor(text)));
+                }
+            });
+
+            bar.spawn((
+                Text::new("Click Key 1 or Key 2 to bind. Press Escape to cancel."),
+                ctx.tf(11.5),
+                TextColor(ui_theme::TEXT_MUTED),
+            ));
+        });
+
+    if let Some(warning) = &ctx.state.keybind_warning {
+        parent
+            .spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    padding: UiRect::axes(ctx.px(10.0), ctx.px(6.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.26, 0.09, 0.09, 0.90)),
+                BorderColor::all(ui_theme::BORDER_DANGER),
+            ))
+            .with_child((
+                Text::new(warning.clone()),
+                ctx.tf(12.0),
+                TextColor(ui_theme::TEXT_DANGER),
+            ));
+    }
+
+    let profile = match ctx.state.kb_profile {
+        KeyBindProfileKind::KeyboardMouse => &snap.kb_profile,
+        KeyBindProfileKind::Gamepad => &snap.pad_profile,
+    };
+
+    for (idx, row_def) in keybind_rows(cat).iter().enumerate() {
+        if idx > 0 {
+            parent.spawn(ui_theme::divider_node());
+        }
+        let action = row_def.action_for(ctx.state.kb_profile);
+        let slots = action_slots(profile, action);
+        parent
+            .spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: ctx.px(8.0),
+                padding: UiRect::axes(ctx.px(4.0), ctx.px(4.0)),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|row| {
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: ctx.px(6.0),
+                    ..default()
+                })
+                .with_children(|keys| {
+                    for slot in [0usize, 1usize] {
+                        keys.spawn((
+                            Text::new(format!("Key {}:", slot + 1)),
+                            ctx.tf(11.5),
+                            TextColor(ui_theme::TEXT_HEADER_GOLD),
+                        ));
+                        let capturing = ctx.state.capture.as_ref().is_some_and(|c| {
+                            c.profile == ctx.state.kb_profile && c.action == action && c.slot == slot
+                        });
+                        let (label, text_color, bg, border) = if capturing {
+                            (
+                                "PRESS KEY...".to_string(),
+                                ui_theme::TEXT_HEADER_CYAN,
+                                ui_theme::PILL_ACTIVE_BG,
+                                ui_theme::BORDER_ACCENT,
+                            )
+                        } else if let Some(binding) = &slots[slot] {
+                            (
+                                format_binding(binding),
+                                ui_theme::TEXT_PRIMARY,
+                                ui_theme::PILL_BG,
+                                ui_theme::BORDER_PANEL,
+                            )
+                        } else {
+                            (
+                                "NOT BOUND".to_string(),
+                                ui_theme::TEXT_DANGER,
+                                ui_theme::INPUT_BG,
+                                ui_theme::BORDER_SUBTLE,
+                            )
+                        };
+                        keys.spawn((
+                            Button,
+                            PrefAction::BeginKeyBindCapture { action, slot },
+                            Node {
+                                min_width: ctx.px(92.0),
+                                padding: UiRect::axes(ctx.px(7.0), ctx.px(3.5)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            BackgroundColor(bg),
+                            BorderColor::all(border),
+                        ))
+                        .with_child((Text::new(label), ctx.tf(11.0), TextColor(text_color)));
+
+                        if slots[slot].is_some() {
+                            let (c_bg, c_border, c_text) =
+                                ui_theme::button_colors(ButtonKind::Ghost, true);
+                            keys.spawn((
+                                Button,
+                                PrefAction::ClearKeyBindSlot { action, slot },
+                                Node {
+                                    padding: UiRect::axes(ctx.px(5.0), ctx.px(3.5)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                BackgroundColor(c_bg),
+                                BorderColor::all(c_border),
+                            ))
+                            .with_child((Text::new("×"), ctx.tf(10.5), TextColor(c_text)));
+                        }
+                    }
+                });
+
+                row.spawn((
+                    Text::new(row_def.label),
+                    ctx.tf(11.5),
+                    TextColor(ui_theme::TEXT_PRIMARY),
+                ));
+
+                let (r_bg, r_border, r_text) = ui_theme::button_colors(ButtonKind::Ghost, true);
+                row.spawn((
+                    Button,
+                    PrefAction::ResetKeyBindRow(action),
+                    Node {
+                        padding: UiRect::axes(ctx.px(7.0), ctx.px(3.5)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    BackgroundColor(r_bg),
+                    BorderColor::all(r_border),
+                ))
+                .with_child((Text::new("Reset"), ctx.tf(11.0), TextColor(r_text)));
+            });
+    }
+}
+
+fn build_custom_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    tab: &str,
+    page: &str,
+) {
+    let Some(cp) = snap
+        .custom_pages
+        .iter()
+        .find(|p| p.tab == tab && p.page == page)
+    else {
+        parent.spawn((
+            Text::new("No custom options are registered for this page."),
+            ctx.tf(12.5),
+            TextColor(ui_theme::TEXT_MUTED),
+        ));
+        return;
+    };
+
+    section_card(parent, ctx, &format!("{} — {}", cp.tab, cp.page), |card| {
+        for opt in &cp.options {
+            let kind = snap.custom_values.get(&opt.id).unwrap_or(&opt.kind);
+            match kind {
+                OptionControlKind::Bool { .. } => {
+                    draw_checkbox(
+                        card,
+                        ctx,
+                        &opt.name,
+                        get_bool(snap, &BoolId::Custom(opt.id.clone())),
+                        BoolId::Custom(opt.id.clone()),
+                        true,
+                    );
+                }
+                OptionControlKind::Float { .. } => {
+                    draw_slider(
+                        card,
+                        ctx,
+                        snap,
+                        &opt.name,
+                        SliderId::Custom(opt.id.clone()),
+                        true,
+                    );
+                }
+                OptionControlKind::Enum { .. } => {
+                    draw_dropdown(
+                        card,
+                        ctx,
+                        snap,
+                        &opt.name,
+                        DropdownId::Custom(opt.id.clone()),
+                        true,
+                    );
+                }
+            }
+            if !opt.tip.trim().is_empty() {
+                card.spawn((
+                    Text::new(opt.tip.clone()),
+                    ctx.tf(11.0),
+                    TextColor(ui_theme::TEXT_MUTED),
+                ));
+            }
+        }
+    });
+}

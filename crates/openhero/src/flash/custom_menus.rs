@@ -1,44 +1,32 @@
-//! Production custom Flash menus (`openhero_mod_manager`, `openhero_wardrobe`),
-//! `ModUiBridge` integration, and `PreferencesWindow`
-//! `OptionPageProvider` integration.
+//! Production custom Flash menus (`openhero_preferences`, `openhero_wardrobe`)
+//! and `ModUiBridge` integration.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::custom_menu::{CustomMenuEventKind, CustomMenuState, MenuAnchor, MenuSpec};
 use flash_hud::mod_script_api::{ModUiBridge, UiHostCommand};
-use flash_hud::options::{
-    CustomOptionDef, CustomOptionPage, OptionControlKind, OptionPageProvider,
-    register_option_page_provider,
-};
 
 use super::Overlay;
 use super::docks::modern_window_shell_spec_at;
 use super::game_windows::{ABILITIES_ID, ESCAPE_ID, VENDOR_ID};
+use super::preferences_ui::{PREFERENCES_ID, shell_spec as preferences_shell_spec};
 use super::wardrobe_ui::{WARDROBE_ID, shell_spec as wardrobe_shell_spec};
 
-pub(crate) const MOD_MANAGER_ID: &str = "openhero_mod_manager";
+pub(crate) const ADDONS_MENU_ID: &str = "openhero_addons";
 pub(crate) const SAVE_GAME_ID: &str = "openhero_save_game";
 pub(crate) const LOAD_GAME_ID: &str = "openhero_load_game";
 pub(crate) const TRAVEL_ID: &str = "openhero_travel";
 pub(crate) const SPAWNER_ID: &str = "openhero_spawner";
 
-pub(crate) const MOD_MANAGER_SIZE: [f32; 2] = [820.0, 600.0];
 pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [640.0, 560.0];
 pub(crate) const TRAVEL_MENU_SIZE: [f32; 2] = [860.0, 620.0];
 pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 
 pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
     match id {
-        MOD_MANAGER_ID => Some(modern_window_shell_spec_at(
-            MOD_MANAGER_ID,
-            "MOD MANAGER",
-            MOD_MANAGER_SIZE,
-            saved_position,
-        )),
+        PREFERENCES_ID => Some(preferences_shell_spec(saved_position)),
         WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
         super::saber_bench::ID => Some(super::saber_bench::shell_spec(saved_position)),
         super::sheet_ui::CHARACTER_ID | super::sheet_ui::INVENTORY_ID => {
@@ -79,92 +67,15 @@ pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> O
     }
 }
 
-/// Registers built-in custom menubar entries and the `"OpenHero" / "Mods"`
-/// `OptionPageProvider` in `flash_hud`'s global registries.
+/// Registers built-in custom menubar entries in `flash_hud`'s global registry.
 pub(crate) fn register_builtin_custom_menus() {
-    flash_hud::menubar::register_custom_item(MOD_MANAGER_ID, "Mod Manager", "options");
+    flash_hud::menubar::register_custom_item(ADDONS_MENU_ID, "Addons", "options");
     if super::saber_bench::has_parts() {
         flash_hud::menubar::register_custom_item(
             super::saber_bench::ID,
             "Lightsaber Workbench",
             "character",
         );
-    }
-    register_option_page_provider(Arc::new(ModOptionsProvider::default()));
-}
-
-/// Example `OptionPageProvider` exposing mod settings under `"OpenHero" / "Mods"`
-/// in `PreferencesWindow`.
-#[derive(Debug)]
-pub(crate) struct ModOptionsProvider {
-    pub auto_apply: AtomicBool,
-    pub sim_only_default: AtomicBool,
-}
-
-impl Default for ModOptionsProvider {
-    fn default() -> Self {
-        Self {
-            auto_apply: AtomicBool::new(true),
-            sim_only_default: AtomicBool::new(false),
-        }
-    }
-}
-
-impl OptionPageProvider for ModOptionsProvider {
-    fn id_prefix(&self) -> &str {
-        "openhero_mods_"
-    }
-
-    fn pages(&self) -> Vec<CustomOptionPage> {
-        vec![CustomOptionPage {
-            tab: "OpenHero".to_string(),
-            page: "Mods".to_string(),
-            options: vec![
-                CustomOptionDef {
-                    id: "openhero_mods_auto_apply".to_string(),
-                    name: "Auto-Apply Active Mod Profile".to_string(),
-                    tip: "Applies the selected mod profile automatically when the game loads."
-                        .to_string(),
-                    kind: OptionControlKind::Bool {
-                        default_val: true,
-                        current_val: self.auto_apply.load(Ordering::Relaxed),
-                    },
-                },
-                CustomOptionDef {
-                    id: "openhero_mods_sim_only_default".to_string(),
-                    name: "Filter Mod Manager to Sim Mods".to_string(),
-                    tip: "Starts the Mod Manager with the Sim mods only filter enabled."
-                        .to_string(),
-                    kind: OptionControlKind::Bool {
-                        default_val: false,
-                        current_val: self.sim_only_default.load(Ordering::Relaxed),
-                    },
-                },
-            ],
-        }]
-    }
-
-    fn on_option_change(&self, pre_change: bool, id: &str, value: &Value) -> bool {
-        if pre_change {
-            return true;
-        }
-        let enabled = match value {
-            Value::Bool(b) => *b,
-            Value::Number(n) => *n != 0.0,
-            Value::String(s) => s == "true" || s == "1",
-            _ => return false,
-        };
-        match id {
-            "openhero_mods_auto_apply" => {
-                self.auto_apply.store(enabled, Ordering::Relaxed);
-                true
-            }
-            "openhero_mods_sim_only_default" => {
-                self.sim_only_default.store(enabled, Ordering::Relaxed);
-                true
-            }
-            _ => false,
-        }
     }
 }
 
@@ -206,7 +117,7 @@ pub(crate) struct CustomMenusState {
 }
 
 const BUILTIN_DOCKED_IDS: [&str; 12] = [
-    MOD_MANAGER_ID,
+    PREFERENCES_ID,
     WARDROBE_ID,
     super::saber_bench::ID,
     super::sheet_ui::CHARACTER_ID,
@@ -354,34 +265,34 @@ mod tests {
     #[test]
     fn ordered_escape_stack_closes_topmost_only() {
         let mut reg = WindowRegistry::default();
-        reg.register_custom_menu(docked_shell_spec(MOD_MANAGER_ID, None).unwrap(), true);
+        reg.register_custom_menu(docked_shell_spec(PREFERENCES_ID, None).unwrap(), true);
         reg.register_custom_menu(wardrobe_shell_spec(None), true);
 
-        // Open inventory (shipped), then Mod Manager, then Wardrobe.
+        // Open inventory (shipped), then Preferences, then Wardrobe.
         reg.reconcile_shipped_escape("__shipped:inventory", true);
-        reg.set_custom_state(MOD_MANAGER_ID, CustomMenuState::Mounted);
+        reg.set_custom_state(PREFERENCES_ID, CustomMenuState::Mounted);
         reg.set_custom_state(WARDROBE_ID, CustomMenuState::Mounted);
 
         assert_eq!(
             reg.escape_stack(),
-            &["__shipped:inventory", MOD_MANAGER_ID, WARDROBE_ID]
+            &["__shipped:inventory", PREFERENCES_ID, WARDROBE_ID]
         );
         assert!(reg.any_custom_open_or_focused());
 
-        // Focusing Mod Manager brings it to the top of the Escape stack.
-        reg.set_focused(MOD_MANAGER_ID, true);
+        // Focusing Preferences brings it to the top of the Escape stack.
+        reg.set_focused(PREFERENCES_ID, true);
         assert_eq!(
             reg.escape_stack(),
-            &["__shipped:inventory", WARDROBE_ID, MOD_MANAGER_ID]
+            &["__shipped:inventory", WARDROBE_ID, PREFERENCES_ID]
         );
 
-        // First Escape closes only Mod Manager.
-        assert_eq!(reg.pop_topmost_escape().as_deref(), Some(MOD_MANAGER_ID));
+        // First Escape closes only Preferences.
+        assert_eq!(reg.pop_topmost_escape().as_deref(), Some(PREFERENCES_ID));
         assert_eq!(
-            reg.custom_state(MOD_MANAGER_ID),
+            reg.custom_state(PREFERENCES_ID),
             Some(CustomMenuState::Hidden)
         );
-        assert!(!reg.is_open(MOD_MANAGER_ID));
+        assert!(!reg.is_open(PREFERENCES_ID));
         assert!(reg.is_open(WARDROBE_ID));
 
         // Second Escape closes only Wardrobe.
@@ -422,7 +333,7 @@ mod tests {
     #[test]
     fn non_escapable_modal_custom_menu_blocks_escape() {
         let mut reg = WindowRegistry::default();
-        let mut spec = docked_shell_spec(MOD_MANAGER_ID, None).unwrap();
+        let mut spec = docked_shell_spec(PREFERENCES_ID, None).unwrap();
         spec.id = "blocking_modal".to_string();
         spec.modal = true;
         spec.close_on_escape = false;
@@ -435,13 +346,13 @@ mod tests {
     }
 
     #[test]
-    fn mod_manager_shell_spec_validates() {
-        let spec = docked_shell_spec(MOD_MANAGER_ID, None).unwrap();
-        assert_eq!(spec.id, MOD_MANAGER_ID);
+    fn preferences_shell_spec_validates() {
+        let spec = docked_shell_spec(PREFERENCES_ID, None).unwrap();
+        assert_eq!(spec.id, PREFERENCES_ID);
         assert!(spec.children.is_empty());
         assert!(
             spec.validate().is_ok(),
-            "mod manager shell spec must validate cleanly"
+            "preferences shell spec must validate cleanly"
         );
     }
 
@@ -457,24 +368,14 @@ mod tests {
     }
 
     #[test]
-    fn mod_options_provider_handles_option_changes() {
-        let provider = ModOptionsProvider::default();
-        assert_eq!(provider.pages().len(), 1);
-        assert_eq!(provider.pages()[0].tab, "OpenHero");
-        assert_eq!(provider.pages()[0].page, "Mods");
-        assert!(provider.on_option_change(false, "openhero_mods_auto_apply", &Value::Bool(false)));
-        assert!(!provider.auto_apply.load(Ordering::Relaxed));
-    }
-
-    #[test]
     fn set_focused_on_closed_custom_menu_is_ignored() {
         let mut reg = WindowRegistry::default();
-        reg.register_custom_menu(docked_shell_spec(MOD_MANAGER_ID, None).unwrap(), true);
-        reg.set_custom_state(MOD_MANAGER_ID, CustomMenuState::Mounted);
-        reg.set_custom_state(MOD_MANAGER_ID, CustomMenuState::Hidden);
+        reg.register_custom_menu(docked_shell_spec(PREFERENCES_ID, None).unwrap(), true);
+        reg.set_custom_state(PREFERENCES_ID, CustomMenuState::Mounted);
+        reg.set_custom_state(PREFERENCES_ID, CustomMenuState::Hidden);
         assert!(!reg.any_custom_open_or_focused());
 
-        reg.set_focused(MOD_MANAGER_ID, true);
+        reg.set_focused(PREFERENCES_ID, true);
         assert!(
             !reg.any_custom_open_or_focused(),
             "focusing a closed custom menu must not trap any_custom_open_or_focused"

@@ -1,0 +1,1259 @@
+//! Preferences window state model: tabs, categories, snapshot/apply/cancel/reset
+//! semantics, keybinding capture and conflict detection, and `OptionPageProvider`
+//! routing.
+
+use std::collections::BTreeMap;
+
+use bevy::prelude::*;
+use flash_hud::Value;
+use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry};
+use input::options::{self as opts, Gameplay, KEYBOARD, PAD, SubtitleStyle};
+use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
+use viewer::display::{Display, DisplayMode};
+
+use super::super::flytext_ui::FlytextState;
+use super::super::{Overlay, SavedProfiles, inventory_ui};
+
+/// Resolutions offered in the Graphics page, matching `panels_sync::RESOLUTIONS`.
+pub(crate) const RESOLUTIONS: [&str; 11] = [
+    "1280x720",
+    "1280x800",
+    "1366x768",
+    "1440x900",
+    "1600x900",
+    "1680x1050",
+    "1920x1080",
+    "1920x1200",
+    "2560x1440",
+    "2560x1600",
+    "3840x2160",
+];
+
+/// Bottom tab strip entries in the Preferences window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum PrefsTab {
+    #[default]
+    Game,
+    KeyBindings,
+    Addons,
+}
+
+impl PrefsTab {
+    pub(crate) const ALL: [Self; 3] = [Self::Game, Self::KeyBindings, Self::Addons];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Game => "GAME",
+            Self::KeyBindings => "KEY BINDINGS",
+            Self::Addons => "ADDONS",
+        }
+    }
+}
+
+/// Built-in sidebar categories under the `GAME` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum GameCategory {
+    #[default]
+    Graphics,
+    ControlsCamera,
+    UserInterface,
+    Menubar,
+    Nameplates,
+    Sound,
+    SocialChat,
+    Testing,
+}
+
+impl GameCategory {
+    pub(crate) const BUILTIN: [Self; 8] = [
+        Self::Graphics,
+        Self::ControlsCamera,
+        Self::UserInterface,
+        Self::Menubar,
+        Self::Nameplates,
+        Self::Sound,
+        Self::SocialChat,
+        Self::Testing,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Graphics => "GRAPHICS",
+            Self::ControlsCamera => "CONTROLS & CAMERA",
+            Self::UserInterface => "USER INTERFACE",
+            Self::Menubar => "MENUBAR",
+            Self::Nameplates => "NAMEPLATES",
+            Self::Sound => "SOUND",
+            Self::SocialChat => "SOCIAL & CHAT",
+            Self::Testing => "TESTING",
+        }
+    }
+}
+
+/// Sidebar categories under the `KEY BINDINGS` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum KeyBindCategory {
+    #[default]
+    CombatQuickbar,
+    MovementCamera,
+    TargetingInterface,
+}
+
+impl KeyBindCategory {
+    pub(crate) const ALL: [Self; 3] = [
+        Self::CombatQuickbar,
+        Self::MovementCamera,
+        Self::TargetingInterface,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CombatQuickbar => "COMBAT & QUICKBAR",
+            Self::MovementCamera => "MOVEMENT & CAMERA",
+            Self::TargetingInterface => "TARGETING & INTERFACE",
+        }
+    }
+}
+
+/// Active input profile edited in the `KEY BINDINGS` tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum KeyBindProfileKind {
+    #[default]
+    KeyboardMouse,
+    Gamepad,
+}
+
+impl KeyBindProfileKind {
+    pub(crate) const ALL: [Self; 2] = [Self::KeyboardMouse, Self::Gamepad];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::KeyboardMouse => "Keyboard & Mouse",
+            Self::Gamepad => "Gamepad",
+        }
+    }
+}
+
+/// Active sidebar selection for any tab, including dynamic `OptionPageProvider`
+/// pages (leaving room for Issue #72 Addon Settings under `Addons`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum SidebarItem {
+    Game(GameCategory),
+    KeyBind(KeyBindCategory),
+    AddonsInstalled,
+    CustomPage { tab: String, page: String },
+}
+
+impl SidebarItem {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::Game(cat) => cat.label().to_string(),
+            Self::KeyBind(cat) => cat.label().to_string(),
+            Self::AddonsInstalled => "INSTALLED ADDONS".to_string(),
+            Self::CustomPage { page, .. } => page.to_ascii_uppercase(),
+        }
+    }
+
+    /// Returns true if this page commits actions immediately instead of
+    /// deferring to `Apply` / `OK` / `Cancel`.
+    pub(crate) fn is_immediate(&self) -> bool {
+        matches!(
+            self,
+            Self::AddonsInstalled | Self::Game(GameCategory::Menubar)
+        )
+    }
+}
+
+/// Returns the ordered sidebar items for `tab`, appending any registered
+/// `OptionPageProvider` pages matching that tab.
+pub(crate) fn sidebar_items(tab: PrefsTab, custom_pages: &[CustomOptionPage]) -> Vec<SidebarItem> {
+    let mut items = Vec::new();
+    match tab {
+        PrefsTab::Game => {
+            for cat in GameCategory::BUILTIN {
+                items.push(SidebarItem::Game(cat));
+            }
+            for cp in custom_pages {
+                if !cp.tab.eq_ignore_ascii_case("Addons")
+                    && !cp.tab.eq_ignore_ascii_case("Key Bindings")
+                {
+                    items.push(SidebarItem::CustomPage {
+                        tab: cp.tab.clone(),
+                        page: cp.page.clone(),
+                    });
+                }
+            }
+        }
+        PrefsTab::KeyBindings => {
+            for cat in KeyBindCategory::ALL {
+                items.push(SidebarItem::KeyBind(cat));
+            }
+        }
+        PrefsTab::Addons => {
+            items.push(SidebarItem::AddonsInstalled);
+            for cp in custom_pages {
+                if cp.tab.eq_ignore_ascii_case("Addons") {
+                    items.push(SidebarItem::CustomPage {
+                        tab: cp.tab.clone(),
+                        page: cp.page.clone(),
+                    });
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Reads all registered `OptionPageProvider` pages from `OptionPageRegistry::global()`.
+pub(crate) fn load_custom_pages() -> Vec<CustomOptionPage> {
+    let Ok(reg) = OptionPageRegistry::global().read() else {
+        return Vec::new();
+    };
+    reg.providers()
+        .iter()
+        .flat_map(|p| p.pages())
+        .collect()
+}
+
+/// Dispatches a custom `OptionPageProvider` option change through
+/// `OptionPageRegistry::global()`.
+pub(crate) fn dispatch_custom_option_change(
+    pre_change: bool,
+    id: &str,
+    kind: &OptionControlKind,
+) -> bool {
+    let value = match kind {
+        OptionControlKind::Bool { current_val, .. } => Value::Bool(*current_val),
+        OptionControlKind::Float { current_val, .. } => Value::Number(*current_val),
+        OptionControlKind::Enum { current_val, .. } => Value::String(current_val.clone()),
+    };
+    let cmd = if pre_change {
+        "cmdOptionPreChangeCallback"
+    } else {
+        "cmdSetOptionValue"
+    };
+    OptionPageRegistry::global()
+        .read()
+        .is_ok_and(|reg| reg.route_command(cmd, &[Value::String(id.to_string()), value]))
+}
+
+/// Window mode display name matching `panels_sync::window_mode_name`.
+pub(crate) fn window_mode_name(mode: DisplayMode) -> &'static str {
+    match mode {
+        DisplayMode::Window => "Windowed",
+        DisplayMode::Borderless => "Fullscreen (Windowed)",
+        DisplayMode::Fullscreen => "Fullscreen",
+    }
+}
+
+pub(crate) fn window_mode_from_name(name: &str) -> Option<DisplayMode> {
+    match name {
+        "Windowed" => Some(DisplayMode::Window),
+        "Fullscreen (Windowed)" => Some(DisplayMode::Borderless),
+        "Fullscreen" => Some(DisplayMode::Fullscreen),
+        _ => None,
+    }
+}
+
+pub(crate) fn build_resolution_choices(current: Option<UVec2>) -> Vec<String> {
+    let mut resolutions: Vec<String> = RESOLUTIONS.iter().map(|r| (*r).to_string()).collect();
+    if let Some(size) = current {
+        let label = format!("{}x{}", size.x, size.y);
+        if !resolutions.contains(&label) {
+            resolutions.push(label);
+            resolutions.sort_by_key(|r| {
+                viewer::display::size_named(r)
+                    .map_or(0, |s| u64::from(s.x) * 100_000 + u64::from(s.y))
+            });
+        }
+    }
+    resolutions
+}
+
+/// Complete snapshot of all editable Preferences state.
+#[derive(Debug, Clone)]
+pub(crate) struct PreferencesSnapshot {
+    pub gameplay: Gameplay,
+    pub display: Display,
+    pub available_resolutions: Vec<String>,
+    pub dlss_available: bool,
+    pub action_style: bool,
+    pub require_class_trainer: bool,
+    pub hud_profiles: Vec<String>,
+    pub hud_profile: usize,
+    pub hud_scale: f32,
+    pub flytext_enabled: bool,
+    pub flytext_scale: f32,
+    pub subtitle: SubtitleStyle,
+    pub player_models: Vec<String>,
+    pub player_model: usize,
+    pub kb_profile: Profile,
+    pub pad_profile: Profile,
+    pub custom_pages: Vec<CustomOptionPage>,
+    pub custom_values: BTreeMap<String, OptionControlKind>,
+}
+
+fn profiles_equal(a: &Profile, b: &Profile) -> bool {
+    a.binds == b.binds
+        && (a.dead_zone - b.dead_zone).abs() < 1e-6
+        && (a.look_speed - b.look_speed).abs() < 1e-6
+        && (a.mouse_speed - b.mouse_speed).abs() < 1e-6
+        && a.invert_y == b.invert_y
+        && a.chord_triggers == b.chord_triggers
+}
+
+impl PartialEq for PreferencesSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.gameplay == other.gameplay
+            && self.display == other.display
+            && self.action_style == other.action_style
+            && self.require_class_trainer == other.require_class_trainer
+            && self.hud_profile == other.hud_profile
+            && (self.hud_scale - other.hud_scale).abs() < 1e-4
+            && self.flytext_enabled == other.flytext_enabled
+            && (self.flytext_scale - other.flytext_scale).abs() < 1e-4
+            && self.subtitle == other.subtitle
+            && self.player_model == other.player_model
+            && profiles_equal(&self.kb_profile, &other.kb_profile)
+            && profiles_equal(&self.pad_profile, &other.pad_profile)
+            && self.custom_values == other.custom_values
+    }
+}
+
+/// Manages `original` vs `draft` snapshot/apply/cancel/reset-page semantics.
+#[derive(Debug, Clone)]
+pub(crate) struct PreferencesDraft {
+    pub original: PreferencesSnapshot,
+    pub draft: PreferencesSnapshot,
+    pub dirty: bool,
+}
+
+impl PreferencesDraft {
+    /// Captures live engine state into a fresh [`PreferencesDraft`].
+    pub(crate) fn capture(
+        game: &crate::Game,
+        display: &Display,
+        flytext: &FlytextState,
+        window_size: Option<UVec2>,
+    ) -> Self {
+        let custom_pages = load_custom_pages();
+        let mut custom_values = BTreeMap::new();
+        for page in &custom_pages {
+            for opt in &page.options {
+                custom_values.insert(opt.id.clone(), opt.kind.clone());
+            }
+        }
+        let kb_profile = game
+            .mapper
+            .profiles
+            .get(KEYBOARD)
+            .cloned()
+            .unwrap_or_else(|| opts::defaults(game.menu.action_style).0);
+        let pad_profile = game
+            .mapper
+            .profiles
+            .get(PAD)
+            .cloned()
+            .unwrap_or_else(|| opts::defaults(game.menu.action_style).1);
+
+        let available_resolutions = build_resolution_choices(display.size.or(window_size));
+
+        let snapshot = PreferencesSnapshot {
+            gameplay: game.menu.gameplay,
+            display: display.clone(),
+            available_resolutions,
+            dlss_available: viewer::fsr::dlss_available(),
+            action_style: game.menu.action_style,
+            require_class_trainer: crate::config::require_class_trainer(),
+            hud_profiles: game.menu.hud_profiles.clone(),
+            hud_profile: game.menu.hud_profile,
+            hud_scale: game.menu.hud_scale_value(),
+            flytext_enabled: flytext.enabled,
+            flytext_scale: flytext.scale,
+            subtitle: game.menu.subtitle,
+            player_models: game.menu.players.clone(),
+            player_model: game.menu.player,
+            kb_profile,
+            pad_profile,
+            custom_pages,
+            custom_values,
+        };
+        Self {
+            original: snapshot.clone(),
+            draft: snapshot,
+            dirty: false,
+        }
+    }
+
+    pub(crate) fn recompute_dirty(&mut self) {
+        self.dirty = self.draft != self.original;
+    }
+
+    /// Discards all uncommitted edits and restores `original`.
+    pub(crate) fn cancel(&mut self) {
+        self.draft = self.original.clone();
+        self.dirty = false;
+    }
+
+    /// Resets only the currently active page's fields in `draft` to defaults.
+    pub(crate) fn reset_page(&mut self, item: &SidebarItem, kb_kind: KeyBindProfileKind) {
+        match item {
+            SidebarItem::Game(GameCategory::Graphics) => {
+                let def_gp = Gameplay::default();
+                self.draft.display = Display::default();
+                self.draft.gameplay.graphics = def_gp.graphics;
+                self.draft.gameplay.prop_detail = def_gp.prop_detail;
+                self.draft.gameplay.shadow_quality = def_gp.shadow_quality;
+                self.draft.gameplay.shadow_distance = def_gp.shadow_distance;
+                self.draft.gameplay.cloth_physics = def_gp.cloth_physics;
+                let def_sub = SubtitleStyle::default();
+                self.draft.subtitle.conversation_sharpen = def_sub.conversation_sharpen;
+                self.draft.subtitle.character_upscale_2x = def_sub.character_upscale_2x;
+                self.draft.subtitle.skin_normal_strength = def_sub.skin_normal_strength;
+            }
+            SidebarItem::Game(GameCategory::ControlsCamera) => {
+                let def_gp = Gameplay::default();
+                self.draft.action_style = false;
+                self.draft.require_class_trainer = false;
+                self.draft.gameplay.smart_camera = def_gp.smart_camera;
+                self.draft.gameplay.ability_queue_ms = def_gp.ability_queue_ms;
+                self.draft.gameplay.auto_face_target = def_gp.auto_face_target;
+                self.draft.gameplay.auto_target_closest = def_gp.auto_target_closest;
+                self.draft.gameplay.random_flurry = def_gp.random_flurry;
+                self.draft.gameplay.action_shoulder_offset = def_gp.action_shoulder_offset;
+                self.draft.gameplay.action_vertical_offset = def_gp.action_vertical_offset;
+                self.draft.gameplay.action_shoulder_left = def_gp.action_shoulder_left;
+                self.draft.gameplay.action_dynamic_fov = def_gp.action_dynamic_fov;
+                self.draft.gameplay.action_free_orbit_ooc = def_gp.action_free_orbit_ooc;
+                self.draft.gameplay.quick_cast_ground = def_gp.quick_cast_ground;
+                self.draft.gameplay.action_double_tap_dodge = def_gp.action_double_tap_dodge;
+                self.draft.gameplay.action_hold_repeat_light = def_gp.action_hold_repeat_light;
+                self.draft.gameplay.action_bar_style = def_gp.action_bar_style;
+                self.draft.gameplay.action_reticle_opacity = def_gp.action_reticle_opacity;
+                self.draft.gameplay.action_interact_prompt = def_gp.action_interact_prompt;
+                self.draft.gameplay.action_minimal_hud = def_gp.action_minimal_hud;
+                self.draft.gameplay.action_top_compass = def_gp.action_top_compass;
+                let (def_kb, def_pad) = opts::defaults(self.draft.action_style);
+                self.draft.kb_profile.mouse_speed = def_kb.mouse_speed;
+                self.draft.kb_profile.invert_y = def_kb.invert_y;
+                self.draft.pad_profile.look_speed = def_pad.look_speed;
+                self.draft.pad_profile.dead_zone = def_pad.dead_zone;
+                self.draft.pad_profile.invert_y = def_pad.invert_y;
+            }
+            SidebarItem::Game(GameCategory::UserInterface) => {
+                self.draft.hud_profile = 0;
+                self.draft.hud_scale = 1.0;
+                self.draft.flytext_enabled = true;
+                self.draft.flytext_scale = 1.0;
+                let def_sub = SubtitleStyle::default();
+                self.draft.subtitle.above = def_sub.above;
+                self.draft.subtitle.scale = def_sub.scale;
+                self.draft.subtitle.background = def_sub.background;
+                self.draft.subtitle.speaker = def_sub.speaker;
+            }
+            SidebarItem::Game(GameCategory::Nameplates) => {
+                let def_gp = Gameplay::default();
+                self.draft.gameplay.nameplate_show_self = def_gp.nameplate_show_self;
+                self.draft.gameplay.nameplate_show_friendly_npcs =
+                    def_gp.nameplate_show_friendly_npcs;
+                self.draft.gameplay.nameplate_show_enemy_npcs = def_gp.nameplate_show_enemy_npcs;
+                self.draft.gameplay.nameplate_show_companion = def_gp.nameplate_show_companion;
+                self.draft.gameplay.nameplate_always_show = def_gp.nameplate_always_show;
+                self.draft.gameplay.nameplate_scale_with_distance =
+                    def_gp.nameplate_scale_with_distance;
+                self.draft.gameplay.nameplate_friendly_health_bar =
+                    def_gp.nameplate_friendly_health_bar;
+                self.draft.gameplay.nameplate_enemy_health_bar = def_gp.nameplate_enemy_health_bar;
+                self.draft.gameplay.nameplate_health_only_damaged =
+                    def_gp.nameplate_health_only_damaged;
+            }
+            SidebarItem::Game(GameCategory::Testing) => {
+                let def_gp = Gameplay::default();
+                self.draft.gameplay.loadout = def_gp.loadout;
+                self.draft.gameplay.discipline = def_gp.discipline;
+                self.draft.player_model = 0;
+                self.draft.gameplay.god_mode = def_gp.god_mode;
+                self.draft.gameplay.autoplay = def_gp.autoplay;
+                self.draft.gameplay.unlock_all_appearances = def_gp.unlock_all_appearances;
+                self.draft.gameplay.sim_pop = def_gp.sim_pop;
+                self.draft.gameplay.fx_quality = def_gp.fx_quality;
+                self.draft.gameplay.fx_limit = def_gp.fx_limit;
+            }
+            SidebarItem::KeyBind(cat) => {
+                let (def_kb, def_pad) = opts::defaults(self.draft.action_style);
+                let (target, def_prof) = match kb_kind {
+                    KeyBindProfileKind::KeyboardMouse => (&mut self.draft.kb_profile, &def_kb),
+                    KeyBindProfileKind::Gamepad => (&mut self.draft.pad_profile, &def_pad),
+                };
+                for row in keybind_rows(*cat) {
+                    let action = row.action_for(kb_kind);
+                    reset_action_to_default(target, def_prof, action);
+                }
+            }
+            SidebarItem::CustomPage { tab, page } => {
+                if let Some(cp) = self
+                    .draft
+                    .custom_pages
+                    .iter()
+                    .find(|p| p.tab == *tab && p.page == *page)
+                {
+                    for opt in &cp.options {
+                        let reset_kind = match &opt.kind {
+                            OptionControlKind::Bool { default_val, .. } => {
+                                OptionControlKind::Bool {
+                                    default_val: *default_val,
+                                    current_val: *default_val,
+                                }
+                            }
+                            OptionControlKind::Float {
+                                default_val,
+                                min_val,
+                                max_val,
+                                step,
+                                ..
+                            } => OptionControlKind::Float {
+                                default_val: *default_val,
+                                current_val: *default_val,
+                                min_val: *min_val,
+                                max_val: *max_val,
+                                step: *step,
+                            },
+                            OptionControlKind::Enum {
+                                default_val, items, ..
+                            } => OptionControlKind::Enum {
+                                default_val: default_val.clone(),
+                                current_val: default_val.clone(),
+                                items: items.clone(),
+                            },
+                        };
+                        self.draft.custom_values.insert(opt.id.clone(), reset_kind);
+                    }
+                }
+            }
+            SidebarItem::Game(GameCategory::Menubar | GameCategory::Sound | GameCategory::SocialChat)
+            | SidebarItem::AddonsInstalled => {}
+        }
+        self.recompute_dirty();
+    }
+
+    /// Commits `draft` to live engine state and persists all settings files.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply(
+        &mut self,
+        commands: &mut Commands,
+        overlay: &mut Overlay,
+        game: &mut crate::Game,
+        display: &mut Display,
+        flytext: &mut FlytextState,
+        profiles: Option<&SavedProfiles>,
+        inventory: &mut inventory_ui::PlayerInventory,
+    ) {
+        if self.draft.display != *display {
+            self.draft.display.save();
+            *display = self.draft.display.clone();
+        }
+
+        let style_changed = self.draft.action_style != game.menu.action_style;
+        if style_changed {
+            game.menu.action_style = self.draft.action_style;
+            crate::set_style(game, self.draft.action_style, true);
+        }
+
+        let gameplay_before = game.menu.gameplay;
+        let kit_changed = self.draft.gameplay.loadout != gameplay_before.loadout
+            || self.draft.gameplay.discipline != gameplay_before.discipline;
+        let want_kit = (self.draft.gameplay.loadout, self.draft.gameplay.discipline);
+
+        game.menu.gameplay = self.draft.gameplay;
+        if kit_changed {
+            // Keep the previous loadout/discipline while routing through `choose_kit`
+            // so origin compatibility, stealth clearing, per-style gear/outfit/bar
+            // swapping, and combat/casting lock warnings match the HUD path.
+            game.menu.gameplay.loadout = gameplay_before.loadout;
+            game.menu.gameplay.discipline = gameplay_before.discipline;
+            game.menu.gameplay.utilities = gameplay_before.utilities;
+            if let Some(reason) = super::super::commands::kit_locked(game) {
+                super::super::commands::warn_player(overlay, reason);
+            } else {
+                super::super::commands::choose_kit(
+                    commands,
+                    overlay,
+                    game,
+                    inventory,
+                    want_kit,
+                    false,
+                );
+            }
+            self.draft.gameplay.loadout = game.menu.gameplay.loadout;
+            self.draft.gameplay.discipline = game.menu.gameplay.discipline;
+            self.draft.gameplay.utilities = game.menu.gameplay.utilities;
+        }
+
+        if let Some(me) = game.world.units.iter_mut().find(|u| u.id == viewer::PLAYER) {
+            me.god_mode = game.menu.gameplay.god_mode;
+            if me.god_mode {
+                me.hp = me.max_hp;
+            }
+        }
+        if !game.menu.gameplay.autoplay {
+            game.movement = (0.0, 0.0);
+        }
+        if game.menu.gameplay != gameplay_before {
+            crate::config::save_gameplay(game);
+        }
+
+        if self.draft.require_class_trainer != self.original.require_class_trainer {
+            crate::config::set_require_class_trainer(self.draft.require_class_trainer);
+        }
+
+        if self.draft.player_model != self.original.player_model {
+            game.menu.player = self.draft.player_model;
+            commands.insert_resource(crate::PlayerModelRequest);
+        }
+
+        if self.draft.hud_profile != self.original.hud_profile {
+            game.menu.hud_profile = self.draft.hud_profile;
+            let name = self
+                .draft
+                .hud_profiles
+                .get(self.draft.hud_profile)
+                .map(String::as_str)
+                .unwrap_or("Default");
+            let xml = profiles
+                .and_then(|p| p.0.iter().find(|item| item.name == name))
+                .and_then(|p| std::fs::read_to_string(&p.path).ok());
+            overlay.thread.set_profile(xml);
+        }
+
+        if (self.draft.hud_scale - self.original.hud_scale).abs() > 1e-4 {
+            game.menu.hud_scale = self.draft.hud_scale.clamp(0.5, 1.5);
+            overlay
+                .thread
+                .set_scale(f64::from(game.menu.hud_scale_value()));
+            crate::save_hud_scale(game.menu.hud_scale);
+        }
+
+        flytext.enabled = self.draft.flytext_enabled;
+        flytext.scale = self.draft.flytext_scale.clamp(0.5, 2.0);
+
+        if self.draft.subtitle != game.menu.subtitle {
+            game.menu.subtitle = self.draft.subtitle;
+            crate::config::save_subtitles(game);
+        }
+
+        let kb_changed = !profiles_equal(&self.draft.kb_profile, &self.original.kb_profile);
+        let pad_changed = !profiles_equal(&self.draft.pad_profile, &self.original.pad_profile);
+        if style_changed && !kb_changed && !pad_changed {
+            // `set_style` reloaded the newly active style's profiles from disk.
+            if let Some(kb) = game.mapper.profiles.get(KEYBOARD) {
+                self.draft.kb_profile = kb.clone();
+            }
+            if let Some(pad) = game.mapper.profiles.get(PAD) {
+                self.draft.pad_profile = pad.clone();
+            }
+        } else if kb_changed || pad_changed {
+            if game.mapper.profiles.len() > KEYBOARD {
+                game.mapper.profiles[KEYBOARD] = self.draft.kb_profile.clone();
+            }
+            if game.mapper.profiles.len() > PAD {
+                game.mapper.profiles[PAD] = self.draft.pad_profile.clone();
+            }
+            crate::save_profiles(game);
+        }
+
+        for (id, kind) in &self.draft.custom_values {
+            if self.original.custom_values.get(id) != Some(kind) {
+                dispatch_custom_option_change(false, id, kind);
+            }
+        }
+
+        self.original = self.draft.clone();
+        self.dirty = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keybindings: rows, dual-slot extraction, capture, conflict detection, reset
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyBindRowDef {
+    pub label: &'static str,
+    pub kb_action: Action,
+    pub pad_action: Action,
+}
+
+impl KeyBindRowDef {
+    pub(crate) fn action_for(self, kind: KeyBindProfileKind) -> Action {
+        match kind {
+            KeyBindProfileKind::KeyboardMouse => self.kb_action,
+            KeyBindProfileKind::Gamepad => self.pad_action,
+        }
+    }
+}
+
+const fn kb_row(label: &'static str, action: Action) -> KeyBindRowDef {
+    KeyBindRowDef {
+        label,
+        kb_action: action,
+        pad_action: action,
+    }
+}
+
+const fn slot_act(bar: u8, slot: u8) -> Action {
+    Action::Slot { bar, slot }
+}
+
+const COMBAT_QUICKBAR_ROWS: &[KeyBindRowDef] = &[
+    kb_row("Attack (hold)", Action::Attack),
+    kb_row("Block (hold)", Action::Block),
+    kb_row("Dodge", Action::Dodge),
+    kb_row("Bash / Interrupt", Action::Bash),
+    kb_row("Break Free", Action::BreakFree),
+    kb_row("One-Button Rotation", Action::Rotation),
+    kb_row("Bar Swap", Action::BarSwap),
+    kb_row("Quickbar Slot 1", slot_act(0, 0)),
+    kb_row("Quickbar Slot 2", slot_act(0, 1)),
+    kb_row("Quickbar Slot 3", slot_act(0, 2)),
+    kb_row("Quickbar Slot 4", slot_act(0, 3)),
+    KeyBindRowDef {
+        label: "Quickbar Slot 5",
+        kb_action: slot_act(0, 4),
+        pad_action: slot_act(1, 0),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 6",
+        kb_action: slot_act(0, 5),
+        pad_action: slot_act(1, 1),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 7",
+        kb_action: slot_act(0, 6),
+        pad_action: slot_act(1, 2),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 8",
+        kb_action: slot_act(0, 7),
+        pad_action: slot_act(1, 3),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 9",
+        kb_action: slot_act(0, 8),
+        pad_action: slot_act(2, 0),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 10",
+        kb_action: slot_act(0, 9),
+        pad_action: slot_act(2, 1),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 11",
+        kb_action: slot_act(0, 10),
+        pad_action: slot_act(2, 2),
+    },
+    KeyBindRowDef {
+        label: "Quickbar Slot 12",
+        kb_action: slot_act(0, 11),
+        pad_action: slot_act(2, 3),
+    },
+];
+
+const MOVEMENT_CAMERA_ROWS: &[KeyBindRowDef] = &[
+    kb_row("Jump", Action::Jump),
+    kb_row("Sprint", Action::Sprint),
+    kb_row("Walk Toggle", Action::Walk),
+    kb_row("Autorun", Action::AutoRun),
+    kb_row("Take Cover", Action::TakeCover),
+    kb_row("Action Camera Toggle", Action::ToggleActionCamera),
+    kb_row("Reset Camera", Action::CameraReset),
+    kb_row("Swap Shoulder", Action::SwapShoulder),
+    kb_row("Free Cursor Toggle", Action::FreeCursor),
+    kb_row("Hold Cursor", Action::ShowCursor),
+    kb_row("Draw / Holster Weapon", Action::Holster),
+    kb_row("Sit / Stand", Action::Sit),
+];
+
+const TARGETING_INTERFACE_ROWS: &[KeyBindRowDef] = &[
+    kb_row("Interact", Action::Interact),
+    kb_row("Lock Target", Action::LockTarget),
+    kb_row("Target Next Enemy", Action::TargetNext),
+    kb_row("Target Previous Enemy", Action::TargetPrevious),
+    kb_row("Target Nearest Enemy", Action::TargetNearest),
+    kb_row("Target Self", Action::TargetSelf),
+    kb_row("Swap Focus Target", Action::FocusTarget),
+    kb_row("Clear Target", Action::ClearTarget),
+    kb_row("Game Menu", Action::Menu),
+    kb_row("World Map", Action::Map),
+    kb_row("Inventory", Action::Inventory),
+];
+
+pub(crate) fn keybind_rows(cat: KeyBindCategory) -> &'static [KeyBindRowDef] {
+    match cat {
+        KeyBindCategory::CombatQuickbar => COMBAT_QUICKBAR_ROWS,
+        KeyBindCategory::MovementCamera => MOVEMENT_CAMERA_ROWS,
+        KeyBindCategory::TargetingInterface => TARGETING_INTERFACE_ROWS,
+    }
+}
+
+pub(crate) fn action_label(action: Action) -> String {
+    for cat in KeyBindCategory::ALL {
+        for row in keybind_rows(cat) {
+            if row.kb_action == action || row.pad_action == action {
+                return row.label.to_string();
+            }
+        }
+    }
+    action.to_text()
+}
+
+/// Active keybind capture target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyBindCapture {
+    pub profile: KeyBindProfileKind,
+    pub action: Action,
+    pub slot: usize,
+}
+
+fn sorted_bindings_for_action(profile: &Profile, action: Action) -> Vec<Binding> {
+    let mut list: Vec<Binding> = profile
+        .binds
+        .iter()
+        .filter_map(|(b, a)| (*a == action).then(|| b.clone()))
+        .collect();
+    list.sort_by_key(Binding::to_text);
+    list
+}
+
+/// Extension trait for deterministic `Binding` sorting.
+trait BindingSortExt {
+    fn to_text(&self) -> String;
+}
+
+impl BindingSortExt for Binding {
+    fn to_text(&self) -> String {
+        format!("{}:{:?}", self.source.to_text(), self.when)
+    }
+}
+
+/// Returns the deterministic `[Key 1, Key 2]` slots for `action` in `profile`.
+pub(crate) fn action_slots(profile: &Profile, action: Action) -> [Option<Binding>; 2] {
+    let list = sorted_bindings_for_action(profile, action);
+    [list.first().cloned(), list.get(1).cloned()]
+}
+
+fn format_key_name(raw: &str) -> String {
+    let mut parts = Vec::new();
+    let mut rest = raw;
+    while let Some((prefix, tail)) = rest.split_once('+') {
+        parts.push(prefix.to_ascii_uppercase());
+        rest = tail;
+    }
+    let base = if let Some(letter) = rest.strip_prefix("Key") {
+        letter.to_string()
+    } else if let Some(digit) = rest.strip_prefix("Digit") {
+        digit.to_string()
+    } else {
+        match rest {
+            "ShiftLeft" => "L-SHIFT".to_string(),
+            "ShiftRight" => "R-SHIFT".to_string(),
+            "ControlLeft" => "L-CTRL".to_string(),
+            "ControlRight" => "R-CTRL".to_string(),
+            "AltLeft" => "L-ALT".to_string(),
+            "AltRight" => "R-ALT".to_string(),
+            "Backquote" => "`".to_string(),
+            "Minus" => "-".to_string(),
+            "Equal" => "=".to_string(),
+            "Slash" => "/".to_string(),
+            "Space" => "SPACE".to_string(),
+            other => other.to_ascii_uppercase(),
+        }
+    };
+    parts.push(base);
+    parts.join(" + ")
+}
+
+/// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill.
+pub(crate) fn format_binding(b: &Binding) -> String {
+    let mut out = String::new();
+    if b.when.lt {
+        out.push_str("LT + ");
+    }
+    if b.when.rt {
+        out.push_str("RT + ");
+    }
+    let src = match &b.source {
+        Source::Key(k) => format_key_name(k),
+        Source::Mouse(btn) => match btn {
+            0 => "MOUSE 1".to_string(),
+            1 => "MOUSE 2".to_string(),
+            2 => "MOUSE 3".to_string(),
+            n => format!("MOUSE {}", n + 1),
+        },
+        Source::Pad(pad) => match pad {
+            PadButton::South => "A / CROSS".to_string(),
+            PadButton::East => "B / CIRCLE".to_string(),
+            PadButton::West => "X / SQUARE".to_string(),
+            PadButton::North => "Y / TRIANGLE".to_string(),
+            PadButton::LeftBumper => "LB".to_string(),
+            PadButton::RightBumper => "RB".to_string(),
+            PadButton::LeftTrigger => "LT".to_string(),
+            PadButton::RightTrigger => "RT".to_string(),
+            PadButton::Select => "SELECT".to_string(),
+            PadButton::Start => "START".to_string(),
+            PadButton::LeftStick => "L-STICK".to_string(),
+            PadButton::RightStick => "R-STICK".to_string(),
+            PadButton::DPadUp => "D-UP".to_string(),
+            PadButton::DPadDown => "D-DOWN".to_string(),
+            PadButton::DPadLeft => "D-LEFT".to_string(),
+            PadButton::DPadRight => "D-RIGHT".to_string(),
+        },
+    };
+    out.push_str(&src);
+    out
+}
+
+/// Converts a Bevy `KeyCode` and held modifiers into an `input::Binding`.
+/// Returns `None` for bare modifier keys so pressing a modifier does not end
+/// keybind capture before the main key is pressed.
+pub(crate) fn capture_key_binding(
+    key: KeyCode,
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+) -> Option<Binding> {
+    if matches!(
+        key,
+        KeyCode::ShiftLeft
+            | KeyCode::ShiftRight
+            | KeyCode::AltLeft
+            | KeyCode::AltRight
+            | KeyCode::ControlLeft
+            | KeyCode::ControlRight
+            | KeyCode::SuperLeft
+            | KeyCode::SuperRight
+    ) {
+        return None;
+    }
+    let mut name = String::new();
+    if ctrl {
+        name.push_str("Ctrl+");
+    }
+    if alt {
+        name.push_str("Alt+");
+    }
+    if shift {
+        name.push_str("Shift+");
+    }
+    name.push_str(&format!("{key:?}"));
+    Some(Binding {
+        source: Source::Key(name),
+        when: Modifiers::default(),
+    })
+}
+
+/// Converts a Bevy `MouseButton` into an `input::Binding`.
+pub(crate) fn capture_mouse_binding(button: MouseButton) -> Option<Binding> {
+    let idx = match button {
+        MouseButton::Left => 0,
+        MouseButton::Right => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Back => 3,
+        MouseButton::Forward => 4,
+        MouseButton::Other(n) => u8::try_from(n).ok()?,
+    };
+    Some(Binding {
+        source: Source::Mouse(idx),
+        when: Modifiers::default(),
+    })
+}
+
+/// Converts a Bevy `GamepadButton` and trigger modifiers into an `input::Binding`.
+pub(crate) fn capture_pad_binding(button: GamepadButton, when: Modifiers) -> Option<Binding> {
+    let pad = match button {
+        GamepadButton::South => PadButton::South,
+        GamepadButton::East => PadButton::East,
+        GamepadButton::West => PadButton::West,
+        GamepadButton::North => PadButton::North,
+        GamepadButton::LeftTrigger => PadButton::LeftBumper,
+        GamepadButton::RightTrigger => PadButton::RightBumper,
+        GamepadButton::LeftTrigger2 => PadButton::LeftTrigger,
+        GamepadButton::RightTrigger2 => PadButton::RightTrigger,
+        GamepadButton::Select => PadButton::Select,
+        GamepadButton::Start => PadButton::Start,
+        GamepadButton::LeftThumb => PadButton::LeftStick,
+        GamepadButton::RightThumb => PadButton::RightStick,
+        GamepadButton::DPadUp => PadButton::DPadUp,
+        GamepadButton::DPadDown => PadButton::DPadDown,
+        GamepadButton::DPadLeft => PadButton::DPadLeft,
+        GamepadButton::DPadRight => PadButton::DPadRight,
+        _ => return None,
+    };
+    Some(Binding {
+        source: Source::Pad(pad),
+        when,
+    })
+}
+
+/// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`.
+/// Returns a warning string if the key is reserved or overwrote another action.
+pub(crate) fn assign_keybind(
+    profile: &mut Profile,
+    action: Action,
+    slot: usize,
+    new_binding: Binding,
+) -> Option<String> {
+    if new_binding.source == Source::Key("Escape".to_string())
+        && new_binding.when == Modifiers::default()
+    {
+        return Some("Escape is reserved for closing menus.".to_string());
+    }
+
+    let replaced = profile
+        .binds
+        .get(&new_binding)
+        .copied()
+        .filter(|&prev| prev != action);
+
+    let existing = sorted_bindings_for_action(profile, action);
+    if let Some(old_slot_binding) = existing.get(slot) {
+        profile.binds.remove(old_slot_binding);
+    }
+    profile.binds.insert(new_binding.clone(), action);
+
+    replaced.map(|prev| {
+        format!(
+            "{} was unbound from {}.",
+            format_binding(&new_binding),
+            action_label(prev)
+        )
+    })
+}
+
+/// Clears `slot` (0 or 1) of `action` in `profile`.
+pub(crate) fn clear_keybind_slot(profile: &mut Profile, action: Action, slot: usize) {
+    let existing = sorted_bindings_for_action(profile, action);
+    if let Some(b) = existing.get(slot) {
+        profile.binds.remove(b);
+    }
+}
+
+/// Restores all bindings for `action` in `profile` from `default_profile`.
+pub(crate) fn reset_action_to_default(
+    profile: &mut Profile,
+    default_profile: &Profile,
+    action: Action,
+) {
+    profile.binds.retain(|_, a| *a != action);
+    for (b, a) in &default_profile.binds {
+        if *a == action {
+            profile.binds.insert(b.clone(), *a);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use flash_hud::options::{CustomOptionDef, OptionPageProvider, register_option_page_provider};
+
+    use super::*;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn temp_settings_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "openhero_prefs_model_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn snapshot_dirty_cancel_and_per_page_reset() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = temp_settings_dir("draft");
+        let prev = std::env::var_os("OPENHERO_SETTINGS");
+        unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
+
+        let game = crate::config::new_game(false);
+        let display = Display::default();
+        let flytext = FlytextState::default();
+        let mut draft = PreferencesDraft::capture(&game, &display, &flytext, None);
+        assert!(!draft.dirty);
+
+        // Mutate Graphics and Nameplates.
+        draft.draft.gameplay.graphics.bloom = !draft.original.gameplay.graphics.bloom;
+        draft.draft.gameplay.nameplate_show_self = !draft.original.gameplay.nameplate_show_self;
+        draft.recompute_dirty();
+        assert!(draft.dirty);
+
+        // Resetting only the Graphics page keeps the Nameplates edit intact.
+        draft.reset_page(
+            &SidebarItem::Game(GameCategory::Graphics),
+            KeyBindProfileKind::KeyboardMouse,
+        );
+        assert_eq!(
+            draft.draft.gameplay.graphics.bloom,
+            Gameplay::default().graphics.bloom
+        );
+        assert_ne!(
+            draft.draft.gameplay.nameplate_show_self,
+            draft.original.gameplay.nameplate_show_self
+        );
+        assert!(draft.dirty);
+
+        // Cancel reverts everything back to original.
+        draft.cancel();
+        assert!(!draft.dirty);
+        assert_eq!(draft.draft, draft.original);
+
+        match prev {
+            Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
+            None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keybind_dual_slots_conflict_detection_and_reset() {
+        let default_kb = Profile::keyboard_mouse();
+        let mut kb = default_kb.clone();
+
+        // Jump starts with Space in slot 0.
+        let jump_slots = action_slots(&kb, Action::Jump);
+        assert_eq!(
+            jump_slots[0],
+            Some(Binding {
+                source: Source::Key("Space".into()),
+                when: Modifiers::default(),
+            })
+        );
+        assert_eq!(jump_slots[1], None);
+
+        // Assign KeyF (currently Interact) to Jump slot 1 -> reports conflict.
+        let key_f = Binding {
+            source: Source::Key("KeyF".into()),
+            when: Modifiers::default(),
+        };
+        let warning = assign_keybind(&mut kb, Action::Jump, 1, key_f.clone());
+        assert!(
+            warning.as_deref().is_some_and(|w| w.contains("Interact")),
+            "expected conflict warning naming Interact, got {warning:?}"
+        );
+        assert_eq!(kb.binds.get(&key_f), Some(&Action::Jump));
+        assert_eq!(action_slots(&kb, Action::Interact), [None, None]);
+
+        // Escape is reserved.
+        let esc = Binding {
+            source: Source::Key("Escape".into()),
+            when: Modifiers::default(),
+        };
+        let esc_warn = assign_keybind(&mut kb, Action::Jump, 0, esc);
+        assert!(esc_warn.is_some());
+
+        // Resetting Jump restores Space only and removes KeyF.
+        reset_action_to_default(&mut kb, &default_kb, Action::Jump);
+        let restored = action_slots(&kb, Action::Jump);
+        assert_eq!(restored[0], jump_slots[0]);
+        assert_eq!(restored[1], None);
+    }
+
+    struct DummyProvider {
+        flag: AtomicBool,
+    }
+
+    impl OptionPageProvider for DummyProvider {
+        fn id_prefix(&self) -> &str {
+            "test_addon_pref_"
+        }
+
+        fn pages(&self) -> Vec<CustomOptionPage> {
+            vec![CustomOptionPage {
+                tab: "Addons".to_string(),
+                page: "Addon Settings".to_string(),
+                options: vec![CustomOptionDef {
+                    id: "test_addon_pref_enabled".to_string(),
+                    name: "Enable Addon Feature".to_string(),
+                    tip: "Test tooltip".to_string(),
+                    kind: OptionControlKind::Bool {
+                        default_val: false,
+                        current_val: self.flag.load(Ordering::Relaxed),
+                    },
+                }],
+            }]
+        }
+
+        fn on_option_change(&self, pre_change: bool, id: &str, value: &Value) -> bool {
+            if pre_change || id != "test_addon_pref_enabled" {
+                return pre_change;
+            }
+            if let Value::Bool(b) = value {
+                self.flag.store(*b, Ordering::Relaxed);
+                return true;
+            }
+            false
+        }
+    }
+
+    #[test]
+    fn option_page_provider_routes_under_addons_tab() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let provider = Arc::new(DummyProvider {
+            flag: AtomicBool::new(false),
+        });
+        register_option_page_provider(provider.clone());
+
+        let pages = load_custom_pages();
+        let addons_items = sidebar_items(PrefsTab::Addons, &pages);
+        assert!(addons_items.contains(&SidebarItem::AddonsInstalled));
+        assert!(addons_items.contains(&SidebarItem::CustomPage {
+            tab: "Addons".to_string(),
+            page: "Addon Settings".to_string(),
+        }));
+
+        let ok = dispatch_custom_option_change(
+            false,
+            "test_addon_pref_enabled",
+            &OptionControlKind::Bool {
+                default_val: false,
+                current_val: true,
+            },
+        );
+        assert!(ok);
+        assert!(provider.flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn capture_key_binding_ignores_bare_modifiers_and_captures_chords() {
+        for modifier in [
+            KeyCode::ShiftLeft,
+            KeyCode::ShiftRight,
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::AltLeft,
+            KeyCode::AltRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ] {
+            assert_eq!(capture_key_binding(modifier, true, false, false), None);
+        }
+
+        let ctrl_f = capture_key_binding(KeyCode::KeyF, false, false, true).unwrap();
+        assert_eq!(ctrl_f.source, Source::Key("Ctrl+KeyF".to_string()));
+
+        let alt_f = capture_key_binding(KeyCode::KeyF, false, true, false).unwrap();
+        assert_eq!(alt_f.source, Source::Key("Alt+KeyF".to_string()));
+
+        let shift_f = capture_key_binding(KeyCode::KeyF, true, false, false).unwrap();
+        assert_eq!(shift_f.source, Source::Key("Shift+KeyF".to_string()));
+
+        let combo = capture_key_binding(KeyCode::Digit1, true, false, true).unwrap();
+        assert_eq!(combo.source, Source::Key("Ctrl+Shift+Digit1".to_string()));
+    }
+}

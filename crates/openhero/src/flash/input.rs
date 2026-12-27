@@ -17,7 +17,7 @@ fn scripted(key: KeyCode) -> bool {
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
 use super::{
-    Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui, menubar_ui,
+    Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui,
 };
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
@@ -215,24 +215,8 @@ pub(super) fn pointer(
             );
         }
     }
-    if keys.just_pressed(KeyCode::F10) {
-        game.flash_prefs_open = !game.flash_prefs_open;
-    }
-    if overlay.prefs_open != game.flash_prefs_open {
-        overlay.prefs_open = game.flash_prefs_open;
-        overlay.thread.invoke(
-            "onChangedPreferencesWindowEnabled",
-            vec![Value::Bool(overlay.prefs_open)],
-        );
-    } else {
-        let dock_open = overlay.thread.prefs_dock().open;
-        if dock_open != overlay.dock_open {
-            overlay.dock_open = dock_open;
-            if dock_open != game.flash_prefs_open {
-                game.flash_prefs_open = dock_open;
-                overlay.prefs_open = dock_open;
-            }
-        }
+    if !overlay.typing() && keys.just_pressed(KeyCode::F10) {
+        super::preferences_ui::toggle(&mut overlay, &mut game);
     }
     let o = &mut *overlay;
     hud_commands::drain_hud_commands(
@@ -279,19 +263,6 @@ pub(super) fn pointer(
     };
     let dock = o.thread.prefs_dock();
     let modal_open = o.modal_open();
-    let in_menubar_dock = !modal_open
-        && dock.open
-        && dock.menubar_page_active
-        && dock.rect.is_some_and(|[x0, y0, x1, y1]| {
-            x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
-        });
-    let in_issue_dock = !modal_open
-        && dock.open
-        && dock.testing_page_active
-        && dock.rect.is_some_and(|rect| {
-            let [x0, y0, x1, y1] = menubar_ui::issue_button_rect(rect, o.size);
-            x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
-        });
     let in_char_select_play_dock = !modal_open
         && crate::charselect::active()
         && dock.char_select_play_rect.is_some_and(|raw| {
@@ -302,7 +273,7 @@ pub(super) fn pointer(
     let ny = (y / f64::from(o.size.1.max(1))) as f32;
     let in_modern_dock = !modal_open
         && [
-            super::custom_menus::MOD_MANAGER_ID,
+            super::preferences_ui::PREFERENCES_ID,
             super::wardrobe_ui::WARDROBE_ID,
             super::saber_bench::ID,
             super::custom_menus::SAVE_GAME_ID,
@@ -313,9 +284,7 @@ pub(super) fn pointer(
         .into_iter()
         .any(|id| o.windows.is_open(id) && super::docks::modern_window_covers(o, id, nx, ny));
     let in_sheet_dock = !modal_open && super::sheet_ui::covers(o, nx, ny);
-    let in_dock = in_menubar_dock
-        || in_issue_dock
-        || in_char_select_play_dock
+    let in_dock = in_char_select_play_dock
         || in_modern_dock
         || in_sheet_dock
         || super::game_windows::covers(o, nx, ny);
@@ -448,13 +417,11 @@ pub(super) fn pointer(
 /// Reconciles shipped game window booleans with `WindowRegistry`'s ordered Escape stack.
 pub(super) fn reconcile_shipped_windows(
     o: &mut Overlay,
-    g: &crate::Game,
+    _g: &crate::Game,
     taxi_open: bool,
     elevator_open: bool,
     rewards_open: bool,
 ) {
-    o.windows
-        .reconcile_shipped_escape("__shipped:prefs", g.flash_prefs_open);
     o.windows
         .reconcile_shipped_escape("__shipped:mission_log", o.mission_log_open);
     o.windows
@@ -555,14 +522,6 @@ pub(super) fn escape(
 
     if let Some(top_id) = o.windows.pop_topmost_escape() {
         match top_id.as_str() {
-            "__shipped:prefs" => {
-                g.flash_prefs_open = false;
-                o.prefs_open = false;
-                o.thread.invoke(
-                    "onChangedPreferencesWindowEnabled",
-                    vec![Value::Bool(false)],
-                );
-            }
             "__shipped:mission_log" => {
                 o.mission_log_open = false;
                 o.thread
@@ -604,6 +563,13 @@ pub(super) fn escape(
                 }
             }
             custom_or_registered => {
+                if custom_or_registered == super::preferences_ui::PREFERENCES_ID {
+                    o.thread
+                        .set_custom_menu_visible(super::preferences_ui::PREFERENCES_ID, false);
+                    crate::ui_sound::request("play_gui_interface_generalwindowclose");
+                    super::preferences_ui::close(o, g);
+                    return;
+                }
                 let entry_info = o
                     .windows
                     .iter_entries()
@@ -654,7 +620,7 @@ pub(super) fn forward_keyboard(
 ) {
     if !overlay.shown
         || overlay.wardrobe_typing
-        || overlay.addon_typing
+        || overlay.prefs_typing
         || game.creating
         || game.menu.open
         || picker.is_some()
