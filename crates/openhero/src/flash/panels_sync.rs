@@ -810,6 +810,9 @@ pub(super) fn sync_panels(
     mut locals: Local<SyncPanelsLocals>,
 ) {
     let _slow = crate::SlowSystem::new("flash::sync_panels");
+    if crate::ccs::active() && !game.flash_prefs_open {
+        return;
+    }
     let Some(mut overlay) = overlay else { return };
     // Which part of a slow sync took the time (`OPENHERO_HITCHES=1`).
     let mut marks = SyncMarks(crate::armory::Marks::new());

@@ -44,12 +44,21 @@ pub(crate) fn sync_camera_snapshot(
     existing: Option<Res<openhero_state::CreatorCameraSnapshot>>,
 ) {
     if let Some(screen) = screen {
-        commands.insert_resource(openhero_state::CreatorCameraSnapshot {
+        let next = openhero_state::CreatorCameraSnapshot {
             stand: screen.stand.unwrap_or(STUDIO_ORIGIN),
             hidden: screen.hidden,
             shot: screen.shot,
             fallback_camera: screen.camera(STUDIO_ORIGIN),
+        };
+        let unchanged = existing.as_deref().is_some_and(|e| {
+            e.stand == next.stand
+                && e.hidden == next.hidden
+                && e.shot == next.shot
+                && e.fallback_camera == next.fallback_camera
         });
+        if !unchanged {
+            commands.insert_resource(next);
+        }
     } else if existing.is_some() {
         commands.remove_resource::<openhero_state::CreatorCameraSnapshot>();
     }
@@ -481,7 +490,9 @@ fn open(
     g.movement = (0.0, 0.0);
     g.creating = true;
     g.log.push("character creator: open".into());
-    spawn_studio(commands, stores);
+    if !swtor_screen() || !crate::ccs::stage_in_place() {
+        spawn_studio(commands, stores);
+    }
     commands.insert_resource(CreatorScreen {
         model: creator,
         body: None,

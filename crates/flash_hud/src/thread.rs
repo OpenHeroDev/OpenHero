@@ -153,6 +153,7 @@ pub struct HudThread {
     /// The host's live pictures on the shared GPU (the 3D previews),
     /// published by the render world each frame while they show.
     live_images: LiveSlot,
+    paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -326,12 +327,14 @@ impl HudThread {
         let nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
             Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new((Mutex::new(false), Condvar::new()));
         let np_handle = {
-            let (np_slot, np_gpu_slot, handled, np_target, np_shutdown) = (
+            let (np_slot, np_gpu_slot, handled, np_target, np_paused, np_shutdown) = (
                 latest_nameplates.clone(),
                 latest_nameplates_gpu.clone(),
                 nameplates_handled.clone(),
                 nameplates_draw_target.clone(),
+                paused.clone(),
                 shutdown.clone(),
             );
             let (fonts, cache, gpu) = (font_swf.clone(), font_cache.clone(), shared_gpu.clone());
@@ -350,6 +353,7 @@ impl HudThread {
                         np_gpu_slot,
                         handled,
                         np_target,
+                        np_paused,
                         np_shutdown,
                     )
                 })
@@ -403,6 +407,7 @@ impl HudThread {
             companion_state.clone(),
             alliance_state.clone(),
         );
+        let hud_paused = paused.clone();
         let hud_shutdown = shutdown.clone();
         let handle = std::thread::Builder::new()
             .name("flash hud".into())
@@ -457,6 +462,7 @@ impl HudThread {
                             live_slot,
                             companion_slot,
                             alliance_slot,
+                            hud_paused,
                             hud_shutdown,
                         )
                     }
@@ -500,8 +506,20 @@ impl HudThread {
             last_in_image,
             nameplates_draw_target,
             live_images,
+            paused,
             shutdown,
             handle,
+        }
+    }
+
+    /// Pauses or resumes Ruffle ticking and GPU rendering on the HUD and
+    /// nameplate worker threads (e.g. while a pure Bevy screen owns the view).
+    pub fn set_paused(&self, paused: bool) {
+        let (lock, cvar) = &*self.paused;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard != paused {
+            *guard = paused;
+            cvar.notify_all();
         }
     }
 
@@ -1080,6 +1098,12 @@ fn join_with_timeout(handle: std::thread::JoinHandle<()>, timeout: Duration) {
 impl Drop for HudThread {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        {
+            let (lock, cvar) = &*self.paused;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = false;
+            cvar.notify_all();
+        }
         self.clipboard.shutdown();
         if let Some(tx) = self.commands.take() {
             let _ = tx.try_send(Command::Stop);
@@ -1108,6 +1132,34 @@ enum NpCommand {
     Stop,
 }
 
+enum PauseState {
+    Active,
+    Resumed,
+    Shutdown,
+}
+
+/// Blocks on `paused`'s condvar while paused and not shutting down, without
+/// consuming from the worker's command channel so queued commands stay in FIFO
+/// order across pause/resume cycles.
+fn wait_while_paused(paused: &(Mutex<bool>, Condvar), shutdown: &AtomicBool) -> PauseState {
+    if shutdown.load(Ordering::Acquire) {
+        return PauseState::Shutdown;
+    }
+    let (lock, cvar) = paused;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !*guard {
+        return PauseState::Active;
+    }
+    while *guard && !shutdown.load(Ordering::Acquire) {
+        guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+    }
+    if shutdown.load(Ordering::Acquire) {
+        PauseState::Shutdown
+    } else {
+        PauseState::Resumed
+    }
+}
+
 /// The nameplates' thread: each set of places is laid out, stepped and
 /// drawn the moment it arrives, then counted in `handled`.
 #[allow(clippy::too_many_arguments)]
@@ -1123,6 +1175,7 @@ fn run_nameplates(
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
     handled: Arc<(Mutex<u64>, Condvar)>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut game: Option<Arc<crate::game::GameData>> = None;
@@ -1131,8 +1184,10 @@ fn run_nameplates(
     let mut received = 0u64;
     let mut last_tick = Instant::now();
     loop {
-        if shutdown.load(Ordering::Relaxed) {
-            return;
+        match wait_while_paused(&paused, &shutdown) {
+            PauseState::Shutdown => return,
+            PauseState::Resumed => last_tick = Instant::now(),
+            PauseState::Active => {}
         }
         let is_active = movie
             .as_ref()
@@ -1343,6 +1398,7 @@ fn run(
     live_slot: LiveSlot,
     companion_slot: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
     alliance_slot: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
+    paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 ) {
     let mut last_tick = Instant::now();
@@ -1371,8 +1427,10 @@ fn run(
     let mut right_down = false;
     let mut middle_down = false;
     loop {
-        if shutdown.load(Ordering::Relaxed) {
-            return;
+        match wait_while_paused(&paused, &shutdown) {
+            PauseState::Shutdown => return,
+            PauseState::Resumed => last_tick = Instant::now(),
+            PauseState::Active => {}
         }
         let mut discrete_event = false;
         let mut any_command = false;

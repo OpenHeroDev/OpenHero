@@ -63,7 +63,7 @@ use flash_hud::HudThread;
 pub(crate) use discipline::style_matches_origin;
 use maps::AreaMapCache;
 pub(crate) use maps::{redraw_maps, show_taxi_map};
-pub(crate) use render::{GameUiFont, change_root};
+pub(crate) use render::{GameUiFont, GameUiFontBold, change_root};
 
 /// Closes the Escape menu.
 pub(crate) fn close_escape_menu(overlay: &mut Overlay) {

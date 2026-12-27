@@ -381,7 +381,13 @@ pub(super) fn step_aside(
     loading: Query<(), With<crate::LoadingScreen>>,
     mut node: Query<&mut Visibility, (With<OverlayNode>, Without<NameplateOverlayNode>)>,
     mut np_node: Query<&mut Visibility, (With<NameplateOverlayNode>, Without<OverlayNode>)>,
+    mut last_paused: Local<Option<bool>>,
 ) {
+    let want_paused = crate::ccs::active() && !game.flash_prefs_open;
+    if *last_paused != Some(want_paused) {
+        *last_paused = Some(want_paused);
+        overlay.thread.set_paused(want_paused);
+    }
     if !overlay.shown {
         for mut v in &mut node {
             if *v != Visibility::Hidden {
@@ -400,7 +406,8 @@ pub(super) fn step_aside(
     let picker_fullscreen =
         picker.is_some() && !overlay.windows.is_open(super::custom_menus::TRAVEL_ID);
     let want = if !game.flash_prefs_open
-        && ((creating.is_some() && !crate::creator::swtor_screen())
+        && (creating.is_some()
+            || crate::ccs::active()
             || picker_fullscreen
             || picking.is_some()
             || !loading.is_empty())

@@ -89,7 +89,7 @@ pub struct Species {
 /// The species the creator offers: SWTOR's playable species. Cyborgs are
 /// humans with implants, which are attachments this first creator does not
 /// offer yet.
-pub const SPECIES: [Species; 12] = [
+pub const SPECIES: [Species; 13] = [
     Species {
         label: "Human",
         heads: &["human"],
@@ -146,6 +146,26 @@ pub const SPECIES: [Species; 12] = [
         races: &["pcnautolan", "nautolan"],
     },
     Species {
+        label: "Near-Human",
+        heads: &["human", "voss"],
+        races: &[
+            "human",
+            "caucasian",
+            "african",
+            "asian",
+            "chiss",
+            "mirialan",
+            "miralukan",
+            "rattataki",
+            "sith",
+            "bloodsith",
+            "zabrak",
+            "zabrakimp",
+            "zabrakrep",
+            "voss",
+        ],
+    },
+    Species {
         label: "Alien",
         heads: &[],
         races: &["alien"],
@@ -175,13 +195,14 @@ pub enum Part {
     Hair,
     HairColour,
     FacialHair,
+    Beard,
     Cybernetics,
     FacePaint,
     Scars,
 }
 
 /// Every part, in the order the screen lists them.
-pub const PARTS: [Part; 10] = [
+pub const PARTS: [Part; 11] = [
     Part::Head,
     Part::SkinColour,
     Part::Complexion,
@@ -189,6 +210,7 @@ pub const PARTS: [Part; 10] = [
     Part::Hair,
     Part::HairColour,
     Part::FacialHair,
+    Part::Beard,
     Part::Cybernetics,
     Part::FacePaint,
     Part::Scars,
@@ -196,9 +218,9 @@ pub const PARTS: [Part; 10] = [
 
 impl Part {
     /// The appearance slot the part fills. It is also the part's index
-    /// folder, except for implants: their slot is `cybernetics`, and the
-    /// game keeps them in the facial hair index
-    /// ([`fmt_swtor::appearance::index_folder`]).
+    /// folder, except for implants and separate beards: their slots are
+    /// `cybernetics` and `beard`, and the game keeps them in the facial hair
+    /// index ([`fmt_swtor::appearance::index_folder`]).
     pub fn slot(self) -> &'static str {
         match self {
             Part::Head => "head",
@@ -208,6 +230,7 @@ impl Part {
             Part::Hair => "hair",
             Part::HairColour => "haircolor",
             Part::FacialHair => "facehair",
+            Part::Beard => "beard",
             Part::Cybernetics => "cybernetics",
             Part::FacePaint => "facepaint",
             Part::Scars => "age",
@@ -224,6 +247,7 @@ impl Part {
             Part::Hair => "Hair",
             Part::HairColour => "Hair colour",
             Part::FacialHair => "Facial hair",
+            Part::Beard => "Beards",
             Part::Cybernetics => "Cybernetics",
             Part::FacePaint => "Face paint",
             Part::Scars => "Scars",
@@ -523,11 +547,26 @@ pub fn is_cybernetic(name: &str) -> bool {
 }
 
 fn is_alien_head(name: &str) -> bool {
+    if name == "face_smhelmet29_archetype_med_sm_mtx19" {
+        return true;
+    }
     let Some(rest) = name.strip_prefix("head_") else {
         return false;
     };
     if is_hidden_asset(name) {
         return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.split(['_', '-']).any(|w| {
+        matches!(
+            w,
+            "cyber" | "czerka" | "joiner" | "daichyura" | "uan" | "corpse" | "zombie"
+        )
+    }) {
+        return false;
+    }
+    if name == "head_bms_rikan_a01" {
+        return true;
     }
     let is_playable = SPECIES.iter().any(|sp| {
         sp.heads
@@ -754,9 +793,41 @@ impl Catalog {
                         let Some(mesh) = index.mesh(asset.id) else {
                             return false;
                         };
-                        if !locate_for_asset(install, &mesh, &asset.body_types) {
+                        let candidate_bts: Vec<String> = if asset.body_types.is_empty() {
+                            BODY_TYPES.iter().map(|bt| bt.code.to_string()).collect()
+                        } else {
+                            asset.body_types.clone()
+                        };
+                        let valid_bts: Vec<String> = candidate_bts
+                            .into_iter()
+                            .filter(|bt| {
+                                let mesh_ok = if mesh.contains("[bt]") || mesh.contains("[gen]") {
+                                    install
+                                        .locate(&fmt_swtor::appearance::for_body_type(&mesh, bt))
+                                        .is_some()
+                                } else {
+                                    install.locate(&mesh).is_some()
+                                };
+                                mesh_ok
+                                    && asset.materials.iter().any(|&mat_id| {
+                                        index.material(asset.id, Some(mat_id)).is_some_and(|mat| {
+                                            if mat.contains("[bt]") || mat.contains("[gen]") {
+                                                install
+                                                    .locate(&fmt_swtor::appearance::for_body_type(
+                                                        &mat, bt,
+                                                    ))
+                                                    .is_some()
+                                            } else {
+                                                install.locate(&mat).is_some()
+                                            }
+                                        })
+                                    })
+                            })
+                            .collect();
+                        if valid_bts.is_empty() {
                             return false;
                         }
+                        asset.body_types = valid_bts;
                         asset.materials.retain(|&mat_id| {
                             index.material(asset.id, Some(mat_id)).is_some_and(|mat| {
                                 locate_for_asset(install, &mat, &asset.body_types)
@@ -764,6 +835,77 @@ impl Catalog {
                         });
                         !asset.materials.is_empty()
                     });
+                    // Include the Cartel Market Pyke Syndicate helmet from
+                    // `face/index.xml` as an Alien head option when present.
+                    let face_path = fmt_swtor::appearance::index_path("face");
+                    if let Some(Ok(face_bytes)) = install.read(&face_path)
+                        && let Ok(face_root) = read_xml(&String::from_utf8_lossy(&face_bytes))
+                    {
+                        let face_index =
+                            fmt_swtor::appearance::Index::read_element("face", &face_root);
+                        let mut face_assets = vec![];
+                        collect_assets(&face_root, &mut face_assets);
+                        for mut asset in face_assets {
+                            if asset.name != "face_smhelmet29_archetype_med_sm_mtx19" {
+                                continue;
+                            }
+                            let Some(mesh) = face_index.mesh(asset.id) else {
+                                continue;
+                            };
+                            let candidate_bts: Vec<String> = if asset.body_types.is_empty() {
+                                BODY_TYPES.iter().map(|bt| bt.code.to_string()).collect()
+                            } else {
+                                asset.body_types.clone()
+                            };
+                            let valid_bts: Vec<String> = candidate_bts
+                                .into_iter()
+                                .filter(|bt| {
+                                    let mesh_ok = if mesh.contains("[bt]") || mesh.contains("[gen]")
+                                    {
+                                        install
+                                            .locate(&fmt_swtor::appearance::for_body_type(
+                                                &mesh, bt,
+                                            ))
+                                            .is_some()
+                                    } else {
+                                        install.locate(&mesh).is_some()
+                                    };
+                                    mesh_ok
+                                        && asset.materials.iter().any(|&mat_id| {
+                                            face_index.material(asset.id, Some(mat_id)).is_some_and(
+                                                |mat| {
+                                                    if mat.contains("[bt]") || mat.contains("[gen]")
+                                                    {
+                                                        install
+                                                            .locate(
+                                                                &fmt_swtor::appearance::for_body_type(
+                                                                    &mat, bt,
+                                                                ),
+                                                            )
+                                                            .is_some()
+                                                    } else {
+                                                        install.locate(&mat).is_some()
+                                                    }
+                                                },
+                                            )
+                                        })
+                                })
+                                .collect();
+                            if !valid_bts.is_empty() {
+                                asset.body_types = valid_bts;
+                                asset.materials.retain(|&mat_id| {
+                                    face_index
+                                        .material(asset.id, Some(mat_id))
+                                        .is_some_and(|mat| {
+                                            locate_for_asset(install, &mat, &asset.body_types)
+                                        })
+                                });
+                                if !asset.materials.is_empty() {
+                                    assets.push(asset);
+                                }
+                            }
+                        }
+                    }
                 }
                 assets
             })
@@ -790,7 +932,7 @@ impl Catalog {
                     a.fits(body)
                         && !is_hidden_asset(&a.name)
                         && match part {
-                            Part::FacialHair => !is_cybernetic(&a.name),
+                            Part::FacialHair | Part::Beard => !is_cybernetic(&a.name),
                             Part::Cybernetics => is_cybernetic(&a.name),
                             _ => true,
                         }
@@ -819,7 +961,68 @@ impl Catalog {
             };
             return (heads, true);
         }
+        if part == Part::Beard {
+            if species.label != "Miraluka" {
+                return (vec![], true);
+            }
+            let human = &SPECIES[0];
+            let own = fitting(&|a| a.names_species(human) || names_word(&a.name, human));
+            let named: Vec<usize> = own
+                .iter()
+                .copied()
+                .filter(|i| names_word(&assets[*i].name, human))
+                .collect();
+            return (
+                if named.len() >= NAMED_ENOUGH {
+                    named
+                } else {
+                    own
+                },
+                true,
+            );
+        }
+        if species.label == "Alien"
+            && matches!(
+                part,
+                Part::Complexion
+                    | Part::Hair
+                    | Part::HairColour
+                    | Part::FacialHair
+                    | Part::Beard
+                    | Part::Cybernetics
+            )
+        {
+            return (vec![], true);
+        }
         let own = fitting(&|a| a.names_species(species) || names_word(&a.name, species));
+        if species.label == "Near-Human" {
+            if part == Part::Complexion {
+                let filtered = own
+                    .into_iter()
+                    .filter(|&i| {
+                        let n = &assets[i].name;
+                        n.starts_with("comp_human_")
+                            || n.starts_with("comp_non_")
+                            || n.starts_with("comp_lana_")
+                            || n.starts_with("comp_zabrak_")
+                            || n.starts_with("comp_rattataki_")
+                            || n.starts_with("comp_sith_")
+                    })
+                    .collect();
+                return (filtered, true);
+            }
+            if part == Part::Hair {
+                let filtered = own
+                    .into_iter()
+                    .filter(|&i| {
+                        let n = &assets[i].name;
+                        !n.contains("zabrak") && !n.contains("horn")
+                    })
+                    .collect();
+                return (filtered, true);
+            }
+            return (own, true);
+        }
         // Tags are generous: a human's skin colour list is tagged for a
         // dozen species. When at least [`NAMED_ENOUGH`] of the tagged assets
         // are named for the species itself (`skincolor_human_…`), only those
@@ -830,6 +1033,36 @@ impl Catalog {
             .copied()
             .filter(|i| names_word(&assets[*i].name, species))
             .collect();
+        if part == Part::Complexion && species.label == "Zabrak" {
+            let mut list = if named.len() >= NAMED_ENOUGH {
+                named
+            } else {
+                own
+            };
+            let (human, _) = self.options(Part::Complexion, body, &SPECIES[0]);
+            for idx in human {
+                let id = assets[idx].id;
+                if !list.iter().any(|&existing| assets[existing].id == id) {
+                    list.push(idx);
+                }
+            }
+            return (list, true);
+        }
+        if part == Part::FacialHair && matches!(species.label, "Zabrak" | "Mirialan") {
+            let mut list = if named.len() >= NAMED_ENOUGH {
+                named
+            } else {
+                own
+            };
+            let (human, _) = self.options(Part::FacialHair, body, &SPECIES[0]);
+            for idx in human {
+                let id = assets[idx].id;
+                if !list.iter().any(|&existing| assets[existing].id == id) {
+                    list.push(idx);
+                }
+            }
+            return (list, true);
+        }
         if named.len() >= NAMED_ENOUGH {
             return (named, true);
         }
@@ -859,7 +1092,7 @@ pub enum Row {
     Cancel,
 }
 
-pub const ROWS: [Row; 18] = [
+pub const ROWS: [Row; 19] = [
     Row::Body,
     Row::Species,
     Row::Part(Part::Head),
@@ -870,6 +1103,7 @@ pub const ROWS: [Row; 18] = [
     Row::Part(Part::Hair),
     Row::Part(Part::HairColour),
     Row::Part(Part::FacialHair),
+    Row::Part(Part::Beard),
     Row::Part(Part::Cybernetics),
     Row::Part(Part::FacePaint),
     Row::Part(Part::Scars),
@@ -1038,6 +1272,18 @@ impl Creator {
     /// Borrows the cached options when `(body, species)` matches the cache, or
     /// computes them on demand if public fields were mutated directly.
     fn options_cached(&self, part: Part) -> (std::borrow::Cow<'_, [usize]>, bool) {
+        if self.species_now().label == "Alien" && matches!(part, Part::Hair | Part::HairColour) {
+            let bothan = self
+                .chosen(Part::Head)
+                .is_some_and(|h| h.name.starts_with("head_bothan_"));
+            if bothan {
+                let (list, own) =
+                    self.catalog
+                        .options(part, self.body_type().code, &SPECIES[0]);
+                return (std::borrow::Cow::Owned(list), own);
+            }
+            return (std::borrow::Cow::Borrowed(&[][..]), true);
+        }
         let key = self.cache_key();
         if let Some((cached_key, lists)) = &self.options_cache
             && *cached_key == key
@@ -1112,6 +1358,9 @@ impl Creator {
         *pick = (*pick as isize + by).rem_euclid(count as isize) as usize;
         if part == Part::Head {
             self.variant = 0;
+            if self.species_now().label == "Alien" {
+                self.clamp();
+            }
         }
     }
 
@@ -1267,6 +1516,9 @@ impl Creator {
         self.picks[part.position()] = pick.min(count - 1);
         if part == Part::Head {
             self.variant = 0;
+            if self.species_now().label == "Alien" {
+                self.clamp();
+            }
         }
     }
 
@@ -1604,7 +1856,10 @@ mod tests {
         assert!(own);
         let alien = SPECIES.iter().find(|s| s.label == "Alien").unwrap();
         let (hair, own) = catalog.options(Part::Hair, "bmn", alien);
-        assert_eq!(hair.len(), 2);
+        assert!(hair.is_empty());
+        assert!(own);
+        let (skin, own) = catalog.options(Part::SkinColour, "bmn", alien);
+        assert_eq!(skin.len(), 2);
         assert!(!own);
         let (hair, own) = catalog.options(Part::Hair, "bmn", chiss());
         assert_eq!(hair.len(), 1);
@@ -2013,5 +2268,146 @@ mod tests {
         let (opts, own) = catalog.options(Part::Hair, "bmn", twilek);
         assert!(own);
         assert_eq!(opts.len(), 1);
+    }
+
+    #[test]
+    fn polish_round_bothan_hair_zabrak_comp_beards_near_human_and_pyke() {
+        let heads = r#"<Assets>
+  <Asset><ID>1</ID><ArtName>head_duros_bmn_non_a01</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes></Asset>
+  <Asset><ID>2</ID><ArtName>head_bothan_bmn_non_a01</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes></Asset>
+  <Asset><ID>3</ID><ArtName>face_smhelmet29_archetype_med_sm_mtx19</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes></Asset>
+</Assets>"#;
+        let hair = r#"<Assets>
+  <Asset><ID>10</ID><ArtName>hair_human_bmn_a01</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="caucasian" /></Tags></Asset>
+  <Asset><ID>11</ID><ArtName>hair_human_bmn_a02</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="caucasian" /></Tags></Asset>
+  <Asset><ID>12</ID><ArtName>hair_zabrak_bmn_horn_a01</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="zabrak" /></Tags></Asset>
+</Assets>"#;
+        let hair_colour = r#"<Assets>
+  <Asset><ID>20</ID><ArtName>haircolor_human_01</ArtName><Bodytypes /><Tags><Tag name="Race" value="caucasian" /></Tags></Asset>
+  <Asset><ID>21</ID><ArtName>haircolor_human_02</ArtName><Bodytypes /><Tags><Tag name="Race" value="caucasian" /></Tags></Asset>
+</Assets>"#;
+        let comp = r#"<Assets>
+  <Asset><ID>30</ID><ArtName>comp_zabrak_non_c01_m</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="zabrak" /></Tags></Asset>
+  <Asset><ID>301</ID><ArtName>comp_zabrak_non_c02_m</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="zabrak" /></Tags></Asset>
+  <Asset><ID>302</ID><ArtName>comp_zabrak_non_c03_m</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="zabrak" /></Tags></Asset>
+  <Asset><ID>303</ID><ArtName>comp_zabrak_non_c04_m</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="zabrak" /></Tags></Asset>
+  <Asset><ID>31</ID><ArtName>comp_human_non_c01_m</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="human" /><Tag name="Race" value="zabrak" /></Tags></Asset>
+  <Asset><ID>32</ID><ArtName>comp_non_non_none_u</ArtName><Bodytypes /><Tags><Tag name="Race" value="human" /></Tags></Asset>
+  <Asset><ID>33</ID><ArtName>comp_lana_cc_non_f</ArtName><Bodytypes /><Tags><Tag name="Race" value="human" /></Tags></Asset>
+  <Asset><ID>34</ID><ArtName>comp_rattataki_non_c01</ArtName><Bodytypes /><Tags><Tag name="Race" value="rattataki" /></Tags></Asset>
+  <Asset><ID>35</ID><ArtName>comp_sith_non_c01</ArtName><Bodytypes /><Tags><Tag name="Race" value="sith" /></Tags></Asset>
+  <Asset><ID>36</ID><ArtName>comp_chagrian_non_c01</ArtName><Bodytypes /><Tags><Tag name="Race" value="human" /></Tags></Asset>
+  <Asset><ID>37</ID><ArtName>comp_devaronian_non_c01</ArtName><Bodytypes /><Tags><Tag name="Race" value="human" /></Tags></Asset>
+  <Asset><ID>38</ID><ArtName>comp_moncalamari_non_c01</ArtName><Bodytypes /><Tags><Tag name="Race" value="human" /></Tags></Asset>
+  <Asset><ID>39</ID><ArtName>comp_pctogruta_non_c01</ArtName><Bodytypes /><Tags><Tag name="Race" value="human" /></Tags></Asset>
+</Assets>"#;
+        let facehair = r#"<Assets>
+  <Asset><ID>40</ID><ArtName>facehair_miralukan_non_a01</ArtName><Bodytypes><Bodytype>bmn</Bodytype><Bodytype>bfn</Bodytype></Bodytypes><Tags><Tag name="Race" value="miralukan" /></Tags></Asset>
+  <Asset><ID>41</ID><ArtName>facehair_human_non_a01</ArtName><Bodytypes><Bodytype>bmn</Bodytype></Bodytypes><Tags><Tag name="Race" value="human" /></Tags></Asset>
+</Assets>"#;
+
+        let mut parts = vec![vec![]; PARTS.len()];
+        parts[Part::Head.position()] = read_assets(heads).unwrap();
+        parts[Part::Hair.position()] = read_assets(hair).unwrap();
+        parts[Part::HairColour.position()] = read_assets(hair_colour).unwrap();
+        parts[Part::Complexion.position()] = read_assets(comp).unwrap();
+        parts[Part::FacialHair.position()] = read_assets(facehair).unwrap();
+        parts[Part::Beard.position()] = read_assets(facehair).unwrap();
+        let catalog = Catalog { parts };
+
+        // 1. Bothan head in Alien exposes Hair + HairColour; non-Bothan hides them.
+        assert!(is_alien_head("face_smhelmet29_archetype_med_sm_mtx19"));
+        let alien_idx = SPECIES.iter().position(|s| s.label == "Alien").unwrap();
+        let mut creator = Creator::new(catalog.clone(), vec![]);
+        creator.set_body(5); // bmn
+        creator.set_species(alien_idx);
+        // Pick 0 is head_bothan_bmn_non_a01 or head_duros_bmn_non_a01 (sorted by name: face_smhelmet29, head_bothan, head_duros).
+        let bothan_pick = creator
+            .options(Part::Head)
+            .0
+            .iter()
+            .position(|&i| catalog.parts[Part::Head.position()][i].id == 2)
+            .unwrap();
+        let duros_pick = creator
+            .options(Part::Head)
+            .0
+            .iter()
+            .position(|&i| catalog.parts[Part::Head.position()][i].id == 1)
+            .unwrap();
+        creator.set_pick(Part::Head, duros_pick);
+        assert_eq!(creator.part_count(Part::Hair), 1);
+        assert_eq!(creator.part_count(Part::HairColour), 0);
+        creator.set_pick(Part::Head, bothan_pick);
+        assert_eq!(creator.part_count(Part::Hair), 3);
+        assert_eq!(creator.part_count(Part::HairColour), 2);
+        creator.set_pick(Part::Hair, 2);
+        creator.set_pick(Part::Head, duros_pick);
+        assert_eq!(creator.pick(Part::Hair), 0);
+
+        // 2. Zabrak gets human complexions appended & deduplicated after Zabrak's own.
+        let zabrak = SPECIES.iter().find(|s| s.label == "Zabrak").unwrap();
+        let (z_comp, _) = catalog.options(Part::Complexion, "bmn", zabrak);
+        let z_ids: Vec<u32> = z_comp
+            .iter()
+            .map(|&i| catalog.parts[Part::Complexion.position()][i].id)
+            .collect();
+        assert_eq!(&z_ids[..4], &[30, 301, 302, 303]);
+        assert!(z_ids[4..].contains(&31));
+        assert_eq!(z_ids.iter().filter(|&&id| id == 31).count(), 1);
+
+        // 3. Zabrak and Mirialan get human beards in FacialHair on male body types only;
+        //    Miraluka keeps only masks in FacialHair and gets human beards on the separate Beard slider.
+        for label in ["Zabrak", "Mirialan"] {
+            let sp = SPECIES.iter().find(|s| s.label == label).unwrap();
+            let (male_fh, _) = catalog.options(Part::FacialHair, "bmn", sp);
+            assert!(
+                male_fh
+                    .iter()
+                    .any(|&i| catalog.parts[Part::FacialHair.position()][i].id == 41),
+                "{label} male should offer human beard"
+            );
+            let (female_fh, _) = catalog.options(Part::FacialHair, "bfn", sp);
+            assert!(
+                !female_fh
+                    .iter()
+                    .any(|&i| catalog.parts[Part::FacialHair.position()][i].id == 41),
+                "{label} female should not offer male-only human beard"
+            );
+        }
+        let miraluka = SPECIES.iter().find(|s| s.label == "Miraluka").unwrap();
+        let (miraluka_masks, _) = catalog.options(Part::FacialHair, "bmn", miraluka);
+        let mask_ids: Vec<u32> = miraluka_masks
+            .iter()
+            .map(|&i| catalog.parts[Part::FacialHair.position()][i].id)
+            .collect();
+        assert_eq!(mask_ids, [40], "Miraluka FacialHair should contain only masks");
+        let (miraluka_beards_m, _) = catalog.options(Part::Beard, "bmn", miraluka);
+        let beard_ids_m: Vec<u32> = miraluka_beards_m
+            .iter()
+            .map(|&i| catalog.parts[Part::Beard.position()][i].id)
+            .collect();
+        assert_eq!(beard_ids_m, [41], "Miraluka male Beard should offer human beards");
+        let (miraluka_beards_f, _) = catalog.options(Part::Beard, "bfn", miraluka);
+        assert!(
+            miraluka_beards_f.is_empty(),
+            "Miraluka female Beard should be empty"
+        );
+
+        // 4. Near-Human complexions filter out non-human-UV entries.
+        let near_human = SPECIES.iter().find(|s| s.label == "Near-Human").unwrap();
+        let (nh_comp, _) = catalog.options(Part::Complexion, "bmn", near_human);
+        let nh_ids: Vec<u32> = nh_comp
+            .iter()
+            .map(|&i| catalog.parts[Part::Complexion.position()][i].id)
+            .collect();
+        assert_eq!(nh_ids, [31, 32, 34, 35, 30, 301, 302, 303, 33]);
+
+        // 5. Near-Human hair excludes Zabrak horns.
+        let (nh_hair, _) = catalog.options(Part::Hair, "bmn", near_human);
+        let nh_hair_ids: Vec<u32> = nh_hair
+            .iter()
+            .map(|&i| catalog.parts[Part::Hair.position()][i].id)
+            .collect();
+        assert_eq!(nh_hair_ids, [10, 11]);
     }
 }

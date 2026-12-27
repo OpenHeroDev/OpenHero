@@ -30,8 +30,9 @@ pub fn read_input(
     g.queue
         .set_window(u64::from(g.menu.gameplay.ability_queue_ms.min(1000)));
     // The mouse wheel zooms the camera, as in SWTOR, unless the cursor is
-    // over the HUD (which scrolls its own lists and the minimap's zoom).
-    if scroll.delta.y != 0.0 && !g.hud_pointer && !g.menu.open && g.talk.is_none() {
+    // over the HUD (which scrolls its own lists and the minimap's zoom) or
+    // the character creator is open.
+    if scroll.delta.y != 0.0 && !g.creating && !g.hud_pointer && !g.menu.open && g.talk.is_none() {
         let tuned = viewer::tune::Movement::current();
         let notches = match scroll.unit {
             bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,

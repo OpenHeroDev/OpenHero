@@ -256,7 +256,6 @@ pub(super) fn drain_hud_commands(
         // Character select's own (`cssSelect`, `login`, ...) and the
         // creator's go to them.
         if crate::charselect::take_command(&name, &args)
-            || crate::ccs::take_command(&name, &args)
             || super::outfitter::take_command(&name, &args)
             || super::destroy::take_command(&name)
             || super::galaxy_map_ui::take_command(&name, &args)

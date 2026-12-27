@@ -1027,6 +1027,14 @@ pub fn head_index(install: &tor_vfs::Install) -> Result<Index, String> {
 pub fn head_of(install: &tor_vfs::Install, appearance: &Appearance) -> Result<Head, String> {
     let index = cached_slot_index(install, "head")
         .ok_or_else(|| "resources/art/dynamic/head/index.xml is not in the install".to_string())?;
+    if let Ok(head) = appearance::head_from(appearance, &index) {
+        return Ok(head);
+    }
+    if let Some(face_index) = cached_slot_index(install, "face")
+        && let Ok(head) = appearance::head_from(appearance, &face_index)
+    {
+        return Ok(head);
+    }
     appearance::head_from(appearance, &index)
 }
 
@@ -1050,6 +1058,17 @@ pub fn outfit_for_appearance(install: &tor_vfs::Install, appearance: &Appearance
         if let Some(index) = cached_slot_index(install, &slot.slot) {
             indexes.push((*index).clone());
         }
+    }
+    // Alien heads sourced from `face/index.xml` (such as the Pyke Syndicate
+    // helmet) carry `slot == "head"` and need the `face` index loaded too.
+    if let Some(head_slot) = appearance.slot("head")
+        && !seen.contains("face")
+        && !indexes
+            .iter()
+            .any(|index| index.slot() == "head" && index.entry(head_slot.model).is_some())
+        && let Some(face_index) = cached_slot_index(install, "face")
+    {
+        indexes.push((*face_index).clone());
     }
     let mut outfit = appearance::outfit_from(appearance, &indexes);
     own_body_materials(install, &mut outfit);
