@@ -2166,6 +2166,20 @@ impl Library {
         bytes
     }
 
+    /// Drops every cached material, decoded texture, GPU texture, sampler
+    /// state, and problem set so subsequent reads resolve fresh bytes from
+    /// the install after an addon hot-reload.
+    pub fn clear_all(&mut self) {
+        self.materials.clear();
+        self.textures.clear();
+        self.gpu_textures.clear();
+        self.samplers.clear();
+        self.texels = 0;
+        self.palette_missing.clear();
+        self.missing.clear();
+        self.failed.clear();
+    }
+
     /// Iterates over every resolved material currently held in this library.
     pub fn resolved_materials(&self) -> impl Iterator<Item = &Arc<Resolved>> {
         self.materials.values().flatten()

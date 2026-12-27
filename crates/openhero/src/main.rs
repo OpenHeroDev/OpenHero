@@ -200,6 +200,7 @@ use viewer_music::*;
 use viewer_talk::*;
 
 mod action_hud;
+mod addon_runtime;
 mod alloc_probe;
 #[cfg(feature = "flash_hud")]
 mod ccs;
@@ -971,6 +972,7 @@ fn main() {
     .add_plugins(hover_glow::HoverGlowPlugin)
     .add_plugins(target_ring::TargetRingPlugin)
     .add_plugins(action_hud::ActionHudPlugin)
+    .add_plugins(addon_runtime::AddonRuntimePlugin)
     .add_plugins(loot::LootPlugin)
     .add_systems(
         Update,

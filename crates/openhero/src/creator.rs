@@ -119,6 +119,20 @@ pub(crate) struct CreatorScreen {
     pub(crate) stand: Option<Vec3>,
 }
 
+impl CreatorScreen {
+    /// Clears the creator's material, look, and outfit mesh caches together so
+    /// their invariants stay aligned after an addon hot-reload, and schedules
+    /// the preview body to dress again.
+    pub(crate) fn clear_caches(&mut self) {
+        self.library.clear_all();
+        self.made.clear();
+        self.part_meshes.clear();
+        self.building = None;
+        self.worn = None;
+        self.changed_at = Some(0.0);
+    }
+}
+
 /// Everything a preview is dressed from: nothing changes on screen while it
 /// stays the same.
 #[derive(Clone, PartialEq)]

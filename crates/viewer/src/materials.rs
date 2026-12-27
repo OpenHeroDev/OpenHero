@@ -561,6 +561,29 @@ impl Library {
         self.releases
     }
 
+    /// Drops every cached material, image, painted skin, and shader entry so
+    /// subsequent lookups resolve fresh assets from the install after an addon
+    /// hot-reload.
+    pub fn clear_all(&mut self) {
+        self.inner.clear_all();
+        self.materials.clear();
+        self.character_shaders.clear();
+        self.vegetation_materials.clear();
+        self.glass_materials.clear();
+        self.ice_materials.clear();
+        self.skydome_materials.clear();
+        self.opacity_fades.clear();
+        self.images.clear();
+        self.gpu_images.clear();
+        self.scarred.clear();
+        self.prepared.clear();
+        self.built_skins = BuiltSkins::default();
+        self.prebuilt.clear();
+        self.animated.clear();
+        self.upscale_pairs.clear();
+        self.releases += 1;
+    }
+
     fn capped(
         &mut self,
         install: &Install,
