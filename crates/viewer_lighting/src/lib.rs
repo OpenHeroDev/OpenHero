@@ -1729,6 +1729,8 @@ pub struct LampShadowState {
     cached_outdoor_rooms_built: bool,
     cached_portal_rooms: std::collections::HashSet<String>,
     cached_reachable_rooms: std::collections::HashSet<String>,
+    cached_direct_portals: Vec<usize>,
+    cached_direct_portals_zone: Option<Option<usize>>,
     spot_lamps_scratch: std::collections::HashSet<Entity>,
     spot_candidates_scratch: Vec<SpotShadowCandidate>,
     last_lumens_scale: f32,
@@ -1825,6 +1827,8 @@ pub fn shadow_near_lamps(
         cached_outdoor_rooms_built,
         cached_portal_rooms,
         cached_reachable_rooms,
+        cached_direct_portals,
+        cached_direct_portals_zone,
         spot_lamps_scratch,
         spot_candidates_scratch,
         last_lumens_scale,
@@ -1856,6 +1860,8 @@ pub fn shadow_near_lamps(
         *last_state = None;
         cached_reachable_rooms.clear();
         cached_portal_rooms.clear();
+        cached_direct_portals.clear();
+        *cached_direct_portals_zone = None;
     }
     let rooms_rebuilt = sync_cached_outdoor_rooms(
         area_lighting.as_deref(),
@@ -1864,6 +1870,10 @@ pub fn shadow_near_lamps(
         cached_outdoor_rooms_built,
     );
     sync_cached_portal_rooms(area_lighting.as_deref(), rooms_rebuilt, cached_portal_rooms);
+    if rooms_rebuilt {
+        cached_direct_portals.clear();
+        *cached_direct_portals_zone = None;
+    }
     let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n, _, _)| n != lamp_count);
     let needs_reselect = initial_pass
         || last_state.is_none_or(
@@ -1889,6 +1899,22 @@ pub fn shadow_near_lamps(
         cached_portal_rooms.contains(r)
             || (active_is_outdoor_fallback && !cached_portal_rooms.is_empty())
     });
+    if *cached_direct_portals_zone != Some(active_zone) {
+        cached_direct_portals.clear();
+        if let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower) {
+            for (idx, portal) in al.portal_quads.iter().enumerate() {
+                let touches_active = portal.from == active
+                    || portal.to == active
+                    || (active_is_outdoor_fallback
+                        && (cached_outdoor_rooms.contains(&portal.from)
+                            || cached_outdoor_rooms.contains(&portal.to)));
+                if touches_active {
+                    cached_direct_portals.push(idx);
+                }
+            }
+        }
+        *cached_direct_portals_zone = Some(active_zone);
+    }
 
     if needs_reselect {
         *last_state = Some((eye, forward, active_zone, lamp_count, count, reach_bits));
@@ -1961,19 +1987,25 @@ pub fn shadow_near_lamps(
             let portal_spill = !same_room
                 && !portal_visible
                 && !lamp.restrict_to_room
+                && light_range > 0.0
+                && !cached_direct_portals.is_empty()
                 && area_lighting
                     .as_deref()
                     .zip(active_room_lower)
                     .is_some_and(|(al, active)| {
-                        swtor_world::lighting::lamp_spills_through_direct_portal(
-                            &al.portal_quads,
-                            active,
-                            active_is_outdoor_fallback,
-                            cached_outdoor_rooms,
-                            &lamp.room,
-                            lamp_pos.to_array(),
-                            light_range,
-                        )
+                        let pos = lamp_pos.to_array();
+                        cached_direct_portals.iter().any(|&idx| {
+                            let Some(portal) = al.portal_quads.get(idx) else {
+                                return false;
+                            };
+                            let Some(other) = portal.other_room(lamp.room.as_str()) else {
+                                return false;
+                            };
+                            let connects_active = other == active
+                                || (active_is_outdoor_fallback
+                                    && cached_outdoor_rooms.contains(other));
+                            connects_active && portal.distance_to_point(pos) <= light_range
+                        })
                     });
             let both_portalized = active_has_portals && cached_portal_rooms.contains(&lamp.room);
             if !same_room
@@ -2168,19 +2200,25 @@ pub fn shadow_near_lamps(
         let portal_visible = !same_room && cached_reachable_rooms.contains(&fx.room);
         let portal_spill = !same_room
             && !portal_visible
+            && range > 0.0
+            && !cached_direct_portals.is_empty()
             && area_lighting
                 .as_deref()
                 .zip(active_room_lower)
                 .is_some_and(|(al, active)| {
-                    swtor_world::lighting::lamp_spills_through_direct_portal(
-                        &al.portal_quads,
-                        active,
-                        active_is_outdoor_fallback,
-                        cached_outdoor_rooms,
-                        &fx.room,
-                        fx_pos.to_array(),
-                        range,
-                    )
+                    let pos = fx_pos.to_array();
+                    cached_direct_portals.iter().any(|&idx| {
+                        let Some(portal) = al.portal_quads.get(idx) else {
+                            return false;
+                        };
+                        let Some(other) = portal.other_room(fx.room.as_str()) else {
+                            return false;
+                        };
+                        let connects_active = other == active
+                            || (active_is_outdoor_fallback
+                                && cached_outdoor_rooms.contains(other));
+                        connects_active && portal.distance_to_point(pos) <= range
+                    })
                 });
         let both_portalized = active_has_portals && cached_portal_rooms.contains(&fx.room);
         let in_scope = same_room
@@ -2509,8 +2547,8 @@ pub fn update_room_lighting(
     >,
     mut dir_lights: Query<(&RoomLightSlot, &mut DirectionalLight, &mut Transform)>,
     mut last_env: Local<Option<(AssetId<Image>, u32)>>,
-    mut was_studio: Local<bool>,
-    mut outdoor_reach_cache: Local<std::collections::HashMap<String, bool>>,
+    mut studio_and_floor: Local<(bool, (Option<Vec3>, Option<String>, usize))>,
+    mut outdoor_reach_cache: Local<std::collections::HashMap<usize, bool>>,
     mut cached_room_sets: Local<(
         std::collections::HashSet<String>,
         std::collections::HashSet<String>,
@@ -2521,6 +2559,7 @@ pub fn update_room_lighting(
         bool,
     )>,
 ) {
+    let (was_studio, floor_cache) = &mut *studio_and_floor;
     if let Some(studio) = studio.as_deref()
         && studio.active
     {
@@ -2613,6 +2652,8 @@ pub fn update_room_lighting(
         outdoor_reach_cache.clear();
         cached_room_sets.0.clear();
         cached_room_sets.1.clear();
+        floor_cache.0 = None;
+        floor_cache.1 = None;
         return;
     };
     if area_lighting.is_added() || transition.is_added() {
@@ -2620,12 +2661,16 @@ pub fn update_room_lighting(
         trackers.0.reset();
         trackers.1.reset();
         trackers.2 = false;
+        floor_cache.0 = None;
+        floor_cache.1 = None;
     }
     if area_lighting.is_added()
         || area_lighting.is_changed()
         || (cached_room_sets.0.is_empty() && cached_room_sets.1.is_empty())
     {
         outdoor_reach_cache.clear();
+        floor_cache.0 = None;
+        floor_cache.1 = None;
         cached_room_sets.0.clear();
         cached_room_sets.1.clear();
         for z in &area_lighting.zones {
@@ -2668,50 +2713,69 @@ pub fn update_room_lighting(
                 .iter()
                 .position(|z| z.zone.room.eq_ignore_ascii_case(room))
         });
-    let floor_room = floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
     let target_idx = if let Some(idx) = named {
         player_tracker.current_zone = Some(idx);
         player_tracker.last_pos = Some(pos.to_array());
         *was_cutscene = in_cutscene;
         idx
-    } else if in_cutscene {
-        const CUTSCENE_CUT_DISTANCE_M: f32 = 2.5;
-        let hard_cut = !*was_cutscene
-            || transition.active_zone.is_none()
-            || cutscene_tracker.last_pos.is_some_and(|prev| {
-                Vec3::from_array(prev).distance_squared(pos)
-                    > CUTSCENE_CUT_DISTANCE_M * CUTSCENE_CUT_DISTANCE_M
-            });
-        *was_cutscene = true;
-        let Some(idx) = cutscene_tracker.update(
-            &area_lighting.zones,
-            |z| &z.zone,
-            &area_lighting.portal_quads,
-            &cached_room_sets.0,
-            &cached_room_sets.1,
-            pos.to_array(),
-            floor_room,
-            hard_cut,
-        ) else {
-            return;
-        };
-        idx
     } else {
-        let hard_reset = *was_cutscene || transition.active_zone.is_none();
-        *was_cutscene = false;
-        let Some(idx) = player_tracker.update(
-            &area_lighting.zones,
-            |z| &z.zone,
-            &area_lighting.portal_quads,
-            &cached_room_sets.0,
-            &cached_room_sets.1,
-            pos.to_array(),
-            floor_room,
-            hard_reset,
-        ) else {
-            return;
-        };
-        idx
+        let collision_ptr = walk
+            .as_deref()
+            .map_or(0, |w| std::sync::Arc::as_ptr(&w.collision) as usize);
+        let floor_rooms_changed = floor_rooms.as_ref().is_some_and(|f| f.is_changed());
+        if floor_cache.2 != collision_ptr || floor_rooms_changed {
+            floor_cache.0 = None;
+            floor_cache.1 = None;
+            floor_cache.2 = collision_ptr;
+        }
+        let cache_hit = floor_cache
+            .0
+            .is_some_and(|prev| pos.distance_squared(prev) < 0.0025);
+        if !cache_hit {
+            floor_cache.0 = Some(pos);
+            floor_cache.1 =
+                floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos).map(str::to_string);
+        }
+        let floor_room = floor_cache.1.as_deref();
+        if in_cutscene {
+            const CUTSCENE_CUT_DISTANCE_M: f32 = 2.5;
+            let hard_cut = !*was_cutscene
+                || transition.active_zone.is_none()
+                || cutscene_tracker.last_pos.is_some_and(|prev| {
+                    Vec3::from_array(prev).distance_squared(pos)
+                        > CUTSCENE_CUT_DISTANCE_M * CUTSCENE_CUT_DISTANCE_M
+                });
+            *was_cutscene = true;
+            let Some(idx) = cutscene_tracker.update(
+                &area_lighting.zones,
+                |z| &z.zone,
+                &area_lighting.portal_quads,
+                &cached_room_sets.0,
+                &cached_room_sets.1,
+                pos.to_array(),
+                floor_room,
+                hard_cut,
+            ) else {
+                return;
+            };
+            idx
+        } else {
+            let hard_reset = *was_cutscene || transition.active_zone.is_none();
+            *was_cutscene = false;
+            let Some(idx) = player_tracker.update(
+                &area_lighting.zones,
+                |z| &z.zone,
+                &area_lighting.portal_quads,
+                &cached_room_sets.0,
+                &cached_room_sets.1,
+                pos.to_array(),
+                floor_room,
+                hard_reset,
+            ) else {
+                return;
+            };
+            idx
+        }
     };
     let target = &area_lighting.zones[target_idx];
     let Ok((cam_entity, mut ambient, bloom, cube, cube_params)) = camera.single_mut() else {
@@ -2729,7 +2793,7 @@ pub fn update_room_lighting(
     let outdoor_sun = has_outdoor_sun(&target.zone.lighting);
     let outdoor_reachable = outdoor_sun
         || *outdoor_reach_cache
-            .entry(target.zone.room.to_ascii_lowercase())
+            .entry(target_idx)
             .or_insert_with(|| can_reach_outdoor_room(area_lighting, &target.zone.room));
 
     // Detect room change for discrete resources (cubemap, LUT crossfade, sky).

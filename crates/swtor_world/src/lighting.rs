@@ -1563,7 +1563,7 @@ impl RoomTracker {
         let rooms_joined = |room_a: &str, a_is_outdoor_fallback: bool, room_b: &str| -> bool {
             portals.iter().any(|p| {
                 p.other_room(room_b).is_some_and(|other| {
-                    other == room_a
+                    other.eq_ignore_ascii_case(room_a)
                         || (a_is_outdoor_fallback
                             && (outdoor_rooms.contains(other)
                                 || !known_indoor_rooms.contains(other)))
@@ -1578,11 +1578,11 @@ impl RoomTracker {
             let delta = sub3(pos, prev);
             if dot3(delta, delta) > 1e-6 {
                 let cur_z = zone_of(&zones[cur_idx]);
-                let cur_lower = cur_z.room.to_ascii_lowercase();
-                let cur_is_outdoor_fallback = cur_lower == "area" && cur_z.lighting.outdoor;
+                let cur_is_outdoor_fallback =
+                    cur_z.room.eq_ignore_ascii_case("area") && cur_z.lighting.outdoor;
                 if let Some(next_room) = portal_crossed(
                     portals,
-                    &cur_lower,
+                    &cur_z.room,
                     cur_is_outdoor_fallback,
                     outdoor_rooms,
                     known_indoor_rooms,
@@ -1624,11 +1624,10 @@ impl RoomTracker {
                     }
                     Some(cur_idx) => {
                         let cur_z = zone_of(&zones[cur_idx]);
-                        let cur_lower = cur_z.room.to_ascii_lowercase();
-                        let cur_is_outdoor_fallback = cur_lower == "area" && cur_z.lighting.outdoor;
-                        let floor_lower = floor_z.room.to_ascii_lowercase();
+                        let cur_is_outdoor_fallback =
+                            cur_z.room.eq_ignore_ascii_case("area") && cur_z.lighting.outdoor;
                         let joined =
-                            rooms_joined(&cur_lower, cur_is_outdoor_fallback, &floor_lower);
+                            rooms_joined(&cur_z.room, cur_is_outdoor_fallback, &floor_z.room);
                         let accept = if cur_z.lighting.outdoor {
                             // Walking from outdoors onto an indoor floor (e.g.
                             // cave mouth or tomb floor): accept when within
@@ -1685,20 +1684,20 @@ impl RoomTracker {
             && !portals.is_empty()
         {
             let cur_z = zone_of(&zones[cur_idx]);
-            let cur_lower = cur_z.room.to_ascii_lowercase();
-            let cur_is_outdoor_fallback = cur_lower == "area" && cur_z.lighting.outdoor;
-            let has_doorway = portals
-                .iter()
-                .any(|p| p.other_room(&cur_lower).is_some() || cur_is_outdoor_fallback);
-            if has_doorway && cur_z.distance(pos) <= 15.0 {
+            let cur_is_outdoor_fallback =
+                cur_z.room.eq_ignore_ascii_case("area") && cur_z.lighting.outdoor;
+            if cur_z.distance(pos) <= 15.0
+                && (cur_is_outdoor_fallback
+                    || portals.iter().any(|p| p.other_room(&cur_z.room).is_some()))
+            {
                 let mut release = false;
                 if let Some(best_idx) = zone_at_iter(zones.iter().map(&zone_of), pos)
                     && best_idx != cur_idx
                 {
                     let best_z = zone_of(&zones[best_idx]);
                     if best_z.depth(pos) >= ROOM_SWITCH_MARGIN_M {
-                        let best_lower = best_z.room.to_ascii_lowercase();
-                        let joined = rooms_joined(&cur_lower, cur_is_outdoor_fallback, &best_lower);
+                        let joined =
+                            rooms_joined(&cur_z.room, cur_is_outdoor_fallback, &best_z.room);
                         if cur_z.lighting.outdoor && !best_z.lighting.outdoor {
                             if !joined {
                                 release = true;
@@ -1958,12 +1957,12 @@ pub struct RoomPortal {
 }
 
 impl RoomPortal {
-    /// Returns the other room connected by this portal if `room` (lowercase) is
-    /// one of its two sides.
+    /// Returns the other room connected by this portal if `room` is
+    /// one of its two sides (case-insensitive).
     pub fn other_room(&self, room: &str) -> Option<&str> {
-        if self.from == room {
+        if self.from.eq_ignore_ascii_case(room) {
             Some(self.to.as_str())
-        } else if self.to == room {
+        } else if self.to.eq_ignore_ascii_case(room) {
             Some(self.from.as_str())
         } else {
             None
@@ -2099,10 +2098,10 @@ pub fn portal_crossed<'a>(
         .collect();
     let mut best: Option<(f32, &'a str)> = None;
     for portal in portals {
-        let target = if portal.from == current_room {
+        let target = if portal.from.eq_ignore_ascii_case(current_room) {
             portal.to.as_str()
-        } else if portal.to == current_room
-            && !directed_pairs.contains(&(current_room, portal.from.as_str()))
+        } else if portal.to.eq_ignore_ascii_case(current_room)
+            && !directed_pairs.contains(&(portal.to.as_str(), portal.from.as_str()))
         {
             // Unpaired one-way portal fallback (e.g. areas authored with only
             // one portal quad per doorway).
