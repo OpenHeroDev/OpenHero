@@ -2207,3 +2207,209 @@ fn trace_10_no_finished_attack_leaves_an_effect() {
     assert!(used > 100);
     assert!(left.is_empty(), "{} effects never ended", left.len());
 }
+
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_11_lightsaber_local_light_chain() {
+    use viewer_fx::fx::{FxPointLight, FxStopNow};
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let ht = hue_table(&env.install);
+
+    let mut app = build_fx_app(env.install.clone());
+    spawn_camera(&mut app, Vec3::new(0.0, 1.5, 3.0));
+
+    let caster_id = EntityId(4101);
+    let body_ent = spawn_actor(&mut app, caster_id, Vec3::ZERO);
+    let anchor_ent = app
+        .world_mut()
+        .spawn((
+            Transform::from_translation(Vec3::new(0.3, 1.0, 0.2)),
+            GlobalTransform::default(),
+            Visibility::Visible,
+            ChildOf(body_ent),
+        ))
+        .id();
+    step_app(&mut app, 1.0 / 60.0);
+
+    let params = vec![
+        ("ON".to_string(), "TRUE".to_string()),
+        ("TRAILS".to_string(), "TRUE".to_string()),
+        ("WEAPONHAND".to_string(), "RIGHT".to_string()),
+    ];
+    let fx_ent = {
+        let mut cmds = app.world_mut().commands();
+        spawn_weapon_fx(
+            &mut cmds,
+            &env.install,
+            ht,
+            "all_lightsaber_dynamic",
+            Some("AMETHYST"),
+            &params,
+            caster_id,
+            anchor_ent,
+        )
+        .expect("spawn_weapon_fx all_lightsaber_dynamic")
+    };
+    app.world_mut().flush();
+
+    // Advance past the 0.2s fade_in.
+    for _ in 0..20 {
+        step_app(&mut app, 1.0 / 60.0);
+    }
+
+    let (light_ent, initial_pos, initial_intensity, initial_color, initial_flags, initial_range) = {
+        let world = app.world_mut();
+        let mut q = world.query::<(
+            Entity,
+            &GlobalTransform,
+            &PointLight,
+            &viewer::swtor_lights::SwtorLocalLightSource,
+            &FxPointLight,
+        )>();
+        let (e, xf, _pl, sl, _) = q
+            .iter(world)
+            .next()
+            .expect("lightsaber_light spawned with SwtorLocalLightSource");
+        (
+            e,
+            xf.translation(),
+            sl.intensity,
+            sl.color,
+            sl.flags,
+            sl.range,
+        )
+    };
+    assert!(
+        initial_intensity > 0.5,
+        "lightsaber_light SwtorLocalLightSource intensity must ramp up via fade_in, got {initial_intensity}"
+    );
+    assert!(
+        initial_color[2] > initial_color[1],
+        "AMETHYST lightsaber_light must be purple/violet, got {initial_color:?}"
+    );
+    assert!(
+        (initial_flags & viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_CHARACTERS) != 0
+            && (initial_flags & viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_GRANNY) != 0,
+        "lightsaber_light must light characters and granny world meshes, flags={initial_flags:#x}"
+    );
+    assert!(
+        (initial_range - 0.75).abs() < 0.05,
+        "lightsaber_light range_m should be 0.75m (0.075 HE), got {initial_range}"
+    );
+
+    // Swing the weapon bone: light world position must track the anchor.
+    app.world_mut()
+        .entity_mut(anchor_ent)
+        .insert(Transform::from_translation(Vec3::new(-0.8, 1.4, 0.7)));
+    step_app(&mut app, 1.0 / 60.0);
+    let swung_pos = app
+        .world()
+        .get::<GlobalTransform>(light_ent)
+        .expect("light alive after swing")
+        .translation();
+    assert!(
+        swung_pos.distance(initial_pos) > 0.5,
+        "lightsaber_light must move with weapon bone during swings ({initial_pos:?} -> {swung_pos:?})"
+    );
+
+    // Sheathe the saber: FxStopNow fades out and despawns the light cleanly.
+    app.world_mut().entity_mut(fx_ent).insert(FxStopNow);
+    for _ in 0..25 {
+        step_app(&mut app, 1.0 / 60.0);
+    }
+    assert!(
+        app.world().get::<FxPointLight>(light_ent).is_none(),
+        "lightsaber_light must despawn cleanly after sheathing"
+    );
+
+    // Black-core crystal (`BLACK`) must also cast non-zero light.
+    let black_fx = {
+        let mut cmds = app.world_mut().commands();
+        spawn_weapon_fx(
+            &mut cmds,
+            &env.install,
+            ht,
+            "all_lightsaber_dynamic",
+            Some("BLACK"),
+            &params,
+            caster_id,
+            anchor_ent,
+        )
+        .expect("spawn_weapon_fx BLACK")
+    };
+    app.world_mut().flush();
+    for _ in 0..20 {
+        step_app(&mut app, 1.0 / 60.0);
+    }
+    {
+        let world = app.world_mut();
+        let mut q = world.query::<(&viewer::swtor_lights::SwtorLocalLightSource, &FxPointLight)>();
+        let (sl, _) = q.iter(world).next().expect("BLACK saber light alive");
+        let peak = sl.color[0].max(sl.color[1]).max(sl.color[2]);
+        assert!(
+            peak > 0.25 && sl.intensity > 0.5,
+            "BLACK crystal must cast non-zero light, color={:?} intensity={}",
+            sl.color,
+            sl.intensity
+        );
+    }
+    app.world_mut().entity_mut(black_fx).insert(FxStopNow);
+    for _ in 0..25 {
+        step_app(&mut app, 1.0 / 60.0);
+    }
+
+    // Distance cap: 12 active blade lights keep only the 10 nearest lit.
+    let mut anchors = Vec::new();
+    for i in 0..12 {
+        let id = EntityId(4200 + i as u32);
+        let b = spawn_actor(&mut app, id, Vec3::new(0.0, 0.0, -(i as f32) * 3.0));
+        let a = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+                GlobalTransform::default(),
+                Visibility::Visible,
+                ChildOf(b),
+            ))
+            .id();
+        anchors.push((id, a));
+    }
+    step_app(&mut app, 1.0 / 60.0);
+    for &(id, a) in &anchors {
+        let mut cmds = app.world_mut().commands();
+        spawn_weapon_fx(
+            &mut cmds,
+            &env.install,
+            ht,
+            "all_lightsaber_dynamic",
+            Some("AMETHYST"),
+            &params,
+            id,
+            a,
+        );
+    }
+    app.world_mut().flush();
+    for _ in 0..20 {
+        step_app(&mut app, 1.0 / 60.0);
+    }
+    {
+        let world = app.world_mut();
+        let mut q = world.query::<(&viewer::swtor_lights::SwtorLocalLightSource, &FxPointLight)>();
+        let mut lit_count = 0usize;
+        let mut total_count = 0usize;
+        for (sl, _) in q.iter(world) {
+            total_count += 1;
+            if sl.fade > 0.5 && sl.intensity > 0.5 {
+                lit_count += 1;
+            }
+        }
+        assert_eq!(total_count, 12, "all 12 blade lights spawned");
+        assert_eq!(
+            lit_count,
+            viewer_fx::fx::MAX_ACTIVE_FX_LIGHTS,
+            "only the {} nearest blade lights should cast light",
+            viewer_fx::fx::MAX_ACTIVE_FX_LIGHTS
+        );
+    }
+}

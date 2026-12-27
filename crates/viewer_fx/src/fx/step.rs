@@ -2,6 +2,33 @@ use bevy::prelude::*;
 
 use super::*;
 
+/// Maximum number of active FX lights (including lightsaber blade lights)
+/// allowed to cast light at once, keeping the nearest lights to the camera.
+pub const MAX_ACTIVE_FX_LIGHTS: usize = 10;
+
+struct PendingLightUpdate {
+    entity: Entity,
+    dist_sq: f32,
+    world_rot: Option<Quat>,
+    next_lumens: f32,
+    next_swtor_intensity: f32,
+    next_rgb: [f32; 3],
+    color: Color,
+}
+
+/// Returns the set of entities allowed to cast light this frame, keeping at most
+/// `max_active` nearest lights to the camera.
+fn select_nearest_fx_lights(
+    candidates: &mut Vec<(Entity, f32)>,
+    max_active: usize,
+) -> std::collections::HashSet<Entity> {
+    if candidates.len() > max_active {
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        candidates.truncate(max_active);
+    }
+    candidates.iter().map(|(e, _)| *e).collect()
+}
+
 /// Advances timed meshes, point lights and lightning beams.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn step_fx(
@@ -31,6 +58,8 @@ pub fn step_fx(
         &mut FxPointLight,
         Option<&mut PointLight>,
         Option<&mut SpotLight>,
+        Option<&mut viewer::swtor_lights::SwtorLocalLightSource>,
+        Option<&GlobalTransform>,
     )>,
     mut beams: Query<(Entity, &mut FxBeam)>,
     mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
@@ -208,7 +237,10 @@ pub fn step_fx(
         }
     }
 
-    for (entity, mut l, point, spot) in &mut lights {
+    let mut pending_lights: Vec<PendingLightUpdate> = Vec::new();
+    let mut active_candidates: Vec<(Entity, f32)> = Vec::new();
+
+    for (entity, mut l, _, _, _, gtf) in &mut lights {
         l.age += dt;
         if l.age < l.delay {
             continue;
@@ -252,27 +284,112 @@ pub fn step_fx(
             }
         }
         let curve_intensity = l.intensity_curve.sample_at(elapsed, l.duration).max(0.0);
+        let use_base = l.intensity_curve.keys.is_empty()
+            || (curve_intensity <= 1e-4 && l.fade_in.is_some() && l.base_swtor_intensity > 1e-4);
         let curve_lumens = crate::fx_eval::fx_light_lumens(curve_intensity);
-        let base_lumens = if l.intensity_curve.keys.is_empty() {
+        let base_lumens = if use_base {
             l.base_intensity
         } else {
             curve_lumens.max(0.0)
         };
+        let base_swtor = if use_base {
+            l.base_swtor_intensity
+        } else {
+            curve_intensity
+        };
         let mult = mult.clamp(0.0, 2.0);
-        let next_intensity = base_lumens * mult;
+        let next_lumens = base_lumens * mult;
+        let next_swtor_intensity = base_swtor * mult;
         let rgba = l.color_curve.sample_at(elapsed, l.duration);
+        let next_rgb = [rgba[0].max(0.0), rgba[1].max(0.0), rgba[2].max(0.0)];
         let color = Color::srgb(rgba[0], rgba[1], rgba[2]);
+        let (dist_sq, world_rot) = match (cam_pos, gtf) {
+            (Some(eye), Some(xf)) => (
+                xf.translation().distance_squared(eye),
+                Some(xf.to_scale_rotation_translation().1),
+            ),
+            (None, Some(xf)) => (0.0, Some(xf.to_scale_rotation_translation().1)),
+            _ => (0.0, None),
+        };
+        if next_swtor_intensity > 1e-4 {
+            active_candidates.push((entity, dist_sq));
+        }
+        pending_lights.push(PendingLightUpdate {
+            entity,
+            dist_sq,
+            world_rot,
+            next_lumens,
+            next_swtor_intensity,
+            next_rgb,
+            color,
+        });
+    }
+
+    let allowed = (active_candidates.len() > MAX_ACTIVE_FX_LIGHTS && cam_pos.is_some())
+        .then(|| select_nearest_fx_lights(&mut active_candidates, MAX_ACTIVE_FX_LIGHTS));
+
+    for upd in pending_lights {
+        let Ok((_, _, point, spot, swtor, _)) = lights.get_mut(upd.entity) else {
+            continue;
+        };
+        let is_allowed = allowed
+            .as_ref()
+            .is_none_or(|set| set.contains(&upd.entity) || upd.next_swtor_intensity <= 1e-4);
+        let _ = upd.dist_sq;
+        let next_lumens = if is_allowed { upd.next_lumens } else { 0.0 };
+        let next_swtor_intensity = if is_allowed {
+            upd.next_swtor_intensity
+        } else {
+            0.0
+        };
+        let next_fade = if next_swtor_intensity <= 1e-4 {
+            0.0
+        } else {
+            1.0
+        };
+
         if let Some(mut p) = point
-            && ((p.intensity - next_intensity).abs() > 1e-3 || p.color != color)
+            && ((p.intensity - next_lumens).abs() > 1e-3 || p.color != upd.color)
         {
-            p.intensity = next_intensity;
-            p.color = color;
+            p.intensity = next_lumens;
+            p.color = upd.color;
         }
         if let Some(mut s) = spot
-            && ((s.intensity - next_intensity).abs() > 1e-3 || s.color != color)
+            && ((s.intensity - next_lumens).abs() > 1e-3 || s.color != upd.color)
         {
-            s.intensity = next_intensity;
-            s.color = color;
+            s.intensity = next_lumens;
+            s.color = upd.color;
+        }
+        if let Some(mut sl) = swtor {
+            // `SpotLight` child carries a 180-degree Y rotation so Bevy's `-Z`
+            // shines along the parent FX node's `+Z`; undo that to get `+Z`.
+            let spot_basis = (sl.light_type == viewer::swtor_lights::SWTOR_LIGHT_TYPE_SPOT)
+                .then_some(upd.world_rot)
+                .flatten()
+                .map(|r| {
+                    viewer::swtor_lights::SwtorLocalLightSource::projection_basis(
+                        r * Quat::from_rotation_y(std::f32::consts::PI),
+                    )
+                });
+            let basis_changed = spot_basis.is_some_and(|(d, r, u)| {
+                sl.dir.distance_squared(d) > 1e-6
+                    || sl.proj_right.distance_squared(r) > 1e-6
+                    || sl.proj_up.distance_squared(u) > 1e-6
+            });
+            if (sl.intensity - next_swtor_intensity).abs() > 1e-3
+                || (sl.fade - next_fade).abs() > 1e-3
+                || sl.color != upd.next_rgb
+                || basis_changed
+            {
+                sl.intensity = next_swtor_intensity;
+                sl.fade = next_fade;
+                sl.color = upd.next_rgb;
+                if let Some((d, r, u)) = spot_basis {
+                    sl.dir = d;
+                    sl.proj_right = r;
+                    sl.proj_up = u;
+                }
+            }
         }
     }
 
@@ -289,10 +406,43 @@ pub fn step_fx(
             &mut node_transforms,
             &mut meshes,
             &mut ribbon,
-        ) && let Ok((_, _, Some(mut pl), _)) = lights.get_mut(light_ent)
-            && range_m > pl.range
+        ) && let Ok((_, _, point, _, swtor, _)) = lights.get_mut(light_ent)
         {
-            pl.range = range_m;
+            if let Some(mut pl) = point
+                && range_m > pl.range
+            {
+                pl.range = range_m;
+            }
+            if let Some(mut sl) = swtor
+                && range_m > sl.range
+            {
+                sl.range = range_m;
+                sl.half_extents = Vec3::splat(range_m);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_nearest_fx_lights_keeps_closest_entities() {
+        let mut world = World::new();
+        let mut candidates = Vec::new();
+        let mut entities = Vec::new();
+        for d in [15.0f32, 2.0, 9.0, 1.0, 25.0, 4.0] {
+            let e = world.spawn_empty().id();
+            entities.push((e, d));
+            candidates.push((e, d * d));
+        }
+        let kept = select_nearest_fx_lights(&mut candidates, 3);
+        assert_eq!(kept.len(), 3);
+        assert!(kept.contains(&entities[3].0)); // d=1.0
+        assert!(kept.contains(&entities[1].0)); // d=2.0
+        assert!(kept.contains(&entities[5].0)); // d=4.0
+        assert!(!kept.contains(&entities[0].0)); // d=15.0
+        assert!(!kept.contains(&entities[4].0)); // d=25.0
     }
 }

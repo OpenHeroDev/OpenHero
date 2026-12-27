@@ -48,6 +48,7 @@ pub struct FxPointLight {
     pub(super) delay: f32,
     pub(super) duration: f32,
     pub(super) base_intensity: f32,
+    pub(super) base_swtor_intensity: f32,
     pub(super) intensity_curve: Curve<f32>,
     pub(super) color_curve: Curve<[f32; 4]>,
     pub(super) fade_in: Option<Curve<f32>>,

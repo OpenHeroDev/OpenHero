@@ -101,9 +101,30 @@ pub fn gradient_to_particle_hues(curve: &Curve<[f32; 4]>) -> [[f32; 4]; 4] {
 }
 
 /// Samples a representative RGB light color from a hue gradient.
+///
+/// Standard crystal gradients have their colored aura around `t = 0.5`.
+/// Black-core and black-outline crystals place `[0, 0, 0]` near the middle of
+/// the curve, so when `t = 0.5` is dark (`max < 0.25`) we pick the brightest
+/// sample along the gradient instead of casting zero light.
 pub fn gradient_light_rgb(curve: &Curve<[f32; 4]>) -> [f32; 3] {
-    let c = curve.sample(0.5);
-    [c[0], c[1], c[2]]
+    let mid = curve.sample(0.5);
+    let mid_rgb = [mid[0].max(0.0), mid[1].max(0.0), mid[2].max(0.0)];
+    let mid_peak = mid_rgb[0].max(mid_rgb[1]).max(mid_rgb[2]);
+    if mid_peak >= 0.25 {
+        return mid_rgb;
+    }
+    let mut best = mid_rgb;
+    let mut best_peak = mid_peak;
+    for t in [0.05, 0.15, 0.25, 0.35, 0.65, 0.75, 0.85, 0.95] {
+        let s = curve.sample(t);
+        let rgb = [s[0].max(0.0), s[1].max(0.0), s[2].max(0.0)];
+        let peak = rgb[0].max(rgb[1]).max(rgb[2]);
+        if peak > best_peak {
+            best_peak = peak;
+            best = rgb;
+        }
+    }
+    best
 }
 
 fn tag_text<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
