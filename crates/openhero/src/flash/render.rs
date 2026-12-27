@@ -917,6 +917,7 @@ impl Overlay {
             frame_size: size,
             wardrobe_open: false,
             wardrobe_typing: false,
+            addon_typing: false,
             last_options: None,
             last_options_hash: None,
             last_dialog: flash_hud::dialog::DialogState::default(),

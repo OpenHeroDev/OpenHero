@@ -11,6 +11,7 @@
 //! over each other. Conversations, menus and the area picker stay the
 //! viewer's own.
 
+mod addon_manager_ui;
 mod alignment;
 pub(crate) mod built_saber;
 mod char_stats;
@@ -53,7 +54,7 @@ pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
 mod wardrobe_ui;
-mod worn_look;
+pub(crate) mod worn_look;
 
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
@@ -769,6 +770,8 @@ pub(crate) struct Overlay {
     pub(crate) wardrobe_open: bool,
     /// Whether one of the wardrobe's text boxes has the keys.
     pub(super) wardrobe_typing: bool,
+    /// Whether the Addon Manager's filter box has keyboard focus.
+    pub(super) addon_typing: bool,
     /// Last OpenHero options snapshot pushed to `HudThread`.
     pub(super) last_options: Option<flash_hud::OpenHeroOptions>,
     /// Zero-alloc fingerprint of `build_options` inputs.
@@ -964,9 +967,13 @@ impl Overlay {
             || self.death_window_open
     }
 
-    /// Whether a text field of the HUD or the wardrobe takes the keys.
+    /// Whether a text field of the HUD, the wardrobe, or the Addon Manager takes the keys.
     pub(crate) fn typing(&self) -> bool {
-        self.wardrobe_typing || self.sheet_typing || self.panel_typing || self.thread.text_focused()
+        self.wardrobe_typing
+            || self.addon_typing
+            || self.sheet_typing
+            || self.panel_typing
+            || self.thread.text_focused()
     }
 
     /// Open or close a HUD panel once its data has been sent, so the window's
@@ -1058,6 +1065,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<outfitter::Outfits>()
             .init_resource::<wardrobe::Collection>()
             .init_resource::<wardrobe_ui::WardrobeState>()
+            .init_resource::<addon_manager_ui::AddonManagerUiState>()
             .init_resource::<saber_bench::SaberBench>()
             .init_resource::<sheet_ui::SheetState>()
             .init_resource::<game_windows::WindowsState>()
@@ -1122,6 +1130,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     wardrobe::drive,
                     wardrobe_ui::update,
+                    addon_manager_ui::update,
                     saber_bench::update,
                     sheet_ui::update,
                     game_windows::update,

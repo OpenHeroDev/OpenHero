@@ -8,10 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use flash_hud::Value;
-use flash_hud::custom_menu::{
-    ButtonSkin, CustomMenuEvent, CustomMenuEventKind, CustomMenuState, DividerStyle, ListRow,
-    MenuAnchor, MenuPatch, MenuSpec, Rect, WidgetSpec, WindowChrome,
-};
+use flash_hud::custom_menu::{CustomMenuEventKind, CustomMenuState, MenuAnchor, MenuSpec};
 use flash_hud::mod_script_api::{ModUiBridge, UiHostCommand};
 use flash_hud::options::{
     CustomOptionDef, CustomOptionPage, OptionControlKind, OptionPageProvider,
@@ -29,12 +26,19 @@ pub(crate) const LOAD_GAME_ID: &str = "openhero_load_game";
 pub(crate) const TRAVEL_ID: &str = "openhero_travel";
 pub(crate) const SPAWNER_ID: &str = "openhero_spawner";
 
+pub(crate) const MOD_MANAGER_SIZE: [f32; 2] = [820.0, 600.0];
 pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [640.0, 560.0];
 pub(crate) const TRAVEL_MENU_SIZE: [f32; 2] = [860.0, 620.0];
 pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 
 pub(crate) fn docked_shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
     match id {
+        MOD_MANAGER_ID => Some(modern_window_shell_spec_at(
+            MOD_MANAGER_ID,
+            "MOD MANAGER",
+            MOD_MANAGER_SIZE,
+            saved_position,
+        )),
         WARDROBE_ID => Some(wardrobe_shell_spec(saved_position)),
         super::saber_bench::ID => Some(super::saber_bench::shell_spec(saved_position)),
         super::sheet_ui::CHARACTER_ID | super::sheet_ui::INVENTORY_ID => {
@@ -164,287 +168,6 @@ impl OptionPageProvider for ModOptionsProvider {
     }
 }
 
-/// One mod entry displayed in the Mod Manager list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ModEntry {
-    pub id: String,
-    pub name: String,
-    pub author: String,
-    pub profile: String,
-    pub is_sim_mod: bool,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum MenuEventOutcome {
-    None,
-    Patches(Vec<MenuPatch>),
-    Close,
-    Moved([f32; 2]),
-}
-
-/// State backing the `openhero_mod_manager` custom menu.
-#[derive(Clone, Debug)]
-pub(crate) struct ModManagerState {
-    pub profiles: Vec<String>,
-    pub selected_profile: usize,
-    pub search_query: String,
-    pub sim_only: bool,
-    pub mods: Vec<ModEntry>,
-    pub saved_position: Option<[f32; 2]>,
-    pub apply_count: u32,
-}
-
-impl Default for ModManagerState {
-    fn default() -> Self {
-        Self {
-            profiles: vec![
-                "All Profiles".to_string(),
-                "Combat Sim".to_string(),
-                "Cosmetic".to_string(),
-            ],
-            selected_profile: 0,
-            search_query: String::new(),
-            sim_only: false,
-            mods: vec![
-                ModEntry {
-                    id: "mod_wardrobe_plus".to_string(),
-                    name: "Wardrobe Quick-Preview".to_string(),
-                    author: "OpenHero".to_string(),
-                    profile: "Cosmetic".to_string(),
-                    is_sim_mod: false,
-                    enabled: true,
-                },
-                ModEntry {
-                    id: "mod_combat_parse".to_string(),
-                    name: "Combat Log DPS Meter".to_string(),
-                    author: "OpenHero".to_string(),
-                    profile: "Combat Sim".to_string(),
-                    is_sim_mod: true,
-                    enabled: true,
-                },
-                ModEntry {
-                    id: "mod_talent_presets".to_string(),
-                    name: "Discipline Loadout Presets".to_string(),
-                    author: "OpenHero".to_string(),
-                    profile: "Combat Sim".to_string(),
-                    is_sim_mod: true,
-                    enabled: false,
-                },
-                ModEntry {
-                    id: "mod_cinematic_cam".to_string(),
-                    name: "Conversation Camera Tweaks".to_string(),
-                    author: "Community".to_string(),
-                    profile: "Cosmetic".to_string(),
-                    is_sim_mod: false,
-                    enabled: true,
-                },
-            ],
-            saved_position: None,
-            apply_count: 0,
-        }
-    }
-}
-
-impl ModManagerState {
-    pub(crate) fn filtered_rows(&self) -> Vec<ListRow> {
-        let query = self.search_query.trim().to_ascii_lowercase();
-        let active_profile = self
-            .profiles
-            .get(self.selected_profile)
-            .map(String::as_str)
-            .unwrap_or("All Profiles");
-        self.mods
-            .iter()
-            .filter(|m| {
-                if self.sim_only && !m.is_sim_mod {
-                    return false;
-                }
-                if active_profile != "All Profiles" && m.profile != active_profile {
-                    return false;
-                }
-                if !query.is_empty()
-                    && !m.name.to_ascii_lowercase().contains(&query)
-                    && !m.id.to_ascii_lowercase().contains(&query)
-                    && !m.author.to_ascii_lowercase().contains(&query)
-                {
-                    return false;
-                }
-                true
-            })
-            .map(|m| ListRow {
-                id: m.id.clone(),
-                label: if m.enabled {
-                    format!("[ON] {}", m.name)
-                } else {
-                    format!("[OFF] {}", m.name)
-                },
-                sublabel: format!(
-                    "{} • {}{}",
-                    m.author,
-                    m.profile,
-                    if m.is_sim_mod { " • Sim" } else { "" }
-                ),
-                icon: String::new(),
-                // `ListRow.enabled` maps to `MovieClip.enabled` via
-                // `Button.prototype.setData`, so every row must remain
-                // interactive (`true`) even when the mod itself is `[OFF]`.
-                // The mod's active state is carried by `checked` and `label`.
-                enabled: true,
-                checked: m.enabled,
-            })
-            .collect()
-    }
-
-    pub(crate) fn spec(&self) -> MenuSpec {
-        let anchor = match self.saved_position {
-            Some([x, y]) => MenuAnchor::top_left(x, y),
-            None => MenuAnchor::centered(0.0, 0.0),
-        };
-        MenuSpec {
-            id: MOD_MANAGER_ID.to_string(),
-            title: "MOD MANAGER".to_string(),
-            chrome: WindowChrome::ModernSmallWindow,
-            size: [680.0, 520.0],
-            anchor,
-            draggable: true,
-            modal: false,
-            close_on_escape: true,
-            cache_static_chrome: true,
-            children: vec![
-                WidgetSpec::Dropdown {
-                    id: "profile_select".to_string(),
-                    rect: Rect::new(24.0, 92.0, 224.0, 28.0),
-                    items: self.profiles.clone(),
-                    selected: self.selected_profile,
-                },
-                WidgetSpec::SearchBar {
-                    id: "mod_search".to_string(),
-                    rect: Rect::new(260.0, 92.0, 220.0, 28.0),
-                    query: self.search_query.clone(),
-                },
-                WidgetSpec::Checkbox {
-                    id: "only_sim_mods".to_string(),
-                    rect: Rect::new(492.0, 92.0, 164.0, 28.0),
-                    label: "Sim mods only".to_string(),
-                    checked: self.sim_only,
-                },
-                WidgetSpec::Divider {
-                    id: "top_rule".to_string(),
-                    rect: Rect::new(20.0, 128.0, 640.0, 4.0),
-                    style: DividerStyle::FadeBoth,
-                },
-                WidgetSpec::ScrollingList {
-                    id: "mod_list".to_string(),
-                    rect: Rect::new(24.0, 140.0, 632.0, 312.0),
-                    rows: self.filtered_rows(),
-                    item_renderer: "OldListItemRenderer".to_string(),
-                },
-                WidgetSpec::Button {
-                    id: "btn_apply".to_string(),
-                    rect: Rect::new(416.0, 466.0, 112.0, 32.0),
-                    label: "APPLY".to_string(),
-                    skin: ButtonSkin::NotchedPrimary,
-                    sound: Some("play_gui_interface_buttonclick".to_string()),
-                },
-                WidgetSpec::Button {
-                    id: "btn_close".to_string(),
-                    rect: Rect::new(540.0, 466.0, 112.0, 32.0),
-                    label: "CLOSE".to_string(),
-                    skin: ButtonSkin::NotchedDefault,
-                    sound: Some("play_gui_interface_buttonclick".to_string()),
-                },
-            ],
-        }
-    }
-
-    pub(crate) fn handle_event(&mut self, ev: &CustomMenuEvent) -> MenuEventOutcome {
-        if ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close" {
-            return MenuEventOutcome::Close;
-        }
-        if ev.kind == CustomMenuEventKind::Moved {
-            if let Some(pos) = parse_moved_payload(&ev.payload) {
-                self.saved_position = Some(pos);
-                return MenuEventOutcome::Moved(pos);
-            }
-            return MenuEventOutcome::None;
-        }
-        match ev.widget_id.as_str() {
-            "mod_search" => {
-                if let Value::String(ref q) = ev.payload {
-                    self.search_query = q.clone();
-                }
-                MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                    widget_id: "mod_list".to_string(),
-                    rows: self.filtered_rows(),
-                }])
-            }
-            "only_sim_mods" => {
-                self.sim_only = match ev.payload {
-                    Value::Bool(b) => b,
-                    Value::Number(n) => n != 0.0,
-                    _ => !self.sim_only,
-                };
-                MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                    widget_id: "mod_list".to_string(),
-                    rows: self.filtered_rows(),
-                }])
-            }
-            "profile_select" => {
-                if let Some(idx) = parse_selected_index(&ev.payload, &self.profiles) {
-                    self.selected_profile = idx;
-                }
-                MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                    widget_id: "mod_list".to_string(),
-                    rows: self.filtered_rows(),
-                }])
-            }
-            "mod_list" => {
-                let target_id = match &ev.payload {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Number(n) if *n >= 0.0 => {
-                        self.filtered_rows().get(*n as usize).map(|r| r.id.clone())
-                    }
-                    Value::Object(map) => map
-                        .get("id")
-                        .and_then(|v| match v {
-                            Value::String(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .or_else(|| {
-                            map.get("index").and_then(|v| match v {
-                                Value::Number(n) if *n >= 0.0 => {
-                                    self.filtered_rows().get(*n as usize).map(|r| r.id.clone())
-                                }
-                                _ => None,
-                            })
-                        }),
-                    _ => None,
-                };
-                if let Some(id) = target_id
-                    && let Some(entry) = self.mods.iter_mut().find(|m| m.id == id)
-                {
-                    entry.enabled = !entry.enabled;
-                    return MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                        widget_id: "mod_list".to_string(),
-                        rows: self.filtered_rows(),
-                    }]);
-                }
-                MenuEventOutcome::None
-            }
-            "btn_apply" => {
-                self.apply_count += 1;
-                MenuEventOutcome::Patches(vec![MenuPatch::SetRows {
-                    widget_id: "mod_list".to_string(),
-                    rows: self.filtered_rows(),
-                }])
-            }
-            "btn_close" => MenuEventOutcome::Close,
-            _ => MenuEventOutcome::None,
-        }
-    }
-}
-
 pub(crate) fn parse_moved_payload(payload: &Value) -> Option<[f32; 2]> {
     match payload {
         Value::Object(map) => {
@@ -473,28 +196,17 @@ pub(crate) fn parse_moved_payload(payload: &Value) -> Option<[f32; 2]> {
     }
 }
 
-fn parse_selected_index(payload: &Value, items: &[String]) -> Option<usize> {
-    match payload {
-        Value::Number(n) if n.is_finite() && *n >= 0.0 => {
-            let idx = *n as usize;
-            (idx < items.len()).then_some(idx)
-        }
-        Value::String(s) => items.iter().position(|item| item == s),
-        _ => None,
-    }
-}
-
 /// Bevy resource holding production custom menu states, the mod UI script
 /// bridge, and one-time initialization flags.
 #[derive(Resource, Default)]
 pub(crate) struct CustomMenusState {
     pub initialized: bool,
-    pub mod_manager: ModManagerState,
     pub docked_positions: BTreeMap<String, [f32; 2]>,
     pub mod_bridge: ModUiBridge,
 }
 
-const BUILTIN_DOCKED_IDS: [&str; 11] = [
+const BUILTIN_DOCKED_IDS: [&str; 12] = [
+    MOD_MANAGER_ID,
     WARDROBE_ID,
     super::saber_bench::ID,
     super::sheet_ui::CHARACTER_ID,
@@ -509,7 +221,7 @@ const BUILTIN_DOCKED_IDS: [&str; 11] = [
 ];
 
 pub(crate) fn is_builtin_custom_menu(id: &str) -> bool {
-    id == MOD_MANAGER_ID || BUILTIN_DOCKED_IDS.contains(&id)
+    BUILTIN_DOCKED_IDS.contains(&id)
 }
 
 /// Registers the built-in custom menus that are not registered yet.
@@ -518,12 +230,6 @@ pub(super) fn register_builtins(o: &mut Overlay) {
 }
 
 fn ensure_registered(o: &mut Overlay, state: Option<&CustomMenusState>) {
-    if o.windows.custom_spec(MOD_MANAGER_ID).is_none() {
-        let spec = state
-            .map(|s| s.mod_manager.spec())
-            .unwrap_or_else(|| ModManagerState::default().spec());
-        o.windows.register_custom_menu(spec, true);
-    }
     for id in BUILTIN_DOCKED_IDS {
         if o.windows.custom_spec(id).is_none() {
             let pos = state.and_then(|s| s.docked_positions.get(id).copied());
@@ -615,32 +321,6 @@ pub(super) fn sync_and_drain(mut overlay: ResMut<Overlay>, mut state: ResMut<Cus
             }
             continue;
         }
-        if ev.menu_id == MOD_MANAGER_ID {
-            let outcome = state.mod_manager.handle_event(&ev);
-            if let Some(spec) = o.windows.custom_spec_mut(MOD_MANAGER_ID) {
-                *spec = state.mod_manager.spec();
-            }
-            match outcome {
-                MenuEventOutcome::None => {}
-                MenuEventOutcome::Patches(patches) => {
-                    if o.windows.is_open(&ev.menu_id) {
-                        o.windows.set_focused(&ev.menu_id, true);
-                        o.thread.patch_custom_menu(&ev.menu_id, patches);
-                    }
-                }
-                MenuEventOutcome::Close => {
-                    o.thread.set_custom_menu_visible(&ev.menu_id, false);
-                    o.windows
-                        .set_custom_state(&ev.menu_id, CustomMenuState::Hidden);
-                }
-                MenuEventOutcome::Moved(_) => {
-                    if o.windows.is_open(&ev.menu_id) {
-                        o.windows.set_focused(&ev.menu_id, true);
-                    }
-                }
-            }
-            continue;
-        }
 
         // Generic handling for non-builtin (mod-registered) custom menus.
         let is_close = ev.kind == CustomMenuEventKind::Close || ev.widget_id == "chrome_close";
@@ -674,7 +354,7 @@ mod tests {
     #[test]
     fn ordered_escape_stack_closes_topmost_only() {
         let mut reg = WindowRegistry::default();
-        reg.register_custom_menu(ModManagerState::default().spec(), true);
+        reg.register_custom_menu(docked_shell_spec(MOD_MANAGER_ID, None).unwrap(), true);
         reg.register_custom_menu(wardrobe_shell_spec(None), true);
 
         // Open inventory (shipped), then Mod Manager, then Wardrobe.
@@ -742,7 +422,7 @@ mod tests {
     #[test]
     fn non_escapable_modal_custom_menu_blocks_escape() {
         let mut reg = WindowRegistry::default();
-        let mut spec = ModManagerState::default().spec();
+        let mut spec = docked_shell_spec(MOD_MANAGER_ID, None).unwrap();
         spec.id = "blocking_modal".to_string();
         spec.modal = true;
         spec.close_on_escape = false;
@@ -755,133 +435,14 @@ mod tests {
     }
 
     #[test]
-    fn mod_manager_search_checkbox_profile_and_move_events() {
-        let mut state = ModManagerState::default();
-        let all_count = state.filtered_rows().len();
-        assert_eq!(all_count, 4);
-
-        // Search filtering emits SetRows with matching entries.
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "mod_search".to_string(),
-            kind: CustomMenuEventKind::Change,
-            payload: Value::String("wardrobe".to_string()),
-        });
-        let MenuEventOutcome::Patches(patches) = outcome else {
-            panic!("expected patches");
-        };
-        assert!(matches!(
-            &patches[0],
-            MenuPatch::SetRows { widget_id, rows } if widget_id == "mod_list" && rows.len() == 1
-        ));
-
-        // Clear search and enable sim-only checkbox.
-        state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "mod_search".to_string(),
-            kind: CustomMenuEventKind::Change,
-            payload: Value::String(String::new()),
-        });
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "only_sim_mods".to_string(),
-            kind: CustomMenuEventKind::Change,
-            payload: Value::Bool(true),
-        });
-        let MenuEventOutcome::Patches(patches) = outcome else {
-            panic!("expected patches");
-        };
-        let MenuPatch::SetRows { rows, .. } = &patches[0] else {
-            panic!("expected SetRows");
-        };
-        assert_eq!(rows.len(), 2);
-
-        // Profile selection filters further.
-        state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "only_sim_mods".to_string(),
-            kind: CustomMenuEventKind::Change,
-            payload: Value::Bool(false),
-        });
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "profile_select".to_string(),
-            kind: CustomMenuEventKind::Change,
-            payload: Value::String("Cosmetic".to_string()),
-        });
-        let MenuEventOutcome::Patches(patches) = outcome else {
-            panic!("expected patches");
-        };
-        let MenuPatch::SetRows { rows, .. } = &patches[0] else {
-            panic!("expected SetRows");
-        };
-        assert_eq!(rows.len(), 2);
-
-        // Moved(x, y) persists position into spec().
-        let mut obj = std::collections::BTreeMap::new();
-        obj.insert("x".to_string(), Value::Number(120.0));
-        obj.insert("y".to_string(), Value::Number(85.0));
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "chrome".to_string(),
-            kind: CustomMenuEventKind::Moved,
-            payload: Value::Object(obj),
-        });
-        assert_eq!(outcome, MenuEventOutcome::Moved([120.0, 85.0]));
-        assert_eq!(state.spec().anchor, MenuAnchor::top_left(120.0, 85.0));
-
-        // Close button emits Close.
-        let outcome = state.handle_event(&CustomMenuEvent {
-            menu_id: MOD_MANAGER_ID.to_string(),
-            widget_id: "btn_close".to_string(),
-            kind: CustomMenuEventKind::Click,
-            payload: Value::Null,
-        });
-        assert_eq!(outcome, MenuEventOutcome::Close);
-    }
-
-    #[test]
-    fn mod_manager_toggles_mod_off_on_off_on_and_keeps_rows_clickable() {
-        let mut state = ModManagerState::default();
-        let initial_rows = state.filtered_rows();
-        assert_eq!(initial_rows.len(), 4);
+    fn mod_manager_shell_spec_validates() {
+        let spec = docked_shell_spec(MOD_MANAGER_ID, None).unwrap();
+        assert_eq!(spec.id, MOD_MANAGER_ID);
+        assert!(spec.children.is_empty());
         assert!(
-            initial_rows.iter().all(|r| r.enabled),
-            "every Mod Manager row must have ListRow.enabled = true so [OFF] rows remain clickable"
+            spec.validate().is_ok(),
+            "mod manager shell spec must validate cleanly"
         );
-        // Index 2 (`mod_talent_presets`) starts disabled (`[OFF]`).
-        assert_eq!(initial_rows[2].id, "mod_talent_presets");
-        assert!(initial_rows[2].label.starts_with("[OFF] "));
-        assert!(!initial_rows[2].checked);
-
-        // Toggle OFF -> ON -> OFF -> ON on every click.
-        let expected_states = [
-            (true, "[ON] Discipline Loadout Presets"),
-            (false, "[OFF] Discipline Loadout Presets"),
-            (true, "[ON] Discipline Loadout Presets"),
-            (false, "[OFF] Discipline Loadout Presets"),
-        ];
-        for (expected_on, expected_label) in expected_states {
-            let outcome = state.handle_event(&CustomMenuEvent {
-                menu_id: MOD_MANAGER_ID.to_string(),
-                widget_id: "mod_list".to_string(),
-                kind: CustomMenuEventKind::RowSelect,
-                payload: Value::Number(2.0),
-            });
-            let MenuEventOutcome::Patches(patches) = outcome else {
-                panic!("expected SetRows patch on mod toggle");
-            };
-            let MenuPatch::SetRows { widget_id, rows } = &patches[0] else {
-                panic!("expected MenuPatch::SetRows");
-            };
-            assert_eq!(widget_id, "mod_list");
-            assert!(
-                rows.iter().all(|r| r.enabled),
-                "all rows must stay clickable (enabled = true) after toggling"
-            );
-            assert_eq!(rows[2].label, expected_label);
-            assert_eq!(rows[2].checked, expected_on);
-        }
     }
 
     #[test]
@@ -908,7 +469,7 @@ mod tests {
     #[test]
     fn set_focused_on_closed_custom_menu_is_ignored() {
         let mut reg = WindowRegistry::default();
-        reg.register_custom_menu(ModManagerState::default().spec(), true);
+        reg.register_custom_menu(docked_shell_spec(MOD_MANAGER_ID, None).unwrap(), true);
         reg.set_custom_state(MOD_MANAGER_ID, CustomMenuState::Mounted);
         reg.set_custom_state(MOD_MANAGER_ID, CustomMenuState::Hidden);
         assert!(!reg.any_custom_open_or_focused());

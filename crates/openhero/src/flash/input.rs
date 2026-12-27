@@ -302,6 +302,7 @@ pub(super) fn pointer(
     let ny = (y / f64::from(o.size.1.max(1))) as f32;
     let in_modern_dock = !modal_open
         && [
+            super::custom_menus::MOD_MANAGER_ID,
             super::wardrobe_ui::WARDROBE_ID,
             super::saber_bench::ID,
             super::custom_menus::SAVE_GAME_ID,
@@ -653,6 +654,7 @@ pub(super) fn forward_keyboard(
 ) {
     if !overlay.shown
         || overlay.wardrobe_typing
+        || overlay.addon_typing
         || game.creating
         || game.menu.open
         || picker.is_some()
