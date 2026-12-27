@@ -204,6 +204,8 @@ mod alloc_probe;
 #[cfg(feature = "flash_hud")]
 mod ccs;
 #[cfg(feature = "flash_hud")]
+mod ccs_ui;
+#[cfg(feature = "flash_hud")]
 mod charselect;
 mod companions;
 mod config;
@@ -1017,17 +1019,25 @@ fn main() {
                 .chain()
                 .in_set(Stage::Hud),
         )
+        .init_resource::<ccs_ui::CcsUiState>()
+        .init_resource::<ccs_ui::CcsIconCache>()
         .add_systems(
             Update,
-            (ccs::open, ccs::typing, ccs::act, ccs::script)
+            (
+                ccs::open,
+                ccs::act,
+                ccs_ui::handle_input,
+                ccs_ui::sync_ui,
+                ccs_ui::update_customize,
+                ccs_ui::update_sliders,
+                ccs::script,
+            )
                 .chain()
                 .in_set(Stage::Hud),
         )
         .add_systems(Update, ccs::film.before(sync))
-        .add_systems(Update, ccs::wheel)
         .add_systems(Update, ccs::preview.before(sync))
         .add_systems(Update, ccs::crawl)
-        .add_systems(Update, ccs::scene_tint)
         .init_resource::<taxi::Taxis>()
         .init_resource::<travel::QuickTravel>()
         .init_resource::<save_menu::SaveMenuState>()

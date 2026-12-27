@@ -1,12 +1,12 @@
-//! SWTOR's own character creator: the game's `bwaui_character_create`
-//! movie (Game Mode, Allegiance, Origin and style, then Customize and a
-//! name) over the creator's preview, as Create on character select opens it.
+//! SWTOR's character creator backend: data providers from the `.tor` install,
+//! the 4-step `CcsStep` state machine (`GameMode`, `Allegiance`, `Origin`,
+//! `Customize`), stage camera glides (`film`), style animation/FX previews
+//! (`preview`), voice samples (`voice_sample`), and opening crawls (`crawl`).
 //!
-//! The movie asks the game for what to offer and tells it what was picked.
-//! Its questions are answered on the HUD's own thread as it asks them
-//! ([`flash_hud::set_answerer`]), because it asks again straight after a
-//! pick, in the same frame: the styles after a class, the sliders after a
-//! species. What it offers is read from the install:
+//! Driven by the pure Bevy UI in `crate::ccs_ui` via [`push_action`] and
+//! [`snapshot`].
+//!
+//! What it offers is read from the install:
 //!
 //! - the game modes and the origins' lines and descriptions from the
 //!   creator's string table (`str/gui/charactercreate`), the origins' and
@@ -17,44 +17,46 @@
 //!   `str/gui/disciplines`);
 //! - each origin's species, their order and pictures from
 //!   `chrBackgroundTablePrototype`;
-//! - the sliders from the creator model's parts (`swtor_world::creator`).
+//! - the sliders from the creator model's parts (`swtor_world::creator`)
+//!   and `pcs.*` slider records (`swtor_world::pcs::Sliders`).
 //!
 //! The preview, its outfit and the saved look are the creator screen's
-//! ([`crate::creator`]); this module drives its model from the movie and
-//! frames it per page. Play saves the look, adds the character to
+//! ([`crate::creator`]); this module drives its model from [`CcsAction`]
+//! and frames it per page. Play saves the look, adds the character to
 //! character select's list under the name typed, and starts them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use bevy::prelude::*;
-use flash_hud::Value;
 use swtor_world::creator::{PARTS, Part, SPECIES, View};
 use swtor_world::pcs::{Draft, Sliders};
 
-use crate::flash::Overlay;
-use crate::{Game, MainCamera, creator};
+use crate::{Game, creator};
 use swtor_world::cutscene::{ActorPose, CameraShot, WorldStage};
 
-/// The movie's pages (`CharacterCreateDataProvider.CCSSTATE_*`).
-const GAME_MODE: u32 = 1;
-const ALLEGIANCE: u32 = 2;
-const ORIGIN: u32 = 3;
-const CUSTOMIZE: u32 = 4;
+/// The creator's four steps (`CharacterCreateDataProvider.CCSSTATE_*`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CcsStep {
+    GameMode = 1,
+    Allegiance = 2,
+    Origin = 3,
+    Customize = 4,
+}
 
 /// The genders (`CHR_GENDER_*`).
-const MALE: u32 = 1;
-const FEMALE: u32 = 2;
+pub(crate) const MALE: u32 = 1;
+pub(crate) const FEMALE: u32 = 2;
 
 /// The factions (`GUI_FACTION_*`).
-const REPUBLIC: u32 = 2;
-const EMPIRE: u32 = 3;
+pub(crate) const REPUBLIC: u32 = 2;
+pub(crate) const EMPIRE: u32 = 3;
 
 /// The game modes (`GAMEMODE_*`): the full campaign and the two Venture
 /// difficulties. The Boosted Start is 80, and needs a token only SWTOR's
 /// store sells.
-const CAMPAIGN: u32 = 1;
+pub(crate) const CAMPAIGN: u32 = 1;
 #[allow(dead_code)]
 const CLASSIC: u32 = 2;
 #[allow(dead_code)]
@@ -73,6 +75,14 @@ pub(crate) fn active() -> bool {
 /// they last showed and sent, and start again when it changes.
 static SESSION: AtomicU32 = AtomicU32::new(0);
 
+/// Monotonically incremented whenever any observable field of [`CcsSnapshot`]
+/// changes, so `ccs_ui` only rebuilds or refreshes when needed.
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn bump_revision() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Whether the creator opened again since `seen` (which is brought up to
 /// date): the caller forgets what it kept.
 fn new_session(seen: &mut u32) -> bool {
@@ -82,14 +92,14 @@ fn new_session(seen: &mut u32) -> bool {
     changed
 }
 
-/// Opens SWTOR's creator in this run, from nothing: no picks, no crawl
-/// waiting. The caller loads the front end and starts the creator's movie.
+/// Opens the character creator in this run, from nothing: no picks, no crawl
+/// waiting. The caller loads the front end.
 pub(crate) fn activate() {
     if let Ok(mut p) = PICKS.lock() {
         *p = None;
     }
-    if let Ok(mut i) = INBOX.lock() {
-        i.clear();
+    if let Ok(mut a) = ACTIONS.lock() {
+        a.clear();
     }
     if let Ok(mut c) = CRAWL.lock() {
         *c = None;
@@ -98,23 +108,22 @@ pub(crate) fn activate() {
     ZOOM.store(false, Ordering::Relaxed);
     TURN.store_f32(0.0);
     SESSION.fetch_add(1, Ordering::Relaxed);
+    bump_revision();
     ACTIVE.store(true, Ordering::Relaxed);
     // The install is read off the main thread while the area loads.
     std::thread::spawn(|| {
         data();
     });
-    flash_hud::set_answerer(answer);
 }
 
-/// Leaves the creator: its screen closes and the movie's calls are no
-/// longer answered here.
+/// Leaves the creator: its screen closes and pending actions are cleared.
 pub(crate) fn deactivate(world: &mut World) {
     ACTIVE.store(false, Ordering::Relaxed);
     CRAWLING.store(false, Ordering::Relaxed);
-    if let Ok(mut i) = INBOX.lock() {
-        i.clear();
+    if let Ok(mut a) = ACTIONS.lock() {
+        a.clear();
     }
-    flash_hud::clear_answerer();
+    bump_revision();
     world.remove_resource::<creator::CreatorRequest>();
     world.remove_resource::<creator::CreatorScreen>();
     if let Some(mut game) = world.get_resource_mut::<Game>() {
@@ -336,10 +345,12 @@ fn style_id(i: usize) -> u32 {
     i as u32 + 101
 }
 
+#[cfg(test)]
 fn origin_by_id(id: u32) -> Option<usize> {
     (id as usize).checked_sub(1).filter(|i| *i < ORIGINS.len())
 }
 
+#[cfg(test)]
 fn style_by_id(id: u32) -> Option<usize> {
     (id as usize).checked_sub(101).filter(|i| *i < STYLES.len())
 }
@@ -742,6 +753,31 @@ fn pcs_sliders(id: u64) -> Option<Sliders> {
         if name.ends_with(".female.nautolan") {
             add_npc_heads(install, &mut sliders, "nautolan");
         }
+        let female = name.contains(".female.");
+        let need_complexions = name.contains("zabrak");
+        let need_beards =
+            name.contains(".male.") && (name.contains("zabrak") || name.contains("mirialan"));
+        let need_miraluka_beards = name.contains(".male.") && name.contains("miraluka");
+        if (need_complexions || need_beards || need_miraluka_beards)
+            && let Some(human_id) = data()
+                .backgrounds
+                .get("jedi_knight")
+                .and_then(|list| list.iter().find(|b| b.species == "human"))
+                .map(|b| b.pcs[usize::from(female)])
+                .filter(|&hid| hid != 0)
+            && let Ok((_, human_fields)) = catalog.fields_and_name_by_id(install, human_id)
+        {
+            let human = Sliders::read(&human_fields);
+            if need_complexions {
+                append_human_pcs_slot(&mut sliders, &human, "complexion");
+            }
+            if need_beards {
+                append_human_pcs_slot(&mut sliders, &human, "facehair");
+            }
+            if need_miraluka_beards {
+                append_miraluka_beard_slot(&mut sliders, &human);
+            }
+        }
         sliders
     };
     if sliders.bodies.is_empty() {
@@ -752,6 +788,98 @@ fn pcs_sliders(id: u64) -> Option<Sliders> {
         .get_or_insert_with(HashMap::new)
         .insert(id, sliders.clone());
     Some(sliders)
+}
+
+/// Appends all deduplicated options of `slot` from `human` onto `sliders`,
+/// preserving existing retail indices and copying the localized slider name
+/// if `sliders` does not already define one.
+fn append_human_pcs_slot(sliders: &mut Sliders, human: &Sliders, slot: &str) {
+    if !sliders.names.contains_key(slot)
+        && let Some(&name_id) = human.names.get(slot)
+    {
+        sliders.names.insert(slot.to_string(), name_id);
+    }
+    let mut human_opts: Vec<(u32, &swtor_world::pcs::Choice)> = human
+        .options
+        .iter()
+        .filter(|(_, c)| c.slot.slot == slot)
+        .map(|(&id, c)| (id, c))
+        .collect();
+    human_opts.sort_by_key(|(id, _)| *id);
+    let mut next_id = sliders.options.keys().copied().max().unwrap_or(0) + 1;
+    let mut added = Vec::new();
+    for (_, choice) in human_opts {
+        if sliders.options.values().any(|e| e.slot == choice.slot) {
+            continue;
+        }
+        let id = next_id;
+        next_id += 1;
+        sliders.options.insert(
+            id,
+            swtor_world::pcs::Choice {
+                slot: choice.slot.clone(),
+                weight: 0,
+            },
+        );
+        added.push(id);
+    }
+    if !added.is_empty() {
+        for by_slot in sliders.per_head.values_mut() {
+            if let Some(list) = by_slot.get_mut(slot) {
+                list.extend(added.iter().copied());
+            }
+        }
+    }
+}
+
+/// Adds a separate `"beard"` slider to a male Miraluka `pcs` record with a
+/// `"None"` option (`model: 0`) at index 0 followed by all deduplicated human
+/// `facehair` options, leaving Miraluka's `"facehair"` (`MASKS`) slot intact
+/// so a Miraluka can wear both a mask and a beard simultaneously.
+fn append_miraluka_beard_slot(sliders: &mut Sliders, human: &Sliders) {
+    if !sliders.names.contains_key("beard")
+        && let Some(&name_id) = human.names.get("facehair")
+    {
+        sliders.names.insert("beard".to_string(), name_id);
+    }
+    let mut human_opts: Vec<(u32, &swtor_world::pcs::Choice)> = human
+        .options
+        .iter()
+        .filter(|(_, c)| c.slot.slot == "facehair")
+        .map(|(&id, c)| (id, c))
+        .collect();
+    human_opts.sort_by_key(|(id, _)| *id);
+    if human_opts.is_empty() {
+        return;
+    }
+    let mut next_id = sliders.options.keys().copied().max().unwrap_or(0) + 1;
+    // Index 0 is "None" (`model: 0`), skipped by `Draft::record`.
+    sliders.options.insert(
+        next_id,
+        swtor_world::pcs::Choice {
+            slot: fmt_swtor::appearance::Slot {
+                slot: "beard".to_string(),
+                model: 0,
+                material: None,
+                attachments: vec![],
+                hues: vec![],
+            },
+            weight: 1,
+        },
+    );
+    next_id += 1;
+    for (_, choice) in human_opts {
+        let mut slot = choice.slot.clone();
+        slot.slot = "beard".to_string();
+        if sliders.options.values().any(|e| e.slot == slot) {
+            continue;
+        }
+        sliders.options.insert(
+            next_id,
+            swtor_world::pcs::Choice { slot, weight: 0 },
+        );
+        next_id += 1;
+    }
 }
 
 /// Offers the heads only NPCs of a species wear (`head_<species>_<body>_non_*`
@@ -824,6 +952,30 @@ fn text(n: u64) -> String {
         .to_string()
 }
 
+/// Collapses hard single `\n`/`\r\n` line breaks (authored for Flash's fixed
+/// text boxes) into single spaces while preserving intentional `\n\n`
+/// paragraph breaks.
+pub(crate) fn normalize_description(s: &str) -> String {
+    let normalized = s.replace("\r\n", "\n");
+    let mut paragraphs = Vec::new();
+    for para in normalized.split("\n\n") {
+        let collapsed = para
+            .split('\n')
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !collapsed.is_empty() {
+            paragraphs.push(collapsed);
+        }
+    }
+    paragraphs.join("\n\n")
+}
+
+/// Synthetic background IDs for `Near-Human` and `Alien` species options.
+const NEAR_HUMAN_BG_ID: u32 = 900_001;
+const ALIEN_BG_ID: u32 = 900_002;
+
 /// The upstream species a background row is, and whether it is a cyborg
 /// (a human with implants).
 fn species_of(key: &str) -> (usize, bool) {
@@ -839,6 +991,8 @@ fn species_of(key: &str) -> (usize, bool) {
         "cathar" => "Cathar",
         "togruta" => "Togruta",
         "nautolan" => "Nautolan",
+        "near_human" => "Near-Human",
+        "alien" => "Alien",
         _ => "Human",
     };
     (
@@ -847,22 +1001,116 @@ fn species_of(key: &str) -> (usize, bool) {
     )
 }
 
-/// One slider on the Customize page.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Slider {
-    index: u32,
-    label: String,
-    /// From 1.
-    value: u32,
-    ticks: u32,
-    /// Kept as it is by Randomize.
-    locked: bool,
+/// One origin story exposed to `ccs_ui`.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct OriginInfo {
+    pub index: usize,
+    pub id: u32,
+    pub faction: u32,
+    pub key: &'static str,
+    pub icon: &'static str,
+    pub name: String,
+    pub line: String,
+    pub desc: String,
+    pub you_are: String,
 }
 
-/// What has been picked so far, shared with the HUD's thread.
+/// One discipline exposed on the Origin/Style screen.
+#[derive(Clone, Debug)]
+pub(crate) struct DisciplineInfo {
+    pub name: String,
+    pub role: i64,
+    pub line: String,
+}
+
+/// One combat style exposed to `ccs_ui`.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct StyleInfo {
+    pub index: usize,
+    pub id: u32,
+    pub key: &'static str,
+    pub icon: &'static str,
+    pub name: String,
+    pub desc: String,
+    pub disciplines: Vec<DisciplineInfo>,
+}
+
+/// One species/background option exposed to `ccs_ui`.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct BackgroundInfo {
+    pub id: u32,
+    pub species: String,
+    pub image: String,
+    pub label: String,
+    pub unlock: bool,
+}
+
+/// One slider on the Customize page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SliderInfo {
+    pub index: usize,
+    pub slot: String,
+    pub label: String,
+    /// From 1.
+    pub value: usize,
+    pub count: usize,
+    /// Kept as it is by Randomize.
+    pub locked: bool,
+}
+
+/// Snapshot of the character creator state for `ccs_ui`.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct CcsSnapshot {
+    pub step: CcsStep,
+    pub game_mode: u32,
+    pub faction: u32,
+    pub origin: usize,
+    pub style: usize,
+    pub gender: u32,
+    pub species_idx: usize,
+    pub background_id: u32,
+    pub show_character: bool,
+    pub zoomed: bool,
+    pub name: String,
+    pub name_error: Option<String>,
+    pub sliders: Vec<SliderInfo>,
+    pub revision: u64,
+}
+
+/// Actions sent from `ccs_ui` into the character creator state machine.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) enum CcsAction {
+    SetStep(CcsStep),
+    StepForward,
+    StepBack,
+    Cancel,
+    SetGameMode(u32),
+    SetFaction(u32),
+    SetOrigin(usize),
+    SetStyle(usize),
+    SetGender(u32),
+    SetBackground(u32),
+    SetSlider { index: usize, value: usize },
+    ToggleSliderLock(usize),
+    RandomizeAppearance,
+    RandomName,
+    SetName(String),
+    Rotate(f32),
+    SetZoom(bool),
+    ToggleZoom,
+    PlayVoice,
+    SubmitPlay,
+}
+
+/// What has been picked so far.
 #[derive(Clone, Debug)]
 struct Picks {
-    page: u32,
+    step: CcsStep,
     mode: u32,
     faction: u32,
     origin: usize,
@@ -870,30 +1118,35 @@ struct Picks {
     gender: u32,
     /// The background row's id.
     background: u32,
-    sliders: Vec<Slider>,
+    name: String,
+    name_error: Option<String>,
+    sliders: Vec<SliderInfo>,
+    locked_slots: Vec<String>,
 }
 
 impl Default for Picks {
     fn default() -> Self {
         Self {
-            page: ALLEGIANCE,
+            step: CcsStep::Allegiance,
             mode: CAMPAIGN,
-            // One is picked from the start: the movie only lets Next be pressed
-            // on a page opened with a faction.
             faction: REPUBLIC,
             origin: 0,
             style: 0,
             gender: MALE,
             background: 0,
+            name: String::new(),
+            name_error: None,
             sliders: vec![],
+            locked_slots: vec![],
         }
     }
 }
 
 static PICKS: Mutex<Option<Picks>> = Mutex::new(None);
+static ACTIONS: Mutex<Vec<CcsAction>> = Mutex::new(Vec::new());
 
 /// The picks so far. A species the origin does not offer (none chosen yet)
-/// reads as the origin's first, as the movie shows it selected.
+/// reads as the origin's first.
 fn picks() -> Picks {
     let mut p = PICKS
         .lock()
@@ -917,11 +1170,32 @@ fn with_picks(f: impl FnOnce(&mut Picks)) {
 }
 
 fn backgrounds(origin: usize) -> Vec<Background> {
-    data()
+    let mut list = data()
         .backgrounds
         .get(ORIGINS[origin].backgrounds)
         .cloned()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    list.push(Background {
+        id: NEAR_HUMAN_BG_ID,
+        species: "near_human".to_string(),
+        image: "near_human".to_string(),
+        order: 900,
+        pcs: [0, 0],
+        names: [0, 0],
+        name: 0,
+        unlock: false,
+    });
+    list.push(Background {
+        id: ALIEN_BG_ID,
+        species: "alien".to_string(),
+        image: "alien".to_string(),
+        order: 901,
+        pcs: [0, 0],
+        names: [0, 0],
+        name: 0,
+        unlock: false,
+    });
+    list
 }
 
 /// Picks an origin: its first own style, and the first species it offers
@@ -941,212 +1215,284 @@ fn choose_origin(p: &mut Picks, origin: usize) {
         .map_or(0, |b| b.id);
 }
 
-fn number(v: Option<&Value>) -> Option<f64> {
-    match v? {
-        Value::Number(n) => Some(*n),
-        Value::String(s) => s.trim().parse().ok(),
-        Value::Bool(b) => Some(f64::from(u8::from(*b))),
-        _ => None,
-    }
-}
-
-fn s(v: impl Into<String>) -> Value {
-    Value::String(v.into())
-}
-
-fn n(v: impl Into<f64>) -> Value {
-    Value::Number(v.into())
-}
-
-/// Answers the movie's questions, and notes its picks at once so the
-/// question that follows a pick is answered for it.
-fn answer(name: &str, args: &[Value]) -> Option<Value> {
-    let first = number(args.first()).map(|v| v as u32);
-    match name {
-        // The two buttons' factions, the Republic's first.
-        "cmdGetFactionsInfo" => Some(Value::List(vec![n(REPUBLIC), n(EMPIRE)])),
-        "cmdGetGendersInfo" => Some(Value::List(vec![
-            n(picks().gender),
-            n(MALE),
-            Value::Bool(true),
-            n(FEMALE),
-            Value::Bool(true),
-        ])),
-        // Where the creator is, as the movie starts.
-        "ccsGetGuiCCSState" => Some(Value::List(state(&picks()))),
-        // The modes: number, name, text, picture and whether the account
-        // may not play it. The movie leaves out the first, which its own
-        // Full Campaign button stands for.
-        // The Venture modes (Classic and Expert) are not offered for now.
-        "getsGameDifficultyModes" => Some(Value::List(vec![
-            n(CAMPAIGN),
-            s(text(0x217)),
-            s(""),
-            s("cnq_missions_1"),
-            Value::Bool(false),
-        ])),
-        "getsBoostCount" => Some(n(0)),
-        // The buttons that open the game's store, which there is none of:
-        // kind, id, owner, state (7 not shown), tooltip, text and colour.
-        "getsBoostDeeplinkForSystem" | "getsSubscriberDeeplinkForSystem" => {
-            Some(Value::List(vec![
-                n(3),
-                n(0),
-                n(0),
-                n(7),
-                s(""),
-                s(""),
-                n(1),
-            ]))
+/// Pushes an action from `ccs_ui` into the creator state machine.
+/// Pure state updates apply immediately so [`snapshot`] reflects them
+/// synchronously; world/screen/audio actions are also queued for [`act`].
+pub(crate) fn push_action(action: CcsAction) {
+    let mut queue_for_act = false;
+    match &action {
+        CcsAction::SetStep(step) => {
+            with_picks(|p| p.step = *step);
+            bump_revision();
         }
-        "cmdSetGameMode" => {
-            // Only the full campaign can be started for now. The movie still
-            // lists a Boosted Start of its own, on a page no longer shown.
-            if first == Some(CAMPAIGN) {
-                with_picks(|p| p.mode = CAMPAIGN);
-            }
-            None
-        }
-        "cmdSetFaction" => {
-            let faction = first.filter(|f| matches!(*f, REPUBLIC | EMPIRE))?;
+        CcsAction::StepForward => {
             with_picks(|p| {
-                if ORIGINS[p.origin].faction != faction {
-                    let origin = ORIGINS
-                        .iter()
-                        .position(|o| o.faction == faction)
-                        .unwrap_or(0);
-                    choose_origin(p, origin);
-                }
-                p.faction = faction;
+                p.step = match p.step {
+                    CcsStep::GameMode => CcsStep::Allegiance,
+                    CcsStep::Allegiance => CcsStep::Origin,
+                    CcsStep::Origin => CcsStep::Customize,
+                    CcsStep::Customize => CcsStep::Customize,
+                };
             });
-            None
+            bump_revision();
         }
-        "cmdSetClass" => {
-            if let Some(origin) = first.and_then(origin_by_id) {
+        CcsAction::StepBack => {
+            let mut cancel = false;
+            with_picks(|p| match p.step {
+                CcsStep::GameMode => cancel = true,
+                CcsStep::Allegiance => p.step = CcsStep::GameMode,
+                CcsStep::Origin => p.step = CcsStep::Allegiance,
+                CcsStep::Customize => p.step = CcsStep::Origin,
+            });
+            bump_revision();
+            if cancel {
+                if let Ok(mut q) = ACTIONS.lock() {
+                    q.push(CcsAction::Cancel);
+                }
+                return;
+            }
+        }
+        CcsAction::Cancel => {
+            queue_for_act = true;
+        }
+        CcsAction::SetGameMode(mode) => {
+            if *mode == CAMPAIGN {
+                with_picks(|p| p.mode = CAMPAIGN);
+                bump_revision();
+            }
+        }
+        CcsAction::SetFaction(faction) => {
+            if matches!(*faction, REPUBLIC | EMPIRE) {
                 with_picks(|p| {
-                    if p.origin != origin {
+                    if ORIGINS[p.origin].faction != *faction {
+                        let origin = ORIGINS
+                            .iter()
+                            .position(|o| o.faction == *faction)
+                            .unwrap_or(0);
                         choose_origin(p, origin);
                     }
+                    p.faction = *faction;
+                });
+                bump_revision();
+            }
+        }
+        CcsAction::SetOrigin(origin) => {
+            if *origin < ORIGINS.len() {
+                with_picks(|p| {
+                    if p.origin != *origin {
+                        choose_origin(p, *origin);
+                    }
+                });
+                bump_revision();
+            }
+        }
+        CcsAction::SetStyle(style) => {
+            if *style < STYLES.len() {
+                with_picks(|p| p.style = *style);
+                bump_revision();
+            }
+        }
+        CcsAction::SetGender(gender) => {
+            if matches!(*gender, MALE | FEMALE) {
+                with_picks(|p| p.gender = *gender);
+                bump_revision();
+            }
+        }
+        CcsAction::SetBackground(id) => {
+            with_picks(|p| p.background = *id);
+            bump_revision();
+        }
+        CcsAction::SetSlider { index, value } => {
+            let mut clamped = *value;
+            with_picks(|p| {
+                if let Some(sl) = p.sliders.get_mut(*index) {
+                    clamped = (*value).clamp(1, sl.count.max(1));
+                    sl.value = clamped;
+                }
+            });
+            bump_revision();
+            if let Ok(mut q) = ACTIONS.lock() {
+                q.push(CcsAction::SetSlider {
+                    index: *index,
+                    value: clamped,
                 });
             }
-            None
+            return;
         }
-        "cmdSetAdvClass" => {
-            if let Some(style) = first.and_then(style_by_id) {
-                with_picks(|p| p.style = style);
-            }
-            None
-        }
-        "cmdSetGender" => {
-            if let Some(g) = first.filter(|g| matches!(*g, MALE | FEMALE)) {
-                with_picks(|p| p.gender = g);
-            }
-            None
-        }
-        "cmdSetBackground" => {
-            if let Some(id) = first {
-                with_picks(|p| p.background = id);
-            }
-            None
-        }
-        "getsOriginData" => {
-            let p = picks();
-            let mut out = vec![];
-            for (i, o) in ORIGINS
-                .iter()
-                .enumerate()
-                .filter(|(_, o)| o.faction == p.faction)
-            {
-                // id, picture, entitled, name; then the text at the right:
-                // "You are a: ...", name, line and description.
-                out.extend([
-                    n(origin_id(i)),
-                    s(o.icon),
-                    Value::Bool(true),
-                    s(string(CLASS_NAMES | o.name).unwrap_or_default()),
-                    s(text(o.text[3])),
-                    s(text(o.text[0])),
-                    s(text(o.text[1])),
-                    s(text(o.text[2])),
-                ]);
-            }
-            Some(Value::List(out))
-        }
-        "getsStyleData" => {
-            let p = picks();
-            let mut out = vec![];
-            for i in styles_for(p.origin) {
-                let st = &STYLES[i];
-                out.extend([
-                    n(style_id(i)),
-                    s(string(CLASS_NAMES | st.text).unwrap_or_default()),
-                    s(st.icon),
-                    s(string(CLASS_TEXTS | st.text).unwrap_or_default()),
-                ]);
-                let list = data().disciplines.get(st.key).cloned().unwrap_or_default();
-                for k in 0..3 {
-                    let d = list.get(k).cloned().unwrap_or(Discipline {
-                        name: String::new(),
-                        role: 4,
-                        line: String::new(),
-                    });
-                    out.extend([s(d.name), s(""), n(d.role as f64), s(d.line)]);
+        CcsAction::ToggleSliderLock(index) => {
+            with_picks(|p| {
+                if let Some(sl) = p.sliders.get_mut(*index) {
+                    sl.locked = !sl.locked;
+                    let slot = sl.slot.clone();
+                    let locked = sl.locked;
+                    p.locked_slots.retain(|s| s != &slot);
+                    if locked {
+                        p.locked_slots.push(slot);
+                    }
                 }
-                out.push(n(0));
-            }
-            Some(Value::List(out))
+            });
+            bump_revision();
+            queue_for_act = true;
         }
-        "cmdGetBackgroundsInfo" => {
-            let p = picks();
-            let mut out = vec![n(p.background)];
-            for b in backgrounds(p.origin) {
-                let name = string(BG_LABELS | u64::from(b.name)).unwrap_or_default();
-                // Lock bits: 1 the character may be one, 2 through an unlock.
-                let lock = if b.unlock { 3 } else { 1 };
-                out.extend([n(b.id), n(b.name), s(b.image.clone()), n(lock), s(name)]);
-            }
-            Some(Value::List(out))
+        CcsAction::RandomizeAppearance => {
+            queue_for_act = true;
         }
-        "getsCCSSliderSelections" => {
-            let mut out = vec![];
-            for sl in picks().sliders {
-                // index, label, value, locked, one block of plain ticks:
-                // type, ticks, locked, block and tick colours (none: the
-                // movie's own).
-                out.extend([
-                    n(sl.index),
-                    s(sl.label),
-                    n(sl.value),
-                    Value::Bool(sl.locked),
-                    n(1),
-                ]);
-                out.extend([
-                    n(1),
-                    n(sl.ticks),
-                    Value::Bool(false),
-                    Value::Null,
-                    Value::Null,
-                ]);
-            }
-            Some(Value::List(out))
+        CcsAction::RandomName => {
+            let rolled = species_name_roll().unwrap_or_else(random_name);
+            with_picks(|p| {
+                p.name = rolled;
+                p.name_error = None;
+            });
+            bump_revision();
         }
-        "cmdGetRandomName" => Some(s(species_name_roll().unwrap_or_else(random_name))),
-        _ => None,
+        CcsAction::SetName(name) => {
+            with_picks(|p| {
+                p.name = name.clone();
+                p.name_error = None;
+            });
+            bump_revision();
+        }
+        CcsAction::Rotate(by) => {
+            TURN.store_f32((TURN.load_f32() + *by).rem_euclid(std::f32::consts::TAU));
+        }
+        CcsAction::SetZoom(zoomed) => {
+            ZOOM.store(*zoomed, Ordering::Relaxed);
+            bump_revision();
+        }
+        CcsAction::ToggleZoom => {
+            let next = !ZOOM.load(Ordering::Relaxed);
+            ZOOM.store(next, Ordering::Relaxed);
+            bump_revision();
+        }
+        CcsAction::PlayVoice | CcsAction::SubmitPlay => {
+            queue_for_act = true;
+        }
+    }
+    if queue_for_act && let Ok(mut q) = ACTIONS.lock() {
+        q.push(action);
     }
 }
 
-/// The creator's state as the movie reads it: faction, origin, style,
-/// species, gender, game mode and page.
-fn state(p: &Picks) -> Vec<Value> {
-    vec![
-        n(p.faction),
-        n(origin_id(p.origin)),
-        n(style_id(p.style)),
-        n(p.background),
-        n(p.gender),
-        n(p.mode),
-        n(p.page),
-    ]
+/// Returns a consistent snapshot of the current character creator state.
+pub(crate) fn snapshot() -> CcsSnapshot {
+    let p = picks();
+    let list = backgrounds(p.origin);
+    let species_idx = list
+        .iter()
+        .position(|b| b.id == p.background)
+        .unwrap_or(0);
+    CcsSnapshot {
+        step: p.step,
+        game_mode: p.mode,
+        faction: p.faction,
+        origin: p.origin,
+        style: p.style,
+        gender: p.gender,
+        species_idx,
+        background_id: p.background,
+        show_character: matches!(p.step, CcsStep::Origin | CcsStep::Customize),
+        zoomed: ZOOM.load(Ordering::Relaxed),
+        name: p.name,
+        name_error: p.name_error,
+        sliders: p.sliders,
+        revision: REVISION.load(Ordering::Relaxed),
+    }
+}
+
+/// Returns the 4 origins for `faction` (`REPUBLIC` or `EMPIRE`).
+pub(crate) fn origins_for_faction(faction: u32) -> Vec<OriginInfo> {
+    ORIGINS
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.faction == faction)
+        .map(|(i, o)| OriginInfo {
+            index: i,
+            id: origin_id(i),
+            faction: o.faction,
+            key: o.key,
+            icon: o.icon,
+            name: string(CLASS_NAMES | o.name)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| text(o.text[0])),
+            line: normalize_description(&text(o.text[1])),
+            desc: normalize_description(&text(o.text[2])),
+            you_are: normalize_description(&text(o.text[3])),
+        })
+        .collect()
+}
+
+/// Returns the 8 combat styles available to `origin`, its own two first.
+pub(crate) fn styles_for_origin(origin: usize) -> Vec<StyleInfo> {
+    let origin = origin.min(ORIGINS.len() - 1);
+    styles_for(origin)
+        .into_iter()
+        .map(|i| {
+            let st = &STYLES[i];
+            let disciplines = data()
+                .disciplines
+                .get(st.key)
+                .map(|list| {
+                    list.iter()
+                        .map(|d| DisciplineInfo {
+                            name: d.name.clone(),
+                            role: d.role,
+                            line: normalize_description(&d.line),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            StyleInfo {
+                index: i,
+                id: style_id(i),
+                key: st.key,
+                icon: st.icon,
+                name: string(CLASS_NAMES | st.text).unwrap_or_default(),
+                desc: normalize_description(&string(CLASS_TEXTS | st.text).unwrap_or_default()),
+                disciplines,
+            }
+        })
+        .collect()
+}
+
+/// Returns the species/background rows for `origin`, ordered as SWTOR lists them.
+pub(crate) fn backgrounds_for_origin(origin: usize) -> Vec<BackgroundInfo> {
+    let origin = origin.min(ORIGINS.len() - 1);
+    backgrounds(origin)
+        .into_iter()
+        .map(|b| {
+            let label = match b.id {
+                NEAR_HUMAN_BG_ID => "Near-Human".to_string(),
+                ALIEN_BG_ID => "Alien".to_string(),
+                _ => string(BG_LABELS | u64::from(b.name)).unwrap_or_default(),
+            };
+            BackgroundInfo {
+                id: b.id,
+                species: b.species,
+                image: b.image,
+                label,
+                unlock: b.unlock,
+            }
+        })
+        .collect()
+}
+
+/// Returns `(starting_path_title, full_campaign_label, boosted_start_label, venture_title)`
+/// from `str/gui/charactercreate` with clean fallbacks.
+pub(crate) fn game_mode_text() -> (String, String, String, String) {
+    let non_empty = |n: u64, fallback: &str| {
+        let s = normalize_description(&text(n));
+        if s.is_empty() {
+            fallback.to_string()
+        } else {
+            s
+        }
+    };
+    (
+        non_empty(0x21f, "STARTING PATH"),
+        non_empty(0x217, "FULL CAMPAIGN"),
+        non_empty(0x21e, "BOOSTED START"),
+        non_empty(0x220, "VENTURE"),
+    )
 }
 
 /// What is wrong with a name, as an entry of the creator's string table:
@@ -1183,30 +1529,30 @@ fn name_fault(name: &str) -> Option<u64> {
     }
 }
 
-/// Tells the player what is wrong with the name they typed, in the movie's
-/// own dialog.
-fn name_error(overlay: Option<&Overlay>, fault: u64) {
-    eprintln!("character creator: name refused: {}", text(fault));
-    let Some(overlay) = overlay else { return };
-    // Title, message, then each button: text, command, how many values go
-    // with it; then modal, and whether closing presses the last button.
-    // The dialogs answer with their number: the movie's own function, not an
-    // event, opens one.
-    overlay.thread.invoke_function(
-        "displayErrorDialog",
-        vec![
-            s("loc:311:dialog"),
-            s(text(fault)),
-            s(text(0x1aa)),
-            s("ccsNameErrorRead"),
-            n(0),
-            s(""),
-            s(""),
-            n(0),
-            Value::Bool(true),
-            Value::Bool(false),
-        ],
-    );
+/// Validates a character name against SWTOR's naming rules, returning a
+/// localized error from `str/gui/charactercreate` (or a clear fallback).
+pub(crate) fn validate_name(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    let Some(fault) = name_fault(trimmed) else {
+        return Ok(());
+    };
+    let msg = text(fault);
+    if !msg.is_empty() {
+        return Err(msg);
+    }
+    let fallback = match fault {
+        0x85 => "Character names must be at least 3 characters long.",
+        0x86 => "Character names cannot exceed 15 characters.",
+        0x84 => "Character names may only contain letters, spaces, hyphens, and apostrophes.",
+        0x81 => "Character names cannot start or end with a hyphen or apostrophe.",
+        0x82 => "Character names may contain at most one hyphen.",
+        0x83 => "Character names may contain at most one apostrophe.",
+        0x1ad => "Character names may contain at most one space.",
+        0x1ae => "Each part of a character name must be at least 3 characters long.",
+        0x93 => "Character names cannot contain three identical consecutive letters.",
+        _ => "Invalid character name.",
+    };
+    Err(fallback.to_string())
 }
 
 /// A name from the chosen species' and gender's own generator.
@@ -1288,8 +1634,7 @@ fn random_name() -> String {
 
 /// Decides, at the top of `main`, whether this run is the creator
 /// (`OPENHERO_CHARCREATE=1`, as Create on character select restarts):
-/// the preview needs an area's install, so it loads the shown character's
-/// ship, far above which the creator's studio stands.
+/// the preview needs an area's install, so it loads the front-end area.
 pub(crate) fn prepare(_ship: &str) -> bool {
     let on = viewer::run_env::var("OPENHERO_CHARCREATE").is_ok_and(|v| v.trim() == "1");
     if !on {
@@ -1302,27 +1647,8 @@ pub(crate) fn prepare(_ship: &str) -> bool {
     viewer::run_env::set("OPENHERO_PLAYER", "none");
     viewer::run_env::remove("OPENHERO_STORY");
     activate();
-    flash_hud::use_root(flash_hud::CHARACTER_CREATE_ROOT);
-    eprintln!("character creator: SWTOR's creator");
+    eprintln!("character creator: Bevy creator");
     true
-}
-
-/// The movie's commands, for [`act`].
-static INBOX: Mutex<Vec<(String, Vec<Value>)>> = Mutex::new(Vec::new());
-
-/// Called by the HUD's command loop with each command it does not know.
-pub(crate) fn take_command(name: &str, args: &[Value]) -> bool {
-    if !active() {
-        return false;
-    }
-    if std::env::var_os("OPENHERO_CCS_DEBUG").is_some() {
-        eprintln!("character creator: movie sends {name} {args:?}");
-    }
-    let ours = name.starts_with("ccs") || name.starts_with("cmdSet") || name.starts_with("cmdFr");
-    if ours && let Ok(mut inbox) = INBOX.lock() {
-        inbox.push((name.to_string(), args.to_vec()));
-    }
-    ours
 }
 
 /// Asks for the creator screen once, so the preview is built as soon as
@@ -1339,36 +1665,40 @@ fn body_for(gender: u32, build: usize) -> usize {
     base + build.min(3)
 }
 
-/// The sliders the Customize page shows for the draft: the body type, then
-/// each part the species has options for.
-fn sliders(model: &swtor_world::creator::Creator) -> Vec<Slider> {
-    let mut out = vec![Slider {
+/// The sliders the Customize page shows for the fallback model: the body type,
+/// then each part the species has options for.
+fn sliders(model: &swtor_world::creator::Creator, locked: &[String]) -> Vec<SliderInfo> {
+    let mut out = vec![SliderInfo {
         index: 0,
+        slot: "body".into(),
         label: "BODY TYPE".into(),
-        value: (model.body % 4) as u32 + 1,
-        ticks: 4,
-        locked: false,
+        value: (model.body % 4) + 1,
+        count: 4,
+        locked: locked.iter().any(|s| s == "body"),
     }];
-    for (i, part) in PARTS.iter().enumerate() {
-        let count = model.part_count(*part);
-        // Implants are only for cyborgs, as SWTOR offers them.
-        let cyborg = picks_cyborg();
-        if count < 2 || (*part == Part::Cybernetics && !cyborg) {
+    let cyborg = picks_cyborg();
+    let allow_cyber = cyborg || model.species_now().label == "Near-Human";
+    for part in PARTS {
+        let count = model.part_count(part);
+        // Implants are for cyborgs and Near-Human.
+        if count < 2 || (part == Part::Cybernetics && !allow_cyber) {
             continue;
         }
-        out.push(Slider {
-            index: i as u32 + 1,
+        let slot = format!("{part:?}").to_ascii_lowercase();
+        let is_locked = locked.iter().any(|s| s == &slot);
+        out.push(SliderInfo {
+            index: out.len(),
+            slot,
             label: part.label_for(model.species_now()).to_uppercase(),
-            value: model.pick(*part) as u32 + 1,
-            ticks: count as u32,
-            locked: false,
+            value: model.pick(part) + 1,
+            count,
+            locked: is_locked,
         });
     }
     out
 }
 
-/// The slider record for the movie's picks: the species row's, for the
-/// gender chosen.
+/// The slider record for the picks: the species row's, for the gender chosen.
 fn pcs_for(p: &Picks) -> Option<u64> {
     let b = backgrounds(p.origin)
         .into_iter()
@@ -1379,13 +1709,19 @@ fn pcs_for(p: &Picks) -> Option<u64> {
 
 /// The Customize page's sliders for a draft on SWTOR's slider record, with
 /// the record's own names (a Twi'lek's hair is "Lekku").
-fn draft_sliders(d: &Draft, locked: &[String]) -> Vec<Slider> {
+fn draft_sliders(d: &Draft, locked: &[String]) -> Vec<SliderInfo> {
     d.sliders()
         .iter()
         .enumerate()
         .map(|(i, sl)| {
             let label = match sl.slot.as_str() {
                 "body" => text(0x12),
+                "beard" => d
+                    .sliders
+                    .names
+                    .get("beard")
+                    .and_then(|id| string(*id))
+                    .unwrap_or_else(|| "BEARDS".to_string()),
                 slot => d
                     .sliders
                     .names
@@ -1393,11 +1729,12 @@ fn draft_sliders(d: &Draft, locked: &[String]) -> Vec<Slider> {
                     .and_then(|id| string(*id))
                     .unwrap_or_else(|| slot.to_string()),
             };
-            Slider {
-                index: i as u32,
+            SliderInfo {
+                index: i,
+                slot: sl.slot.clone(),
                 label: label.to_uppercase(),
-                value: sl.pick as u32 + 1,
-                ticks: sl.count as u32,
+                value: sl.pick + 1,
+                count: sl.count,
                 locked: locked.contains(&sl.slot),
             }
         })
@@ -1464,99 +1801,73 @@ fn apply_picks(model: &mut swtor_world::creator::Creator, p: &Picks) -> bool {
     changed
 }
 
-/// Acts on the movie's commands: turns pages, applies picks to the draft,
+/// Acts on queued [`CcsAction`]s: turns pages, applies picks to the draft,
 /// moves the sliders, randomises, and on Play saves and starts the new
 /// character.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn act(
     mut game: ResMut<Game>,
-    overlay: Option<Res<Overlay>>,
     mut screen: Option<ResMut<creator::CreatorScreen>>,
     time: Res<Time>,
-    mut synced: Local<Option<(u32, u32, u32, usize, usize)>>,
+    mut synced: Local<Option<(u32, u32, CcsStep, usize, usize)>>,
     mut faces: Local<Option<(u64, Draft)>>,
     mut commands: Commands,
     mut audio: ResMut<Assets<AudioSource>>,
     mut voice: Local<Option<Entity>>,
     mut seen: Local<u32>,
-    mut locked: Local<Vec<String>>,
 ) {
     if !active() {
         return;
     }
     if new_session(&mut seen) {
         (*synced, *faces, *voice) = (None, None, None);
-        locked.clear();
     }
-    let inbox: Vec<(String, Vec<Value>)> = INBOX
+    let actions: Vec<CcsAction> = ACTIONS
         .lock()
-        .map(|mut i| std::mem::take(&mut *i))
+        .map(|mut a| std::mem::take(&mut *a))
         .unwrap_or_default();
     let now = time.elapsed_secs();
-    let mut refresh = false;
-    for (name, args) in inbox {
-        let first = number(args.first());
-        match name.as_str() {
-            // The first page would choose between the campaign, a Boosted
-            // Start and the Venture modes. Only the campaign is offered, so
-            // the creator opens on the second.
-            "ccsGuiOnIsReady" => go_to(overlay.as_deref(), ALLEGIANCE),
-            // Next (true) or Back; Back on the first page is Exit.
-            "ccsUpdateState" => {
-                let page = picks().page;
-                if first == Some(1.0) {
-                    go_to(overlay.as_deref(), (page + 1).min(CUSTOMIZE));
-                } else if page <= ALLEGIANCE {
-                    commands.queue(|world: &mut World| crate::charselect::creator_to_select(world));
-                } else {
-                    go_to(overlay.as_deref(), page - 1);
-                }
-            }
-            // A slider's padlock: the slider, then whether it is locked.
-            "ccsSliderLockChanged" => {
-                let (Some(index), Some((_, d))) = (first, faces.as_ref()) else {
-                    continue;
-                };
-                if let Some(sl) = d.sliders().get(index as usize) {
-                    locked.retain(|slot| *slot != sl.slot);
-                    if number(args.get(1)) == Some(1.0) {
-                        locked.push(sl.slot.clone());
-                    }
-                    // The movie already shows it; the list is not sent again.
-                    with_picks(|p| p.sliders = draft_sliders(d, &locked));
-                }
-            }
-            "ccsRequestCancel" => {
+    let mut sliders_dirty = false;
+    for action in actions {
+        match action {
+            CcsAction::Cancel => {
                 commands.queue(|world: &mut World| crate::charselect::creator_to_select(world));
             }
-            // A slider moved: the value (from 1), then the slider.
-            "cmdFrSliderChanged" | "ccsSliderChanged" | "ccsBodyTypeSliderChanged" => {
-                let (value, index) = match name.as_str() {
-                    "ccsBodyTypeSliderChanged" => (first, Some(0.0)),
-                    _ => (first, number(args.get(1))),
-                };
-                let (Some(value), Some(index), Some(screen)) =
-                    (value, index, screen.as_deref_mut())
-                else {
+            CcsAction::ToggleSliderLock(_) => {
+                sliders_dirty = true;
+            }
+            CcsAction::SetSlider { index, value } => {
+                let Some(screen) = screen.as_deref_mut() else {
                     continue;
                 };
-                let pick = (value as usize).saturating_sub(1);
+                let pick = value.saturating_sub(1);
                 if let Some((_, d)) = faces.as_mut() {
-                    // SWTOR's sliders: the movie's index is the place in
-                    // the list it was given.
-                    if let Some(sl) = d.sliders().get(index as usize) {
+                    if let Some(sl) = d.sliders().get(index) {
                         d.set(&sl.slot.clone(), pick);
                     }
                     show(screen, d, now);
-                } else if index as usize == 0 {
-                    screen.model.set_body(body_for(picks().gender, pick));
-                } else if let Some(part) = PARTS.get(index as usize - 1) {
-                    screen.model.set_pick(*part, pick);
+                } else {
+                    let slot = picks()
+                        .sliders
+                        .get(index)
+                        .map(|s| s.slot.clone())
+                        .unwrap_or_default();
+                    if slot == "body" {
+                        screen.model.set_body(body_for(picks().gender, pick));
+                    } else if let Some(part) = PARTS
+                        .iter()
+                        .copied()
+                        .find(|p| format!("{p:?}").to_ascii_lowercase() == slot)
+                    {
+                        screen.model.set_pick(part, pick);
+                    }
+                    screen.record_override = None;
                 }
                 screen.touch(now);
-                refresh = true;
+                sliders_dirty = true;
             }
-            "ccsCustomRandom" => {
+            CcsAction::RandomizeAppearance => {
+                let locked = picks().locked_slots;
                 if let (Some(screen), Some((_, d))) = (screen.as_deref_mut(), faces.as_mut()) {
                     d.reseed(
                         std::time::SystemTime::now()
@@ -1573,31 +1884,33 @@ pub(crate) fn act(
                         d.set(&sl.slot, sl.pick);
                     }
                     show(screen, d, now);
-                    refresh = true;
+                    sliders_dirty = true;
                 } else if let Some(screen) = screen.as_deref_mut() {
+                    let kept_body = locked
+                        .iter()
+                        .any(|s| s == "body")
+                        .then_some(screen.model.body);
+                    let kept_parts: Vec<(Part, usize)> = PARTS
+                        .iter()
+                        .copied()
+                        .filter(|p| locked.contains(&format!("{p:?}").to_ascii_lowercase()))
+                        .map(|p| (p, screen.model.pick(p)))
+                        .collect();
                     screen.model.randomise();
                     let p = picks();
                     apply_picks(&mut screen.model, &p);
+                    if let Some(body) = kept_body {
+                        screen.model.set_body(body);
+                    }
+                    for (part, pick) in kept_parts {
+                        screen.model.set_pick(part, pick);
+                    }
+                    screen.record_override = None;
                     screen.touch(now);
-                    refresh = true;
+                    sliders_dirty = true;
                 }
             }
-            // The movie says how far: 0.3 a click of the arrows, 0.05 a
-            // frame while the character is dragged (`ROTATE_SPEED`).
-            "ccsRotate" => {
-                let by = first.unwrap_or(0.0) as f32;
-                TURN.store_f32((TURN.load_f32() + by).rem_euclid(std::f32::consts::TAU));
-                if std::env::var_os("OPENHERO_CCS_DEBUG").is_some() {
-                    eprintln!(
-                        "character creator: turned by {by}, now {:.2} rad",
-                        TURN.load_f32()
-                    );
-                }
-            }
-            "ccsZoomIn" | "ccsZoomOut" => ZOOM.store(name == "ccsZoomIn", Ordering::Relaxed),
-            // Play Voice: one of the class's lines in the chosen gender's
-            // voice, from `cnv.misc.system.ccs_lines`.
-            "ccsPlaySoundSample" => {
+            CcsAction::PlayVoice => {
                 if let Some(old) = voice.take() {
                     commands.entity(old).try_despawn();
                 }
@@ -1614,23 +1927,28 @@ pub(crate) fn act(
                     None => game.log.push("character creator: no voice sample".into()),
                 }
             }
-            "ccsCheckAndPlay" => {
-                let name = match args.first() {
-                    Some(Value::String(s)) => s.trim().to_string(),
-                    _ => String::new(),
-                };
-                if let Some(fault) = name_fault(&name) {
-                    name_error(overlay.as_deref(), fault);
+            CcsAction::SubmitPlay => {
+                let p = picks();
+                let name = p.name.trim().to_string();
+                if let Err(err) = validate_name(&name) {
+                    with_picks(|q| q.name_error = Some(err));
+                    bump_revision();
                     continue;
                 }
                 if crate::charselect::name_taken(&name) {
-                    name_error(overlay.as_deref(), 0x87);
+                    let taken = text(0x87);
+                    let msg = if taken.is_empty() {
+                        "That character name is already taken.".to_string()
+                    } else {
+                        taken
+                    };
+                    with_picks(|q| q.name_error = Some(msg));
+                    bump_revision();
                     continue;
                 }
                 let Some(screen) = screen.as_deref() else {
                     continue;
                 };
-                let p = picks();
                 let class = ORIGINS[p.origin].key;
                 let look = match faces.as_ref() {
                     Some((_, d)) => screen
@@ -1640,8 +1958,6 @@ pub(crate) fn act(
                     None => screen.model.record(),
                 }
                 .write();
-                // The new character is listed now; the class's opening
-                // crawl plays before their game starts, as in SWTOR.
                 match crate::charselect::create_toon(
                     &name,
                     class,
@@ -1660,13 +1976,11 @@ pub(crate) fn act(
             _ => {}
         }
     }
-    // Picks made in the movie (gender, species, origin, style) reach the
-    // draft.
     if let Some(screen) = screen.as_deref_mut() {
         let p = picks();
-        let key = (p.gender, p.background, p.page, p.origin, p.style);
+        let key = (p.gender, p.background, p.step, p.origin, p.style);
         if *synced != Some(key) {
-            let turned = synced.is_none_or(|k| k.2 != p.page);
+            let turned = synced.is_none_or(|k| k.2 != p.step);
             *synced = Some(key);
             if apply_picks(&mut screen.model, &p) {
                 screen.touch(now);
@@ -1674,8 +1988,6 @@ pub(crate) fn act(
             if dress_for(&mut screen.model, &mut game, &p) {
                 screen.touch(now);
             }
-            // SWTOR's own sliders for this origin, species and gender: a
-            // new draft when the record changes, keeping the build.
             let want = pcs_for(&p);
             if want != faces.as_ref().map(|(id, _)| *id) {
                 let build = faces.as_ref().map(|(_, d)| d.body);
@@ -1684,7 +1996,6 @@ pub(crate) fn act(
                     if let Some(build) = build {
                         d.set("body", build);
                     }
-                    // A new face each time, as SWTOR shows one.
                     d.reseed(
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -1695,40 +2006,34 @@ pub(crate) fn act(
             }
             if let Some((_, d)) = faces.as_ref() {
                 show(screen, d, now);
+            } else {
+                screen.record_override = None;
+                screen.touch(now);
             }
-            // Each page starts with the character on its mark's facing.
-            // The zoom stays as it is: only Customize films it, and the
-            // movie's zoom button keeps its own state across pages.
             if turned {
                 TURN.store_f32(0.0);
             }
-            screen.model.view = if p.page == CUSTOMIZE {
+            screen.model.view = if p.step == CcsStep::Customize {
                 View::Face
             } else {
                 View::Body
             };
-            screen.hidden = p.page < ORIGIN;
-            refresh = true;
+            screen.hidden = matches!(p.step, CcsStep::GameMode | CcsStep::Allegiance);
+            sliders_dirty = true;
         }
-        // Without SWTOR's stages, the character faces the camera, turned
-        // only by the movie's rotate buttons.
         if screen.shot.is_none() {
             game.facing = (screen.yaw + std::f32::consts::PI + TURN.load_f32())
                 .rem_euclid(std::f32::consts::TAU);
         }
-        let now_sliders = match faces.as_ref() {
-            Some((_, d)) => draft_sliders(d, &locked),
-            None => sliders(&screen.model),
-        };
-        if now_sliders != p.sliders {
-            with_picks(|p| p.sliders = now_sliders);
-            refresh = true;
-        }
-        if refresh
-            && p.page == CUSTOMIZE
-            && let Some(overlay) = overlay.as_deref()
-        {
-            overlay.thread.invoke("ccsSetSliders", vec![]);
+        if sliders_dirty || p.sliders.is_empty() {
+            let now_sliders = match faces.as_ref() {
+                Some((_, d)) => draft_sliders(d, &p.locked_slots),
+                None => sliders(&screen.model, &p.locked_slots),
+            };
+            if now_sliders != p.sliders {
+                with_picks(|q| q.sliders = now_sliders);
+                bump_revision();
+            }
         }
     }
 }
@@ -1764,7 +2069,7 @@ fn dress_for(model: &mut swtor_world::creator::Creator, game: &mut Game, p: &Pic
         })
     });
     // Customize shows them with empty hands and nothing on their back.
-    let weapon = if p.page == CUSTOMIZE {
+    let weapon = if p.step == CcsStep::Customize {
         Some("none".to_string())
     } else {
         weapon
@@ -1875,9 +2180,11 @@ struct PageShot {
 /// CAM3 or CAM4 zoomed in.
 fn page_shot(p: &Picks, zoomed: bool) -> Option<PageShot> {
     let female = p.gender == FEMALE;
-    let (stage, mark, camera, move_time) = match p.page {
-        GAME_MODE | ALLEGIANCE => (stages().faction.as_ref()?, "PC1", "CAM1", 1.45),
-        CUSTOMIZE => {
+    let (stage, mark, camera, move_time) = match p.step {
+        CcsStep::GameMode | CcsStep::Allegiance => {
+            (stages().faction.as_ref()?, "PC1", "CAM1", 1.45)
+        }
+        CcsStep::Customize => {
             let stage = stages().main[usize::from(p.faction == EMPIRE)].as_ref()?;
             let camera = match (female, zoomed) {
                 (false, false) => "CAM2",
@@ -1887,13 +2194,22 @@ fn page_shot(p: &Picks, zoomed: bool) -> Option<PageShot> {
             };
             (stage, if female { "NPC4" } else { "NPC3" }, camera, 0.25)
         }
-        _ => {
+        CcsStep::Origin => {
             let stage = stages().main[usize::from(p.faction == EMPIRE)].as_ref()?;
             (stage, if female { "NPC2" } else { "NPC1" }, "CAM1", 0.25)
         }
     };
     let stage = at_studio(stage, mark)?;
-    let shot = stage.camera_shot(camera)?;
+    let mut shot = stage.camera_shot(camera)?;
+    let pose = stage.actor_pose(mark);
+    if p.step == CcsStep::Origin
+        && zoomed
+        && let Some(actor) = pose
+    {
+        shot.eye[0] = actor.position[0] + (shot.eye[0] - actor.position[0]) * 0.55;
+        shot.eye[2] = actor.position[2] + (shot.eye[2] - actor.position[2]) * 0.55;
+        shot.eye[1] = (actor.position[1] + 1.48).max(shot.eye[1] + 0.25);
+    }
     let numbers = stage
         .stage
         .camera(camera)
@@ -1901,12 +2217,13 @@ fn page_shot(p: &Picks, zoomed: bool) -> Option<PageShot> {
         .unwrap_or_default();
     if std::env::var_os("OPENHERO_CCS_DEBUG").is_some() {
         eprintln!(
-            "character creator: page {} films {camera} on {mark}: eye {:?}, look {:?}, fov {}, depth of field {numbers:?}",
-            p.page, shot.eye, shot.rotation, shot.fov_degrees
+            "character creator: page {:?} films {camera} on {mark}: eye {:?}, look {:?}, fov {}, depth of field {numbers:?}",
+            p.step, shot.eye, shot.rotation, shot.fov_degrees
         );
     }
-    let pose = stage.actor_pose(mark);
-    let facing = (p.page >= ORIGIN).then(|| pose.map(|a| a.facing)).flatten();
+    let facing = (p.step as u32 >= CcsStep::Origin as u32)
+        .then(|| pose.map(|a| a.facing))
+        .flatten();
     let stand = pose.map(|a| Vec3::from(a.position));
     Some(PageShot {
         shot,
@@ -1946,72 +2263,15 @@ fn facing_angle(dir: [f32; 3]) -> f32 {
 
 /// Films the creator from SWTOR's stage marks: a glide to each page's (and
 /// each gender's and zoom's) camera, with its depth of field, the character
-/// on the mark's facing and turned by the movie's rotate buttons.
-#[allow(clippy::too_many_arguments)]
-/// The quad [`scene_tint`] multiplies the scene with.
-#[derive(Component)]
-pub(crate) struct SceneTint;
-
-/// Multiplies the 3D frame by the movie's own multiply shapes, as Scaleform
-/// drawn over the game's frame does: hovering a faction on the Allegiance
-/// page fades in a full-screen blue or red at half strength
-/// (`mc_factionSelect.screenTint`), which darkens the other side. A quad
-/// just in front of the camera, blended `Multiply`, stands in for it; the
-/// movie's factor is in gamma space, as Bevy's sRGB colour is.
-#[allow(clippy::type_complexity)]
-pub(crate) fn scene_tint(
-    mut commands: Commands,
-    cameras: Query<Entity, With<MainCamera>>,
-    mut quads: Query<(&MeshMaterial3d<StandardMaterial>, &mut Visibility), With<SceneTint>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    if !active() {
-        return;
-    }
-    let factor = flash_hud::multiply_tint();
-    let Ok((material, mut shown)) = quads.single_mut() else {
-        let Ok(camera) = cameras.single() else { return };
-        let quad = commands
-            .spawn((
-                Mesh3d(meshes.add(Rectangle::new(4.0, 4.0))),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    unlit: true,
-                    alpha_mode: AlphaMode::Multiply,
-                    double_sided: true,
-                    cull_mode: None,
-                    ..default()
-                })),
-                Transform::from_xyz(0.0, 0.0, -0.25),
-                Visibility::Hidden,
-                SceneTint,
-                bevy::light::NotShadowCaster,
-                bevy::light::NotShadowReceiver,
-            ))
-            .id();
-        commands.entity(camera).add_child(quad);
-        return;
-    };
-    let Some([r, g, b]) = factor else {
-        *shown = Visibility::Hidden;
-        return;
-    };
-    *shown = Visibility::Inherited;
-    if let Some(mut m) = materials.get_mut(&material.0) {
-        m.base_color = Color::srgb(r, g, b);
-    }
-}
-
+/// on the mark's facing and turned by the rotate buttons.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn film(
     _commands: Commands,
     mut game: ResMut<Game>,
     mut screen: Option<ResMut<creator::CreatorScreen>>,
-    _cameras: Query<Entity, With<MainCamera>>,
     time: Res<Time>,
     mut glide: Local<Option<Glide>>,
-    mut aimed: Local<Option<(u32, u32, u32, bool)>>,
+    mut aimed: Local<Option<(CcsStep, u32, u32, bool)>>,
     mut logged_facing: Local<Option<usize>>,
     mut seen: Local<u32>,
     mut turned: Local<f32>,
@@ -2027,7 +2287,7 @@ pub(crate) fn film(
     let p = picks();
     let now = time.elapsed_secs();
     let view = ZOOM.load(Ordering::Relaxed);
-    let key = (p.page, p.gender, p.faction, view);
+    let key = (p.step, p.gender, p.faction, view);
     if *aimed != Some(key)
         && let Some(target) = page_shot(&p, view)
     {
@@ -2091,7 +2351,7 @@ fn ease_turn(shown: f32, asked: f32, dt: f32) -> f32 {
 /// style (`ccsCharacterRotation`, 40° to 130°), toward the screen's right:
 /// SWTOR's Operative (40°) aims his rifle that way.
 fn style_turn(p: &Picks) -> f32 {
-    if p.page != ORIGIN {
+    if p.step != CcsStep::Origin {
         return 0.0;
     }
     data()
@@ -2156,113 +2416,27 @@ fn voice_sample(p: &Picks) -> Option<(String, Vec<u8>)> {
     Some((name, fmt_swtor::wwise::to_ogg(&wem).ok()?))
 }
 
-/// Shows a page of the movie.
-fn go_to(overlay: Option<&Overlay>, page: u32) {
-    let mut p = picks();
-    p.page = page;
-    with_picks(|q| q.page = page);
-    if let Some(overlay) = overlay {
-        overlay.thread.invoke("ccsUpdateCCState", state(&p));
-    }
-}
-
-/// The mouse wheel over the character (not over the movie's own lists) goes
-/// to the movie too, which zooms Customize's camera with it.
-pub(crate) fn wheel(
-    overlay: Option<Res<Overlay>>,
-    game: Option<Res<crate::Game>>,
-    scroll: Res<bevy::input::mouse::AccumulatedMouseScroll>,
-) {
-    let Some(overlay) = overlay else { return };
-    if !active() || scroll.delta.y == 0.0 || game.is_some_and(|g| g.hud_pointer) {
-        return;
-    }
-    overlay
-        .thread
-        .mouse(flash_hud::Mouse::Wheel(f64::from(scroll.delta.y)));
-}
-
-/// Passes the keyboard to the movie while the creator is open, so a name
-/// can be typed into its name field.
-pub(crate) fn typing(
-    overlay: Option<Res<Overlay>>,
-    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
-) {
-    use bevy::input::ButtonState;
-    use bevy::input::keyboard::Key;
-    let Some(overlay) = overlay.filter(|_| active()) else {
-        typed.clear();
-        return;
-    };
-    for input in typed.read() {
-        if input.state != ButtonState::Pressed {
-            continue;
-        }
-        let typing = match &input.logical_key {
-            Key::Backspace => Some(flash_hud::Typing::Backspace),
-            Key::Delete => Some(flash_hud::Typing::Delete),
-            Key::ArrowLeft => Some(flash_hud::Typing::Left),
-            Key::ArrowRight => Some(flash_hud::Typing::Right),
-            Key::Enter => Some(flash_hud::Typing::Enter),
-            Key::Space => Some(flash_hud::Typing::Char(' ')),
-            Key::Character(text) => {
-                for c in text.chars().filter(|c| !c.is_control()) {
-                    overlay.thread.type_text(flash_hud::Typing::Char(c));
-                }
-                None
-            }
-            _ => None,
-        };
-        if let Some(typing) = typing {
-            overlay.thread.type_text(typing);
-        }
-    }
-}
-
 /// `OPENHERO_CCS_SCRIPT`: steps for a run with no one at it, separated by
-/// `;`: `wait:<seconds>`, `click:<x>,<y>` (as shares of the HUD's width and
-/// height), `type:<text>`, `back:<n>` (Backspace n times), `shot:<file.png>`
-/// and `quit`. It starts once the preview is
-/// built, and how the creator is checked headless.
+/// `;`: `wait:<seconds>`, `style:<key>`, `species:<key>`, `crawl:<key>`,
+/// `shot:<file.png>`, and `quit`. It starts once the preview is built.
 pub(crate) fn script(
     mut commands: Commands,
-    overlay: Option<Res<Overlay>>,
     screen: Option<Res<creator::CreatorScreen>>,
     time: Res<Time>,
     mut exit: MessageWriter<AppExit>,
     mut state: Local<(usize, f32, bool)>,
-    mut drag: Local<Option<(f64, f64, f64, f64, usize, usize)>>,
 ) {
     let Ok(text) = std::env::var("OPENHERO_CCS_SCRIPT") else {
         return;
     };
-    let (Some(overlay), Some(_)) = (overlay, screen) else {
-        return;
-    };
-    let now = time.elapsed_secs();
-    // A drag in progress moves on a step each frame, then lets go.
-    if let Some((x0, y0, x1, y1, frames, done)) = *drag {
-        let t = (done + 1) as f64 / frames as f64;
-        let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
-        overlay.thread.mouse(flash_hud::Mouse::Move { x, y });
-        if done + 1 >= frames {
-            overlay
-                .thread
-                .mouse(flash_hud::Mouse::Up { x, y, right: false });
-            *drag = None;
-        } else {
-            *drag = Some((x0, y0, x1, y1, frames, done + 1));
-        }
+    if screen.is_none() {
         return;
     }
+    let now = time.elapsed_secs();
     let (step, until, started) = &mut *state;
     if !*started {
         *started = true;
         *until = now + 2.0;
-        eprintln!(
-            "character creator script: HUD {}x{}",
-            overlay.size.0, overlay.size.1
-        );
     }
     if now < *until {
         return;
@@ -2278,111 +2452,12 @@ pub(crate) fn script(
     eprintln!("character creator script: {cmd}");
     match verb {
         "wait" => *until = now + arg.parse::<f32>().unwrap_or(1.0),
-        // `wheel:up` or `wheel:down`: the mouse wheel over the character.
-        "wheel" => overlay
-            .thread
-            .mouse(flash_hud::Mouse::Wheel(if arg == "up" {
-                1.0
-            } else {
-                -1.0
-            })),
-        "click" => {
-            let v: Vec<f64> = arg
-                .split(',')
-                .filter_map(|v| v.trim().parse().ok())
-                .collect();
-            if v.len() == 2 {
-                let (x, y) = (
-                    v[0] * f64::from(overlay.size.0),
-                    v[1] * f64::from(overlay.size.1),
-                );
-                overlay.thread.mouse(flash_hud::Mouse::Move { x, y });
-                overlay
-                    .thread
-                    .mouse(flash_hud::Mouse::Down { x, y, right: false });
-                overlay
-                    .thread
-                    .mouse(flash_hud::Mouse::Up { x, y, right: false });
-            }
-            *until = now + 0.5;
-        }
-        // `drag:x0,y0,x1,y1,frames`: held down at the first point and moved
-        // to the second over that many frames, as a hand drags.
-        "drag" => {
-            let v: Vec<f64> = arg
-                .split(',')
-                .filter_map(|v| v.trim().parse().ok())
-                .collect();
-            if v.len() == 5 {
-                let (w, h) = (f64::from(overlay.size.0), f64::from(overlay.size.1));
-                let (x0, y0, x1, y1) = (v[0] * w, v[1] * h, v[2] * w, v[3] * h);
-                let frames = v[4].max(1.0) as usize;
-                overlay
-                    .thread
-                    .mouse(flash_hud::Mouse::Move { x: x0, y: y0 });
-                overlay.thread.mouse(flash_hud::Mouse::Down {
-                    x: x0,
-                    y: y0,
-                    right: false,
-                });
-                *drag = Some((x0, y0, x1, y1, frames, 0));
-            }
-            *until = now + 0.1;
-        }
-        "hover" => {
-            let v: Vec<f64> = arg
-                .split(',')
-                .filter_map(|v| v.trim().parse().ok())
-                .collect();
-            if v.len() == 2 {
-                let (x, y) = (
-                    v[0] * f64::from(overlay.size.0),
-                    v[1] * f64::from(overlay.size.1),
-                );
-                overlay.thread.mouse(flash_hud::Mouse::Move { x, y });
-            }
-            *until = now + 0.5;
-        }
-        // `movie:<call>,<number>,...`: a call as if the movie made it
-        // (`movie:cmdFrSliderChanged,3,0` moves the first slider to 3).
-        "movie" => {
-            let mut parts = arg.split(',').map(str::trim);
-            if let Some(call) = parts.next().filter(|c| !c.is_empty()) {
-                let args: Vec<Value> = parts
-                    .filter_map(|v| v.parse().ok())
-                    .map(Value::Number)
-                    .collect();
-                answer(call, &args);
-                take_command(call, &args);
-            }
-            *until = now + 0.5;
-        }
-        // `style:<key>`: a combat style, as its tile would pick it
-        // (`style:powertech`).
         "style" => {
             if let Some(i) = STYLES.iter().position(|st| st.key == arg) {
-                with_picks(|p| p.style = i);
+                push_action(CcsAction::SetStyle(i));
             }
             *until = now + 0.5;
         }
-        // `ask:<call>,<number>,...`: what the host answers the movie's
-        // call, logged (`ask:cmdGetRandomName`).
-        "ask" => {
-            let mut parts = arg.split(',').map(str::trim);
-            if let Some(call) = parts.next().filter(|c| !c.is_empty()) {
-                let args: Vec<Value> = parts
-                    .filter_map(|v| v.parse().ok())
-                    .map(Value::Number)
-                    .collect();
-                eprintln!(
-                    "character creator script: {call} answers {:?}",
-                    answer(call, &args)
-                );
-            }
-            *until = now + 0.5;
-        }
-        // `crawl:<origin key>`: the origin's opening crawl, for no saved
-        // character (to watch it without making one).
         "crawl" => {
             if let Some(o) = ORIGINS.iter().find(|o| o.key == arg)
                 && let Ok(mut c) = CRAWL.lock()
@@ -2391,26 +2466,10 @@ pub(crate) fn script(
             }
             *until = now + 0.5;
         }
-        // `species:<key>`: the current origin's row for that species, as
-        // its tile would pick it (`species:nautolan`).
         "species" => {
             let p = picks();
             if let Some(bg) = backgrounds(p.origin).iter().find(|b| b.species == arg) {
-                let args = [Value::Number(f64::from(bg.id))];
-                answer("cmdSetBackground", &args);
-                take_command("cmdSetBackground", &args);
-            }
-            *until = now + 0.5;
-        }
-        "type" => {
-            for c in arg.chars() {
-                overlay.thread.type_text(flash_hud::Typing::Char(c));
-            }
-            *until = now + 0.5;
-        }
-        "back" => {
-            for _ in 0..arg.parse::<usize>().unwrap_or(1) {
-                overlay.thread.type_text(flash_hud::Typing::Backspace);
+                push_action(CcsAction::SetBackground(bg.id));
             }
             *until = now + 0.5;
         }
@@ -2434,95 +2493,12 @@ mod tests {
     use super::*;
     use swtor_world::creator::BODY_TYPES;
 
-    /// The game's own creator movie on its Customize page: the wheel over the
-    /// character and the zoom button each ask for the face camera once.
-    #[test]
-    #[ignore = "reads the installed game"]
-    fn the_wheel_and_the_button_zoom_to_the_face() {
-        let install = tor_vfs::Install::open(&tor_vfs::Install::find().unwrap()).unwrap();
-        activate();
-        flash_hud::use_root(flash_hud::CHARACTER_CREATE_ROOT);
-        let mut hud = flash_hud::FlashHud::new_root(
-            install,
-            1280,
-            720,
-            None,
-            flash_hud::CHARACTER_CREATE_ROOT,
-        )
-        .unwrap();
-        fn run(hud: &mut flash_hud::FlashHud, ticks: usize) -> Vec<String> {
-            let mut said = vec![];
-            for _ in 0..ticks {
-                hud.tick(std::time::Duration::from_secs_f32(1.0 / 30.0));
-                said.extend(hud.take_commands().into_iter().map(|(name, _)| name));
-            }
-            said
-        }
-        let zooms = |said: Vec<String>| -> Vec<String> {
-            said.into_iter()
-                .filter(|n| n.starts_with("ccsZoom"))
-                .collect()
-        };
-        for _ in 0..20 {
-            if run(&mut hud, 15).iter().any(|n| n == "ccsGuiOnIsReady") {
-                break;
-            }
-        }
-        for page in [GAME_MODE, ALLEGIANCE, ORIGIN, CUSTOMIZE] {
-            with_picks(|p| p.page = page);
-            hud.invoke("ccsUpdateCCState", state(&picks()));
-            run(&mut hud, 60);
-        }
-        hud.mouse(flash_hud::Mouse::Move { x: 640.0, y: 360.0 });
-        run(&mut hud, 2);
-        for (lines, asked) in [(1.0, "ccsZoomIn"), (-1.0, "ccsZoomOut")] {
-            hud.mouse(flash_hud::Mouse::Wheel(lines));
-            assert_eq!(zooms(run(&mut hud, 3)), [asked], "the wheel by {lines}");
-        }
-        let button = hud
-            .inspect_ui(Some("btnZoom"))
-            .into_iter()
-            .find(|e| e.path.ends_with("btnZoom"))
-            .expect("the zoom button");
-        let (x, y) = (
-            button.x + button.width / 2.0,
-            button.y + button.height / 2.0,
-        );
-        for asked in ["ccsZoomIn", "ccsZoomOut"] {
-            hud.mouse(flash_hud::Mouse::Move { x, y });
-            run(&mut hud, 3);
-            hud.mouse(flash_hud::Mouse::Down { x, y, right: false });
-            run(&mut hud, 3);
-            hud.mouse(flash_hud::Mouse::Up { x, y, right: false });
-            assert_eq!(zooms(run(&mut hud, 6)), [asked], "the zoom button");
-        }
-        // Both genders of both factions have a nearer camera to go to.
-        for faction in [REPUBLIC, EMPIRE] {
-            for gender in [MALE, FEMALE] {
-                let mut p = picks();
-                (p.page, p.faction, p.gender) = (CUSTOMIZE, faction, gender);
-                // How much height the camera sees at the character.
-                let seen = |zoomed: bool| {
-                    let at = page_shot(&p, zoomed).expect("a camera");
-                    let away = Vec3::from(at.shot.eye) - at.stand.unwrap();
-                    2.0 * away.with_y(0.0).length() * (at.shot.fov_degrees.to_radians() / 2.0).tan()
-                };
-                let (near, far) = (seen(true), seen(false));
-                assert!(
-                    near < 1.2 && far > 1.5,
-                    "{faction} {gender}: {near} m, {far} m"
-                );
-            }
-        }
-    }
-
     #[test]
     fn a_dragged_character_never_turns_back() {
         use std::f32::consts::{PI, TAU};
         for fps in [30.0, 60.0, 144.0, 400.0_f32] {
             let (mut asked, mut shown, mut ticks) = (6.0_f32, 6.0_f32, 0.0_f32);
             for frame in 1..(fps * 3.0) as usize {
-                // The movie's own step for a drag, 30 times a second.
                 while ticks < frame as f32 / fps {
                     asked = (asked + 0.05).rem_euclid(TAU);
                     ticks += 1.0 / 30.0;
@@ -2583,59 +2559,9 @@ mod tests {
     }
 
     #[test]
-    fn the_state_is_the_seven_values_the_movie_reads() {
-        let mut p = Picks::default();
-        assert_eq!(
-            state(&p),
-            [
-                n(REPUBLIC),
-                n(1),
-                n(101),
-                n(0),
-                n(MALE),
-                n(CAMPAIGN),
-                n(ALLEGIANCE)
-            ]
-        );
-        p.faction = EMPIRE;
-        p.origin = 7;
-        p.style = style_by_id(115).unwrap();
-        p.background = 40;
-        p.mode = EXPERT;
-        p.page = CUSTOMIZE;
-        assert_eq!(
-            state(&p),
-            [
-                n(EMPIRE),
-                n(8),
-                n(115),
-                n(40),
-                n(MALE),
-                n(EXPERT),
-                n(CUSTOMIZE)
-            ]
-        );
-    }
-
-    #[test]
-    fn the_second_faction_button_is_the_empire_s() {
-        assert_eq!(
-            answer("cmdGetFactionsInfo", &[]),
-            Some(Value::List(vec![n(REPUBLIC), n(EMPIRE)]))
-        );
-    }
-
-    #[test]
     fn only_the_full_campaign_is_offered() {
-        let Some(Value::List(modes)) = answer("getsGameDifficultyModes", &[]) else {
-            panic!("no modes");
-        };
-        // The five values the movie reads for each mode, for one mode.
-        assert_eq!(modes.len(), 5);
-        assert_eq!(modes[0], n(CAMPAIGN));
-        assert_eq!(modes[4], Value::Bool(false));
         for mode in [CLASSIC, EXPERT, BOOSTED] {
-            answer("cmdSetGameMode", &[n(mode)]);
+            push_action(CcsAction::SetGameMode(mode));
             assert_eq!(picks().mode, CAMPAIGN);
         }
     }
@@ -2793,7 +2719,7 @@ pub(crate) fn preview(
     else {
         return;
     };
-    if p.page != ORIGIN {
+    if p.step != CcsStep::Origin {
         stop_preview_fx(&mut commands, &mut showing.spawned_fx);
         showing.body = None;
         if showing.key.take().is_some() {
