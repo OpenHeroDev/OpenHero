@@ -210,7 +210,10 @@ impl StyleGear {
             let key = crate::classes::ClassRoster::roster_advanced_key(key);
             source.id_by_name(&format!("class.pc.advanced.{key}"))
         };
-        let story_id = |key: &str| source.id_by_name(&format!("class.pc.{key}"));
+        let story_id = |key: &str| {
+            let key = crate::classes::ClassRoster::roster_story_key(key);
+            source.id_by_name(&format!("class.pc.{key}"))
+        };
         Self {
             advanced: kit.advanced,
             barred,
@@ -601,7 +604,17 @@ mod tests {
             classes,
             ..Default::default()
         };
-        assert_eq!(me.unmet(&only(vec![id("class.pc.jedi_consular")])), []);
+        // The game's records have names of their own for three classes.
+        let consular = id("class.pc.jedi_wizard");
+        assert_eq!(me.unmet(&only(vec![consular])), []);
+        assert_eq!(
+            me.unmet(&only(vec![consular, id("class.pc.jedi_knight")])),
+            []
+        );
+        assert_eq!(
+            wearer("commando", false).unmet(&only(vec![consular])),
+            [Unmet::Class]
+        );
         assert_eq!(
             me.unmet(&only(vec![id("class.pc.advanced.force_wizard")])),
             []
@@ -639,6 +652,8 @@ mod tests {
             println!("{style}: {can:?}, {} kinds barred", gear.barred.len());
             assert!(can.len() < WEAPONS.len(), "{style}");
             assert_eq!(gear.all_classes.len(), 24);
+            // The origin, the class (here the same) and the style are all found.
+            assert_eq!(gear.classes.len(), 3, "{style}");
         }
     }
 }
