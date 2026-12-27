@@ -13,6 +13,7 @@ pub use fmt_swtor::wwise::{
 
 use swtor_world::clipset::Weapon;
 use swtor_world::music::fnv1_32;
+use swtor_world::sfx::{SoundBanks, SoundRef};
 
 /// Verified Wwise event names from SWTOR's logic sound banks.
 pub const SABER_CLASH: &str = "Play_damage_lightsaber_clash";
@@ -65,6 +66,49 @@ pub const ALL_COMBAT_EVENTS: &[&str] = &[
     FOOTSTEP_WALK,
     ARMOR_FOLEY,
 ];
+
+/// A sound for a body that a lightsaber cuts apart.
+#[derive(Debug, Clone, Copy)]
+pub struct CutSound {
+    pub event: &'static str,
+    /// What each of its layers is loaded and played as. They sound together,
+    /// and each is one of several takes.
+    pub layers: &'static [&'static str],
+    pub gain: f32,
+}
+
+/// The sounds of a cut, of which one is picked each time. The gains make them
+/// about equally loud, from the mean volume of their takes.
+pub const SABER_CUTS: [CutSound; 4] = [
+    CutSound {
+        event: "Play_damage_lightsaber_impale",
+        layers: &["cut_impale"],
+        gain: 0.75,
+    },
+    CutSound {
+        event: "Play_damage_lightsaber_hugehit",
+        layers: &["cut_hugehit_1", "cut_hugehit_2"],
+        gain: 0.5,
+    },
+    CutSound {
+        event: "Play_damage_lightsaber_criticalimpact",
+        layers: &["cut_critical_1", "cut_critical_2"],
+        gain: 1.0,
+    },
+    CutSound {
+        event: "Play_abl_sw_gore_impact_01",
+        layers: &["cut_gore_1", "cut_gore_2"],
+        gain: 0.3,
+    },
+];
+
+/// The takes of every layer of [`SABER_CUTS`], by the layer's name.
+pub fn cut_sounds(banks: &SoundBanks) -> Vec<(&'static str, Vec<SoundRef>)> {
+    SABER_CUTS
+        .iter()
+        .flat_map(|cut| cut.layers.iter().copied().zip(banks.event(cut.event)))
+        .collect()
+}
 
 /// Returns the Wwise event name and relative gain `(event, gain)` to play for
 /// a discrete clip event from `anim_library.mph` (`am_humanoid.xml` `<events>`).

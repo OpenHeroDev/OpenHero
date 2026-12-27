@@ -423,6 +423,20 @@ fn trace(record: &str) {
             if cut_at.is_none() && app.world().get::<Severed>(root).is_some() {
                 cut_at = Some(frame);
                 cutting = took;
+                let heard = &app.world().resource::<driven::CombatSoundQueue>().0;
+                let heard: Vec<_> = heard
+                    .iter()
+                    .filter(|s| s.event.starts_with("cut_"))
+                    .collect();
+                let names: Vec<&str> = heard.iter().map(|s| s.event).collect();
+                eprintln!("    {place:?} sounds {names:?}");
+                assert!(
+                    swtor_combat_data::combat_audio::SABER_CUTS
+                        .iter()
+                        .any(|cut| cut.layers == names),
+                    "one whole sound: {names:?}"
+                );
+                assert!(heard.iter().all(|s| s.at == to_bevy([0, 150, 0])));
                 let edge = app.world().get::<Severed>(root).unwrap().edge;
                 eprintln!(
                     "    {place:?} edge {:.2} m, {:.0}% capped, {:.1} mm off the flat cut",

@@ -599,6 +599,14 @@ pub fn start_sounds_build(
                 combat_events.push((ev_name.to_ascii_lowercase(), refs));
             }
         }
+        for (layer, refs) in swtor_combat_data::combat_audio::cut_sounds(&banks) {
+            for &s in &refs {
+                if seen_file.insert(s) {
+                    files.push((s, banks.ogg(&install, s).ok()));
+                }
+            }
+            combat_events.push((layer.to_string(), refs));
+        }
         let item_sound_types = swtor_world::sfx::ItemSoundTypes::load(&install, &catalog);
         Ok(SoundsRead {
             banks,
@@ -7026,5 +7034,64 @@ mod mission_foe_tests {
         let faction = mission_foe_faction(&table, foe.faction_id, true);
         turn_on_player(&mut foe, faction);
         assert!(world.opposes(&foe, &player) && world.opposes(&player, &foe));
+    }
+}
+
+#[cfg(test)]
+mod cut_sound_tests {
+    use super::*;
+    use swtor_combat_data::combat_audio::{SABER_CUTS, cut_sounds};
+    use viewer_bodies::driven::{CombatSoundEvent, CombatSoundQueue};
+    use viewer_music::sfx::{AbilitySound, AbilitySounds, ScaledAudio};
+
+    /// Every sound of a lightsaber cut is in the install, and all its layers
+    /// play at once.
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn every_cut_sound_plays_with_all_its_layers() {
+        let root = tor_vfs::Install::find().expect("the SWTOR install");
+        let install = tor_vfs::Install::open(&root).expect("open the install");
+        let banks = swtor_world::sfx::SoundBanks::load(&root).expect("the sound banks");
+        for cut in SABER_CUTS {
+            let layers = banks.event(cut.event);
+            assert_eq!(layers.len(), cut.layers.len(), "{}", cut.event);
+        }
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<Assets<ScaledAudio>>()
+            .init_resource::<CombatSoundQueue>()
+            .init_resource::<Time>()
+            .add_systems(Update, play_combat_sounds);
+        let mut sounds = AbilitySounds::default();
+        let mut size = 0;
+        let mut takes = 0;
+        for (layer, refs) in cut_sounds(&banks) {
+            let mut audio = app.world_mut().resource_mut::<Assets<AudioSource>>();
+            let handles: Vec<_> = refs
+                .into_iter()
+                .map(|s| {
+                    let ogg = banks.ogg(&install, s).expect("a take");
+                    (size, takes) = (size + ogg.len(), takes + 1);
+                    audio.add(AudioSource { bytes: ogg.into() })
+                })
+                .collect();
+            assert!(handles.len() > 1, "{layer}");
+            sounds.by_event.insert(layer.to_string(), handles);
+        }
+        eprintln!("{takes} takes, {} KiB", size / 1024);
+        app.insert_resource(sounds);
+        let mut playing = 0;
+        for cut in SABER_CUTS {
+            let mut queue = app.world_mut().resource_mut::<CombatSoundQueue>();
+            for layer in cut.layers {
+                let sound = CombatSoundEvent::one_shot(layer, Vec3::X, cut.gain);
+                queue.0.push(sound);
+            }
+            app.update();
+            playing += cut.layers.len();
+            let world = app.world_mut();
+            let mut heard = world.query_filtered::<&AudioPlayer<ScaledAudio>, With<AbilitySound>>();
+            assert_eq!(heard.iter(world).count(), playing, "{}", cut.event);
+        }
     }
 }

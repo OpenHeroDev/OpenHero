@@ -36,7 +36,7 @@ use swtor_story::scene_cast::SceneCast;
 use viewer::atlas_char::CharacterDissolve;
 use viewer::{CutsceneState, Game, PLAYER, SharedCatalog, SharedInstall, Walk, to_bevy};
 
-use crate::driven::{DefeatRagdolls, Driven, Fall};
+use crate::driven::{CombatSoundEvent, CombatSoundQueue, DefeatRagdolls, Driven, Fall};
 use crate::fx::ability_launches_projectile;
 use crate::{Body, SkinnedBody};
 
@@ -1117,6 +1117,7 @@ pub fn dismember(
         ResMut<Assets<StandardMaterial>>,
         ResMut<Assets<Image>>,
     ),
+    mut sounds: ResMut<CombatSoundQueue>,
     mut texture: Local<Option<Handle<Image>>>,
 ) {
     if kills.waiting.is_empty() && ragdolls.falls.is_empty() && cut_ones.is_empty() {
@@ -1204,6 +1205,14 @@ pub fn dismember(
         if !ragdolls.sever(who, ragdoll_part, way * SPEED, line * hand * SPIN) {
             continue;
         }
+
+        let cuts = &swtor_combat_data::combat_audio::SABER_CUTS;
+        let sound = cuts[(roll(who, kill.at, 4) % cuts.len() as u64) as usize];
+        let at = spot(who).unwrap_or_default();
+        let layers = sound.layers.iter();
+        sounds
+            .0
+            .extend(layers.map(|layer| CombatSoundEvent::one_shot(layer, at, sound.gain)));
 
         let in_limb = |j: u16| limb.get(usize::from(j)).copied().unwrap_or(false);
         let cut = Cut {
