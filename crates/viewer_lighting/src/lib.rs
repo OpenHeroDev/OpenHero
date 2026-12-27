@@ -267,6 +267,44 @@ pub fn cinematic_light_direction(
     (horiz * v.cos() + up * v.sin()).normalize_or(Vec3::Y)
 }
 
+/// Maps each placed collider `source_idx` in [`viewer::state::Walk`] collision
+/// to its owning room name (lowercased), enabling downward floor-owner room
+/// detection for players, NPCs, and cutscene cameras.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct FloorRooms {
+    pub by_collider: Vec<String>,
+}
+
+/// Casts a downward vertical ray from slightly above `pos` against world
+/// collision and returns the owning room name (lowercased) of the first solid
+/// placed floor surface underfoot, if any.
+///
+/// Terrain hits return `None` because heightmap tiles span outdoor areas rather
+/// than a single indoor room.
+pub fn floor_room_at<'a>(
+    walk: Option<&viewer::state::Walk>,
+    floor_rooms: Option<&'a FloorRooms>,
+    pos: Vec3,
+) -> Option<&'a str> {
+    let walk = walk?;
+    let floor_rooms = floor_rooms?;
+    if floor_rooms.by_collider.is_empty() || walk.collision.is_empty() {
+        return None;
+    }
+    let from = viewer::state::bevy_to_area(Vec3::new(pos.x, pos.y + 0.5, pos.z));
+    let to = viewer::state::bevy_to_area(Vec3::new(pos.x, pos.y - 25.0, pos.z));
+    let hit = walk.collision.segment_hit(from, to)?;
+    let swtor_world::collision::Surface::Placed(bvh_idx) = hit.surface else {
+        return None;
+    };
+    let source_idx = walk.collision.placed_source_index(bvh_idx)?;
+    floor_rooms
+        .by_collider
+        .get(source_idx)
+        .map(String::as_str)
+        .filter(|room| !room.is_empty())
+}
+
 /// The lighting systems that follow the camera. They run in the lighting
 /// stage, after the world stage has moved the camera and the player.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -280,6 +318,7 @@ impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightFocus>()
             .init_resource::<LightRoom>()
+            .init_resource::<FloorRooms>()
             .init_resource::<LampShadowLimit>()
             .init_resource::<ShadowQualityTier>()
             .init_resource::<StudioLighting>()
@@ -433,6 +472,7 @@ pub fn build_zone_ramp_pixels(
         colors_start_m: (lighting.fog_colors_start * 10.0).clamp(0.0, 512.0),
         colors_end_m: (lighting.fog_colors_end * 10.0).clamp(1.0, 1024.0),
     };
+    let (light_dir, sample_shadows) = primary_light_dir_and_shadows(lighting);
     viewer::uber::pack_world_row3(
         &mut pixels,
         [1.0, 1.0, 1.0],
@@ -440,6 +480,11 @@ pub fn build_zone_ramp_pixels(
         rim,
         sky_refl,
         fog,
+        viewer::uber::SwtorRoomLightParams {
+            light_dir: light_dir.to_array(),
+            use_room_dir: true,
+            sample_shadows,
+        },
         true,
     );
     pixels
@@ -866,6 +911,7 @@ pub fn sync_swtor_ramp(
                 0.55,
                 0.30,
                 viewer::uber::SwtorFogParams::default(),
+                viewer::uber::SwtorRoomLightParams::default(),
                 false,
             );
             sync_state.target_pixels = studio_pixels;
@@ -1451,11 +1497,16 @@ pub fn has_outdoor_sun(lighting: &swtor_world::lighting::Lighting) -> bool {
     lighting.outdoor && (lighting.shadows || viewer::dir_to_bevy(lighting.toward()).y > 0.05)
 }
 
-/// Returns whether a room has outdoor sun, or connects through any number of
-/// portals to a room with outdoor sun.
+/// Maximum portal-hop distance from an outdoor sunlit room at which an indoor
+/// room (such as a cave mouth or entryway) keeps directional sun shadows and
+/// outdoor skyscene visibility active. Deeper interiors disable sun cascades.
+pub const MAX_OUTDOOR_SHADOW_HOPS: usize = 2;
+
+/// Returns whether a room has outdoor sun, or connects within
+/// [`MAX_OUTDOOR_SHADOW_HOPS`] portals to a room with outdoor sun.
 ///
 /// Room names are compared case-insensitively. The caller caches the answer
-/// for each room, so the full search runs once per room.
+/// for each room, so the search runs once per room.
 pub fn can_reach_outdoor_room(area_lighting: &AreaLighting, room: &str) -> bool {
     let outdoor_rooms: std::collections::HashSet<String> = area_lighting
         .zones
@@ -1470,14 +1521,17 @@ pub fn can_reach_outdoor_room(area_lighting: &AreaLighting, room: &str) -> bool 
     if outdoor_rooms.contains(&start) {
         return true;
     }
-    if area_lighting.portals.is_empty() {
+    if area_lighting.portals.is_empty() && area_lighting.portal_quads.is_empty() {
         return false;
     }
     let mut visited = std::collections::HashSet::new();
     let mut queue = std::collections::VecDeque::new();
     visited.insert(start.clone());
-    queue.push_back(start);
-    while let Some(curr) = queue.pop_front() {
+    queue.push_back((start, 0usize));
+    while let Some((curr, depth)) = queue.pop_front() {
+        if depth >= MAX_OUTDOOR_SHADOW_HOPS {
+            continue;
+        }
         for (key, neighbors) in &area_lighting.portals {
             if !key.eq_ignore_ascii_case(&curr) {
                 continue;
@@ -1488,7 +1542,17 @@ pub fn can_reach_outdoor_room(area_lighting: &AreaLighting, room: &str) -> bool 
                     return true;
                 }
                 if visited.insert(next.clone()) {
-                    queue.push_back(next);
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
+        for portal in &area_lighting.portal_quads {
+            if let Some(other) = portal.other_room(&curr) {
+                if outdoor_rooms.contains(other) {
+                    return true;
+                }
+                if visited.insert(other.to_string()) {
+                    queue.push_back((other.to_string(), depth + 1));
                 }
             }
         }
@@ -1663,6 +1727,7 @@ pub struct LampShadowState {
     cached_room_lower: (Option<String>, Option<String>),
     cached_outdoor_rooms: std::collections::HashSet<String>,
     cached_outdoor_rooms_built: bool,
+    cached_portal_rooms: std::collections::HashSet<String>,
     cached_reachable_rooms: std::collections::HashSet<String>,
     spot_lamps_scratch: std::collections::HashSet<Entity>,
     spot_candidates_scratch: Vec<SpotShadowCandidate>,
@@ -1691,6 +1756,30 @@ fn sync_cached_outdoor_rooms(
         return true;
     }
     false
+}
+
+fn sync_cached_portal_rooms(
+    area_lighting: Option<&AreaLighting>,
+    rebuilt: bool,
+    cached_portal_rooms: &mut std::collections::HashSet<String>,
+) {
+    let Some(al) = area_lighting else {
+        cached_portal_rooms.clear();
+        return;
+    };
+    if rebuilt {
+        cached_portal_rooms.clear();
+        for (room, neighbors) in &al.portals {
+            cached_portal_rooms.insert(room.to_ascii_lowercase());
+            for n in neighbors {
+                cached_portal_rooms.insert(n.to_ascii_lowercase());
+            }
+        }
+        for p in &al.portal_quads {
+            cached_portal_rooms.insert(p.from.clone());
+            cached_portal_rooms.insert(p.to.clone());
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1734,6 +1823,7 @@ pub fn shadow_near_lamps(
         cached_room_lower,
         cached_outdoor_rooms,
         cached_outdoor_rooms_built,
+        cached_portal_rooms,
         cached_reachable_rooms,
         spot_lamps_scratch,
         spot_candidates_scratch,
@@ -1765,13 +1855,15 @@ pub fn shadow_near_lamps(
     if area_lighting.is_none() {
         *last_state = None;
         cached_reachable_rooms.clear();
+        cached_portal_rooms.clear();
     }
-    sync_cached_outdoor_rooms(
+    let rooms_rebuilt = sync_cached_outdoor_rooms(
         area_lighting.as_deref(),
         area_changed,
         cached_outdoor_rooms,
         cached_outdoor_rooms_built,
     );
+    sync_cached_portal_rooms(area_lighting.as_deref(), rooms_rebuilt, cached_portal_rooms);
     let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n, _, _)| n != lamp_count);
     let needs_reselect = initial_pass
         || last_state.is_none_or(
@@ -1789,9 +1881,14 @@ pub fn shadow_near_lamps(
         cached_room_lower.1 = active_room.map(str::to_ascii_lowercase);
     }
     let active_room_lower = cached_room_lower.1.as_deref();
-    let has_portals = area_lighting
-        .as_deref()
-        .is_some_and(|al| !al.portals.is_empty() || !al.portal_quads.is_empty());
+    let active_is_outdoor_fallback = active_room_lower.is_some_and(|r| r == "area")
+        && active_zone
+            .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
+            .is_some_and(|z| z.zone.lighting.outdoor);
+    let active_has_portals = active_room_lower.is_some_and(|r| {
+        cached_portal_rooms.contains(r)
+            || (active_is_outdoor_fallback && !cached_portal_rooms.is_empty())
+    });
 
     if needs_reselect {
         *last_state = Some((eye, forward, active_zone, lamp_count, count, reach_bits));
@@ -1818,10 +1915,6 @@ pub fn shadow_near_lamps(
 
         if let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower) {
             if !al.portal_quads.is_empty() {
-                let active_is_outdoor_fallback = active == "area"
-                    && active_zone
-                        .and_then(|idx| al.zones.get(idx))
-                        .is_some_and(|z| z.zone.lighting.outdoor);
                 *cached_reachable_rooms = swtor_world::lighting::visible_rooms_through_portals(
                     active,
                     active_is_outdoor_fallback,
@@ -1856,14 +1949,42 @@ pub fn shadow_near_lamps(
                 .map(|s| s.shadow_maps_enabled)
                 .or_else(|| point.as_ref().map(|p| p.shadow_maps_enabled))
                 .unwrap_or(false);
-            let delta = transform.translation() - eye;
+            let lamp_pos = transform.translation();
+            let delta = lamp_pos - eye;
             let d = delta.length();
-            let same_room = active_room_lower.is_none_or(|room| lamp.room == room);
-            let portal_adjacent = !same_room && cached_reachable_rooms.contains(&lamp.room);
-            if !same_room && !portal_adjacent && (has_portals || lamp.restrict_to_room) {
+            let global_room = swtor_world::lighting::is_global_room(&lamp.room);
+            let same_room = global_room || active_room_lower.is_none_or(|room| lamp.room == room);
+            let portal_visible = !same_room && cached_reachable_rooms.contains(&lamp.room);
+            // A non-room-restricted lamp in a 1-hop adjacent room whose light
+            // volume reaches the connecting doorway spills light into the
+            // active room even when the camera looks away from the doorway.
+            let portal_spill = !same_room
+                && !portal_visible
+                && !lamp.restrict_to_room
+                && area_lighting
+                    .as_deref()
+                    .zip(active_room_lower)
+                    .is_some_and(|(al, active)| {
+                        swtor_world::lighting::lamp_spills_through_direct_portal(
+                            &al.portal_quads,
+                            active,
+                            active_is_outdoor_fallback,
+                            cached_outdoor_rooms,
+                            &lamp.room,
+                            lamp_pos.to_array(),
+                            light_range,
+                        )
+                    });
+            let both_portalized =
+                active_has_portals && cached_portal_rooms.contains(&lamp.room);
+            if !same_room
+                && !portal_visible
+                && !portal_spill
+                && (both_portalized || lamp.restrict_to_room)
+            {
                 continue;
             }
-            let (fade_start, limit) = if same_room || portal_adjacent {
+            let (fade_start, limit) = if same_room || portal_visible || portal_spill {
                 if active_reach > 0.0 {
                     let lim = active_reach + light_range;
                     (lim * 0.75, lim)
@@ -1871,7 +1992,11 @@ pub fn shadow_near_lamps(
                     (f32::INFINITY, f32::INFINITY)
                 }
             } else {
-                (UNLINKED_ROOM_FADE_START_M, UNLINKED_ROOM_MAX_REACH_M)
+                let unlinked_lim = UNLINKED_ROOM_MAX_REACH_M.max(light_range);
+                (
+                    UNLINKED_ROOM_FADE_START_M.min(unlinked_lim * 0.75),
+                    unlinked_lim,
+                )
             };
             if d > limit {
                 continue;
@@ -2037,10 +2162,30 @@ pub fn shadow_near_lamps(
             .map(|s| s.range)
             .or_else(|| point.as_ref().map(|p| p.range))
             .unwrap_or(12.0);
-        let d = tf.translation().distance(eye);
-        let same_room = active_room_lower.is_none_or(|room| fx.room == room);
-        let portal_adjacent = !same_room && cached_reachable_rooms.contains(&fx.room);
-        let in_scope = same_room || portal_adjacent || (!has_portals && d <= 12.0);
+        let fx_pos = tf.translation();
+        let d = fx_pos.distance(eye);
+        let global_room = swtor_world::lighting::is_global_room(&fx.room);
+        let same_room = global_room || active_room_lower.is_none_or(|room| fx.room == room);
+        let portal_visible = !same_room && cached_reachable_rooms.contains(&fx.room);
+        let portal_spill = !same_room
+            && !portal_visible
+            && area_lighting
+                .as_deref()
+                .zip(active_room_lower)
+                .is_some_and(|(al, active)| {
+                    swtor_world::lighting::lamp_spills_through_direct_portal(
+                        &al.portal_quads,
+                        active,
+                        active_is_outdoor_fallback,
+                        cached_outdoor_rooms,
+                        &fx.room,
+                        fx_pos.to_array(),
+                        range,
+                    )
+                });
+        let both_portalized = active_has_portals && cached_portal_rooms.contains(&fx.room);
+        let in_scope =
+            same_room || portal_visible || portal_spill || (!both_portalized && d <= range.max(12.0));
         let target = if in_scope && d <= range + 35.0 {
             1.0
         } else {
@@ -2074,14 +2219,21 @@ pub fn shadow_near_lamps(
 }
 
 /// Whether a lamp goes in the list the shaders read: one that lights a
-/// surface drawn from it (characters, walls and models, terrain). A lamp for
-/// characters alone is left out when it is far from the camera; walls and
-/// terrain show from any distance.
+/// surface drawn from it (characters, walls and models, terrain, vegetation,
+/// or water). A lamp for characters alone is left out when it is far from the
+/// camera; world surfaces show from any distance.
 fn lamp_listed(flags: u32, range: f32, from_camera: Option<f32>) -> bool {
     use viewer::swtor_lights::{
         SWTOR_LIGHT_FLAG_DO_CHARACTERS, SWTOR_LIGHT_FLAG_DO_GRANNY, SWTOR_LIGHT_FLAG_DO_HEIGHTMAPS,
+        SWTOR_LIGHT_FLAG_DO_SPEED_TREE, SWTOR_LIGHT_FLAG_DO_WATER,
     };
-    if flags & (SWTOR_LIGHT_FLAG_DO_GRANNY | SWTOR_LIGHT_FLAG_DO_HEIGHTMAPS) != 0 {
+    if flags
+        & (SWTOR_LIGHT_FLAG_DO_GRANNY
+            | SWTOR_LIGHT_FLAG_DO_HEIGHTMAPS
+            | SWTOR_LIGHT_FLAG_DO_SPEED_TREE
+            | SWTOR_LIGHT_FLAG_DO_WATER)
+        != 0
+    {
         return true;
     }
     flags & SWTOR_LIGHT_FLAG_DO_CHARACTERS != 0 && from_camera.is_none_or(|d| d <= range + 80.0)
@@ -2329,88 +2481,15 @@ pub fn upload_swtor_local_lights(
 /// its box never lets go of a player inside one. It is given up once the
 /// player stands well inside an indoor room that no doorway joins to it,
 /// because they can only have got there without a doorway being seen.
-fn zone_through_portals(
-    zones: &[LoadedZone],
-    portals: &[swtor_world::lighting::RoomPortal],
-    outdoor_rooms: &std::collections::HashSet<String>,
-    known_indoor_rooms: &std::collections::HashSet<String>,
-    cur_idx: usize,
-    prev: Vec3,
-    pos: Vec3,
-) -> Option<usize> {
-    if portals.is_empty() {
-        return None;
-    }
-    let cur = zones.get(cur_idx)?;
-    let named = |room: &str| {
-        zones
-            .iter()
-            .position(|z| z.zone.room.eq_ignore_ascii_case(room))
-    };
-    let cur_lower = cur.zone.room.to_ascii_lowercase();
-    let cur_is_outdoor_fallback = cur_lower == "area" && cur.zone.lighting.outdoor;
-    if prev.distance_squared(pos) > 1e-6
-        && let Some(next_room) = swtor_world::lighting::portal_crossed(
-            portals,
-            &cur_lower,
-            cur_is_outdoor_fallback,
-            outdoor_rooms,
-            known_indoor_rooms,
-            prev.to_array(),
-            pos.to_array(),
-        )
-    {
-        return named(next_room).or_else(|| {
-            let outside =
-                outdoor_rooms.contains(next_room) || !known_indoor_rooms.contains(next_room);
-            outside
-                .then(|| {
-                    zones.iter().position(|z| {
-                        z.zone.room.eq_ignore_ascii_case("Area") && z.zone.lighting.outdoor
-                    })
-                })
-                .flatten()
-        });
-    }
-    let has_doorway = portals
-        .iter()
-        .any(|p| p.other_room(&cur_lower).is_some() || cur_is_outdoor_fallback);
-    if !has_doorway || cur.zone.distance(pos.to_array()) > 15.0 {
-        return None;
-    }
-    if cur.zone.lighting.outdoor {
-        let at = pos.to_array();
-        let inside = swtor_world::lighting::zone_at_iter(zones.iter().map(|z| &z.zone), at)
-            .map(|i| &zones[i].zone)
-            .filter(|z| {
-                !z.lighting.outdoor && z.depth(at) >= swtor_world::lighting::ROOM_SWITCH_MARGIN_M
-            });
-        if let Some(inside) = inside {
-            let room = inside.room.to_ascii_lowercase();
-            let joined = portals.iter().any(|p| {
-                p.other_room(&room).is_some_and(|other| {
-                    other == cur_lower
-                        || (cur_is_outdoor_fallback
-                            && (outdoor_rooms.contains(other)
-                                || !known_indoor_rooms.contains(other)))
-                })
-            });
-            if !joined {
-                return None;
-            }
-        }
-    }
-    Some(cur_idx)
-}
-
-/// Tracks which room zone the player stands in and smoothly blends ambient
-/// fill, directional lights, bloom, fog, environment cubemap, 3D colour cube,
-/// and active skyscene room as the player walks between rooms.
+/// Tracks which room zone the player or cutscene camera stands in and updates
+/// ambient fill, directional lights, bloom, fog, environment cubemap, 3D colour
+/// cube, and active skyscene room immediately on room switches (no blend).
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_room_lighting(
     mut commands: Commands,
     (focus, named_room): (Res<LightFocus>, Option<Res<LightRoom>>),
+    (walk, floor_rooms): (Option<Res<viewer::state::Walk>>, Option<Res<FloorRooms>>),
     studio: Option<Res<StudioLighting>>,
     tune: Res<Tuned<Lighting>>,
     area_lighting: Option<ResMut<AreaLighting>>,
@@ -2435,7 +2514,11 @@ pub fn update_room_lighting(
         std::collections::HashSet<String>,
         std::collections::HashSet<String>,
     )>,
-    mut last_focus: Local<Option<Vec3>>,
+    mut trackers: Local<(
+        swtor_world::lighting::RoomTracker,
+        swtor_world::lighting::RoomTracker,
+        bool,
+    )>,
 ) {
     if let Some(studio) = studio.as_deref()
         && studio.active
@@ -2533,6 +2616,9 @@ pub fn update_room_lighting(
     };
     if area_lighting.is_added() || transition.is_added() {
         *last_env = None;
+        trackers.0.reset();
+        trackers.1.reset();
+        trackers.2 = false;
     }
     if area_lighting.is_added()
         || area_lighting.is_changed()
@@ -2564,16 +2650,14 @@ pub fn update_room_lighting(
         transition.active_zone = None;
     }
     let area_lighting = &*area_lighting;
-    let Some((pos, snap)) = focus.0 else {
+    let Some((pos, in_cutscene)) = focus.0 else {
         return;
     };
-    if snap || transition.active_zone.is_none() {
-        *last_focus = None;
-    }
-    // Pick the room zone: prefer an explicit named room, then portal crossing
-    // across `\engine\portal.p` doorways when walking between rooms, and fall
-    // back to sticky room bounds on spawn, cutscenes, teleports, or areas
-    // without portal quads.
+    let (player_tracker, cutscene_tracker, was_cutscene) = &mut *trackers;
+    // Pick the room zone using the unified `RoomTracker` (portals -> floor
+    // collider owning room -> sticky room boxes). Cutscene cameras use their
+    // own tracker that resets on cutscene entry or hard camera cuts (> 2.5 m)
+    // while keeping stickiness across smooth pans along room boundaries.
     let named = named_room
         .as_deref()
         .and_then(|room| room.0.as_deref())
@@ -2583,30 +2667,50 @@ pub fn update_room_lighting(
                 .iter()
                 .position(|z| z.zone.room.eq_ignore_ascii_case(room))
         });
-    // A jump is a new place, not a walk: nothing holds the old room there.
-    let walked_from = last_focus.filter(|prev| !snap && prev.distance(pos) <= 20.0);
-    let current = transition.active_zone.filter(|_| walked_from.is_some());
-    let portal_target = match (named, current, walked_from) {
-        (None, Some(cur), Some(prev)) => zone_through_portals(
+    let floor_room = floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
+    let target_idx = if let Some(idx) = named {
+        player_tracker.current_zone = Some(idx);
+        player_tracker.last_pos = Some(pos.to_array());
+        *was_cutscene = in_cutscene;
+        idx
+    } else if in_cutscene {
+        const CUTSCENE_CUT_DISTANCE_M: f32 = 2.5;
+        let hard_cut = !*was_cutscene
+            || transition.active_zone.is_none()
+            || cutscene_tracker.last_pos.is_some_and(|prev| {
+                Vec3::from_array(prev).distance_squared(pos)
+                    > CUTSCENE_CUT_DISTANCE_M * CUTSCENE_CUT_DISTANCE_M
+            });
+        *was_cutscene = true;
+        let Some(idx) = cutscene_tracker.update(
             &area_lighting.zones,
+            |z| &z.zone,
             &area_lighting.portal_quads,
             &cached_room_sets.0,
             &cached_room_sets.1,
-            cur,
-            prev,
-            pos,
-        ),
-        _ => None,
-    };
-    *last_focus = Some(pos);
-    let Some(target_idx) = named.or(portal_target).or_else(|| {
-        swtor_world::lighting::zone_at_sticky(
-            area_lighting.zones.iter().map(|z| &z.zone),
             pos.to_array(),
-            current,
-        )
-    }) else {
-        return;
+            floor_room,
+            hard_cut,
+        ) else {
+            return;
+        };
+        idx
+    } else {
+        let hard_reset = *was_cutscene || transition.active_zone.is_none();
+        *was_cutscene = false;
+        let Some(idx) = player_tracker.update(
+            &area_lighting.zones,
+            |z| &z.zone,
+            &area_lighting.portal_quads,
+            &cached_room_sets.0,
+            &cached_room_sets.1,
+            pos.to_array(),
+            floor_room,
+            hard_reset,
+        ) else {
+            return;
+        };
+        idx
     };
     let target = &area_lighting.zones[target_idx];
     let Ok((cam_entity, mut ambient, bloom, cube, cube_params)) = camera.single_mut() else {
@@ -2620,6 +2724,12 @@ pub fn update_room_lighting(
             target.zone.room, target.room.brightness, illums
         );
     }
+
+    let outdoor_sun = has_outdoor_sun(&target.zone.lighting);
+    let outdoor_reachable = outdoor_sun
+        || *outdoor_reach_cache
+            .entry(target.zone.room.to_ascii_lowercase())
+            .or_insert_with(|| can_reach_outdoor_room(area_lighting, &target.zone.room));
 
     // Detect room change for discrete resources (cubemap, LUT crossfade, sky).
     // The game lights everything with one room's scheme and switches to the
@@ -2641,7 +2751,20 @@ pub fn update_room_lighting(
             .lighting
             .skyscene_room
             .as_deref()
-            .map(str::to_ascii_lowercase);
+            .map(str::to_ascii_lowercase)
+            .or_else(|| {
+                // At a cave mouth or entryway within 2 portals of an outdoor
+                // sunlit room, keep the outdoor skyscene visible through the
+                // doorway instead of dropping to a black clear colour.
+                (!outdoor_sun && outdoor_reachable).then(|| {
+                    area_lighting
+                        .zones
+                        .iter()
+                        .find(|z| has_outdoor_sun(&z.zone.lighting))
+                        .and_then(|z| z.zone.lighting.skyscene_room.as_deref())
+                        .map(str::to_ascii_lowercase)
+                })?
+            });
         if let Some(ref mut sky_bloom) = skydome_bloom {
             let next_threshold = target.zone.lighting.sky_bloom_cutoff;
             let next_scale = target.zone.lighting.sky_bloom_intensity;
@@ -2697,11 +2820,6 @@ pub fn update_room_lighting(
     }
 
     // Smoothly blend ambient fill.
-    let outdoor_sun = has_outdoor_sun(&target.zone.lighting);
-    let outdoor_reachable = outdoor_sun
-        || *outdoor_reach_cache
-            .entry(target.zone.room.to_ascii_lowercase())
-            .or_insert_with(|| can_reach_outdoor_room(area_lighting, &target.zone.room));
     let interior_share = if outdoor_sun {
         1.0
     } else {
@@ -3021,10 +3139,12 @@ mod tests {
         let people = SWTOR_LIGHT_FLAG_DO_CHARACTERS;
         assert!(lamp_listed(walls, 5.0, Some(500.0)));
         assert!(lamp_listed(SWTOR_LIGHT_FLAG_DO_HEIGHTMAPS, 5.0, Some(1.0)));
+        assert!(lamp_listed(SWTOR_LIGHT_FLAG_DO_SPEED_TREE, 5.0, Some(1.0)));
+        assert!(lamp_listed(SWTOR_LIGHT_FLAG_DO_WATER, 5.0, Some(1.0)));
         assert!(lamp_listed(people, 5.0, Some(84.0)));
         assert!(!lamp_listed(people, 5.0, Some(86.0)));
         assert!(lamp_listed(people, 5.0, None));
-        assert!(!lamp_listed(SWTOR_LIGHT_FLAG_DO_WATER, 5.0, Some(1.0)));
+        assert!(!lamp_listed(0, 5.0, Some(1.0)));
     }
 
     #[test]
@@ -3751,8 +3871,8 @@ mod tests {
         assert!(can_reach_outdoor_room(&area_lighting, "foyer"));
         assert!(can_reach_outdoor_room(&area_lighting, "FOYER"));
         assert!(can_reach_outdoor_room(&area_lighting, "hallway"));
-        // Three portals from the courtyard.
-        assert!(can_reach_outdoor_room(&area_lighting, "office"));
+        // Three portals from the courtyard exceeds MAX_OUTDOOR_SHADOW_HOPS (2).
+        assert!(!can_reach_outdoor_room(&area_lighting, "office"));
         assert!(!can_reach_outdoor_room(&area_lighting, "bunker"));
         assert!(!can_reach_outdoor_room(&area_lighting, "vault"));
     }
@@ -4001,23 +4121,27 @@ mod tests {
             .unwrap();
         // The same rule as `update_room_lighting` for a player on foot.
         let walk = |start: usize, path: &[Vec3]| -> Vec<String> {
-            let mut cur = start;
-            let mut rooms = vec![zones[cur].zone.room.clone()];
+            let mut tracker = swtor_world::lighting::RoomTracker {
+                current_zone: Some(start),
+                last_pos: path.first().map(|p| p.to_array()),
+            };
+            let mut rooms = vec![zones[start].zone.room.clone()];
             for leg in path.windows(2) {
                 let steps = (leg[0].distance(leg[1]) / 0.12).ceil() as usize;
                 for i in 0..steps {
-                    let at = |i: usize| leg[0].lerp(leg[1], i as f32 / steps as f32);
-                    let (prev, pos) = (at(i), at(i + 1));
-                    cur =
-                        zone_through_portals(&zones, &portals, &outdoors, &indoors, cur, prev, pos)
-                            .or_else(|| {
-                                swtor_world::lighting::zone_at_sticky(
-                                    zones.iter().map(|z| &z.zone),
-                                    pos.to_array(),
-                                    Some(cur),
-                                )
-                            })
-                            .unwrap();
+                    let pos = leg[0].lerp(leg[1], (i + 1) as f32 / steps as f32);
+                    let cur = tracker
+                        .update(
+                            &zones,
+                            |z| &z.zone,
+                            &portals,
+                            &outdoors,
+                            &indoors,
+                            pos.to_array(),
+                            None,
+                            false,
+                        )
+                        .unwrap();
                     if rooms.last() != Some(&zones[cur].zone.room) {
                         rooms.push(zones[cur].zone.room.clone());
                     }
@@ -4384,5 +4508,322 @@ mod tests {
         app.world_mut().entity_mut(fx_entity).despawn();
         app.update();
         assert_eq!(read_uploaded_light_count(&app, &lights_handle), 0.0);
+    }
+
+    #[test]
+    fn cutscene_camera_pan_along_room_boundary_does_not_flicker_and_hard_cut_snaps() {
+        Lighting::publish(Lighting::default());
+        let indoor = make_test_lighting(false, false, 150.0);
+        let area_lighting = AreaLighting {
+            lighting: indoor.clone(),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![
+                make_test_zone("room_a", [-10.0, 0.0, -5.0], [0.0, 4.0, 5.0], indoor.clone()),
+                make_test_zone("room_b", [0.0, 0.0, -5.0], [10.0, 4.0, 5.0], indoor),
+            ],
+            portals: Default::default(),
+            portal_quads: Vec::new(),
+            sky_anchors: Default::default(),
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin));
+        app.insert_resource(ClearColor::default());
+        app.insert_resource(LightFocus(Some((Vec3::new(-0.3, 1.5, 0.0), true))));
+        app.insert_resource(area_lighting);
+        app.insert_resource(RoomTransition {
+            active_zone: None,
+            active_sky: None,
+            lut_blend: 0.0,
+            active_rim: 0.0,
+        });
+        app.add_systems(Update, update_room_lighting);
+        app.world_mut().spawn((MainCamera, AmbientLight::default()));
+
+        app.update();
+        assert_eq!(app.world().resource::<RoomTransition>().active_zone, Some(0));
+
+        // Smooth cutscene camera pan oscillating 0.3 m across the x=0 room boundary
+        // stays sticky in room_a without flickering.
+        for x in [0.1, -0.1, 0.25, -0.05, 0.3] {
+            app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(x, 1.5, 0.0), true));
+            app.update();
+            assert_eq!(
+                app.world().resource::<RoomTransition>().active_zone,
+                Some(0),
+                "cutscene camera panning at x={x} should not flicker across boundary"
+            );
+        }
+
+        // Hard camera cut (> 2.5 m jump into room_b) snaps immediately.
+        app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(5.0, 1.5, 0.0), true));
+        app.update();
+        assert_eq!(
+            app.world().resource::<RoomTransition>().active_zone,
+            Some(1),
+            "hard cutscene camera cut must snap immediately to room_b"
+        );
+    }
+
+    #[test]
+    fn shadow_near_lamps_keeps_one_hop_spill_lamp_when_looking_away_and_blocks_wall_bleed() {
+        Lighting::publish(Lighting::default());
+        let indoor = make_test_lighting(false, false, 150.0);
+        let portal_quads = vec![
+            make_test_portal("r0", "r1", [0.0, 1.0, -10.0], 2.0, 2.0),
+            // walled_room is in the portal graph (connected to r2), NOT to r0.
+            make_test_portal("walled_room", "r2", [20.0, 1.0, 0.0], 2.0, 2.0),
+        ];
+        let area_lighting = AreaLighting {
+            lighting: indoor.clone(),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![
+                make_test_zone("r0", [-10.0, -5.0, -10.0], [10.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("r1", [-10.0, -5.0, -20.0], [10.0, 10.0, -10.0], indoor.clone()),
+                make_test_zone("walled_room", [2.0, -5.0, -5.0], [15.0, 10.0, 5.0], indoor.clone()),
+                make_test_zone("unportalized_alcove", [-15.0, -5.0, -5.0], [-5.0, 10.0, 5.0], indoor),
+            ],
+            portals: Default::default(),
+            portal_quads,
+            sky_anchors: Default::default(),
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin));
+        app.insert_resource(LightFocus(Some((Vec3::new(0.0, 1.0, -5.0), false))));
+        app.insert_resource(area_lighting);
+        app.insert_resource(RoomTransition {
+            active_zone: Some(0),
+            active_sky: None,
+            lut_blend: 0.0,
+            active_rim: 0.0,
+        });
+        app.add_systems(Update, shadow_near_lamps);
+
+        // Camera in r0 looking AWAY (+Z) from the r0->r1 doorway at z=-10.
+        let away_tf =
+            Transform::from_xyz(0.0, 1.0, -5.0).looking_at(Vec3::new(0.0, 1.0, 10.0), Vec3::Y);
+        app.world_mut()
+            .spawn((MainCamera, away_tf, GlobalTransform::from(away_tf)));
+
+        // Non-restricted 1-hop lamp in r1 whose 15 m range reaches through the portal at z=-10.
+        let spill_lamp = app
+            .world_mut()
+            .spawn((
+                RoomLamp {
+                    room: "r1".to_string(),
+                    restrict_to_room: false,
+                    ..make_test_lamp("r1", false)
+                },
+                PointLight {
+                    range: 15.0,
+                    ..default()
+                },
+                Visibility::Hidden,
+                GlobalTransform::from(Transform::from_xyz(0.0, 2.0, -12.0)),
+            ))
+            .id();
+
+        // Room-restricted 1-hop lamp in r1: must stay off when looking away from doorway.
+        let restricted_lamp = app
+            .world_mut()
+            .spawn((
+                make_test_lamp("r1", false),
+                PointLight {
+                    range: 15.0,
+                    ..default()
+                },
+                Visibility::Hidden,
+                GlobalTransform::from(Transform::from_xyz(0.0, 2.0, -12.0)),
+            ))
+            .id();
+
+        // Lamp behind solid wall in walled_room (only 3 m away, no portal to r0): must stay off.
+        let walled_lamp = app
+            .world_mut()
+            .spawn((
+                RoomLamp {
+                    room: "walled_room".to_string(),
+                    restrict_to_room: false,
+                    ..make_test_lamp("walled_room", false)
+                },
+                PointLight {
+                    range: 15.0,
+                    ..default()
+                },
+                Visibility::Hidden,
+                GlobalTransform::from(Transform::from_xyz(3.0, 2.0, -5.0)),
+            ))
+            .id();
+
+        // Global _everywhere_ lamp: must stay lit in portalized areas.
+        let global_lamp = app
+            .world_mut()
+            .spawn((
+                RoomLamp {
+                    room: "_everywhere_".to_string(),
+                    restrict_to_room: false,
+                    ..make_test_lamp("_everywhere_", false)
+                },
+                PointLight {
+                    range: 12.0,
+                    ..default()
+                },
+                Visibility::Hidden,
+                GlobalTransform::from(Transform::from_xyz(0.0, 3.0, -4.0)),
+            ))
+            .id();
+
+        // Unportalized cave alcove lamp (not in portal graph, !restrict_to_room): proximity fallback.
+        let alcove_lamp = app
+            .world_mut()
+            .spawn((
+                RoomLamp {
+                    room: "unportalized_alcove".to_string(),
+                    restrict_to_room: false,
+                    ..make_test_lamp("unportalized_alcove", false)
+                },
+                PointLight {
+                    range: 10.0,
+                    ..default()
+                },
+                Visibility::Hidden,
+                GlobalTransform::from(Transform::from_xyz(-4.0, 2.0, -5.0)),
+            ))
+            .id();
+
+        app.update();
+
+        assert!(
+            app.world().get::<RoomLamp>(spill_lamp).unwrap().target_fade > 0.5,
+            "1-hop non-restricted lamp reaching doorway must stay lit when looking away"
+        );
+        assert_eq!(
+            app.world().get::<RoomLamp>(restricted_lamp).unwrap().target_fade,
+            0.0,
+            "1-hop room-restricted lamp should cull when doorway is behind camera"
+        );
+        assert_eq!(
+            app.world().get::<RoomLamp>(walled_lamp).unwrap().target_fade,
+            0.0,
+            "lamp behind solid bulkhead must stay culled (no wall bleed)"
+        );
+        assert!(
+            app.world().get::<RoomLamp>(global_lamp).unwrap().target_fade > 0.5,
+            "_everywhere_ lamp must remain active in portalized areas"
+        );
+        assert!(
+            app.world().get::<RoomLamp>(alcove_lamp).unwrap().target_fade > 0.5,
+            "nearby lamp in an unportalized cave alcove must not go dark"
+        );
+    }
+
+    #[test]
+    fn cave_mouth_preserves_outdoor_sky_and_shadows_while_deep_cave_disables_sun() {
+        Lighting::publish(Lighting::default());
+        let mut outdoor = make_test_lighting(true, true, 135.0);
+        outdoor.skyscene_room = Some("sky_day".to_string());
+        let indoor = make_test_lighting(false, false, 175.0);
+
+        let mut portals = std::collections::HashMap::new();
+        portals.insert("outside".into(), ["cave_mouth".into()].into_iter().collect());
+        portals.insert(
+            "cave_mouth".into(),
+            ["outside".into(), "cave_mid".into()].into_iter().collect(),
+        );
+        portals.insert(
+            "cave_mid".into(),
+            ["cave_mouth".into(), "cave_deep".into()]
+                .into_iter()
+                .collect(),
+        );
+        portals.insert("cave_deep".into(), ["cave_mid".into()].into_iter().collect());
+
+        let area_lighting = AreaLighting {
+            lighting: outdoor.clone(),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![
+                make_test_zone("outside", [-20.0, -5.0, -20.0], [20.0, 20.0, 20.0], outdoor),
+                make_test_zone("cave_mouth", [30.0, -5.0, -10.0], [50.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("cave_mid", [60.0, -5.0, -10.0], [80.0, 10.0, 10.0], indoor.clone()),
+                make_test_zone("cave_deep", [100.0, -5.0, -10.0], [120.0, 10.0, 10.0], indoor),
+            ],
+            portals,
+            portal_quads: Vec::new(),
+            sky_anchors: Default::default(),
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin));
+        app.insert_resource(ClearColor::default());
+        app.insert_resource(LightFocus(Some((Vec3::new(40.0, 0.0, 0.0), false))));
+        app.insert_resource(area_lighting);
+        app.insert_resource(RoomTransition {
+            active_zone: None,
+            active_sky: None,
+            lut_blend: 0.0,
+            active_rim: 0.0,
+        });
+        app.add_systems(Update, update_room_lighting);
+        app.world_mut().spawn((MainCamera, AmbientLight::default()));
+        let dir_light = app
+            .world_mut()
+            .spawn((
+                RoomLightSlot(0),
+                DirectionalLight {
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::default(),
+            ))
+            .id();
+
+        // Cave mouth (1 hop from outside): keeps outdoor skyscene and sun shadows.
+        app.update();
+        assert_eq!(
+            app.world().resource::<RoomTransition>().active_sky.as_deref(),
+            Some("sky_day")
+        );
+        assert!(
+            app.world()
+                .get::<DirectionalLight>(dir_light)
+                .unwrap()
+                .shadow_maps_enabled
+        );
+
+        // Deep cave (3 hops from outside): drops outdoor skyscene and disables sun cascades.
+        app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(110.0, 0.0, 0.0), false));
+        app.update();
+        assert_eq!(app.world().resource::<RoomTransition>().active_sky, None);
+        assert!(
+            !app.world()
+                .get::<DirectionalLight>(dir_light)
+                .unwrap()
+                .shadow_maps_enabled
+        );
     }
 }

@@ -4183,6 +4183,63 @@ mod tests {
     }
 
     #[test]
+    fn trace_live_lightsaber_light_and_black_core_hues() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let hue_tbl = crate::fx_hue::FxHueTable::load(&install);
+        let amethyst = hue_tbl.get("AMETHYST").expect("AMETHYST");
+        let params = vec![
+            ("ON".to_string(), "TRUE".to_string()),
+            ("TRAILS".to_string(), "TRUE".to_string()),
+            ("WEAPONHAND".to_string(), "RIGHT".to_string()),
+        ];
+        let fx = resolve_with_hue(
+            &install,
+            "all_lightsaber_dynamic",
+            true,
+            &params,
+            Some(amethyst),
+        )
+        .expect("all_lightsaber_dynamic resolves");
+        let sl = fx
+            .lights
+            .iter()
+            .find(|l| l.name == "lightsaber_light")
+            .expect("lightsaber_light");
+        assert!(sl.use_hue);
+        assert!(sl.do_caster && sl.do_granny && sl.do_specular && sl.do_bump);
+        assert!((sl.range_he - 0.075).abs() < 1e-4);
+        assert!(sl.fade_in.is_some(), "lightsaber_light uses fade_in");
+        assert!(sl.fade_out.is_some(), "lightsaber_light uses fade_out");
+        assert_eq!(sl.how_to_stop, "FADEOUT");
+
+        // Black-core and black-outline crystals must still yield a non-zero light color.
+        for name in [
+            "BLACK",
+            "BLACK_ORANGE_STRIATED",
+            "BLACK_PURPLE_STRIATED",
+            "BLACK_RED_STRIATED",
+            "BLACK_SILVER",
+            "BLACK_SILVER_BLUE",
+            "BLACK_YELLOW_STRIATED",
+            "BLACKCORE_PINKOUTLINE",
+            "PURPLECORE_BLACKOUTLINE",
+            "REDCORE_BLACKOUTLINE",
+            "TEAL_BLACK",
+        ] {
+            let curve = hue_tbl.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            let rgb = crate::fx_hue::gradient_light_rgb(curve);
+            let peak = rgb[0].max(rgb[1]).max(rgb[2]);
+            assert!(
+                peak > 0.25,
+                "black-core hue {name} must produce visible light rgb, got {rgb:?}"
+            );
+        }
+    }
+
+    #[test]
     fn live_animated_vfx_alpha_blend_model_material_parses() {
         let Some(root) = tor_vfs::Install::find() else {
             return;

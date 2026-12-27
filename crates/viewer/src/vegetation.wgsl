@@ -18,10 +18,23 @@
 #else
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings as view_bindings,
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
-#import viewer::swtor_lighting::apply_swtor_vegetation_lighting
+#import viewer::swtor_lighting::{
+    apply_swtor_vegetation_lighting_with_lamps_and_fog,
+    swtor_linear_to_srgb,
+    swtor_prepare_fog,
+}
+#import viewer::swtor_char_lighting::{
+    SWTOR_SURFACE_SPEED_TREE,
+    swtor_eval_diffuse_local_light_one,
+    swtor_light_cell,
+    swtor_light_cell_index,
+    swtor_listed_light,
+    swtor_listed_light_near,
+}
 #endif
 
 struct VegetationMaterialUniform {
@@ -41,6 +54,9 @@ struct MaterialIndices {
     material: u32,
     ramp_texture: u32,
     ramp_sampler: u32,
+    local_lights: u32,
+    gobo_atlas: u32,
+    falloff_ramp: u32,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(130)
 var<storage> bound_indices: array<MaterialIndices>;
@@ -49,6 +65,9 @@ var<storage> bound_materials: array<VegetationMaterialUniform>;
 var<private> veg_ext: VegetationMaterialUniform;
 var<private> ramp_texture: u32;
 var<private> ramp_sampler: u32;
+var<private> swtor_local_lights: u32;
+var<private> swtor_gobo_atlas_texture: u32;
+var<private> swtor_falloff_ramp_texture: u32;
 
 /// Picks the material of the mesh being drawn.
 fn bind_material(instance_index: u32) {
@@ -57,6 +76,9 @@ fn bind_material(instance_index: u32) {
     veg_ext = bound_materials[bound.material];
     ramp_texture = bound.ramp_texture;
     ramp_sampler = bound.ramp_sampler;
+    swtor_local_lights = bound.local_lights;
+    swtor_gobo_atlas_texture = bound.gobo_atlas;
+    swtor_falloff_ramp_texture = bound.falloff_ramp;
 }
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -65,6 +87,14 @@ var<uniform> veg_ext: VegetationMaterialUniform;
 var ramp_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var ramp_sampler: sampler;
+#ifndef PREPASS_PIPELINE
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var swtor_local_lights: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var swtor_gobo_atlas_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
 
 /// A material with a bind group of its own has nothing to pick.
 fn bind_material(instance_index: u32) {}
@@ -94,11 +124,42 @@ fn fragment(
         return out;
     }
 
-    out.color = apply_swtor_vegetation_lighting(
+    let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
+    let view_z = dot(vec4<f32>(
+        view_bindings::view.view_from_world[0].z,
+        view_bindings::view.view_from_world[1].z,
+        view_bindings::view.view_from_world[2].z,
+        view_bindings::view.view_from_world[3].z,
+    ), pbr_input.world_position);
+    let N_lit = normalize(pbr_input.N);
+    let geom_N = normalize(pbr_input.world_normal);
+    let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
+    var lamps = vec3<f32>(0.0);
+    if !fog.fully_fogged {
+        let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
+        for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
+            let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
+            let near = swtor_listed_light_near(
+                swtor_local_lights, li, pbr_input.world_position.xyz, SWTOR_SURFACE_SPEED_TREE,
+            );
+            if !near.reaches {
+                continue;
+            }
+            lamps = lamps + swtor_eval_diffuse_local_light_one(
+                pbr_input, N_lit, geom_N, diffuse_srgb, view_z,
+                true, SWTOR_SURFACE_SPEED_TREE,
+                swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
+                swtor_falloff_ramp_texture, ramp_sampler,
+            );
+        }
+    }
+    out.color = apply_swtor_vegetation_lighting_with_lamps_and_fog(
         pbr_input,
         ramp_texture,
         ramp_sampler,
         veg_ext.translucency,
+        lamps,
+        fog,
     );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

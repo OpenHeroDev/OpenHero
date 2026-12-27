@@ -711,7 +711,7 @@ pub(super) fn spawn_projector_node(
                 Transform::from_translation(vert_pos)
                     .with_rotation(vert_rot)
                     .with_scale(base_scale),
-                Visibility::Visible,
+                Visibility::Inherited,
                 NotShadowCaster,
                 FxNode,
                 FxTimedMesh {
@@ -875,7 +875,7 @@ pub(super) fn spawn_projector_node(
                 Mesh3d(ground_mesh),
                 MeshMaterial3d(mat1.clone()),
                 l1_tf,
-                Visibility::Visible,
+                Visibility::Inherited,
                 NotShadowCaster,
                 FxNode,
                 FxTimedMesh {
@@ -1375,13 +1375,39 @@ pub(super) fn spawn_light_node(
 ) {
     let node =
         super::place::spawn_placed(commands, inst, &l.name, &l.place, (), bodies, places).entity;
+    let sampled_intensity = l.intensity.sample_at(0.0, l.duration).max(0.0);
+    // Some authored FX lights (such as `lightsaber_light` in `all_lightsaber_dynamic`)
+    // author `_fxIntensity = 0` with `_fxHowToStart = FADEIN` and `_fxFadeIn` ramping
+    // `0 -> 1`. Detect an all-zero intensity curve once at spawn so `fade_in` brings
+    // the light up to `1.0` without distorting non-constant curves that start at `0.0`.
+    let zero_intensity_curve = l.intensity.keys.is_empty()
+        || l.intensity.keys.iter().all(|k| k.value <= 1e-4);
+    let raw_intensity = if zero_intensity_curve && l.fade_in.is_some() {
+        1.0
+    } else {
+        sampled_intensity
+    };
+    let is_character_attached = inst.target_entity.is_some()
+        || inst.caster.0 != 0
+        || inst.owner_caster.0 != 0;
+    let priority = if is_character_attached { 0 } else { 1 };
+    let init_mult = l
+        .fade_in
+        .as_ref()
+        .map(|fi| {
+            let fi_dur = fi.cycle_duration.unwrap_or(0.2).max(0.05);
+            fi.sample_at(0.0, fi_dur).clamp(0.0, 2.0)
+        })
+        .unwrap_or(1.0);
+    let init_swtor_intensity = raw_intensity * init_mult;
     let light_eval = crate::fx_eval::eval_light_params(
-        l.intensity.sample_at(0.0, l.duration),
+        raw_intensity,
         l.range_he,
         l.inner_angle,
         l.outer_angle,
     );
-    let lumens = light_eval.lumens;
+    let base_lumens = light_eval.lumens;
+    let init_lumens = crate::fx_eval::fx_light_lumens(init_swtor_intensity);
     let range = light_eval.range_m;
     let c0 = l.color.sample_at(0.0, l.duration);
     let color = Color::srgb(c0[0], c0[1], c0[2]);
@@ -1398,7 +1424,10 @@ pub(super) fn spawn_light_node(
         } else {
             f32::INFINITY
         },
-        base_intensity: lumens,
+        base_intensity: base_lumens,
+        base_swtor_intensity: raw_intensity,
+        zero_intensity_curve,
+        priority,
         intensity_curve: l.intensity.clone(),
         color_curve: l.color.clone(),
         fade_in: l.fade_in.clone(),
@@ -1407,6 +1436,50 @@ pub(super) fn spawn_light_node(
         how_to_stop: l.how_to_stop.clone(),
         stopping: false,
         stop_age: 0.0,
+    };
+    let (dir, proj_right, proj_up) =
+        viewer::swtor_lights::SwtorLocalLightSource::projection_basis(Quat::IDENTITY);
+    let flags = viewer::swtor_lights::SwtorLocalLightSource::build_flags(
+        l.do_characters || l.do_caster || l.do_target,
+        l.do_specular,
+        l.do_bump,
+        l.reflect,
+        l.do_heightmaps,
+        l.do_granny,
+        l.do_speed_tree,
+        l.do_water,
+        false,
+        false,
+        false,
+        false,
+    );
+    let swtor_source = viewer::swtor_lights::SwtorLocalLightSource {
+        light_type: if l.is_spot {
+            viewer::swtor_lights::SWTOR_LIGHT_TYPE_SPOT
+        } else {
+            viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
+        },
+        color: [c0[0].max(0.0), c0[1].max(0.0), c0[2].max(0.0)],
+        intensity: init_swtor_intensity,
+        range,
+        half_extents: Vec3::splat(range),
+        inv_rear_falloff: 1.0,
+        dir,
+        proj_right,
+        proj_up,
+        inner_angle: light_eval.inner_angle_rad,
+        outer_angle: light_eval.outer_angle_rad,
+        shadow_angle: std::f32::consts::FRAC_PI_2,
+        shadow_dead_zone: 0.01,
+        shadow_depth_bias: 0.015,
+        flags,
+        gobo_uv_rect: [0.0; 4],
+        falloff_v: -1.0,
+        ramp_v: -1.0,
+        room: String::new(),
+        restrict_to_room: false,
+        fade: if init_swtor_intensity <= 1e-4 { 0.0 } else { 1.0 },
+        target_fade: 1.0,
     };
     let char_only = (l.do_characters || l.do_caster || l.do_target)
         && !l.do_granny
@@ -1429,7 +1502,7 @@ pub(super) fn spawn_light_node(
         let mut ec = commands.spawn((
             SpotLight {
                 color,
-                intensity: lumens,
+                intensity: init_lumens,
                 range,
                 radius: light_radius,
                 inner_angle: inner,
@@ -1440,6 +1513,7 @@ pub(super) fn spawn_light_node(
             Transform::from_rotation(spot_rot),
             FxNode,
             light_comp,
+            swtor_source,
         ));
         if char_only {
             ec.insert(bevy::camera::visibility::RenderLayers::layer(2));
@@ -1449,7 +1523,7 @@ pub(super) fn spawn_light_node(
         let mut ec = commands.spawn((
             PointLight {
                 color,
-                intensity: lumens,
+                intensity: init_lumens,
                 range,
                 radius: light_radius,
                 shadow_maps_enabled: false,
@@ -1458,6 +1532,7 @@ pub(super) fn spawn_light_node(
             Transform::IDENTITY,
             FxNode,
             light_comp,
+            swtor_source,
         ));
         if char_only {
             ec.insert(bevy::camera::visibility::RenderLayers::layer(2));

@@ -43,6 +43,9 @@ struct MaterialIndices {
     material: u32,
     ramp_texture: u32,
     ramp_sampler: u32,
+    local_lights: u32,
+    gobo_atlas: u32,
+    falloff_ramp: u32,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(130)
 var<storage> bound_indices: array<MaterialIndices>;

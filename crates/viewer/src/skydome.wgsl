@@ -63,7 +63,8 @@ fn fragment(
     let rgb_srgb = swtor_linear_to_srgb(base_color.rgb);
     let luma = dot(vec3<f32>(0.33333), rgb_srgb);
     let bloom_boost = clamp(luma - sky_ext.bloom_threshold, 0.0, 1.0) * sky_ext.bloom_scale;
-    let linear_col = swtor_srgb_to_linear(rgb_srgb) * (1.0 + bloom_boost * 1.5);
+    let linear_col =
+        swtor_srgb_to_linear(rgb_srgb) * (1.0 + bloom_boost * 1.5) + material.emissive.rgb;
     out.color = vec4<f32>(linear_col, base_color.a);
     return out;
 #endif

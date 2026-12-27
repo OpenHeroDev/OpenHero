@@ -48,7 +48,7 @@ pub use registry::{
     ability_projectile_meta, apply_camera_shake, push_body_notes, set_ability_scripts,
 };
 pub use script::{FxScripts, step_scripts};
-pub use step::step_fx;
+pub use step::{MAX_ACTIVE_FX_LIGHTS, step_fx};
 pub use viewer_bodies::fx::hue_table;
 
 /// The camera the scene is drawn for: the one marked [`viewer::MainCamera`]

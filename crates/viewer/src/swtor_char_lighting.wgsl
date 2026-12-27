@@ -1598,6 +1598,47 @@ fn swtor_eval_uber_local_light_one(
     );
 }
 
+/// Evaluates one diffuse-only SWTOR-native local light pass (used by foliage
+/// and grass shaders, which omit Phong specular and stylized rim light).
+fn swtor_eval_diffuse_local_light_one(
+    in: PbrInput,
+    N: vec3<f32>,
+    geom_N: vec3<f32>,
+    diffuse_srgb: vec3<f32>,
+    view_z: f32,
+    apply_contrast_gamma: bool,
+    surface_bit: u32,
+    light: GpuSwtorLocalLight,
+    gobo_tex: SwtorTexture,
+    falloff_ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
+) -> vec3<f32> {
+    let s = swtor_sample_local_light(in, view_z, light, surface_bit, gobo_tex, falloff_ramp_tex, ramp_samp);
+    if !s.valid {
+        return vec3<f32>(0.0);
+    }
+    let eff_N = select(geom_N, N, (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_BUMP) != 0u);
+    let ndotl = dot(eff_N, s.L);
+    let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
+    let shadow_term = s.shadow * term;
+
+    let lamp_ramp = swtor_sample_local_ramp(light, ndotl, shadow_term, falloff_ramp_tex, ramp_samp);
+    let wrap_back = clamp(clamp(0.25 - ndotl, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.45;
+    let light_boost = 0.5 + shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + wrap_back;
+    let eff_light = lamp_ramp * (1.05 * light_boost) * light.color_intensity.rgb * s.atten_rgb;
+
+    if dot(vec3<f32>(1.0), eff_light) < 0.0078125 {
+        return vec3<f32>(0.0);
+    }
+
+    var lit = diffuse_srgb * eff_light;
+    if apply_contrast_gamma {
+        let gamma = 1.08 - 0.13 * (ndotl * shadow_term);
+        lit = pow(max(lit, vec3<f32>(1e-5)), vec3<f32>(gamma));
+    }
+    return lit;
+}
+
 /// Evaluates one SWTOR `SkinB` local light pass (`SkinB.hlsl`).
 fn swtor_skin_local_light(
     N: vec3<f32>,
