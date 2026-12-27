@@ -27,6 +27,7 @@
     swtor_linear_to_srgb,
     swtor_prepare_fog,
 }
+#ifndef VEGETATION_GRASS
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_SPEED_TREE,
     swtor_eval_diffuse_local_light_one,
@@ -35,6 +36,7 @@
     swtor_listed_light,
     swtor_listed_light_near,
 }
+#endif
 #endif
 
 struct VegetationMaterialUniform {
@@ -132,9 +134,13 @@ fn fragment(
         view_bindings::view.view_from_world[3].z,
     ), pbr_input.world_position);
     let N_lit = normalize(pbr_input.N);
-    let geom_N = normalize(pbr_input.world_normal);
     let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
     var lamps = vec3<f32>(0.0);
+    // Grass chunks define VEGETATION_GRASS to compile out the local-light grid
+    // and gobo/falloff loop, keeping register pressure low across dense grass
+    // fields while trees and bushes still receive local lamp lighting.
+#ifndef VEGETATION_GRASS
+    let geom_N = normalize(pbr_input.world_normal);
     if !fog.fully_fogged {
         let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
         for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
@@ -153,6 +159,7 @@ fn fragment(
             );
         }
     }
+#endif
     out.color = apply_swtor_vegetation_lighting_with_lamps_and_fog(
         pbr_input,
         ramp_texture,

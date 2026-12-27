@@ -139,7 +139,20 @@ impl MaterialExtension for VegetationMaterialExt {
             .shader_defs
             .iter()
             .any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
-        if prepass || !layout.0.contains(ATTRIBUTE_SWAY) {
+        if prepass {
+            return Ok(());
+        }
+        // Grass chunks carry `ATTRIBUTE_FOOT` and render across thousands of
+        // alpha-tested chunks (for example 2,644 chunks in The Gnarls). Skip the
+        // local-light grid and gobo/falloff evaluation in their fragment shader
+        // so register pressure and overdraw stay low, while trees and bushes
+        // keep full local lamp lighting.
+        if layout.0.contains(ATTRIBUTE_FOOT)
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("VEGETATION_GRASS".into());
+        }
+        if !layout.0.contains(ATTRIBUTE_SWAY) {
             return Ok(());
         }
         // The attributes Bevy's mesh pipeline asks for, at its locations,
