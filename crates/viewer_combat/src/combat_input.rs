@@ -1180,6 +1180,47 @@ pub fn sync_hydra_placeable_states(
     }
 }
 
+/// How far the player falls with nothing below before being put back, in
+/// metres.
+const VOID_FALL_M: f32 = 15.0;
+
+/// A player who has got out of the area's geometry falls for ever, and a save
+/// made on the way down brings them back there. With nothing left to land on
+/// they go back to where they last stood, or when that isn't known (the save)
+/// to the medical center nearest on the map.
+fn put_back_from_the_void(g: &mut Game, walk: &mut Walk) {
+    let feet = walk.motion.feet;
+    if walk.motion.grounded
+        || walk.motion.fall_distance < VOID_FALL_M
+        || !walk.collision.nothing_below(&walk.body, feet)
+    {
+        return;
+    }
+    let across = |c: &[i32; 3]| {
+        let at = to_bevy(*c);
+        (at.x - feet.x).hypot(at.z - feet.z)
+    };
+    let back = walk.motion.last_ground.or_else(|| {
+        g.med_centers
+            .iter()
+            .min_by(|a, b| across(a).total_cmp(&across(b)))
+            .map(|c| {
+                walk.collision
+                    .spawn_feet(&walk.body, bevy_to_area(to_bevy(*c)))
+            })
+    });
+    let Some(back) = back else {
+        return;
+    };
+    info!("out of the world at {feet:?}: put back at {back:?}");
+    g.log
+        .push("you fell out of the world and were put back".into());
+    walk.motion = viewer::collision::Motion {
+        feet: back,
+        ..Default::default()
+    };
+}
+
 /// Uses the nearest usable object in reach (mission object, loot chest, terminal,
 /// area exit, or unlocked door): a channel when its use takes time, else at once.
 fn use_near_object(
@@ -1806,8 +1847,10 @@ pub fn tick_missions(
                 .collect::<Vec<_>>()
         );
     }
-    let changes = if interaction {
+    let changes = if interaction && record.starts_with("plc.") {
         missions.record_interact(&mut g.world.quests, record)
+    } else if interaction {
+        missions.record_talk(&mut g.world.quests, record)
     } else {
         missions.record_kill(&mut g.world.quests, record)
     };
@@ -2073,12 +2116,29 @@ pub fn encounter_has_remaining_members(
     if enc_fqn.is_none() && aggro_group.is_none() {
         return false;
     }
-    if g.world.units.iter().any(|u| {
+    g.phased_units.iter().any(|u| {
         u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group)
-    }) {
-        return true;
-    }
-    if g.phased_units.iter().any(|u| {
+    }) || encounter_still_stands(
+        g,
+        pending_npcs,
+        pending_enemies,
+        dead_who,
+        enc_fqn,
+        aggro_group,
+    )
+}
+
+/// [`encounter_has_remaining_members`] without those the player's missions
+/// keep out of the world: whether anyone of the encounter is left to defeat.
+fn encounter_still_stands(
+    g: &Game,
+    pending_npcs: &[viewer::model::Spawner],
+    pending_enemies: Option<&crate::armory::PendingAreaEnemies>,
+    dead_who: EntityId,
+    enc_fqn: Option<&str>,
+    aggro_group: Option<u32>,
+) -> bool {
+    if g.world.units.iter().any(|u| {
         u.id != dead_who && u.alive() && unit_matches_encounter(g, u, enc_fqn, aggro_group)
     }) {
         return true;
@@ -4504,6 +4564,8 @@ pub fn step(
                     );
                 }
                 if walk.motion.unstuck_triggered {
+                    // Wedged between two slopes: let them jump out.
+                    walk.motion.grounded = walk.motion.slipping;
                     walk.motion.velocity_y = 0.0;
                     walk.motion.velocity_xz = [0.0, 0.0];
                     walk.motion.falling = false;
@@ -4511,6 +4573,7 @@ pub fn step(
                     walk.motion.stuck_timer = 0.0;
                     g.log.push("unstuck recovery triggered".into());
                 }
+                put_back_from_the_void(g, &mut walk);
             }
             let level = g.combat_level();
             if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
@@ -5195,6 +5258,8 @@ pub fn step(
     for h in held {
         held_hits.hold(now, h);
     }
+    // The encounters whose last foe fell in this step, each counted once.
+    let mut fell_now: std::collections::HashSet<EncounterKey> = Default::default();
     for e in g.world.events.clone() {
         if let Some(ref mut file) = g.combat_log_file {
             use std::io::Write;
@@ -5462,12 +5527,12 @@ pub fn step(
                 format!("#{} INTERRUPTED: {} locked out", who.0, name_of(ability))
             }
             Event::Died { who } => {
+                let world_mob = g.foe_respawns.get(&who).copied().unwrap_or(false);
                 if who == PLAYER {
                     // The player's defeat is the fight ending: a countdown
                     // and the way in, rather than the practice respawn.
                     g.defeat = Some(sim::defeat::Defeat::start(PLAYER, now, g.return_to));
                 } else {
-                    let world_mob = g.foe_respawns.get(&who).copied().unwrap_or(false);
                     if let Some(delay) = respawn_delay_ms(area_play.is_some(), world_mob) {
                         g.respawn.push((who, now + delay));
                     }
@@ -5491,22 +5556,65 @@ pub fn step(
                     // record (Dark Temptations' ambush names
                     // `enc.….scout_chief_moorint`).
                     let encounter = g.foe_spawners.get(&who).and_then(|(_, e)| e.clone());
+                    // The encounter counts once, when the last of it falls:
+                    // "Defeat Flesh Raider Ravagers" is one group of four,
+                    // and "Groups of Ugnaughts Defeated" counts groups.
                     let name = match (encounter, index.missions()) {
                         (Some(e), Some(m))
                             if m.kills(&record).is_empty() && !m.kills(&e).is_empty() =>
                         {
-                            e
+                            let unit = g.world.unit(who);
+                            let group =
+                                unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
+                            let key = encounter_key_for(unit, &g.foe_spawners, who);
+                            let over = !encounter_still_stands(
+                                g,
+                                pending_npcs
+                                    .as_deref()
+                                    .map_or(&[], |p| p.pending.as_slice()),
+                                pending_enemies.as_deref(),
+                                who,
+                                Some(&e),
+                                group,
+                            );
+                            (over && key.is_none_or(|k| fell_now.insert(k))).then_some(e)
                         }
-                        _ => record,
+                        _ => Some(record),
                     };
-                    tick_missions(
-                        g,
-                        &name,
-                        false,
-                        &mut index,
-                        shared_install.as_deref().map(|s| &s.0),
-                        shared_catalog.as_deref().map(|c| &c.0),
-                    );
+                    if let Some(name) = name {
+                        let group = name.starts_with("enc.") && !world_mob;
+                        tick_missions(
+                            g,
+                            &name,
+                            false,
+                            &mut index,
+                            shared_install.as_deref().map(|s| &s.0),
+                            shared_catalog.as_deref().map(|c| &c.0),
+                        );
+                        // Those still kept out of the world count here: the
+                        // next wave of a fight waits there.
+                        if group && let Some(missions) = index.loaded() {
+                            let mut log = std::mem::take(&mut g.world.quests);
+                            let changes = missions.record_none_left(&mut log, &name, |encounter| {
+                                encounter_has_remaining_members(
+                                    g,
+                                    pending_npcs
+                                        .as_deref()
+                                        .map_or(&[], |p| p.pending.as_slice()),
+                                    pending_enemies.as_deref(),
+                                    who,
+                                    Some(encounter),
+                                    None,
+                                )
+                            });
+                            g.world.quests = log;
+                            if !changes.is_empty() {
+                                info!("missions: nobody left of {name}");
+                                report_mission_changes(g, missions, changes);
+                                (openhero_state::hooks().save_quests)(g);
+                            }
+                        }
+                    }
                 }
                 if who == PLAYER {
                     "you were defeated".to_string()

@@ -4911,6 +4911,9 @@ pub fn body_type_set(
     {
         stems.push(fb.to_string());
     }
+    // The assassin droids (Tython's Seekers) have no skeleton of their own:
+    // their specification names the human one, as it does their clips.
+    stems.extend(swtor_world::clips::spec_skeleton(install, body_type));
     for stem in &stems {
         let path = format!("/resources/art/dynamic/spec/{stem}_skeleton.gr2");
         if let Some(bytes) = read(&path) {

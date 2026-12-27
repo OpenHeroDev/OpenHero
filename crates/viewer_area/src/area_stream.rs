@@ -4224,6 +4224,7 @@ pub fn show_area(
                 // The way back after a defeat is the way in.
                 game.return_to = sim;
                 walk.motion.feet = bevy_to_area(at);
+                walk.motion.last_ground = None;
                 arrival_at = Some(at);
             }
             let grey = materials.add(StandardMaterial {
