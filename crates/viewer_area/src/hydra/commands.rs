@@ -1156,6 +1156,24 @@ fn resolve_companion_spec_id(
     contact: &str,
     arg: &str,
 ) -> Option<u64> {
+    if let (Some(install), Some(catalog)) = (
+        world.get_resource::<viewer::SharedInstall>(),
+        world.get_resource::<viewer::SharedCatalog>(),
+    ) {
+        // A script names the contact (`nco.…`), on the player or on nobody;
+        // the roster wants the companion it stands for.
+        let subject = action.subject.as_ref().map(|s| s.name.as_str());
+        let found = [subject, Some(contact), Some(arg)]
+            .into_iter()
+            .flatten()
+            .filter(|name| name.trim().starts_with("nco."))
+            .find_map(|name| {
+                swtor_story::companions::companion_of_contact(&install.0, &catalog.0, name)
+            });
+        if found.is_some() {
+            return found;
+        }
+    }
     if let Some(id) = action.subject.as_ref().and_then(|s| s.id) {
         return Some(id);
     }
@@ -1164,15 +1182,11 @@ fn resolve_companion_spec_id(
     }
     let install = world.get_resource::<viewer::SharedInstall>()?;
     let catalog = world.get_resource::<viewer::SharedCatalog>()?;
-    for candidate in [contact, arg] {
-        let trimmed = candidate.trim();
-        if !trimmed.is_empty()
-            && let Some(id) = catalog.0.id_by_name(&install.0, trimmed)
-        {
-            return Some(id);
-        }
-    }
-    None
+    [contact, arg]
+        .into_iter()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .find_map(|name| catalog.0.id_by_name(&install.0, name))
 }
 
 fn apply_companion_command(
@@ -1183,6 +1197,7 @@ fn apply_companion_command(
     arg: &str,
 ) {
     let spec_id = resolve_companion_spec_id(world, action, contact, arg);
+    info!("hydra_runner: {op_lower} {contact} {arg}: companion {spec_id:x?}");
     let Some(mut game) = world.get_resource_mut::<Game>() else {
         return;
     };

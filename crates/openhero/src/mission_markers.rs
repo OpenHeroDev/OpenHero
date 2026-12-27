@@ -297,15 +297,17 @@ pub(crate) fn sync_phase_visibility(
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
     mut walk: Option<ResMut<viewer::Walk>>,
-    (shared_install, shared_catalog): (
+    (shared_install, shared_catalog, switches): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
+        Option<Res<viewer_area::area_stream::AreaSwitches>>,
     ),
     mut bodies: Query<
         (
             Entity,
             Option<&viewer_bodies::SkinnedBody>,
             Option<&viewer_bodies::Body>,
+            Option<&viewer_bodies::NpcSpawner>,
             &mut Visibility,
         ),
         Or<(With<viewer_bodies::SkinnedBody>, With<viewer_bodies::Body>)>,
@@ -327,9 +329,10 @@ pub(crate) fn sync_phase_visibility(
         HashMap<String, Option<u64>>,
         Option<(Option<String>, usize, HashSet<String>)>,
         bool,
+        HashSet<String>,
     )>,
 ) {
-    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking) = &mut *scratch;
+    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking, twins) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
     };
@@ -343,6 +346,9 @@ pub(crate) fn sync_phase_visibility(
             comp_fp = comp_fp.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
+    // The area's placeables are tracked once it has loaded them.
+    let tracked = phased_placeables.as_deref().map_or(0, |p| p.entries.len());
+    comp_fp = (comp_fp ^ tracked as u64).wrapping_mul(0x0000_0100_0000_01b3);
     let same = last.as_ref().is_some_and(|(log, n, f, a, epoch, cfp)| {
         *log == g.world.quests
             && *n == g.npcs.len()
@@ -457,6 +463,23 @@ pub(crate) fn sync_phase_visibility(
             .map(|n| body(&n.name))
             .filter(|b| !shown.contains(b))
             .collect();
+        // Someone hidden who shares a name with someone shown is told by the
+        // record of their own body, unless that body is the one drawn for
+        // both.
+        let drawn_for_another: HashSet<String> = g
+            .npcs
+            .iter()
+            .filter(|n| !n.phased_out)
+            .filter(|n| body(&n.name) != n.name)
+            .map(|n| body(&n.name))
+            .collect();
+        *twins = swtor_world::cutscene::AreaCast::new(
+            g.npcs
+                .iter()
+                .filter(|n| !drawn_for_another.contains(&n.name))
+                .map(|n| (n.name.as_str(), n.record.as_str(), n.phased_out, false)),
+        )
+        .twins;
 
         let mut foe_out = |id: &play::EntityId| {
             g.foe_spawners.get(id).is_some_and(|(spawner, encounter)| {
@@ -600,17 +623,28 @@ pub(crate) fn sync_phase_visibility(
                     ..Default::default()
                 };
                 let decision = swtor_world::phases::resolve_visibility(&input, overlay, rules);
+                // A door standing open lets the player through.
+                let mut open = false;
+                let mut usable = decision.usable
+                    && entry.door_lock == openhero_state::phases::DoorLock::Unlocked;
                 if let Some(id) = entry.interactable_id
                     && let Some(&idx) = interactable_idx.get(&id)
                 {
                     let item = &mut g.interactables[idx];
+                    usable &= !g.destroyed_objects.contains(&id)
+                        && crate::combat_input::mission_lock(
+                            missions,
+                            &log,
+                            item,
+                            switches.as_deref(),
+                        ) != Some(true);
                     item.phased_out = !decision.visible;
-                    item.restricted = !decision.usable
-                        || entry.door_lock != openhero_state::phases::DoorLock::Unlocked;
+                    item.restricted = !usable;
+                    open = item.kind == play::interact::InteractableKind::Door && !item.closed;
                 }
                 if let Some(col) = col_guard.as_deref_mut() {
                     for &col_idx in &entry.collision_instances {
-                        col.set_instance_active(col_idx, decision.blocks_collision);
+                        col.set_instance_active(col_idx, decision.blocks_collision && !open);
                     }
                 }
                 for (piece_name, entities) in &entry.child_pieces {
@@ -637,9 +671,7 @@ pub(crate) fn sync_phase_visibility(
                 if let Some(marker_ent) = entry.marker_entity
                     && let Ok(mut v) = piece_vis.get_mut(marker_ent)
                 {
-                    let show_marker = decision.visible
-                        && decision.usable
-                        && entry.door_lock == openhero_state::phases::DoorLock::Unlocked;
+                    let show_marker = decision.visible && usable;
                     *v = if show_marker {
                         Visibility::Inherited
                     } else {
@@ -686,7 +718,8 @@ pub(crate) fn sync_phase_visibility(
         }
         &last_cast.as_ref().expect("just populated").2
     });
-    for (entity, skinned, unit, mut shown) in &mut bodies {
+    for (entity, skinned, unit, home, mut shown) in &mut bodies {
+        let twin = home.is_some_and(|home| twins.contains(&home.0));
         // A scene decides itself whether the bodies it has placed are seen.
         // The inquisitor's opening uses the area's own apprentices, which the
         // mission otherwise hides.
@@ -700,6 +733,7 @@ pub(crate) fn sync_phase_visibility(
         if let Some(cast_set) = cast
             && let Some(spawner) = skinned.and_then(|s| s.spawner.as_deref())
             && cast_set.contains(&spawner.to_ascii_lowercase())
+            && !twin
         {
             continue;
         }
@@ -707,7 +741,7 @@ pub(crate) fn sync_phase_visibility(
             .and_then(|s| s.spawner.as_deref())
             .is_some_and(|name| hidden.contains(name));
         let foe = unit.is_some_and(|b| parked_set.contains(&b.0));
-        if named || foe {
+        if named || twin || foe {
             if *shown != Visibility::Hidden {
                 *shown = Visibility::Hidden;
             }

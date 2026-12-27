@@ -1017,13 +1017,40 @@ pub fn interact_mailbox(
     }
 }
 
-/// Mission objects are usable only while a held mission's current step has
-/// the player use or destroy them, as SWTOR offers them only then; one
-/// destroyed stays out of use. Looked at again when the log or the area's
-/// objects change.
+/// Whether the player's missions keep `item` out of use (`None`: no mission
+/// names it). Mission objects are usable only while a held mission's current
+/// step has the player use or destroy them, as SWTOR offers them only then. A
+/// door or a switch that opens one stays usable once its task is done: the
+/// area forgets an opened door when it loads again, and the rest of the
+/// mission can lie behind it.
+pub fn mission_lock(
+    missions: &swtor_story::quests::Missions,
+    log: &sim::quests::Log,
+    item: &play::interact::Interactable,
+    switches: Option<&viewer_area::area_stream::AreaSwitches>,
+) -> Option<bool> {
+    if item.kind == play::interact::InteractableKind::LootChest
+        || (missions.talks(&item.record).is_empty() && missions.kills(&item.record).is_empty())
+    {
+        return None;
+    }
+    let current = missions.current_use_target(log, &item.record)
+        || missions.current_kill_target(log, &item.record)
+        || missions.talk_undecided(log, &item.record);
+    let way_through = item.kind == play::interact::InteractableKind::Door
+        || switches.is_some_and(|s| s.0.contains(&item.record));
+    Some(!(current || (way_through && missions.target_done(log, &item.record))))
+}
+
+/// Applies [`mission_lock`] to the area's objects; one destroyed stays out of
+/// use. Looked at again when the log or the area's objects change. The
+/// placeables phasing tracks get theirs from it (`sync_phase_visibility`),
+/// with their own state's say.
 pub fn mission_objects_usable(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
+    switches: Option<Res<viewer_area::area_stream::AreaSwitches>>,
+    phased: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     mut last: Local<Option<(sim::quests::Log, usize)>>,
 ) {
     if last
@@ -1039,18 +1066,31 @@ pub fn mission_objects_usable(
     *last = Some((g.world.quests.clone(), g.interactables.len()));
     let log = &g.world.quests;
     for item in &mut g.interactables {
+        // A mission's own speeder, cargo or databank is used as its other
+        // objects are: only by its name does it look like a taxi or a bank.
+        if matches!(
+            item.kind,
+            play::interact::InteractableKind::Taxi
+                | play::interact::InteractableKind::CargoHold
+                | play::interact::InteractableKind::Mailbox
+                | play::interact::InteractableKind::Vendor
+        ) && !item.record.contains(".taxi.")
+            && !missions.talks(&item.record).is_empty()
+        {
+            item.kind = play::interact::InteractableKind::MissionObject;
+        }
         if g.destroyed_objects.contains(&item.id) {
             item.restricted = true;
             continue;
         }
-        if item.kind == play::interact::InteractableKind::LootChest {
+        if phased
+            .as_deref()
+            .is_some_and(|p| p.get_by_interactable(item.id).is_some())
+        {
             continue;
         }
-        let mission_object =
-            !missions.talks(&item.record).is_empty() || !missions.kills(&item.record).is_empty();
-        if mission_object {
-            item.restricted = !(missions.current_use_target(log, &item.record)
-                || missions.current_kill_target(log, &item.record));
+        if let Some(locked) = mission_lock(missions, log, item, switches.as_deref()) {
+            item.restricted = locked;
         }
     }
 }
@@ -1333,7 +1373,19 @@ pub fn click_target(
     let (Ok(window), Ok((camera, at))) = (windows.single(), camera.single()) else {
         return;
     };
-    // A test script's pointer (`mouse:x,y`), as a fraction of the window.
+    // A test script's pointer (`mouse:x,y`), as a fraction of the window, or
+    // the place on it where a spot in the world shows (`mouse:x,y,z`).
+    if let Some(spot) = SCRIPT_POINTER_AT.lock().ok().and_then(|mut p| p.take())
+        && let Ok(shows) = camera.world_to_viewport(at, spot)
+        && let Ok(mut pointer) = SCRIPT_POINTER.lock()
+    {
+        let fraction = shows / Vec2::new(window.width(), window.height());
+        info!(
+            "pointer: {spot} shows at {:.4},{:.4}",
+            fraction.x, fraction.y
+        );
+        *pointer = Some(fraction);
+    }
     let scripted = SCRIPT_POINTER
         .lock()
         .ok()
@@ -1388,11 +1440,26 @@ pub fn click_target(
         let p_seg = a + v * t;
         Some((p_ray.distance(p_seg), s))
     };
+    // What stands behind a wall is out of the pointer's reach, as it is out of
+    // sight. An object's own model is solid round its middle, so the last of
+    // the way to it does not count.
+    let in_sight = |along: f32, pick: &Pick| {
+        let own = match pick {
+            Pick::Interactable(_) => 2.0,
+            _ => 0.6,
+        };
+        let end = origin + dir * (along - own).max(0.0);
+        let point = |v: Vec3| fmt_swtor::math::V3::new(v.x, v.y, v.z);
+        !walk.collision.segment_blocked(point(origin), point(end))
+    };
     let mut best: Option<(f32, f32, Pick)> = None;
     let mut offer_capsule = |a: Vec3, b: Vec3, radius: f32, pick: Pick| {
         if let Some((dist, along)) = ray_segment(a, b) {
             let hit_radius = radius.max(along * 0.025);
-            if dist <= hit_radius && best.as_ref().is_none_or(|(_, d, _)| along < *d) {
+            if dist <= hit_radius
+                && best.as_ref().is_none_or(|(_, d, _)| along < *d)
+                && in_sight(along, &pick)
+            {
                 best = Some((dist, along, pick));
             }
         }
@@ -1661,6 +1728,10 @@ pub fn click_target(
 /// real one.
 pub static SCRIPT_POINTER: std::sync::Mutex<Option<Vec2>> = std::sync::Mutex::new(None);
 
+/// A spot in the world (metres) a test script points at, until the pointer is
+/// there.
+pub static SCRIPT_POINTER_AT: std::sync::Mutex<Option<Vec3>> = std::sync::Mutex::new(None);
+
 /// What the mouse is over, for the hover glow (`hover_glow`).
 static HOVERED: std::sync::Mutex<Option<Pick>> = std::sync::Mutex::new(None);
 
@@ -1676,7 +1747,7 @@ pub fn hovered() -> Option<Pick> {
 }
 
 /// What a click picked.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pick {
     Unit(EntityId),
     Corpse(EntityId),
@@ -7571,6 +7642,90 @@ mod respawn_tests {
         );
 
         viewer_area::hydra_runner::clear_area_state();
+    }
+
+    /// High-Tech Savages on the installed mission: the cache's door opens by
+    /// its panel, whose step comes before the cache's.
+    #[test]
+    fn the_tech_cache_waits_for_its_doors_panel() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        let savages = missions
+            .find("qst.location.tython.class.jedi_knight.high_tech_savages")
+            .expect("high_tech_savages");
+        let object = |leaf: &str| {
+            let record = format!("plc.location.tython.class.jedi_knight.high_tech_savages.{leaf}");
+            play::interact::Interactable {
+                id: 1,
+                name: leaf.into(),
+                kind: viewer_area::area_stream::classify_placeable_kind(
+                    &record,
+                    swtor_story::placeables::is_door_record(&record),
+                    false,
+                    false,
+                    false,
+                    false,
+                ),
+                record,
+                position: [0.0; 3],
+                reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+                channel_ms: 0,
+                restricted: false,
+                phased_out: false,
+                closed: true,
+                collider_index: None,
+                destroys: false,
+                use_ability: None,
+            }
+        };
+        let (door, panel, cache) = (
+            object("cache_door"),
+            object("cache_door_panel"),
+            object("tech_cache"),
+        );
+        assert_eq!(door.kind, play::interact::InteractableKind::Door);
+        assert_eq!(panel.kind, play::interact::InteractableKind::Terminal);
+        let switches =
+            viewer_area::area_stream::AreaSwitches([panel.record.clone()].into_iter().collect());
+        let locked = |log: &sim::quests::Log| {
+            [&door, &panel, &cache]
+                .map(|item| mission_lock(&missions, log, item, Some(&switches)).unwrap())
+        };
+        let mut log = sim::quests::Log::default();
+        log.take(savages.id);
+        log.set_step(savages.id, 5);
+        assert_eq!(locked(&log), [true, true, true]);
+        log.set_step(savages.id, 6);
+        assert_eq!(locked(&log), [true, false, true]);
+        missions.record_interact(&mut log, &panel.record);
+        assert_eq!(log.step(savages.id), Some(7));
+        // The panel still opens the door for a player who comes back.
+        assert_eq!(locked(&log), [true, false, false]);
+        // The cache's choice is still open for one who leaves it alone.
+        missions.record_greeting(&mut log, &cache.record);
+        assert_eq!(log.step(savages.id), Some(2001));
+        assert_eq!(locked(&log), [true, false, false]);
+        log.set_step(savages.id, 2002);
+        assert_eq!(locked(&log), [true, false, true]);
+        // T7 speaks in the cache's scene, whose last line then summons him.
+        let t7 = "npc.location.tython.class.jedi_knight.multi_new.t7".to_string();
+        assert!(missions.record_spoken(&mut log, &[]).is_empty());
+        missions.record_spoken(&mut log, &[t7]);
+        assert_eq!(log.step(savages.id), Some(6001));
+        let changes = missions.record_node_hook(&mut log, savages.id, 0x4091_f2e4_4710_4ede, 1);
+        assert_eq!(log.step(savages.id), Some(6002));
+        let hooks = collect_change_hydra_hooks(&missions, &changes);
+        assert!(
+            hooks.iter().any(|h| format!("{h:?}").contains("Summon T7")),
+            "{hooks:?}"
+        );
+        log.finish(savages.id);
+        assert_eq!(locked(&log), [false, false, true]);
     }
 
     #[test]

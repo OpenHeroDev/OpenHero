@@ -88,6 +88,12 @@ impl Plugin for BodiesPlugin {
 #[derive(Component)]
 pub struct AreaNpc;
 
+/// The spawner record (`spn.…`, `enc.…`) an area NPC's body was made for. Two
+/// parts of a story can each place an NPC under one name, and only the record
+/// tells their bodies apart.
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub struct NpcSpawner(pub String);
+
 /// Locomotion state for friendly or neutral area NPCs that move without a
 /// `sim::Unit` body.
 #[derive(Component, Default, Clone, Copy, Debug)]
@@ -2961,6 +2967,7 @@ pub fn dress_area_npc_cached(
                 .with_scale(Vec3::splat(read.map_or(1.0, |r| r.scale))),
             Visibility::Inherited,
             AreaNpc,
+            NpcSpawner(spawner.fqn.clone()),
         ))
         .id();
     let line = format!(
@@ -3340,6 +3347,7 @@ pub fn dress_area_npc_prepared(
                 .with_scale(Vec3::splat(read.scale)),
             Visibility::Inherited,
             AreaNpc,
+            NpcSpawner(spawner.fqn.clone()),
         ))
         .id();
     let line = format!(

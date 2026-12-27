@@ -2047,13 +2047,19 @@ pub(crate) fn script(
                 && let Ok(mut p) = crate::combat_input::SCRIPT_POINTER.lock()
             {
                 *p = Some(Vec2::new(x, y));
+            } else if let [x, y, z] = v[..]
+                && let Ok(mut p) = crate::combat_input::SCRIPT_POINTER_AT.lock()
+            {
+                *p = Some(Vec3::new(x, y, z));
             }
             *until = now + 0.5;
         }
         // `pick`: targets what the hover pointer is over, as a click does.
         "pick" => {
             if let Some(g) = game.as_mut() {
-                match crate::combat_input::hovered() {
+                let over = crate::combat_input::hovered();
+                eprintln!("character select script: the pointer is over {over:?}");
+                match over {
                     Some(crate::combat_input::Pick::Npc(i)) => {
                         g.picked_npc = Some(i);
                         g.queued.push(play::Intent::SetTarget(None));

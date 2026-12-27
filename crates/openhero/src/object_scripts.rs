@@ -221,6 +221,14 @@ fn run_script_on_use(
                 })
                 .or_else(|| crate::area_triggers::speaker_of(g, c).map(|n| n.name.clone()));
             info!("object script: plays {c} with {npc:?}");
+            // A task no conversation can test is done by starting the talk, as
+            // with an NPC's: the Tech Cache's scene is gated on the branches
+            // its step leads into.
+            let changes = missions.record_greeting(&mut g.world.quests, record);
+            if !changes.is_empty() {
+                crate::combat_input::report_mission_changes(g, missions, changes);
+                crate::story::save_quests(g);
+            }
             match npc {
                 Some(npc) => viewer_talk::open_npc_conversation_with(
                     g,

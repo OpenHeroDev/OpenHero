@@ -1109,6 +1109,31 @@ fn class_rows(
     (out, rows)
 }
 
+/// The companion (`npc.companion.…` record id) a contact (`nco.…`) stands for:
+/// a script gives the player a companion by contact, and the player's roster
+/// holds companions by their own record. Read from the contacts table, since
+/// the catalog's names leave contacts out.
+pub fn companion_of_contact(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    contact: &str,
+) -> Option<u64> {
+    let fields = catalog.fields_by_name(install, CONTACTS_TABLE).ok()?;
+    let pairs: Vec<(u64, u64)> = entries(&fields, NPCS_TO_CONTACTS)
+        .iter()
+        .filter_map(|(npc, contact)| match (npc, contact) {
+            (Value::Ref(npc), Value::Ref(contact)) => Some((*npc, *contact)),
+            _ => None,
+        })
+        .collect();
+    let names = catalog.names_by_ids(install, pairs.iter().flat_map(|(n, c)| [*n, *c]));
+    pairs.into_iter().find_map(|(npc, of)| {
+        (names.get(&of)?.eq_ignore_ascii_case(contact.trim())
+            && names.get(&npc)?.starts_with("npc.companion."))
+        .then_some(npc)
+    })
+}
+
 /// The `nco.*` record each NPC appears under.
 fn contact_names(
     install: &Install,
@@ -1166,6 +1191,32 @@ fn display_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The contact T7's own script summons, on the installed game.
+    #[test]
+    fn a_contact_leads_to_its_companion() {
+        let Some(install) = Install::find().and_then(|root| Install::open(&root).ok()) else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        for (contact, companion) in [
+            (
+                "nco.companions_original.knight.t7_01",
+                "npc.companion.jedi_knight.t7",
+            ),
+            (
+                "nco.companions_original.knight.kira_carsen",
+                "npc.companion.jedi_knight.kira_carsen",
+            ),
+        ] {
+            let found = companion_of_contact(&install, &catalog, contact).expect(contact);
+            assert_eq!(
+                catalog.name_by_id(&install, found).as_deref(),
+                Some(companion)
+            );
+        }
+        assert_eq!(companion_of_contact(&install, &catalog, "player"), None);
+    }
 
     #[test]
     fn a_records_own_name_says_the_class() {

@@ -1347,12 +1347,20 @@ pub(crate) fn follow_conversations(
         return;
     };
     let entered = std::mem::take(&mut talk.walk.entered);
+    let mut spoke: Vec<String> = Vec::new();
     for id in &entered {
         let n = talk.walk.conversation.node(*id);
         if let Some((q, ..)) = n.and_then(|n| n.hook)
             && !hooked.contains(&q)
         {
             hooked.push(q);
+        }
+        if let Some(who) = n
+            .and_then(|n| n.speaker)
+            .and_then(|id| talk.speaker_fqns.get(&id))
+            && !spoke.contains(who)
+        {
+            spoke.push(who.clone());
         }
         // The missions (and task states) its lines were gated on.
         for q in n.map_or(&[][..], |n| n.quests.as_slice()) {
@@ -1407,6 +1415,21 @@ pub(crate) fn follow_conversations(
         area_id,
         Some(&mut pending_end),
     );
+    // Whoever speaks in a scene an object opened is spoken with there and
+    // then: a later line of the scene can finish the step that leads to.
+    if game.talk_object.is_some()
+        && !spoke.is_empty()
+        && let Some(missions) = index.loaded()
+    {
+        let changes = missions.record_spoken(&mut game.world.quests, &spoke);
+        if !changes.is_empty() {
+            info!("story: spoke with {spoke:?} in the object's scene");
+            crate::combat_input::report_mission_changes_in_area(
+                &mut game, missions, changes, area_id,
+            );
+            save_quests(&mut game);
+        }
+    }
 }
 
 /// Fires Hydra failure/abandon hooks when a mission is failed or abandoned.
