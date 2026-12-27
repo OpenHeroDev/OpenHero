@@ -2206,10 +2206,9 @@ pub(super) fn drain_hud_commands(
                                         feet
                                     };
                                     if let Some(mut g) = world.get_resource_mut::<crate::Game>() {
-                                        let sim_at = viewer::from_bevy(viewer::area_to_bevy(
-                                            target_feet,
-                                        ))
-                                        .map(|x| x.round() as i32);
+                                        let sim_at =
+                                            viewer::from_bevy(viewer::area_to_bevy(target_feet))
+                                                .map(|x| x.round() as i32);
                                         if let Some(me) = g
                                             .world
                                             .units

@@ -4643,19 +4643,16 @@ fn resolve_weapons(
     let w = if let Some(ids) = weapon_record.strip_prefix("item:") {
         let mesh = |id: Option<u64>, off_hand: bool| {
             let item_id = id?;
-            let path =
-                swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
+            let path = swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
             let name = path.rsplit('/').next().unwrap_or(&path).to_string();
             let melee = driven::melee_model(&name);
             let is_saber = melee && name.contains("saber");
-            let (fx_spec, hue, wc) = swtor_world::appearance::weapon_fx_from_item(
-                install, catalog, item_id, is_saber,
-            );
+            let (fx_spec, hue, wc) =
+                swtor_world::appearance::weapon_fx_from_item(install, catalog, item_id, is_saber);
             let sound_type =
                 swtor_world::appearance::weapon_sound_type_from_item(install, catalog, item_id);
-            let stow = swtor_world::appearance::weapon_stow_from_item(
-                install, catalog, item_id, off_hand,
-            );
+            let stow =
+                swtor_world::appearance::weapon_stow_from_item(install, catalog, item_id, off_hand);
             Some((path, melee, fx_spec, hue, wc, sound_type, stow))
         };
         let (main, off) = ids.split_once('+').unwrap_or((ids, ""));
@@ -4732,8 +4729,23 @@ fn dress_unit_with(
     models: &ReadModels,
 ) -> Option<Entity> {
     dress_unit_with_inner(
-        commands, game, install, catalog, sets, clip_names, library, meshes, materials, images,
-        name, Some(appearance), id, mesh_cache, models, None, None,
+        commands,
+        game,
+        install,
+        catalog,
+        sets,
+        clip_names,
+        library,
+        meshes,
+        materials,
+        images,
+        name,
+        Some(appearance),
+        id,
+        mesh_cache,
+        models,
+        None,
+        None,
     )
 }
 
@@ -4815,7 +4827,8 @@ fn dress_unit_with_inner(
         (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
-    let (weapons, ranged_color) = resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
+    let (weapons, ranged_color) =
+        resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
     // A lightsaber with no color crystal names no colour, and its blade would
     // be drawn white. The player's is blue.
     let plain_hue = |path: &Option<String>| {
@@ -9429,7 +9442,9 @@ mod tests {
         if memory_allows_player_cache() {
             assert!(cached_arriving_look(DEFAULT_PLAYER_MODEL, None, None).is_some());
             let (_, reused) = take_player_look_cache(DEFAULT_PLAYER_MODEL, None, None);
-            assert!(reused.is_some_and(|m| m.pieces.contains_key(&("bfa".into(), "head.gr2".into()))));
+            assert!(
+                reused.is_some_and(|m| m.pieces.contains_key(&("bfa".into(), "head.gr2".into())))
+            );
         }
         // Different character or changed weapon record: invalidated.
         store_player_look_cache(

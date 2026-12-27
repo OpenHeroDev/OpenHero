@@ -1791,10 +1791,7 @@ mod tests {
             contact_category_label(3599878378750234),
             "Unavailable Companions"
         );
-        assert_eq!(
-            follower_category_label(3599878378750249),
-            "Class Story"
-        );
+        assert_eq!(follower_category_label(3599878378750249), "Class Story");
         assert_eq!(
             contact_category_label(3599878378750232),
             "Alliance Specialists"
