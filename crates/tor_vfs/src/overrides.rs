@@ -161,9 +161,70 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn fnv32(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0x811c_9dc5u32, |h, b| {
-        (h ^ *b as u32).wrapping_mul(0x0100_0193)
-    })
+    fnv32_update(0x811c_9dc5u32, bytes)
+}
+
+fn fnv32_update(mut h: u32, bytes: &[u8]) -> u32 {
+    for &b in bytes {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Process-wide cache of `(file_len, modified_time, fnv32)` keyed by canonical
+/// path so repeated override scans skip reading unchanged loose files from disk.
+static LOOSE_HASH_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<PathBuf, (u64, std::time::SystemTime, u32)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Maximum entries retained in [`LOOSE_HASH_CACHE`] before clearing to bound memory.
+const LOOSE_HASH_CACHE_CAP: usize = 100_000;
+
+/// Returns `(size, fnv32)` for a loose file, reusing [`LOOSE_HASH_CACHE`] when
+/// the file's length and modification time are unchanged and streaming in 64 KiB
+/// chunks on a miss to avoid large transient allocations.
+fn hash_loose_file(path: &Path) -> std::io::Result<(u32, u32)> {
+    use std::io::Read;
+
+    let meta = std::fs::metadata(path)?;
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    let canonical = mtime
+        .as_ref()
+        .map(|_| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+
+    if let (Some(mtime), Some(key)) = (mtime, canonical.as_ref())
+        && let Ok(cache) = LOOSE_HASH_CACHE.lock()
+        && let Some(&(cached_len, cached_mtime, cached_hash)) = cache.get(key)
+        && cached_len == len
+        && cached_mtime == mtime
+    {
+        return Ok((len as u32, cached_hash));
+    }
+
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    let mut h = 0x811c_9dc5u32;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        h = fnv32_update(h, &buf[..n]);
+    }
+
+    if let (Some(mtime), Some(key)) = (mtime, canonical)
+        && let Ok(mut cache) = LOOSE_HASH_CACHE.lock()
+    {
+        if cache.len() >= LOOSE_HASH_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(key, (total, mtime, h));
+    }
+
+    Ok((total as u32, h))
 }
 
 /// Every file, with its path relative to the folder its names are measured
@@ -323,21 +384,47 @@ pub fn scan<S: std::hash::BuildHasher>(
         return Scan::default();
     }
 
-    // Only build the 800k-entry basename index if there is actually a flat
-    // non-hash override file or basename zip entry that needs basename resolution.
-    let needs_by_base = files
-        .iter()
-        .any(|(f, rel, _)| rel.components().count() == 1 && hash_name(f).is_none())
-        || loading.iter().any(|p| {
-            p.zip_assets
-                .iter()
-                .any(|a| matches!(a.target, ZipAssetTarget::Basename(_)))
-        });
+    // Collect only the basenames actually requested by flat non-hash loose
+    // files or basename zip entries, then scan `names` once without allocating
+    // a String for every non-matching entry.
+    let mut needed_basenames: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (f, rel, _) in &files {
+        if rel.components().count() == 1
+            && hash_name(f).is_none()
+            && let Some(name) = f.file_name()
+        {
+            needed_basenames.insert(name.to_string_lossy().to_ascii_lowercase());
+        }
+    }
+    for pkg in loading {
+        if pkg.format == AddonFormat::SwtorModManagerZip {
+            for asset in &pkg.zip_assets {
+                if let ZipAssetTarget::Basename(base) = &asset.target {
+                    needed_basenames.insert(base.to_ascii_lowercase());
+                }
+            }
+        }
+    }
     let mut by_base: HashMap<String, Vec<&str>> = HashMap::new();
-    if needs_by_base {
+    if !needed_basenames.is_empty() {
+        let mut stack_buf = [0u8; 256];
         for n in names.values() {
-            let base = n.rsplit('/').next().unwrap_or(n).to_ascii_lowercase();
-            by_base.entry(base).or_default().push(n);
+            let base = n.rsplit('/').next().unwrap_or(n);
+            if base.len() <= stack_buf.len() {
+                for (dst, &src) in stack_buf[..base.len()].iter_mut().zip(base.as_bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                if let Ok(lower) = std::str::from_utf8(&stack_buf[..base.len()]) {
+                    if let Some(key) = needed_basenames.get(lower) {
+                        by_base.entry(key.clone()).or_default().push(n);
+                    }
+                    continue;
+                }
+            }
+            let lower = base.to_ascii_lowercase();
+            if needed_basenames.contains(&lower) {
+                by_base.entry(lower).or_default().push(n);
+            }
         }
     }
 
@@ -408,7 +495,7 @@ pub fn scan<S: std::hash::BuildHasher>(
                     resolve_base(&base, &f, &mut notices)
                 };
                 let Some(h) = target else { continue };
-                let Ok(bytes) = std::fs::read(&f) else {
+                let Ok((size, checksum)) = hash_loose_file(&f) else {
                     continue;
                 };
                 (
@@ -416,8 +503,8 @@ pub fn scan<S: std::hash::BuildHasher>(
                     flat,
                     Loose {
                         source: OverrideSource::File(f),
-                        size: bytes.len() as u32,
-                        checksum: fnv32(&bytes),
+                        size,
+                        checksum,
                     },
                 )
             }
@@ -427,7 +514,8 @@ pub fn scan<S: std::hash::BuildHasher>(
                     ZipAssetTarget::GamePath(p) => (Some(hash::file_hash(p)), false),
                     ZipAssetTarget::Basename(base) => {
                         let notice_path = asset.entry.zip_path.join(&asset.entry.member);
-                        (resolve_base(base, &notice_path, &mut notices), true)
+                        let lower = base.to_ascii_lowercase();
+                        (resolve_base(&lower, &notice_path, &mut notices), true)
                     }
                 };
                 let Some(h) = target else { continue };
@@ -463,19 +551,25 @@ pub fn scan<S: std::hash::BuildHasher>(
             beaten.push((h, before));
         }
     }
-    let id_of = |owner: Option<&PathBuf>| {
-        loading
-            .iter()
-            .find(|p| Some(&p.dir) == owner)
-            .map_or(LOCAL, Package::id)
-            .to_string()
+    let dir_to_id: HashMap<&Path, &str> = loading
+        .iter()
+        .map(|p| (p.dir.as_path(), p.id()))
+        .collect();
+    let id_of = |owner: Option<&PathBuf>| -> &str {
+        owner
+            .and_then(|dir| dir_to_id.get(dir.as_path()).copied())
+            .unwrap_or(LOCAL)
     };
     let replaced = beaten.into_iter().map(|(h, loser)| {
         let name = names
             .get(&h)
             .map_or_else(|| format!("{h:016x}"), |n| n.to_string());
         let winner = winner.get(&h).and_then(Option::as_ref);
-        (name, id_of(winner), id_of(Some(&loser)))
+        (
+            name,
+            id_of(winner).to_string(),
+            id_of(Some(&loser)).to_string(),
+        )
     });
     notices.extend(conflicts(replaced));
     // Per owner, over the files it actually won: a flat file that lost to an

@@ -2185,6 +2185,92 @@ impl Library {
         self.failed.clear();
     }
 
+    /// Evicts only the materials, decoded textures, GPU textures, and sampler
+    /// entries whose source paths match a hash in `changed`, returning how
+    /// many entries were removed.
+    pub fn evict_hashes(&mut self, changed: &HashSet<u64>) -> usize {
+        if changed.is_empty() {
+            return 0;
+        }
+        let path_changed = |p: &str| changed.contains(&tor_vfs::hash::game_path_hash(p));
+        let tex_key_changed = |k: &TexKey| match k {
+            TexKey::Raw { path, .. }
+            | TexKey::Gloss { path, .. }
+            | TexKey::Normal { path, .. } => path_changed(path),
+            TexKey::Diffuse { path, opacity, .. } => path_changed(path) || path_changed(opacity),
+            TexKey::Emissive {
+                diffuse_path,
+                rotation_path,
+                ..
+            } => path_changed(diffuse_path) || path_changed(rotation_path),
+            TexKey::Recolour { diffuse_path, .. } => path_changed(diffuse_path),
+        };
+
+        let mut evicted_decoded: HashSet<usize> = HashSet::new();
+        let mut evicted_gpu: HashSet<usize> = HashSet::new();
+        let mut removed = 0usize;
+
+        self.textures.retain(|k, v| {
+            if tex_key_changed(k) {
+                if let Some(arc) = v {
+                    evicted_decoded.insert(Arc::as_ptr(arc) as usize);
+                }
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.gpu_textures.retain(|k, v| {
+            if path_changed(&k.path) {
+                if let Some(arc) = v {
+                    evicted_gpu.insert(Arc::as_ptr(arc) as usize);
+                }
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.samplers.retain(|dds_path, _| {
+            let tex_path = dds_path
+                .strip_suffix(".dds")
+                .or_else(|| dds_path.strip_suffix(".DDS"))
+                .map(|stem| format!("{stem}.tex"));
+            let hit = path_changed(dds_path) || tex_path.as_deref().is_some_and(path_changed);
+            if hit {
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.materials.retain(|k, v| {
+            let hit = path_changed(&k.path)
+                || match v.as_ref() {
+                    None => true,
+                    Some(res) => {
+                        res.diffuse_gpu.as_ref().is_some_and(|arc| {
+                            evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
+                        }) || res.emissive_gpu.as_ref().is_some_and(|arc| {
+                            evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
+                        }) || held_by(v)
+                            .any(|arc| evicted_decoded.contains(&(Arc::as_ptr(&arc) as usize)))
+                    }
+                };
+            if hit {
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.palette_missing.retain(|p| !path_changed(p));
+        self.missing.retain(|p| !path_changed(p));
+        self.failed.retain(|p| !path_changed(p));
+        removed
+    }
+
     /// Iterates over every resolved material currently held in this library.
     pub fn resolved_materials(&self) -> impl Iterator<Item = &Arc<Resolved>> {
         self.materials.values().flatten()

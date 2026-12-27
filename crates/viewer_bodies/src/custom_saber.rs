@@ -42,8 +42,8 @@ const GRIP: f32 = 0.04;
 /// when the list of addons changes.
 pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
     static READ: Mutex<Option<(Vec<std::path::PathBuf>, Arc<Catalog>)>> = Mutex::new(None);
-    let pkgs = install.packages();
-    let folders = catalog::folders(pkgs.iter().map(|p| &p.dir));
+    let dirs = install.package_dirs();
+    let folders = catalog::folders(dirs.iter());
     let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
     match read.as_ref() {
         Some((of, catalog)) if *of == folders => catalog.clone(),

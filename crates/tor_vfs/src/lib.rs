@@ -378,6 +378,9 @@ pub struct Install {
     names: hash::U64Map<Box<str>>,
     /// Mutable override/addon state behind an `RwLock` so `Arc<Install>` can reload live.
     state: std::sync::RwLock<OverrideState>,
+    /// Serializes concurrent override rescans and addon toggles so disk I/O runs
+    /// without holding `state`'s write lock while preventing out-of-order swaps.
+    rescan_lock: std::sync::Mutex<()>,
     /// What each file starts with, so a sweep over every entry does not
     /// open them all. Saved when the install is dropped.
     kinds: std::sync::Mutex<cache::Kinds>,
@@ -550,6 +553,7 @@ impl Install {
                 profile_path: profile::default_path(),
                 ..Default::default()
             }),
+            rescan_lock: std::sync::Mutex::new(()),
             kinds: std::sync::Mutex::new(cache::Kinds::lazy(root)),
         };
         for ((p, record), pre_map) in paths.iter().zip(records).zip(pre_maps.drain(..)) {
@@ -631,36 +635,52 @@ impl Install {
 
     /// Uses `dir` as the addon folder (or none), and scans it.
     pub fn set_override_dir(&self, dir: Option<PathBuf>) {
+        let _guard = self.rescan_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.state.write().unwrap().override_dir = dir;
-        self.rescan_overrides();
+        self.rescan_overrides_serialized();
     }
 
     /// Uses the file at `path` to say which addons are on (or none: all are),
     /// and scans the folder with it.
     pub fn set_profile_path(&self, path: Option<PathBuf>) {
+        let _guard = self.rescan_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.state.write().unwrap().profile_path = path;
-        self.rescan_overrides();
+        self.rescan_overrides_serialized();
     }
 
     /// Turns the addon `id` on or off, saves the choice, and scans the folder
     /// with it. When it cannot be saved, nothing changes.
     pub fn set_addon_on(&self, id: &str, on: bool) -> std::io::Result<ReloadDiff> {
-        let mut st = self.state.write().unwrap();
-        let mut chosen = st.profile.clone();
+        let _guard = self.rescan_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut chosen, profile_path, override_dir) = {
+            let st = self.state.read().unwrap();
+            (
+                st.profile.clone(),
+                st.profile_path.clone(),
+                st.override_dir.clone(),
+            )
+        };
         chosen.set(id, on);
-        if let Some(path) = &st.profile_path {
+        if let Some(path) = &profile_path {
             chosen.save(path)?;
         }
-        st.profile = chosen;
-        Ok(self.rescan_overrides_locked(&mut st))
+        Ok(self.rescan_with_inputs(override_dir, profile_path, Some(chosen)))
     }
 
     /// Reads the addon folder again: after a player adds or removes addons, or
     /// after loading names (flat files are matched by name). Cheap enough
     /// to call whenever the folder changes.
     pub fn rescan_overrides(&self) -> ReloadDiff {
-        let mut st = self.state.write().unwrap();
-        self.rescan_overrides_locked(&mut st)
+        let _guard = self.rescan_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.rescan_overrides_serialized()
+    }
+
+    fn rescan_overrides_serialized(&self) -> ReloadDiff {
+        let (override_dir, profile_path) = {
+            let st = self.state.read().unwrap();
+            (st.override_dir.clone(), st.profile_path.clone())
+        };
+        self.rescan_with_inputs(override_dir, profile_path, None)
     }
 
     fn classify_diff(
@@ -731,20 +751,30 @@ impl Install {
         diff
     }
 
-    fn rescan_overrides_locked(&self, st: &mut OverrideState) -> ReloadDiff {
+    /// Runs all disk, zip, override, and overlay scanning without holding
+    /// `self.state`'s lock, acquiring the write lock only to compute the diff
+    /// and swap in the new [`OverrideState`].
+    fn rescan_with_inputs(
+        &self,
+        override_dir: Option<PathBuf>,
+        profile_path: Option<PathBuf>,
+        updated_profile: Option<profile::Profile>,
+    ) -> ReloadDiff {
         let mut profile_notices = vec![];
-        if let Some(path) = &st.profile_path {
-            let (profile, problems) = profile::Profile::load(path);
-            st.profile = profile;
+        let profile = if let Some(path) = &profile_path {
+            let (loaded, problems) = profile::Profile::load(path);
             profile_notices.extend(problems.into_iter().map(|p| Notice::ProfileBroken {
                 file: path.clone(),
                 line: p.line,
                 message: p.message,
             }));
-        }
-        let (scanned, found) = match &st.override_dir {
+            loaded
+        } else {
+            updated_profile.unwrap_or_else(|| self.state.read().unwrap().profile.clone())
+        };
+        let (scanned, found) = match &override_dir {
             Some(d) => {
-                let found = package::scan(d, &st.profile);
+                let found = package::scan(d, &profile);
                 (overrides::scan(d, &self.names, &found.packages), found)
             }
             None => Default::default(),
@@ -830,6 +860,7 @@ impl Install {
         ));
         let overlays = overlays.into_iter().map(|(_, layer)| layer).collect();
 
+        let mut st = self.state.write().unwrap();
         let mut changed: Vec<u64> = Vec::new();
         for (h, new_l) in &files {
             if st.overrides.get(h) != Some(new_l) {
@@ -844,6 +875,7 @@ impl Install {
         changed.sort_unstable();
         let diff = self.classify_diff(&changed, &st.overrides, &files);
 
+        st.profile = profile;
         st.overrides = files;
         st.local_overrides = local;
         st.packages = packages;
@@ -875,6 +907,29 @@ impl Install {
     /// theirs is used.
     pub fn packages_off(&self) -> Vec<package::Package> {
         self.state.read().unwrap().packages_off.clone()
+    }
+
+    /// Counts of `(enabled, disabled)` packages without cloning any [`package::Package`].
+    pub fn package_counts(&self) -> (usize, usize) {
+        let st = self.state.read().unwrap();
+        (st.packages.len(), st.packages_off.len())
+    }
+
+    /// Root directories of enabled packages in load order without cloning
+    /// zip asset lists or manifests.
+    pub fn package_dirs(&self) -> Vec<PathBuf> {
+        let st = self.state.read().unwrap();
+        st.packages.iter().map(|p| p.dir.clone()).collect()
+    }
+
+    /// Borrows the enabled and disabled package slices under a brief read lock
+    /// so callers can inspect metadata without deep-cloning `Vec<Package>`.
+    pub fn visit_packages<R>(
+        &self,
+        f: impl FnOnce(&[package::Package], &[package::Package]) -> R,
+    ) -> R {
+        let st = self.state.read().unwrap();
+        f(&st.packages, &st.packages_off)
     }
 
     /// The `records/*.txt` layers, in package load order.

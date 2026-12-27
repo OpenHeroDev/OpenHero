@@ -110,6 +110,56 @@ pub struct AreaNpc;
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub struct NpcSpawner(pub String);
 
+/// VFS hashes of the models and materials an area NPC was dressed from, so
+/// addon hot-reload can respawn only the NPCs whose assets changed.
+#[derive(Component, Default, Debug, Clone)]
+pub struct NpcAssetHashes(pub std::collections::HashSet<u64>);
+
+fn collect_outfit_hashes(
+    outfit: &viewer::appearance::Outfit,
+    weapons: Option<&viewer::appearance::WeaponMeshes>,
+    weapon_materials: &[String],
+) -> std::collections::HashSet<u64> {
+    let mut hashes = std::collections::HashSet::new();
+    for part in &outfit.parts {
+        if !part.mesh.is_empty() {
+            hashes.insert(tor_vfs::hash::game_path_hash(&part.mesh));
+        }
+        for att in &part.attachments {
+            if !att.is_empty() {
+                hashes.insert(tor_vfs::hash::game_path_hash(att));
+            }
+        }
+        if let Some(mat) = &part.material
+            && let Some(path) = fmt_swtor::mat::install_path(mat)
+        {
+            hashes.insert(tor_vfs::hash::game_path_hash(&path));
+        }
+        for (_, ov) in &part.overrides {
+            if let Some(path) = fmt_swtor::mat::install_path(ov) {
+                hashes.insert(tor_vfs::hash::game_path_hash(&path));
+            }
+        }
+    }
+    if let Some(w) = weapons {
+        for path in [
+            w.melee.as_deref(),
+            w.melee_offhand.as_deref(),
+            w.ranged.as_deref(),
+            w.ranged_offhand.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            hashes.insert(tor_vfs::hash::game_path_hash(path));
+        }
+    }
+    for mat_path in weapon_materials {
+        hashes.insert(tor_vfs::hash::game_path_hash(mat_path));
+    }
+    hashes
+}
+
 /// Locomotion state for friendly or neutral area NPCs that move without a
 /// `sim::Unit` body.
 #[derive(Component, Default, Clone, Copy, Debug)]
@@ -347,6 +397,25 @@ impl OutfitMeshCache {
         self.pieces.clear();
         self.cloth.clear();
         self.cloth_pieces.clear();
+    }
+
+    /// Evicts only cached outfit meshes and bound cloth definitions whose
+    /// asset path hashes to an entry in `changed`, returning how many entries
+    /// were removed.
+    pub fn evict_hashes(&mut self, changed: &std::collections::HashSet<u64>) -> usize {
+        if changed.is_empty() {
+            return 0;
+        }
+        let matches = |path: &str| {
+            let raw = path.strip_suffix("#player").unwrap_or(path);
+            changed.contains(&tor_vfs::hash::game_path_hash(raw))
+        };
+        let before = self.pieces.len() + self.cloth.len() + self.cloth_pieces.len();
+        self.pieces.retain(|(_, path), _| !matches(path));
+        self.cloth.retain(|(_, path), _| !matches(path));
+        self.cloth_pieces.retain(|(_, path), _| !matches(path));
+        let after = self.pieces.len() + self.cloth.len() + self.cloth_pieces.len();
+        before.saturating_sub(after)
     }
 
     /// The meshes a worker built for the cloth model `key`, if they were
@@ -2993,6 +3062,11 @@ pub fn dress_area_npc_cached(
             .push(format!("look {}: no part could be drawn", spawner.name));
         return DressAreaOutcome::Failed;
     }
+    let asset_hashes = collect_outfit_hashes(
+        &outfit,
+        Some(&weapons),
+        read.map_or(&[], |r| r.weapon_materials.as_slice()),
+    );
     placed.push((look, at, spawner.name.clone()));
     let root = commands
         .spawn((
@@ -3002,6 +3076,7 @@ pub fn dress_area_npc_cached(
             Visibility::Inherited,
             AreaNpc,
             NpcSpawner(spawner.fqn.clone()),
+            NpcAssetHashes(asset_hashes),
         ))
         .id();
     let line = format!(
@@ -3373,6 +3448,8 @@ pub fn dress_area_npc_prepared(
         return DressAreaOutcome::Failed;
     }
 
+    let asset_hashes =
+        collect_outfit_hashes(outfit, Some(&read.weapons), &read.weapon_materials);
     placed.push((look, at, spawner.name.clone()));
     let root = commands
         .spawn((
@@ -3382,6 +3459,7 @@ pub fn dress_area_npc_prepared(
             Visibility::Inherited,
             AreaNpc,
             NpcSpawner(spawner.fqn.clone()),
+            NpcAssetHashes(asset_hashes),
         ))
         .id();
     let line = format!(
@@ -3575,12 +3653,23 @@ pub fn arriving_player_look(
 
 /// Who arrives and all they wear. A look made for one is good for another
 /// arrival only when nothing here changed.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct ArrivingPlayer {
     /// The player record or `look:<path>`.
     name: String,
     weapon_record: Option<String>,
     appearance: fmt_swtor::appearance::Appearance,
+    /// Snapshot of [`memory_allows_player_cache`] taken once per arrival so
+    /// `/proc/meminfo` is not re-read on take/store.
+    allow_cache: bool,
+}
+
+impl PartialEq for ArrivingPlayer {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.weapon_record == other.weapon_record
+            && self.appearance == other.appearance
+    }
 }
 
 /// The player record or saved look path chosen for arrival together with its
@@ -3590,12 +3679,14 @@ pub fn arriving_player_plan(
     catalog: &viewer::talk::PrototypeCatalog,
 ) -> Option<(ArrivingPlayer, AreaLook)> {
     let name = env_player()?;
+    let allow_cache = memory_allows_player_cache();
     // Read each time, also for a cached look: it holds the gear worn now, and
     // the HUD notes which gear the body was dressed in as it is read.
     let who = ArrivingPlayer {
         appearance: player_appearance(install, catalog, &name).ok()?,
         weapon_record: filter_player_weapons(install, catalog),
         name,
+        allow_cache,
     };
     if let Some(look) = cached_arriving_look(&who) {
         return Some((who, look));
@@ -3671,8 +3762,8 @@ pub struct PlayerPrefetch {
 pub struct PreparedModels {
     models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
     /// Keyed as [`OutfitMeshCache`] keys them, without the ones the cache
-    /// was given before.
-    pieces: std::collections::HashMap<(String, String), PreparedPieces>,
+    /// was given before. Shared via `Arc` so caching for area transitions is O(1).
+    pieces: std::sync::Arc<std::collections::HashMap<(String, String), PreparedPieces>>,
     cloth: ClothCache,
     /// The cache these go to starts over: what it was given before is no
     /// longer counted on.
@@ -3777,7 +3868,7 @@ impl PreparedModels {
                 }
                 let meshes = prepared_piece_meshes(&model, set, &cloth_at);
                 before.pieces.insert(key.clone(), joints.clone());
-                made.pieces.insert(
+                std::sync::Arc::make_mut(&mut made.pieces).insert(
                     key,
                     PreparedPieces {
                         is_cloth,
@@ -3799,21 +3890,46 @@ impl PreparedModels {
             *cache = OutfitMeshCache::default();
         }
         cache.cloth.extend(self.cloth);
-        for (key, built) in self.pieces {
-            let pieces = built
-                .meshes
-                .into_iter()
-                .map(|part| PieceMesh {
-                    mesh: meshes.add(part.mesh),
-                    has_skin: part.has_skin,
-                    group: part.group,
-                    used_bones: part.used_bones,
-                })
-                .collect();
-            if built.is_cloth {
-                cache.cloth_pieces.insert(key, (built.joints, pieces));
-            } else {
-                cache.pieces.insert(key, pieces);
+        match std::sync::Arc::try_unwrap(self.pieces) {
+            Ok(pieces_map) => {
+                for (key, built) in pieces_map {
+                    let pieces = built
+                        .meshes
+                        .into_iter()
+                        .map(|part| PieceMesh {
+                            mesh: meshes.add(part.mesh),
+                            has_skin: part.has_skin,
+                            group: part.group,
+                            used_bones: part.used_bones,
+                        })
+                        .collect();
+                    if built.is_cloth {
+                        cache.cloth_pieces.insert(key, (built.joints, pieces));
+                    } else {
+                        cache.pieces.insert(key, pieces);
+                    }
+                }
+            }
+            Err(shared_pieces) => {
+                for (key, built) in shared_pieces.iter() {
+                    let pieces = built
+                        .meshes
+                        .iter()
+                        .map(|part| PieceMesh {
+                            mesh: meshes.add(part.mesh.clone()),
+                            has_skin: part.has_skin,
+                            group: part.group,
+                            used_bones: part.used_bones.clone(),
+                        })
+                        .collect();
+                    if built.is_cloth {
+                        cache
+                            .cloth_pieces
+                            .insert(key.clone(), (built.joints.clone(), pieces));
+                    } else {
+                        cache.pieces.insert(key.clone(), pieces);
+                    }
+                }
             }
         }
         self.models
@@ -3863,7 +3979,7 @@ pub fn prefetch_arriving_player(
     look: &mut AreaLook,
 ) -> PlayerPrefetch {
     let (mut cache, cached_models) = take_player_look_cache(who);
-    let mut made = if let Some(models) = cached_models {
+    let made = if let Some(models) = cached_models {
         // Reuse CPU-side meshes and models; still decode material/image data
         // into fresh CPU-only structures for this screen's library.
         let jobs = cache.new_materials(look.material_jobs());
@@ -3897,7 +4013,6 @@ pub fn prefetch_arriving_player(
         made
     };
     store_player_look_cache(who.clone(), look.clone(), made.models.clone(), cache);
-    made.look = Some(look.clone());
     made
 }
 
@@ -3941,7 +4056,7 @@ pub fn clear_player_look_cache() {
 }
 
 fn cached_arriving_look(who: &ArrivingPlayer) -> Option<AreaLook> {
-    if !memory_allows_player_cache() {
+    if !who.allow_cache {
         if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
             *slot = None;
         }
@@ -3957,7 +4072,7 @@ fn cached_arriving_look(who: &ArrivingPlayer) -> Option<AreaLook> {
 }
 
 fn take_player_look_cache(who: &ArrivingPlayer) -> (LookCache, Option<PreparedModels>) {
-    if !memory_allows_player_cache() {
+    if !who.allow_cache {
         if let Ok(mut slot) = PLAYER_LOOK_CACHE.lock() {
             *slot = None;
         }
@@ -3983,7 +4098,7 @@ fn store_player_look_cache(
     models: PreparedModels,
     cache: LookCache,
 ) {
-    if !memory_allows_player_cache() {
+    if !who.allow_cache {
         return;
     }
     if let Ok(mut guard) = PLAYER_LOOK_CACHE.lock() {
@@ -9414,6 +9529,7 @@ mod tests {
 
     #[test]
     fn player_look_cache_reuses_same_character_and_invalidates_on_change() {
+        let allow_cache = memory_allows_player_cache();
         let who = ArrivingPlayer {
             name: DEFAULT_PLAYER_MODEL.to_string(),
             weapon_record: None,
@@ -9421,6 +9537,7 @@ mod tests {
                 body_type: "bfa".into(),
                 slots: vec![],
             },
+            allow_cache,
         };
         let look = AreaLook {
             outfit: viewer::appearance::Outfit::default(),
@@ -9435,7 +9552,7 @@ mod tests {
             placement: ([0.0; 3], [0.0; 3]),
         };
         let mut models = PreparedModels::default();
-        models.pieces.insert(
+        std::sync::Arc::make_mut(&mut models.pieces).insert(
             ("bfa".into(), "head.gr2".into()),
             PreparedPieces {
                 is_cloth: false,
@@ -9450,7 +9567,7 @@ mod tests {
             LookCache::default(),
         );
         // Same character: reused when memory allows.
-        if memory_allows_player_cache() {
+        if allow_cache {
             assert!(cached_arriving_look(&who).is_some());
             let (_, reused) = take_player_look_cache(&who);
             assert!(

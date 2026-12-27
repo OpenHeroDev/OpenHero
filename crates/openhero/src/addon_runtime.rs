@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use tor_vfs::package::{AddonFormat, Affects, Package};
 
 /// Player-facing snapshot of one discovered addon package.
@@ -81,12 +82,44 @@ pub struct AddonToggleOutcome {
     pub error: Option<String>,
 }
 
+/// Snapshot of one queued toggle request's metadata captured on the main thread
+/// before the disk scan runs on [`AsyncComputeTaskPool`].
+struct ToggleJob {
+    id: String,
+    name: String,
+    enabled: bool,
+    requires_restart: bool,
+    live_reloadable: bool,
+    boot_on: bool,
+}
+
+/// Result produced by the background addon toggle/rescan task.
+struct AddonTaskResult {
+    combined_diff: tor_vfs::ReloadDiff,
+    outcomes: Vec<AddonToggleOutcome>,
+    banner: Option<AddonBanner>,
+}
+
+/// In-flight background fetch of area spawners for a character addon reload.
+struct PendingNpcReload {
+    area_id: String,
+    area_gen: u32,
+    /// `Some(hashes)` when only NPCs referencing those hashes should respawn;
+    /// `None` when indirect texture/shader/skeleton changes require respawning all.
+    changed_hashes: Option<HashSet<u64>>,
+    task: Task<Option<Vec<viewer::model::Spawner>>>,
+}
+
 /// Internal runtime state tracking the boot-time enabled state of every
-/// restart-required addon.
+/// restart-required addon and any in-flight background reload tasks.
 #[derive(Resource, Default)]
 struct AddonRuntimeState {
     initialized: bool,
     boot_restart_state: HashMap<String, bool>,
+    queued_toggles: Vec<AddonToggleRequest>,
+    queued_rescan: bool,
+    pending_task: Option<Task<AddonTaskResult>>,
+    pending_npc_reload: Option<PendingNpcReload>,
 }
 
 /// Registers the addon catalog resource, toggle/rescan messages, and runtime
@@ -151,23 +184,26 @@ fn rebuild_catalog(
         .map(|n| n.describe())
         .collect();
 
-    let mut entries = Vec::new();
-    for pkg in install.packages() {
-        entries.push(build_addon_view(
-            &pkg,
-            true,
-            &state.boot_restart_state,
-            &notices,
-        ));
-    }
-    for pkg in install.packages_off() {
-        entries.push(build_addon_view(
-            &pkg,
-            false,
-            &state.boot_restart_state,
-            &notices,
-        ));
-    }
+    let mut entries = install.visit_packages(|enabled, disabled| {
+        let mut out = Vec::with_capacity(enabled.len() + disabled.len());
+        for pkg in enabled {
+            out.push(build_addon_view(
+                pkg,
+                true,
+                &state.boot_restart_state,
+                &notices,
+            ));
+        }
+        for pkg in disabled {
+            out.push(build_addon_view(
+                pkg,
+                false,
+                &state.boot_restart_state,
+                &notices,
+            ));
+        }
+        out
+    });
     entries.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
@@ -192,33 +228,23 @@ fn sync_initial_catalog(
         return;
     };
     state.boot_restart_state.clear();
-    for pkg in install.0.packages() {
-        if pkg.requires_restart {
-            state.boot_restart_state.insert(pkg.id().to_string(), true);
+    install.0.visit_packages(|enabled, disabled| {
+        for pkg in enabled {
+            if pkg.requires_restart {
+                state.boot_restart_state.insert(pkg.id().to_string(), true);
+            }
         }
-    }
-    for pkg in install.0.packages_off() {
-        if pkg.requires_restart {
-            state.boot_restart_state.insert(pkg.id().to_string(), false);
+        for pkg in disabled {
+            if pkg.requires_restart {
+                state.boot_restart_state.insert(pkg.id().to_string(), false);
+            }
         }
-    }
+    });
     state.initialized = true;
     rebuild_catalog(&install.0, &state, &mut catalog);
 }
 
 fn process_addon_requests(world: &mut World) {
-    let toggle_requests: Vec<AddonToggleRequest> = world
-        .get_resource_mut::<Messages<AddonToggleRequest>>()
-        .map(|mut msgs| msgs.drain().collect())
-        .unwrap_or_default();
-    let rescan_requested = world
-        .get_resource_mut::<Messages<AddonRescanRequest>>()
-        .is_some_and(|mut msgs| msgs.drain().next().is_some());
-
-    if toggle_requests.is_empty() && !rescan_requested {
-        return;
-    }
-
     let Some(install) = world
         .get_resource::<viewer::SharedInstall>()
         .map(|s| s.0.clone())
@@ -226,140 +252,240 @@ fn process_addon_requests(world: &mut World) {
         return;
     };
 
-    let mut combined_diff = tor_vfs::ReloadDiff::default();
-    let mut outcomes: Vec<AddonToggleOutcome> = Vec::new();
-    let mut banner: Option<AddonBanner> = None;
+    // 1. Poll any in-flight background area-spawner fetch for character reloads.
+    let finished_npc_reload = world
+        .get_resource_mut::<AddonRuntimeState>()
+        .and_then(|mut st| {
+            let pending = st.pending_npc_reload.as_mut()?;
+            let spawners = block_on(poll_once(&mut pending.task))?;
+            let finished = st.pending_npc_reload.take()?;
+            Some((finished.area_id, finished.area_gen, finished.changed_hashes, spawners))
+        });
+    if let Some((area_id, area_gen, changed_hashes, Some(all_spawners))) = finished_npc_reload {
+        let same_area = world
+            .get_resource::<viewer::AreaPlay>()
+            .is_some_and(|a| a.id == area_id);
+        let same_gen = world
+            .get_resource::<crate::area_switch::AreaGeneration>()
+            .map_or(0, |g| g.0)
+            == area_gen;
+        let in_cutscene = world
+            .get_resource::<viewer::CutsceneState>()
+            .is_some_and(|c| c.active);
+        let loading = world.contains_resource::<crate::area_stream::AreaLoad>()
+            || world.contains_resource::<crate::area_stream::PendingAreaBuild>()
+            || world.contains_resource::<crate::area_stream::RevealArea>();
+        if same_area && same_gen && !in_cutscene && !loading {
+            finish_requeue_live_area_npcs(world, &install, all_spawners, changed_hashes.as_ref());
+        }
+    }
 
-    for req in toggle_requests {
-        let existing = world
-            .get_resource::<AddonCatalog>()
-            .and_then(|c| c.entries.iter().find(|e| e.id == req.id).cloned());
-        let name = existing
-            .as_ref()
-            .map(|e| e.name.clone())
-            .unwrap_or_else(|| req.id.clone());
-        let requires_restart = existing.as_ref().is_some_and(|e| e.requires_restart);
-        let live_reloadable = existing.as_ref().is_some_and(|e| e.live_reloadable);
+    // 2. Drain any newly arrived UI toggle/rescan messages into the queue.
+    let new_toggles: Vec<AddonToggleRequest> = world
+        .get_resource_mut::<Messages<AddonToggleRequest>>()
+        .map(|mut msgs| msgs.drain().collect())
+        .unwrap_or_default();
+    let new_rescan = world
+        .get_resource_mut::<Messages<AddonRescanRequest>>()
+        .is_some_and(|mut msgs| msgs.drain().next().is_some());
+    if (!new_toggles.is_empty() || new_rescan)
+        && let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>()
+    {
+        st.queued_toggles.extend(new_toggles);
+        st.queued_rescan |= new_rescan;
+    }
 
-        match install.set_addon_on(&req.id, req.enabled) {
-            Ok(diff) => {
-                if requires_restart || !live_reloadable {
-                    let boot_on = world
-                        .get_resource::<AddonRuntimeState>()
-                        .and_then(|st| st.boot_restart_state.get(&req.id).copied())
-                        .unwrap_or(false);
-                    let pending = req.enabled != boot_on;
-                    let text = if !pending {
-                        format!(
-                            "{name} is back to the state it started in, so no restart is needed for it."
-                        )
-                    } else if req.enabled {
-                        format!(
-                            "{name} is enabled and will take effect after you restart the game."
-                        )
-                    } else {
-                        format!(
-                            "{name} is disabled and will finish unloading after you restart the game."
-                        )
-                    };
-                    banner = Some(AddonBanner {
-                        text,
-                        is_warning: pending,
-                    });
-                    outcomes.push(AddonToggleOutcome {
-                        id: req.id,
-                        name,
-                        enabled: req.enabled,
-                        applied_live: false,
-                        restart_required: pending,
-                        error: None,
-                    });
-                } else {
-                    let will_reload_area = diff.affects_world_models;
-                    merge_diff(&mut combined_diff, &diff);
-                    let text = match (req.enabled, will_reload_area) {
-                        (true, true) => format!(
-                            "{name} is enabled, and the current area is reloading to apply its model changes."
-                        ),
-                        (false, true) => format!(
-                            "{name} is disabled, and the current area is reloading to restore the original models."
-                        ),
-                        (true, false) => format!(
-                            "{name} is enabled and its model and texture changes are now active."
-                        ),
-                        (false, false) => format!(
-                            "{name} is disabled and the original models and textures have been restored."
-                        ),
-                    };
-                    banner = Some(AddonBanner {
-                        text,
-                        is_warning: false,
-                    });
-                    outcomes.push(AddonToggleOutcome {
-                        id: req.id,
-                        name,
-                        enabled: req.enabled,
-                        applied_live: true,
-                        restart_required: false,
-                        error: None,
-                    });
+    // 3. Poll any in-flight background toggle/rescan task.
+    let completed = world
+        .get_resource_mut::<AddonRuntimeState>()
+        .and_then(|mut st| {
+            let task = st.pending_task.as_mut()?;
+            let result = block_on(poll_once(task))?;
+            st.pending_task = None;
+            Some(result)
+        });
+    if let Some(mut result) = completed {
+        world.resource_scope(|world, state: Mut<AddonRuntimeState>| {
+            if let Some(mut catalog) = world.get_resource_mut::<AddonCatalog>() {
+                rebuild_catalog(&install, &state, &mut catalog);
+                if let Some(b) = result.banner.take() {
+                    catalog.last_banner = Some(b);
                 }
             }
-            Err(err) => {
-                banner = Some(AddonBanner {
-                    text: format!("Could not save the setting for {name}: {err}."),
-                    is_warning: true,
-                });
-                outcomes.push(AddonToggleOutcome {
+        });
+        if !result.outcomes.is_empty()
+            && let Some(mut writer) = world.get_resource_mut::<Messages<AddonToggleOutcome>>()
+        {
+            for outcome in result.outcomes {
+                writer.write(outcome);
+            }
+        }
+        if !result.combined_diff.is_empty() {
+            apply_reload_diff(world, &install, &result.combined_diff);
+        }
+    }
+
+    // 4. If idle and queued work exists, dispatch it off the main Update thread.
+    let to_dispatch = world
+        .get_resource_mut::<AddonRuntimeState>()
+        .and_then(|mut st| {
+            if st.pending_task.is_some() || (st.queued_toggles.is_empty() && !st.queued_rescan) {
+                return None;
+            }
+            let toggles = std::mem::take(&mut st.queued_toggles);
+            let rescan = std::mem::take(&mut st.queued_rescan);
+            Some((toggles, rescan))
+        });
+
+    if let Some((toggle_requests, rescan_requested)) = to_dispatch {
+        let jobs: Vec<ToggleJob> = toggle_requests
+            .into_iter()
+            .map(|req| {
+                let existing = world
+                    .get_resource::<AddonCatalog>()
+                    .and_then(|c| c.entries.iter().find(|e| e.id == req.id).cloned());
+                let name = existing
+                    .as_ref()
+                    .map(|e| e.name.clone())
+                    .unwrap_or_else(|| req.id.clone());
+                let requires_restart = existing.as_ref().is_some_and(|e| e.requires_restart);
+                let live_reloadable = existing.as_ref().is_some_and(|e| e.live_reloadable);
+                let boot_on = world
+                    .get_resource::<AddonRuntimeState>()
+                    .and_then(|st| st.boot_restart_state.get(&req.id).copied())
+                    .unwrap_or(false);
+                ToggleJob {
                     id: req.id,
                     name,
                     enabled: req.enabled,
-                    applied_live: false,
-                    restart_required: requires_restart,
-                    error: Some(err.to_string()),
+                    requires_restart,
+                    live_reloadable,
+                    boot_on,
+                }
+            })
+            .collect();
+
+        let install_bg = install.clone();
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let mut combined_diff = tor_vfs::ReloadDiff::default();
+            let mut outcomes: Vec<AddonToggleOutcome> = Vec::new();
+            let mut banner: Option<AddonBanner> = None;
+
+            for job in jobs {
+                match install_bg.set_addon_on(&job.id, job.enabled) {
+                    Ok(diff) => {
+                        if job.requires_restart || !job.live_reloadable {
+                            let pending = job.enabled != job.boot_on;
+                            let text = if !pending {
+                                format!(
+                                    "{} is back to the state it started in, so no restart is needed for it.",
+                                    job.name
+                                )
+                            } else if job.enabled {
+                                format!(
+                                    "{} is enabled and will take effect after you restart the game.",
+                                    job.name
+                                )
+                            } else {
+                                format!(
+                                    "{} is disabled and will finish unloading after you restart the game.",
+                                    job.name
+                                )
+                            };
+                            banner = Some(AddonBanner {
+                                text,
+                                is_warning: pending,
+                            });
+                            outcomes.push(AddonToggleOutcome {
+                                id: job.id,
+                                name: job.name,
+                                enabled: job.enabled,
+                                applied_live: false,
+                                restart_required: pending,
+                                error: None,
+                            });
+                        } else {
+                            let will_reload_area = diff.affects_world_models;
+                            merge_diff(&mut combined_diff, &diff);
+                            let text = match (job.enabled, will_reload_area) {
+                                (true, true) => format!(
+                                    "{} is enabled, and the current area is reloading to apply its model changes.",
+                                    job.name
+                                ),
+                                (false, true) => format!(
+                                    "{} is disabled, and the current area is reloading to restore the original models.",
+                                    job.name
+                                ),
+                                (true, false) => format!(
+                                    "{} is enabled and its model and texture changes are now active.",
+                                    job.name
+                                ),
+                                (false, false) => format!(
+                                    "{} is disabled and the original models and textures have been restored.",
+                                    job.name
+                                ),
+                            };
+                            banner = Some(AddonBanner {
+                                text,
+                                is_warning: false,
+                            });
+                            outcomes.push(AddonToggleOutcome {
+                                id: job.id,
+                                name: job.name,
+                                enabled: job.enabled,
+                                applied_live: true,
+                                restart_required: false,
+                                error: None,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        banner = Some(AddonBanner {
+                            text: format!("Could not save the setting for {}: {err}.", job.name),
+                            is_warning: true,
+                        });
+                        outcomes.push(AddonToggleOutcome {
+                            id: job.id,
+                            name: job.name,
+                            enabled: job.enabled,
+                            applied_live: false,
+                            restart_required: job.requires_restart,
+                            error: Some(err.to_string()),
+                        });
+                    }
+                }
+            }
+
+            if rescan_requested {
+                let diff = install_bg.rescan_overrides();
+                let had_changes = !diff.is_empty();
+                merge_diff(&mut combined_diff, &diff);
+                let (enabled_count, disabled_count) = install_bg.package_counts();
+                let count = enabled_count + disabled_count;
+                banner = Some(AddonBanner {
+                    text: if had_changes {
+                        format!(
+                            "Rescanned addons ({count} found) and reloaded the changed models and textures."
+                        )
+                    } else {
+                        format!(
+                            "Rescanned addons ({count} found). No live model or texture files changed."
+                        )
+                    },
+                    is_warning: false,
                 });
             }
-        }
-    }
 
-    if rescan_requested {
-        let diff = install.rescan_overrides();
-        let had_changes = !diff.is_empty();
-        merge_diff(&mut combined_diff, &diff);
-        let count = install.packages().len() + install.packages_off().len();
-        banner = Some(AddonBanner {
-            text: if had_changes {
-                format!(
-                    "Rescanned addons ({count} found) and reloaded the changed models and textures."
-                )
-            } else {
-                format!("Rescanned addons ({count} found). No live model or texture files changed.")
-            },
-            is_warning: false,
-        });
-    }
-
-    // Refresh the AddonCatalog resource from the updated Install state.
-    world.resource_scope(|world, state: Mut<AddonRuntimeState>| {
-        if let Some(mut catalog) = world.get_resource_mut::<AddonCatalog>() {
-            rebuild_catalog(&install, &state, &mut catalog);
-            if let Some(b) = banner.take() {
-                catalog.last_banner = Some(b);
+            AddonTaskResult {
+                combined_diff,
+                outcomes,
+                banner,
             }
-        }
-    });
+        });
 
-    // Emit toggle outcome messages for any listeners.
-    if !outcomes.is_empty()
-        && let Some(mut writer) = world.get_resource_mut::<Messages<AddonToggleOutcome>>()
-    {
-        for outcome in outcomes {
-            writer.write(outcome);
+        if let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>() {
+            st.pending_task = Some(task);
         }
-    }
-
-    if !combined_diff.is_empty() {
-        apply_reload_diff(world, &install, &combined_diff);
     }
 }
 
@@ -391,31 +517,54 @@ fn apply_reload_diff(
         diff.affects_fx,
     );
 
-    // 1. Bump AreaGeneration so NpcRoomMaterialCache clears its cached handles.
-    if let Some(mut area_gen) = world.get_resource_mut::<crate::area_switch::AreaGeneration>() {
+    let affects_world = diff.affects_world_textures || diff.affects_world_models;
+    let affects_characters = diff.affects_characters;
+
+    // 1. Bump AreaGeneration so NpcRoomMaterialCache clears its cached handles
+    //    when world or character visuals changed. Keep any in-flight
+    //    PendingNpcReload for the current area synchronized with the new gen.
+    if (affects_world || affects_characters)
+        && let Some(mut area_gen) =
+            world.get_resource_mut::<crate::area_switch::AreaGeneration>()
+    {
         area_gen.0 = area_gen.0.wrapping_add(1);
+        let new_gen = area_gen.0;
+        let current_area = world
+            .get_resource::<viewer::AreaPlay>()
+            .map(|a| a.id.clone());
+        if let Some(current_area) = current_area
+            && let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>()
+            && let Some(pending) = st.pending_npc_reload.as_mut()
+            && pending.area_id == current_area
+        {
+            pending.area_gen = new_gen;
+        }
     }
 
-    // 2. Clear material libraries and background prop decode queues.
-    if let Some(mut area_mats) = world.get_resource_mut::<viewer::AreaMaterials>() {
+    // 2. Gate each subsystem's cache clear on its matching diff.affects_* flag.
+    if affects_world
+        && let Some(mut area_mats) = world.get_resource_mut::<viewer::AreaMaterials>()
+    {
         area_mats.library.clear_all();
         area_mats.decoding.clear();
         area_mats.decoded.clear();
         area_mats.reported = 0;
     }
-    if let Some(mut pending_npcs) = world.get_resource_mut::<crate::area_stream::PendingAreaNpcs>()
-    {
-        pending_npcs.look_library.clear_all();
+    if affects_characters {
+        if let Some(mut pending_npcs) =
+            world.get_resource_mut::<crate::area_stream::PendingAreaNpcs>()
+        {
+            pending_npcs.look_library.clear_all();
+        }
+        if let Some(mut builder) = world.get_resource_mut::<viewer_bodies::TestBodyBuilder>() {
+            builder.library.clear_all();
+        }
+        if let Some(mut creator) = world.get_resource_mut::<crate::creator::CreatorScreen>() {
+            creator.clear_caches();
+        }
+        // The player's look kept between areas was made from the old files.
+        viewer_bodies::clear_player_look_cache();
     }
-    if let Some(mut builder) = world.get_resource_mut::<viewer_bodies::TestBodyBuilder>() {
-        builder.library.clear_all();
-    }
-    if let Some(mut creator) = world.get_resource_mut::<crate::creator::CreatorScreen>() {
-        creator.clear_caches();
-    }
-
-    // The player's look kept between areas was made from the old files.
-    viewer_bodies::clear_player_look_cache();
 
     // 3. VFX textures and models.
     if diff.affects_fx
@@ -456,21 +605,53 @@ fn apply_reload_diff(
     }
 
     // 5. Character & NPC models/textures.
-    if diff.affects_characters {
+    if affects_characters {
+        let changed_set: HashSet<u64> = diff.changed_hashes.iter().copied().collect();
+        // When every changed hash is a direct non-skeleton `.gr2`, we can evict
+        // only matching outfit meshes and respawn only NPCs whose look
+        // references a changed hash. `.mat` / `.dds` / shader / skeleton /
+        // unnamed changes fall back to respawning all live NPCs because
+        // GR2-embedded material paths are not tracked in NpcAssetHashes.
+        let direct_only = !changed_set.is_empty()
+            && changed_set.iter().all(|&h| {
+                install.name(h).is_some_and(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.ends_with(".gr2")
+                        && !lower.contains("/skeletons/")
+                        && !lower.ends_with("_skeleton.gr2")
+                })
+            });
+        let any_mesh_or_cloth = changed_set.iter().any(|&h| match install.name(h) {
+            None => true,
+            Some(name) => {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".gr2") || lower.ends_with(".clo")
+            }
+        });
         if let Some(mut pending_npcs) =
             world.get_resource_mut::<crate::area_stream::PendingAreaNpcs>()
         {
-            pending_npcs.mesh_cache.clear();
+            if direct_only {
+                pending_npcs.mesh_cache.evict_hashes(&changed_set);
+            } else if any_mesh_or_cloth {
+                pending_npcs.mesh_cache.clear();
+            }
             pending_npcs.reading.clear();
             pending_npcs.read.clear();
             pending_npcs.prepared.clear();
-            pending_npcs.placed_looks.clear();
+            if !direct_only {
+                pending_npcs.placed_looks.clear();
+            }
         }
         #[cfg(feature = "flash_hud")]
         crate::flash::worn_look::request_redress();
 
         if !in_cutscene && !loading {
-            requeue_live_area_npcs(world, install);
+            queue_live_area_npcs_reload(
+                world,
+                install,
+                if direct_only { Some(changed_set) } else { None },
+            );
         }
     }
 
@@ -535,7 +716,11 @@ fn collect_chunk_prop_materials(
     }
 }
 
-fn requeue_live_area_npcs(world: &mut World, install: &std::sync::Arc<tor_vfs::Install>) {
+fn queue_live_area_npcs_reload(
+    world: &mut World,
+    install: &std::sync::Arc<tor_vfs::Install>,
+    changed_hashes: Option<HashSet<u64>>,
+) {
     let Some(area_id) = world
         .get_resource::<viewer::AreaPlay>()
         .map(|a| a.id.clone())
@@ -543,21 +728,82 @@ fn requeue_live_area_npcs(world: &mut World, install: &std::sync::Arc<tor_vfs::I
         return;
     };
 
+    let has_matching_npcs = {
+        let mut query = world.query_filtered::<(
+            &viewer_bodies::NpcSpawner,
+            Option<&viewer_bodies::NpcAssetHashes>,
+        ), With<viewer_bodies::AreaNpc>>();
+        query.iter(world).any(|(_, hashes)| match (&changed_hashes, hashes) {
+            (Some(changed), Some(npc_hashes)) => {
+                npc_hashes.0.iter().any(|h| changed.contains(h))
+            }
+            _ => true,
+        })
+    };
+    if !has_matching_npcs {
+        return;
+    }
+
+    let area_gen = world
+        .get_resource::<crate::area_switch::AreaGeneration>()
+        .map_or(0, |g| g.0);
+    if let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>()
+        && let Some(existing) = st.pending_npc_reload.as_mut()
+        && existing.area_id == area_id
+    {
+        existing.area_gen = area_gen;
+        existing.changed_hashes = match (existing.changed_hashes.take(), changed_hashes) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                Some(a)
+            }
+            _ => None,
+        };
+        return;
+    }
+    let install_bg = install.clone();
+    let area_id_bg = area_id.clone();
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        swtor_world::spawners::area_spawners(&install_bg, &area_id_bg).ok()
+    });
+    if let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>() {
+        st.pending_npc_reload = Some(PendingNpcReload {
+            area_id,
+            area_gen,
+            changed_hashes,
+            task,
+        });
+    }
+}
+
+fn finish_requeue_live_area_npcs(
+    world: &mut World,
+    install: &std::sync::Arc<tor_vfs::Install>,
+    all_spawners: Vec<viewer::model::Spawner>,
+    changed_hashes: Option<&HashSet<u64>>,
+) {
     let mut dressed: Vec<(Entity, String)> = Vec::new();
     {
-        let mut query = world
-            .query_filtered::<(Entity, &viewer_bodies::NpcSpawner), With<viewer_bodies::AreaNpc>>();
-        for (entity, spawner) in query.iter(world) {
-            dressed.push((entity, spawner.0.clone()));
+        let mut query = world.query_filtered::<(
+            Entity,
+            &viewer_bodies::NpcSpawner,
+            Option<&viewer_bodies::NpcAssetHashes>,
+        ), With<viewer_bodies::AreaNpc>>();
+        for (entity, spawner, hashes) in query.iter(world) {
+            let affected = match (changed_hashes, hashes) {
+                (Some(changed), Some(npc_hashes)) => {
+                    npc_hashes.0.iter().any(|h| changed.contains(h))
+                }
+                _ => true,
+            };
+            if affected {
+                dressed.push((entity, spawner.0.clone()));
+            }
         }
     }
     if dressed.is_empty() {
         return;
     }
-
-    let Ok(all_spawners) = swtor_world::spawners::area_spawners(install, &area_id) else {
-        return;
-    };
 
     let names: HashSet<String> = dressed.iter().map(|(_, name)| name.clone()).collect();
     for (entity, _) in dressed {
@@ -568,13 +814,17 @@ fn requeue_live_area_npcs(world: &mut World, install: &std::sync::Arc<tor_vfs::I
 
     let mut requeued: Vec<viewer::model::Spawner> = all_spawners
         .into_iter()
-        .filter(|s| names.contains(&s.name))
+        .filter(|s| names.contains(&s.name) || names.contains(&s.fqn))
         .collect();
     if requeued.is_empty() {
         return;
     }
 
     if let Some(mut pending) = world.get_resource_mut::<crate::area_stream::PendingAreaNpcs>() {
+        let requeued_names: HashSet<&str> = requeued.iter().map(|s| s.name.as_str()).collect();
+        pending
+            .placed_looks
+            .retain(|(_, _, name)| !requeued_names.contains(name.as_str()));
         let existing_keys: HashSet<String> = pending
             .pending
             .iter()
