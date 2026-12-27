@@ -141,20 +141,22 @@ fn prepare_skyscene_fx_children(
             Or<(Changed<Children>, Added<SkysceneFxRoot>)>,
         ),
     >,
-    changed_nodes: Query<
-        Entity,
-        (
-            Without<SkysceneFxRoot>,
-            Or<(
-                Changed<Children>,
-                Added<MeshMaterial3d<StandardMaterial>>,
-                Changed<Visibility>,
-            )>,
-        ),
-    >,
+    mut skyscene_queries: ParamSet<(
+        Query<
+            Entity,
+            (
+                Without<SkysceneFxRoot>,
+                Or<(
+                    Changed<Children>,
+                    Added<MeshMaterial3d<StandardMaterial>>,
+                    Changed<Visibility>,
+                )>,
+            ),
+        >,
+        Query<&mut Visibility>,
+    )>,
     parent_q: Query<&ChildOf>,
     children_q: Query<&Children>,
-    mut vis_q: Query<&mut Visibility>,
     mat_q: Query<
         &MeshMaterial3d<StandardMaterial>,
         (Without<SkysceneFxPrepared>, Without<SkydomeMesh>),
@@ -169,7 +171,7 @@ fn prepare_skyscene_fx_children(
     for children in &changed_roots {
         stack.extend(children.iter());
     }
-    for entity in &changed_nodes {
+    for entity in skyscene_queries.p0().iter() {
         let mut cur = entity;
         while let Ok(child_of) = parent_q.get(cur) {
             let parent = child_of.parent();
@@ -180,6 +182,7 @@ fn prepare_skyscene_fx_children(
             cur = parent;
         }
     }
+    let mut vis_q = skyscene_queries.p1();
     while let Some(entity) = stack.pop() {
         if let Ok(mut vis) = vis_q.get_mut(entity)
             && *vis == Visibility::Visible
