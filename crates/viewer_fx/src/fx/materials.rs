@@ -1584,18 +1584,38 @@ fn fresnel_at(c: Option<&Curve<f32>>, age: f32, duration: f32) -> f32 {
     c.map(|c| c.sample_at(age, duration)).unwrap_or(1.0)
 }
 
+/// Present in the game: effect materials nobody can see are not updated.
+///
+/// A changed material costs the render thread its whole bind group, so a
+/// pulsing projector on the far side of the area must not change one every
+/// frame. Its clock keeps running, and it takes its present values in the
+/// frame it comes into view. A test without the visibility systems leaves this
+/// resource out, because every entity counts as unseen there.
+#[derive(Resource)]
+pub struct SkipUnseenFx;
+
 /// Advances every projector's fresnel, angle-falloff, and intensity curves
 /// and keeps attached volume/fx-model projector matrices synced to their live node transforms.
 pub fn step_projector_fresnel(
     time: Res<Time>,
     places: Query<&GlobalTransform>,
     mut decal_materials: ResMut<Assets<ProjectorDecalMaterial>>,
-    mut fresnels: Query<&mut FxProjectorFresnel>,
+    // A shell draws its material on other entities, so its own visibility
+    // says nothing.
+    mut fresnels: Query<(
+        &mut FxProjectorFresnel,
+        Option<&ViewVisibility>,
+        Has<FxDecalShell>,
+    )>,
+    skip_unseen: Option<Res<SkipUnseenFx>>,
 ) {
     let dt = time.delta_secs();
-    for mut f in &mut fresnels {
+    for (mut f, seen, shell) in &mut fresnels {
         let prev_age = f.age;
         f.age += dt;
+        if skip_unseen.is_some() && !shell && seen.is_some_and(|seen| !seen.get()) {
+            continue;
+        }
         let edge0 = fresnel_at(f.edge0.as_ref(), f.age, f.duration);
         let face0 = fresnel_at(f.facing0.as_ref(), f.age, f.duration);
         let int0 = fresnel_at(f.intensity0.as_ref(), f.age, f.duration);
@@ -1882,5 +1902,89 @@ mod tests {
             bevy::asset::RenderAssetUsages::RENDER_WORLD
         );
         assert_eq!(img.data.as_ref().map(Vec::len), Some(4 * 16));
+    }
+
+    /// A projector out of view keeps its clock and leaves its material alone,
+    /// and takes its present values once it is in view.
+    #[test]
+    fn an_unseen_projector_does_not_write_its_material() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(SkipUnseenFx);
+        let material =
+            world
+                .resource_mut::<Assets<ProjectorDecalMaterial>>()
+                .add(ProjectorDecalMaterial {
+                    base: StandardMaterial::default(),
+                    extension: viewer::bindless::Bindless(ProjectorDecalExt {
+                        is_additive: 0,
+                        project_two_sided: 0,
+                        box_falloff: 0,
+                        use_hue_ramp: 0,
+                        has_layer1: 0,
+                        layer1_blend_mode: 0,
+                        layer1_use_hue_ramp: 0,
+                        fresnel_edge: 1.0,
+                        fresnel_facing: 1.0,
+                        intensity: 1.0,
+                        layer1_intensity: 1.0,
+                        hue0: Vec4::ZERO,
+                        hue1: Vec4::ZERO,
+                        hue2: Vec4::ZERO,
+                        hue3: Vec4::ZERO,
+                        layer1_uv_scale_offset: Vec4::ZERO,
+                        layer1_color: Vec4::ZERO,
+                        layer1_hue0: Vec4::ZERO,
+                        layer1_hue1: Vec4::ZERO,
+                        layer1_hue2: Vec4::ZERO,
+                        layer1_hue3: Vec4::ZERO,
+                        fresnel1: Vec4::ZERO,
+                        angle0: Vec4::ZERO,
+                        angle1: Vec4::ZERO,
+                        world_to_proj: Mat4::IDENTITY,
+                        layer1_texture: None,
+                    }),
+                });
+        let fresnel = |material: &Handle<ProjectorDecalMaterial>| FxProjectorFresnel {
+            age: 0.0,
+            duration: 10.0,
+            edge0: None,
+            facing0: None,
+            intensity0: Some(Curve::constant(0.25)),
+            angle_start0: Curve::constant(180.0),
+            angle_stop0: Curve::constant(180.0),
+            edge1: None,
+            facing1: None,
+            intensity1: None,
+            angle_start1: Curve::constant(180.0),
+            angle_stop1: Curve::constant(180.0),
+            color1: None,
+            world_matrix: None,
+            material: material.clone(),
+        };
+        let unseen = world
+            .spawn((fresnel(&material), ViewVisibility::HIDDEN))
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_projector_fresnel);
+        let intensity = |world: &World| {
+            let materials = world.resource::<Assets<ProjectorDecalMaterial>>();
+            materials.get(&material).unwrap().extension.intensity
+        };
+        let before = intensity(&world);
+        assert!((before - 0.25).abs() > 0.1);
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        schedule.run(&mut world);
+        assert_eq!(intensity(&world), before);
+        let age = world.get::<FxProjectorFresnel>(unseen).unwrap().age;
+        assert!((age - 0.5).abs() < 1e-4);
+
+        // Without a visibility of its own it counts as seen.
+        world.entity_mut(unseen).remove::<ViewVisibility>();
+        schedule.run(&mut world);
+        assert_eq!(intensity(&world), 0.25);
     }
 }

@@ -35,6 +35,7 @@ impl Plugin for FxPlugin {
             .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())
             .add_plugins(MaterialPlugin::<accum_trails::PostAccumBlendMaterial>::default())
             .add_plugins(MaterialPlugin::<distortion::DistortionMaterial>::default())
+            .insert_resource(fx::SkipUnseenFx)
             .init_resource::<blaster::BlasterBatchSystem>()
             .init_resource::<fx_batches::FxAccumTrailState>()
             .init_resource::<fx_budget::FxRelevanceBudget>()

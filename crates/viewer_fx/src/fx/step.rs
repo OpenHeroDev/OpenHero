@@ -82,7 +82,9 @@ pub fn step_fx(
         &mut Transform,
         &mut Visibility,
         Option<&FxProjectorLayer1Scroll>,
+        Option<&ViewVisibility>,
     )>,
+    skip_unseen: Option<Res<super::SkipUnseenFx>>,
     mut lights: Query<(
         Entity,
         &mut FxPointLight,
@@ -100,7 +102,7 @@ pub fn step_fx(
     let dt = time.delta_secs();
     let cam_pos = super::view_camera(cameras.iter()).map(|xf| xf.translation());
 
-    for (entity, mut tm, mut tf, mut vis, l1_scroll) in &mut timed_meshes {
+    for (entity, mut tm, mut tf, mut vis, l1_scroll, seen) in &mut timed_meshes {
         tm.age += dt;
         if tm.age < tm.delay {
             continue;
@@ -137,6 +139,10 @@ pub fn step_fx(
         } else if let Some(anim_r) = &tm.animated_rotation {
             let angle = anim_r.sample_at(elapsed, tm.duration);
             tf.rotation = tm.base_rot * Quat::from_rotation_z(angle);
+        }
+        // What follows only changes the material.
+        if skip_unseen.is_some() && seen.is_some_and(|seen| !seen.get()) {
+            continue;
         }
         let fade_in_alpha = tm
             .fade_in
