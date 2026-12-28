@@ -594,12 +594,12 @@ fn swtor_sample_cascade_by_tier(
     frag_coord_xy: vec2<f32>,
     quality_tier: u32,
 ) -> f32 {
-    if cascade_index == 0u {
+    if cascade_index == 0u || (cascade_index == 1u && quality_tier >= 2u) {
         return swtor_sample_cascade_pcf7(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
         );
     }
-    if cascade_index == 1u && quality_tier >= 1u {
+    if (cascade_index == 1u && quality_tier >= 1u) || (cascade_index >= 2u && quality_tier >= 2u) {
         return swtor_sample_cascade_pcf3(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
         );
@@ -608,7 +608,7 @@ fn swtor_sample_cascade_by_tier(
 }
 
 /// Fetches directional shadow visibility using tiered IGN-rotated Vogel-disk PCF
-/// (7-tap cascade 0, 3-tap cascade 1 on Medium/High, 1-tap on far cascades/Low),
+/// (High: 7/7/3/3 taps, Medium: 7/3/1/1 taps, Low: 7/1/1/1 taps),
 /// smooth cascade overlap blending on near cascades, and outer 22% fade-out.
 fn swtor_fetch_directional_shadow_tiered(
     light_id: u32,
@@ -642,7 +642,9 @@ fn swtor_fetch_directional_shadow_tiered(
             light_id, c_idx, world_position, world_normal, frag_coord_xy, quality_tier,
         );
         let next_idx = c_idx + 1u;
-        if next_idx < n_cascades && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u)) {
+        if next_idx < n_cascades
+            && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u) || (c_idx == 2u && quality_tier >= 2u))
+        {
             let this_far = (*light).cascades[c_idx].far_bound;
             let next_near = (1.0 - (*light).cascades_overlap_proportion) * this_far;
             if depth >= next_near {

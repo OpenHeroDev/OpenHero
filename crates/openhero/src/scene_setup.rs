@@ -89,8 +89,8 @@ pub(crate) fn default_color_grading() -> bevy::render::view::ColorGrading {
 }
 
 /// Builds a cascaded shadow configuration with `default_cascades` cascades
-/// (clamped to 1..=4, or overridden by `OPENHERO_SHADOW_CASCADES`), a tight
-/// near cascade around the player (`6.0..=10.0` m), and `0.1` cascade overlap.
+/// (clamped to 1..=4, or overridden by `OPENHERO_SHADOW_CASCADES`), a near
+/// cascade around the player (`8.0..=16.0` m), and `0.1` cascade overlap.
 pub(crate) fn directional_shadow_cascades_for(
     maximum_distance: f32,
     default_cascades: usize,
@@ -99,7 +99,7 @@ pub(crate) fn directional_shadow_cascades_for(
         input::options::SHADOW_DISTANCE_MIN as f32,
         input::options::SHADOW_DISTANCE_MAX as f32,
     );
-    let first_far = (max_dist * 0.065).clamp(6.0, 10.0).min(max_dist * 0.4);
+    let first_far = (max_dist * 0.075).clamp(8.0, 16.0).min(max_dist * 0.4);
     // Bevy packs up to 4 cascades in `DirectionalLight.cascades`, so
     // `OPENHERO_SHADOW_CASCADES` is clamped to 1..=4 to avoid silent truncation.
     static ENV_CASCADES: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -1331,8 +1331,8 @@ mod tests {
             assert_eq!(config.bounds.len(), 4);
             assert!((config.overlap_proportion - 0.1).abs() < 1e-6);
             assert!(
-                (6.0..=10.0).contains(&config.bounds[0]),
-                "expected first_cascade_far_bound in 6.0..=10.0 for distance {distance}, got {}",
+                (8.0..=16.0).contains(&config.bounds[0]),
+                "expected first_cascade_far_bound in 8.0..=16.0 for distance {distance}, got {}",
                 config.bounds[0]
             );
             assert!((*config.bounds.last().unwrap() - distance).abs() < 1e-4);

@@ -838,13 +838,13 @@ fn swtor_sample_cascade_by_tier(
     shadow_id: u32,
     quality_tier: u32,
 ) -> f32 {
-    if cascade_index == 0u {
+    if cascade_index == 0u || (cascade_index == 1u && quality_tier >= 2u) {
         return swtor_sample_cascade_pcf7(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
             lighting, disable_self_shadowing, shadow_id,
         );
     }
-    if cascade_index == 1u && quality_tier >= 1u {
+    if (cascade_index == 1u && quality_tier >= 1u) || (cascade_index >= 2u && quality_tier >= 2u) {
         return swtor_sample_cascade_pcf3(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
             lighting, disable_self_shadowing, shadow_id,
@@ -896,7 +896,9 @@ fn swtor_fetch_directional_shadow_ex(
             lighting, disable_self_shadowing, shadow_id, quality_tier,
         );
         let next_idx = c_idx + 1u;
-        if next_idx < near_n && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u)) {
+        if next_idx < near_n
+            && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u) || (c_idx == 2u && quality_tier >= 2u))
+        {
             let this_far = (*primary).cascades[c_idx].far_bound;
             let next_near = (1.0 - (*primary).cascades_overlap_proportion) * this_far;
             if depth >= next_near {
