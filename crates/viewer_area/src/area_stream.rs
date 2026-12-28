@@ -6335,26 +6335,41 @@ fn spawn_prop_material_decode(
     wanted: String,
 ) -> bevy::tasks::Task<DecodedPropWithTail> {
     bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-        let made = viewer::materials::decode_named_maps_with_images(&install, &wanted);
+        let mut made = viewer::materials::decode_named_maps_with_images(&install, &wanted);
         let mut tails = Vec::new();
         for resolved in made.library.resolved_materials() {
             let Some(diff_path) = resolved.diffuse_path.as_ref() else {
                 continue;
             };
-            let diff_ptr = resolved
-                .diffuse
-                .as_ref()
-                .map(|d| std::sync::Arc::as_ptr(d) as usize);
-            for ((ptr, _linear), img) in &made.images {
-                if diff_ptr == Some(*ptr)
-                    && let Some(tail) = crate::uploads::slice_in_memory_mip_tail(
-                        img,
-                        fmt_swtor::dds::BASE_MIP_MAX_SIDE,
-                    )
-                {
-                    let full_bytes = crate::uploads::image_bytes(img);
-                    tails.push((diff_path.clone(), full_bytes, tail));
-                    break;
+            if let Some(gpu) = resolved.diffuse_gpu.as_ref() {
+                let gpu_key = viewer::materials::gpu_tex_key(gpu);
+                for ((key, _linear), img) in &mut made.gpu_images {
+                    if *key == gpu_key
+                        && let Some(tail) = crate::uploads::slice_in_memory_mip_tail(
+                            img,
+                            fmt_swtor::dds::BASE_MIP_MAX_SIDE,
+                        )
+                    {
+                        let full_bytes = crate::uploads::image_bytes(img);
+                        *img = tail.clone();
+                        tails.push((diff_path.clone(), full_bytes, tail));
+                        break;
+                    }
+                }
+            } else if let Some(diff) = resolved.diffuse.as_ref() {
+                let diff_key = viewer::materials::decoded_map_key(diff);
+                for ((key, _linear), img) in &mut made.images {
+                    if *key == diff_key
+                        && let Some(tail) = crate::uploads::slice_in_memory_mip_tail(
+                            img,
+                            fmt_swtor::dds::BASE_MIP_MAX_SIDE,
+                        )
+                    {
+                        let full_bytes = crate::uploads::image_bytes(img);
+                        *img = tail.clone();
+                        tails.push((diff_path.clone(), full_bytes, tail));
+                        break;
+                    }
                 }
             }
         }
@@ -6800,6 +6815,7 @@ pub struct PropOcclusionCache {
     pub to_reveal: Vec<(Entity, usize, f32)>,
     pub last_view: Option<([f32; 3], [f32; 4], f32, f32, usize, Option<usize>, bool)>,
     pub had_pending_reveals: bool,
+    pub has_pending_shadow_transitions: bool,
     pub last_occluder_count: usize,
     pub grid_buf: Option<Occlusion>,
     pub last_draw_setting: Option<f32>,
@@ -6820,6 +6836,43 @@ fn record_support_rebuild_for_test() {
 #[cfg(test)]
 fn test_support_rebuilds() -> usize {
     TEST_SUPPORT_REBUILDS.with(|c| c.get())
+}
+
+const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
+const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
+const MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
+
+fn apply_prop_shadow_distance_transition(
+    commands: &mut Commands,
+    cache: &mut PropOcclusionCache,
+    idx: usize,
+    prop_dist_sq: f32,
+    shadow_out_sq: f32,
+    shadow_in_sq: f32,
+    shadow_transitions_left: &mut usize,
+) {
+    let needs_suppress = !cache.shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq;
+    let needs_restore = cache.shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq;
+    if !needs_suppress && !needs_restore {
+        return;
+    }
+    if *shadow_transitions_left == 0 {
+        cache.has_pending_shadow_transitions = true;
+        return;
+    }
+    *shadow_transitions_left -= 1;
+    let entity = cache.entities[idx];
+    if needs_suppress {
+        cache.shadow_dist_suppressed[idx] = true;
+        commands
+            .entity(entity)
+            .insert((bevy::light::NotShadowCaster, ShadowDistanceSuppressed));
+    } else {
+        cache.shadow_dist_suppressed[idx] = false;
+        commands
+            .entity(entity)
+            .remove::<(bevy::light::NotShadowCaster, ShadowDistanceSuppressed)>();
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -6853,7 +6906,13 @@ pub fn occlude(
     )>,
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
-    mut prop_lods: Query<(&GlobalTransform, &mut PropLod, &mut Mesh3d)>,
+    mut prop_lods: Query<(
+        &Transform,
+        Option<&ChildOf>,
+        &GlobalTransform,
+        &mut PropLod,
+        &mut Mesh3d,
+    )>,
     mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
     mut cache: Local<PropOcclusionCache>,
 ) {
@@ -6960,14 +7019,25 @@ pub fn occlude(
         || pending
             .as_deref()
             .is_some_and(|p| !p.mat_decode_tasks.is_empty());
-    if camera_unchanged && !cache.had_pending_reveals && !has_decode_tasks {
+    if camera_unchanged
+        && !cache.had_pending_reveals
+        && !has_decode_tasks
+        && !cache.has_pending_shadow_transitions
+    {
         return;
     }
     if !camera_unchanged {
         cache.last_view = Some(view_key);
         let eye_vec = Vec3::from_array(eye);
-        for (tf, mut lod, mut mesh) in &mut prop_lods {
-            let dist_sq = tf.translation().distance_squared(eye_vec);
+        for (tf, parent, gtf, mut lod, mut mesh) in &mut prop_lods {
+            // Newly spawned root props have GlobalTransform::IDENTITY until
+            // PostUpdate propagation, so read Transform.translation directly.
+            let world_pos = if parent.is_none() {
+                tf.translation
+            } else {
+                gtf.translation()
+            };
+            let dist_sq = world_pos.distance_squared(eye_vec);
             let wanted = if dist_sq < 30.0 * 30.0 {
                 0
             } else if dist_sq < 80.0 * 80.0 {
@@ -7000,6 +7070,28 @@ pub fn occlude(
 
     if camera_unchanged {
         occluder_count = cache.last_occluder_count;
+        if cache.has_pending_shadow_transitions {
+            cache.has_pending_shadow_transitions = false;
+            if has_dir_shadows {
+                let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
+                let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
+                let mut shadow_transitions_left = MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME;
+                for idx in 0..cache.entities.len() {
+                    if cache.is_shadow_caster[idx] {
+                        let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
+                        apply_prop_shadow_distance_transition(
+                            &mut commands,
+                            &mut *cache,
+                            idx,
+                            prop_dist_sq,
+                            shadow_out_sq,
+                            shadow_in_sq,
+                            &mut shadow_transitions_left,
+                        );
+                    }
+                }
+            }
+        }
         for idx in 0..cache.entities.len() {
             match cache.vis_states[idx] {
                 PropVisState::Hidden | PropVisState::ShadowOnly => hidden += 1,
@@ -7239,32 +7331,29 @@ pub fn occlude(
         occluder_count = grid.as_ref().map_or(0, |g| g.occluders());
         cache.last_occluder_count = occluder_count;
 
-        const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
-        const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
-        const MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
+        cache.has_pending_shadow_transitions = false;
+        if let Some(ms) = mip_stream.as_deref_mut() {
+            ms.reset_distances();
+        }
         let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
         let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
         let mut shadow_transitions_left = MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME;
 
         for idx in 0..cache.entities.len() {
-            let entity = cache.entities[idx];
             let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
-            if has_dir_shadows && cache.is_shadow_caster[idx] && shadow_transitions_left > 0 {
-                if !cache.shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq {
-                    cache.shadow_dist_suppressed[idx] = true;
-                    shadow_transitions_left -= 1;
-                    commands
-                        .entity(entity)
-                        .insert((bevy::light::NotShadowCaster, ShadowDistanceSuppressed));
-                } else if cache.shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq {
-                    cache.shadow_dist_suppressed[idx] = false;
-                    shadow_transitions_left -= 1;
-                    commands
-                        .entity(entity)
-                        .remove::<(bevy::light::NotShadowCaster, ShadowDistanceSuppressed)>();
-                }
+            if has_dir_shadows && cache.is_shadow_caster[idx] {
+                apply_prop_shadow_distance_transition(
+                    &mut commands,
+                    &mut *cache,
+                    idx,
+                    prop_dist_sq,
+                    shadow_out_sq,
+                    shadow_in_sq,
+                    &mut shadow_transitions_left,
+                );
             }
             let mut out_of_frame = false;
+            let entity = cache.entities[idx];
             let main_visible = if !cache.keep[idx] {
                 false
             } else {
@@ -7286,9 +7375,14 @@ pub fn occlude(
                 } else {
                     in_view += 1;
                     if let Some(ms) = mip_stream.as_deref_mut()
-                        && let Some(&img_id) = ms.entity_images.get(&entity)
+                        && let Some(img_ids) = ms.entity_images.get(&entity)
                     {
-                        ms.touch_distance(img_id, prop_dist_sq);
+                        for &img_id in img_ids {
+                            if let Some(entry) = ms.entries.get_mut(&img_id) {
+                                entry.min_dist_sq = entry.min_dist_sq.min(prop_dist_sq);
+                                entry.last_used_frame = ms.frame;
+                            }
+                        }
                     }
                     if cache.has_reveal[idx] {
                         cache.to_reveal.push((entity, idx, prop_dist_sq));
@@ -7501,55 +7595,74 @@ fn register_prop_mip_stream(
     let (Some(ms), Some(tracker)) = (mip_stream, vram_tracker) else {
         return false;
     };
-    let Some(base_tex) = materials
-        .get(mat_handle)
-        .and_then(|m| m.base_color_texture.as_ref())
-    else {
+    let Some(mat) = materials.get(mat_handle) else {
         return false;
     };
-    ms.entity_images.insert(entity, base_tex.id());
-    if !allow_new_registration || ms.entries.contains_key(&base_tex.id()) {
-        return false;
+    let mut registered_any = false;
+    if let Some(base_tex) = mat.base_color_texture.as_ref() {
+        ms.link_entity_image(entity, base_tex.id());
+        if allow_new_registration && !ms.entries.contains_key(&base_tex.id()) {
+            if let Some(dds_path) = ms.mat_diffuse_paths.get(mat_name).cloned() {
+                if let Some((_full_bytes, tail_image)) = ms.pre_sliced_tails.remove(&dds_path) {
+                    // Low-mip tail was uploaded on first sight; register at
+                    // `promoted: false` so `MipStreamState::step` promotes by distance.
+                    ms.register(
+                        base_tex.id(),
+                        dds_path,
+                        false,
+                        Some(fmt_swtor::dds::MAX_SIDE),
+                        tail_image,
+                        tracker,
+                    );
+                    registered_any = true;
+                } else if let Some(img) = images.get(base_tex) {
+                    ms.register_resident_full(
+                        base_tex.id(),
+                        dds_path,
+                        false,
+                        Some(fmt_swtor::dds::MAX_SIDE),
+                        img,
+                        tracker,
+                    );
+                    registered_any = true;
+                }
+            } else if let Some(img) = images.get(base_tex) {
+                ms.register_in_memory(base_tex.id(), img.clone(), true, tracker);
+                registered_any = true;
+            }
+        }
     }
-    let Some(dds_path) = ms.mat_diffuse_paths.get(mat_name).cloned() else {
-        return false;
-    };
-    if let Some((full_bytes, tail_image)) = ms.pre_sliced_tails.remove(&dds_path) {
-        ms.register_resident_with_tail(
-            base_tex.id(),
-            dds_path,
-            false,
-            Some(fmt_swtor::dds::MAX_SIDE),
-            full_bytes,
-            tail_image,
-            tracker,
-        );
-        return true;
+    for extra_tex in [
+        mat.normal_map_texture.as_ref(),
+        mat.metallic_roughness_texture.as_ref(),
+        mat.emissive_texture.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        ms.link_entity_image(entity, extra_tex.id());
+        if allow_new_registration
+            && !ms.entries.contains_key(&extra_tex.id())
+            && let Some(img) = images.get(extra_tex)
+        {
+            ms.register_in_memory(extra_tex.id(), img.clone(), true, tracker);
+            registered_any = true;
+        }
     }
-    let Some(img) = images.get(base_tex) else {
-        return false;
-    };
-    ms.register_resident_full(
-        base_tex.id(),
-        dds_path,
-        false,
-        Some(fmt_swtor::dds::MAX_SIDE),
-        img,
-        tracker,
-    );
-    true
+    registered_any
 }
 
 /// Applies queued prop materials, finishes background material/image decode
 /// tasks, and flushes occlusion/material status logs. Guarded by
 /// [`has_pending_prop_materials`] so steady-state frames never lock
 /// `ResMut<Assets<StandardMaterial>>`, `ResMut<Assets<Image>>`, or `ResMut<Game>`.
+#[allow(clippy::too_many_arguments)]
 pub fn drain_pending_prop_materials(
     mut commands: Commands,
     mut game: ResMut<Game>,
     mut area: Option<ResMut<AreaMaterials>>,
     mut pending: ResMut<PendingPropMaterials>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut rebind: viewer::materials::RebindMaterials,
     mut images: ResMut<Assets<Image>>,
     mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
     mut vram_tracker: Option<ResMut<crate::uploads::TextureVramTracker>>,
@@ -7581,19 +7694,26 @@ pub fn drain_pending_prop_materials(
                 break;
             }
             let step_started = std::time::Instant::now();
-            if let Some(mat) = library.named(install, name, &mut materials, &mut images) {
+            if let Some(mat) = {
+                let Some(materials) = rebind.world.standard.as_deref_mut() else {
+                    break;
+                };
+                library.named(install, name, materials, &mut images)
+            } {
                 let allow_reg = mip_registrations < MAX_MIP_REGISTRATIONS_PER_FRAME
                     && decoding + step_started.elapsed() < FRAME_DECODE_BUDGET;
-                if register_prop_mip_stream(
-                    *entity,
-                    name,
-                    &mat,
-                    &materials,
-                    &images,
-                    mip_stream.as_deref_mut(),
-                    vram_tracker.as_deref_mut(),
-                    allow_reg,
-                ) {
+                if let Some(materials) = rebind.world.standard.as_deref()
+                    && register_prop_mip_stream(
+                        *entity,
+                        name,
+                        &mat,
+                        materials,
+                        &images,
+                        mip_stream.as_deref_mut(),
+                        vram_tracker.as_deref_mut(),
+                        allow_reg,
+                    )
+                {
                     mip_registrations += 1;
                 }
                 commands.entity(*entity).try_insert(MeshMaterial3d(mat));
@@ -7620,6 +7740,7 @@ pub fn drain_pending_prop_materials(
                     }
                 }
                 let before = library.textures_read();
+                library.absorb_gpu_images(made.gpu_images);
                 library.absorb_with_images(vec![made.library], made.images);
                 decoded_maps += library.textures_read() - before;
                 finished_names.push(name.clone());
@@ -7660,6 +7781,7 @@ pub fn drain_pending_prop_materials(
                     }
                 }
                 let before = library.textures_read();
+                library.absorb_gpu_images(made.gpu_images);
                 library.absorb_with_images(vec![made.library], made.images);
                 decoded_maps += library.textures_read() - before;
                 finished_sliced.push(name.clone());
@@ -7682,19 +7804,26 @@ pub fn drain_pending_prop_materials(
             }
             let before = library.textures_read();
             let look = std::time::Instant::now();
-            if let Some(material) = library.named(install, name, &mut materials, &mut images) {
+            if let Some(material) = {
+                let Some(materials) = rebind.world.standard.as_deref_mut() else {
+                    continue;
+                };
+                library.named(install, name, materials, &mut images)
+            } {
                 let allow_reg = mip_registrations < MAX_MIP_REGISTRATIONS_PER_FRAME
                     && decoding + look.elapsed() < FRAME_DECODE_BUDGET;
-                if register_prop_mip_stream(
-                    *entity,
-                    name,
-                    &material,
-                    &materials,
-                    &images,
-                    mip_stream.as_deref_mut(),
-                    vram_tracker.as_deref_mut(),
-                    allow_reg,
-                ) {
+                if let Some(materials) = rebind.world.standard.as_deref()
+                    && register_prop_mip_stream(
+                        *entity,
+                        name,
+                        &material,
+                        materials,
+                        &images,
+                        mip_stream.as_deref_mut(),
+                        vram_tracker.as_deref_mut(),
+                        allow_reg,
+                    )
+                {
                     mip_registrations += 1;
                 }
                 commands
@@ -7753,12 +7882,14 @@ pub fn drain_pending_prop_materials(
         log_line(&mut game, prefix, line);
     }
     if let (Some(mip_stream), Some(tracker)) = (mip_stream.as_deref_mut(), vram_tracker.as_deref_mut()) {
+        tracker.sync_render_targets(&images);
         mip_stream.step(
             area.as_deref().map(|a| &a.install),
             tracker,
             &mut images,
             crate::uploads::image_budget(),
         );
+        mip_stream.flush_material_rebinds(&mut rebind);
     }
 }
 
@@ -11844,6 +11975,160 @@ mod m4_tests {
             total_known > 0,
             "expected at least one known indoor room that culls unreachable rooms across target areas"
         );
+    }
+
+    #[test]
+    fn occlude_drains_pending_shadow_transitions_while_camera_is_stationary() {
+        let (tmp, install) = make_temp_install("occlude-shadow-drain");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 300.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .add_systems(Update, occlude);
+
+        app.world_mut().spawn((
+            DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            bevy::light::CascadeShadowConfig::default(),
+        ));
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let mut props = Vec::new();
+        for i in 0..40 {
+            let x = i as f32;
+            let id = app
+                .world_mut()
+                .spawn((
+                    AreaProp {
+                        bounds: Box3::new([x - 0.5, 0.0, -201.0], [x + 0.5, 2.0, -199.0]),
+                        occluder: None,
+                    },
+                    Visibility::Inherited,
+                    bevy::camera::visibility::RenderLayers::layer(0),
+                ))
+                .id();
+            props.push(id);
+        }
+
+        // Frame 1: capped at 32 transitions.
+        app.update();
+        let suppressed_after_1 = props
+            .iter()
+            .filter(|&&e| app.world().get::<ShadowDistanceSuppressed>(e).is_some())
+            .count();
+        assert_eq!(suppressed_after_1, 32);
+
+        // Frame 2 with stationary camera: remaining 8 transitions must finish.
+        app.update();
+        let suppressed_after_2 = props
+            .iter()
+            .filter(|&&e| app.world().get::<ShadowDistanceSuppressed>(e).is_some())
+            .count();
+        assert_eq!(suppressed_after_2, 40);
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn occlude_picks_prop_lod_from_placement_transform_on_spawn_frame() {
+        let (tmp, install) = make_temp_install("occlude-spawn-lod");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            });
+
+        let (h0, h1, h2) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            (
+                meshes.add(Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                )),
+                meshes.add(Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                )),
+                meshes.add(Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                )),
+            )
+        };
+
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        // Leave GlobalTransform at IDENTITY to simulate a prop spawned in the
+        // same frame before PostUpdate transform propagation.
+        let prop = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -101.0], [1.0, 2.0, -99.0]),
+                    occluder: None,
+                },
+                Transform::from_xyz(0.0, 1.0, -100.0),
+                GlobalTransform::IDENTITY,
+                PropLod {
+                    levels: [Some(h0.clone()), Some(h1.clone()), Some(h2.clone())],
+                    active: 0,
+                },
+                Mesh3d(h0.clone()),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        let mut sched = Schedule::default();
+        sched.add_systems(occlude);
+        sched.run(app.world_mut());
+
+        assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 2);
+        assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h2.id());
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }
 

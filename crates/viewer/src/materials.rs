@@ -213,11 +213,51 @@ pub fn decode_named_maps(install: &Install, name: &str) -> swtor_world::material
     library
 }
 
+/// Returns the stable content key used to deduplicate CPU-decoded maps in
+/// [`Library`] and [`DecodedPropMaterial`].
+pub fn decoded_map_key(map: &Arc<Decoded>) -> usize {
+    decoded_key(map)
+}
+
+/// Returns the stable content key used to deduplicate GPU-compressed maps in
+/// [`Library`] and [`DecodedPropMaterial`].
+pub fn gpu_tex_key(tex: &Arc<fmt_swtor::dds::GpuTexture>) -> usize {
+    gpu_texture_key(tex)
+}
+
 /// A prop material's decoded maps paired with worker-prebuilt Bevy [`Image`]
 /// mip chains, ready for [`Library::absorb_with_images`] on the main thread.
 pub struct DecodedPropMaterial {
     pub library: swtor_world::materials::Library,
     pub images: Vec<((usize, bool), Image)>,
+    pub gpu_images: Vec<((usize, bool), Image)>,
+}
+
+/// Prebuilds Bevy [`Image`] mip chains for every GPU-compressed map in `library`.
+pub fn prebuild_prop_gpu_images(
+    library: &swtor_world::materials::Library,
+) -> Vec<((usize, bool), Image)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for resolved in library.resolved_materials() {
+        let diffuse_linear = resolved.shader.is_character();
+        if let Some(gpu) = &resolved.diffuse_gpu {
+            let key = (gpu_texture_key(gpu), diffuse_linear);
+            if seen.insert(key) {
+                out.push((key, crate::dds::compressed_image(gpu, diffuse_linear)));
+            }
+        }
+        if let Some(emissive_gpu) = &resolved.emissive_gpu {
+            let key = (gpu_texture_key(emissive_gpu), diffuse_linear);
+            if seen.insert(key) {
+                out.push((
+                    key,
+                    crate::dds::compressed_image(emissive_gpu, diffuse_linear),
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// Prebuilds Bevy [`Image`] mip chains for every CPU-decoded map in `library`
@@ -304,7 +344,12 @@ pub fn prebuild_prop_images(
 pub fn decode_named_maps_with_images(install: &Install, name: &str) -> DecodedPropMaterial {
     let library = decode_named_maps(install, name);
     let images = prebuild_prop_images(&library);
-    DecodedPropMaterial { library, images }
+    let gpu_images = prebuild_prop_gpu_images(&library);
+    DecodedPropMaterial {
+        library,
+        images,
+        gpu_images,
+    }
 }
 
 /// The handles one run has made: each material and each image once, by the
@@ -334,6 +379,9 @@ pub struct Library {
     /// ([`prebuild_images`]), by the same key as `images`, added when a
     /// material first asks for them.
     prebuilt: HashMap<(usize, bool), Image>,
+    /// GPU-compressed images a worker prebuilt (or sliced to a low-mip tail)
+    /// for absorbed materials.
+    prebuilt_gpu: HashMap<(usize, bool), Image>,
     /// Materials with `AnimatedUV` scroll or rotation speeds, updated each frame.
     pub animated: Vec<AnimatedMaterial>,
     /// Pairs of 1x and (lazily populated) 2x image handles for character materials.
@@ -364,6 +412,7 @@ impl Default for Library {
             prepared: HashMap::new(),
             built_skins: BuiltSkins::default(),
             prebuilt: HashMap::new(),
+            prebuilt_gpu: HashMap::new(),
             animated: Vec::new(),
             upscale_pairs: Vec::new(),
             releases: 0,
@@ -574,6 +623,8 @@ impl Library {
             .sum::<usize>();
         self.prebuilt.clear();
         self.prebuilt.shrink_to_fit();
+        self.prebuilt_gpu.clear();
+        self.prebuilt_gpu.shrink_to_fit();
         self.prepared.clear();
         self.prepared.shrink_to_fit();
         self.releases += 1;
@@ -600,6 +651,7 @@ impl Library {
         self.opacity_fades.clear();
         self.images.clear();
         self.gpu_images.clear();
+        self.prebuilt_gpu.clear();
         self.scarred.clear();
         self.prepared.clear();
         self.built_skins = BuiltSkins::default();
@@ -1562,7 +1614,10 @@ impl Library {
         if let Some(cached) = self.gpu_images.get(&key) {
             return cached.clone();
         }
-        let built = crate::dds::compressed_image(tex, linear);
+        let built = self
+            .prebuilt_gpu
+            .remove(&key)
+            .unwrap_or_else(|| crate::dds::compressed_image(tex, linear));
         let made = add_image(built, images, sampler);
         self.gpu_images.insert(key, made.clone());
         made
@@ -1736,6 +1791,16 @@ impl Library {
         }
     }
 
+    /// Registers worker-prebuilt (or tail-sliced) GPU-compressed images so
+    /// [`Library::gpu_image`] uploads them instead of the full mip chain.
+    pub fn absorb_gpu_images(&mut self, built_gpu: Vec<((usize, bool), Image)>) {
+        for (key, image) in built_gpu {
+            if !self.gpu_images.contains_key(&key) {
+                self.prebuilt_gpu.entry(key).or_insert(image);
+            }
+        }
+    }
+
     /// What the library did, for the run's log.
     pub fn report(&self) -> String {
         self.inner.report()
@@ -1761,6 +1826,276 @@ impl Library {
     /// Total texels decoded into this library's underlying texture cache.
     pub fn texels(&self) -> usize {
         self.inner.texels
+    }
+}
+
+/// Identifies a material asset across [`StandardMaterial`] and all custom
+/// `ExtendedMaterial<StandardMaterial, Bindless<...>>` pipelines so mip
+/// streaming can mark materials modified after an image resize.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum MaterialAssetRef {
+    Standard(AssetId<StandardMaterial>),
+    Uber(AssetId<crate::uber::UberMaterial>),
+    UberHueable(AssetId<crate::uber_hueable::UberHueableMaterial>),
+    Vegetation(AssetId<crate::vegetation::VegetationMaterial>),
+    Glass(AssetId<crate::glass::GlassMaterial>),
+    Ice(AssetId<crate::ice::IceMaterial>),
+    Skydome(AssetId<crate::skydome::SkydomeMaterial>),
+    OpacityFade(AssetId<crate::opacity_fade::OpacityFadeMaterial>),
+    Water(AssetId<crate::water::WaterMaterial>),
+    TerrainSplat(AssetId<crate::terrain_splat::TerrainSplatMaterial>),
+    HmsTerrain(AssetId<crate::terrain_hms::HmsTerrainMaterial>),
+    AnimatedUv(AssetId<crate::animated_uv::AnimatedUvMaterial>),
+    AnimatedFlipbook(AssetId<crate::animated_flipbook::AnimatedFlipbookMaterial>),
+    AnimatedVfx(AssetId<crate::animated_vfx::AnimatedVfxMaterial>),
+    Skin(AssetId<crate::skin::SkinMaterial>),
+    Hair(AssetId<crate::hair::HairMaterial>),
+    Eye(AssetId<crate::eye::EyeMaterial>),
+    Garment(AssetId<crate::garment::GarmentMaterial>),
+    GarmentScrolling(AssetId<crate::garment_scrolling::GarmentScrollingMaterial>),
+    Creature(AssetId<crate::creature::CreatureMaterial>),
+    AtlasChar(AssetId<crate::atlas_char::AtlasCharMaterial>),
+    Hologram(AssetId<crate::hologram::HologramMaterial>),
+    ForceGhost(AssetId<crate::force_ghost::ForceGhostMaterial>),
+}
+
+fn push_standard_image_refs(
+    std_mat: &StandardMaterial,
+    mat_ref: MaterialAssetRef,
+    out: &mut HashMap<AssetId<Image>, Vec<MaterialAssetRef>>,
+) {
+    for tex in [
+        std_mat.base_color_texture.as_ref(),
+        std_mat.normal_map_texture.as_ref(),
+        std_mat.metallic_roughness_texture.as_ref(),
+        std_mat.emissive_texture.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.entry(tex.id()).or_default().push(mat_ref);
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct RebindWorldMaterials<'w> {
+    pub standard: Option<ResMut<'w, Assets<StandardMaterial>>>,
+    pub uber: Option<ResMut<'w, Assets<crate::uber::UberMaterial>>>,
+    pub uber_hueable: Option<ResMut<'w, Assets<crate::uber_hueable::UberHueableMaterial>>>,
+    pub vegetation: Option<ResMut<'w, Assets<crate::vegetation::VegetationMaterial>>>,
+    pub glass: Option<ResMut<'w, Assets<crate::glass::GlassMaterial>>>,
+    pub ice: Option<ResMut<'w, Assets<crate::ice::IceMaterial>>>,
+    pub skydome: Option<ResMut<'w, Assets<crate::skydome::SkydomeMaterial>>>,
+    pub opacity_fade: Option<ResMut<'w, Assets<crate::opacity_fade::OpacityFadeMaterial>>>,
+    pub water: Option<ResMut<'w, Assets<crate::water::WaterMaterial>>>,
+    pub terrain_splat: Option<ResMut<'w, Assets<crate::terrain_splat::TerrainSplatMaterial>>>,
+    pub hms_terrain: Option<ResMut<'w, Assets<crate::terrain_hms::HmsTerrainMaterial>>>,
+    pub animated_uv: Option<ResMut<'w, Assets<crate::animated_uv::AnimatedUvMaterial>>>,
+    pub animated_flipbook:
+        Option<ResMut<'w, Assets<crate::animated_flipbook::AnimatedFlipbookMaterial>>>,
+    pub animated_vfx: Option<ResMut<'w, Assets<crate::animated_vfx::AnimatedVfxMaterial>>>,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct RebindCharMaterials<'w> {
+    pub skin: Option<ResMut<'w, Assets<crate::skin::SkinMaterial>>>,
+    pub hair: Option<ResMut<'w, Assets<crate::hair::HairMaterial>>>,
+    pub eye: Option<ResMut<'w, Assets<crate::eye::EyeMaterial>>>,
+    pub garment: Option<ResMut<'w, Assets<crate::garment::GarmentMaterial>>>,
+    pub garment_scrolling:
+        Option<ResMut<'w, Assets<crate::garment_scrolling::GarmentScrollingMaterial>>>,
+    pub creature: Option<ResMut<'w, Assets<crate::creature::CreatureMaterial>>>,
+    pub atlas_char: Option<ResMut<'w, Assets<crate::atlas_char::AtlasCharMaterial>>>,
+    pub hologram: Option<ResMut<'w, Assets<crate::hologram::HologramMaterial>>>,
+    pub force_ghost: Option<ResMut<'w, Assets<crate::force_ghost::ForceGhostMaterial>>>,
+}
+
+/// System parameter giving mip streaming access to every 3D material asset
+/// store (both [`StandardMaterial`] and all `Bindless` extended materials)
+/// so materials referencing resized images can be marked changed.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct RebindMaterials<'w> {
+    pub world: RebindWorldMaterials<'w>,
+    pub chars: RebindCharMaterials<'w>,
+}
+
+impl<'w> RebindMaterials<'w> {
+    /// Populates `out` with a map from each referenced [`AssetId<Image>`] to
+    /// all materials currently binding it.
+    pub fn collect_image_materials(
+        &self,
+        out: &mut HashMap<AssetId<Image>, Vec<MaterialAssetRef>>,
+    ) {
+        out.clear();
+        if let Some(assets) = self.world.standard.as_deref() {
+            for (id, mat) in assets.iter() {
+                push_standard_image_refs(mat, MaterialAssetRef::Standard(id), out);
+            }
+        }
+        if let Some(assets) = self.world.uber.as_deref() {
+            for (id, mat) in assets.iter() {
+                let r = MaterialAssetRef::Uber(id);
+                push_standard_image_refs(&mat.base, r, out);
+                out.entry(mat.extension.0.env_diffuse.id())
+                    .or_default()
+                    .push(r);
+                out.entry(mat.extension.0.env_normal.id())
+                    .or_default()
+                    .push(r);
+            }
+        }
+        macro_rules! scan_ext {
+            ($field:expr, $variant:ident) => {
+                if let Some(assets) = $field.as_deref() {
+                    for (id, mat) in assets.iter() {
+                        push_standard_image_refs(&mat.base, MaterialAssetRef::$variant(id), out);
+                    }
+                }
+            };
+        }
+        scan_ext!(self.world.uber_hueable, UberHueable);
+        scan_ext!(self.world.vegetation, Vegetation);
+        scan_ext!(self.world.glass, Glass);
+        scan_ext!(self.world.ice, Ice);
+        scan_ext!(self.world.skydome, Skydome);
+        scan_ext!(self.world.opacity_fade, OpacityFade);
+        scan_ext!(self.world.water, Water);
+        scan_ext!(self.world.terrain_splat, TerrainSplat);
+        scan_ext!(self.world.hms_terrain, HmsTerrain);
+        scan_ext!(self.world.animated_uv, AnimatedUv);
+        scan_ext!(self.world.animated_flipbook, AnimatedFlipbook);
+        scan_ext!(self.world.animated_vfx, AnimatedVfx);
+        scan_ext!(self.chars.skin, Skin);
+        scan_ext!(self.chars.hair, Hair);
+        scan_ext!(self.chars.eye, Eye);
+        scan_ext!(self.chars.garment, Garment);
+        scan_ext!(self.chars.garment_scrolling, GarmentScrolling);
+        scan_ext!(self.chars.creature, Creature);
+        scan_ext!(self.chars.atlas_char, AtlasChar);
+        scan_ext!(self.chars.hologram, Hologram);
+        scan_ext!(self.chars.force_ghost, ForceGhost);
+    }
+
+    /// Marks `mat_ref` changed in its [`Assets<M>`] store so Bevy re-extracts
+    /// it and rebinds any resized [`GpuImage`] handles.
+    pub fn mark_changed(&mut self, mat_ref: MaterialAssetRef) -> bool {
+        match mat_ref {
+            MaterialAssetRef::Standard(id) => self
+                .world
+                .standard
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Uber(id) => self
+                .world
+                .uber
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::UberHueable(id) => self
+                .world
+                .uber_hueable
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Vegetation(id) => self
+                .world
+                .vegetation
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Glass(id) => self
+                .world
+                .glass
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Ice(id) => self
+                .world
+                .ice
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Skydome(id) => self
+                .world
+                .skydome
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::OpacityFade(id) => self
+                .world
+                .opacity_fade
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Water(id) => self
+                .world
+                .water
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::TerrainSplat(id) => self
+                .world
+                .terrain_splat
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::HmsTerrain(id) => self
+                .world
+                .hms_terrain
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::AnimatedUv(id) => self
+                .world
+                .animated_uv
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::AnimatedFlipbook(id) => self
+                .world
+                .animated_flipbook
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::AnimatedVfx(id) => self
+                .world
+                .animated_vfx
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Skin(id) => self
+                .chars
+                .skin
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Hair(id) => self
+                .chars
+                .hair
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Eye(id) => self
+                .chars
+                .eye
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Garment(id) => self
+                .chars
+                .garment
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::GarmentScrolling(id) => self
+                .chars
+                .garment_scrolling
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Creature(id) => self
+                .chars
+                .creature
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::AtlasChar(id) => self
+                .chars
+                .atlas_char
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Hologram(id) => self
+                .chars
+                .hologram
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::ForceGhost(id) => self
+                .chars
+                .force_ghost
+                .as_deref_mut()
+                .is_some_and(|a| a.get_mut(id).is_some()),
+        }
     }
 }
 
@@ -1952,7 +2287,7 @@ fn sampler_descriptor(spec: Option<SamplerSpec>, max_aniso: u16) -> ImageSampler
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MipPolicy {
+pub enum MipPolicy {
     /// World or prop diffuse texture: allows cutout alpha coverage boosting.
     WorldColor,
     /// Character diffuse texture: no cutout alpha coverage boost.
@@ -2245,7 +2580,7 @@ pub fn encode_rgba_mips_to_bc5(width: u32, height: u32, levels: u32, rgba_mips: 
     out
 }
 
-fn build_image_with_usages(
+pub fn build_image_with_usages(
     decoded: &Decoded,
     linear: bool,
     policy: MipPolicy,

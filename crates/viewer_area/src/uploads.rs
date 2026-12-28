@@ -316,6 +316,26 @@ impl TextureVramTracker {
         self.render_target_texture_mem = self.render_target_texture_mem.saturating_sub(bytes);
     }
 
+    /// Recomputes `render_target_texture_mem` from all [`Image`] assets
+    /// carrying `TextureUsages::RENDER_ATTACHMENT`.
+    pub fn sync_render_targets(&mut self, images: &Assets<Image>) {
+        use bevy::render::render_resource::TextureUsages;
+        let next: usize = images
+            .iter()
+            .filter(|(_, img)| {
+                img.texture_descriptor
+                    .usage
+                    .contains(TextureUsages::RENDER_ATTACHMENT)
+            })
+            .map(|(_, img)| render_target_bytes(img))
+            .sum();
+        let prev = self.render_target_texture_mem;
+        if next != prev {
+            self.release_render_target(prev);
+            self.record_render_target(next);
+        }
+    }
+
     pub fn summary_line(&self) -> String {
         format!(
             "vram: base {:.1} MB, loaded {:.1} MB / {:.1} MB budget, rt {:.1} MB",
@@ -327,15 +347,34 @@ impl TextureVramTracker {
     }
 }
 
+/// Backing source used to promote a demoted texture back to full resolution.
+#[derive(Clone)]
+pub enum MipSourceKind {
+    Dds {
+        path: String,
+        linear: bool,
+        full_max_side: Option<u32>,
+    },
+    InMemory {
+        full_image: Image,
+    },
+}
+
+/// Maximum number of materials marked changed per frame after mip resizes to
+/// avoid material-extraction hitches.
+pub const MAX_MATERIAL_REBINDS_PER_FRAME: usize = 16;
+
+/// Cooldown frames after demotion before an entry can promote again.
+pub const REPROMOTE_COOLDOWN_FRAMES: u64 = 60;
+
 /// Per-texture staged mip streaming state.
 pub struct MipStreamEntry {
-    pub path: String,
-    pub linear: bool,
-    pub full_max_side: Option<u32>,
+    pub source: MipSourceKind,
     pub base_bytes: usize,
     pub full_bytes: usize,
     pub promoted: bool,
     pub last_used_frame: u64,
+    pub demoted_frame: Option<u64>,
     pub min_dist_sq: f32,
     pub base_image: Image,
     pub in_flight: Option<bevy::tasks::Task<Option<Image>>>,
@@ -346,9 +385,15 @@ pub struct MipStreamEntry {
 #[derive(Resource, Default)]
 pub struct MipStreamState {
     pub entries: std::collections::HashMap<AssetId<Image>, MipStreamEntry>,
-    pub entity_images: std::collections::HashMap<Entity, AssetId<Image>>,
+    pub entity_images: std::collections::HashMap<Entity, Vec<AssetId<Image>>>,
     pub mat_diffuse_paths: std::collections::HashMap<String, String>,
     pub pre_sliced_tails: std::collections::HashMap<String, (usize, Image)>,
+    pub image_materials:
+        std::collections::HashMap<AssetId<Image>, Vec<viewer::materials::MaterialAssetRef>>,
+    pub pending_rebinds: VecDeque<viewer::materials::MaterialAssetRef>,
+    pub pending_rebind_set: HashSet<viewer::materials::MaterialAssetRef>,
+    pub resized_images: Vec<AssetId<Image>>,
+    pub rebind_index_dirty: bool,
     pub frame: u64,
 }
 
@@ -370,21 +415,83 @@ impl MipStreamState {
         }
         let base_bytes = image_bytes(&base_image);
         tracker.record_base(base_bytes);
+        self.rebind_index_dirty = true;
         self.entries.insert(
             id,
             MipStreamEntry {
-                path,
-                linear,
-                full_max_side,
+                source: MipSourceKind::Dds {
+                    path,
+                    linear,
+                    full_max_side,
+                },
                 base_bytes,
                 full_bytes: base_bytes,
                 promoted: false,
                 last_used_frame: self.frame,
+                demoted_frame: None,
                 min_dist_sq: f32::INFINITY,
                 base_image,
                 in_flight: None,
             },
         );
+    }
+
+    /// Registers a derived or CPU-composited texture (e.g. normal, roughness,
+    /// or character texture) that starts at `base_image` or `full_image` and
+    /// can demote/promote in memory without a single DDS path.
+    pub fn register_in_memory(
+        &mut self,
+        id: AssetId<Image>,
+        full_image: Image,
+        promoted: bool,
+        tracker: &mut TextureVramTracker,
+    ) {
+        if self.entries.contains_key(&id) {
+            return;
+        }
+        let Some(tail_image) =
+            slice_in_memory_mip_tail(&full_image, fmt_swtor::dds::BASE_MIP_MAX_SIDE)
+        else {
+            return;
+        };
+        let base_bytes = image_bytes(&tail_image);
+        let full_bytes = image_bytes(&full_image);
+        tracker.record_base(base_bytes);
+        if promoted {
+            tracker.record_promote(base_bytes, full_bytes);
+        }
+        self.rebind_index_dirty = true;
+        self.entries.insert(
+            id,
+            MipStreamEntry {
+                source: MipSourceKind::InMemory { full_image },
+                base_bytes,
+                full_bytes,
+                promoted,
+                last_used_frame: self.frame,
+                demoted_frame: None,
+                min_dist_sq: f32::INFINITY,
+                base_image: tail_image,
+                in_flight: None,
+            },
+        );
+    }
+
+    /// Records `img_id` as bound by `entity` so visibility distance passes
+    /// update all of the entity's tracked textures.
+    pub fn link_entity_image(&mut self, entity: Entity, img_id: AssetId<Image>) {
+        let list = self.entity_images.entry(entity).or_default();
+        if !list.contains(&img_id) {
+            list.push(img_id);
+        }
+    }
+
+    /// Resets per-entry nearest distances to infinity before a fresh visibility
+    /// distance pass so textures that move far away can demote.
+    pub fn reset_distances(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.min_dist_sq = f32::INFINITY;
+        }
     }
 
     /// Updates the nearest observed camera distance squared for `id` on the
@@ -416,17 +523,21 @@ impl MipStreamState {
         let base_bytes = image_bytes(&tail_image);
         tracker.record_base(base_bytes);
         tracker.record_promote(base_bytes, full_bytes);
+        self.rebind_index_dirty = true;
         self.entries.insert(
             id,
             MipStreamEntry {
-                path,
-                linear,
-                full_max_side,
+                source: MipSourceKind::Dds {
+                    path,
+                    linear,
+                    full_max_side,
+                },
                 base_bytes,
                 full_bytes,
                 promoted: true,
                 last_used_frame: self.frame,
-                min_dist_sq: 0.0,
+                demoted_frame: None,
+                min_dist_sq: f32::INFINITY,
                 base_image: tail_image,
                 in_flight: None,
             },
@@ -471,20 +582,34 @@ impl MipStreamState {
         self.entity_images.clear();
         self.mat_diffuse_paths.clear();
         self.pre_sliced_tails.clear();
+        self.image_materials.clear();
+        self.pending_rebinds.clear();
+        self.pending_rebind_set.clear();
+        self.resized_images.clear();
+        self.rebind_index_dirty = false;
         tracker.base_texture_mem = 0;
         tracker.loaded_texture_mem = 0;
     }
 
     /// Returns `true` when any promotion task is in flight, any nearby entry is
-    /// eligible to promote, or `tracker` is over its soft VRAM budget.
+    /// eligible to promote, any material rebind is queued, or `tracker` is over
+    /// its soft VRAM budget.
     pub fn has_pending_work(&self, tracker: Option<&TextureVramTracker>) -> bool {
-        if tracker.is_some_and(TextureVramTracker::over_budget) {
+        if !self.pending_rebinds.is_empty() || !self.resized_images.is_empty() {
+            return true;
+        }
+        if tracker.is_some_and(TextureVramTracker::over_budget)
+            && self.entries.values().any(|e| e.promoted)
+        {
             return true;
         }
         let promote_sq = PROMOTE_DIST_M * PROMOTE_DIST_M;
         self.entries.values().any(|e| {
+            let cooled_down = e
+                .demoted_frame
+                .is_none_or(|f| self.frame.saturating_sub(f) >= REPROMOTE_COOLDOWN_FRAMES);
             e.in_flight.is_some()
-                || (!e.promoted && e.min_dist_sq <= promote_sq)
+                || (!e.promoted && cooled_down && e.min_dist_sq <= promote_sq)
         })
     }
 
@@ -517,10 +642,12 @@ impl MipStreamState {
                     let full_bytes = image_bytes(&full_img);
                     let _ = images.insert(id, full_img);
                     entry.full_bytes = full_bytes;
+                    entry.demoted_frame = None;
                     if !entry.promoted {
                         entry.promoted = true;
                         tracker.record_promote(entry.base_bytes, full_bytes);
                         promoted += 1;
+                        self.resized_images.push(id);
                     }
                     bytes_this_frame += full_bytes;
                 }
@@ -554,22 +681,29 @@ impl MipStreamState {
                 {
                     let _ = images.insert(id, entry.base_image.clone());
                     entry.promoted = false;
+                    entry.demoted_frame = Some(self.frame);
                     tracker.record_demote(entry.base_bytes, entry.full_bytes);
                     demoted += 1;
+                    self.resized_images.push(id);
                 }
             }
         }
 
         // 3. Queue new promotions for nearby textures when under budget.
-        if !tracker.over_budget()
-            && let Some(install) = install
-        {
+        if !tracker.over_budget() {
             let promote_sq = PROMOTE_DIST_M * PROMOTE_DIST_M;
+            let current_frame = self.frame;
             let mut to_promote: Vec<(AssetId<Image>, f32)> = self
                 .entries
                 .iter()
                 .filter(|(_, e)| {
-                    !e.promoted && e.in_flight.is_none() && e.min_dist_sq <= promote_sq
+                    let cooled_down = e
+                        .demoted_frame
+                        .is_none_or(|f| current_frame.saturating_sub(f) >= REPROMOTE_COOLDOWN_FRAMES);
+                    !e.promoted
+                        && cooled_down
+                        && e.in_flight.is_none()
+                        && e.min_dist_sq <= promote_sq
                 })
                 .map(|(&id, e)| (id, e.min_dist_sq))
                 .collect();
@@ -578,23 +712,133 @@ impl MipStreamState {
                 let Some(entry) = self.entries.get_mut(&id) else {
                     continue;
                 };
-                let install = install.clone();
-                let path = entry.path.clone();
-                let linear = entry.linear;
-                let max_side = entry.full_max_side;
-                let sampler = entry.base_image.sampler.clone();
-                entry.in_flight = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    let bytes = install.read(&path)?.ok()?;
-                    let gpu = fmt_swtor::dds::read_gpu(&bytes, max_side).ok()?;
-                    let mut img = viewer::dds::compressed_image(&gpu, linear);
-                    img.sampler = sampler;
-                    Some(img)
-                }));
+                match &entry.source {
+                    MipSourceKind::Dds {
+                        path,
+                        linear,
+                        full_max_side,
+                    } => {
+                        let Some(install) = install else {
+                            continue;
+                        };
+                        let install = install.clone();
+                        let path = path.clone();
+                        let linear = *linear;
+                        let max_side = *full_max_side;
+                        let sampler = entry.base_image.sampler.clone();
+                        entry.in_flight =
+                            Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                                let bytes = install.read(&path)?.ok()?;
+                                if let Ok(gpu) = fmt_swtor::dds::read_gpu(&bytes, max_side) {
+                                    let mut img = viewer::dds::compressed_image(&gpu, linear);
+                                    img.sampler = sampler;
+                                    return Some(img);
+                                }
+                                let decoded = fmt_swtor::dds::read_capped(
+                                    &bytes,
+                                    max_side.unwrap_or(fmt_swtor::dds::MAX_SIDE),
+                                )
+                                .ok()?;
+                                let policy = if linear {
+                                    viewer::materials::MipPolicy::LinearData
+                                } else {
+                                    viewer::materials::MipPolicy::WorldColor
+                                };
+                                let mut img = viewer::materials::build_image_with_usages(
+                                    &decoded,
+                                    linear,
+                                    policy,
+                                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                                );
+                                img.sampler = sampler;
+                                Some(img)
+                            }));
+                    }
+                    MipSourceKind::InMemory { full_image } => {
+                        if bytes_this_frame < byte_budget {
+                            let full_bytes = image_bytes(full_image);
+                            let _ = images.insert(id, full_image.clone());
+                            entry.full_bytes = full_bytes;
+                            entry.demoted_frame = None;
+                            entry.promoted = true;
+                            tracker.record_promote(entry.base_bytes, full_bytes);
+                            promoted += 1;
+                            bytes_this_frame += full_bytes;
+                            self.resized_images.push(id);
+                        }
+                    }
+                }
             }
         }
 
         (promoted, demoted)
     }
+
+    /// Marks up to [`MAX_MATERIAL_REBINDS_PER_FRAME`] materials referencing
+    /// recently resized images as changed so Bevy rebinds their [`GpuImage`]s.
+    pub fn flush_material_rebinds(
+        &mut self,
+        rebind: &mut viewer::materials::RebindMaterials,
+    ) -> usize {
+        if !self.resized_images.is_empty() {
+            let needs_scan = self.rebind_index_dirty
+                || self
+                    .resized_images
+                    .iter()
+                    .any(|id| !self.image_materials.contains_key(id));
+            if needs_scan {
+                rebind.collect_image_materials(&mut self.image_materials);
+                self.rebind_index_dirty = false;
+            }
+            for id in self.resized_images.drain(..) {
+                if let Some(mats) = self.image_materials.get(&id) {
+                    for &mat_ref in mats {
+                        if self.pending_rebind_set.insert(mat_ref) {
+                            self.pending_rebinds.push_back(mat_ref);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut marked = 0usize;
+        while marked < MAX_MATERIAL_REBINDS_PER_FRAME {
+            let Some(mat_ref) = self.pending_rebinds.pop_front() else {
+                break;
+            };
+            self.pending_rebind_set.remove(&mat_ref);
+            if rebind.mark_changed(mat_ref) {
+                marked += 1;
+            }
+        }
+        marked
+    }
+}
+
+fn render_target_bytes(image: &Image) -> usize {
+    use bevy::render::render_resource::TextureFormat;
+    let desc = &image.texture_descriptor;
+    let texels =
+        desc.size.width as usize * desc.size.height as usize * desc.size.depth_or_array_layers as usize;
+    let bpp = match desc.format {
+        TextureFormat::R8Unorm | TextureFormat::R8Snorm | TextureFormat::R8Uint => 1,
+        TextureFormat::R16Float | TextureFormat::Rg8Unorm | TextureFormat::Depth16Unorm => 2,
+        TextureFormat::Rgba8Unorm
+        | TextureFormat::Rgba8UnormSrgb
+        | TextureFormat::Bgra8Unorm
+        | TextureFormat::Bgra8UnormSrgb
+        | TextureFormat::Rg16Float
+        | TextureFormat::R32Float
+        | TextureFormat::Depth32Float
+        | TextureFormat::Depth24Plus
+        | TextureFormat::Depth24PlusStencil8
+        | TextureFormat::Rgb10a2Unorm
+        | TextureFormat::Rg11b10Ufloat => 4,
+        TextureFormat::Rgba16Float | TextureFormat::Rg32Float | TextureFormat::Depth32FloatStencil8 => 8,
+        TextureFormat::Rgba32Float => 16,
+        _ => 4,
+    };
+    texels * bpp
 }
 
 fn mip_level_bytes(format: bevy::render::render_resource::TextureFormat, w: u32, h: u32) -> Option<usize> {
@@ -725,5 +969,136 @@ mod tests {
         assert!(!tracker.over_budget());
         assert!(!state.entries[&h_far.id()].promoted);
         assert!(state.entries[&h_near.id()].promoted);
+    }
+
+    #[test]
+    fn mip_stream_rebinds_standard_and_bindless_materials_and_resets_distances() {
+        use bevy::render::render_resource::TextureUsages;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<viewer::uber::UberMaterial>();
+
+        let full_img = test_image(800);
+        let tail_img = test_image(64);
+        let rt_img = Image::new(
+            Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            vec![0u8; 16 * 16 * 4],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        let mut rt_img = rt_img;
+        rt_img.texture_descriptor.usage =
+            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+
+        let (tex_h, _rt_h, std_h, uber_h) = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let tex_h = images.add(full_img.clone());
+            let rt_h = images.add(rt_img);
+
+            let mut std_mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let std_mat = StandardMaterial {
+                base_color_texture: Some(tex_h.clone()),
+                ..default()
+            };
+            let std_h = std_mats.add(std_mat.clone());
+
+            let mut uber_mats = app
+                .world_mut()
+                .resource_mut::<Assets<viewer::uber::UberMaterial>>();
+            let uber_h = uber_mats.add(viewer::uber::UberMaterial {
+                base: std_mat,
+                extension: viewer::bindless::Bindless(viewer::uber::UberMaterialExt {
+                    spec_power_scale: 1.0,
+                    apply_contrast_gamma: 0,
+                    ramp_texture: Handle::default(),
+                    env_diffuse: Handle::default(),
+                    env_normal: Handle::default(),
+                    local_lights: Handle::default(),
+                    gobo_atlas_texture: Handle::default(),
+                    falloff_ramp_texture: Handle::default(),
+                    env_params1: Vec4::ZERO,
+                    env_params2: Vec4::ZERO,
+                    env_extra: Vec4::ZERO,
+                }),
+            });
+            (tex_h, rt_h, std_h, uber_h)
+        };
+
+        let mut tracker = TextureVramTracker::with_budget_bytes(500);
+        tracker.sync_render_targets(app.world().resource::<Assets<Image>>());
+        assert_eq!(tracker.render_target_texture_mem, 16 * 16 * 4);
+
+        let mut state = MipStreamState::default();
+        state.register_resident_with_tail(
+            tex_h.id(),
+            "prop_d.dds".into(),
+            false,
+            Some(512),
+            800,
+            tail_img,
+            &mut tracker,
+        );
+        // New entries must start at infinity, not 0.0.
+        assert!(state.entries[&tex_h.id()].min_dist_sq.is_infinite());
+
+        // Touch near, then reset distances to simulate camera moving away.
+        state.touch_distance(tex_h.id(), 100.0);
+        assert_eq!(state.entries[&tex_h.id()].min_dist_sq, 100.0);
+        state.reset_distances();
+        assert!(state.entries[&tex_h.id()].min_dist_sq.is_infinite());
+        state.touch_distance(tex_h.id(), 100.0 * 100.0);
+
+        // Over budget -> demote to tail_img (height 16 vs 200).
+        {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let (_, demoted) = state.step(None, &mut tracker, &mut images, 8 * 1024 * 1024);
+            assert_eq!(demoted, 1);
+            assert_eq!(images.get(tex_h.id()).unwrap().texture_descriptor.size.height, 16);
+        }
+
+        // Flush material rebinds and verify both StandardMaterial and Bindless UberMaterial
+        // received AssetEvent::Modified.
+        fn flush_sys(
+            mut state: ResMut<MipStreamState>,
+            mut rebind: viewer::materials::RebindMaterials,
+        ) {
+            let marked = state.flush_material_rebinds(&mut rebind);
+            assert_eq!(marked, 2);
+        }
+        app.insert_resource(state);
+        app.add_systems(Update, flush_sys);
+        app.update();
+
+        let std_events = app
+            .world()
+            .resource::<Messages<AssetEvent<StandardMaterial>>>();
+        let mut std_cursor = std_events.get_cursor();
+        assert!(
+            std_cursor.read(std_events).any(|e| matches!(
+                e,
+                AssetEvent::Modified { id } if *id == std_h.id()
+            )),
+            "StandardMaterial must be marked Modified when its texture is demoted"
+        );
+
+        let uber_events = app
+            .world()
+            .resource::<Messages<AssetEvent<viewer::uber::UberMaterial>>>();
+        let mut uber_cursor = uber_events.get_cursor();
+        assert!(
+            uber_cursor.read(uber_events).any(|e| matches!(
+                e,
+                AssetEvent::Modified { id } if *id == uber_h.id()
+            )),
+            "Bindless UberMaterial must be marked Modified when its texture is demoted"
+        );
     }
 }
