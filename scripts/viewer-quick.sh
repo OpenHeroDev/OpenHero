@@ -43,10 +43,20 @@ quick=(
     "$@"
 )
 
+# Only one OpenHero build may run on the machine at a time, because one build
+# already uses 9 of its 12 threads. A second copy of this script waits here,
+# whichever checkout it was started from. It does not see a plain `cargo build`
+# that was started without this script.
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/openhero-build.lock"
+if ! flock -n 9; then
+    echo "Another OpenHero build is running. This one starts when it ends."
+    flock 9
+fi
+
 if [ -f /run/.containerenv ] || [ -n "${CONTAINER_ID:-}" ]; then
-    CARGO_TARGET_DIR=target-box "${quick[@]}"
+    CARGO_TARGET_DIR=target-box "${quick[@]}" 9>&-
 else
-    distrobox enter kjk-dev -- env CARGO_TARGET_DIR=target-box "${quick[@]}"
+    distrobox enter kjk-dev -- env CARGO_TARGET_DIR=target-box "${quick[@]}" 9>&-
 fi
 
 if [ -d target-box/release ]; then
