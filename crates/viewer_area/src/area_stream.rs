@@ -8400,6 +8400,16 @@ pub fn stream_area_npcs(
             (d2 <= r2).then_some((idx, d2))
         })
         .collect();
+    // The loading screen waits for the arrival's NPCs. One that the player
+    // has walked away from is not dressed any more, so the screen would wait
+    // its full ten seconds for it.
+    if !pending.arrival.is_empty() {
+        let near: std::collections::HashSet<&str> = ready_indices
+            .iter()
+            .map(|(idx, _)| pending.pending[*idx].name.as_str())
+            .collect();
+        pending.arrival.retain(|name| near.contains(name.as_str()));
+    }
     if ready_indices.is_empty() {
         release_look_textures(pending);
         return;
@@ -10788,6 +10798,59 @@ mod m4_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The player ran off while the loading screen was still up.
+    #[test]
+    fn the_loading_screen_does_not_wait_for_npcs_out_of_range() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let spawner = |name: &str, x: f32| Spawner {
+            name: name.into(),
+            path: name.into(),
+            fqn: String::new(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [x, 0.0, 0.0],
+            rotation: JQuat::IDENTITY,
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(crate::config::new_game(false));
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Image>>();
+        app.world_mut().spawn((MainCamera, Transform::IDENTITY));
+        app.insert_resource(PendingAreaNpcs {
+            install: std::sync::Arc::new(install),
+            catalog: std::sync::Arc::new(viewer::talk::PrototypeCatalog::default()),
+            pending: vec![spawner("left behind", 500.0)],
+            stream_radius: 65.0,
+            looks_enabled: true,
+            sets: Default::default(),
+            clip_names: None,
+            shared_clip_names: None,
+            placed_looks: Vec::new(),
+            look_library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            mesh_cache: viewer_bodies::OutfitMeshCache::default(),
+            reading: Default::default(),
+            read: Default::default(),
+            prepared: Default::default(),
+            first: Default::default(),
+            arrival: ["left behind".to_string()].into_iter().collect(),
+        });
+        app.add_systems(Update, stream_area_npcs);
+        app.update();
+        let pending = app.world().resource::<PendingAreaNpcs>();
+        assert!(pending.arrival.is_empty());
+        assert_eq!(
+            pending.pending.len(),
+            1,
+            "it is still there to come back to"
+        );
     }
 
     #[test]
