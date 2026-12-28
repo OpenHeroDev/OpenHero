@@ -27,10 +27,10 @@
 }
 #import bevy_pbr::mesh_functions
 #import viewer::swtor_lighting::{
-    apply_swtor_uber_lighting_with_lamps,
-    swtor_extract_gloss,
-    swtor_is_fully_fogged,
+    apply_swtor_uber_lighting_with_lamps_and_fog,
+    swtor_extract_gloss_srgb,
     swtor_linear_to_srgb,
+    swtor_prepare_fog,
     swtor_srgb_to_linear,
 }
 #import viewer::swtor_char_lighting::{
@@ -186,7 +186,7 @@ fn fragment(
         // The placed lamps, each through its own ramp, falloff and projected
         // map, as the characters take them.
         let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-        let gloss = swtor_extract_gloss(pbr_input);
+        let gloss = swtor_extract_gloss_srgb(pbr_input, diffuse_srgb);
         let view_z = dot(vec4<f32>(
             view_bindings::view.view_from_world[0].z,
             view_bindings::view.view_from_world[1].z,
@@ -198,8 +198,8 @@ fn fragment(
         let geom_N = normalize(pbr_input.world_normal);
         let V = normalize(pbr_input.V);
         swtor_set_local_specular_aa(N);
-        let fully_fogged = swtor_is_fully_fogged(pbr_input.world_position.xyz, ramp_texture);
-        if !fully_fogged {
+        let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
+        if !fog.fully_fogged {
             let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
             for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
                 let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
@@ -217,13 +217,19 @@ fn fragment(
                 );
             }
         }
-        out.color = apply_swtor_uber_lighting_with_lamps(
+        out.color = apply_swtor_uber_lighting_with_lamps_and_fog(
             pbr_input,
             ramp_texture,
             ramp_sampler,
             uber_ext.spec_power_scale,
             uber_ext.apply_contrast_gamma != 0u,
             lamps,
+            fog,
+            N,
+            V,
+            diffuse_srgb,
+            gloss,
+            view_z,
         );
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
