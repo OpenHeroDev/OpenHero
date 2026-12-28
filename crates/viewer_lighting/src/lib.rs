@@ -346,6 +346,20 @@ impl Plugin for LightingPlugin {
                     .in_set(viewer::Stage::Lighting)
                     .after(LightingSet),
             );
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app
+                .init_resource::<SwtorShadowHintSlots>()
+                .init_resource::<SwtorShadowHintCache>()
+                .add_systems(
+                    bevy::render::ExtractSchedule,
+                    extract_swtor_shadow_hint_slots,
+                )
+                .add_systems(
+                    bevy::render::Render,
+                    patch_swtor_local_light_shadow_hints
+                        .in_set(bevy::render::RenderSystems::PrepareResources),
+                );
+        }
     }
 }
 
@@ -1970,11 +1984,7 @@ pub fn shadow_near_lamps(
                 .or_else(|| spot.as_ref().map(|s| s.range))
                 .or_else(|| point.as_ref().map(|p| p.range))
                 .unwrap_or(12.0);
-            let was_shadow = spot
-                .as_ref()
-                .map(|s| s.shadow_maps_enabled)
-                .or_else(|| point.as_ref().map(|p| p.shadow_maps_enabled))
-                .unwrap_or(false);
+            let was_shadow = spot.as_ref().is_some_and(|s| s.shadow_maps_enabled);
             let lamp_pos = transform.translation();
             let delta = lamp_pos - eye;
             let d = delta.length();
@@ -2122,19 +2132,18 @@ pub fn shadow_near_lamps(
                         ..default()
                     });
                 }
-            } else {
-                if let Some(mut light) = spot {
-                    if src.is_some() {
-                        commands.entity(entity).remove::<SpotLight>();
-                    } else if light.shadow_maps_enabled {
-                        light.shadow_maps_enabled = false;
-                    }
-                }
-                if let Some(mut light) = point
-                    && light.shadow_maps_enabled
-                {
+            } else if let Some(mut light) = spot {
+                if src.is_some() {
+                    commands.entity(entity).remove::<SpotLight>();
+                } else if light.shadow_maps_enabled {
                     light.shadow_maps_enabled = false;
                 }
+            }
+            // Retail SWTOR disables omnidirectional cube shadows (`CubeShadows=false`).
+            if let Some(mut light) = point
+                && light.shadow_maps_enabled
+            {
+                light.shadow_maps_enabled = false;
             }
         }
     }
@@ -2284,15 +2293,117 @@ fn lamp_listed(flags: u32, range: f32, from_camera: Option<f32>) -> bool {
 #[derive(Resource, Default)]
 pub struct SwtorLocalLightsUploadState {
     gpu_lights: Vec<viewer::swtor_lights::GpuSwtorLocalLight>,
-    spot_order: Vec<Entity>,
+    gpu_entities: Vec<Entity>,
+    shadow_slots: Vec<(u32, Entity, [f32; 3])>,
     last_uploaded: Option<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>,
     prev_count: usize,
+    upload_generation: u64,
     pending_upload: bool,
     warned_overflow: bool,
     prev_studio_active: bool,
     prev_cam_pos: Option<Vec3>,
     prev_intensity_scale: f32,
     prev_image_id: Option<AssetId<Image>>,
+}
+
+#[derive(Resource, Default)]
+struct SwtorShadowHintSlots {
+    image_id: Option<AssetId<Image>>,
+    upload_generation: u64,
+    slots: Vec<(u32, Entity, [f32; 3])>,
+}
+
+#[derive(Resource, Default)]
+struct SwtorShadowHintCache {
+    image_id: Option<AssetId<Image>>,
+    upload_generation: u64,
+    hints: std::collections::HashMap<u32, f32>,
+}
+
+fn extract_swtor_shadow_hint_slots(
+    state: bevy::render::Extract<Option<Res<SwtorLocalLightsUploadState>>>,
+    local_res: bevy::render::Extract<Option<Res<viewer::swtor_lights::SwtorLocalLightsResource>>>,
+    mut out: ResMut<SwtorShadowHintSlots>,
+) {
+    out.image_id = local_res.as_ref().map(|r| r.lights.id());
+    if let Some(state) = state.as_deref() {
+        out.upload_generation = state.upload_generation;
+        out.slots.clear();
+        out.slots.extend_from_slice(&state.shadow_slots);
+    } else {
+        out.upload_generation = 0;
+        out.slots.clear();
+    }
+}
+
+fn patch_swtor_local_light_shadow_hints(
+    slots: Res<SwtorShadowHintSlots>,
+    meta: Option<Res<bevy::pbr::GlobalClusterableObjectMeta>>,
+    render_lights: Query<
+        (Entity, &bevy::render::sync_world::MainEntity),
+        With<bevy::pbr::ExtractedPointLight>,
+    >,
+    gpu_images: Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
+    render_queue: Res<bevy::render::renderer::RenderQueue>,
+    mut cache: ResMut<SwtorShadowHintCache>,
+    mut main_to_cluster: Local<Vec<(Entity, u32)>>,
+) {
+    let Some(image_id) = slots.image_id else {
+        return;
+    };
+    if slots.slots.is_empty() {
+        return;
+    }
+    let Some(gpu_image) = gpu_images.get(image_id) else {
+        return;
+    };
+    let Some(meta) = meta else {
+        return;
+    };
+
+    if cache.image_id != Some(image_id) || cache.upload_generation != slots.upload_generation {
+        cache.image_id = Some(image_id);
+        cache.upload_generation = slots.upload_generation;
+        cache.hints.clear();
+    }
+
+    main_to_cluster.clear();
+    for (render_entity, main_entity) in &render_lights {
+        if let Some(&cluster_idx) = meta.entity_to_index.get(&render_entity) {
+            main_to_cluster.push((main_entity.id(), cluster_idx as u32));
+        }
+    }
+
+    for &(slot, main_entity, meta_xyz) in &slots.slots {
+        let cluster_idx = main_to_cluster
+            .iter()
+            .find_map(|&(e, idx)| (e == main_entity).then_some(idx));
+        let hint = cluster_idx.map_or(-1.0f32, |idx| idx as f32);
+        if cache.hints.get(&slot).copied() == Some(hint) {
+            continue;
+        }
+        cache.hints.insert(slot, hint);
+        let texel = viewer::swtor_lights::shadow_hint_texel_bytes(meta_xyz, cluster_idx);
+        render_queue.write_texture(
+            bevy::render::render_resource::TexelCopyTextureInfo {
+                texture: &gpu_image.texture,
+                mip_level: 0,
+                origin: bevy::render::render_resource::Origin3d { x: slot, y: 8, z: 0 },
+                aspect: bevy::render::render_resource::TextureAspect::All,
+            },
+            &texel,
+            bevy::render::render_resource::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16),
+                rows_per_image: Some(1),
+            },
+            bevy::render::render_resource::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
 }
 
 /// Run condition for [`upload_swtor_local_lights`] so Bevy does not acquire
@@ -2315,7 +2426,6 @@ pub fn sync_swtor_local_lights(
             Option<&RoomLamp>,
             Option<&FxAreaLamp>,
             Option<&SpotLight>,
-            Option<&PointLight>,
             &mut viewer::swtor_lights::SwtorLocalLightSource,
         )>,
         Query<
@@ -2327,26 +2437,20 @@ pub fn sync_swtor_local_lights(
                     Changed<FxAreaLamp>,
                     Changed<GlobalTransform>,
                     Changed<SpotLight>,
-                    Changed<PointLight>,
                     Changed<viewer::swtor_lights::SwtorLocalLightSource>,
                 )>,
             ),
         >,
     )>,
-    added_bevy_lights: Query<(), Or<(Added<SpotLight>, Added<PointLight>)>>,
+    added_bevy_lights: Query<(), Added<SpotLight>>,
     mut removed_sources: RemovedComponents<viewer::swtor_lights::SwtorLocalLightSource>,
     mut removed_spots: RemovedComponents<SpotLight>,
-    mut removed_points: RemovedComponents<PointLight>,
-    point_lights: Query<(), With<PointLight>>,
-    spot_lights: Query<Entity, With<SpotLight>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     mut state: ResMut<SwtorLocalLightsUploadState>,
 ) {
     // Drain all removal cursors every frame so batch despawns do not trigger
     // N consecutive rebuild frames.
-    let any_removed = (removed_sources.read().count() > 0)
-        | (removed_spots.read().count() > 0)
-        | (removed_points.read().count() > 0);
+    let any_removed = (removed_sources.read().count() > 0) | (removed_spots.read().count() > 0);
 
     let studio_active = studio.as_deref().is_some_and(|s| s.active);
     let studio_changed = studio_active != state.prev_studio_active;
@@ -2355,6 +2459,8 @@ pub fn sync_swtor_local_lights(
     if studio_active {
         if state.last_uploaded.as_ref().is_some_and(|v| !v.is_empty()) && local_res.is_some() {
             state.gpu_lights.clear();
+            state.gpu_entities.clear();
+            state.shadow_slots.clear();
             state.pending_upload = true;
         } else {
             state.pending_upload = false;
@@ -2404,21 +2510,18 @@ pub fn sync_swtor_local_lights(
     state.prev_intensity_scale = intensity_scale;
 
     let height = local_res.falloff_ramp_height.max(1);
-    let n_point_lights = point_lights.iter().len() as u32;
     let SwtorLocalLightsUploadState {
         gpu_lights,
-        spot_order,
+        gpu_entities,
+        shadow_slots,
         last_uploaded,
         warned_overflow,
         ..
     } = &mut *state;
 
-    spot_order.clear();
-    spot_order.extend(spot_lights.iter());
-    spot_order.sort_unstable();
-
     gpu_lights.clear();
-    for (entity, tf, room_lamp, fx_lamp, spot, point, mut src) in &mut source_queries.p0() {
+    gpu_entities.clear();
+    for (entity, tf, room_lamp, fx_lamp, spot, mut src) in &mut source_queries.p0() {
         let raw_fade = if let Some(rl) = room_lamp {
             rl.fade
         } else if let Some(fx) = fx_lamp {
@@ -2437,22 +2540,14 @@ pub fn sync_swtor_local_lights(
         {
             continue;
         }
-        let active_shadow = spot.is_some_and(|s| s.shadow_maps_enabled)
-            || point.is_some_and(|p| p.shadow_maps_enabled);
-        let shadow_index = if active_shadow && spot.is_some() {
-            spot_order
-                .binary_search(&entity)
-                .ok()
-                .map(|rank| n_point_lights + rank as u32)
-        } else {
-            None
-        };
+        let active_shadow = spot.is_some_and(|s| s.shadow_maps_enabled);
+        gpu_entities.push(entity);
         gpu_lights.push(src.to_gpu_with_shadow_index(
             pos,
             intensity_scale,
             active_shadow,
             height,
-            shadow_index,
+            None,
         ));
     }
 
@@ -2460,12 +2555,17 @@ pub fn sync_swtor_local_lights(
     // the camera are kept.
     if gpu_lights.len() > viewer::swtor_lights::MAX_LOCAL_LIGHTS {
         let eye = cam_pos.unwrap_or(Vec3::ZERO);
-        gpu_lights.sort_by(|a, b| {
-            let da = a.pos_range.truncate().distance_squared(eye);
-            let db = b.pos_range.truncate().distance_squared(eye);
+        let mut order: Vec<usize> = (0..gpu_lights.len()).collect();
+        order.sort_by(|&a, &b| {
+            let da = gpu_lights[a].pos_range.truncate().distance_squared(eye);
+            let db = gpu_lights[b].pos_range.truncate().distance_squared(eye);
             da.total_cmp(&db)
         });
-        gpu_lights.truncate(viewer::swtor_lights::MAX_LOCAL_LIGHTS);
+        order.truncate(viewer::swtor_lights::MAX_LOCAL_LIGHTS);
+        let sorted_lights: Vec<_> = order.iter().map(|&i| gpu_lights[i]).collect();
+        let sorted_entities: Vec<_> = order.iter().map(|&i| gpu_entities[i]).collect();
+        *gpu_lights = sorted_lights;
+        *gpu_entities = sorted_entities;
         if !*warned_overflow {
             *warned_overflow = true;
             warn!(
@@ -2473,6 +2573,16 @@ pub fn sync_swtor_local_lights(
                 gpu_lights.len(),
                 viewer::swtor_lights::MAX_LOCAL_LIGHTS
             );
+        }
+    }
+    shadow_slots.clear();
+    for (slot, (&entity, gpu)) in gpu_entities.iter().zip(gpu_lights.iter()).enumerate() {
+        if (gpu.meta.y & viewer::swtor_lights::SWTOR_LIGHT_FLAG_CASTS_SHADOWS) != 0 {
+            shadow_slots.push((
+                slot as u32,
+                entity,
+                [gpu.meta.x as f32, gpu.meta.y as f32, gpu.meta.z as f32],
+            ));
         }
     }
     state.pending_upload = last_uploaded.as_deref() != Some(gpu_lights.as_slice());
@@ -2496,6 +2606,7 @@ pub fn upload_swtor_local_lights(
         gpu_lights,
         last_uploaded,
         prev_count,
+        upload_generation,
         pending_upload,
         ..
     } = &mut *state;
@@ -2509,6 +2620,7 @@ pub fn upload_swtor_local_lights(
     let data = image.data.get_or_insert_with(Vec::new);
     viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(gpu_lights, *prev_count, data);
     *prev_count = gpu_lights.len();
+    *upload_generation = upload_generation.wrapping_add(1);
     *pending_upload = false;
 }
 

@@ -110,6 +110,19 @@ fn write_vec4_bytes(bytes: &mut [u8], texel_idx: usize, v: Vec4) {
     bytes[off + 12..off + 16].copy_from_slice(&a[3].to_le_bytes());
 }
 
+/// Encodes one row-8 `(meta.x, meta.y, meta.z, shadow_hint)` texel into
+/// 16 little-endian `Rgba32Float` bytes for render-world shadow hint patching.
+#[inline]
+pub fn shadow_hint_texel_bytes(meta_xyz: [f32; 3], shadow_index: Option<u32>) -> [u8; 16] {
+    let hint = shadow_index.map_or(-1.0f32, |idx| idx as f32);
+    let mut bytes = [0u8; 16];
+    bytes[0..4].copy_from_slice(&meta_xyz[0].to_le_bytes());
+    bytes[4..8].copy_from_slice(&meta_xyz[1].to_le_bytes());
+    bytes[8..12].copy_from_slice(&meta_xyz[2].to_le_bytes());
+    bytes[12..16].copy_from_slice(&hint.to_le_bytes());
+    bytes
+}
+
 #[inline]
 fn light_rows(light: &GpuSwtorLocalLight) -> [Vec4; 9] {
     let shadow_hint = if light.meta.w == u32::MAX {
@@ -791,5 +804,21 @@ mod tests {
         assert!(f_rows.contains_key("art/lights/falloff_a.dds"));
         assert!(r_rows.contains_key("art/lights/ramp_a.dds"));
         assert!(r_rows["art/lights/ramp_a.dds"] > f_rows["art/lights/falloff_a.dds"]);
+    }
+
+    #[test]
+    fn shadow_hint_texel_bytes_encodes_meta_and_hint() {
+        let some_bytes = shadow_hint_texel_bytes([3.0, 257.0, 8.0], Some(5));
+        let some_vals = [
+            f32::from_le_bytes(some_bytes[0..4].try_into().unwrap()),
+            f32::from_le_bytes(some_bytes[4..8].try_into().unwrap()),
+            f32::from_le_bytes(some_bytes[8..12].try_into().unwrap()),
+            f32::from_le_bytes(some_bytes[12..16].try_into().unwrap()),
+        ];
+        assert_eq!(some_vals, [3.0, 257.0, 8.0, 5.0]);
+
+        let none_bytes = shadow_hint_texel_bytes([3.0, 257.0, 8.0], None);
+        let none_hint = f32::from_le_bytes(none_bytes[12..16].try_into().unwrap());
+        assert_eq!(none_hint, -1.0);
     }
 }
