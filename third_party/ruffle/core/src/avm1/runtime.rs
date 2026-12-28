@@ -87,6 +87,10 @@ pub struct Avm1<'gc> {
     /// The list of all movie clips in execution order.
     clip_exec_list: Option<MovieClip<'gc>>,
 
+    /// OpenHero: an object was queued for removal since the last frame, so
+    /// the next frame has to look for it.
+    pending_removals: bool,
+
     /// If getBounds / getRect is called on a MovieClip with invalid bounds and the
     /// target space is identical to the origin space, but the target is not the
     /// MovieClip itself, the call can return either the default invalid rectangle
@@ -126,6 +130,7 @@ impl<'gc> Avm1<'gc> {
             max_recursion_depth: 255,
             has_mouse_listener: false,
             clip_exec_list: None,
+            pending_removals: false,
 
             use_new_invalid_bounds_value: false,
             lazy_initialized_prototypes: Vec::new(),
@@ -465,6 +470,12 @@ impl<'gc> Avm1<'gc> {
     /// Remove all display objects pending removal
     /// See [`find_display_objects_pending_removal`] for details
     fn remove_pending(context: &mut UpdateContext<'gc>) {
+        // Most frames have nothing to remove, and the search visits every
+        // object of the stage.
+        if !std::mem::take(&mut context.avm1.pending_removals) {
+            return;
+        }
+
         // Storage for objects to remove
         // Have to do this in two passes to avoid borrow-mut while already borrowed
         let mut out = Vec::new();
@@ -534,6 +545,11 @@ impl<'gc> Avm1<'gc> {
 
         // Looks like the stack is cleared between frames.
         context.avm1.clear();
+    }
+
+    /// Notes that an object was queued for removal.
+    pub fn note_pending_removal(&mut self) {
+        self.pending_removals = true;
     }
 
     /// Adds a movie clip to the execution list.

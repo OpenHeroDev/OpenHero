@@ -135,6 +135,12 @@ pub fn run_inner_goto_frame<'gc>(
     }
 
     let stage = context.stage;
+    // OpenHero: ActionScript 2 has no construction phase and no frame scripts
+    // of this kind, so the walks below would visit every object of the stage
+    // for nothing, once for each goto. `run_all_phases_avm2` leaves the same way.
+    if !stage.movie().is_action_script_3() && !initial_clip.movie().is_action_script_3() {
+        return;
+    }
     let old_phase = *context.frame_phase;
 
     // When performing goto, frame scripts behave the same as when entering a new frame

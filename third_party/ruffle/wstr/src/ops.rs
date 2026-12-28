@@ -118,9 +118,13 @@ pub fn str_eq(left: &WStr, right: &WStr) -> bool {
 }
 
 pub fn str_eq_ignore_case(left: &WStr, right: &WStr) -> bool {
-    let left = left.iter().map(utils::swf_to_lowercase);
-    let right = right.iter().map(utils::swf_to_lowercase);
-    left.eq(right)
+    // OpenHero: each unit maps to one unit, so strings of different lengths
+    // never match, and equal units need no look into the case table.
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|(l, r)| l == r || utils::swf_to_lowercase(l) == utils::swf_to_lowercase(r))
 }
 
 pub fn str_cmp(left: &WStr, right: &WStr) -> core::cmp::Ordering {
