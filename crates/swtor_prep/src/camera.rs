@@ -398,6 +398,113 @@ pub fn placed_camera(
     placed_from_pose(id, &camera_pose(origin, mark, conventions))
 }
 
+/// What a camera has in focus, in the stage's units of ten metres.
+///
+/// Everything at `depth` is sharp. The blur grows evenly in front of it and
+/// beyond it, and it is strongest `near` in front and `far` beyond.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Focus {
+    /// How far in front of `depth` the blur reaches its strongest.
+    pub near: f32,
+    /// How far beyond `depth` the blur reaches its strongest.
+    pub far: f32,
+    /// The distance along the view that is sharp.
+    pub depth: f32,
+    /// The strongest blur, from [`Focus::BLUR_MIN`] to [`Focus::BLUR_MAX`].
+    pub blur: f32,
+}
+
+impl Focus {
+    pub const BLUR_MIN: f32 = 0.1;
+    pub const BLUR_MAX: f32 = 0.935;
+
+    /// The four values, kept within the limits the game keeps them in.
+    pub fn new(near: f32, far: f32, depth: f32, blur: f32) -> Focus {
+        Focus {
+            near: near.max(0.0),
+            far: far.max(0.0),
+            depth: if depth.is_finite() { depth } else { 0.0 },
+            blur: if blur.is_finite() {
+                blur.clamp(Focus::BLUR_MIN, Focus::BLUR_MAX)
+            } else {
+                Focus::BLUR_MIN
+            },
+        }
+    }
+
+    /// The focus a stage's camera mark holds, and the seconds it takes to
+    /// get there.
+    pub fn of_mark(mark: &fmt_swtor::stg::DepthOfField) -> (Focus, f32) {
+        let focus = Focus::new(mark.near, mark.far, mark.focus, mark.blur);
+        (focus, mark.seconds.max(0.0))
+    }
+
+    /// How blurred something `distance` along the view is: 0 for sharp, up
+    /// to `blur`. The renderer's shader does the same sum for each pixel.
+    pub fn amount(&self, distance: f32) -> f32 {
+        let past = distance - self.depth;
+        let share = |by: f32, range: f32| (by / range.max(1e-5)).clamp(0.0, 1.0);
+        (share(past, self.far) + share(-past, self.near)) * self.blur
+    }
+
+    fn toward(self, to: Focus, share: f32) -> Focus {
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        Focus {
+            near: mix(self.near, to.near),
+            far: mix(self.far, to.far),
+            depth: mix(self.depth, to.depth),
+            blur: mix(self.blur, to.blur),
+        }
+    }
+}
+
+/// A focus on its way to another one, at an even pace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocusPull {
+    now: Focus,
+    to: Focus,
+    /// Seconds left until `now` is `to`.
+    left: f32,
+}
+
+impl FocusPull {
+    /// A focus that stands still.
+    pub fn at(focus: Focus) -> FocusPull {
+        FocusPull {
+            now: focus,
+            to: focus,
+            left: 0.0,
+        }
+    }
+
+    /// Moves on to `to` from wherever the focus is now, over `seconds`. With
+    /// no time it is there at once.
+    pub fn pull(&mut self, to: Focus, seconds: f32) {
+        self.to = to;
+        self.left = seconds.max(0.0);
+        if self.left <= 0.0 {
+            self.now = to;
+        }
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        if self.left <= 0.0 || dt <= 0.0 {
+            return;
+        }
+        if dt >= self.left {
+            self.now = self.to;
+            self.left = 0.0;
+        } else {
+            self.now = self.now.toward(self.to, dt / self.left);
+            self.left -= dt;
+        }
+    }
+
+    pub fn now(&self) -> Focus {
+        self.now
+    }
+}
+
 /// How a pan moves from one mark to the next over its time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Easing {
@@ -543,6 +650,46 @@ mod tests {
             fov: FovAxis::Vertical,
             actor_forward: V3::Y,
         }
+    }
+
+    #[test]
+    fn the_blur_grows_on_both_sides_of_the_focus() {
+        let f = Focus::new(0.1, 1.0, 0.5, 0.4);
+        assert_eq!(f.amount(0.5), 0.0);
+        assert!(close(f.amount(1.0), 0.2, EPS));
+        assert!(close(f.amount(9.0), 0.4, EPS));
+        assert!(close(f.amount(0.45), 0.2, 1e-3));
+        assert!(close(f.amount(0.0), 0.4, EPS));
+        // A range of nothing blurs that side fully at once.
+        let hard = Focus::new(0.0, 1.0, 0.5, 0.4);
+        assert!(close(hard.amount(0.49), 0.4, EPS));
+        assert_eq!(hard.amount(0.5), 0.0);
+        // The game's limits.
+        let odd = Focus::new(-1.0, f32::NAN, f32::NAN, 1.0);
+        assert_eq!((odd.near, odd.far, odd.depth), (0.0, 0.0, 0.0));
+        assert_eq!(odd.blur, Focus::BLUR_MAX);
+        assert_eq!(Focus::new(0.1, 1.0, 0.5, 0.0).blur, Focus::BLUR_MIN);
+    }
+
+    #[test]
+    fn a_focus_pull_moves_evenly_and_starts_again_from_where_it_is() {
+        let a = Focus::new(0.1, 1.0, 1.0, 0.5);
+        let b = Focus::new(0.3, 3.0, 3.0, 0.5);
+        let mut pull = FocusPull::at(a);
+        pull.pull(b, 2.0);
+        assert_eq!(pull.now(), a);
+        pull.step(0.5);
+        assert!(close(pull.now().depth, 1.5, EPS));
+        pull.step(0.5);
+        assert!(close(pull.now().depth, 2.0, EPS));
+        assert!(close(pull.now().far, 2.0, EPS));
+        pull.pull(a, 1.0);
+        pull.step(0.5);
+        assert!(close(pull.now().depth, 1.5, EPS));
+        pull.step(5.0);
+        assert_eq!(pull.now(), a);
+        pull.pull(b, 0.0);
+        assert_eq!(pull.now(), b);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Applies the Graphics page's renderer settings every frame: bloom, gamma,
-//! the colour-blind filter, ambient occlusion, anti-aliasing, the upscaler, the texture
-//! anisotropy cap, the prop view distance, and turning every shadow off.
+//! the colour-blind filter, ambient occlusion, depth of field, anti-aliasing,
+//! the upscaler, the texture anisotropy cap, the prop view distance, and
+//! turning every shadow off.
 //!
 //! The shadow map size, cascades and distance are applied by
 //! `scene_setup::sync_shadow_settings`, grass by `grass::stream`, and the
@@ -18,6 +19,7 @@ use viewer::MainCamera;
 use viewer::colorcube::{ColorblindMode, ColorblindSettings};
 use viewer::fsr::Fsr1Upscale;
 use viewer::swtor_bloom::PostProcessSettings;
+use viewer::swtor_dof::SwtorDepthOfField;
 use viewer::swtor_ssao::SwtorSsao;
 
 use crate::Game;
@@ -367,6 +369,62 @@ pub(crate) fn sync_graphics(
     }
 }
 
+/// Gives the main camera the depth of field of the screen that films now:
+/// the character creator, character select or a conversation. The player's own
+/// camera has none. `scene_setup::sync_shadow_settings` keeps the depth
+/// prepass on for it.
+pub(crate) fn sync_depth_of_field(
+    mut commands: Commands,
+    game: Res<Game>,
+    mut cameras: Query<(Entity, Option<&mut SwtorDepthOfField>), With<MainCamera>>,
+) {
+    let wanted = game
+        .menu
+        .gameplay
+        .graphics
+        .conversation_depth_of_field
+        .then(|| filmed_focus(&game))
+        .flatten()
+        .map(SwtorDepthOfField);
+    for (camera, current) in &mut cameras {
+        match (wanted, current) {
+            (Some(wanted), Some(mut current)) => {
+                current.set_if_neq(wanted);
+            }
+            (Some(wanted), None) => {
+                commands.entity(camera).insert(wanted);
+            }
+            (None, Some(_)) => {
+                commands.entity(camera).remove::<SwtorDepthOfField>();
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// What the screen that films now has in focus.
+fn filmed_focus(game: &Game) -> Option<swtor_prep::camera::Focus> {
+    #[cfg(feature = "flash_hud")]
+    {
+        if crate::ccs::active() {
+            return crate::ccs::focus();
+        }
+        if let Some(focus) = crate::charselect::focus() {
+            return Some(focus);
+        }
+    }
+    conversation_focus(game.talk.as_ref()?.director.as_ref()?)
+}
+
+/// What a conversation has in focus. Until it has a shot, the player's own
+/// camera films.
+fn conversation_focus(
+    director: &swtor_world::cutscene::Director,
+) -> Option<swtor_prep::camera::Focus> {
+    director.shot?;
+    director.focus.map(|focus| focus.now())
+}
+
 /// Marks a light whose shadow map [`force_shadows_off`] turned off, so it
 /// can be turned back on when shadows return.
 #[derive(Component)]
@@ -423,6 +481,46 @@ pub(crate) fn force_shadows_off(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use swtor_prep::camera::{Focus, FocusPull};
+    use swtor_world::cutscene::{ActorPose, CameraShot, Director};
+
+    #[test]
+    fn a_conversation_has_depth_of_field_once_it_films() {
+        let pose = ActorPose {
+            position: [0.0; 3],
+            facing: [0.0, 0.0, 1.0],
+        };
+        let mut director = Director::new(Default::default(), vec![], pose, pose, None);
+        let focus = Focus::new(0.1, 1.0, 0.2, 0.5);
+        director.focus = Some(FocusPull::at(focus));
+        assert_eq!(conversation_focus(&director), None);
+        director.shot = Some(CameraShot {
+            eye: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+            fov_degrees: 25.0,
+        });
+        assert_eq!(conversation_focus(&director), Some(focus));
+        director.focus = None;
+        assert_eq!(conversation_focus(&director), None);
+    }
+
+    #[test]
+    fn turning_the_option_off_takes_depth_of_field_off_the_camera() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let mut game = crate::config::new_game(false);
+        assert!(game.menu.gameplay.graphics.conversation_depth_of_field);
+        game.menu.gameplay.graphics.conversation_depth_of_field = false;
+        app.insert_resource(game);
+        app.add_systems(Update, sync_depth_of_field);
+        let focus = Focus::new(0.1, 1.0, 0.2, 0.5);
+        let camera = app
+            .world_mut()
+            .spawn((MainCamera, SwtorDepthOfField(focus)))
+            .id();
+        app.update();
+        assert!(app.world().get::<SwtorDepthOfField>(camera).is_none());
+    }
 
     #[test]
     fn refreshing_materials_sends_a_modified_event_for_each() {

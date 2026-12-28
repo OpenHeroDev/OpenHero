@@ -155,7 +155,14 @@ pub(crate) fn sync_shadow_settings(
     mut last_cascades: Local<Option<(u32, usize, usize)>>,
     added_lights: Query<(), Added<DirectionalLight>>,
     mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
-    main_cam: Query<(Entity, Has<bevy::core_pipeline::prepass::DepthPrepass>), With<MainCamera>>,
+    main_cam: Query<
+        (
+            Entity,
+            Has<bevy::core_pipeline::prepass::DepthPrepass>,
+            Has<viewer::swtor_dof::SwtorDepthOfField>,
+        ),
+        With<MainCamera>,
+    >,
 ) {
     let spec = game.menu.gameplay.shadow_quality_spec();
     let tier = game.menu.gameplay.shadow_quality.min(2) as u32;
@@ -194,11 +201,13 @@ pub(crate) fn sync_shadow_settings(
     let force_disable_prepass = *FORCE_DISABLE_PREPASS
         .get_or_init(|| std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0"));
     // DLSS and ambient occlusion read the depth prepass, so it stays on while
-    // either runs, even at the lowest shadow quality.
+    // either runs, even at the lowest shadow quality. Depth of field needs it
+    // only while a conversation or a character screen is filmed.
     let need_prepass = (!force_disable_prepass && tier >= 1)
         || crate::graphics::dlss_active(graphics)
         || graphics.ambient_occlusion_active();
-    for (cam_ent, has_prepass) in &main_cam {
+    for (cam_ent, has_prepass, has_focus) in &main_cam {
+        let need_prepass = need_prepass || has_focus;
         if need_prepass && !has_prepass {
             commands
                 .entity(cam_ent)
@@ -815,8 +824,6 @@ pub(crate) fn light_focus(
         player_pos
     };
     focus.0 = active_pos.map(|pos| (pos, in_cutscene));
-
-    // Drive SWTOR conversation Depth-of-Field from active camera focus state
 }
 
 /// Scrolls `uv_transform` on active, un-upgraded `AnimatedUV`
@@ -1348,6 +1355,38 @@ mod tests {
         let low = directional_shadow_cascades_for(140.0, 3);
         assert_eq!(low.bounds.len(), 3);
         assert!((low.overlap_proportion - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn depth_of_field_keeps_the_depth_prepass_on_at_the_lowest_quality() {
+        use bevy::core_pipeline::prepass::DepthPrepass;
+        use viewer::swtor_dof::SwtorDepthOfField;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let mut game = crate::config::new_game(false);
+        game.menu.gameplay.set_shadow_quality(0); // Low
+        game.menu.gameplay.graphics.ambient_occlusion = false;
+        game.menu.gameplay.graphics.upscaler = 0;
+        app.insert_resource(game);
+        app.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
+        app.insert_resource(viewer_lighting::LampShadowLimit(None));
+        app.add_systems(Update, sync_shadow_settings);
+        let camera = app.world_mut().spawn(MainCamera).id();
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(camera).is_none());
+
+        let focus = swtor_prep::camera::Focus::new(0.1, 1.0, 0.2, 0.5);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(SwtorDepthOfField(focus));
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(camera).is_some());
+
+        app.world_mut()
+            .entity_mut(camera)
+            .remove::<SwtorDepthOfField>();
+        app.update();
+        assert!(app.world().get::<DepthPrepass>(camera).is_none());
     }
 
     #[test]

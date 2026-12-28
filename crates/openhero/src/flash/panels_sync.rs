@@ -329,6 +329,7 @@ pub(super) fn build_graphics(
         minspec_shaders: gr.minspec_shaders,
         npc_cloth_simulation: gr.npc_cloth_simulation,
         conversation_cloth_simulation: gr.conversation_cloth_simulation,
+        conversation_depth_of_field: gr.conversation_depth_of_field,
         colorblind: gr.colorblind_name().to_string(),
         upscaler: gr.upscaler_name().to_string(),
         upscale_quality: gr.upscale_quality_name().to_string(),

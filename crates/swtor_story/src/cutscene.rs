@@ -16,6 +16,7 @@ use fmt_swtor::cnv::{
 use fmt_swtor::math::{Quat, V3};
 use fmt_swtor::stg;
 
+pub use swtor_prep::camera::{Focus, FocusPull};
 use swtor_world::catalog::PrototypeCatalog;
 use swtor_world::spawners::{GR2_TO_METRES, placement_turn, turn_product, world_transform};
 
@@ -371,6 +372,12 @@ impl WorldStage {
             rotation,
             fov_degrees,
         })
+    }
+
+    /// What a camera mark has in focus, and the seconds it takes to get there.
+    pub fn camera_focus(&self, mark_name: &str) -> Option<(Focus, f32)> {
+        let mark = self.stage.camera(mark_name)?;
+        mark.depth_of_field.as_ref().map(Focus::of_mark)
     }
 }
 
@@ -1535,6 +1542,14 @@ pub struct PersonalHolocall {
     pub caller_scale: f32,
 }
 
+/// A personal holocom stage's camera for a line.
+struct HolocallShot {
+    shot: CameraShot,
+    /// Its depth of field, and the seconds it takes to get there.
+    focus: Option<(Focus, f32)>,
+    label: String,
+}
+
 /// The effect conversations play on someone holding a lit holocom (Derrin
 /// Weller taking Benor Unaw's call in the Knight intro).
 pub const HOLOCOM_IN_HAND: &str = "abilities/all/all_holocom_loop_small";
@@ -1609,6 +1624,11 @@ pub struct Director {
     pub npc_pose: ActorPose,
     pub shot: Option<CameraShot>,
     camera_pan: Option<CameraPan>,
+    /// The depth of field. The first stage camera turns it on, and every
+    /// later one changes it. An `auto.` shot has none of its own and leaves
+    /// it as it is, because the game's scripts change it for a stage's camera
+    /// alone. It ends with the conversation.
+    pub focus: Option<FocusPull>,
     pub fade: FadeState,
     /// `Enable Continuous Cameras`: a camera move carries on across a node
     /// change instead of snapping to its end.
@@ -1920,6 +1940,7 @@ impl Director {
             npc_pose,
             shot: None,
             camera_pan: None,
+            focus: None,
             fade: FadeState::default(),
             continuous_cameras: false,
             node_time: 0.0,
@@ -2035,7 +2056,7 @@ impl Director {
     /// The personal holocom stage's shot for the active line: over the
     /// player's shoulder at the caller's hologram (`CAM1`) while the caller
     /// speaks, over the hologram at the player (`CAM2`) while they answer.
-    fn holocall_shot(&self, player: bool) -> Option<(CameraShot, String)> {
+    fn holocall_shot(&self, player: bool) -> Option<HolocallShot> {
         let h = self.holocall.as_ref()?;
         let stage = self.stage(&h.stage)?;
         // The stage's camera whose subject (the first mark it frames) is the
@@ -2063,8 +2084,23 @@ impl Director {
             })
             .map(|m| m.name.clone())
             .unwrap_or_else(|| "CAM1".to_string());
-        let shot = stage.camera_shot(&cam)?;
-        Some((shot, format!("{}:{cam}", h.stage)))
+        Some(HolocallShot {
+            shot: stage.camera_shot(&cam)?,
+            focus: stage.camera_focus(&cam),
+            label: format!("{}:{cam}", h.stage),
+        })
+    }
+
+    /// Takes over a stage camera's depth of field. The first one of the
+    /// conversation is there at once.
+    fn focus_on(&mut self, wanted: Option<(Focus, f32)>) {
+        let Some((to, seconds)) = wanted else {
+            return;
+        };
+        match self.focus.as_mut() {
+            Some(focus) => focus.pull(to, seconds),
+            None => self.focus = Some(FocusPull::at(to)),
+        }
     }
 
     /// Starts a conversation node's timeline, applies its stage-group actor
@@ -2298,9 +2334,11 @@ impl Director {
 
         // A personal holocom call is filmed with its own stage's cameras.
         if node.line.is_some()
-            && let Some((shot, label)) = self.holocall_shot(self.speaker_is_player)
+            && let Some(HolocallShot { shot, focus, label }) =
+                self.holocall_shot(self.speaker_is_player)
         {
             self.shot = Some(shot);
+            self.focus_on(focus);
             events.push(CutsceneEvent::Camera { shot, label });
         }
         // A call that opens on the player's reply (Orgus Din's Enemy Force
@@ -2309,9 +2347,10 @@ impl Director {
         // not the game camera. The caller is shown by the reply's own line.
         if self.shot.is_none()
             && node.line.is_none()
-            && let Some((shot, label)) = self.holocall_shot(true)
+            && let Some(HolocallShot { shot, focus, label }) = self.holocall_shot(true)
         {
             self.shot = Some(shot);
+            self.focus_on(focus);
             events.push(CutsceneEvent::Camera { shot, label });
         }
 
@@ -2359,6 +2398,9 @@ impl Director {
         let dt = dt.max(0.0);
         self.node_time += dt;
         self.fade.step(dt);
+        if let Some(focus) = self.focus.as_mut() {
+            focus.step(dt);
+        }
         if let Some(mut pan) = self.camera_pan {
             pan.elapsed += dt;
             if pan.elapsed >= pan.max_duration() {
@@ -2831,14 +2873,15 @@ impl Director {
                     });
                 }
                 if let Some((stage_name, mark_name)) = action.arg.split_once(':')
-                    && let Some(raw_shot) = self
+                    && let Some((raw_shot, focus)) = self
                         .stage(stage_name)
-                        .and_then(|s| s.camera_shot(mark_name))
+                        .and_then(|s| Some((s.camera_shot(mark_name)?, s.camera_focus(mark_name))))
                 {
                     let shot = apply_overrides(raw_shot);
                     self.active_stage = Some(stage_name.to_string());
                     let from = self.shot.unwrap_or(shot);
                     self.apply_camera_pan(shot, make_pan(from, shot));
+                    self.focus_on(focus);
                     let short = stage_name.rsplit('.').next().unwrap_or(stage_name);
                     return Some(CutsceneEvent::Camera {
                         shot,
@@ -3309,6 +3352,7 @@ mod tests {
             angles,
             angle_shape: angles.map(|_| Shape::Vector),
             field_of_view: fov,
+            depth_of_field: None,
             shot_type: None,
             frames: vec![],
             frames_refs: vec![],
@@ -4045,6 +4089,147 @@ mod tests {
         dir.advance(1.0);
         let half = dir.shot.unwrap();
         assert!((half.eye[0] - 5.0).abs() < 1e-2, "got {}", half.eye[0]);
+    }
+
+    /// A node that sets one camera at each of the given times.
+    fn filmed(id: i64, cameras: &[(f32, &str)]) -> Node {
+        Node {
+            id,
+            timelines: vec![Timeline {
+                logic: "and".into(),
+                conditions: vec![],
+                keyframes: cameras
+                    .iter()
+                    .map(|(time, arg)| Keyframe {
+                        time: *time,
+                        actions: vec![TimelineAction {
+                            kind: "Set Camera".into(),
+                            arg: (*arg).into(),
+                            actor: ACTOR_SPEAKER,
+                            params: String::new(),
+                            flag: None,
+                        }],
+                    })
+                    .collect(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn director_on(fqn: &str, stage: Stage) -> Director {
+        Director::new(
+            HashMap::from([(
+                fqn.to_string(),
+                WorldStage {
+                    fqn: fqn.into(),
+                    origin: [0.0; 3],
+                    rotation: Quat::IDENTITY,
+                    stage,
+                },
+            )]),
+            vec![],
+            ActorPose {
+                position: [0.0; 3],
+                facing: [0.0, 0.0, 1.0],
+            },
+            ActorPose {
+                position: [0.0, 0.0, 2.0],
+                facing: [0.0, 0.0, -1.0],
+            },
+            None,
+        )
+    }
+
+    #[test]
+    fn a_stage_camera_brings_its_depth_of_field_and_an_auto_shot_keeps_it() {
+        let camera = |name: &str, focus: f32, seconds: f32| {
+            let mut m = mark(name, Kind::Camera, [0.0; 3], Some([0.0; 3]), Some(25.0));
+            m.depth_of_field = Some(stg::DepthOfField {
+                near: 0.1,
+                far: 1.0,
+                focus,
+                blur: 0.5,
+                seconds,
+            });
+            m
+        };
+        let stage = Stage {
+            // The first camera is in focus at once, whatever time it has.
+            marks: vec![camera("CAM1", 0.2, 3.0), camera("CAM2", 0.6, 2.0)],
+            auto_cameras: vec![],
+            numbers: vec![],
+        };
+        let mut dir = director_on("stg.focus", stage);
+        assert!(dir.focus.is_none(), "no camera, no depth of field");
+        let node = filmed(
+            1,
+            &[
+                (0.0, "stg.focus:CAM1"),
+                (1.0, "auto.CLOSE_UP"),
+                (2.0, "stg.focus:CAM2"),
+            ],
+        );
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        let depth = |dir: &Director| dir.focus.expect("a focus").now().depth;
+        assert_eq!(depth(&dir), 0.2);
+        dir.advance(1.0);
+        assert_eq!(depth(&dir), 0.2, "the auto shot leaves it alone");
+        dir.advance(1.0);
+        assert_eq!(depth(&dir), 0.2, "the change starts here");
+        dir.advance(1.0);
+        assert!((depth(&dir) - 0.4).abs() < 1e-5);
+        dir.advance(1.0);
+        assert_eq!(depth(&dir), 0.6);
+    }
+
+    /// Two real stages: a conversation's cameras reach the director, and the
+    /// character creator's cameras have their character in focus.
+    #[test]
+    fn real_stage_cameras_focus_on_their_actors() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        let intro =
+            "stg.location.all.single_player.player_ships.ship_tour.republic.ship_droid_intro";
+        let (_, stage) = catalog
+            .stage(&install, intro)
+            .expect("the ship droid's stage");
+        let mut dir = director_on(intro, stage);
+        let (close, far) = (format!("{intro}:CAM3"), format!("{intro}:CAM10"));
+        let node = filmed(1, &[(0.0, close.as_str()), (1.0, far.as_str())]);
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        assert_eq!(
+            dir.focus.expect("a focus").now(),
+            Focus::new(0.5, 0.5, 0.11, 0.75)
+        );
+        dir.advance(1.0);
+        assert_eq!(
+            dir.focus.expect("a focus").now(),
+            Focus::new(2.6, 5.0, 2.25, 0.5)
+        );
+
+        let (_, creator) = catalog
+            .stage(&install, "stg.charselect.create_grey_backdrop_republic")
+            .expect("the character creator's stage");
+        let creator = director_on("stg.creator", creator);
+        let creator = creator.stage("stg.creator").expect("the stage");
+        let stand = creator.actor_pose("NPC3").expect("the character's mark");
+        for camera in ["CAM1", "CAM2", "CAM3", "CAM4", "CAM5"] {
+            let eye = creator.camera_shot(camera).expect(camera).eye;
+            let (focus, _) = creator.camera_focus(camera).expect(camera);
+            let level = (eye[0] - stand.position[0]).hypot(eye[2] - stand.position[2]) / 10.0;
+            assert!(
+                (focus.depth - level).abs() < 0.06,
+                "{camera} focuses at {} with the character at {level}",
+                focus.depth
+            );
+            // The character stays clear and the room behind them does not.
+            assert!(focus.amount(level) < 0.1, "{camera}");
+            assert!(focus.amount(2.0) >= focus.blur, "{camera}");
+        }
     }
 
     #[test]

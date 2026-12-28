@@ -37,6 +37,7 @@ pub mod skydome;
 pub mod stages;
 pub mod state;
 pub mod swtor_bloom;
+pub mod swtor_dof;
 pub mod swtor_lights;
 pub mod swtor_ssao;
 pub mod talk;

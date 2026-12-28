@@ -62,6 +62,15 @@ pub const MARK_ACTOR: u64 = 0x4000_0001_a3c9_da77;
 pub const MARK_ACTION: u64 = 0x4000_0001_a3c9_da33;
 pub const CAM_PRIMARY: u64 = 0x4000_0001_be54_e5a1;
 pub const CAM_SECONDARY: u64 = 0x4000_0001_be54_e5a2;
+/// A camera's depth of field: how far in front of the focus and how far beyond
+/// it the blur reaches its strongest, the distance in focus, the strongest
+/// blur, and the seconds the change takes. The game's stage script reads these
+/// fields under those names and hands them on in this order.
+pub const CAM_FOCUS_NEAR: u64 = 0x4000_0001_be54_e5a3;
+pub const CAM_FOCUS_FAR: u64 = 0x4000_0001_be54_e5a4;
+pub const CAM_FOCUS_DEPTH: u64 = 0x4000_0001_be54_e5a5;
+pub const CAM_FOCUS_BLUR: u64 = 0x4000_0005_1d46_49be;
+pub const CAM_FOCUS_SECONDS: u64 = 0x4000_0005_1d46_49bf;
 pub const CAM_FOV: u64 = 0x4000_0001_be54_e5a6;
 pub const CAM_SHOT_TYPE: u64 = 0x4000_0001_c44a_c696;
 pub const AUTO_SUBJECT: u64 = 0x4000_0001_bc16_dc6e;
@@ -79,6 +88,22 @@ pub struct AutoCamera {
     pub other: String,
     pub mirrored: bool,
     pub template: String,
+}
+
+/// A camera mark's depth of field as stored, in the stage's units of ten
+/// metres. A record leaves out the values that are 0.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DepthOfField {
+    /// How far in front of the focus the blur reaches its strongest.
+    pub near: f32,
+    /// How far beyond the focus the blur reaches its strongest.
+    pub far: f32,
+    /// The distance from the camera that is sharp.
+    pub focus: f32,
+    /// The strongest blur.
+    pub blur: f32,
+    /// How long the focus takes to get here from the last camera's.
+    pub seconds: f32,
 }
 
 /// What a mark is for.
@@ -122,6 +147,8 @@ pub struct Mark {
     pub angle_shape: Option<Shape>,
     /// A camera's field of view in degrees, when one is stored.
     pub field_of_view: Option<f32>,
+    /// A camera's depth of field, when it holds any of its values.
+    pub depth_of_field: Option<DepthOfField>,
     /// A camera's shot type (`CUSTOM`, `TWO_SHOT`, `OVER_THE_SHOULDER`, ...).
     pub shot_type: Option<String>,
     /// The marks this one frames, by name, as the record names them.
@@ -429,6 +456,7 @@ fn mark_from(fields: &[Field], hint: Option<String>) -> Option<Mark> {
         angles,
         angle_shape,
         field_of_view,
+        depth_of_field: depth_of_field(fields),
         shot_type,
         frames,
         frames_refs: refs,
@@ -436,6 +464,28 @@ fn mark_from(fields: &[Field], hint: Option<String>) -> Option<Mark> {
         actor_scale,
         actor_action,
     })
+}
+
+/// A camera mark's depth of field, when one of its fields is stored.
+fn depth_of_field(fields: &[Field]) -> Option<DepthOfField> {
+    let mut out = DepthOfField::default();
+    let mut found = false;
+    for field in fields {
+        let Value::Float(value) = field.value else {
+            continue;
+        };
+        let slot = match field.id {
+            CAM_FOCUS_NEAR => &mut out.near,
+            CAM_FOCUS_FAR => &mut out.far,
+            CAM_FOCUS_DEPTH => &mut out.focus,
+            CAM_FOCUS_BLUR => &mut out.blur,
+            CAM_FOCUS_SECONDS => &mut out.seconds,
+            _ => continue,
+        };
+        *slot = value;
+        found = true;
+    }
+    found.then_some(out)
 }
 
 /// The scale in an actor mark's stand-in spec (`"bfa,0.1,npp.npc.default.bfa"`
@@ -929,6 +979,43 @@ mod tests {
 
         let cam = stage.camera("CAM6").expect("camera mark");
         assert_eq!(cam.field_of_view, Some(14.8));
+        // The far range alone is stored, so the other values are 0.
+        let dof = cam.depth_of_field.expect("depth of field");
+        assert_eq!((dof.far, dof.focus, dof.seconds), (50.0, 0.0, 0.0));
+        assert_eq!(npc.depth_of_field, None);
+    }
+
+    #[test]
+    fn a_cameras_depth_of_field_is_read_by_field_id() {
+        let camera = Value::Object(vec![
+            f(MARK_POSITION, Value::Vec3([0.0, 0.2, 2.0])),
+            f(MARK_NAME, Value::Str("CAM1".into())),
+            f(CAM_FOCUS_NEAR, Value::Float(0.1)),
+            f(CAM_FOCUS_FAR, Value::Float(0.9)),
+            f(CAM_FOCUS_DEPTH, Value::Float(0.15)),
+            f(CAM_FOV, Value::Float(25.0)),
+            f(CAM_FOCUS_BLUR, Value::Float(0.5)),
+            f(CAM_FOCUS_SECONDS, Value::Float(0.8)),
+        ]);
+        let stage = read(&Fields {
+            header_ids: vec![],
+            class: 12,
+            fields: vec![f(
+                CAMERAS_MAP,
+                Value::Map(vec![(Value::Str("CAM1".into()), camera)]),
+            )],
+        });
+        let mark = stage.camera("CAM1").expect("camera mark");
+        assert_eq!(
+            mark.depth_of_field,
+            Some(DepthOfField {
+                near: 0.1,
+                far: 0.9,
+                focus: 0.15,
+                blur: 0.5,
+                seconds: 0.8,
+            })
+        );
     }
 
     #[test]

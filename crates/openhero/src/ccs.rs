@@ -34,6 +34,7 @@ use swtor_world::creator::{PARTS, Part, SPECIES, View};
 use swtor_world::pcs::{Draft, Sliders};
 
 use crate::{Game, creator};
+use swtor_prep::camera::{Focus, FocusPull};
 use swtor_world::cutscene::{ActorPose, CameraShot, WorldStage};
 
 /// The creator's four steps (`CharacterCreateDataProvider.CCSSTATE_*`).
@@ -2198,6 +2199,9 @@ struct PageShot {
     stand: Option<Vec3>,
     move_time: f32,
     fov_time: f32,
+    /// What the camera has in focus. The game turns depth of field on from
+    /// the Origin page and leaves it off on the two pages before.
+    focus: Option<Focus>,
 }
 
 /// The camera mark for a page: the faction page's own, Origin's CAM1 on the
@@ -2250,12 +2254,17 @@ fn page_shot(p: &Picks, zoomed: bool) -> Option<PageShot> {
         .then(|| pose.map(|a| a.facing))
         .flatten();
     let stand = pose.map(|a| Vec3::from(a.position));
+    let focus = (p.step as u32 >= CcsStep::Origin as u32)
+        .then(|| stage.camera_focus(camera))
+        .flatten()
+        .map(|(focus, _)| focus);
     Some(PageShot {
         shot,
         facing,
         stand,
         move_time,
         fov_time: 1.325,
+        focus,
     })
 }
 
@@ -2286,6 +2295,28 @@ fn facing_angle(dir: [f32; 3]) -> f32 {
     dir[0].atan2(-dir[2])
 }
 
+/// The creator's depth of field, as [`film`] last left it.
+static FOCUS: Mutex<Option<FocusPull>> = Mutex::new(None);
+
+/// What the creator's camera has in focus, or nothing on the pages without
+/// depth of field and while the creator is closed.
+pub(crate) fn focus() -> Option<Focus> {
+    if !active() {
+        return None;
+    }
+    FOCUS.lock().ok()?.as_ref().map(FocusPull::now)
+}
+
+/// Turns the creator's depth of field to a page's. It moves there with the
+/// camera, and it is there at once when it was off.
+fn refocus(now: &mut Option<FocusPull>, to: Option<Focus>, seconds: f32) {
+    if let (Some(pull), Some(to)) = (now.as_mut(), to) {
+        pull.pull(to, seconds);
+        return;
+    }
+    *now = to.map(FocusPull::at);
+}
+
 /// Films the creator from SWTOR's stage marks: a glide to each page's (and
 /// each gender's and zoom's) camera, with its depth of field, the character
 /// on the mark's facing and turned by the rotate buttons.
@@ -2307,6 +2338,14 @@ pub(crate) fn film(
     if new_session(&mut seen) {
         (*glide, *aimed, *logged_facing) = (None, None, None);
         *turned = 0.0;
+        if let Ok(mut focus) = FOCUS.lock() {
+            *focus = None;
+        }
+    }
+    if let Ok(mut focus) = FOCUS.lock()
+        && let Some(pull) = focus.as_mut()
+    {
+        pull.step(time.delta_secs());
     }
     *turned = ease_turn(*turned, TURN.load_f32(), time.delta_secs());
     let p = picks();
@@ -2317,6 +2356,9 @@ pub(crate) fn film(
         && let Some(target) = page_shot(&p, view)
     {
         *aimed = Some(key);
+        if let Ok(mut focus) = FOCUS.lock() {
+            refocus(&mut focus, target.focus, target.move_time);
+        }
         let from = glide.map_or(target.shot, |g| g.at(now));
         *glide = Some(Glide {
             from,
@@ -2517,6 +2559,26 @@ pub(crate) fn script(
 mod tests {
     use super::*;
     use swtor_world::creator::BODY_TYPES;
+
+    #[test]
+    fn the_creators_focus_moves_between_pages_and_turns_off() {
+        let (origin, face) = (
+            Focus::new(0.02, 0.2, 0.2, 0.25),
+            Focus::new(0.02, 0.2, 0.1, 0.35),
+        );
+        let mut focus = None;
+        refocus(&mut focus, None, 1.0);
+        assert!(focus.is_none(), "the first pages have none");
+        refocus(&mut focus, Some(origin), 1.0);
+        assert_eq!(focus.expect("on").now(), origin, "there at once");
+        refocus(&mut focus, Some(face), 1.0);
+        let pull = focus.as_mut().expect("on");
+        assert_eq!(pull.now(), origin);
+        pull.step(0.5);
+        assert!((pull.now().depth - 0.15).abs() < 1e-5);
+        refocus(&mut focus, None, 1.0);
+        assert!(focus.is_none(), "back on the first pages");
+    }
 
     #[test]
     fn a_dragged_character_never_turns_back() {

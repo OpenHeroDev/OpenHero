@@ -558,6 +558,7 @@ fn main() {
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
     .add_plugins(viewer::fsr::Fsr1Plugin)
     .add_plugins(viewer::swtor_ssao::SwtorSsaoPlugin)
+    .add_plugins(viewer::swtor_dof::SwtorDofPlugin)
     .add_plugins(viewer::colorcube::ColorCubePlugin)
     .add_plugins(viewer::uber::UberPlugin)
     .add_plugins(viewer::eye::EyePlugin)
@@ -827,6 +828,7 @@ fn main() {
         grass::hide_faded.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     )
     .add_systems(Update, sync.in_set(Stage::World))
+    .add_systems(Update, graphics::sync_depth_of_field.after(sync))
     .add_systems(
         Update,
         (

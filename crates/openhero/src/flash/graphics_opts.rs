@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 32] = [
+const IDS: [&str; 33] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -46,6 +46,7 @@ const IDS: [&str; 32] = [
     "openhero_minspec_shaders",
     "openhero_npc_cloth_simulation",
     "openhero_conversation_cloth_simulation",
+    "openhero_conversation_depth_of_field",
 ];
 
 pub(super) fn is_graphics_option(id: &str) -> bool {
@@ -139,6 +140,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             | "openhero_upscale_sharpness"
             | "openhero_npc_cloth_simulation"
             | "openhero_conversation_cloth_simulation"
+            | "openhero_conversation_depth_of_field"
     );
     let g = &mut gp.graphics;
     match id {
@@ -249,6 +251,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         "openhero_minspec_shaders" => g.minspec_shaders = truthy(val),
         "openhero_npc_cloth_simulation" => g.npc_cloth_simulation = truthy(val),
         "openhero_conversation_cloth_simulation" => g.conversation_cloth_simulation = truthy(val),
+        "openhero_conversation_depth_of_field" => g.conversation_depth_of_field = truthy(val),
         _ => {}
     }
     if preset_owned && *gp != original {
@@ -319,6 +322,8 @@ mod tests {
         apply_play(&mut gp, "openhero_conversation_cloth_simulation", "false");
         assert!(!gp.graphics.npc_cloth_simulation);
         assert!(!gp.graphics.conversation_cloth_simulation);
+        apply_play(&mut gp, "openhero_conversation_depth_of_field", "false");
+        assert!(!gp.graphics.conversation_depth_of_field);
         assert_eq!(gp.graphics.preset_name(), "High");
         apply_play(&mut gp, "openhero_ambient_occlusion", "false");
         assert!(!gp.graphics.ambient_occlusion);

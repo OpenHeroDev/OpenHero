@@ -210,6 +210,7 @@ pub(super) enum BoolId {
     Decapitation,
     AnimatedDeaths,
     AmbientOcclusion,
+    ConversationDepthOfField,
     MinspecShaders,
     ClothPhysics,
     NpcCloth,
@@ -1157,6 +1158,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::Decapitation => gr.decapitation,
         BoolId::AnimatedDeaths => gr.animated_deaths,
         BoolId::AmbientOcclusion => gr.ambient_occlusion,
+        BoolId::ConversationDepthOfField => gr.conversation_depth_of_field,
         BoolId::MinspecShaders => gr.minspec_shaders,
         BoolId::ClothPhysics => gp.cloth_physics,
         BoolId::NpcCloth => gr.npc_cloth_simulation,
@@ -1236,6 +1238,9 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::NpcCloth => s.gameplay.graphics.npc_cloth_simulation = next,
         BoolId::ConversationCloth => {
             s.gameplay.graphics.conversation_cloth_simulation = next;
+        }
+        BoolId::ConversationDepthOfField => {
+            s.gameplay.graphics.conversation_depth_of_field = next;
         }
         BoolId::ShowPerfOverlay => s.gameplay.graphics.show_perf_overlay = next,
         BoolId::CnvSharpen => s.subtitle.conversation_sharpen = next,

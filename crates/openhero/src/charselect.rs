@@ -128,6 +128,12 @@ pub(crate) fn lens() -> f32 {
     }
 }
 
+/// Character select's depth of field. These are the game's own tuning values
+/// for the screen, in units of ten metres.
+pub(crate) fn focus() -> Option<swtor_prep::camera::Focus> {
+    (lens() > 0.0).then(|| swtor_prep::camera::Focus::new(0.2, 2.0, 0.1, 0.35))
+}
+
 /// The room of the spot shown now, for its lighting. The front end's rooms lie
 /// within the bounds of others spread over the whole area, so where the
 /// character stands does not tell it.

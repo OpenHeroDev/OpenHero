@@ -158,6 +158,9 @@ pub struct Graphics {
     pub npc_cloth_simulation: bool,
     /// When true, simulates cloth physics during conversations.
     pub conversation_cloth_simulation: bool,
+    /// When true, conversations and the character screens blur what their
+    /// cameras have out of focus.
+    pub conversation_depth_of_field: bool,
 }
 
 impl Default for Graphics {
@@ -190,6 +193,7 @@ impl Default for Graphics {
             minspec_shaders: false,
             npc_cloth_simulation: true,
             conversation_cloth_simulation: true,
+            conversation_depth_of_field: true,
         }
     }
 }
@@ -419,7 +423,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -447,6 +451,7 @@ impl Graphics {
             u8::from(self.minspec_shaders),
             u8::from(self.npc_cloth_simulation),
             u8::from(self.conversation_cloth_simulation),
+            u8::from(self.conversation_depth_of_field),
         )
     }
 
@@ -554,6 +559,7 @@ impl Graphics {
             "minspec_shaders" => self.minspec_shaders = on,
             "npc_cloth_simulation" => self.npc_cloth_simulation = on,
             "conversation_cloth_simulation" => self.conversation_cloth_simulation = on,
+            "conversation_depth_of_field" => self.conversation_depth_of_field = on,
             _ => return false,
         }
         true
@@ -605,6 +611,7 @@ mod tests {
             minspec_shaders: true,
             npc_cloth_simulation: false,
             conversation_cloth_simulation: false,
+            conversation_depth_of_field: false,
         };
         let mut back = Graphics::default();
         for line in g.to_text().lines() {

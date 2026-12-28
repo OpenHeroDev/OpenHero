@@ -1017,6 +1017,11 @@ fn build_graphics_page(
                     BoolId::AmbientOcclusion,
                     !gr.minspec_shaders,
                 ),
+                (
+                    "Conversation Depth of Field",
+                    BoolId::ConversationDepthOfField,
+                    true,
+                ),
                 ("Simplified Shaders", BoolId::MinspecShaders, true),
             ],
         );

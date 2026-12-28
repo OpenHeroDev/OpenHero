@@ -248,6 +248,7 @@ pub struct GraphicsOptions {
     pub minspec_shaders: bool,
     pub npc_cloth_simulation: bool,
     pub conversation_cloth_simulation: bool,
+    pub conversation_depth_of_field: bool,
     pub colorblind: String,
     /// The upscaler's name, such as "FSR 1.0".
     pub upscaler: String,
@@ -288,6 +289,7 @@ impl Default for GraphicsOptions {
             minspec_shaders: false,
             npc_cloth_simulation: true,
             conversation_cloth_simulation: true,
+            conversation_depth_of_field: true,
             colorblind: "Off".to_string(),
             upscaler: "Off".to_string(),
             upscale_quality: "Quality".to_string(),
@@ -639,6 +641,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "Moves hair and cloth during conversations. It applies only while Hair & Cloth Physics is on.",
             true,
             g.conversation_cloth_simulation,
+        ),
+        record_bool(
+            "openhero_conversation_depth_of_field",
+            "Conversation Depth of Field",
+            "Blurs what the camera has out of focus during conversations, in the character creator and at character select. The quality presets do not change it.",
+            true,
+            g.conversation_depth_of_field,
         ),
         record_enum(
             "openhero_colorblind",
@@ -1479,12 +1488,14 @@ mod tests {
         let mut opts = OpenHeroOptions::default();
         opts.graphics.minspec_shaders = true;
         opts.graphics.conversation_cloth_simulation = false;
+        opts.graphics.conversation_depth_of_field = false;
         let records = graphics_records(&opts);
         for (id, default_val, current) in [
             ("openhero_minspec_shaders", false, true),
             ("openhero_ambient_occlusion", true, true),
             ("openhero_npc_cloth_simulation", true, true),
             ("openhero_conversation_cloth_simulation", true, false),
+            ("openhero_conversation_depth_of_field", true, false),
         ] {
             let record = records
                 .iter()
