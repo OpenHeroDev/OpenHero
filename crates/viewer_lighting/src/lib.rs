@@ -1834,7 +1834,6 @@ pub fn shadow_near_lamps(
         ),
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
-    dir_lights: Query<&DirectionalLight>,
     mut state: Local<LampShadowState>,
 ) {
     let LampShadowState {
@@ -2078,13 +2077,7 @@ pub fn shadow_near_lamps(
         for &(_, _, dist_fade, _, entity) in candidates.iter() {
             active_fades.insert(entity, dist_fade);
         }
-        let dir_shadows_active = dir_lights.iter().any(|l| l.shadow_maps_enabled);
-        let spot_budget = if dir_shadows_active {
-            count.min(2)
-        } else {
-            count.min(3)
-        };
-        if spot_budget > 0 && reach > 0.0 {
+        if count > 0 && reach > 0.0 {
             spot_lamps_scratch.clear();
             for (entity, _, spot, _, _, lamp, src) in &lights {
                 let is_spot = spot.is_some()
@@ -2110,7 +2103,7 @@ pub fn shadow_near_lamps(
             }
             casters.extend(select_spot_shadow_casters(
                 spot_candidates_scratch,
-                spot_budget,
+                count,
                 reach,
             ));
         }
@@ -3997,7 +3990,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_near_lamps_caps_spot_shadows_by_directional_shadow_state() {
+    fn shadow_near_lamps_uses_the_whole_limit_with_and_without_sun_shadows() {
         if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
             return;
         }
@@ -4037,8 +4030,8 @@ mod tests {
             .filter(|&&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
             .count();
         assert_eq!(
-            active_with_sun, 2,
-            "spot shadow budget must cap at 2 while directional sun shadows are enabled"
+            active_with_sun, 4,
+            "a limit of 4 must light 4 shadow-casting spots while the sun casts shadows"
         );
 
         app.world_mut()
@@ -4051,8 +4044,8 @@ mod tests {
             .filter(|&&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
             .count();
         assert_eq!(
-            active_without_sun, 3,
-            "spot shadow budget must cap at 3 inside sealed interiors without sun shadows"
+            active_without_sun, 4,
+            "a limit of 4 must light 4 shadow-casting spots while the sun casts no shadows"
         );
     }
 
