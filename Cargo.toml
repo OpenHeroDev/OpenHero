@@ -2,6 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Ruffle is its own small workspace; see third_party/ruffle/README.md.
+# bevy_pbr is a patched copy of the published crate.
 exclude = ["third_party"]
 
 [workspace.package]
@@ -96,6 +97,11 @@ miniz_oxide = "0.9.1"
 zstd = { version = "0.13", default-features = false }
 # Archives are mapped, not read into memory or extracted.
 memmap2 = "0.9"
+
+# Bevy 0.19.1 never frees the first half of a changed material, so the frame
+# rate falls while the game runs. Bevy 0.20 has the fix; see the folder's README.
+[patch.crates-io]
+bevy_pbr = { path = "third_party/bevy_pbr" }
 
 # Bevy is unusably slow unoptimised; our own crates stay quick to build.
 [profile.dev.package."*"]

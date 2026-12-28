@@ -63,6 +63,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## bevy_pbr (folder `third_party/bevy_pbr`), a part of the Bevy engine
+
+OpenHero carries a copy of the `bevy_pbr` 0.19.1 crate with one fix.
+`third_party/bevy_pbr/README.md` describes the fix. Bevy is available under
+either the MIT licence or the Apache License 2.0, at the user's choice. The
+full texts are in `third_party/bevy_pbr/LICENSE-MIT` and
+`third_party/bevy_pbr/LICENSE-APACHE`.
+
 ## Ruffle (folder `third_party/ruffle`), used to run SWTOR's own interface movies
 
 OpenHero carries a trimmed copy of Ruffle, the open-source Flash Player
