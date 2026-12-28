@@ -28,9 +28,11 @@
     mesh_functions,
     skinning,
     prepass_io::VertexOutput,
-    mesh_view_bindings::{globals, view},
+    mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 }
+#import bevy_render::globals::Globals
+@group(0) @binding(1) var<uniform> globals: Globals;
 #else
 #import bevy_pbr::{
     mesh_functions,
