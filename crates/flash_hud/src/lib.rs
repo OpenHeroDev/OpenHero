@@ -43,6 +43,7 @@ pub mod ttf;
 
 mod backends;
 mod bridge;
+mod census;
 mod gpu_clock;
 #[cfg(test)]
 mod import_tests;
@@ -1594,6 +1595,7 @@ impl FlashHud {
         self.executor.run();
         if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
             player.tick(FloatDuration::from_std(dt));
+            census::log(&mut player);
         }
         if self.motion.settled(Instant::now()) {
             self.set_quality(ruffle_render::quality::StageQuality::High);

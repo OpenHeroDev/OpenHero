@@ -1101,7 +1101,7 @@ fn main() {
                 ..default()
             },
         ))
-        .add_plugins(BatchSetLogPlugin)
+        .add_plugins((BatchSetLogPlugin, perf::MaterialChangeLogPlugin))
         .add_systems(Last, log_draw_stats);
     }
     #[cfg(not(feature = "flash_hud"))]

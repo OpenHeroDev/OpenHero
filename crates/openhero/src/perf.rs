@@ -655,6 +655,97 @@ impl Plugin for RenderWorkPlugin {
     }
 }
 
+/// How many material changes of each kind there were since the last line of
+/// [`log_material_changes`], and how many different materials they were in.
+#[derive(Resource, Default)]
+struct MaterialChanges(
+    std::collections::BTreeMap<&'static str, (usize, std::collections::HashSet<u64>)>,
+);
+
+fn count_material_changes<M: Asset>(
+    mut changes: ResMut<MaterialChanges>,
+    mut events: MessageReader<AssetEvent<M>>,
+) {
+    use std::hash::{Hash, Hasher};
+    for event in events.read() {
+        if let AssetEvent::Modified { id } | AssetEvent::Added { id } = event {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut hasher);
+            let entry = changes.0.entry(std::any::type_name::<M>()).or_default();
+            entry.0 += 1;
+            entry.1.insert(hasher.finish());
+        }
+    }
+}
+
+/// Every five seconds with `OPENHERO_RENDER_STATS=1`: the materials and
+/// pictures that changed. Bevy sends all materials that share a buffer to the
+/// graphics card again when one of them changes, and builds their bind group
+/// again, so a material that changes every frame costs far more than itself.
+fn log_material_changes(
+    mut changes: ResMut<MaterialChanges>,
+    mut last: Local<Option<std::time::Instant>>,
+) {
+    let since = last.get_or_insert_with(std::time::Instant::now);
+    if since.elapsed().as_secs_f32() < 5.0 {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    let list: Vec<String> = std::mem::take(&mut changes.0)
+        .into_iter()
+        .map(|(name, (n, ids))| {
+            let name = name.trim_end_matches('>');
+            let short = name.rsplit("::").next().unwrap_or(name);
+            format!("{short} {n} in {}", ids.len())
+        })
+        .collect();
+    info!("changed in five seconds: {}", list.join(", "));
+}
+
+/// Adds [`log_material_changes`] for every material kind the world draws.
+pub(crate) struct MaterialChangeLogPlugin;
+
+impl Plugin for MaterialChangeLogPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<MaterialChanges>();
+        macro_rules! count {
+            ($($kind:ty),* $(,)?) => {
+                $(app.add_systems(Last, count_material_changes::<$kind>);)*
+            };
+        }
+        count!(
+            StandardMaterial,
+            Image,
+            Mesh,
+            viewer::uber::UberMaterial,
+            viewer::uber_hueable::UberHueableMaterial,
+            viewer::vegetation::VegetationMaterial,
+            viewer::terrain_hms::HmsTerrainMaterial,
+            viewer::terrain_splat::TerrainSplatMaterial,
+            viewer::skydome::SkydomeMaterial,
+            viewer::glass::GlassMaterial,
+            viewer::water::WaterMaterial,
+            viewer::opacity_fade::OpacityFadeMaterial,
+            viewer::animated_uv::AnimatedUvMaterial,
+            viewer::animated_vfx::AnimatedVfxMaterial,
+            viewer::animated_flipbook::AnimatedFlipbookMaterial,
+            viewer::skin::SkinMaterial,
+            viewer::hair::HairMaterial,
+            viewer::eye::EyeMaterial,
+            viewer::garment::GarmentMaterial,
+            viewer::creature::CreatureMaterial,
+            viewer::atlas_char::AtlasCharMaterial,
+            viewer::hologram::HologramMaterial,
+            viewer_fx::fx::SoftParticleMaterial,
+            viewer_fx::fx::ProjectorDecalMaterial,
+            viewer_fx::blaster::BlasterBoltMaterial,
+            viewer_fx::accum_trails::PostAccumBlendMaterial,
+            viewer_fx::distortion::DistortionMaterial,
+        );
+        app.add_systems(Last, log_material_changes);
+    }
+}
+
 /// Adds [`log_batch_sets`] to the render world.
 pub(crate) struct BatchSetLogPlugin;
 
@@ -663,10 +754,40 @@ impl Plugin for BatchSetLogPlugin {
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(
                 bevy::render::Render,
-                log_batch_sets.in_set(bevy::render::RenderSystems::Cleanup),
+                (log_batch_sets, log_gpu_objects).in_set(bevy::render::RenderSystems::Cleanup),
             );
         }
     }
+}
+
+/// Every five seconds with `OPENHERO_RENDER_STATS=1`: how many graphics card
+/// objects and render world entities are alive. A pass costs more for each of
+/// them, so a count that keeps rising while nothing moves is a leak.
+pub(crate) fn log_gpu_objects(
+    mut last: Local<Option<std::time::Instant>>,
+    instance: Res<bevy::render::renderer::RenderInstance>,
+    entities: &bevy::ecs::entity::Entities,
+) {
+    if last.is_some_and(|t| t.elapsed().as_secs_f32() < 5.0) {
+        return;
+    }
+    *last = Some(std::time::Instant::now());
+    let Some(report) = instance.generate_report() else {
+        return;
+    };
+    let hub = report.hub_report();
+    info!(
+        "gpu objects: {} buffers, {} textures, {} texture views, {} samplers, {} bind groups, {} layouts, {} render pipelines, {} command buffers, {} render world entities",
+        hub.buffers.num_kept_from_user,
+        hub.textures.num_kept_from_user,
+        hub.texture_views.num_kept_from_user,
+        hub.samplers.num_kept_from_user,
+        hub.bind_groups.num_kept_from_user,
+        hub.bind_group_layouts.num_kept_from_user,
+        hub.render_pipelines.num_kept_from_user,
+        hub.command_buffers.num_kept_from_user,
+        entities.count_spawned(),
+    );
 }
 
 /// Every five seconds with `OPENHERO_RENDER_STATS=1`: the batch sets of each
