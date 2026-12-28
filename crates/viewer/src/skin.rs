@@ -59,12 +59,14 @@ impl Default for SkinNormalStrength {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SkinMaterialKey {
     pub dissolve_active: bool,
+    pub use_palette: bool,
 }
 
 impl From<&SkinMaterialExt> for SkinMaterialKey {
     fn from(ext: &SkinMaterialExt) -> Self {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
+            use_palette: ext.palette_flags != 0,
         }
     }
 }
@@ -161,11 +163,14 @@ impl MaterialExtension for SkinMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
-        if key.bind_group_data.dissolve_active
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
-            fragment.shader_defs.push("SWTOR_DISSOLVE_SKIN".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.dissolve_active {
+                fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+                fragment.shader_defs.push("SWTOR_DISSOLVE_SKIN".into());
+            }
+            if key.bind_group_data.use_palette {
+                fragment.shader_defs.push("USE_PALETTE".into());
+            }
         }
         Ok(())
     }
@@ -381,5 +386,53 @@ fn sync_skin_normal_strength(
     }
     for (_, mat) in skins.iter_mut() {
         mat.extension.normal_strength = strength.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_skin_ext(palette_flags: u32) -> SkinMaterialExt {
+        SkinMaterialExt {
+            flush_tone: Vec4::ONE,
+            flesh_brightness: 1.0,
+            dissolve_factor: 0.0,
+            wrinkle_intensity: 0.0,
+            flags: 0,
+            wrinkle_mult1: Vec4::ZERO,
+            wrinkle_mult2: Vec4::ZERO,
+            normal_strength: 1.0,
+            palette_flags,
+            palette1_hsbc: Vec4::ZERO,
+            palette2_hsbc: Vec4::ZERO,
+            palette1_spec: Vec4::ZERO,
+            palette2_spec: Vec4::ZERO,
+            palette1_metal_spec: Vec4::ZERO,
+            palette2_metal_spec: Vec4::ZERO,
+            ramp_texture: Handle::default(),
+            age_map: None,
+            wrinkle_map: None,
+            wrinkle_mask: None,
+            gloss_map: None,
+            palette_map: None,
+            palette_mask: None,
+            lighting: Handle::default(),
+            cloud_texture: Handle::default(),
+            cloud_mask_texture: Handle::default(),
+            local_lights: Handle::default(),
+            gobo_atlas_texture: Handle::default(),
+            falloff_ramp_texture: Handle::default(),
+        }
+    }
+
+    #[test]
+    fn skin_material_key_sets_use_palette_from_palette_flags() {
+        let off = SkinMaterialKey::from(&test_skin_ext(0));
+        assert!(!off.use_palette);
+        assert!(!off.dissolve_active);
+
+        let on = SkinMaterialKey::from(&test_skin_ext(1));
+        assert!(on.use_palette);
     }
 }

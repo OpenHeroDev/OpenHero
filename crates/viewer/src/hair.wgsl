@@ -210,6 +210,7 @@ fn bind_material(instance_index: u32) {}
 #endif
 
 #ifndef PREPASS_PIPELINE
+#ifdef USE_PALETTE
 fn hair_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
     let h = fract(h_in);
     let q = select(l + s - l * s, l * (1.0 + s), l < 0.5);
@@ -257,6 +258,7 @@ fn hair_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {
     let tinted = final_tint * orig.r;
     return vec4<f32>(mix(orig.rgb, tinted, amount), orig.a);
 }
+#endif
 #endif
 
 @fragment
@@ -306,13 +308,21 @@ fn fragment(
     }
     var has_mask = false;
     var mask_sample = vec4<f32>(0.0);
+#ifdef USE_PALETTE
     if (hair_ext.has_direction_map & 4u) != 0u || (hair_ext.palette_flags & 3u) != 0u {
         mask_sample = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
         has_mask = true;
     }
+#else
+    if (hair_ext.has_direction_map & 4u) != 0u {
+        mask_sample = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
+        has_mask = true;
+    }
+#endif
     if (hair_ext.has_direction_map & 4u) != 0u {
         palette_mask_b = mask_sample.b;
     }
+#ifdef USE_PALETTE
     if (hair_ext.palette_flags & 1u) != 0u && has_mask {
         let h_tex = tex_level(palette_map_texture, palette_map_sampler, in.uv, 1.0);
         diffuse_srgb = hair_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
@@ -320,6 +330,7 @@ fn fragment(
     if (hair_ext.palette_flags & 2u) != 0u && has_mask {
         gloss = hair_recolour_gloss(gloss, mask_sample);
     }
+#endif
 #else
     gloss = swtor_extract_gloss(pbr_input);
 #endif

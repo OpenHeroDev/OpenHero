@@ -219,6 +219,7 @@ fn gs_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
     return select(out, vec3<f32>(l), s <= 0.0);
 }
 
+#ifdef USE_PALETTE
 fn gs_hue_pixel(h_tex: vec4<f32>, pal: vec4<f32>) -> vec3<f32> {
     let h = fract(h_tex.g * 0.3923 - 0.09806 + pal.x);
     let s = clamp((1.0 - pal.y) * pow(max(h_tex.b * 0.5882, 0.0001), pal.y), 0.0, 1.0);
@@ -289,6 +290,7 @@ fn gs_metallic_factor(mask: vec4<f32>) -> f32 {
     return amount * clamp(env_w * mask.b + env_z, 0.0, 1.0);
 }
 #endif
+#endif
 
 @fragment
 fn fragment(
@@ -332,6 +334,7 @@ fn fragment(
     } else {
         gloss = swtor_extract_gloss(pbr_input);
     }
+#ifdef USE_PALETTE
     var has_mask = false;
     var mask_sample = vec4<f32>(0.0);
     if (gs_ext.palette_flags & 7u) != 0u {
@@ -345,19 +348,24 @@ fn fragment(
     if (gs_ext.palette_flags & 2u) != 0u && has_mask {
         gloss = gs_recolour_gloss(gloss, mask_sample);
     }
+#endif
 #else
     gloss = swtor_extract_gloss(pbr_input);
+#ifdef USE_PALETTE
     let has_mask = false;
     let mask_sample = vec4<f32>(0.0);
+#endif
 #endif
     let uses_fur = (gs_ext.flags & 4u) != 0u;
     if uses_fur {
         gloss.a = gloss.a * 0.5;
     }
     var metallic = clamp(pbr_input.material.metallic, 0.0, 1.0);
+#ifdef USE_PALETTE
     if (gs_ext.palette_flags & 4u) != 0u && has_mask {
         metallic = max(metallic, clamp(gs_metallic_factor(mask_sample), 0.0, 1.0));
     }
+#endif
     // The game's character ambient-occlusion curve. The cutscene key and
     // ambient are scaled by `0.25 + 0.75 * ao`.
     let ao = swtor_char_ao(swtor_sample_ssao(pbr_input.frag_coord.xy));

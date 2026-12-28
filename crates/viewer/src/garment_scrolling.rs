@@ -51,12 +51,14 @@ pub struct GarmentScrollingUniform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GarmentScrollingMaterialKey {
     pub dissolve_active: bool,
+    pub use_palette: bool,
 }
 
 impl From<&GarmentScrollingMaterialExt> for GarmentScrollingMaterialKey {
     fn from(ext: &GarmentScrollingMaterialExt) -> Self {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
+            use_palette: ext.palette_flags != 0,
         }
     }
 }
@@ -147,11 +149,14 @@ impl MaterialExtension for GarmentScrollingMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
-        if key.bind_group_data.dissolve_active
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
-            fragment.shader_defs.push("SWTOR_DISSOLVE_GARMENT_SCROLLING".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.dissolve_active {
+                fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+                fragment.shader_defs.push("SWTOR_DISSOLVE_GARMENT_SCROLLING".into());
+            }
+            if key.bind_group_data.use_palette {
+                fragment.shader_defs.push("USE_PALETTE".into());
+            }
         }
         Ok(())
     }

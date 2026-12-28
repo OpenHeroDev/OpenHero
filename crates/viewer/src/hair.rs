@@ -45,12 +45,14 @@ pub struct HairMaterialUniform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HairMaterialKey {
     pub dissolve_active: bool,
+    pub use_palette: bool,
 }
 
 impl From<&HairMaterialExt> for HairMaterialKey {
     fn from(ext: &HairMaterialExt) -> Self {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
+            use_palette: ext.palette_flags != 0,
         }
     }
 }
@@ -136,11 +138,14 @@ impl MaterialExtension for HairMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
-        if key.bind_group_data.dissolve_active
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
-            fragment.shader_defs.push("SWTOR_DISSOLVE_HAIR".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.dissolve_active {
+                fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+                fragment.shader_defs.push("SWTOR_DISSOLVE_HAIR".into());
+            }
+            if key.bind_group_data.use_palette {
+                fragment.shader_defs.push("USE_PALETTE".into());
+            }
         }
         Ok(())
     }

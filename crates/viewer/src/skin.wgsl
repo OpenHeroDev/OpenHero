@@ -225,6 +225,7 @@ fn bind_material(instance_index: u32) {}
 #endif
 
 #ifndef PREPASS_PIPELINE
+#ifdef USE_PALETTE
 fn skin_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
     let h = fract(h_in);
     let q = select(l + s - l * s, l * (1.0 + s), l < 0.5);
@@ -270,6 +271,7 @@ fn skin_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {
     let tinted = final_tint * orig.r;
     return vec4<f32>(mix(orig.rgb, tinted, amount), orig.a);
 }
+#endif
 #endif
 
 fn cotangent_frame(N: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
@@ -374,6 +376,7 @@ fn fragment(
     } else {
         raw_gloss = swtor_extract_gloss(pbr_input);
     }
+#ifdef USE_PALETTE
     var has_mask = false;
     var mask_sample = vec4<f32>(0.0);
     if (skin_ext.palette_flags & 3u) != 0u {
@@ -387,6 +390,7 @@ fn fragment(
     if (skin_ext.palette_flags & 2u) != 0u && has_mask {
         raw_gloss = skin_recolour_gloss(raw_gloss, mask_sample);
     }
+#endif
 #else
     raw_gloss = swtor_extract_gloss(pbr_input);
 #endif
