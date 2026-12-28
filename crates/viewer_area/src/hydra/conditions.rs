@@ -21,7 +21,8 @@ static SCRIPT_STR_VARS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new
 /// Per-session Hydra counters (`Set Counter`, `Add Counter`, `Is Counter ==`).
 static COUNTERS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
 /// Fast xorshift64 RNG state for `hydConditionWeight` draws.
-static WEIGHT_RNG: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+/// Zero until the first draw, which seeds it from the clock.
+static WEIGHT_RNG: AtomicU64 = AtomicU64::new(0);
 
 pub fn script_vars() -> &'static Mutex<HashMap<String, i64>> {
     SCRIPT_VARS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -97,11 +98,34 @@ pub fn get_script_str_var(name: &str) -> Option<String> {
         .and_then(|s| s.get(&key).cloned())
 }
 
-/// Generates a deterministic-quality pseudo-random float in `[0.0, 1.0)`.
+/// A start for the weighted draws that differs from one launch to the next.
+/// From a fixed one the first three draws were always 0.86, 0.39 and 0.48,
+/// so the first ambient talks of every session stayed silent.
+fn clock_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    // Spreads the few bits that differ over the whole number (splitmix64).
+    let mut z = nanos.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)).max(1)
+}
+
+/// A pseudo-random number in `[0.0, 1.0)` for a weighted draw. For tests of
+/// one outcome, `OPENHERO_SCRIPT_ROLL=<number>` makes every draw that number.
 pub fn next_weight_unit() -> f32 {
+    static FIXED: OnceLock<Option<f32>> = OnceLock::new();
+    if let Some(roll) = *FIXED.get_or_init(|| {
+        std::env::var("OPENHERO_SCRIPT_ROLL")
+            .ok()
+            .and_then(|roll| roll.parse().ok())
+    }) {
+        return roll;
+    }
     let mut x = WEIGHT_RNG.load(Ordering::Relaxed);
     if x == 0 {
-        x = 0x9e37_79b9_7f4a_7c15;
+        x = clock_seed();
     }
     x ^= x << 13;
     x ^= x >> 7;
