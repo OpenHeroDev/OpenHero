@@ -40,7 +40,7 @@ pub use materials::{
     ProjectorSurfaceMask, SoftParticleExt, SoftParticleMaterial, SoftParticleUniform,
     bloom_hdr_weight, pack_bloom_material_params, step_decal_shells, step_projector_fresnel,
 };
-pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
+pub use particle_sim::{BladeQuad, FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};
 pub use registry::{
     AbilityProjectileMeta, ActiveShake, AttenuatedSoundEvent, FxAreaWind, FxCameraShake, FxCue,

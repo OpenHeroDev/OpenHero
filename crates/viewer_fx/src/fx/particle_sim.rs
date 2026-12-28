@@ -1564,6 +1564,11 @@ pub struct FxParticleSystem {
     /// A stopped emitter makes no new particles. It is removed once its
     /// particles are gone.
     pub(super) stopped: bool,
+    /// The weapon's anchor, for a particle of a weapon's own effect.
+    pub(super) weapon: Option<Entity>,
+    pub(super) draw_order: i32,
+    /// The upright quad a weapon's emitter drew last, when it drew just one.
+    pub(super) quad: Option<BladeQuad>,
     /// Last visibility state pushed to the entity, so `Visibility` is only
     /// inserted on transitions.
     was_visible: bool,
@@ -1578,6 +1583,63 @@ impl FxParticleSystem {
     /// The trails drawn now, fading ones included.
     pub fn trail_count(&self) -> usize {
         self.sim.trails.len()
+    }
+
+    /// The blade plane a weapon's emitter drew last, and its draw order.
+    pub fn blade_quad(&self) -> Option<(BladeQuad, i32)> {
+        self.quad.map(|q| (q, self.draw_order))
+    }
+
+    pub(super) fn material(&self) -> Option<&Handle<super::SoftParticleMaterial>> {
+        self.billboard_material.as_ref()
+    }
+
+    /// Whether the simulation wants its billboards on screen.
+    pub(super) fn shown(&self) -> bool {
+        self.was_visible
+    }
+}
+
+/// One upright quad of a weapon's effect: a flat plane of a lightsaber's blade.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BladeQuad {
+    /// The middles of its lower and its upper edge, in the world.
+    pub base: Vec3,
+    pub tip: Vec3,
+    /// From its middle line to its side.
+    pub side: Vec3,
+    /// The same ends seen from the weapon's anchor.
+    pub local_base: Vec3,
+    pub local_tip: Vec3,
+    /// The texture at the lower left and the upper right corner.
+    pub uv: [f32; 4],
+    pub colour: [f32; 4],
+}
+
+impl BladeQuad {
+    /// Reads the quad from a drawn particle's corners. Anything that is not a
+    /// single quad at least twice as long as it is wide is no blade.
+    fn read(drawn: &Ribbon, anchor: Option<&GlobalTransform>) -> Option<Self> {
+        let [a, b, c, d] = drawn.positions.as_slice() else {
+            return None;
+        };
+        let [a, b, c, d] = [a, b, c, d].map(|p| Vec3::from(*p));
+        let (base, tip, side) = ((a + b) * 0.5, (c + d) * 0.5, (b - a) * 0.5);
+        let long = base.distance(tip);
+        if !(long > 0.05 && long > side.length() * 4.0 && side.length() > 1e-4) {
+            return None;
+        }
+        let to_local = anchor?.affine().inverse();
+        let (low, high) = (drawn.uvs[0], drawn.uvs[2]);
+        Some(Self {
+            base,
+            tip,
+            side,
+            local_base: to_local.transform_point3(base),
+            local_tip: to_local.transform_point3(tip),
+            uv: [low[0], low[1], high[0], high[1]],
+            colour: drawn.colors[0],
+        })
     }
 }
 
@@ -1663,7 +1725,10 @@ fn build_tree_template(
                 soft_materials,
             );
             billboard_material = Some(mat);
-            batch_key = key;
+            // A weapon's own effect keeps meshes of its own. Blades of one
+            // colour in one mesh would sort from a point between them, and
+            // the smear could not be put between each blade's glow and core.
+            batch_key = key.filter(|_| inst.target_entity.is_none());
         }
         ParticleKind::Model => {
             let path = p
@@ -1843,6 +1908,9 @@ fn spawn_from_template(
         live: std::collections::HashMap::new(),
         trail,
         stopped: false,
+        weapon: None,
+        draw_order: 0,
+        quad: None,
         was_visible: false,
     });
     ent.id()
@@ -1995,6 +2063,9 @@ pub(super) fn spawn_particle_system(
         live: std::collections::HashMap::new(),
         trail,
         stopped: false,
+        weapon: inst.target_entity,
+        draw_order: e.draw_order,
+        quad: None,
         was_visible: false,
     });
     let ent = ent.id();
@@ -2286,6 +2357,7 @@ pub fn step_particle_systems(
     };
     for (entity, mut sys, mut sys_vis) in &mut systems {
         let sys = &mut *sys;
+        sys.quad = None;
         // A removed node stops its emitter where it was.
         let (mut frame, chase_pos_fx) = {
             let nodes = node_xfs.p0();
@@ -2666,6 +2738,9 @@ pub fn step_particle_systems(
         }
         sys.sim
             .draw(dt, clock, frame, cam_pos, cam_rot, &mut scratch);
+        if let Some(anchor) = sys.weapon {
+            sys.quad = BladeQuad::read(&scratch, node_xfs.p0().get(anchor).ok());
+        }
         if let (Some(key), Some(mat), Some(pool)) = (
             sys.batch_key,
             sys.billboard_material.as_ref(),
@@ -3662,6 +3737,9 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: None,
                     stopped: false,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                 },
             ))
@@ -3819,6 +3897,9 @@ mod tests {
                         live: std::collections::HashMap::new(),
                         trail: None,
                         stopped: false,
+                        weapon: None,
+                        draw_order: 0,
+                        quad: None,
                         was_visible: false,
                     },
                 ))
@@ -3922,6 +4003,9 @@ mod tests {
                 live: std::collections::HashMap::new(),
                 trail: None,
                 stopped: false,
+                weapon: None,
+                draw_order: 0,
+                quad: None,
                 was_visible: false,
             },
         ));
@@ -4405,6 +4489,9 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: None,
                     stopped: false,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                 },
             ))
@@ -4533,6 +4620,9 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: None,
                     stopped: false,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                 },
             ))
@@ -4654,6 +4744,9 @@ mod tests {
                     live: std::collections::HashMap::new(),
                     trail: trail_draw,
                     stopped: false,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                 },
             ))

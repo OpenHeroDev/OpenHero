@@ -2004,6 +2004,150 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
     }
 }
 
+/// Two swung sabers of one colour, metres apart, each draw their glow, then
+/// their smear, then their white core, from every side.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_9_smear_sorts_between_glow_and_core() {
+    use viewer_bodies::driven::WeaponFxAnchor;
+    use viewer_fx::saber_smear::{SaberSmears, smear_blades};
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let mut app = build_fx_app(env.install.clone());
+    app.init_resource::<viewer_fx::fx::FxBillboardBatchPool>()
+        .init_resource::<SaberSmears>()
+        .add_systems(PostUpdate, smear_blades.after(TransformSystems::Propagate));
+    let places = [Vec3::new(210.0, -9.0, 45.0), Vec3::new(214.0, -9.0, 48.0)];
+    spawn_camera(&mut app, places[0] + Vec3::new(3.0, 1.5, 4.0));
+    let mut anchors = Vec::new();
+    for (i, at) in places.into_iter().enumerate() {
+        let who = EntityId(2201 + i as u32);
+        let body = spawn_actor(&mut app, who, at);
+        let mut blade = WeaponFxAnchor::new(
+            "all_lightsaber_dynamic".into(),
+            Some("RED".into()),
+            "red".into(),
+            "RIGHT",
+        );
+        blade.lit = true;
+        let anchor = app
+            .world_mut()
+            .spawn((
+                blade,
+                Transform::IDENTITY,
+                GlobalTransform::default(),
+                Visibility::Visible,
+                InheritedVisibility::VISIBLE,
+                ChildOf(body),
+            ))
+            .id();
+        step_app(&mut app, 1.0 / 60.0);
+        spawn_weapon_fx(
+            &mut app.world_mut().commands(),
+            &env.install,
+            hue_table(&env.install),
+            "all_lightsaber_dynamic",
+            Some("RED"),
+            &viewer_bodies::weapon_on_params(true, "RIGHT"),
+            who,
+            anchor,
+        )
+        .expect("the saber's effect");
+        anchors.push(anchor);
+    }
+    app.world_mut().flush();
+    let mut checked = 0;
+    for frame in 0..60 {
+        for (i, anchor) in anchors.iter().enumerate() {
+            let turn = Quat::from_rotation_x(0.6 + i as f32)
+                * Quat::from_rotation_z(20.0 * frame as f32 / 60.0);
+            app.world_mut()
+                .get_mut::<Transform>(*anchor)
+                .unwrap()
+                .rotation = turn;
+        }
+        step_app(&mut app, 1.0 / 60.0);
+        if frame < 40 {
+            continue;
+        }
+        let blades: Vec<GlobalTransform> = anchors
+            .iter()
+            .map(|a| *app.world().get::<GlobalTransform>(*a).unwrap())
+            .collect();
+        let world = app.world_mut();
+        let mut q = world.query::<(
+            &Mesh3d,
+            &Visibility,
+            Option<&MeshMaterial3d<SoftParticleMaterial>>,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&Name>,
+        )>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let soft = world.resource::<Assets<SoftParticleMaterial>>();
+        let standard = world.resource::<Assets<StandardMaterial>>();
+        for xf in &blades {
+            let mid = xf.transform_point(Vec3::Y * 0.5);
+            let (mut under, mut smear, mut over) = (Vec::new(), Vec::new(), Vec::new());
+            for (mesh, vis, soft_mat, std_mat, name) in q.iter(world) {
+                if *vis != Visibility::Visible {
+                    continue;
+                }
+                let Some(mesh) = meshes.get(&mesh.0) else {
+                    continue;
+                };
+                let Some(b) = bevy::camera::primitives::MeshAabb::compute_aabb(mesh) else {
+                    continue;
+                };
+                let centre = Vec3::from(b.center);
+                if centre.distance(mid) > 0.3 {
+                    continue;
+                }
+                if name.is_some_and(|n| n.as_str() == "lightsaber smear") {
+                    let bias = standard.get(&std_mat.unwrap().0).unwrap().depth_bias;
+                    smear.push((centre, bias));
+                } else if let Some(m) = soft_mat {
+                    let bias = soft.get(&m.0).unwrap().base.depth_bias;
+                    if frame == 40
+                        && let Some(VertexAttributeValues::Float32x3(pos)) =
+                            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                    {
+                        // How each quad is turned around the blade.
+                        for quad in pos.chunks_exact(4) {
+                            let [a, b, _, d] = [0, 1, 2, 3].map(|i| Vec3::from(quad[i]));
+                            let side = xf.rotation().inverse() * (b - a);
+                            let up = xf.rotation().inverse() * (d - a);
+                            if side.length() > 1e-4 {
+                                eprintln!("[trace 9] bias {bias}: side {side:.3?} up {up:.3?}");
+                            }
+                        }
+                    }
+                    if bias < 0.0 { &mut under } else { &mut over }.push((centre, bias));
+                }
+            }
+            if frame == 40 {
+                eprintln!(
+                    "[trace 9] blade middle {mid:?}\n  glow {under:?}\n  smear {smear:?}\n  core {over:?}"
+                );
+            }
+            assert_eq!(smear.len(), 1, "one fan for each blade");
+            assert!(!under.is_empty() && !over.is_empty(), "{under:?} {over:?}");
+            for i in 0..64 {
+                // The ways a camera can look, spread over a sphere.
+                let y = 1.0 - (i as f32 + 0.5) / 32.0;
+                let round = i as f32 * 2.399_963;
+                let look =
+                    Vec3::new(round.cos(), 0.0, round.sin()) * (1.0 - y * y).sqrt() + Vec3::Y * y;
+                let key = |(c, bias): &(Vec3, f32)| (*c - mid).dot(look) + bias;
+                let fan = key(&smear[0]);
+                assert!(under.iter().all(|g| key(g) < fan), "glow over the smear");
+                assert!(over.iter().all(|c| key(c) > fan), "smear over the core");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 40);
+}
+
 /// An item's lightsaber effect comes from its row in the weapon table, and
 /// the effect's file is always in the install.
 #[test]
