@@ -32,6 +32,7 @@ pub mod palette;
 pub mod pcs;
 pub mod platforms;
 pub mod preset;
+pub mod regions;
 pub mod rest;
 pub mod retarget;
 pub mod sampler;

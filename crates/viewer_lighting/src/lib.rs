@@ -16,6 +16,7 @@
 
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
 use bevy::prelude::*;
+use swtor_world::regions::{EnviroRegions, SceneAir};
 use viewer::MainCamera;
 use viewer::tune::{Lighting, Tunable, Tuned};
 
@@ -325,10 +326,12 @@ impl Plugin for LightingPlugin {
             .init_resource::<CinematicLighting>()
             .init_resource::<CinematicLightData>()
             .init_resource::<SwtorLocalLightsUploadState>()
+            .init_resource::<RegionBlend>()
             .add_systems(
                 Update,
                 (
                     retune_lights,
+                    track_enviro_region,
                     update_room_lighting,
                     sync_swtor_ramp,
                     shadow_near_lamps,
@@ -364,6 +367,155 @@ impl Plugin for LightingPlugin {
     }
 }
 
+/// A scheme's fog in the full-precision form [`viewer::uber::SwtorLightingUniform`] holds.
+fn uniform_fog(air: &SceneAir) -> viewer::uber::SwtorFogParams {
+    viewer::uber::SwtorFogParams {
+        enabled: (air.max > 0.005 || air.min > 0.005) && air.ramp > 0.01,
+        is_two_color: air.two_colour,
+        near: air.near,
+        far: air.far,
+        sky: air.sky,
+        sky_boost: air.sky_boost.max(0.0),
+        start_m: (air.start * 10.0).max(1.0),
+        ramp_m: (air.ramp * 10.0).max(1.0),
+        min: air.min.clamp(0.0, 1.0),
+        max: air.max.clamp(0.0, 1.0),
+        colors_start_m: (air.colours_start * 10.0).max(0.0),
+        colors_end_m: (air.colours_end * 10.0).max(0.0),
+    }
+}
+
+/// A scheme's fog held to the ranges row 3 of a ramp image can store.
+fn ramp_fog(air: &SceneAir) -> viewer::uber::SwtorFogParams {
+    let fog = uniform_fog(air);
+    viewer::uber::SwtorFogParams {
+        sky_boost: fog.sky_boost.min(2.0),
+        start_m: fog.start_m.min(512.0),
+        ramp_m: fog.ramp_m.min(1024.0),
+        colors_start_m: fog.colors_start_m.min(512.0),
+        colors_end_m: fog.colors_end_m.clamp(1.0, 1024.0),
+        ..fog
+    }
+}
+
+/// Replaces the fog and bloom of a room's lighting values with `air`'s.
+fn apply_air(uniform: &mut viewer::uber::SwtorLightingUniform, air: &SceneAir) {
+    let made = viewer::uber::SwtorLightingUniform::from_room(
+        [1.0; 3],
+        1.0,
+        0.0,
+        0.0,
+        uniform_fog(air),
+        viewer::uber::SwtorRoomLightParams::default(),
+        true,
+    );
+    let use_room_dir = uniform.flags_and_sky_boost.x;
+    uniform.flags_and_sky_boost = made.flags_and_sky_boost;
+    uniform.flags_and_sky_boost.x = use_room_dir;
+    uniform.fog_near_min = made.fog_near_min;
+    uniform.fog_far_max = made.fog_far_max;
+    uniform.fog_sky = made.fog_sky;
+    uniform.fog_distances = made.fog_distances;
+    uniform.apply_bloom(air.emissive_bloom, air.bloom_cutoff, air.specular_bloom);
+}
+
+/// Replaces the fog texels in row 3 of a ramp image with `air`'s. The shadow
+/// quality and room direction bytes that share the last texel are kept.
+fn write_ramp_air(pixels: &mut [u8], air: &SceneAir) {
+    const WIDTH: usize = viewer::uber::RAMP_WIDTH;
+    let fog_texels = (3 * WIDTH + 2) * 4..(3 * WIDTH + 6) * 4 + 2;
+    let mut made = [0u8; WIDTH * viewer::uber::RAMP_HEIGHT * 4];
+    if pixels.len() != made.len() {
+        return;
+    }
+    viewer::uber::pack_world_row3(
+        &mut made,
+        [1.0; 3],
+        1.0,
+        0.0,
+        0.0,
+        ramp_fog(air),
+        viewer::uber::SwtorRoomLightParams::default(),
+        true,
+    );
+    pixels[fog_texels.clone()].copy_from_slice(&made[fog_texels]);
+}
+
+/// The environment regions of the loaded area.
+#[derive(Resource, Default)]
+pub struct AreaRegions(pub EnviroRegions);
+
+/// The environment region the camera is in and how much of it applies.
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct RegionBlend {
+    /// Which of the area's regions is active.
+    region: Option<usize>,
+    /// The share in steps of [`RegionBlend::STEPS`], so a still camera
+    /// changes nothing.
+    step: u16,
+    air: Option<SceneAir>,
+    /// The sky fog colour and the share of the sky it covers.
+    sky_tint: [f32; 4],
+}
+
+impl RegionBlend {
+    const STEPS: f32 = 256.0;
+
+    /// Which values apply, or `None` when the room schemes stand alone.
+    fn key(&self) -> Option<(usize, u16)> {
+        self.region
+            .filter(|_| self.step > 0)
+            .map(|region| (region, self.step))
+    }
+
+    /// A room scheme's fog and bloom with the active region mixed in.
+    pub fn over(&self, lighting: &swtor_world::lighting::Lighting) -> SceneAir {
+        let air = SceneAir::of(lighting);
+        match &self.air {
+            Some(region) => air.toward(region, f32::from(self.step) / Self::STEPS),
+            None => air,
+        }
+    }
+}
+
+/// Finds the environment region the camera is in. The studio views have
+/// lighting of their own, so no region applies there.
+pub fn track_enviro_region(
+    regions: Option<Res<AreaRegions>>,
+    area_lighting: Option<Res<AreaLighting>>,
+    studio: Option<Res<StudioLighting>>,
+    camera: Query<&GlobalTransform, With<MainCamera>>,
+    mut blend: ResMut<RegionBlend>,
+    mut search: Local<swtor_world::regions::RegionSearch>,
+) {
+    let regions = regions
+        .as_deref()
+        .filter(|r| !r.0.regions.is_empty() && area_lighting.is_some())
+        .filter(|_| !studio.is_some_and(|s| s.active));
+    let next = match (regions, camera.single()) {
+        (Some(regions), Ok(camera)) => {
+            let eye = camera.translation().to_array();
+            let region = regions.0.at(eye, blend.region, &mut search);
+            match region.and_then(|index| regions.0.regions.get(index)) {
+                Some(found) => {
+                    let step = (found.share(eye) * RegionBlend::STEPS).round();
+                    let [red, green, blue] = found.air.sky;
+                    let cover = found.sky_fog_share * step / RegionBlend::STEPS;
+                    RegionBlend {
+                        region,
+                        step: step as u16,
+                        air: Some(found.air),
+                        sky_tint: [red, green, blue, cover],
+                    }
+                }
+                None => RegionBlend::default(),
+            }
+        }
+        _ => RegionBlend::default(),
+    };
+    blend.set_if_neq(next);
+}
+
 /// Builds the floating-point [`viewer::uber::SwtorLightingUniform`] for a
 /// single room's lighting profile, retaining full `f32` precision for fog,
 /// room directional light, shadow flags, and character light elevation clamping.
@@ -384,22 +536,7 @@ pub fn build_zone_lighting_uniform(
     } else {
         1.0
     };
-    let fog_enabled =
-        (lighting.fog_max > 0.005 || lighting.fog_min > 0.005) && lighting.fog_ramp > 0.01;
-    let fog = viewer::uber::SwtorFogParams {
-        enabled: fog_enabled,
-        is_two_color: lighting.is_two_color_fog,
-        near: lighting.fog_colour_near,
-        far: lighting.fog_colour_far,
-        sky: lighting.fog_colour_sky,
-        sky_boost: lighting.fog_sky_boost.max(0.0),
-        start_m: (lighting.fog_start * 10.0).max(1.0),
-        ramp_m: (lighting.fog_ramp * 10.0).max(1.0),
-        min: lighting.fog_min.clamp(0.0, 1.0),
-        max: lighting.fog_max.clamp(0.0, 1.0),
-        colors_start_m: (lighting.fog_colors_start * 10.0).max(0.0),
-        colors_end_m: (lighting.fog_colors_end * 10.0).max(0.0),
-    };
+    let fog = uniform_fog(&SceneAir::of(lighting));
     let (light_dir, sample_shadows) = primary_light_dir_and_shadows(lighting);
     let mut uniform = viewer::uber::SwtorLightingUniform::from_room(
         [1.0, 1.0, 1.0],
@@ -471,22 +608,7 @@ pub fn build_zone_ramp_pixels(
     let rim = (lighting.rim * 0.65).clamp(0.0, 2.0);
     let sky_refl = (lighting.skyspec_intensity * 0.45).clamp(0.0, 2.0);
     let intensity = lighting.intensity.clamp(0.5, 2.0);
-    let fog_enabled =
-        (lighting.fog_max > 0.005 || lighting.fog_min > 0.005) && lighting.fog_ramp > 0.01;
-    let fog = viewer::uber::SwtorFogParams {
-        enabled: fog_enabled,
-        is_two_color: lighting.is_two_color_fog,
-        near: lighting.fog_colour_near,
-        far: lighting.fog_colour_far,
-        sky: lighting.fog_colour_sky,
-        sky_boost: lighting.fog_sky_boost.clamp(0.0, 2.0),
-        start_m: (lighting.fog_start * 10.0).clamp(1.0, 512.0),
-        ramp_m: (lighting.fog_ramp * 10.0).clamp(1.0, 1024.0),
-        min: lighting.fog_min.clamp(0.0, 1.0),
-        max: lighting.fog_max.clamp(0.0, 1.0),
-        colors_start_m: (lighting.fog_colors_start * 10.0).clamp(0.0, 512.0),
-        colors_end_m: (lighting.fog_colors_end * 10.0).clamp(1.0, 1024.0),
-    };
+    let fog = ramp_fog(&SceneAir::of(lighting));
     let (light_dir, sample_shadows) = primary_light_dir_and_shadows(lighting);
     viewer::uber::pack_world_row3(
         &mut pixels,
@@ -725,6 +847,8 @@ pub struct RampSyncState {
     last_outdoor_written: Option<viewer::uber::SwtorLightingUniform>,
     last_final_written: Option<viewer::uber::SwtorLightingUniform>,
     last_shadow_tier: Option<u32>,
+    /// The environment region share the images were last written with.
+    last_region: Option<(usize, u16)>,
     stepped: std::collections::HashSet<String>,
 }
 
@@ -789,6 +913,7 @@ pub fn sync_swtor_ramp(
     transition: Option<Res<RoomTransition>>,
     ramp_tex: Option<Res<viewer::uber::SwtorRampTexture>>,
     room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
+    region: Option<Res<RegionBlend>>,
     mut images: ResMut<Assets<Image>>,
     mut sync_state: Local<RampSyncState>,
 ) {
@@ -1007,22 +1132,50 @@ pub fn sync_swtor_ramp(
     );
 
     let cine_changed = sync_state.last_cine_params != Some(cine_params);
+    let blend = region
+        .as_deref()
+        .filter(|b| !in_studio && b.key().is_some());
+    let region_key = blend.and_then(RegionBlend::key);
+    let region_changed = sync_state.last_region != region_key;
     if sync_state.target_pixels.is_empty()
         || (sync_state.settled
             && !cine_changed
             && !any_scrolling
             && !tier_changed
-            && !ramps_changed)
+            && !ramps_changed
+            && !region_changed)
     {
         return;
     }
     sync_state.last_cine_params = Some(cine_params);
     sync_state.last_shadow_tier = Some(tier);
+    sync_state.last_region = region_key;
+
+    // World surfaces read their fog from row 3 of their room's ramp, so an
+    // environment region is mixed into every room's ramp. A new set of ramps
+    // starts without it.
+    if (region_changed || (region_key.is_some() && (ramps_changed || area_changed)))
+        && let Some(ramps) = room_ramps.as_deref()
+        && let Some(al) = area_lighting.as_deref()
+    {
+        let rooms = ramps.by_room.iter().filter_map(|(room, handle)| {
+            let zone = al.zones.get(*sync_state.room_zone_index.get(room)?)?;
+            Some((&handle.ramp, &zone.zone.lighting))
+        });
+        for (handle, lighting) in rooms.chain([(&ramps.outdoor.ramp, outdoor_scheme(al))]) {
+            let air = blend.map_or_else(|| SceneAir::of(lighting), |b| b.over(lighting));
+            if let Some(mut image) = images.get_mut(handle)
+                && let Some(data) = image.data.as_mut()
+            {
+                write_ramp_air(data, &air);
+            }
+        }
+    }
 
     // Sync active cutscene/CSS lighting and scrolling cloud offsets into
     // per-room buffers so world geometry and NPCs bound to their owning room's
     // ramp receive live scrolling cloud shadows and cutscene fill.
-    if (cine_changed || any_scrolling || tier_changed || ramps_changed)
+    if (cine_changed || any_scrolling || tier_changed || ramps_changed || region_changed)
         && let Some(ramps) = room_ramps.as_deref()
     {
         for (room_key, handle) in &ramps.by_room {
@@ -1037,6 +1190,9 @@ pub fn sync_swtor_ramp(
                 {
                     let scroll = sync_state.clouds.get(room_key);
                     u.apply_cloud(cloud_params_for(&zone.zone.lighting.scrolling, scroll));
+                    if let Some(blend) = blend {
+                        apply_air(&mut u, &blend.over(&zone.zone.lighting));
+                    }
                 }
                 if cine_params.enabled {
                     u.apply_cinematic(cine_params);
@@ -1055,6 +1211,9 @@ pub fn sync_swtor_ramp(
         if let Some(al) = area_lighting.as_deref() {
             let scroll = sync_state.clouds.get("");
             u.apply_cloud(cloud_params_for(&al.lighting.scrolling, scroll));
+            if let Some(blend) = blend {
+                apply_air(&mut u, &blend.over(outdoor_scheme(al)));
+            }
         }
         if cine_params.enabled {
             u.apply_cinematic(cine_params);
@@ -1074,7 +1233,11 @@ pub fn sync_swtor_ramp(
         })
         .unwrap_or_default();
 
-    if snap || tier_changed {
+    let active_air = blend.zip(area_lighting.as_deref()).map(|(blend, al)| {
+        let zone = active_zone.and_then(|idx| al.zones.get(idx));
+        blend.over(zone.map_or(&al.lighting, |z| &z.zone.lighting))
+    });
+    if snap || tier_changed || region_changed {
         let idx = (3 * viewer::uber::RAMP_WIDTH + 6) * 4 + 2;
         if idx < sync_state.target_pixels.len() {
             sync_state.target_pixels[idx] = shadow_quality_row3_byte(tier);
@@ -1087,12 +1250,20 @@ pub fn sync_swtor_ramp(
             } else {
                 image.data = Some(sync_state.target_pixels.clone());
             }
+            if let Some(air) = &active_air
+                && let Some(data) = image.data.as_mut()
+            {
+                write_ramp_air(data, air);
+            }
         }
         sync_state.settled = true;
     }
     let mut final_u = sync_state.target_uniform;
     final_u.set_shadow_quality_tier(tier);
     final_u.apply_cloud(active_cloud);
+    if let Some(air) = &active_air {
+        apply_air(&mut final_u, air);
+    }
     final_u.apply_cinematic(cine_params);
     if sync_state.last_final_written != Some(final_u)
         && let Some(mut image) = images.get_mut(&ramp_tex.lighting)
@@ -2671,7 +2842,11 @@ pub fn upload_swtor_local_lights(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_room_lighting(
     mut commands: Commands,
-    (focus, named_room): (Res<LightFocus>, Option<Res<LightRoom>>),
+    (focus, named_room, region): (
+        Res<LightFocus>,
+        Option<Res<LightRoom>>,
+        Option<Res<RegionBlend>>,
+    ),
     (walk, floor_rooms): (Option<Res<viewer::state::Walk>>, Option<Res<FloorRooms>>),
     studio: Option<Res<StudioLighting>>,
     tune: Res<Tuned<Lighting>>,
@@ -2974,16 +3149,6 @@ pub fn update_room_lighting(
                         .map(str::to_ascii_lowercase)
                 })?
             });
-        if let Some(ref mut sky_bloom) = skydome_bloom {
-            let next_threshold = target.zone.lighting.sky_bloom_cutoff;
-            let next_scale = target.zone.lighting.sky_bloom_intensity;
-            if (sky_bloom.bloom_threshold - next_threshold).abs() > 1e-4
-                || (sky_bloom.bloom_scale - next_scale).abs() > 1e-4
-            {
-                sky_bloom.bloom_threshold = next_threshold;
-                sky_bloom.bloom_scale = next_scale;
-            }
-        }
         if let Some((env, mean)) = &target.environment {
             let intensity = tune.environment_light
                 * environment_share(&target.zone.lighting)
@@ -3014,6 +3179,20 @@ pub fn update_room_lighting(
                 transition.lut_blend = 1.0;
             }
         }
+    }
+
+    // The active environment region changes the scheme's bloom and lays its
+    // sky fog colour over the sky.
+    let air = region.as_deref().map_or_else(
+        || SceneAir::of(&target.zone.lighting),
+        |region| region.over(&target.zone.lighting),
+    );
+    if let Some(sky) = skydome_bloom.as_mut() {
+        sky.set_if_neq(viewer::skydome::SkydomeBloomParams {
+            bloom_threshold: air.sky_bloom_cutoff,
+            bloom_scale: air.sky_bloom_intensity,
+            fog_tint: region.as_deref().map_or([0.0; 4], |r| r.sky_tint),
+        });
     }
 
     // The colour cube switches with the room (set above), with no crossfade.
@@ -3121,12 +3300,11 @@ pub fn update_room_lighting(
     if let Some(mut bloom) = bloom {
         // The game's composite weights are `bloom_intensity` times 0.2, 0.6
         // and 0.7 for the three tiers.
-        let target_bloom = (tune.bloom * target.zone.lighting.bloom_intensity * bloom_light())
-            .clamp(0.0, tune.bloom_max);
+        let target_bloom = (tune.bloom * air.bloom * bloom_light()).clamp(0.0, tune.bloom_max);
         if (bloom.intensity - target_bloom).abs() > 0.001 {
             bloom.intensity += (target_bloom - bloom.intensity) * alpha;
         }
-        let target_thresh = target.zone.lighting.bloom_cutoff.clamp(0.25, 2.0);
+        let target_thresh = air.bloom_cutoff.clamp(0.25, 2.0);
         if (bloom.cutoff - target_thresh).abs() > 0.01 {
             bloom.cutoff += (target_thresh - bloom.cutoff) * alpha;
         }

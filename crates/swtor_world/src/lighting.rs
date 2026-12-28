@@ -1006,7 +1006,7 @@ impl Lamp {
     }
 }
 
-fn prop(instance: &area::Instance, id: u32) -> Option<&area::Prop> {
+pub(crate) fn prop(instance: &area::Instance, id: u32) -> Option<&area::Prop> {
     instance
         .props
         .iter()
@@ -1022,7 +1022,7 @@ fn colour_prop(instance: &area::Instance, id: u32) -> Option<[f32; 3]> {
     }
 }
 
-fn f32_prop(instance: &area::Instance, id: u32) -> Option<f32> {
+pub(crate) fn f32_prop(instance: &area::Instance, id: u32) -> Option<f32> {
     match prop(instance, id) {
         Some(area::Prop::Word(bytes)) => Some(f32::from_le_bytes(*bytes)),
         Some(area::Prop::Str(text)) => text.trim().parse::<f32>().ok(),
@@ -1047,7 +1047,7 @@ fn bool_prop(instance: &area::Instance, id: u32) -> Option<bool> {
     }
 }
 
-fn text_prop(instance: &area::Instance, id: u32) -> Option<String> {
+pub(crate) fn text_prop(instance: &area::Instance, id: u32) -> Option<String> {
     match prop(instance, id) {
         Some(area::Prop::Str(text)) if !text.trim().is_empty() => Some(text.trim().to_string()),
         _ => None,

@@ -33,6 +33,8 @@ struct SkydomeMaterialUniform {
     bloom_scale: f32,
     _pad0: f32,
     _pad1: f32,
+    // An environment region's sky fog colour, and the share it covers.
+    fog_tint: vec4<f32>,
 }
 
 #ifdef BINDLESS
@@ -89,8 +91,12 @@ fn fragment(
     let rgb_srgb = swtor_linear_to_srgb(base_color.rgb);
     let luma = dot(vec3<f32>(0.33333), rgb_srgb);
     let bloom_boost = clamp(luma - sky_ext.bloom_threshold, 0.0, 1.0) * sky_ext.bloom_scale;
-    let linear_col =
+    var linear_col =
         swtor_srgb_to_linear(rgb_srgb) * (1.0 + bloom_boost * 1.5) + emissive_rgb;
+    if sky_ext.fog_tint.a > 0.0 {
+        let fogged = mix(swtor_linear_to_srgb(linear_col), sky_ext.fog_tint.rgb, sky_ext.fog_tint.a);
+        linear_col = swtor_srgb_to_linear(fogged);
+    }
     out.color = vec4<f32>(linear_col, base_color.a);
     return out;
 #endif

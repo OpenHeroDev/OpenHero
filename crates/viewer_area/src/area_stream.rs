@@ -2869,6 +2869,9 @@ pub fn load_area_play(
     commands.insert_resource(room_pvs);
     let fx_lights = prefetched_fx_lights(&id)
         .unwrap_or_else(|| swtor_combat_data::fx::area_fx_lights_from(&install, &parsed));
+    commands.insert_resource(viewer_lighting::AreaRegions(
+        swtor_world::regions::EnviroRegions::read(&parsed),
+    ));
     commands.insert_resource(ParsedAreaCache(parsed));
     commands.insert_resource(AreaPlay { id, area });
     if let Some(lighting) = lighting {

@@ -28,6 +28,7 @@
 //! | `tex` | texture sampler state (`<TextureObject>`) | wrap/clamp, filters, LOD bias, alpha |
 //! | `lod_schema` | level of detail schemas (`<LODSchemaGroup>`) | thresholds on screen size, by name |
 //! | `palette` | dye and palette definitions (`<Palette>`) | hue, saturation, brightness, specular |
+//! | `enviro_region` | environment region shapes | floor triangles, height, outline edges |
 //! | `envmat` | environment blend materials (`<EnvironmentMaterial>`) | blend maps, crevice flag, blend params |
 //! | `fxnode` | effect node definitions (`<nodeWClasses>`) | classes, resources, attach bones |
 //! | `appearance_xml` | ability effect scripts XML (`<Appearance>`) | caster/target anims, clip bounds, FX |
@@ -48,6 +49,7 @@ pub mod charspec;
 pub mod clo;
 pub mod cnv;
 pub mod dds;
+pub mod enviro_region;
 pub mod envmat;
 pub mod facefx;
 pub mod fxlightning;

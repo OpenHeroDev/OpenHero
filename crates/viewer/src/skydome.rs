@@ -22,6 +22,7 @@ pub struct SkydomeMaterialUniform {
     pub bloom_scale: f32,
     pub _pad0: f32,
     pub _pad1: f32,
+    pub fog_tint: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -30,6 +31,8 @@ pub struct SkydomeMaterialUniform {
 pub struct SkydomeMaterialExt {
     pub bloom_threshold: f32,
     pub bloom_scale: f32,
+    /// The fog colour laid over the sky and the share of the sky it covers.
+    pub fog_tint: Vec4,
 }
 
 impl Default for SkydomeMaterialExt {
@@ -37,6 +40,7 @@ impl Default for SkydomeMaterialExt {
         Self {
             bloom_threshold: 0.65,
             bloom_scale: 0.85,
+            fog_tint: Vec4::ZERO,
         }
     }
 }
@@ -48,6 +52,7 @@ impl From<&SkydomeMaterialExt> for SkydomeMaterialUniform {
             bloom_scale: ext.bloom_scale,
             _pad0: 0.0,
             _pad1: 0.0,
+            fog_tint: ext.fog_tint,
         }
     }
 }
@@ -100,6 +105,9 @@ impl crate::upgrades::ForgetMaterials for UpgradedSkydomes {
 pub struct SkydomeBloomParams {
     pub bloom_threshold: f32,
     pub bloom_scale: f32,
+    /// The active environment region's sky fog colour, and the share of the
+    /// sky it covers. The game lays it over the finished sky.
+    pub fog_tint: [f32; 4],
 }
 
 impl Default for SkydomeBloomParams {
@@ -107,6 +115,7 @@ impl Default for SkydomeBloomParams {
         Self {
             bloom_threshold: 0.65,
             bloom_scale: 0.85,
+            fog_tint: [0.0; 4],
         }
     }
 }
@@ -223,6 +232,7 @@ fn sync_skydome_bloom(
     for (_, mat) in skydomes.iter_mut() {
         mat.extension.bloom_threshold = params.bloom_threshold;
         mat.extension.bloom_scale = params.bloom_scale;
+        mat.extension.fog_tint = params.fog_tint.into();
     }
 }
 
@@ -246,6 +256,7 @@ fn upgrade_skydome_materials(
                 extension: Bindless(SkydomeMaterialExt {
                     bloom_threshold: bloom_params.bloom_threshold,
                     bloom_scale: bloom_params.bloom_scale,
+                    fog_tint: bloom_params.fog_tint.into(),
                 }),
             });
             cache.0.insert(id, h.clone());
