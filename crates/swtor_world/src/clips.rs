@@ -495,10 +495,49 @@ pub fn network_names(install: &Install, clip_path: &str) -> Option<Vec<String>> 
         .map(<[String]>::to_vec)
 }
 
-/// Every folder's library as read, `None` where it has none.
-static LIBRARY_CACHE: std::sync::Mutex<
-    Option<std::collections::HashMap<String, Option<std::sync::Arc<fmt_swtor::mph::Network>>>>,
-> = std::sync::Mutex::new(None);
+/// What was read from one install, by name, and `None` where it has no such
+/// file. Another install starts over, because its files differ.
+struct ReadOnce<T> {
+    root: std::path::PathBuf,
+    held: std::collections::HashMap<String, Option<std::sync::Arc<T>>>,
+}
+
+type ReadOnceCache<T> = std::sync::Mutex<Option<ReadOnce<T>>>;
+
+/// What the cache holds under `name` for this install. `None` when it was not
+/// read yet.
+fn read_before<T>(
+    cache: &ReadOnceCache<T>,
+    install: &Install,
+    name: &str,
+) -> Option<Option<std::sync::Arc<T>>> {
+    let cache = cache.lock().ok()?;
+    let read = cache.as_ref().filter(|read| read.root == install.root)?;
+    read.held.get(name).cloned()
+}
+
+fn remember_read<T>(
+    cache: &ReadOnceCache<T>,
+    install: &Install,
+    name: String,
+    found: Option<std::sync::Arc<T>>,
+) {
+    let Ok(mut cache) = cache.lock() else {
+        return;
+    };
+    if cache.as_ref().is_none_or(|read| read.root != install.root) {
+        *cache = Some(ReadOnce {
+            root: install.root.clone(),
+            held: Default::default(),
+        });
+    }
+    if let Some(read) = cache.as_mut() {
+        read.held.insert(name, found);
+    }
+}
+
+/// Every folder's library as read.
+static LIBRARY_CACHE: ReadOnceCache<fmt_swtor::mph::Network> = std::sync::Mutex::new(None);
 
 /// A folder's clip library (`<folder>/anim_library.mph`), read once and kept.
 /// `folder` is an install path with no slash at the end, such as
@@ -509,21 +548,14 @@ static LIBRARY_CACHE: std::sync::Mutex<
 /// read it again for each of its 45 or so combat clips.
 pub fn library(install: &Install, folder: &str) -> Option<std::sync::Arc<fmt_swtor::mph::Network>> {
     let folder = folder.trim_end_matches('/');
-    let cached = LIBRARY_CACHE
-        .lock()
-        .ok()
-        .and_then(|held| held.as_ref().and_then(|m| m.get(folder).cloned()));
-    if let Some(found) = cached {
+    if let Some(found) = read_before(&LIBRARY_CACHE, install, folder) {
         return found;
     }
     let read = match install.read(&format!("{folder}/anim_library.mph")) {
         Some(Ok(bytes)) => fmt_swtor::mph::read(&bytes).ok().map(std::sync::Arc::new),
         _ => prefix_networks(install, folder).map(std::sync::Arc::new),
     };
-    if let Ok(mut held) = LIBRARY_CACHE.lock() {
-        held.get_or_insert_with(std::collections::HashMap::new)
-            .insert(folder.to_string(), read.clone());
-    }
+    remember_read(&LIBRARY_CACHE, install, folder.to_string(), read.clone());
     read
 }
 
@@ -616,9 +648,9 @@ fn prefix_networks(install: &Install, folder: &str) -> Option<fmt_swtor::mph::Ne
 /// Drops `folder`'s cached library so the next [`library`] reads it again.
 fn forget_library(folder: &str) {
     if let Ok(mut held) = LIBRARY_CACHE.lock()
-        && let Some(map) = held.as_mut()
+        && let Some(read) = held.as_mut()
     {
-        map.remove(folder);
+        read.held.remove(folder);
     }
 }
 
@@ -649,23 +681,12 @@ pub fn character_spec(
     install: &Install,
     body_type: &str,
 ) -> Option<std::sync::Arc<fmt_swtor::charspec::CharacterSpec>> {
-    static SPECS: std::sync::Mutex<
-        Option<
-            std::collections::HashMap<
-                String,
-                Option<std::sync::Arc<fmt_swtor::charspec::CharacterSpec>>,
-            >,
-        >,
-    > = std::sync::Mutex::new(None);
+    static SPECS: ReadOnceCache<fmt_swtor::charspec::CharacterSpec> = std::sync::Mutex::new(None);
     let key = body_type.trim().to_ascii_lowercase();
     if key.is_empty() {
         return None;
     }
-    let cached = SPECS
-        .lock()
-        .ok()
-        .and_then(|held| held.as_ref().and_then(|m| m.get(&key).cloned()));
-    if let Some(found) = cached {
+    if let Some(found) = read_before(&SPECS, install, &key) {
         return found;
     }
     let mut candidates = vec![format!("/resources/art/dynamic/spec/{key}.dat")];
@@ -678,10 +699,7 @@ pub fn character_spec(
             .ok()
             .map(std::sync::Arc::new)
     });
-    if let Ok(mut held) = SPECS.lock() {
-        held.get_or_insert_with(std::collections::HashMap::new)
-            .insert(key, read.clone());
-    }
+    remember_read(&SPECS, install, key, read.clone());
     read
 }
 
