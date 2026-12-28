@@ -615,6 +615,14 @@ impl StageGroup {
             .find(|(id, _)| *id == npc)
             .map(|(_, role)| role.as_str())
     }
+
+    /// `npc`'s posture in this group, when the group gives one.
+    pub fn posture(&self, npc: u64) -> Option<&str> {
+        self.postures
+            .iter()
+            .find(|(id, _)| *id == npc)
+            .map(|(_, posture)| posture.as_str())
+    }
 }
 
 /// Whether a stage group's holocall role draws its member as a hologram:

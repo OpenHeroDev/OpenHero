@@ -2550,7 +2550,8 @@ pub fn film(
         use swtor_story::cutscene::{ActorTarget, CutsceneEvent};
         let target = match event {
             CutsceneEvent::PlaceActor { target, .. }
-            | CutsceneEvent::PlayGesture { target, .. } => target,
+            | CutsceneEvent::PlayGesture { target, .. }
+            | CutsceneEvent::SetPosture { target, .. } => target,
             _ => return true,
         };
         // Only the cast a conversation dresses for itself is waited for; a
