@@ -645,9 +645,17 @@ fn build_model_meshes(bytes: &[u8]) -> Option<Vec<(String, Mesh)>> {
     let model = fmt_swtor::gr2::read(bytes).ok()?;
     let mut list = viewer::model::meshes(&model);
     for (_, mesh) in &mut list {
-        mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+        keep_readable(mesh);
     }
     if list.is_empty() { None } else { Some(list) }
+}
+
+/// Keeps a copy of the mesh in the main world after it goes to the GPU. Model
+/// particle emitters read the vertices of these meshes every frame to build
+/// their batches, and a mesh that only the render world holds is empty by then.
+fn keep_readable(mesh: &mut Mesh) {
+    mesh.asset_usage =
+        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD;
 }
 
 /// How far inside the projection volume's boundary the box's faces sit.
@@ -1657,6 +1665,25 @@ mod tests {
         bytes[76..80].copy_from_slice(&32u32.to_le_bytes());
         bytes[84..88].copy_from_slice(fourcc);
         bytes
+    }
+
+    #[test]
+    fn effect_model_meshes_stay_readable_after_extraction() {
+        // The model reader hands over its static meshes for the GPU only.
+        let mut mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        );
+        keep_readable(&mut mesh);
+        assert!(
+            mesh.asset_usage
+                .contains(bevy::asset::RenderAssetUsages::MAIN_WORLD),
+            "model particle emitters read these vertices every frame"
+        );
+        assert!(
+            mesh.asset_usage
+                .contains(bevy::asset::RenderAssetUsages::RENDER_WORLD)
+        );
     }
 
     #[test]

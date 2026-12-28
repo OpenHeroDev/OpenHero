@@ -2579,7 +2579,9 @@ fn fill_model_batch_scratch(
     scratch: &mut ModelBatchScratch,
 ) -> bool {
     use bevy::mesh::{Indices, VertexAttributeValues};
-    let Some(VertexAttributeValues::Float32x3(pos)) = src_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    // A mesh whose vertices have left the main world gives an error here.
+    let Ok(VertexAttributeValues::Float32x3(pos)) =
+        src_mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
     else {
         return false;
     };
@@ -2591,7 +2593,8 @@ fn fill_model_batch_scratch(
     scratch.src_pos.extend_from_slice(pos);
 
     scratch.src_norm.clear();
-    if let Some(VertexAttributeValues::Float32x3(norm)) = src_mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+    if let Ok(VertexAttributeValues::Float32x3(norm)) =
+        src_mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL)
         && norm.len() == v_count
     {
         scratch.src_norm.extend_from_slice(norm);
@@ -2600,7 +2603,7 @@ fn fill_model_batch_scratch(
     }
 
     scratch.src_uv.clear();
-    if let Some(VertexAttributeValues::Float32x2(uv)) = src_mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+    if let Ok(VertexAttributeValues::Float32x2(uv)) = src_mesh.try_attribute(Mesh::ATTRIBUTE_UV_0)
         && uv.len() == v_count
     {
         scratch.src_uv.extend_from_slice(uv);
@@ -2609,7 +2612,7 @@ fn fill_model_batch_scratch(
     }
 
     scratch.src_col.clear();
-    if let Some(VertexAttributeValues::Float32x4(col)) = src_mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+    if let Ok(VertexAttributeValues::Float32x4(col)) = src_mesh.try_attribute(Mesh::ATTRIBUTE_COLOR)
         && col.len() == v_count
     {
         scratch.src_col.extend_from_slice(col);
@@ -2618,14 +2621,14 @@ fn fill_model_batch_scratch(
     }
 
     scratch.src_idx.clear();
-    match src_mesh.indices() {
-        Some(Indices::U16(idx)) => {
+    match src_mesh.try_indices() {
+        Ok(Indices::U16(idx)) => {
             scratch.src_idx.extend(idx.iter().map(|&i| u32::from(i)));
         }
-        Some(Indices::U32(idx)) => {
+        Ok(Indices::U32(idx)) => {
             scratch.src_idx.extend_from_slice(idx);
         }
-        None => {
+        Err(_) => {
             scratch.src_idx.extend(0..v_count as u32);
         }
     }
