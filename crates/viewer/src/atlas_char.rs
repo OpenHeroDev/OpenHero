@@ -284,6 +284,17 @@ pub struct CharacterDissolve {
 /// shaders (including Z-prepass and shadow-map variants) and the upgrade system.
 pub struct AtlasCharPlugin;
 
+impl crate::skin::WrinkledMaterial for AtlasCharMaterial {
+    fn wrinkle_amounts(&self) -> [Vec4; 2] {
+        [self.extension.wrinkle_mult1, self.extension.wrinkle_mult2]
+    }
+
+    fn set_wrinkle_amounts(&mut self, [first, second]: [Vec4; 2]) {
+        self.extension.wrinkle_mult1 = first;
+        self.extension.wrinkle_mult2 = second;
+    }
+}
+
 impl Plugin for AtlasCharPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "atlas_char.wgsl");
@@ -294,6 +305,12 @@ impl Plugin for AtlasCharPlugin {
                 PostUpdate,
                 (upgrade_atlas_char_materials, sync_character_dissolve).chain(),
             )
+            .add_systems(
+                PostUpdate,
+                crate::skin::sync_animated_wrinkles::<AtlasCharMaterial>
+                    .after(sync_character_dissolve)
+                    .before(bevy::asset::AssetEventSystems),
+            )
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedAtlasChars>);
     }
 }
@@ -301,7 +318,7 @@ impl Plugin for AtlasCharPlugin {
 /// Marks an entity whose character material has been cloned for per-actor
 /// dissolve so subsequent fade updates mutate the unique handle in place.
 #[derive(Component)]
-struct DissolveUnique;
+pub(crate) struct DissolveUnique;
 
 fn sync_dissolve_alpha_mode(base: &mut StandardMaterial, f: f32) {
     if f > 0.001 {
@@ -338,7 +355,7 @@ fn set_dissolve<M: Asset + Clone + Material>(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn sync_character_dissolve(
+pub(crate) fn sync_character_dissolve(
     mut commands: Commands,
     actors: Query<(Entity, &CharacterDissolve), Changed<CharacterDissolve>>,
     children: Query<&Children>,

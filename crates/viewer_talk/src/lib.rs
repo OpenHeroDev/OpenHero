@@ -763,7 +763,7 @@ pub fn speak(
         stop_all(&mut commands);
         voice_decode.pending = None;
         t.voice.playing = false;
-        commands.remove_resource::<FaceLine>();
+        commands.queue(viewer_bodies::stop_scene_faces);
     }
     // Poll any background WEM->Ogg decode in flight for the current node.
     let mut just_spawned_voice = false;
@@ -1148,7 +1148,7 @@ pub fn restore_cutscene(
         music.cue_restart = false;
         music.resume_zone = true;
     }
-    commands.remove_resource::<FaceLine>();
+    commands.queue(viewer_bodies::stop_scene_faces);
     *cutscene = CutsceneState::default();
 }
 

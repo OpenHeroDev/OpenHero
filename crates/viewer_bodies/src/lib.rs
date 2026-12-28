@@ -68,6 +68,9 @@ impl Plugin for BodiesPlugin {
                         .chain()
                         .before(animate_skinned_bodies),
                     attach_drivers.before(animate_skinned_bodies),
+                    attach_test_face
+                        .run_if(resource_exists::<TestFaceLine>)
+                        .before(animate_skinned_bodies),
                     animate_skinned_bodies,
                     update_character_lods.after(animate_skinned_bodies),
                     (saber_blades, stow_weapons, holster_weapons)
@@ -2213,6 +2216,8 @@ fn attach_outfit_inner(
     let mut head_pieces = Vec::new();
     let mut helmet_pieces = Vec::new();
     let mut lod_pieces = Vec::new();
+    // The pieces whose material has wrinkle maps.
+    let mut wrinkled_pieces = Vec::new();
     let mut lod_groups = Vec::new();
     let mut weapon_homes: Vec<(Entity, Entity, Entity)> = Vec::new();
     let mut melee_kind = None;
@@ -2358,6 +2363,7 @@ fn attach_outfit_inner(
                 }
                 None => commands.spawn((piece.transform, Visibility::Inherited, ChildOf(parent))),
             };
+            let mut wrinkled = false;
             if let Some(viewer::materials::CharacterShader::Eye {
                 gloss_map,
                 rotation_map,
@@ -2392,6 +2398,7 @@ fn attach_outfit_inner(
                 uses_fur,
             }) = piece.shader
             {
+                wrinkled = wrinkle_map.is_some() && wrinkle_mask.is_some();
                 entity.insert(viewer::skin::SkinMesh {
                     flush_tone,
                     flesh_brightness,
@@ -2517,6 +2524,7 @@ fn attach_outfit_inner(
                 reflection_params,
             }) = piece.shader
             {
+                wrinkled = wrinkle_map.is_some() && wrinkle_mask.is_some();
                 entity.insert(viewer::atlas_char::AtlasCharMesh {
                     mode,
                     flush_tone,
@@ -2551,6 +2559,10 @@ fn attach_outfit_inner(
                 ));
             }
             let drawn = entity.id();
+            if wrinkled {
+                entity.insert(viewer::skin::AnimatedWrinkles::default());
+                wrinkled_pieces.push(drawn);
+            }
             if weapon {
                 if ranged_weapon {
                     ranged_pieces.push(drawn);
@@ -2617,6 +2629,14 @@ fn attach_outfit_inner(
             piece_groups: lod_groups,
             active_lod: Some(0),
             last_helmet_hidden: false,
+        });
+    }
+    if wrinkled_pieces.is_empty() {
+        commands.entity(root).remove::<WrinkledHead>();
+    } else {
+        commands.entity(root).insert(WrinkledHead {
+            pieces: wrinkled_pieces,
+            shown: [Vec4::ZERO; 2],
         });
     }
     commands.entity(root).insert(SkinnedBody {
@@ -6781,27 +6801,186 @@ pub fn bind_skins(
 
 /// The clip clock every skinned piece reads, so all the pieces of a look stay
 /// in step with each other.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct ClipClock {
     /// Seconds since the first skinned piece was posed. Each body type's
     /// idle takes this modulo its own length.
     pub phase: f32,
-    /// Seconds into the face's line, which loops on its own length.
+    /// Seconds into its line that every speaking face is put at this frame,
+    /// for a still of a chosen moment. Below zero, the usual, each face keeps
+    /// its own clock ([`FacePlayback`]). The bodies' poses use it up.
     pub face: f32,
 }
+
+impl Default for ClipClock {
+    fn default() -> Self {
+        ClipClock {
+            phase: 0.0,
+            face: NO_FACE_TIME,
+        }
+    }
+}
+
+/// [`ClipClock::face`] when nobody asks for a moment.
+const NO_FACE_TIME: f32 = -1.0;
 
 /// `OPENHERO_FACE_LINE="<conversation> <node>"`: the line's FaceFX face,
 /// played over the look's idle clip and looped. The face is read for the
 /// look's own body type, so a look with a head speaks the line with its own
 /// jaw, lips, eyes and brows.
 #[derive(Resource)]
-pub struct FaceLine {
-    pub line: swtor_world::face::SpokenLine,
-    /// The body that speaks it: `None` for `OPENHERO_FACE_LINE`'s, which
-    /// plays on the stand-in.
-    pub body: Option<Entity>,
-    /// Whether it loops. A conversation's line plays once, with its voice.
-    pub looping: bool,
+pub struct TestFaceLine(pub swtor_world::face::SpokenLine);
+
+/// The line a body's face is saying. Each speaking body has its own, with its
+/// own clock and fade, so several can speak at once. A new line on the same
+/// body takes the place of the one before it. It goes from the body once the
+/// line is over and the face has faded out.
+#[derive(Component)]
+pub struct FacePlayback {
+    line: swtor_world::face::SpokenLine,
+    pose: fmt_swtor::facefx::LinePose,
+    /// Seconds into the line.
+    clock: f32,
+    /// How much of the face shows, 0 to 1.
+    weight: f32,
+    /// Whether it loops, always whole ([`TestFaceLine`]). A conversation's
+    /// line plays once, with its voice.
+    looping: bool,
+    /// The line is over or was cut. Its last pose fades out.
+    ended: bool,
+}
+
+impl FacePlayback {
+    /// `line`, started `late` seconds ago.
+    pub fn new(line: swtor_world::face::SpokenLine, late: f32) -> Self {
+        let mut pose = fmt_swtor::facefx::LinePose::new(&line.actor, &line.anim);
+        pose.pose(&line.actor, &line.anim, late);
+        FacePlayback {
+            pose,
+            line,
+            clock: late,
+            weight: face_weight_at(late),
+            looping: false,
+            ended: false,
+        }
+    }
+
+    /// `line`, over and over.
+    pub fn looped(line: swtor_world::face::SpokenLine) -> Self {
+        FacePlayback {
+            weight: 1.0,
+            looping: true,
+            ..Self::new(line, 0.0)
+        }
+    }
+
+    /// Cuts the line. The face fades from the pose it is in.
+    pub fn stop(&mut self) {
+        self.ended = true;
+    }
+
+    /// Moves the line on by `dt` seconds, or puts it at the moment `at`.
+    /// Answers whether there is still a face to show.
+    fn step(&mut self, dt: f32, at: Option<f32>) -> bool {
+        let length = self.line.length().max(0.001);
+        // A line that was cut fades out even so.
+        if let Some(at) = at
+            && !self.ended
+        {
+            if self.looping {
+                self.clock = at % length;
+            } else {
+                self.clock = at.min(length);
+                self.weight = face_weight_at(self.clock);
+            }
+            return true;
+        }
+        if self.ended {
+            self.weight -= dt * viewer::model::FACE_FADE_OUT_PER_SECOND;
+            return self.weight > 0.0;
+        }
+        self.clock += dt;
+        if self.looping {
+            self.clock %= length;
+            return true;
+        }
+        self.weight = (self.weight + dt * viewer::model::FACE_FADE_IN_PER_SECOND).min(1.0);
+        self.ended = self.clock > length;
+        true
+    }
+
+    /// Works out the face for the clock's time. A line that is over keeps
+    /// its last pose.
+    fn pose(&mut self) {
+        if !self.ended {
+            self.pose
+                .pose(&self.line.actor, &self.line.anim, self.clock);
+        }
+    }
+
+    /// The face's bones, and how much of them shows.
+    fn face(&self) -> (&[fmt_swtor::facefx::SkeletonKey], f32) {
+        (self.pose.keys(), self.weight)
+    }
+}
+
+/// How far a face has faded in `seconds` into its line.
+fn face_weight_at(seconds: f32) -> f32 {
+    (seconds * viewer::model::FACE_FADE_IN_PER_SECOND).clamp(0.0, 1.0)
+}
+
+/// Cuts every conversation line's face, as its voice is cut.
+pub fn stop_scene_faces(world: &mut World) {
+    let mut faces = world.query::<&mut FacePlayback>();
+    for mut face in faces.iter_mut(world) {
+        if !face.looping {
+            face.stop();
+        }
+    }
+}
+
+/// Puts [`TestFaceLine`]'s face on the stand-in.
+fn attach_test_face(
+    mut commands: Commands,
+    line: Res<TestFaceLine>,
+    bodies: Query<(Entity, &SkinnedBody, Has<FacePlayback>)>,
+) {
+    for (entity, body, speaking) in &bodies {
+        if body.speaks && (!speaking || line.is_changed()) {
+            commands
+                .entity(entity)
+                .try_insert(FacePlayback::looped(line.0.clone()));
+        }
+    }
+}
+
+/// A body whose head has wrinkle maps: the pieces that draw them, and the
+/// amounts last given to their materials.
+#[derive(Component)]
+pub struct WrinkledHead {
+    pieces: Vec<Entity>,
+    shown: [Vec4; 2],
+}
+
+impl WrinkledHead {
+    /// The least change of a wrinkle amount worth writing a material for.
+    /// The amounts go from about -3 to 3.
+    const STEP: f32 = 0.02;
+
+    /// Whether `amounts` differ enough from the ones shown to be seen. A face
+    /// that comes to rest does so exactly.
+    fn takes(&mut self, amounts: [Vec4; 2]) -> bool {
+        let changed = amounts != self.shown
+            && (amounts == [Vec4::ZERO; 2]
+                || amounts
+                    .iter()
+                    .zip(&self.shown)
+                    .any(|(now, was)| (*now - *was).abs().max_element() > Self::STEP));
+        if changed {
+            self.shown = amounts;
+        }
+        changed
+    }
 }
 
 /// Spawners that were not drawn because another spawner already drew the
@@ -6824,11 +7003,12 @@ pub struct PreloadedFaceLines {
 /// Starts each conversation line's FaceFX face on the speaking body (either
 /// the NPC or the player's own dressed head) as the line is reached. Silent
 /// cinematic beats and droids without a FaceFX actor are skipped quietly.
+/// Leaving a line, by an answer, a skip or the conversation's end, cuts its
+/// face with its voice.
 #[allow(clippy::too_many_arguments)]
 pub fn lip_sync(
     mut commands: Commands,
     mut game: ResMut<Game>,
-    mut clock: ResMut<ClipClock>,
     area: Option<Res<AreaMaterials>>,
     aliases: Option<Res<SpeakerAliases>>,
     cutscene: Res<CutsceneState>,
@@ -6838,9 +7018,18 @@ pub fn lip_sync(
     // The node whose face waits for the scene to be read, and for how long.
     mut waited: Local<(Option<i64>, f32)>,
     bodies: Query<(Entity, &SkinnedBody, Option<&Body>, &Visibility)>,
+    mut faces: Query<&mut FacePlayback>,
 ) {
+    let mut cut_faces = || {
+        for mut face in &mut faces {
+            if !face.looping {
+                face.stop();
+            }
+        }
+    };
     let g = &mut *game;
     let Some(t) = &mut g.talk else {
+        cut_faces();
         *waited = (None, 0.0);
         return;
     };
@@ -6848,6 +7037,7 @@ pub fn lip_sync(
         return;
     }
     if waited.0 != t.walk.at {
+        cut_faces();
         *waited = (t.walk.at, 0.0);
     }
     // Until then the first line would go to the main NPC, whoever says it.
@@ -6968,12 +7158,9 @@ pub fn lip_sync(
             println!("{said}");
             g.log.push(said);
             // As far in as it would be had it not waited.
-            clock.face = waited.1;
-            commands.insert_resource(FaceLine {
-                line,
-                body: Some(entity),
-                looping: false,
-            });
+            commands
+                .entity(entity)
+                .try_insert(FacePlayback::new(line, waited.1));
         }
         Err(e) => {
             let said = format!("face: {label}, node {node_id}: {e}");
@@ -7025,11 +7212,7 @@ pub fn load_face_line(
             return;
         }
     };
-    commands.insert_resource(FaceLine {
-        line,
-        body: None,
-        looping: true,
-    });
+    commands.insert_resource(TestFaceLine(line));
 }
 
 /// The spine bones the aim twist is shared between, with each one's share of
@@ -7582,18 +7765,16 @@ pub fn attach_drivers(
     }
 }
 
-/// A body type's posed skeleton, shared by every body of that type: its
-/// animation set, whether the body speaks, its clips and their weights, and
-/// the joint and cloth-space matrices worked out for it.
-type PosedBody = (
-    usize,
-    bool,
-    [u32; 5],
-    u32,
-    u32,
-    Vec<Transform>,
-    Vec<fmt_swtor::gr2::Mat4>,
-);
+/// A body type's posed skeleton, shared by every body of that type that
+/// plays the same clips: its joints, their matrices in the cloth's space
+/// (empty when no body needs them), and its head's wrinkles.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct PosedBody {
+    places: Vec<Transform>,
+    world: Vec<fmt_swtor::gr2::Mat4>,
+    wrinkles: [Vec4; 2],
+}
 
 /// Pose every skinned piece of a look at the clip clock's own time. The bones
 /// are worked out once a frame and shared, because every piece of a body
@@ -7656,18 +7837,16 @@ pub struct OwnPoseJob {
     set: std::sync::Arc<AnimationSet>,
     driving_active: bool,
     has_look_at: bool,
-    speaks: bool,
     needs_world: bool,
 }
 
 #[doc(hidden)]
 pub struct SharedPoseJob {
-    key: (usize, bool, [u32; 5], u32, u32),
+    key: (usize, [u32; 5], u32, u32),
     set: std::sync::Arc<AnimationSet>,
     weights: [f32; 5],
     phase: f32,
     aim: f32,
-    speaks: bool,
     needs_world: bool,
 }
 
@@ -7806,13 +7985,34 @@ pub struct WritePoseJob {
     source: PoseSource,
 }
 
+/// Works out one shared pose with `scratch` into `out`.
+fn pose_shared(job: &SharedPoseJob, scratch: &mut viewer::model::PoseScratch, out: &mut PosedBody) {
+    pose_blended_local_into(&job.set, &job.weights, job.phase, scratch);
+    finish_local_pose_into(
+        &job.set.compiled,
+        &job.set.skeleton,
+        scratch,
+        job.aim,
+        None,
+        None,
+        job.needs_world,
+    );
+    out.wrinkles = viewer::model::wrinkle_amounts(&job.set.compiled, &scratch.local);
+    out.places.clear();
+    out.places.extend_from_slice(&scratch.places);
+    out.world.clear();
+    if job.needs_world {
+        out.world.extend_from_slice(&scratch.world);
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
     mut commands: Commands,
     time: Res<Time>,
     game: Res<Game>,
     cutscene: Res<CutsceneState>,
-    (mut clock, face): (ResMut<ClipClock>, Option<Res<FaceLine>>),
+    mut clock: ResMut<ClipClock>,
     mut bodies: Query<(
         Entity,
         &mut SkinnedBody,
@@ -7822,6 +8022,8 @@ pub fn animate_skinned_bodies(
         &GlobalTransform,
         Option<&mut driven::Driven>,
         Option<&NpcLocomotion>,
+        Option<&mut FacePlayback>,
+        Option<&mut WrinkledHead>,
     )>,
     mut piece_info: Query<
         (
@@ -7832,9 +8034,10 @@ pub fn animate_skinned_bodies(
         ),
         Without<SkinnedBody>,
     >,
-    (mut transforms, cameras): (
+    (mut transforms, cameras, mut wrinkles): (
         Query<&mut Transform, Without<SkinnedBody>>,
         Query<(&Camera, &GlobalTransform, Has<viewer::MainCamera>)>,
+        Query<&mut viewer::skin::AnimatedWrinkles>,
     ),
     (area, area_play): (Option<Res<AreaMaterials>>, Option<Res<AreaPlay>>),
     mut bank: ResMut<driven::ClipBank>,
@@ -7863,7 +8066,7 @@ pub fn animate_skinned_bodies(
         Local<std::collections::HashMap<Entity, Vec3>>,
         Local<std::collections::HashMap<EntityId, Entity>>,
         Local<Vec<PosedBody>>,
-        Local<Vec<(Vec<Transform>, Vec<fmt_swtor::gr2::Mat4>)>>,
+        Local<Vec<PosedBody>>,
         Local<viewer::model::PoseScratch>,
         Local<Vec<ClothStepJob>>,
         Local<std::collections::HashMap<Entity, f32>>,
@@ -7901,7 +8104,7 @@ pub fn animate_skinned_bodies(
     }
     if ragdolls.count() > 0 {
         live_bodies.clear();
-        for (_, _, sim, _, _, _, _, _) in bodies.iter() {
+        for (_, _, sim, ..) in bodies.iter() {
             if let Some(b) = sim {
                 live_bodies.insert(b.0);
             }
@@ -7917,7 +8120,7 @@ pub fn animate_skinned_bodies(
     actor_positions.clear();
     sim_entities.clear();
     let mut player_entity: Option<Entity> = None;
-    for (entity, _, sim, visibility, transform, _, _, _) in bodies.iter() {
+    for (entity, _, sim, visibility, transform, ..) in bodies.iter() {
         if matches!(*visibility, Visibility::Hidden) {
             continue;
         }
@@ -7929,25 +8132,9 @@ pub fn animate_skinned_bodies(
             }
         }
     }
-    let keys = face.as_deref().and_then(|face| {
-        let line_length = face.line.length().max(0.001);
-        clock.face += time.delta_secs();
-        if face.looping {
-            clock.face %= line_length;
-        } else if clock.face > line_length {
-            // A line that has been said leaves the face at rest.
-            return None;
-        }
-        // A line's face fades in over its first quarter second; a looped
-        // one (`OPENHERO_FACE_LINE`) stays whole.
-        let weight = if face.looping {
-            1.0
-        } else {
-            (clock.face * viewer::model::FACE_FADE_IN_PER_SECOND).min(1.0)
-        };
-        Some((face.line.keys_at(clock.face), weight))
-    });
-    let speaker = face.as_deref().and_then(|face| face.body);
+    // The moment every face is asked to be at, for a still.
+    let face_asked = std::mem::replace(&mut clock.face, NO_FACE_TIME);
+    let face_time = (face_asked >= 0.0).then_some(face_asked);
     let player_pos = player_entity.and_then(|e| actor_positions.get(&e).copied());
     let cam_pos = cameras
         .iter()
@@ -7963,19 +8150,37 @@ pub fn animate_skinned_bodies(
     if throttle_accum.len() > 256 {
         throttle_accum.retain(|e, _| actor_positions.contains_key(e));
     }
-    // Each body type's skeleton is posed once a frame, and once more for the
-    // body that speaks; every body of that type shares the pose.
-    for p in posed.drain(..) {
-        posed_pool.push((p.5, p.6));
-    }
+    // Each body type's skeleton is posed once a frame, and once more for each
+    // body that speaks; every other body of that type shares the pose.
+    posed_pool.append(&mut posed);
     own_jobs.clear();
     shared_jobs.clear();
     write_jobs.clear();
     let clock_phase = clock.phase;
     const MAX_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
     let mut shadow_transitions_left = MAX_SHADOW_TRANSITIONS_PER_FRAME;
-    for (entity, mut body, sim, visibility, transform, _global, mut driven, npc_loco) in &mut bodies
+    for (
+        entity,
+        mut body,
+        sim,
+        visibility,
+        transform,
+        _global,
+        mut driven,
+        npc_loco,
+        mut face,
+        _wrinkled,
+    ) in &mut bodies
     {
+        // A line goes on while its body is hidden, as its voice does. The
+        // frame its face has faded out, the body is still posed, without it.
+        let had_face = face.is_some();
+        let has_face = face
+            .as_deref_mut()
+            .is_some_and(|face| face.step(time.delta_secs(), face_time));
+        if had_face && !has_face {
+            commands.entity(entity).remove::<FacePlayback>();
+        }
         // A hidden test body waits its turn; posing it would only cost time.
         stats.bodies += 1;
         if matches!(*visibility, Visibility::Hidden) {
@@ -8027,7 +8232,7 @@ pub fn animate_skinned_bodies(
         if !player
             && !in_cutscene
             && sim.is_none()
-            && speaker != Some(entity)
+            && !had_face
             && let (Some(d2), Some(limit_sq)) = (dist_sq, anim_dist_sq)
             && d2 > limit_sq
         {
@@ -8045,7 +8250,7 @@ pub fn animate_skinned_bodies(
         let sim_idle_far = !player
             && !in_cutscene
             && sim.is_some()
-            && speaker != Some(entity)
+            && !had_face
             && !npc_moving
             && driven.as_ref().is_none_or(|d| {
                 !d.activating
@@ -8058,7 +8263,7 @@ pub fn animate_skinned_bodies(
             && matches!((dist_sq, anim_dist_sq), (Some(d2), Some(limit_sq)) if d2 > limit_sq);
         let first_pose = !body.posed_once;
         body.posed_once = true;
-        let on_screen = if player || in_cutscene || speaker == Some(entity) || first_pose {
+        let on_screen = if player || in_cutscene || had_face || first_pose {
             true
         } else {
             let mut has_view_vis = false;
@@ -8077,7 +8282,7 @@ pub fn animate_skinned_bodies(
         let dt_rate = time.delta_secs();
         let rate_throttled = if !player
             && !in_cutscene
-            && speaker != Some(entity)
+            && !had_face
             && on_screen
             && !sim_idle_far
             && let Some(d2) = dist_sq
@@ -8720,16 +8925,13 @@ pub fn animate_skinned_bodies(
             continue;
         }
         let weights = body.weights;
-        let speaks = keys.is_some()
-            && match speaker {
-                Some(speaker) => speaker == entity,
-                None => body.speaks,
-            };
         let body = &mut *body;
         let has_look_at = step_head_look_at(body, dt, look_target_angles, combat_ik_angles);
         let needs_world = !body.cloth.is_empty();
         let driving_active = driving && driven.as_deref().is_some_and(|d| d.has_active_layers());
-        let use_body_scratch = body.cutscene_anim.is_active() || has_look_at || driving_active;
+        // A face is one body's own, so its pose is too.
+        let use_body_scratch =
+            body.cutscene_anim.is_active() || has_look_at || driving_active || has_face;
         if use_body_scratch {
             if driving_active && let (Some(d), Some(install)) = (driven.as_deref(), install) {
                 d.prewarm_clips(&mut bank, install, &set);
@@ -8740,7 +8942,6 @@ pub fn animate_skinned_bodies(
                     set: set.clone(),
                     driving_active,
                     has_look_at,
-                    speaks,
                     needs_world,
                 },
             );
@@ -8756,7 +8957,6 @@ pub fn animate_skinned_bodies(
             let phase_quant = (body.phase * 60.0).round() as u32;
             let key = (
                 std::sync::Arc::as_ptr(&set) as usize,
-                speaks,
                 weights.map(f32::to_bits),
                 phase_quant,
                 body.aim.to_bits(),
@@ -8777,7 +8977,6 @@ pub fn animate_skinned_bodies(
                         weights,
                         phase: body.phase,
                         aim: body.aim,
-                        speaks,
                         needs_world,
                     });
                     shared_jobs.len() - 1
@@ -8798,22 +8997,34 @@ pub fn animate_skinned_bodies(
     if !own_jobs.is_empty() {
         let bank_ref = &*bank;
         let own_jobs_ref = &*own_jobs;
-        let keys_ref = keys.as_ref();
         let eased = viewer::tune::Animation::current().gesture_ease > 0.5;
         static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let pose_log =
             *POSE_LOG.get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
         bodies.par_iter_mut().for_each(
-            |(entity, mut body, _sim, _vis, _transform, _global, mut driven, _npc_loco)| {
+            |(
+                entity,
+                mut body,
+                _sim,
+                _vis,
+                _transform,
+                _global,
+                mut driven,
+                _npc_loco,
+                mut face,
+                _wrinkled,
+            )| {
                 let Some(job) = own_jobs_ref.get(&entity) else {
                     return;
                 };
                 let body = &mut *body;
                 let set = &job.set;
                 let weights = body.weights;
-                let face_keys = keys_ref
-                    .filter(|_| job.speaks)
-                    .map(|(k, w)| (k.as_slice(), *w));
+                let face_keys = face.as_deref_mut().and_then(|face| {
+                    face.pose();
+                    let (keys, weight) = face.face();
+                    (weight > 0.0).then_some((keys, weight))
+                });
                 pose_blended_local_into(set, &weights, body.phase, &mut body.scratch);
                 let ease = |w: f32| {
                     let w = w.clamp(0.0, 1.0);
@@ -9044,70 +9255,20 @@ pub fn animate_skinned_bodies(
         );
     }
 
-    if shared_jobs.len() == 1 {
-        let job = &shared_jobs[0];
-        let face_keys = keys
-            .as_ref()
-            .filter(|_| job.speaks)
-            .map(|(k, w)| (k.as_slice(), *w));
-        pose_blended_local_into(&job.set, &job.weights, job.phase, &mut shared_scratch);
-        finish_local_pose_into(
-            &job.set.compiled,
-            &job.set.skeleton,
-            &mut shared_scratch,
-            job.aim,
-            None,
-            face_keys,
-            job.needs_world,
-        );
-        let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
-        places.clear();
-        places.extend_from_slice(&shared_scratch.places);
-        world.clear();
-        if job.needs_world {
-            world.extend_from_slice(&shared_scratch.world);
-        }
-        posed.push((
-            job.key.0, job.key.1, job.key.2, job.key.3, job.key.4, places, world,
-        ));
+    for _ in shared_jobs.iter() {
+        posed.push(posed_pool.pop().unwrap_or_default());
+    }
+    if let ([job], [out]) = (shared_jobs.as_slice(), posed.as_mut_slice()) {
+        pose_shared(job, &mut shared_scratch, out);
     } else if shared_jobs.len() > 1 {
-        for job in shared_jobs.iter() {
-            let (mut places, mut world) = posed_pool.pop().unwrap_or_default();
-            places.clear();
-            world.clear();
-            posed.push((
-                job.key.0, job.key.1, job.key.2, job.key.3, job.key.4, places, world,
-            ));
-        }
-        let jobs_ref = shared_jobs.as_slice();
-        let keys_ref = keys.as_ref();
         bevy::tasks::ComputeTaskPool::get().scope(|s| {
-            for (job, out) in jobs_ref.iter().zip(posed.iter_mut()) {
+            for (job, out) in shared_jobs.iter().zip(posed.iter_mut()) {
                 s.spawn(async move {
                     thread_local! {
                         static TLS_SCRATCH: std::cell::RefCell<viewer::model::PoseScratch> =
                             std::cell::RefCell::new(viewer::model::PoseScratch::default());
                     }
-                    TLS_SCRATCH.with(|cell| {
-                        let mut scratch = cell.borrow_mut();
-                        let face_keys = keys_ref
-                            .filter(|_| job.speaks)
-                            .map(|(k, w)| (k.as_slice(), *w));
-                        pose_blended_local_into(&job.set, &job.weights, job.phase, &mut scratch);
-                        finish_local_pose_into(
-                            &job.set.compiled,
-                            &job.set.skeleton,
-                            &mut scratch,
-                            job.aim,
-                            None,
-                            face_keys,
-                            job.needs_world,
-                        );
-                        out.5.extend_from_slice(&scratch.places);
-                        if job.needs_world {
-                            out.6.extend_from_slice(&scratch.world);
-                        }
-                    });
+                    TLS_SCRATCH.with(|cell| pose_shared(job, &mut cell.borrow_mut(), out));
                 });
             }
         });
@@ -9116,12 +9277,37 @@ pub fn animate_skinned_bodies(
 
     // Pass 3: ragdoll physics, cutscene root turn/offset, joint writes, AABB, and cloth.
     for wjob in write_jobs.drain(..) {
-        let Ok((_entity, mut body, sim, _visibility, transform, _global, driven, _npc_loco)) =
-            bodies.get_mut(wjob.entity)
+        let Ok((
+            _entity,
+            mut body,
+            sim,
+            _visibility,
+            transform,
+            _global,
+            driven,
+            _npc_loco,
+            _face,
+            wrinkled,
+        )) = bodies.get_mut(wjob.entity)
         else {
             continue;
         };
         let body = &mut *body;
+        if let Some(mut head) = wrinkled {
+            let amounts = match &wjob.source {
+                PoseSource::Own(set) => {
+                    viewer::model::wrinkle_amounts(&set.compiled, &body.scratch.local)
+                }
+                PoseSource::Shared(at) => posed[*at].wrinkles,
+            };
+            if head.takes(amounts) {
+                for piece in &head.pieces {
+                    if let Ok(mut wrinkles) = wrinkles.get_mut(*piece) {
+                        wrinkles.set(amounts);
+                    }
+                }
+            }
+        }
         let first_pose = wjob.first_pose;
         let needs_world = wjob.needs_world;
         let (places_ref, world_ref): (&[Transform], &[fmt_swtor::gr2::Mat4]) = match wjob.source {
@@ -9179,7 +9365,7 @@ pub fn animate_skinned_bodies(
                 }
                 (&body.scratch.places, &body.scratch.world)
             }
-            PoseSource::Shared(at) => (&posed[at].5, &posed[at].6),
+            PoseSource::Shared(at) => (&posed[at].places, &posed[at].world),
         };
         let t_write = std::time::Instant::now();
         let mut min_p = Vec3::splat(f32::INFINITY);
@@ -11303,6 +11489,7 @@ mod m3_tests {
             name: "fc_unused_0".into(),
             turn: JQuat::from_axis_degrees(V3::X, 15.0),
             place: V3::new(0.0, 0.01, 0.0),
+            weight: 1.0,
         }];
 
         // Parity: pose_blended_local + finish_local_pose vs PoseScratch *_into.
@@ -14559,6 +14746,344 @@ mod m1_tests {
 
         // Non-driven + DrawnForShow: holster_weapons owns it.
         assert!(holster_owns_body(false, false));
+    }
+
+    /// A line `seconds` long whose face holds the first wrinkle bone 0.9 cm
+    /// along x, and `fc_unused_0` 2 cm up from its rest.
+    fn test_line(seconds: f32) -> swtor_world::face::SpokenLine {
+        use fmt_swtor::facefx::{Actor, Anim, Bone, Curve, Key, LINEAR, MasterBone, Node};
+        let still = [1.0, 0.0, 0.0, 0.0];
+        let bone = |name: &str, rest: [f32; 3], moved: [f32; 3], weight: f32| MasterBone {
+            reference: Bone {
+                name: name.into(),
+                position: rest,
+                rotation: still,
+                scale: [1.0; 3],
+            },
+            conjugate: still,
+            index: 0,
+            weight,
+            poses: vec![(
+                0,
+                Bone {
+                    name: name.into(),
+                    position: moved,
+                    rotation: still,
+                    scale: [0.0; 3],
+                },
+            )],
+        };
+        let key = |time: f32| Key {
+            time,
+            value: 1.0,
+            ..Key::default()
+        };
+        swtor_world::face::SpokenLine {
+            actor: Actor {
+                bones: vec![
+                    bone("Chest", [0.0; 3], [50.0, 0.0, 0.0], 0.0),
+                    bone("fc_unused_0", [0.0, 5.0, 0.0], [0.0, 2.0, 0.0], 1.0),
+                    bone("fc_wrinkle1", [0.0; 3], [0.9, 0.0, 0.0], 1.0),
+                ],
+                nodes: vec![Node {
+                    kind: 4,
+                    name: "frown".into(),
+                    max: 1.0,
+                    one_over_max: 1.0,
+                    ..Node::default()
+                }],
+                ..Actor::default()
+            },
+            anim: Anim {
+                name: "test".into(),
+                curves: vec![Curve {
+                    node: "frown".into(),
+                    interpolation: LINEAR,
+                    keys: vec![key(0.0), key(seconds)],
+                }],
+                ..Anim::default()
+            },
+            fxe: String::new(),
+        }
+    }
+
+    /// A body of `set` with one wrinkled head piece, standing in `world`.
+    fn spawn_wrinkled_body(world: &mut World, set: &std::sync::Arc<AnimationSet>) -> Entity {
+        let piece = world
+            .spawn((
+                Transform::IDENTITY,
+                viewer::skin::AnimatedWrinkles::default(),
+            ))
+            .id();
+        let joints: Vec<Entity> = (0..set.skeleton.skeleton.len())
+            .map(|_| world.spawn(Transform::IDENTITY).id())
+            .collect();
+        world
+            .spawn((
+                Transform::IDENTITY,
+                GlobalTransform::IDENTITY,
+                Visibility::Visible,
+                WrinkledHead {
+                    pieces: vec![piece],
+                    shown: [Vec4::ZERO; 2],
+                },
+                SkinnedBody {
+                    set: set.clone(),
+                    joints: joints.clone(),
+                    active_joints: joints.iter().copied().enumerate().collect(),
+                    helper_joint: None,
+                    pieces: vec![piece],
+                    speaks: false,
+                    body_type: "bmn".into(),
+                    spawner: None,
+                    weights: idle_weights(),
+                    phase: 0.0,
+                    aim: 0.0,
+                    cutscene_anim: Default::default(),
+                    weapon: None,
+                    weapon_color: None,
+                    muzzle: None,
+                    next_offhand_muzzle: false,
+                    weapon_attachments: vec![],
+                    weapon_homes: vec![],
+                    stowed: false,
+                    stow_wait: 0.0,
+                    melee_pieces: vec![],
+                    ranged_pieces: vec![],
+                    weapon_drawn: false,
+                    melee_sound_type: None,
+                    melee_offhand_sound_type: None,
+                    ranged_sound_type: None,
+                    ranged_offhand_sound_type: None,
+                    placement: Transform::IDENTITY,
+                    head_pieces: vec![piece],
+                    helmet_pieces: vec![],
+                    helmet_hidden: false,
+                    look_at_target: None,
+                    look_at_yaw: 0.0,
+                    look_at_pitch: 0.0,
+                    inverse_bind: set.base_inverse_binds.clone(),
+                    cloth: vec![],
+                    snap_cloth_only: false,
+                    cloth_skipped_secs: 0.0,
+                    scratch: Default::default(),
+                    posed_once: false,
+                    shadow_culled: false,
+                    last_reported_weapon: None,
+                    last_aabb: None,
+                },
+            ))
+            .id()
+    }
+
+    #[test]
+    fn several_bodies_speak_at_once_each_on_its_own_clock() {
+        let mut skeleton = make_test_skeleton();
+        for name in ["fc_wrinkle1", "fc_wrinkle2", "fc_wrinkle3"] {
+            skeleton.skeleton.push(Bone {
+                name: name.into(),
+                parent: Some(7),
+                local: ID,
+                inverse_bind: ID,
+            });
+        }
+        let set = make_test_animation_set(skeleton);
+        assert!(
+            !set.compiled.keep_joint_bones[20],
+            "a wrinkle bone needs no joint entity"
+        );
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.init_resource::<CutsceneState>();
+        world.init_resource::<ClipClock>();
+        world.init_resource::<driven::ClipBank>();
+        world.init_resource::<driven::Asks>();
+        world.init_resource::<driven::PlayerLocked>();
+        world.init_resource::<Walk>();
+        world.init_resource::<driven::Bolts>();
+        world.init_resource::<driven::CombatSoundQueue>();
+        world.init_resource::<driven::DefeatRagdolls>();
+        let [short, long, quiet] = [(); 3].map(|()| spawn_wrinkled_body(&mut world, &set));
+        world
+            .entity_mut(short)
+            .insert(FacePlayback::new(test_line(1.0), 0.0));
+        world
+            .entity_mut(long)
+            .insert(FacePlayback::new(test_line(60.0), 0.5));
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(animate_skinned_bodies);
+        let mut run = |world: &mut World, frames: usize| {
+            for _ in 0..frames {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_millis(100));
+                schedule.run(world);
+            }
+        };
+        // The first wrinkle amount, and how far the face lifts its bone.
+        let shown = |world: &World, body: Entity| {
+            let body = world.get::<SkinnedBody>(body).unwrap();
+            let wrinkles = world
+                .get::<viewer::skin::AnimatedWrinkles>(body.pieces[0])
+                .unwrap()
+                .amounts();
+            let lift = body
+                .scratch
+                .local
+                .get(14)
+                .map_or(0.0, |bone| bone.translation.y - 0.005);
+            (wrinkles[0].x, lift)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+
+        // One frame in, the new line has faded in by 0.4. The line that
+        // began half a second ago is whole.
+        run(&mut world, 1);
+        let (wrinkle, lift) = shown(&world, short);
+        assert!(near(wrinkle, 0.36), "{wrinkle}");
+        assert!((lift - 0.0008).abs() < 1e-5, "{lift}");
+        assert!(near(shown(&world, long).0, 0.9));
+        assert_eq!(shown(&world, quiet).0, 0.0, "nobody else frowns");
+
+        // Past its end the short line's last pose fades out.
+        run(&mut world, 7);
+        assert!(near(shown(&world, short).0, 0.9));
+        run(&mut world, 5);
+        let fading = shown(&world, short).0;
+        assert!(fading > 0.05 && fading < 0.85, "{fading}");
+        run(&mut world, 5);
+        assert!(world.get::<FacePlayback>(short).is_none());
+        assert_eq!(shown(&world, short).0, 0.0);
+        assert!(near(shown(&world, long).0, 0.9), "the other speaks on");
+
+        // A second line on the same body takes the first one's place.
+        world
+            .entity_mut(long)
+            .insert(FacePlayback::new(test_line(60.0), 0.0));
+        run(&mut world, 1);
+        assert!(near(shown(&world, long).0, 0.36));
+
+        // A line that is cut fades out from where it is.
+        run(&mut world, 5);
+        stop_scene_faces(&mut world);
+        run(&mut world, 2);
+        let cut = shown(&world, long).0;
+        assert!(near(cut, 0.9 * 0.6), "{cut}");
+        run(&mut world, 4);
+        assert!(world.get::<FacePlayback>(long).is_none());
+        assert_eq!(shown(&world, long).0, 0.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_speaking_face_allocates_nothing_per_frame() {
+        let mut face = FacePlayback::new(test_line(60.0), 0.0);
+        let scope = crate::m3_alloc_guard::Scope::start();
+        for _ in 0..50 {
+            face.step(0.016, None);
+            face.pose();
+        }
+        assert_eq!(scope.counts(), (0, 0));
+    }
+
+    /// Lana Beniko says a line of a season scene, on her own body type with
+    /// the installed game's skeleton, FaceFX actor and head material.
+    #[test]
+    fn live_line_moves_the_head_and_its_wrinkles() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        let text = install
+            .read("/resources/art/shaders/materials/bfn_lanabeniko_a02_v01.mat")
+            .expect("her head's material")
+            .expect("read");
+        let maps = fmt_swtor::mat::Material::read(&String::from_utf8_lossy(&text))
+            .expect("a material")
+            .wrinkles()
+            .expect("wrinkle maps");
+        assert!(maps.mask.is_some());
+        assert_eq!((maps.mult1, maps.mult2), ([0.0; 4], [0.0; 4]));
+
+        let set = body_type_set(&install, "", "bfn").expect("her body type");
+        let compiled = &set.compiled;
+        assert!(compiled.wrinkle_bones.is_some());
+        let line = swtor_world::face::spoken_line_for(
+            &install,
+            "cnv.exp.seasons.01.ep_03.scene_02_lana_beniko",
+            20,
+            "bfn",
+            "jedi_knight",
+            false,
+        )
+        .expect("the line's face");
+        let length = line.length();
+        assert!(length > 4.6, "{length}");
+
+        let at = |name: &str| compiled.index_of(name).expect("a face bone");
+        let (jaw, head) = (at("fc_jaw"), at("Head"));
+        let mut face = FacePlayback::new(line, 0.0);
+        let mut scratch = viewer::model::PoseScratch::default();
+        let mut most = [Vec4::ZERO; 2];
+        let (mut jaw_most, mut head_most) = (0.0f32, 0.0f32);
+        let mut late = [Vec4::ZERO; 2];
+        let steps = (length / 0.1) as usize;
+        for step in 1..=steps {
+            assert!(face.step(0.1, None));
+            face.pose();
+            let phase = (step as f32 * 0.1 / set.idle.length) % 1.0;
+            pose_blended_local_into(&set, &idle_weights(), phase, &mut scratch);
+            let body = scratch.local.clone();
+            finish_local_pose_into(
+                compiled,
+                &set.skeleton,
+                &mut scratch,
+                0.0,
+                None,
+                Some(face.face()),
+                false,
+            );
+            let turn = |bone: usize| {
+                body[bone]
+                    .rotation
+                    .angle_between(scratch.local[bone].rotation)
+                    .to_degrees()
+            };
+            let (jaw_turn, head_turn) = (turn(jaw), turn(head));
+            jaw_most = jaw_most.max(jaw_turn);
+            head_most = head_most.max(head_turn);
+            let now = viewer::model::wrinkle_amounts(compiled, &scratch.local);
+            for (most, now) in most.iter_mut().zip(now) {
+                *most = Vec4::max(*most, now.abs());
+            }
+            if step == 45 {
+                late = now;
+            }
+            if step % 5 == 0 {
+                println!(
+                    "{:.1} s: wrinkles {:.2} {:.2}, jaw {jaw_turn:.1}, head {head_turn:.1} degrees",
+                    step as f32 * 0.1,
+                    now[0],
+                    now[1]
+                );
+            }
+        }
+        println!("most: wrinkles {most:?}, jaw {jaw_most:.1}, head {head_most:.1} degrees");
+        // Her forehead and cheeks fold as she speaks.
+        assert!(most[0].max_element() > 0.5, "{most:?}");
+        assert!(late[0].length() > 0.5, "{late:?}");
+        assert!(jaw_most > 1.0, "{jaw_most}");
+        assert!(head_most > 0.1, "{head_most}");
+
+        // The line over, the face fades and the body's own pose is left.
+        let mut frames = 0;
+        while face.step(0.1, None) {
+            frames += 1;
+            assert!(frames < 12);
+        }
+        assert!(frames >= 4, "{frames}");
     }
 
     #[test]

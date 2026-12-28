@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::math::{Mat3, Mat4, Quat, Vec3};
+use bevy::math::{Mat3, Mat4, Quat, Vec3, Vec4};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::transform::components::Transform;
 use fmt_swtor::gr2;
@@ -767,6 +767,10 @@ pub struct CompiledSkeleton {
     pub head_only_mask: Option<Vec<bool>>,
     pub keep_joint_bones: Vec<bool>,
     pub rest_local: Vec<LocalBone>,
+    /// The three bones whose places give a head's wrinkles
+    /// ([`wrinkle_amounts`]). No vertex hangs from them, so they get no joint
+    /// entity; the pose is worked out for every bone, theirs included.
+    pub wrinkle_bones: Option<[usize; 3]>,
 }
 
 impl CompiledSkeleton {
@@ -865,6 +869,16 @@ impl CompiledSkeleton {
         let right_weapon = lookup("RightWeapon");
         let left_weapon = lookup("LeftWeapon");
         let bip01 = lookup("Bip01");
+        // The root is no wrinkle bone, whatever it is called.
+        let wrinkle = |name: &str| lookup(name).filter(|&at| at > 0);
+        let wrinkle_bones = match (
+            wrinkle("fc_wrinkle1"),
+            wrinkle("fc_wrinkle2"),
+            wrinkle("fc_wrinkle3"),
+        ) {
+            (Some(one), Some(two), Some(three)) => Some([one, two, three]),
+            _ => None,
+        };
 
         let resolve_chain = |chain: &[(&str, f32)]| -> Vec<(usize, f32)> {
             chain
@@ -907,6 +921,7 @@ impl CompiledSkeleton {
             head_only_mask,
             keep_joint_bones,
             rest_local,
+            wrinkle_bones,
         }
     }
 
@@ -1780,8 +1795,42 @@ pub fn sample_local_into(
     }
 }
 
-/// Overwrites `fc_*` facial bones in `local` with FaceFX keys in skeleton
-/// space, leaving head and neck bones on the body's own blended pose.
+/// How fast a line's face fades in over the body's own face, per second:
+/// a quarter of a second from none to whole.
+pub const FACE_FADE_IN_PER_SECOND: f32 = 4.0;
+
+/// How fast the face fades out once its line is over, per second: half a
+/// second from whole to none.
+pub const FACE_FADE_OUT_PER_SECOND: f32 = 2.0;
+
+/// Adds one face bone's key to the body's current pose of that bone, `out`.
+/// `rest` is the bone's rest pose. The bone turns by the turn from its rest
+/// toward the key, and moves by the move from its rest toward the key, both
+/// at `weight`, so what the body's clip does with the bone stays.
+///
+/// The order of the turns is the game's own: the rest turn undone, then the
+/// part way turn, then the bone's current turn. On a bone whose rest turn is
+/// large and about another axis than the key's (the gree's jaw), that is not
+/// the key's own turn.
+fn add_face_key(
+    out: &mut LocalBone,
+    rest: &LocalBone,
+    key: &fmt_swtor::facefx::SkeletonKey,
+    weight: f32,
+) {
+    let w = (weight * key.weight).clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return;
+    }
+    let turn = Quat::from_xyzw(key.turn.x, key.turn.y, key.turn.z, key.turn.w);
+    let place = Vec3::new(key.place.x, key.place.y, key.place.z);
+    // `slerp` takes the shorter way round.
+    let delta = rest.rotation.conjugate() * rest.rotation.slerp(turn, w);
+    out.rotation = (delta * out.rotation).normalize();
+    out.translation += (place - rest.translation) * w;
+}
+
+/// Adds a whole face to `local` ([`apply_face_local_weighted`]).
 pub fn apply_face_local(
     skeleton: &gr2::Model,
     local: &mut [LocalBone],
@@ -1790,77 +1839,70 @@ pub fn apply_face_local(
     apply_face_local_weighted(skeleton, local, face, 1.0);
 }
 
-/// How fast a line's face fades in over the body's own face, per second:
-/// a quarter of a second from none to whole (docs/CUTSCENE-SPEC.md).
-pub const FACE_FADE_IN_PER_SECOND: f32 = 4.0;
-
-/// [`apply_face_local`] at `weight`: each `fc_*` bone the face names turns
-/// from the clip's turn toward the face's by the shortest arc, and moves
-/// from the clip's place toward the face's, so a line's face fades in
-/// rather than snapping over the clip.
+/// Adds the face's keys to the body's current pose at `weight`: the `fc_*`
+/// bones, and the head and neck, which nod and tilt over the body's own
+/// motion.
 pub fn apply_face_local_weighted(
     skeleton: &gr2::Model,
     local: &mut [LocalBone],
     face: &[fmt_swtor::facefx::SkeletonKey],
     weight: f32,
 ) {
-    let w = weight.clamp(0.0, 1.0);
-    if face.is_empty() || w <= 0.0 {
-        return;
-    }
-    let faced: HashMap<&str, &fmt_swtor::facefx::SkeletonKey> = face
-        .iter()
-        .filter(|key| key.name.starts_with("fc_"))
-        .map(|key| (key.name.as_str(), key))
-        .collect();
-    for (bone, out) in skeleton.skeleton.iter().zip(local.iter_mut()) {
-        if let Some(key) = faced.get(bone.name.as_str()) {
-            let turn = Quat::from_xyzw(key.turn.x, key.turn.y, key.turn.z, key.turn.w);
-            let place = Vec3::new(key.place.x, key.place.y, key.place.z);
-            if w >= 1.0 {
-                out.rotation = turn;
-                out.translation = place;
-            } else {
-                // `slerp` takes the shorter way round.
-                out.rotation = out.rotation.slerp(turn, w).normalize();
-                out.translation = out.translation.lerp(place, w);
-            }
+    for key in face {
+        let found = skeleton.skeleton.iter().position(|b| b.name == key.name);
+        if let Some(at) = found
+            && let Some(out) = local.get_mut(at)
+        {
+            let rest = LocalBone::from_gr2_matrix(&skeleton.skeleton[at].local);
+            add_face_key(out, &rest, key, weight);
         }
     }
 }
 
-/// Applies FaceFX `fc_*` keys into `local` using `compiled` bone indices
-/// with zero heap allocations.
+/// [`apply_face_local_weighted`] with `compiled`'s bone indices and rest
+/// pose, and no heap allocations.
 pub fn apply_face_local_weighted_into(
     compiled: &CompiledSkeleton,
     local: &mut [LocalBone],
     face: &[fmt_swtor::facefx::SkeletonKey],
     weight: f32,
 ) {
-    let w = weight.clamp(0.0, 1.0);
-    if face.is_empty() || w <= 0.0 {
+    if weight <= 0.0 {
         return;
     }
     for key in face {
-        if !key.name.starts_with("fc_") {
-            continue;
-        }
-        let Some(idx) = compiled.index_of(&key.name) else {
-            continue;
-        };
-        let Some(out) = local.get_mut(idx) else {
-            continue;
-        };
-        let turn = Quat::from_xyzw(key.turn.x, key.turn.y, key.turn.z, key.turn.w);
-        let place = Vec3::new(key.place.x, key.place.y, key.place.z);
-        if w >= 1.0 {
-            out.rotation = turn;
-            out.translation = place;
-        } else {
-            out.rotation = out.rotation.slerp(turn, w).normalize();
-            out.translation = out.translation.lerp(place, w);
+        if let Some(at) = compiled.index_of(&key.name)
+            && let (Some(out), Some(rest)) = (local.get_mut(at), compiled.rest_local.get(at))
+        {
+            add_face_key(out, rest, key, weight);
         }
     }
+}
+
+/// How far each part of a head's wrinkle maps shows, from the places of the
+/// three wrinkle bones in the posed skeleton: the two amounts its shader
+/// takes. Zero on a skeleton without the bones.
+///
+/// Each bone's place is read in centimetres. A place past 1 cm on all three
+/// axes counts as 1 on each, and one past -1 cm on all three as -1. The first
+/// two bones fill the first three numbers of an amount each, and the third
+/// bone's x and y fill the last ones.
+pub fn wrinkle_amounts(compiled: &CompiledSkeleton, local: &[LocalBone]) -> [Vec4; 2] {
+    let Some(bones) = compiled.wrinkle_bones else {
+        return [Vec4::ZERO; 2];
+    };
+    let [one, two, three] = bones.map(|at| {
+        let place =
+            local.get(at).map_or(Vec3::ZERO, |b| b.translation) * fmt_swtor::facefx::SKELETON_UNITS;
+        if place.cmpgt(Vec3::ONE).all() {
+            Vec3::ONE
+        } else if place.cmplt(Vec3::NEG_ONE).all() {
+            Vec3::NEG_ONE
+        } else {
+            place
+        }
+    });
+    [one.extend(three.x), two.extend(three.y)]
 }
 
 /// Runs forward kinematics over `local` (one [`LocalBone`] per joint in
@@ -1892,12 +1934,9 @@ pub fn world_from_local_into(skeleton: &gr2::Model, local: &[LocalBone], out: &m
     }
 }
 
-/// [`pose_world`] with a face laid over the clip: each `fc_*` bone the face
-/// names takes the face's place and turn instead of the clip's. The face's
-/// keys are in the skeleton's own space already
-/// ([`fmt_swtor::facefx::skeleton_keys`]). The head and neck keep the clip's
-/// motion, because the face's turns for them are whole turns that would
-/// undo it.
+/// [`pose_world`] with a face added to the clip's pose
+/// ([`apply_face_local`]). The face's keys are in the skeleton's own space
+/// already ([`fmt_swtor::facefx::skeleton_keys`]).
 pub fn pose_world_with_face(
     skeleton: &gr2::Model,
     clip: &Jba,
@@ -1905,22 +1944,28 @@ pub fn pose_world_with_face(
     seconds: f32,
     face: &[fmt_swtor::facefx::SkeletonKey],
 ) -> Vec<gr2::Mat4> {
-    let pose = clip.skeleton_pose_at(seconds);
-    let index: HashMap<&str, usize> = skeleton
+    let mut local = sample_local(skeleton, clip, clip_bone, seconds);
+    apply_face_local(skeleton, &mut local, face);
+    let posed: HashMap<&str, &LocalBone> = skeleton
         .skeleton
         .iter()
-        .zip(clip_bone)
-        .filter_map(|(bone, clip)| Some((bone.name.as_str(), (*clip)?)))
-        .collect();
-    let faced: HashMap<&str, &fmt_swtor::facefx::SkeletonKey> = face
-        .iter()
-        .filter(|key| key.name.starts_with("fc_"))
-        .map(|key| (key.name.as_str(), key))
+        .map(|bone| bone.name.as_str())
+        .zip(&local)
         .collect();
     skeleton
-        .posed(&|name: &str| match faced.get(name) {
-            Some(key) => Some((key.turn, key.place)),
-            None => index.get(name).map(|&i| pose[i]),
+        .posed(&|name: &str| {
+            posed.get(name).map(|b| {
+                let (q, t) = (b.rotation, b.translation);
+                (
+                    fmt_swtor::math::Quat {
+                        x: q.x,
+                        y: q.y,
+                        z: q.z,
+                        w: q.w,
+                    },
+                    fmt_swtor::math::V3::new(t.x, t.y, t.z),
+                )
+            })
         })
         .into_iter()
         .map(in_metres)
@@ -2058,6 +2103,7 @@ mod tests {
                 w: turned.w,
             },
             place: fmt_swtor::math::V3::new(0.0, 0.2, 0.0),
+            weight: 1.0,
         };
         let rest = || {
             vec![
@@ -2075,7 +2121,7 @@ mod tests {
         assert_eq!(
             half[0].rotation,
             Quat::IDENTITY,
-            "the head is not a face bone"
+            "the face has no key for the head"
         );
         let mut whole = rest();
         apply_face_local(&skeleton, &mut whole, std::slice::from_ref(&key));
@@ -2083,6 +2129,123 @@ mod tests {
         let mut none = rest();
         apply_face_local_weighted(&skeleton, &mut none, std::slice::from_ref(&key), 0.0);
         assert_eq!(none[1].translation, Vec3::ZERO);
+    }
+
+    fn face_skeleton() -> gr2::Model {
+        let bone = |name: &str, parent: Option<u32>, turn: Quat, place: Vec3| gr2::Bone {
+            name: name.into(),
+            parent,
+            local: LocalBone {
+                rotation: turn,
+                translation: place,
+            }
+            .to_gr2_matrix(),
+            inverse_bind: IDENTITY,
+        };
+        let still = Quat::IDENTITY;
+        gr2::Model {
+            kind: gr2::Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Root", None, still, Vec3::ZERO),
+                bone("Head", Some(0), still, Vec3::new(0.0, 0.016, 0.0)),
+                bone(
+                    "fc_eye_left",
+                    Some(1),
+                    Quat::from_rotation_y(0.136),
+                    Vec3::new(0.003, 0.001, 0.008),
+                ),
+                bone("fc_wrinkle1", Some(1), still, Vec3::ZERO),
+                bone("fc_wrinkle2", Some(1), still, Vec3::ZERO),
+                bone("fc_wrinkle3", Some(1), still, Vec3::ZERO),
+            ],
+            attachments: vec![],
+        }
+    }
+
+    fn face_key(name: &str, turn: Quat, place: Vec3) -> fmt_swtor::facefx::SkeletonKey {
+        fmt_swtor::facefx::SkeletonKey {
+            name: name.into(),
+            turn: fmt_swtor::math::Quat {
+                x: turn.x,
+                y: turn.y,
+                z: turn.z,
+                w: turn.w,
+            },
+            place: fmt_swtor::math::V3::new(place.x, place.y, place.z),
+            weight: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_face_adds_to_the_body_pose_and_moves_the_head() {
+        let skeleton = face_skeleton();
+        let compiled = CompiledSkeleton::new(&skeleton);
+        // The body's clip has turned the head and looks to a side.
+        let mut body = compiled.rest_local.clone();
+        body[1].rotation = Quat::from_rotation_y(0.4);
+        body[2].rotation = Quat::from_rotation_y(0.136 + 0.3);
+        body[2].translation += Vec3::new(0.0, 0.0005, 0.0);
+        // The face nods the head, and leaves the eye where it rests.
+        let rest = compiled.rest_local[2];
+        let face = [
+            face_key("Head", Quat::from_rotation_x(0.2), rest_place(&compiled, 1)),
+            face_key("fc_eye_left", rest.rotation, rest.translation),
+        ];
+        let mut posed = body.clone();
+        apply_face_local_weighted_into(&compiled, &mut posed, &face, 1.0);
+        let nodded = Quat::from_rotation_x(0.2) * Quat::from_rotation_y(0.4);
+        assert!(posed[1].rotation.angle_between(nodded) < 3e-3);
+        assert!(posed[1].translation.distance(body[1].translation) < 1e-6);
+        assert!(
+            posed[2].rotation.angle_between(body[2].rotation) < 3e-3,
+            "an eye the face leaves alone keeps the clip's look"
+        );
+        assert!(posed[2].translation.distance(body[2].translation) < 1e-7);
+        // Half way in, the head has nodded half as far.
+        let mut half = body.clone();
+        apply_face_local_weighted_into(&compiled, &mut half, &face, 0.5);
+        let nodded = Quat::from_rotation_x(0.1) * Quat::from_rotation_y(0.4);
+        assert!(half[1].rotation.angle_between(nodded) < 3e-3);
+        // A bone the actor gives no weight stays with the body.
+        let mut root = face.clone();
+        root[0].weight = 0.0;
+        let mut still = body.clone();
+        apply_face_local_weighted_into(&compiled, &mut still, &root, 1.0);
+        assert_eq!(still[1], body[1]);
+    }
+
+    fn rest_place(compiled: &CompiledSkeleton, bone: usize) -> Vec3 {
+        compiled.rest_local[bone].translation
+    }
+
+    #[test]
+    fn wrinkle_bones_give_the_shader_its_amounts() {
+        let skeleton = face_skeleton();
+        let compiled = CompiledSkeleton::new(&skeleton);
+        assert_eq!(compiled.wrinkle_bones, Some([3, 4, 5]));
+        let mut local = compiled.rest_local.clone();
+        assert_eq!(wrinkle_amounts(&compiled, &local), [Vec4::ZERO; 2]);
+        local[3].translation = Vec3::new(0.0005, -0.00025, 0.0021);
+        local[4].translation = Vec3::new(0.0012, 0.003, 0.0011);
+        local[5].translation = Vec3::new(0.001, -0.0005, 0.009);
+        let [first, second] = wrinkle_amounts(&compiled, &local);
+        // One axis past 1 cm is left as it is; the last number is the third
+        // bone's x.
+        assert!(first.abs_diff_eq(Vec4::new(0.5, -0.25, 2.1, 1.0), 1e-5));
+        // Past 1 cm on every axis counts as 1.
+        assert!(second.abs_diff_eq(Vec4::new(1.0, 1.0, 1.0, -0.5), 1e-5));
+        local[4].translation = Vec3::splat(-0.0015);
+        let [_, second] = wrinkle_amounts(&compiled, &local);
+        assert!(second.abs_diff_eq(Vec4::new(-1.0, -1.0, -1.0, -0.5), 1e-5));
+
+        // A skeleton without all three bones draws none.
+        let mut bald = face_skeleton();
+        bald.skeleton.pop();
+        let bald = CompiledSkeleton::new(&bald);
+        assert_eq!(wrinkle_amounts(&bald, &local), [Vec4::ZERO; 2]);
     }
 
     #[test]
@@ -2651,6 +2814,7 @@ mod tests {
             name: "fc_jaw".into(),
             turn: JQuat::from_axis_degrees(V3::X, 18.0),
             place: V3::new(0.0, 0.02, 0.0),
+            weight: 1.0,
         }];
 
         // Compare outputs at t = 0.35s against legacy allocating paths.

@@ -257,7 +257,94 @@ impl Plugin for SkinPlugin {
                 PostUpdate,
                 (upgrade_skin_materials, sync_skin_normal_strength),
             )
+            .add_systems(
+                PostUpdate,
+                sync_animated_wrinkles::<SkinMaterial>
+                    .after(upgrade_skin_materials)
+                    .after(crate::atlas_char::sync_character_dissolve)
+                    // A new material must reach the renderer the frame its
+                    // mesh takes it, or the head is not drawn for a frame.
+                    .before(bevy::asset::AssetEventSystems),
+            )
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedSkins>);
+    }
+}
+
+/// How far each part of a head's wrinkle maps shows, on every piece of a
+/// body whose material has them: the two amounts of
+/// [`crate::model::wrinkle_amounts`]. Bodies share their materials, so the
+/// first time a piece's amounts are not the shared material's it gets a copy
+/// of its own ([`sync_animated_wrinkles`]).
+#[derive(Component, Debug, Clone, Default)]
+pub struct AnimatedWrinkles {
+    amounts: [Vec4; 2],
+    /// The copy made for this piece. A piece that has since been given
+    /// another material (another room's light, a new skin) no longer has it.
+    own: Option<bevy::asset::UntypedAssetId>,
+}
+
+impl AnimatedWrinkles {
+    pub fn amounts(&self) -> [Vec4; 2] {
+        self.amounts
+    }
+
+    /// Asks for `amounts`; the material takes them after the update.
+    pub fn set(&mut self, amounts: [Vec4; 2]) {
+        self.amounts = amounts;
+    }
+}
+
+/// A character material with wrinkle maps.
+pub trait WrinkledMaterial: Material {
+    fn wrinkle_amounts(&self) -> [Vec4; 2];
+    fn set_wrinkle_amounts(&mut self, amounts: [Vec4; 2]);
+}
+
+impl WrinkledMaterial for SkinMaterial {
+    fn wrinkle_amounts(&self) -> [Vec4; 2] {
+        [self.extension.wrinkle_mult1, self.extension.wrinkle_mult2]
+    }
+
+    fn set_wrinkle_amounts(&mut self, [first, second]: [Vec4; 2]) {
+        self.extension.wrinkle_mult1 = first;
+        self.extension.wrinkle_mult2 = second;
+    }
+}
+
+/// Brings each piece's own wrinkle amounts to its material. Only pieces whose
+/// amounts or material changed are looked at. A material that other bodies
+/// may share is never written: the piece gets a copy, writes that one from
+/// then on, and the copy goes when the piece lets go of it.
+pub fn sync_animated_wrinkles<M: WrinkledMaterial>(
+    mut pieces: Query<
+        (&mut AnimatedWrinkles, &mut MeshMaterial3d<M>),
+        Or<(Changed<AnimatedWrinkles>, Changed<MeshMaterial3d<M>>)>,
+    >,
+    mut materials: ResMut<Assets<M>>,
+) {
+    for (mut wrinkles, mut handle) in &mut pieces {
+        let wrinkles = wrinkles.bypass_change_detection();
+        let id = handle.0.id();
+        if wrinkles.own.is_some_and(|own| own != id.untyped()) {
+            wrinkles.own = None;
+        }
+        let Some(material) = materials.get(id) else {
+            continue;
+        };
+        if material.wrinkle_amounts() == wrinkles.amounts {
+            continue;
+        }
+        if wrinkles.own.is_some() {
+            if let Some(mut material) = materials.get_mut(id) {
+                material.set_wrinkle_amounts(wrinkles.amounts);
+            }
+        } else {
+            let mut copy = material.clone();
+            copy.set_wrinkle_amounts(wrinkles.amounts);
+            let copy = materials.add(copy);
+            wrinkles.own = Some(copy.id().untyped());
+            handle.0 = copy;
+        }
     }
 }
 
@@ -430,6 +517,79 @@ mod tests {
             gobo_atlas_texture: Handle::default(),
             falloff_ramp_texture: Handle::default(),
         }
+    }
+
+    #[test]
+    fn a_wrinkled_head_gets_its_own_material_once() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        let mut materials = Assets::<SkinMaterial>::default();
+        let material = || SkinMaterial {
+            base: StandardMaterial::default(),
+            extension: Bindless(test_skin_ext(0)),
+        };
+        let shared = materials.add(material());
+        let other_room = materials.add(material());
+        world.insert_resource(materials);
+        let mut head = || {
+            world
+                .spawn((AnimatedWrinkles::default(), MeshMaterial3d(shared.clone())))
+                .id()
+        };
+        let (one, two) = (head(), head());
+        let sync = |world: &mut World| {
+            world
+                .run_system_once(sync_animated_wrinkles::<SkinMaterial>)
+                .unwrap();
+        };
+        let shown = |world: &World, head: Entity| {
+            let handle = world.get::<MeshMaterial3d<SkinMaterial>>(head).unwrap();
+            let materials = world.resource::<Assets<SkinMaterial>>();
+            let material = materials.get(&handle.0).unwrap();
+            (handle.0.id(), material.wrinkle_amounts())
+        };
+        let ask = |world: &mut World, amounts: [Vec4; 2]| {
+            world.get_mut::<AnimatedWrinkles>(one).unwrap().set(amounts);
+        };
+
+        // A face at rest keeps the shared material.
+        sync(&mut world);
+        assert_eq!(shown(&world, one).0, shared.id());
+
+        // One head frowns: it gets a copy, and the other is not touched.
+        let frown = [Vec4::new(1.0, 0.5, 0.0, 0.0), Vec4::ZERO];
+        ask(&mut world, frown);
+        sync(&mut world);
+        let (own, amounts) = shown(&world, one);
+        assert_ne!(own, shared.id());
+        assert_eq!(amounts, frown);
+        assert_eq!(shown(&world, two), (shared.id(), [Vec4::ZERO; 2]));
+
+        // From then on the same copy is written, back to rest too.
+        ask(&mut world, [Vec4::ZERO, Vec4::ONE]);
+        sync(&mut world);
+        assert_eq!(shown(&world, one), (own, [Vec4::ZERO, Vec4::ONE]));
+        ask(&mut world, [Vec4::ZERO; 2]);
+        sync(&mut world);
+        assert_eq!(shown(&world, one), (own, [Vec4::ZERO; 2]));
+        assert_eq!(world.resource::<Assets<SkinMaterial>>().len(), 3);
+
+        // Another room's shared material is copied afresh, never written.
+        ask(&mut world, frown);
+        world
+            .get_mut::<MeshMaterial3d<SkinMaterial>>(one)
+            .unwrap()
+            .0 = other_room.clone();
+        sync(&mut world);
+        let (copy, amounts) = shown(&world, one);
+        assert!(copy != own && copy != other_room.id());
+        assert_eq!(amounts, frown);
+        let materials = world.resource::<Assets<SkinMaterial>>();
+        assert_eq!(
+            materials.get(&other_room).unwrap().wrinkle_amounts(),
+            [Vec4::ZERO; 2]
+        );
     }
 
     #[test]

@@ -1011,17 +1011,18 @@ impl Material {
     /// The animated wrinkle maps of a head's material, if it names the
     /// wrinkle map. The `.mat` names the maps `AnimatedWrinkleMap` and
     /// `AnimatedWrinkleMask`, and the numbers `animatedWrinkleIntensity`,
-    /// `animatedWrinkleMult1` and `animatedWrinkleMult2`. A missing number
-    /// takes the value that leaves the wrinkles as the face graph drives
-    /// them (an intensity of 1, multipliers of 1).
+    /// `animatedWrinkleMult1` and `animatedWrinkleMult2`. The multipliers are
+    /// stand-ins: the face's own pose replaces them every frame, and the
+    /// game's materials write zeros. A missing multiplier is zero too, which
+    /// draws no wrinkle, and a missing intensity is 1.
     pub fn wrinkles(&self) -> Option<Wrinkles> {
         let map = self.texture("AnimatedWrinkleMap").map(texture_name)?;
         Some(Wrinkles {
             map,
             mask: self.texture("AnimatedWrinkleMask").map(texture_name),
             intensity: self.float("animatedWrinkleIntensity").unwrap_or(1.0),
-            mult1: self.vector("animatedWrinkleMult1", 1.0).unwrap_or([1.0; 4]),
-            mult2: self.vector("animatedWrinkleMult2", 1.0).unwrap_or([1.0; 4]),
+            mult1: self.vector("animatedWrinkleMult1", 0.0).unwrap_or([0.0; 4]),
+            mult2: self.vector("animatedWrinkleMult2", 0.0).unwrap_or([0.0; 4]),
         })
     }
 
@@ -1384,75 +1385,6 @@ pub struct Wrinkles {
     pub mult2: [f32; 4],
 }
 
-/// Which face graph nodes drive which wrinkle layer. SWTOR's face graphs
-/// have material target nodes (`facefx::material_values`) whose names are
-/// not documented. Each entry here names a node, the layer it raises (0 to
-/// 3, the wrinkle map's red, green, blue and alpha), and which of the
-/// material's two multipliers scales it (`Wrinkles::mult1` or `mult2`).
-/// [verify] the names and layers on a real head: play one expression at a
-/// time and see which folds come up.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct WrinkleChannels {
-    pub nodes: Vec<WrinkleNode>,
-}
-
-/// One face graph node's part in the wrinkles.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WrinkleNode {
-    pub name: String,
-    /// The wrinkle map's channel it raises, 0 to 3.
-    pub layer: usize,
-    /// It is scaled by `mult2` rather than `mult1`.
-    pub second: bool,
-}
-
-impl WrinkleChannels {
-    /// The first eight of `names`, in order: the first four each raise one
-    /// layer scaled by `mult1`, the next four the same layers scaled by
-    /// `mult2`. A guess to start from, when nothing better is known.
-    pub fn in_order<S: AsRef<str>>(names: &[S]) -> WrinkleChannels {
-        WrinkleChannels {
-            nodes: names
-                .iter()
-                .take(8)
-                .enumerate()
-                .map(|(i, name)| WrinkleNode {
-                    name: name.as_ref().to_string(),
-                    layer: i % 4,
-                    second: i >= 4,
-                })
-                .collect(),
-        }
-    }
-
-    /// The four layers' weights this frame, from the material target
-    /// nodes' values (`facefx::material_values`, by node name): each
-    /// node's value times its multiplier's channel, summed per layer, times
-    /// the material's intensity, and kept from 0 to 1. This is what KJK's
-    /// `Animated::wrinkle` takes.
-    pub fn weights(&self, wrinkles: &Wrinkles, values: &[(String, f32)]) -> [f32; 4] {
-        let mut out = [0.0f32; 4];
-        for node in &self.nodes {
-            let Some(layer) = out.get_mut(node.layer) else {
-                continue;
-            };
-            let Some((_, value)) = values
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(&node.name))
-            else {
-                continue;
-            };
-            let mult = if node.second {
-                wrinkles.mult2
-            } else {
-                wrinkles.mult1
-            };
-            *layer += value * mult[node.layer];
-        }
-        out.map(|weight| (weight * wrinkles.intensity).clamp(0.0, 1.0))
-    }
-}
-
 /// One recolouring palette: a hue, saturation, brightness and contrast
 /// change, and the shine's colours.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1715,8 +1647,8 @@ mod tests {
         assert_eq!(wrinkles.mask.as_deref(), Some("wrinkles_test_wm"));
         assert_eq!(wrinkles.intensity, 0.75);
         assert_eq!(wrinkles.mult1, [1.0, 0.5, 0.25, 0.0]);
-        // Three numbers, the fourth filled with 1.
-        assert_eq!(wrinkles.mult2, [2.0, 2.0, 2.0, 1.0]);
+        // Three numbers, the fourth filled with 0.
+        assert_eq!(wrinkles.mult2, [2.0, 2.0, 2.0, 0.0]);
     }
 
     #[test]
@@ -1758,28 +1690,15 @@ mod tests {
     }
 
     #[test]
-    fn wrinkle_weights_follow_the_nodes() {
-        let wrinkles = Material::read(HEAD).unwrap().wrinkles().unwrap();
-        // intensity 0.75, mult1 (1, 0.5, 0.25, 0), mult2 (2, 2, 2, 1)
-        let channels = WrinkleChannels::in_order(&["brow", "smile", "squint", "none", "brow_up"]);
-        assert_eq!(channels.nodes[4].layer, 0);
-        assert!(channels.nodes[4].second);
-        let values = vec![
-            ("Brow".to_string(), 0.4),
-            ("smile".to_string(), 1.0),
-            ("brow_up".to_string(), 0.1),
-            ("unused".to_string(), 1.0),
-        ];
-        let weights = channels.weights(&wrinkles, &values);
-        // Layer 0: (0.4 × 1 + 0.1 × 2) × 0.75 = 0.45.
-        assert!((weights[0] - 0.45).abs() < 1e-6);
-        // Layer 1: 1 × 0.5 × 0.75 = 0.375.
-        assert!((weights[1] - 0.375).abs() < 1e-6);
-        // Layer 2 has no value this frame, and layer 3's multiplier is 0.
-        assert_eq!(weights[2], 0.0);
-        assert_eq!(weights[3], 0.0);
-        let strong = vec![("brow".to_string(), 5.0)];
-        assert_eq!(channels.weights(&wrinkles, &strong)[0], 1.0);
+    fn a_material_without_wrinkle_amounts_draws_no_wrinkle() {
+        let wrinkles = Material::read(
+            r"<Material><input><semantic>AnimatedWrinkleMap</semantic><type>texture</type><value>\a\b_w</value></input></Material>",
+        )
+        .unwrap()
+        .wrinkles()
+        .unwrap();
+        assert_eq!(wrinkles.intensity, 1.0);
+        assert_eq!((wrinkles.mult1, wrinkles.mult2), ([0.0; 4], [0.0; 4]));
     }
 
     #[test]

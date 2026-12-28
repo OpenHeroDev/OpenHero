@@ -801,7 +801,16 @@ pub fn node_values(actor: &Actor, anim: &Anim, time: f32) -> Vec<f32> {
             driven[i] = curve.at(time);
         }
     }
-    let mut values = vec![0.0f32; actor.nodes.len()];
+    let mut values = Vec::with_capacity(actor.nodes.len());
+    graph_values(actor, &driven, &mut values);
+    values
+}
+
+/// Works out every node of the face graph from the values its curves give
+/// (`driven`, in node order) into `values`.
+fn graph_values(actor: &Actor, driven: &[f32], values: &mut Vec<f32>) {
+    values.clear();
+    values.resize(actor.nodes.len(), 0.0);
     for (i, node) in actor.nodes.iter().enumerate() {
         let multiply = node.operation == 1 && !node.links.is_empty();
         let mut total: f32 = if multiply { 1.0 } else { 0.0 };
@@ -824,7 +833,6 @@ pub fn node_values(actor: &Actor, anim: &Anim, time: f32) -> Vec<f32> {
         values[i] = ((total + driven[i]) * (1.0 - correction))
             .clamp(node.min.min(node.max), node.max.max(node.min));
     }
-    values
 }
 
 type Wxyz = [f32; 4];
@@ -880,38 +888,46 @@ pub fn bone_poses(actor: &Actor, values: &[f32]) -> Vec<BonePose> {
         .bones
         .iter()
         .map(|m| {
-            let reference = &m.reference;
-            let mut position = reference.position;
-            let mut scale = reference.scale;
-            let mut turn: Wxyz = [1.0, 0.0, 0.0, 0.0];
-            for (node, pose) in &m.poses {
-                let v = values.get(*node as usize).copied().unwrap_or(0.0);
-                if v.abs() < EPSILON {
-                    continue;
-                }
-                for i in 0..3 {
-                    position[i] += v * pose.position[i];
-                    scale[i] += v * pose.scale[i];
-                }
-                turn = mul(
-                    turn,
-                    mul(toward(reference.rotation, pose.rotation, v), m.conjugate),
-                );
-            }
-            let length = dot(turn, turn).sqrt();
-            let turn = if length < EPSILON {
-                [1.0, 0.0, 0.0, 0.0]
-            } else {
-                turn.map(|c| c / length)
-            };
+            let (position, rotation, scale) = m.posed(values);
             BonePose {
-                name: reference.name.clone(),
+                name: m.reference.name.clone(),
                 position,
-                rotation: mul(turn, reference.rotation),
+                rotation,
                 scale,
             }
         })
         .collect()
+}
+
+impl MasterBone {
+    /// The bone's place, turn (w, x, y, z) and scale for some node values.
+    fn posed(&self, values: &[f32]) -> ([f32; 3], Wxyz, [f32; 3]) {
+        let reference = &self.reference;
+        let mut position = reference.position;
+        let mut scale = reference.scale;
+        let mut turn: Wxyz = [1.0, 0.0, 0.0, 0.0];
+        for (node, pose) in &self.poses {
+            let v = values.get(*node as usize).copied().unwrap_or(0.0);
+            if v.abs() < EPSILON {
+                continue;
+            }
+            for i in 0..3 {
+                position[i] += v * pose.position[i];
+                scale[i] += v * pose.scale[i];
+            }
+            turn = mul(
+                turn,
+                mul(toward(reference.rotation, pose.rotation, v), self.conjugate),
+            );
+        }
+        let length = dot(turn, turn).sqrt();
+        let turn = if length < EPSILON {
+            [1.0, 0.0, 0.0, 0.0]
+        } else {
+            turn.map(|c| c / length)
+        };
+        (position, mul(turn, reference.rotation), scale)
+    }
 }
 
 /// A face bone's keys for KJK, in the shape of `asset_odyssey::anim::NodeTrack`:
@@ -976,6 +992,9 @@ pub struct SkeletonKey {
     pub name: String,
     pub turn: crate::math::Quat,
     pub place: crate::math::V3,
+    /// How much of the face the bone takes, 0 to 1. The actors give every
+    /// bone 1 but their root, which has 0.
+    pub weight: f32,
 }
 
 /// How many FaceFX units make one unit of a SWTOR skeleton. A FaceFX unit is
@@ -994,22 +1013,94 @@ pub const SKELETON_UNITS: f32 = 1000.0;
 /// mirror of z turns a quaternion (w, x, y, z) into (w, −x, −y, z).
 ///
 /// The actor's root bone (`Chest2` on a humanoid) is written in body space,
-/// not local, and is left out: the body's clip places it.
+/// not local, and the actors give it a weight of 0. It is left out: the
+/// body's clip places it.
 pub fn skeleton_keys(actor: &Actor, values: &[f32]) -> Vec<SkeletonKey> {
-    let root = actor.bones.first().map(|m| m.reference.name.as_str());
-    bone_poses(actor, values)
-        .into_iter()
-        .filter(|pose| Some(pose.name.as_str()) != root)
-        .map(|pose| {
-            let [w, x, y, z] = pose.rotation;
-            let [px, py, pz] = pose.position;
+    moved_bones(actor)
+        .map(|m| {
+            let (turn, place) = skeleton_place(m, values);
             SkeletonKey {
-                name: pose.name,
-                turn: crate::math::Quat { x: -x, y: -y, z, w }.normalized(),
-                place: crate::math::V3::new(px, py, -pz) * (1.0 / SKELETON_UNITS),
+                name: m.reference.name.clone(),
+                turn,
+                place,
+                weight: m.weight,
             }
         })
         .collect()
+}
+
+/// Every bone of the actor below its root.
+fn moved_bones(actor: &Actor) -> impl Iterator<Item = &MasterBone> {
+    let root = actor.bones.first().map(|m| m.reference.name.as_str());
+    actor
+        .bones
+        .iter()
+        .filter(move |m| Some(m.reference.name.as_str()) != root)
+}
+
+/// A face bone's turn and place for `values`, in the skeleton's own space.
+fn skeleton_place(m: &MasterBone, values: &[f32]) -> (crate::math::Quat, crate::math::V3) {
+    let ([px, py, pz], [w, x, y, z], _) = m.posed(values);
+    (
+        crate::math::Quat { x: -x, y: -y, z, w }.normalized(),
+        crate::math::V3::new(px, py, -pz) * (1.0 / SKELETON_UNITS),
+    )
+}
+
+/// One line posed on one actor, frame after frame. The nodes its curves
+/// drive are looked up once and its buffers are kept, so posing a frame
+/// allocates nothing.
+#[derive(Debug, Clone)]
+pub struct LinePose {
+    /// The node each of the line's curves drives, in the curves' order.
+    nodes: Vec<Option<usize>>,
+    driven: Vec<f32>,
+    values: Vec<f32>,
+    keys: Vec<SkeletonKey>,
+}
+
+impl LinePose {
+    /// `anim` on `actor`, posed at its start.
+    pub fn new(actor: &Actor, anim: &Anim) -> Self {
+        let mut keys = skeleton_keys(actor, &[]);
+        for key in &mut keys {
+            // A line can give a bone a weight of its own.
+            if let Some((_, weight)) = anim.bone_weights.iter().find(|(b, _)| *b == key.name) {
+                key.weight = *weight;
+            }
+        }
+        let mut pose = LinePose {
+            nodes: anim
+                .curves
+                .iter()
+                .map(|c| actor.nodes.iter().position(|n| n.name == c.node))
+                .collect(),
+            driven: vec![0.0; actor.nodes.len()],
+            values: Vec::with_capacity(actor.nodes.len()),
+            keys,
+        };
+        pose.pose(actor, anim, 0.0);
+        pose
+    }
+
+    /// Poses the bones at `time`. `actor` and `anim` are the ones the pose
+    /// was made for.
+    pub fn pose(&mut self, actor: &Actor, anim: &Anim, time: f32) {
+        for (node, curve) in self.nodes.iter().zip(&anim.curves) {
+            if let Some(node) = *node {
+                self.driven[node] = curve.at(time);
+            }
+        }
+        graph_values(actor, &self.driven, &mut self.values);
+        for (key, m) in self.keys.iter_mut().zip(moved_bones(actor)) {
+            (key.turn, key.place) = skeleton_place(m, &self.values);
+        }
+    }
+
+    /// Every bone below the actor's root, as last posed.
+    pub fn keys(&self) -> &[SkeletonKey] {
+        &self.keys
+    }
 }
 
 /// The tracks whose bone the head model has, and the face bones it does not
@@ -1028,19 +1119,6 @@ pub fn into_bones(tracks: Vec<Track>, bones: &[String]) -> (Vec<Track>, Vec<Stri
         }
     }
     (played, missing)
-}
-
-/// The values of the material target nodes (type 8: SWTOR's animated
-/// wrinkles and emotion weights) at `time`, by node name.
-pub fn material_values(actor: &Actor, anim: &Anim, time: f32) -> Vec<(String, f32)> {
-    let values = node_values(actor, anim, time);
-    actor
-        .nodes
-        .iter()
-        .zip(values)
-        .filter(|(n, _)| n.kind == 8)
-        .map(|(n, v)| (n.name.clone(), v))
-        .collect()
 }
 
 #[cfg(test)]
@@ -1244,7 +1322,7 @@ mod tests {
     /// An actor: a jaw bone the `open` node turns 90° about X and drops
     /// 2 units, and nodes `open` (0), `smile` (1), `both` (2: open + smile
     /// through a linear link of 0.5), `limited` (3: a corrective from
-    /// `open`), and a wrinkle (4, a material target).
+    /// `open`), and a constant (4, a material target).
     fn actor() -> Actor {
         let identity = [1.0, 0.0, 0.0, 0.0];
         let quarter_x = [
@@ -1315,7 +1393,7 @@ mod tests {
                 ),
                 node(
                     8,
-                    "wrinkle",
+                    "constant",
                     vec![Link {
                         input: 0,
                         function: 8,
@@ -1500,15 +1578,42 @@ mod tests {
         assert!(close(v[2], 0.75, 1e-6));
         // limited has no curve, so 0 whatever its correction.
         assert_eq!(v[3], 0.0);
-        // The wrinkle's constant link gives 0.25.
-        assert_eq!(
-            material_values(&a, &anim, 1.0),
-            vec![("wrinkle".to_string(), 0.25)]
-        );
+        // The last node's constant link gives 0.25.
+        assert!(close(v[4], 0.25, 1e-6));
         // A curve past the node's maximum is held at it.
         let mut loud = line();
         loud.curves[0].keys[1].value = 3.0;
         assert_eq!(node_values(&a, &loud, 1.0)[0], 1.0);
+    }
+
+    #[test]
+    fn a_line_posed_with_kept_buffers_matches_the_whole_evaluation() {
+        let mut a = actor();
+        let root = MasterBone {
+            reference: Bone {
+                name: "Chest2".into(),
+                rotation: [1.0, 0.0, 0.0, 0.0],
+                ..Bone::default()
+            },
+            ..MasterBone::default()
+        };
+        a.bones.insert(0, root);
+        let mut anim = line();
+        let bone = a.bones[1].reference.name.clone();
+        anim.bone_weights = vec![(bone, 0.5)];
+        let mut posed = LinePose::new(&a, &anim);
+        for t in [1.0, 0.25, 0.7, 0.0] {
+            posed.pose(&a, &anim, t);
+            let whole = skeleton_keys(&a, &node_values(&a, &anim, t));
+            assert_eq!(posed.keys().len(), whole.len());
+            assert!(!whole.is_empty());
+            for (kept, whole) in posed.keys().iter().zip(&whole) {
+                assert_eq!(kept.name, whole.name);
+                assert_eq!(kept.turn, whole.turn);
+                assert_eq!(kept.place, whole.place);
+            }
+        }
+        assert_eq!(posed.keys()[0].weight, 0.5, "the line's own weight");
     }
 
     #[test]

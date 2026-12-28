@@ -173,11 +173,9 @@ number.
   the recolouring (palette map, mask map, both palettes, and skin's rule
   for a `SkinB` material). These match the `wrinkle`, `wrinkle_mask` and
   `recolour` fields of KJK's `SurfaceMaps`.
-- `WrinkleChannels::weights` turns the face graph's material node values
-  (`facefx::material_values`) into the four wrinkle weights that KJK's
-  `Animated::wrinkle` takes each frame. Which node raises which layer is
-  not documented. `WrinkleChannels::in_order` is a starting guess, so play
-  one expression at a time on a real head and see which folds come up.
+- The wrinkle amounts do not come from the material. The viewer reads them
+  from the three wrinkle bones of the posed head
+  (`viewer::model::wrinkle_amounts`).
 
 How vectors are written in a `value`, and the exact names of the palette
 inputs, are guesses to check on a real file. So is the reading of the
