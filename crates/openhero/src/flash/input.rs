@@ -334,29 +334,19 @@ pub(super) fn pointer(
             || mouse.pressed(MouseButton::Right)
             || mouse.pressed(MouseButton::Middle));
     let mut over = if world_drag { false } else { solid || o.held };
-    // A press is decided by the lock-free Z-ordered hit-test rect list
-    // published after each frame, falling back to `hits_stage()` when a
-    // newly opened panel may not have published its bounds yet or when the
-    // cached `cursor_over()` may be stale from the previous cursor position.
+    // A press or wheel scroll is decided non-blockingly by the lock-free
+    // Z-ordered hit-test rect list (`WindowHitRect`s) and cached `solid` state.
     if pressing && !o.held {
         let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
         let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
         if o.thread.hit_test_rects(lx, ly) {
             over = true;
-        } else if o.panel_sync_due.is_some() || (using_shared_gpu && solid && cursor_moved) {
-            over = o.thread.hits_stage();
         }
-    } else if wheel.delta.y != 0.0
-        && !o.held
-        && !world_drag
-        && using_shared_gpu
-        && solid
-        && cursor_moved
-    {
+    } else if wheel.delta.y != 0.0 && !o.held && !world_drag {
         let lx = flash_hud::PhysicalPx::new(x as f32).to_logical(o.scale_factor);
         let ly = flash_hud::PhysicalPx::new(y as f32).to_logical(o.scale_factor);
-        if !o.thread.hit_test_rects(lx, ly) {
-            over = o.thread.hits_stage();
+        if o.thread.hit_test_rects(lx, ly) {
+            over = true;
         }
     }
     // A click in the world while the HUD listens for them: SWTOR's

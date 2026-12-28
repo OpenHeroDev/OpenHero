@@ -1188,7 +1188,6 @@ pub(super) fn sync_nameplates(
         overlay.nameplates.truncate(count);
         changed = true;
     }
-    overlay.nameplates_sent_this_frame = changed;
     if changed {
         let entries = overlay.nameplates.clone();
         overlay.thread.set_nameplates(entries);

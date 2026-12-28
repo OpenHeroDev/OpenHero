@@ -884,7 +884,7 @@ pub(crate) struct Overlay {
     pub(super) loot_open: bool,
     pub(crate) inventory_init_sent: bool,
     /// Cached real SWTOR area map texture + world-space bounds for the active area.
-    pub(super) area_map: Option<AreaMapCache>,
+    pub(super) area_map: Option<std::sync::Arc<AreaMapCache>>,
     /// Background loader channel for the active area's SWTOR map `.dds`.
     pub(super) area_map_rx:
         Option<std::sync::Mutex<std::sync::mpsc::Receiver<Option<AreaMapCache>>>>,
@@ -904,8 +904,6 @@ pub(crate) struct Overlay {
     pub(super) last_discipline_loadout: Option<usize>,
     /// Quantized hash of last pushed map markers so stationary units do not spam Ruffle.
     pub(super) last_map_notes_hash: u64,
-    /// True on frames where `sync_nameplates` pushed new entries to the nameplate thread.
-    pub(super) nameplates_sent_this_frame: bool,
     /// While set and in the future, `pointer()` skips forwarding the OS cursor
     /// so control-socket `ui_click`/`ui_hover`/`ui_drag` events are not overwritten.
     pub(crate) synthetic_mouse_until: Option<std::time::Instant>,
@@ -1101,7 +1099,7 @@ impl Plugin for FlashHudPlugin {
             .add_systems(
                 Update,
                 (
-                    render::resize,
+                    render::resize.before(render::show),
                     (
                         sync::send,
                         panels_sync::sync_panels,
@@ -1114,14 +1112,11 @@ impl Plugin for FlashHudPlugin {
                         vendor::sync,
                         mission_reward::sync,
                         portraits::update_portraits,
-                    ),
+                    )
+                        .before(render::show),
                     render::show,
-                    (
-                        docks::char_select_play_dock,
-                        docks::step_aside,
-                    ),
+                    (docks::char_select_play_dock, docks::step_aside).after(render::show),
                 )
-                    .chain()
                     .in_set(FlashSet),
             )
             // The Outfitter, and the body wearing the gear or the outfit.
@@ -1129,15 +1124,14 @@ impl Plugin for FlashHudPlugin {
                 Update,
                 (
                     wardrobe::drive,
-                    wardrobe_ui::update,
+                    wardrobe_ui::update.after(wardrobe::drive),
                     preferences_ui::update,
                     saber_bench::update,
                     sheet_ui::update,
                     game_windows::update,
                     outfitter::sync,
-                    worn_look::redress,
+                    worn_look::redress.after(outfitter::sync),
                 )
-                    .chain()
                     .after(panels_sync::sync_panels)
                     // Laid out from the HUD frame `show` takes.
                     .after(render::show)
@@ -1186,10 +1180,15 @@ impl Plugin for FlashHudPlugin {
             .add_systems(
                 Render,
                 render::swap_hud_gpu_texture
-                    .in_set(RenderSystems::Prepare)
+                    .in_set(RenderSystems::PrepareAssets)
                     .after(
                         bevy::render::render_asset::prepare_assets::<
                             bevy::render::texture::GpuImage,
+                        >,
+                    )
+                    .before(
+                        bevy::render::render_asset::prepare_assets::<
+                            bevy::ui_render::PreparedUiMaterial<render::PremultipliedHudMaterial>,
                         >,
                     ),
             );

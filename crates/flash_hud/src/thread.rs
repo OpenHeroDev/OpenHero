@@ -7,7 +7,7 @@
 //! draws. A frame the host never took is simply replaced by the next one.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -71,9 +71,6 @@ enum Command {
         Option<String>,
         std::sync::mpsc::SyncSender<Vec<crate::UiElement>>,
     ),
-    /// Ask whether the movie's pick has the cursor over something it draws,
-    /// before a press is sent.
-    HitsStage(std::sync::mpsc::SyncSender<bool>),
     ChangeRoot(&'static str),
     Call(String, String, Vec<Value>),
     /// Set a member of the object at a path (`as.VariablesPlayer`).
@@ -128,11 +125,6 @@ pub struct HudThread {
     nameplate_max_distance: Arc<Mutex<f32>>,
     companion_state: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
     alliance_state: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
-    /// How many sets of nameplate places the host has sent, and how many
-    /// the nameplates' thread has dealt with (laid out, and drawn when they
-    /// changed anything).
-    nameplates_sent: AtomicU64,
-    nameplates_handled: Arc<(Mutex<u64>, Condvar)>,
     np_commands: Option<SyncSender<NpCommand>>,
     np_handle: Option<std::thread::JoinHandle<()>>,
     /// When the last click, key or wheel turn went to the HUD, so the frame
@@ -197,12 +189,6 @@ const TICK_GAP_MAX: Duration = Duration::from_millis(250);
 fn next_tick_gap(movie: Duration) -> Duration {
     movie.clamp(TICK_GAP_MIN, TICK_GAP_MAX)
 }
-
-/// How long a press waits for the movie's own pick before it falls back to
-/// the cached answer. The HUD thread is normally waiting on its channel, so
-/// the answer comes back well inside a millisecond; only a draw in progress
-/// takes longer, and then the press uses the last frame's answer.
-const PRESS_PICK_WAIT: Duration = Duration::from_millis(2);
 
 impl HudThread {
     /// Start the HUD. `open` runs on the new thread and opens the install
@@ -323,16 +309,14 @@ impl HudThread {
         // The nameplates' own thread: a camera's turn reaches the screen
         // in the same frame, whatever the rest of the HUD is busy with.
         let (np_commands, np_receiver) = sync_channel(NP_COMMAND_BOUND);
-        let nameplates_handled = Arc::new((Mutex::new(0u64), Condvar::new()));
         let nameplates_draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>> =
             Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         let paused = Arc::new((Mutex::new(false), Condvar::new()));
         let np_handle = {
-            let (np_slot, np_gpu_slot, handled, np_target, np_paused, np_shutdown) = (
+            let (np_slot, np_gpu_slot, np_target, np_paused, np_shutdown) = (
                 latest_nameplates.clone(),
                 latest_nameplates_gpu.clone(),
-                nameplates_handled.clone(),
                 nameplates_draw_target.clone(),
                 paused.clone(),
                 shutdown.clone(),
@@ -351,7 +335,6 @@ impl HudThread {
                         gpu,
                         np_slot,
                         np_gpu_slot,
-                        handled,
                         np_target,
                         np_paused,
                         np_shutdown,
@@ -496,8 +479,6 @@ impl HudThread {
             nameplate_max_distance,
             companion_state,
             alliance_state,
-            nameplates_sent: AtomicU64::new(0),
-            nameplates_handled,
             np_commands: Some(np_commands),
             np_handle,
             input_sent,
@@ -641,19 +622,9 @@ impl HudThread {
         self.cursor_over.load(Ordering::Relaxed)
     }
 
-    /// Whether the movie's own pick has the cursor over something it draws,
-    /// asked now. The cached answer in [`HudThread::cursor_over`] is a frame
-    /// old, and that frame is the one a window opened on.
+    /// Non-blocking hit-test against the cached stage hover state.
     pub fn hits_stage(&self) -> bool {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let Some(commands) = &self.commands else {
-            return self.cursor_over();
-        };
-        if commands.try_send(Command::HitsStage(tx)).is_err() {
-            return self.cursor_over();
-        }
-        rx.recv_timeout(PRESS_PICK_WAIT)
-            .unwrap_or_else(|_| self.cursor_over())
+        self.cursor_over()
     }
 
     /// Take the newest GPU-resident frame drawn by Ruffle, if any.
@@ -663,42 +634,9 @@ impl HudThread {
 
     /// Update projected 3D-to-2D actor nameplates hosted by `bwaui_nameplates.gfx`.
     pub fn set_nameplates(&self, entries: Vec<crate::nameplates::NameplateEntry>) {
-        // Only what the thread will get counts, or a full channel would leave
-        // the host waiting for places nobody handles.
-        if let Some(tx) = &self.np_commands
-            && tx.try_send(NpCommand::Entries(entries)).is_ok()
-        {
-            self.nameplates_sent.fetch_add(1, Ordering::Relaxed);
+        if let Some(tx) = &self.np_commands {
+            let _ = tx.try_send(NpCommand::Entries(entries));
         }
-    }
-
-    /// The newest GPU nameplate frame, waiting up to `limit` for the one
-    /// drawn from the places last sent, so the plates are shown in the
-    /// frame whose camera placed them. On a slow frame it gives back the
-    /// newest drawn so far, or nothing.
-    pub fn wait_nameplates_gpu_frame(&self, limit: Duration) -> Option<GpuFrame> {
-        self.wait_nameplates_handled(limit);
-        self.latest_nameplates_gpu.lock().ok()?.take()
-    }
-
-    /// [`Self::wait_nameplates_gpu_frame`] for CPU-readback frames.
-    pub fn wait_nameplates_frame(&self, limit: Duration) -> Option<Frame> {
-        self.wait_nameplates_handled(limit);
-        self.latest_nameplates.lock().ok()?.take()
-    }
-
-    /// Waits up to `limit` for the thread to deal with every set of
-    /// nameplate places sent so far (no wait when it already has).
-    fn wait_nameplates_handled(&self, limit: Duration) {
-        let wanted = self.nameplates_sent.load(Ordering::Relaxed);
-        let (lock, cvar) = &*self.nameplates_handled;
-        let Ok(guard) = lock.lock() else {
-            return;
-        };
-        if *guard >= wanted {
-            return;
-        }
-        let _ = cvar.wait_timeout_while(guard, limit, |handled| *handled < wanted);
     }
 
     /// Take the newest GPU-resident nameplate frame, if any.
@@ -1173,7 +1111,6 @@ fn run_nameplates(
     gpu: Option<SharedGpu>,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
-    handled: Arc<(Mutex<u64>, Condvar)>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
     paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
@@ -1335,17 +1272,6 @@ fn run_nameplates(
                         });
                     }
                 }
-            }
-        }
-        // After the frame is in its slot, so a host that sees the count
-        // finds the frame.
-        {
-            let (lock, cvar) = &*handled;
-            if let Ok(mut guard) = lock.lock()
-                && *guard != received
-            {
-                *guard = received;
-                cvar.notify_all();
             }
         }
     }
@@ -1626,11 +1552,6 @@ fn run(
                     let items = hud.inspect_ui(filter.as_deref());
                     let _ = tx.send(items);
                 }
-                Ok(Command::HitsStage(tx)) => {
-                    let hits = hud.mouse_hits_stage();
-                    cursor_over.store(hits, Ordering::Relaxed);
-                    let _ = tx.send(hits);
-                }
                 Ok(Command::Call(path, method, args)) => {
                     hud.call(&path, &method, args);
                     discrete_event = true;
@@ -1824,6 +1745,12 @@ fn run(
                 }
             }
             if hud.stage() == Stage::Ready {
+                if discrete_event {
+                    let rects = Arc::new(hud.visible_window_rects());
+                    if let Ok(mut r) = hit_rects.lock() {
+                        *r = rects;
+                    }
+                }
                 if pending_menubar.is_none()
                     && last_menubar.is_some()
                     && menubar_checked.elapsed() >= Duration::from_millis(100)
