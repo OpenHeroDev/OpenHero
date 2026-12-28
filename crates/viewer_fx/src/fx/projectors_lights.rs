@@ -28,6 +28,22 @@ fn box_falloff(p: &ResolvedProjector, on_surfaces: bool) -> u32 {
 
 const PLACED_BY_BOX: u32 = 4;
 
+/// The feather and picture placement of a projector that paints only its own
+/// effect's models. A planar projector throws its picture along its own axis,
+/// so the picture comes from the surface's place in the projector's box. The
+/// clouds of a sky are painted onto a clear dome this way. The other shapes
+/// keep the model's texture coordinates.
+fn fx_model_falloff(projection_shape: &str) -> u32 {
+    let is = |shape: &str| projection_shape.eq_ignore_ascii_case(shape);
+    if is("CYLINDER") {
+        3
+    } else if is("PLANAR") || is("DUAL_PLANAR") {
+        2 | PLACED_BY_BOX
+    } else {
+        2
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_projector_node(
     commands: &mut Commands,
@@ -1148,11 +1164,7 @@ fn spawn_fx_model_projector(
             is_additive: u32::from(p.additive),
             intensity: ci0,
             project_two_sided: u32::from(p.project_two_sided),
-            box_falloff: if p.projection_shape.eq_ignore_ascii_case("CYLINDER") {
-                3
-            } else {
-                2
-            },
+            box_falloff: fx_model_falloff(&p.projection_shape),
             use_hue_ramp: use_hue,
             has_layer1: u32::from(l1_opt.is_some()),
             hue0: h0,
@@ -1464,5 +1476,21 @@ pub(super) fn spawn_light_node(
     inst.owned.push(ent);
     if !l.name.is_empty() {
         inst.events.push(FxEvent::Started(l.name.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_planar_projector_lays_its_picture_across_the_models_of_its_effect() {
+        for shape in ["PLANAR", "DUAL_PLANAR", "dual_planar"] {
+            assert_eq!(fx_model_falloff(shape), 2 | PLACED_BY_BOX, "{shape}");
+        }
+        assert_eq!(fx_model_falloff("CYLINDER"), 3);
+        for shape in ["CUBE", "STATICCUBE", "STATICCUBE_PLANAR", "UVSPACE"] {
+            assert_eq!(fx_model_falloff(shape), 2, "{shape}");
+        }
     }
 }
