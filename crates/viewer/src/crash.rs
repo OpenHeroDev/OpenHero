@@ -449,6 +449,56 @@ pub fn stop_watchdog() {
     WATCHDOG_STOP.store(true, Ordering::Relaxed);
 }
 
+/// How long the program may take to close after it was told to end.
+const CLOSING_LIMIT: Duration = Duration::from_secs(5);
+
+/// Makes the program end even when closing it gets stuck.
+///
+/// Bevy drops its render thread's channels on the main thread while that
+/// thread may still wait for work only the main thread can do. Neither then
+/// goes on, and the game stays in memory without a window. This starts a
+/// clock when the program is told to end, and ends the process when the clock
+/// runs out. The last frame, which writes the saves, has finished by then.
+/// Only the program itself calls this, never a test.
+pub fn end_even_if_stuck(app: &mut App, folder: Option<PathBuf>) {
+    app.add_systems(
+        Last,
+        move |mut exits: MessageReader<AppExit>, mut told: Local<bool>| {
+            let Some(exit) = exits.read().last() else {
+                return;
+            };
+            if std::mem::replace(&mut *told, true) {
+                return;
+            }
+            let code = match exit {
+                AppExit::Success => 0,
+                AppExit::Error(code) => i32::from(code.get()),
+            };
+            let folder = folder.clone();
+            let clock = std::thread::Builder::new()
+                .name("closing clock".into())
+                .spawn(move || {
+                    std::thread::sleep(CLOSING_LIMIT);
+                    eprintln!("closing took too long, so the program ends here");
+                    if let Some(folder) = &folder {
+                        mark(folder, ENDED);
+                    }
+                    // Exit handlers could wait for the stuck threads.
+                    #[cfg(unix)]
+                    // SAFETY: `_exit` only ends the process.
+                    unsafe {
+                        libc::_exit(code)
+                    }
+                    #[cfg(not(unix))]
+                    std::process::exit(code);
+                });
+            if let Err(error) = clock {
+                eprintln!("cannot start the closing clock: {error}");
+            }
+        },
+    );
+}
+
 fn report_hang(folder: &Path, hang: &Hang) {
     let path = folder.join(HANG);
     let text = match hang {
@@ -584,9 +634,15 @@ pub fn install_signal_handlers(folder: &Path) {
     let _ = folder;
 }
 
+/// The most a run's log may hold. A driver that has lost its device can
+/// report the same errors every frame, and such a log once reached 12 GB.
+const LOG_LIMIT: u64 = 256 * 1024 * 1024;
+
 struct SyncedLog {
     file: std::fs::File,
     last_sync: std::time::Instant,
+    /// How many more bytes the log takes.
+    room: u64,
 }
 
 impl SyncedLog {
@@ -594,12 +650,22 @@ impl SyncedLog {
         Self {
             file,
             last_sync: std::time::Instant::now(),
+            room: LOG_LIMIT,
         }
     }
 
     fn write_and_sync(&mut self, bytes: &[u8], force_sync: bool) {
         use std::io::Write;
+        if self.room == 0 {
+            return;
+        }
         let _ = self.file.write_all(bytes);
+        self.room = self.room.saturating_sub(bytes.len() as u64);
+        if self.room == 0 {
+            let _ = self
+                .file
+                .write_all(b"\nThis log is full. Nothing after this line is kept.\n");
+        }
         let _ = self.file.flush();
         if force_sync || self.last_sync.elapsed() >= Duration::from_millis(200) {
             let _ = self.file.sync_data();
@@ -1242,6 +1308,23 @@ mod tests {
             b"0xdeadbeef"
         );
         assert_eq!(signal_crash::signal_name(libc::SIGSEGV), b"SIGSEGV");
+    }
+
+    #[test]
+    fn a_full_log_says_so_once_and_takes_no_more() {
+        let folder = std::env::temp_dir().join(format!("openhero-full-log-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(LOG);
+        let mut log = SyncedLog::new(std::fs::File::create(&path).unwrap());
+        log.room = 8;
+        for _ in 0..3 {
+            log.write_and_sync(b"12345", true);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("1234512345\n"), "{text}");
+        assert_eq!(text.matches("This log is full").count(), 1);
+        assert!(!text.contains("123451234512345"));
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

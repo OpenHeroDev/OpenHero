@@ -1155,6 +1155,7 @@ fn main() {
     if let Some(reset) = display_reset {
         app.insert_resource(reset);
     }
+    viewer::crash::end_even_if_stuck(&mut app, run_folder.clone());
     app.run();
     viewer::crash::stop_watchdog();
     if let Some(folder) = &run_folder {
