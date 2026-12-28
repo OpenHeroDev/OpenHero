@@ -520,9 +520,16 @@ fn main() {
     app.add_plugins(
         DefaultPlugins
             .set(render_plugin())
-            .set(bevy::log::LogPlugin {
-                custom_layer: viewer::crash::log_layer,
-                ..default()
+            .set({
+                let mut log = bevy::log::LogPlugin {
+                    custom_layer: viewer::crash::log_layer,
+                    ..default()
+                };
+                if !log.filter.is_empty() {
+                    log.filter.push(',');
+                }
+                log.filter.push_str("rodio::stream=off");
+                log
             })
             .set(task_pools)
             .set(WindowPlugin {
