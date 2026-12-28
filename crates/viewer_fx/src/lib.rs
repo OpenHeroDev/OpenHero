@@ -304,4 +304,20 @@ mod held_hits_oracle_tests {
         );
         assert!((19..=21).contains(&shown), "shown at step {shown}");
     }
+
+    #[test]
+    fn fx_materials_disable_prepass_and_shadows() {
+        use bevy::pbr::Material;
+
+        fn assert_disabled<M: Material>(name: &str) {
+            assert!(!M::enable_prepass(), "{name} enable_prepass()");
+            assert!(!M::enable_shadows(), "{name} enable_shadows()");
+        }
+
+        assert_disabled::<fx::SoftParticleMaterial>("SoftParticleMaterial");
+        assert_disabled::<fx::ProjectorDecalMaterial>("ProjectorDecalMaterial");
+        assert_disabled::<blaster::BlasterBoltMaterial>("BlasterBoltMaterial");
+        assert_disabled::<accum_trails::PostAccumBlendMaterial>("PostAccumBlendMaterial");
+        assert_disabled::<distortion::DistortionMaterial>("DistortionMaterial");
+    }
 }

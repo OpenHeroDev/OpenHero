@@ -661,4 +661,30 @@ mod tests {
         assert_eq!(decode_budget_from(Some("0")), 0);
         assert_eq!(decode_budget_from(Some("16")), 16);
     }
+
+    #[test]
+    fn non_opaque_and_terrain_materials_disable_unused_prepass_and_shadows() {
+        use bevy::pbr::Material;
+
+        fn assert_flags<M: Material>(name: &str, prepass: bool, shadows: bool) {
+            assert_eq!(M::enable_prepass(), prepass, "{name} enable_prepass()");
+            assert_eq!(M::enable_shadows(), shadows, "{name} enable_shadows()");
+        }
+
+        assert_flags::<water::WaterMaterial>("WaterMaterial", false, false);
+        assert_flags::<skydome::SkydomeMaterial>("SkydomeMaterial", false, false);
+        assert_flags::<glass::GlassMaterial>("GlassMaterial", false, false);
+        assert_flags::<opacity_fade::OpacityFadeMaterial>("OpacityFadeMaterial", false, false);
+        assert_flags::<hologram::HologramMaterial>("HologramMaterial", false, false);
+        assert_flags::<force_ghost::ForceGhostMaterial>("ForceGhostMaterial", false, false);
+        assert_flags::<animated_uv::AnimatedUvMaterial>("AnimatedUvMaterial", false, false);
+        assert_flags::<animated_vfx::AnimatedVfxMaterial>("AnimatedVfxMaterial", false, false);
+        assert_flags::<animated_flipbook::AnimatedFlipbookMaterial>(
+            "AnimatedFlipbookMaterial",
+            false,
+            false,
+        );
+        assert_flags::<terrain_hms::HmsTerrainMaterial>("HmsTerrainMaterial", true, false);
+        assert_flags::<terrain_splat::TerrainSplatMaterial>("TerrainSplatMaterial", true, false);
+    }
 }
