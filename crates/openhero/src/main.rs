@@ -847,7 +847,7 @@ fn main() {
             grass::stream,
             (move_on_paths, move_platforms),
             step_npc_patrols,
-            stream_area_npcs,
+            (hold_back_loading_in_play, stream_area_npcs).chain(),
             pop::update_sim_pop,
             pop::step_crowd_ambient.after(step_npc_patrols),
             pop::step_pop_combat.after(step_npc_patrols),

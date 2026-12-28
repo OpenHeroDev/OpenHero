@@ -410,9 +410,7 @@ pub fn painted_face(
         return skin.clone();
     }
     let row_bytes = width as usize * 4;
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 16);
+    let workers = tor_vfs::priority::workers().clamp(1, 16);
     let rows_each = (height as usize).div_ceil(workers).max(1);
     let prio = tor_vfs::priority::Inherit::here();
     std::thread::scope(|scope| {
@@ -512,9 +510,7 @@ pub fn scarred_normal(normal: &Decoded, scar: &Decoded) -> Decoded {
         return normal.clone();
     }
     let row_bytes = width as usize * 4;
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 16);
+    let workers = tor_vfs::priority::workers().clamp(1, 16);
     let rows_each = (height as usize).div_ceil(workers).max(1);
     let prio = tor_vfs::priority::Inherit::here();
     std::thread::scope(|scope| {
@@ -3452,10 +3448,7 @@ pub fn upscale_2x_deposterize(map: &Decoded) -> Decoded {
     let workers = if texels < 65_536 || h <= 1 {
         1
     } else {
-        std::thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .clamp(1, 8)
-            .min(h as usize)
+        tor_vfs::priority::workers().clamp(1, 8).min(h as usize)
     };
 
     // Pass 1: deposterize 1-texel banding steps.

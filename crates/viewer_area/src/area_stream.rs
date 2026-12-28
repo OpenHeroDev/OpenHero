@@ -8370,6 +8370,12 @@ pub struct StagedLookAssets {
     pub skins: Vec<viewer::materials::PreparedSkin>,
 }
 
+/// Lets the loading threads use every core behind a loading screen, and holds
+/// them back while the player is playing.
+pub fn hold_back_loading_in_play(loading: Query<(), With<LoadingScreen>>) {
+    tor_vfs::priority::set_playing(loading.is_empty());
+}
+
 /// Streams deferred creature spawners into the scene as the player approaches
 /// them, dressing at most a small budget per frame so large hubs and planets
 /// stay smooth while walking.

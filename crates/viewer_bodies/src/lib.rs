@@ -3014,9 +3014,7 @@ fn on_cores<T: Sync, S: Send, R: Send>(
     start: impl Fn() -> S + Sync,
     work: impl Fn(&mut S, &T) -> R + Sync,
 ) -> Vec<(S, Vec<R>)> {
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(items.len());
+    let workers = tor_vfs::priority::workers().min(items.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let prio = tor_vfs::priority::Inherit::here();
     std::thread::scope(|scope| {
@@ -3249,10 +3247,7 @@ pub fn decode_look_materials_capped(
     if jobs.is_empty() {
         return Vec::new();
     }
-    let workers = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(4)
-        .min(jobs.len());
+    let workers = tor_vfs::priority::workers().min(jobs.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let prio = tor_vfs::priority::Inherit::here();
     std::thread::scope(|scope| {

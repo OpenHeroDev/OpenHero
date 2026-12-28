@@ -77,9 +77,7 @@ fn paint_rows(rgba: &mut [u8], width: u32, paint: impl Fn(u32, &mut [u8]) + Sync
     let workers = if rgba.len() < 256 * 256 * 4 {
         1
     } else {
-        std::thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .clamp(1, 8)
+        tor_vfs::priority::workers().clamp(1, 8)
     };
     let rows_each = rows.div_ceil(workers).max(1);
     let run = |first: usize, block: &mut [u8]| {
