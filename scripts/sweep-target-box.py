@@ -15,25 +15,43 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 WORKSPACE_CRATES = {
     "openhero",
+    "openhero_state",
     "viewer",
+    "viewer_area",
+    "viewer_bodies",
+    "viewer_combat",
+    "viewer_fx",
+    "viewer_hud",
     "viewer_lighting",
     "viewer_music",
-    "viewer_bodies",
     "viewer_talk",
-    "viewer_hud",
     "flash_hud",
     "physics",
     "sim",
     "play",
-    "swtor_world",
+    "input",
+    "store",
+    "saber_parts",
+    "tuning",
+    "movie",
+    "console",
+    "looktool",
+    "openhero-look",
+    "swtor_combat_data",
+    "swtor_physics",
     "swtor_prep",
+    "swtor_story",
+    "swtor_world",
+    "swtor_world_facade",
     "fmt_swtor",
     "tor_vfs",
     "cli",
+    "tor",
     "ruffle_core",
     "ruffle_render",
     "ruffle_render_wgpu",
@@ -88,8 +106,30 @@ def check_cargo_lock(release_dir: Path) -> None:
         print(f"Warning: could not probe {lock_file}: {exc}", file=sys.stderr)
 
 
+def load_workspace_crates(repo_root: Path) -> set[str]:
+    """Return WORKSPACE_CRATES unioned with all package, lib, and bin names under crates/."""
+    allowed = set(WORKSPACE_CRATES)
+    crates_dir = repo_root / "crates"
+    if not crates_dir.is_dir():
+        return allowed
+    for manifest in crates_dir.glob("*/Cargo.toml"):
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        pkg_name = data.get("package", {}).get("name")
+        if pkg_name:
+            allowed.add(pkg_name)
+        lib_name = data.get("lib", {}).get("name")
+        if lib_name:
+            allowed.add(lib_name)
+        for bin_entry in data.get("bin", []):
+            bin_name = bin_entry.get("name")
+            if bin_name:
+                allowed.add(bin_name)
+    return allowed
+
+
 def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
     """Run active release targets with --message-format=json and collect live paths/hashes."""
+    allowed_crates = load_workspace_crates(repo_root)
     commands = [
         ["cargo", "build", "--release", "-p", "openhero", *QUICK_CONFIG_FLAGS, "--message-format=json"],
         ["cargo", "build", "--release", "-p", "openhero", "--message-format=json"],
@@ -125,7 +165,7 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
             pkg_id = str(msg.get("package_id", ""))
             crate_name = msg.get("target", {}).get("name", "")
             # Abort if Cargo starts compiling a non-workspace crate from scratch.
-            if not msg.get("fresh", True) and crate_name not in WORKSPACE_CRATES:
+            if not msg.get("fresh", True) and crate_name not in allowed_crates:
                 proc.terminate()
                 proc.wait(timeout=5)
                 print(
