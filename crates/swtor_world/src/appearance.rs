@@ -944,10 +944,6 @@ struct AppearanceXmlCache {
     gom_palettes: HashMap<String, Option<fmt_swtor::mat::SurfacePalette>>,
     face_xml: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<String>>>,
     hide_rules: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<fmt_swtor::rules::TestRules>>>,
-    dyc_specs: HashMap<
-        tor_vfs::ContentKey,
-        Option<std::sync::Arc<fmt_swtor::rules::DynamicCharacterSpec>>,
-    >,
 }
 
 fn xml_cache() -> &'static std::sync::RwLock<AppearanceXmlCache> {
@@ -998,58 +994,6 @@ fn cached_hide_rules(
         guard.hide_rules.insert(key, parsed.clone());
     }
     parsed
-}
-
-/// Loads and caches the `.dyc` dynamic model config for `body_type`, checking
-/// `<body_type>.dyc`, `<body_type>new.dyc`, and any `.mag`/`.dat` character
-/// spec's `Model=` field.
-pub fn dynamic_character_spec(
-    install: &tor_vfs::Install,
-    body_type: &str,
-) -> Option<std::sync::Arc<fmt_swtor::rules::DynamicCharacterSpec>> {
-    let trimmed = body_type.trim().to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut candidates = vec![
-        fmt_swtor::charspec::CharacterSpec::dyc_path_for_body(&trimmed),
-        fmt_swtor::charspec::CharacterSpec::dyc_path_for_body(&format!("{trimmed}new")),
-    ];
-    for ext in ["mag", "dat"] {
-        for stem in [&trimmed, &format!("{trimmed}new")] {
-            let spec_path = format!("/resources/art/dynamic/spec/{stem}.{ext}");
-            if let Some(Ok(bytes)) = install.read(&spec_path)
-                && let Ok(spec) = fmt_swtor::charspec::read(&bytes)
-                && let Some(dyc) = spec.dyc_path()
-                && !candidates.contains(&dyc)
-            {
-                candidates.push(dyc);
-            }
-        }
-    }
-    for path in candidates {
-        let Some(key) = install.content_key(tor_vfs::hash::game_path_hash(&path)) else {
-            continue;
-        };
-        if let Ok(guard) = xml_cache().read()
-            && let Some(cached) = guard.dyc_specs.get(&key)
-        {
-            if cached.is_some() {
-                return cached.clone();
-            }
-            continue;
-        }
-        let parsed = install.read(&path).and_then(Result::ok).map(|bytes| {
-            std::sync::Arc::new(fmt_swtor::rules::DynamicCharacterSpec::parse(&bytes))
-        });
-        if let Ok(mut guard) = xml_cache().write() {
-            guard.dyc_specs.insert(key, parsed.clone());
-        }
-        if parsed.is_some() {
-            return parsed;
-        }
-    }
-    None
 }
 
 /// Applies `testrules.rul` slot-hides-slot and attachment-hiding rules to

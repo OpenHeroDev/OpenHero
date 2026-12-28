@@ -946,34 +946,6 @@ impl ClothSim {
             ));
         }
     }
-
-    /// Writes particle-driven bone transforms into `out`, and also re-propagates
-    /// parent-relative FK transforms to any non-particle child cloth bones listed
-    /// in `bone_parents` (`(bone_idx, parent_bone_idx)` in topological parent-first order).
-    pub fn bone_transforms_with_parents_into(
-        &mut self,
-        anim_pose: &[PoseTransform],
-        bone_parents: &[(usize, usize)],
-        out: &mut Vec<(usize, PoseTransform)>,
-    ) {
-        self.bone_transforms_into(anim_pose, out);
-        for &(bone_idx, parent_idx) in bone_parents {
-            if out.iter().any(|&(b, _)| b == bone_idx) {
-                continue;
-            }
-            let Some(&(_, new_parent)) = out.iter().find(|&&(b, _)| b == parent_idx) else {
-                continue;
-            };
-            let Some(&anim_parent) = anim_pose.get(parent_idx) else {
-                continue;
-            };
-            let Some(&anim_child) = anim_pose.get(bone_idx) else {
-                continue;
-            };
-            let local = anim_parent.inverse().mul(anim_child);
-            out.push((bone_idx, new_parent.mul(local)));
-        }
-    }
 }
 
 /// Outward surface normal of `coll` at point `p`, used to project tangential friction.
@@ -1701,22 +1673,5 @@ mod tests {
         // vertex 2 is far away at x=0.5 and should not be pushed by the sphere at x=0.
         assert!(sim.pos[0].y > 0.0 || sim.pos[1].y > 0.0);
         assert!((sim.pos[2].x - 0.5).abs() < 1e-4);
-    }
-
-    #[test]
-    fn bone_transforms_with_parents_propagates_non_particle_fk_children() {
-        let (def, mut pose) = two_particle_strand();
-        pose.push(PoseTransform {
-            rot: Quat::IDENTITY,
-            pos: Vec3::new(0.0, 0.03, 0.0),
-        });
-        let mut sim = ClothSim::new(def);
-        sim.init(&pose, PoseTransform::IDENTITY);
-        sim.pos[1] = Vec3::new(0.05, -0.1, 0.0);
-        let mut out = Vec::new();
-        sim.bone_transforms_with_parents_into(&pose, &[(2, 1)], &mut out);
-        let child = out.iter().find(|&&(b, _)| b == 2).expect("child bone 2");
-        assert!((child.1.pos.x - 0.05).abs() < 1e-5);
-        assert!((child.1.pos.y - (-0.15)).abs() < 1e-5);
     }
 }
