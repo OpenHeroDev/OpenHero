@@ -1259,15 +1259,15 @@ pub struct NpcLookRead {
 /// and falling back to an earthy matte surface.
 /// Spawns an area's water bodies. Each body draws with the game's water
 /// shader (`viewer::water`), fed with the body's own numbers, its two normal
-/// maps as the game packs them, and its stored depth map. Returns a log line
-/// when the area has water.
+/// maps as the game packs them, its stored depth map, its surface map and the
+/// light of its own room. Returns a log line when the area has water.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_area_water(
     commands: &mut Commands,
     install: &tor_vfs::Install,
     parsed: Option<&swtor_world::areas::ParsedArea>,
     area_id: &str,
-    outdoor_ramp: viewer::uber::SwtorRoomHandle,
+    room_ramps: &viewer::uber::SwtorRoomRamps,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
@@ -1297,6 +1297,9 @@ pub fn spawn_area_water(
                 .clone()
         })
     };
+    // Nearly every body names the game's blank surface map, which is not read.
+    let mut surface_maps: std::collections::HashMap<&str, Option<Handle<Image>>> =
+        Default::default();
     let mut tris = 0usize;
     for body in &bodies {
         let points = body.world_points();
@@ -1328,6 +1331,12 @@ pub fn spawn_area_water(
         let depth_map = body.depth.as_ref().and_then(|m| {
             viewer::water::depth_map_image(m.width as u32, m.depth as u32, &m.values)
                 .map(|img| images.add(img))
+        });
+        let surface_map = body.drawn_surface_map().and_then(|path| {
+            surface_maps
+                .entry(path)
+                .or_insert_with(|| water_surface_map(install, path).map(|img| images.add(img)))
+                .clone()
         });
         let (min, max) = points.iter().fold(
             (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
@@ -1361,8 +1370,9 @@ pub fn spawn_area_water(
                 shading: body.shading,
                 rotation_maps,
                 depth_map,
+                surface_map,
             },
-            viewer::uber::RoomLighting(outdoor_ramp.clone()),
+            viewer::uber::RoomLighting(room_ramps.for_room(&body.room)),
         ));
     }
     Some(format!(
@@ -1371,6 +1381,19 @@ pub fn spawn_area_water(
         problems.len(),
         started.elapsed().as_secs_f64() * 1000.0
     ))
+}
+
+/// A water body's surface map from the archives, or `None` when it is blank.
+fn water_surface_map(install: &tor_vfs::Install, path: &str) -> Option<Image> {
+    let made = match install.read(path) {
+        Some(Ok(bytes)) => viewer::water::surface_map_image(&bytes),
+        Some(Err(error)) => Err(error.to_string()),
+        None => Err("not in the install".into()),
+    };
+    made.unwrap_or_else(|error| {
+        warn!("water surface map {path}: {error}");
+        None
+    })
 }
 
 pub fn load_terrain_image(
@@ -5613,7 +5636,7 @@ fn spawn_area_ground(
             &install,
             parsed_area.map(|p| &*p.0).filter(|p| p.area_id == id),
             id,
-            room_ramps.outdoor.clone(),
+            room_ramps,
             meshes,
             materials,
             images,

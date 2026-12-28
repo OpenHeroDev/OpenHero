@@ -24,8 +24,8 @@ pub struct WaterBody {
     pub normal_map: Option<String>,
     /// The second normal map's path in the archives, if any.
     pub normal_map_2: Option<String>,
-    /// The surface map's path in the archives, if any. Every body read so far
-    /// names the game's blank default, `blacknoalpha.dds`.
+    /// The surface map's path in the archives, if any. Nearly every body names
+    /// the game's blank default ([`WaterBody::drawn_surface_map`]).
     pub surface_map: Option<String>,
     /// Every number the game's water shader reads, as the body stores them.
     pub shading: WaterShading,
@@ -205,6 +205,17 @@ fn archive_path(reference: &str) -> String {
 }
 
 impl WaterBody {
+    /// The surface map that shows on the water, or `None` for a body that
+    /// names none or the game's blank default. The blank map's alpha is zero
+    /// everywhere, so it changes nothing.
+    pub fn drawn_surface_map(&self) -> Option<&str> {
+        self.surface_map.as_deref().filter(|path| {
+            let path = path.to_ascii_lowercase();
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            name.strip_suffix(".dds").unwrap_or(name) != "blacknoalpha"
+        })
+    }
+
     /// Reads one water instance.
     pub fn from_instance(room: &str, inst: &area::Instance) -> Result<Self, String> {
         let text = string(inst, wtr::SURFACE).ok_or("no surface")?;
@@ -387,6 +398,16 @@ mod tests {
     fn points_are_game_units_from_the_instance() {
         let b = body(vec![0, 1, 2]);
         assert_eq!(b.world_points()[1], V3::new(20.0, -5.0, 0.0));
+    }
+
+    #[test]
+    fn the_blank_surface_map_is_not_drawn() {
+        let mut b = body(vec![0, 1, 2]);
+        assert_eq!(b.drawn_surface_map(), None);
+        b.surface_map = Some("/resources/art/defaultassets/BlackNoAlpha.dds".into());
+        assert_eq!(b.drawn_surface_map(), None);
+        b.surface_map = Some("/resources/art/water/surface_map_crl_01.dds".into());
+        assert_eq!(b.drawn_surface_map(), b.surface_map.as_deref());
     }
 
     #[test]

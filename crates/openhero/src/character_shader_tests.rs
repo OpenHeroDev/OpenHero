@@ -390,6 +390,7 @@ struct Mesh {
 @group(#{MATERIAL_BIND_GROUP}) @binding(51) var bindless_samplers_filtering: binding_array<sampler>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(55) var bindless_textures_2d: binding_array<texture_2d<f32>>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(56) var bindless_textures_2d_array: binding_array<texture_2d_array<f32>>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(57) var bindless_textures_3d: binding_array<texture_3d<f32>>;
 #endif
 "#,
         ),

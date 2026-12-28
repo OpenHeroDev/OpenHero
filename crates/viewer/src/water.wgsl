@@ -31,6 +31,7 @@
     swtor_primary_dir_light_index,
     swtor_apply_fog,
     swtor_specular_aa_max_power,
+    swtor_world_sun_mask,
 }
 #import viewer::swtor_char_lighting::{
     SWTOR_LIGHT_FLAG_DO_SPECULAR,
@@ -52,6 +53,7 @@
 #import viewer::swtor_tex::tex_sample
 #ifdef BINDLESS
 #import bevy_pbr::mesh_bindings::mesh
+#import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_3d}
 #endif
 #endif
 
@@ -66,6 +68,8 @@ struct WaterMaterialUniform {
     params3: vec4<f32>,
     alpha1: vec4<f32>,
     alpha2: vec4<f32>,
+    alpha3: vec4<f32>,
+    alpha4: vec4<f32>,
 }
 
 #ifdef BINDLESS
@@ -80,10 +84,15 @@ struct WaterIndices {
     depth_map: u32,
     depth_map_sampler: u32,
     local_lights: u32,
+    surface_map: u32,
+    surface_map_sampler: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_mask: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+@group(#{MATERIAL_BIND_GROUP}) @binding(115)
 var<storage> water_indices: array<WaterIndices>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+@group(#{MATERIAL_BIND_GROUP}) @binding(116)
 var<storage> water_materials: array<WaterMaterialUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -107,16 +116,26 @@ var depth_map_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var swtor_local_lights: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var surface_map: texture_3d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var surface_map_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(112)
+var room_lighting: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(113)
+var cloud_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(114)
+var cloud_mask_texture: texture_2d<f32>;
 #endif
 #endif
 
 const GAME_UNITS_PER_METRE: f32 = 0.1;
 
-// The game's piecewise-linear depth curve: 0 at no depth, `v.x` at `p.x`,
+// The game's piecewise-linear depth curve: `v0` at no depth, `v.x` at `p.x`,
 // `v.y` at `p.y`, `v.z` at `p.z` and `v.w` at full depth.
-fn water_knee_curve(d: f32, p: vec3<f32>, v: vec4<f32>) -> f32 {
+fn water_knee_curve(d: f32, v0: f32, p: vec3<f32>, v: vec4<f32>) -> f32 {
     if d <= p.x {
-        return d * v.x / max(p.x, 1e-6);
+        return v0 + d / max(p.x, 1e-6) * (v.x - v0);
     }
     if d <= p.y {
         return v.x + (d - p.x) / max(p.y - p.x, 1e-6) * (v.y - v.x);
@@ -128,6 +147,16 @@ fn water_knee_curve(d: f32, p: vec3<f32>, v: vec4<f32>) -> f32 {
 }
 
 #ifndef PREPASS_PIPELINE
+#ifdef BINDLESS
+fn water_surface_sample(tex: u32, samp: u32, at: vec3<f32>) -> vec4<f32> {
+    return textureSample(bindless_textures_3d[tex], bindless_samplers_filtering[samp], at);
+}
+#else
+fn water_surface_sample(tex: texture_3d<f32>, samp: sampler, at: vec3<f32>) -> vec4<f32> {
+    return textureSample(tex, samp, at);
+}
+#endif
+
 fn water_quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
@@ -197,6 +226,11 @@ fn fragment(
     let depth_map = water_idx.depth_map;
     let depth_map_sampler = water_idx.depth_map_sampler;
     let swtor_local_lights = water_idx.local_lights;
+    let surface_map = water_idx.surface_map;
+    let surface_map_sampler = water_idx.surface_map_sampler;
+    let room_lighting = water_idx.room_lighting;
+    let cloud_texture = water_idx.cloud;
+    let cloud_mask_texture = water_idx.cloud_mask;
 #else
     let w = water_ext;
 #endif
@@ -242,7 +276,7 @@ fn fragment(
     // The depth map's two curves: the opacity curve and the specular mask,
     // which is 0 up to the first bend and 1 past the second.
     let depth = tex_sample(depth_map, depth_map_sampler, vertex_output.uv).r;
-    let depth_alpha = clamp(water_knee_curve(depth, w.alpha1.xyz, w.alpha2), 0.0, 1.0);
+    let depth_alpha = clamp(water_knee_curve(depth, 0.0, w.alpha1.xyz, w.alpha2), 0.0, 1.0);
     let spec_mask = clamp((depth - w.alpha1.x) / max(w.alpha1.y - w.alpha1.x, 1e-6), 0.0, 1.0);
 
     // Opacity by viewing angle and by distance.
@@ -269,7 +303,15 @@ fn fragment(
             key_col = clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0));
         }
     }
-    let ramp_col = swtor_sample_ramp(ramp_texture, ramp_sampler, L.y, 1.0) * key_col;
+    // The scrolling clouds cap how high the light counts as standing. They do
+    // not scale it, so water under a low light looks the same with them. The
+    // first normal map's sampler repeats and is linear, as the clouds need.
+    let sun_mask = swtor_world_sun_mask(
+        room_lighting, vertex_output.world_position.xyz,
+        cloud_texture, rotation_map_1_sampler, cloud_mask_texture,
+    );
+    let light_up = min(sun_mask * 0.4 + 0.6, L.y);
+    let ramp_col = swtor_sample_ramp(ramp_texture, ramp_sampler, light_up, 1.0) * key_col;
 
     // The sun glint: the light's direction across the surface, turned away
     // from the light, with the rippled normal's part along it taken out.
@@ -344,8 +386,19 @@ fn fragment(
     // The water's own colour, from shallow to deep along the opacity curve,
     // with the glint added; lit by the ramp, then blended toward the
     // environment reflection by the Fresnel term.
-    let body = mix(w.shallow_color.rgb, w.deep_color.rgb, depth_alpha);
-    let surface = body + spec * w.params3.w;
+    var body = mix(w.shallow_color.rgb, w.deep_color.rgb, depth_alpha);
+    var glint = spec;
+    // The surface map lies over that colour by its own alpha and dims the
+    // glint there. Its layer comes from the depth by a curve of its own. Most
+    // bodies have none, and skip the sample.
+    if w.params2.z > 0.5 {
+        let layer = clamp(water_knee_curve(depth, w.alpha3.w, w.alpha3.xyz, w.alpha4), 0.0, 1.0);
+        let at = (pos_g.xz + tn.xy * 0.01) * w.params3.z;
+        let detail = water_surface_sample(surface_map, surface_map_sampler, vec3<f32>(at, layer));
+        body = mix(body, detail.rgb, detail.a);
+        glint = spec * (1.0 - w.params2.w * detail.a);
+    }
+    let surface = body + glint * w.params3.w;
     let R = reflect(-V, N);
     let env = water_environment(R, min(dist_g * 0.75, 2.7), ramp_col);
     let lit_srgb = mix(ramp_col * surface, env, fresnel) + local_spec * spec_mask;

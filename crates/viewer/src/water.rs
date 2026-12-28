@@ -4,7 +4,8 @@
 //! the body stores: two scrolling, turned and domain-warped normal maps, the
 //! depth map's two piecewise-linear curves (opacity and the specular mask),
 //! opacity by viewing angle and distance, the Fresnel reflection of the
-//! room's environment map, the sun glint and the shallow-to-deep colour.
+//! room's environment map, the sun glint, the shallow-to-deep colour, the
+//! surface map laid over it and the room's scrolling clouds.
 //! `docs/WATER-SPEC.md` describes the math.
 
 use std::collections::HashMap;
@@ -41,7 +42,8 @@ pub struct WaterMaterialUniform {
     pub nm_velocity: Vec4,
     /// `waterParams`: `(NM1 rotation, NM2 rotation, 0, DistanceOpacityScale)`.
     pub params: Vec4,
-    /// `waterParams2`: `(AngleOpacityScale, NormalMapScale, 0, SurfaceMapShininess)`.
+    /// `waterParams2`: `(AngleOpacityScale, NormalMapScale, 1 with a surface
+    /// map and 0 without, SurfaceMapShininess)`.
     pub params2: Vec4,
     /// `waterParams3`: `(NM1 coord scale, NM2 coord scale, surface map coord scale, ReflectionModulator)`.
     pub params3: Vec4,
@@ -49,10 +51,14 @@ pub struct WaterMaterialUniform {
     pub alpha1: Vec4,
     /// `waterAlphaParams2`: `(knee value 1, 2, 3, value at full depth)`.
     pub alpha2: Vec4,
+    /// `waterAlphaParams3`: `(surface knee position 1, 2, 3, value at no depth)`.
+    pub alpha3: Vec4,
+    /// `waterAlphaParams4`: `(surface knee value 1, 2, 3, value at full depth)`.
+    pub alpha4: Vec4,
 }
 
 impl WaterMaterialUniform {
-    pub fn from_shading(s: &WaterShading) -> Self {
+    pub fn from_shading(s: &WaterShading, has_surface_map: bool) -> Self {
         let [r1, r2] = s.normal_map_rotation;
         Self {
             shallow_color: Vec4::from_array(s.shallow),
@@ -64,7 +70,7 @@ impl WaterMaterialUniform {
             params2: Vec4::new(
                 s.angle_opacity_scale,
                 s.normal_map_scale,
-                0.0,
+                f32::from(u8::from(has_surface_map)),
                 s.surface_map_shininess,
             ),
             params3: Vec4::new(
@@ -85,13 +91,25 @@ impl WaterMaterialUniform {
                 s.knee_value[2],
                 s.knee_value_at_1,
             ),
+            alpha3: Vec4::new(
+                s.surface_knee_position[0],
+                s.surface_knee_position[1],
+                s.surface_knee_position[2],
+                s.surface_knee_value_at_0,
+            ),
+            alpha4: Vec4::new(
+                s.surface_knee_value[0],
+                s.surface_knee_value[1],
+                s.surface_knee_value[2],
+                s.surface_knee_value_at_1,
+            ),
         }
     }
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[data(100, WaterMaterialUniform, binding_array(111))]
-#[bindless(index_table(range(100..110), binding(110)))]
+#[data(100, WaterMaterialUniform, binding_array(116))]
+#[bindless(index_table(range(100..115), binding(115)))]
 pub struct WaterMaterialExt {
     pub uniform: WaterMaterialUniform,
     #[texture(101)]
@@ -113,6 +131,18 @@ pub struct WaterMaterialExt {
     /// Unified SWTOR local-light list for `SWTOR_LIGHT_FLAG_DO_WATER` specular.
     #[texture(109, filterable = false)]
     pub local_lights: Handle<Image>,
+    /// The surface map ([`surface_map_image`]), or `None` for the many bodies
+    /// whose map is blank. The shader does not sample it then.
+    #[texture(110, dimension = "3d")]
+    #[sampler(111)]
+    pub surface_map: Option<Handle<Image>>,
+    /// The room's lighting numbers, for the scrolling clouds.
+    #[texture(112, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(113)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(114)]
+    pub cloud_mask_texture: Handle<Image>,
 }
 
 impl From<&WaterMaterialExt> for WaterMaterialUniform {
@@ -142,12 +172,14 @@ impl MaterialExtension for WaterMaterialExt {
 /// Marker attached to area water body meshes so [`WaterPlugin`] upgrades
 /// their `StandardMaterial` into a [`WaterMaterial`] with the body's own
 /// numbers and maps. A map that is `None` takes the game's default: a flat
-/// normal map, or a depth map that reads as full depth everywhere.
+/// normal map, a depth map that reads as full depth everywhere, or no surface
+/// map at all.
 #[derive(Component, Clone)]
 pub struct WaterMesh {
     pub shading: WaterShading,
     pub rotation_maps: [Option<Handle<Image>>; 2],
     pub depth_map: Option<Handle<Image>>,
+    pub surface_map: Option<Handle<Image>>,
 }
 
 /// The game's default maps for a water body that names none: `#flat_n` for
@@ -165,11 +197,12 @@ struct WaterCacheKey {
     rot1: AssetId<Image>,
     rot2: AssetId<Image>,
     depth: AssetId<Image>,
-    uniform_bits: [u32; 40],
+    surface: Option<AssetId<Image>>,
+    uniform_bits: [u32; 48],
 }
 
-fn water_uniform_bits(u: &WaterMaterialUniform) -> [u32; 40] {
-    let mut out = [0u32; 40];
+fn water_uniform_bits(u: &WaterMaterialUniform) -> [u32; 48] {
+    let mut out = [0u32; 48];
     let vecs = [
         u.shallow_color,
         u.deep_color,
@@ -181,6 +214,8 @@ fn water_uniform_bits(u: &WaterMaterialUniform) -> [u32; 40] {
         u.params3,
         u.alpha1,
         u.alpha2,
+        u.alpha3,
+        u.alpha4,
     ];
     for (vi, v) in vecs.iter().enumerate() {
         let a = v.to_array();
@@ -210,6 +245,9 @@ impl Plugin for WaterPlugin {
             .add_systems(Startup, make_water_defaults)
             .add_systems(PostUpdate, upgrade_water_materials)
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedWater>);
+        // The other material family of an area that needs a render setup of
+        // its own beside the world shaders'.
+        app.add_plugins(crate::materials::DecalPlugin);
     }
 }
 
@@ -271,6 +309,84 @@ pub fn depth_map_image(width: u32, depth: u32, values: &[u8]) -> Option<Image> {
     Some(image)
 }
 
+/// The next smaller level of an RGBA8 volume. Each texel is the rounded mean
+/// of the up to 2 x 2 x 2 texels it covers.
+fn half_volume(level: &[u8], [w, h, d]: [usize; 3]) -> (Vec<u8>, [usize; 3]) {
+    let size = [w, h, d].map(|n| (n / 2).max(1));
+    let mut next = Vec::with_capacity(size.iter().product::<usize>() * 4);
+    for z in 0..size[2] {
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let mut sum = [0u32; 4];
+                for corner in 0..8usize {
+                    let at_x = (2 * x + (corner & 1)).min(w - 1);
+                    let at_y = (2 * y + ((corner >> 1) & 1)).min(h - 1);
+                    let at_z = (2 * z + (corner >> 2)).min(d - 1);
+                    let at = ((at_z * h + at_y) * w + at_x) * 4;
+                    for (sum, value) in sum.iter_mut().zip(&level[at..at + 4]) {
+                        *sum += u32::from(*value);
+                    }
+                }
+                next.extend(sum.map(|s| ((s + 4) / 8) as u8));
+            }
+        }
+    }
+    (next, size)
+}
+
+/// A body's surface map as a volume image, from its `.dds` file. The game
+/// reads every surface map as a volume, so a flat file becomes a volume one
+/// texel deep. The numbers stay as the file has them, because the water
+/// shader works in the same space, and the map repeats along all three axes,
+/// as its texture settings say. `None` for a map whose alpha is zero
+/// everywhere, which changes nothing.
+pub fn surface_map_image(bytes: &[u8]) -> Result<Option<Image>, String> {
+    let (width, height, depth, rgba) = match fmt_swtor::dds::read_volume(bytes) {
+        Ok(v) => (v.width, v.height, v.depth, v.rgba),
+        Err(_) => {
+            let flat = fmt_swtor::dds::read(bytes).map_err(|e| e.to_string())?;
+            (flat.width, flat.height, 1, flat.rgba)
+        }
+    };
+    let mut size = [width, height, depth].map(|n| n as usize);
+    if rgba.is_empty() || rgba.len() != size.iter().product::<usize>() * 4 {
+        return Err("the surface map's size does not match its pixels".into());
+    }
+    if rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        return Ok(None);
+    }
+    let mut data = rgba.clone();
+    let mut level = rgba;
+    let mut levels = 1;
+    while size != [1, 1, 1] {
+        (level, size) = half_volume(&level, size);
+        data.extend_from_slice(&level);
+        levels += 1;
+    }
+    let mut image = crate::mips::image(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: depth,
+        },
+        TextureDimension::D3,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+        levels,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    Ok(Some(image))
+}
+
 fn upgrade_water_materials(
     mut commands: Commands,
     query: Query<
@@ -294,9 +410,7 @@ fn upgrade_water_materials(
     };
     for (entity, mat, water, room_light) in &query {
         let id = mat.0.id();
-        let ramp_handle = room_light
-            .map(|r| r.0.ramp.clone())
-            .unwrap_or_else(|| ramp.handle.clone());
+        let room = ramp.room(room_light);
         let [map_1, map_2] = water.rotation_maps.clone();
         let rot1 = map_1.unwrap_or_else(|| defaults.flat_normal.clone());
         let rot2 = map_2.unwrap_or_else(|| defaults.flat_normal.clone());
@@ -304,13 +418,15 @@ fn upgrade_water_materials(
             .depth_map
             .clone()
             .unwrap_or_else(|| defaults.white_depth.clone());
-        let uniform = WaterMaterialUniform::from_shading(&water.shading);
+        let uniform =
+            WaterMaterialUniform::from_shading(&water.shading, water.surface_map.is_some());
         let key = WaterCacheKey {
             base: id,
-            ramp: ramp_handle.id(),
+            ramp: room.ramp.id(),
             rot1: rot1.id(),
             rot2: rot2.id(),
             depth: depth.id(),
+            surface: water.surface_map.as_ref().map(Handle::id),
             uniform_bits: water_uniform_bits(&uniform),
         };
         let handle = if let Some(cached) = cache.0.get(&key) {
@@ -320,11 +436,15 @@ fn upgrade_water_materials(
                 base: base.clone(),
                 extension: Bindless(WaterMaterialExt {
                     uniform,
-                    ramp_texture: ramp_handle,
+                    ramp_texture: room.ramp,
                     rotation_map_1: rot1,
                     rotation_map_2: rot2,
                     depth_map: depth,
                     local_lights: local_lights.lights.clone(),
+                    surface_map: water.surface_map.clone(),
+                    lighting: room.lighting,
+                    cloud_texture: room.cloud_texture,
+                    cloud_mask_texture: room.cloud_mask_texture,
                 }),
             });
             cache.0.insert(key, h.clone());
@@ -336,5 +456,91 @@ fn upgrade_water_materials(
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(handle));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixels(image: &Image) -> &[u8] {
+        image.data.as_deref().expect("the image has its pixels")
+    }
+
+    #[test]
+    fn a_volume_halves_along_every_axis() {
+        // Two by two by two texels, black in the first layer and white in the
+        // second.
+        let level = [[0u8; 16], [255; 16]].concat();
+        let (next, size) = half_volume(&level, [2, 2, 2]);
+        assert_eq!(size, [1, 1, 1]);
+        assert_eq!(next, [128; 4]);
+        let (next, size) = half_volume(&level, [4, 1, 2]);
+        assert_eq!(size, [2, 1, 1]);
+        assert_eq!(next, [128; 8]);
+    }
+
+    #[test]
+    fn the_uniform_carries_the_surface_curve() {
+        let shading = WaterShading {
+            surface_knee_position: [0.1, 0.25, 0.4],
+            surface_knee_value: [0.25, 0.35, 0.5],
+            surface_knee_value_at_0: 0.05,
+            surface_knee_value_at_1: 0.6,
+            ..WaterShading::default()
+        };
+        let with = WaterMaterialUniform::from_shading(&shading, true);
+        assert_eq!(with.alpha3, Vec4::new(0.1, 0.25, 0.4, 0.05));
+        assert_eq!(with.alpha4, Vec4::new(0.25, 0.35, 0.5, 0.6));
+        assert_eq!(with.params2.z, 1.0);
+        let without = WaterMaterialUniform::from_shading(&shading, false);
+        assert_eq!(without.params2.z, 0.0);
+        assert_ne!(water_uniform_bits(&with), water_uniform_bits(&without));
+    }
+
+    /// Real maps: Hutta's is a volume of two layers, one on Corellia is flat,
+    /// and Tython's blank ones load nothing.
+    #[test]
+    fn installed_surface_maps_become_volumes() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open the install");
+        let bodies = |area: &str| {
+            let parsed = swtor_world::areas::ParsedArea::read(&install, area).expect(area);
+            swtor_world::water::area_water(&parsed).0
+        };
+        let load = |path: &str| {
+            let bytes = install.read(path).expect(path).expect(path);
+            surface_map_image(&bytes).expect(path).expect(path)
+        };
+        let check = |image: &Image, layers: u32| {
+            let size = image.texture_descriptor.size;
+            assert_eq!(size.depth_or_array_layers, layers);
+            assert_eq!(image.texture_descriptor.dimension, TextureDimension::D3);
+            assert!(image.texture_descriptor.mip_level_count > 1);
+            assert!(pixels(image).len() > (size.width * size.height * layers * 4) as usize);
+        };
+
+        // The one Hutta body that names this map stores no surface, so it is
+        // read by its path.
+        check(&load("/resources/art/water/surface_map_hut_01.dds"), 2);
+
+        let corellia = bodies("4611686033020472228");
+        let flat = corellia
+            .iter()
+            .filter_map(|b| b.drawn_surface_map())
+            .find(|path| path.contains("crl_01"))
+            .expect("a flat map");
+        check(&load(flat), 1);
+
+        let tython = bodies("4611686019869492753");
+        assert!(!tython.is_empty());
+        for body in &tython {
+            assert_eq!(body.drawn_surface_map(), None);
+            let blank = body.surface_map.as_deref().expect("the blank map");
+            let bytes = install.read(blank).expect(blank).expect(blank);
+            assert!(surface_map_image(&bytes).expect(blank).is_none());
+        }
     }
 }
