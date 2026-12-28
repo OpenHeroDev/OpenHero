@@ -208,6 +208,7 @@ struct VertexOutput {
     @location(2) uv: vec2<f32>,
     @location(3) world_tangent: vec4<f32>,
     @location(4) previous_world_position: vec4<f32>,
+    @location(5) @interpolate(flat) instance_index: u32,
 }
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
@@ -266,18 +267,32 @@ fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f
             r#"
 #define_import_path bevy_pbr::pbr_bindings
 #import bevy_pbr::pbr_types::StandardMaterial
+#ifdef BINDLESS
+struct MaterialIndices {
+    material: u32,
+    base_color_texture: u32,
+    base_color_sampler: u32,
+}
+@group(2) @binding(10) var<storage> material_indices: array<MaterialIndices>;
+@group(2) @binding(11) var<storage> material_array: array<StandardMaterial>;
+#else
 @group(2) @binding(0) var<uniform> material: StandardMaterial;
 @group(2) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(2) var base_color_sampler: sampler;
 @group(2) @binding(3) var normal_map_texture: texture_2d<f32>;
 @group(2) @binding(4) var normal_map_sampler: sampler;
+#endif
 "#,
         ),
         (
             "bevy_pbr::pbr_fragment",
             r#"
 #define_import_path bevy_pbr::pbr_fragment
+#ifdef PREPASS_PIPELINE
+#import bevy_pbr::prepass_io::VertexOutput
+#else
 #import bevy_pbr::forward_io::VertexOutput
+#endif
 #import bevy_pbr::pbr_types::{PbrInput, StandardMaterial}
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
     var out: PbrInput;
@@ -453,6 +468,26 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         "viewer/vegetation.wgsl",
         "viewer/terrain_splat.wgsl",
         "viewer/glass.wgsl",
+        "viewer/ice.wgsl",
+        "viewer/hologram.wgsl",
+        "viewer/force_ghost.wgsl",
+        "viewer/opacity_fade.wgsl",
+    ];
+
+    let prepass_capable = [
+        "viewer/uber.wgsl",
+        "viewer/skin.wgsl",
+        "viewer/hair.wgsl",
+        "viewer/eye.wgsl",
+        "viewer/garment.wgsl",
+        "viewer/atlas_char.wgsl",
+        "viewer/garment_scrolling.wgsl",
+        "viewer/uber_hueable.wgsl",
+        "viewer/vegetation.wgsl",
+        "viewer/glass.wgsl",
+        "viewer/ice.wgsl",
+        "viewer/terrain_splat.wgsl",
+        "viewer/skydome.wgsl",
     ];
 
     let shaders: &[(&str, &str, u128)] = &[
@@ -546,6 +581,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             include_str!("../../viewer/src/force_ghost.wgsl"),
             110,
         ),
+        (
+            "viewer/opacity_fade.wgsl",
+            include_str!("../../viewer/src/opacity_fade.wgsl"),
+            1010,
+        ),
     ];
 
     let def_sets: &[&[ShaderDefVal]] = &[
@@ -566,17 +606,39 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         let id = test_asset_id(id_num);
         cache.set_shader(id, Shader::from_wgsl(src, name));
         for (variant_idx, defs) in def_sets.iter().enumerate() {
-            if let Err(err) = cache.get(0, id, defs) {
-                panic!("WGSL validation failed for {name} (variant {variant_idx}): {err:?}");
-            }
-            if shared.contains(&name) {
-                let mut defs = defs.to_vec();
-                defs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
-                if let Err(err) = cache.get(0, id, &defs) {
-                    panic!(
-                        "WGSL validation failed for {name} (shared, variant {variant_idx}): {err:?}"
-                    );
+            for use_palette in [false, true] {
+                for minspec in [false, true] {
+                    let mut vdefs = defs.to_vec();
+                    if use_palette {
+                        vdefs.push(ShaderDefVal::Bool("USE_PALETTE".into(), true));
+                    }
+                    if minspec {
+                        vdefs.push(ShaderDefVal::Bool("MINSPEC".into(), true));
+                    }
+                    if let Err(err) = cache.get(0, id, &vdefs) {
+                        panic!(
+                            "WGSL validation failed for {name} (variant {variant_idx}, palette {use_palette}, minspec {minspec}): {err:?}"
+                        );
+                    }
+                    if shared.contains(&name) {
+                        let mut bdefs = vdefs.clone();
+                        bdefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+                        if let Err(err) = cache.get(0, id, &bdefs) {
+                            panic!(
+                                "WGSL validation failed for {name} (shared, variant {variant_idx}, palette {use_palette}, minspec {minspec}): {err:?}"
+                            );
+                        }
+                    }
                 }
+            }
+        }
+        if prepass_capable.contains(&name) {
+            let mut pdefs = def_sets[0].to_vec();
+            pdefs.push(ShaderDefVal::Bool("PREPASS_PIPELINE".into(), true));
+            pdefs.push(ShaderDefVal::Bool("PREPASS_FRAGMENT".into(), true));
+            pdefs.push(ShaderDefVal::Bool("NORMAL_PREPASS".into(), true));
+            if let Err(err) = cache.get(0, id, &pdefs) {
+                panic!("WGSL prepass validation failed for {name}: {err:?}");
             }
         }
     }

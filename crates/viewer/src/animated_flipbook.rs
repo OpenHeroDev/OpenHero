@@ -324,6 +324,7 @@ mod tests {
     use bevy::asset::AssetId;
     use bevy::asset::uuid::Uuid;
     use bevy::render::render_resource::DownlevelFlags;
+    use bevy::render::settings::WgpuFeatures;
     use bevy::shader::{
         Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader,
     };
@@ -378,8 +379,13 @@ mod tests {
 
     #[test]
     fn animated_flipbook_wgsl_compiles_and_validates() {
-        let mut cache =
-            ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
+        let mut cache = ShaderCache::new(
+            (),
+            WgpuFeatures::TEXTURE_BINDING_ARRAY
+                | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            DownlevelFlags::empty(),
+            load_stub,
+        );
         let stubs: &[(&str, &str)] = &[
             (
                 "bevy_pbr::mesh_view_types",
@@ -403,15 +409,23 @@ mod tests {
             ),
             (
                 "bevy_pbr::pbr_types",
-                "#define_import_path bevy_pbr::pbr_types\nstruct StandardMaterial { base_color: vec4<f32>, emissive: vec4<f32>, perceptual_roughness: f32, metallic: f32, flags: u32, }\n",
+                "#define_import_path bevy_pbr::pbr_types\nstruct StandardMaterial { base_color: vec4<f32>, emissive: vec4<f32>, uv_transform: mat3x3<f32>, perceptual_roughness: f32, metallic: f32, flags: u32, }\n",
             ),
             (
                 "bevy_pbr::forward_io",
                 "#define_import_path bevy_pbr::forward_io\nstruct FragmentOutput { @location(0) color: vec4<f32>, }\n",
             ),
             (
+                "bevy_pbr::mesh_bindings",
+                "#define_import_path bevy_pbr::mesh_bindings\nstruct Mesh { material_and_lightmap_bind_group_slot: u32, }\n@group(1) @binding(0) var<storage> mesh: array<Mesh>;\n",
+            ),
+            (
+                "bevy_render::bindless",
+                "#define_import_path bevy_render::bindless\n#ifdef BINDLESS\n@group(#{MATERIAL_BIND_GROUP}) @binding(51) var bindless_samplers_filtering: binding_array<sampler>;\n@group(#{MATERIAL_BIND_GROUP}) @binding(55) var bindless_textures_2d: binding_array<texture_2d<f32>>;\n#endif\n",
+            ),
+            (
                 "bevy_pbr::pbr_bindings",
-                "#define_import_path bevy_pbr::pbr_bindings\n#import bevy_pbr::pbr_types::StandardMaterial\n@group(2) @binding(0) var<uniform> material: StandardMaterial;\n@group(2) @binding(1) var base_color_texture: texture_2d<f32>;\n@group(2) @binding(2) var base_color_sampler: sampler;\n",
+                "#define_import_path bevy_pbr::pbr_bindings\n#import bevy_pbr::pbr_types::StandardMaterial\n#ifdef BINDLESS\nstruct MaterialIndices { material: u32, base_color_texture: u32, base_color_sampler: u32, }\n@group(2) @binding(10) var<storage> material_indices: array<MaterialIndices>;\n@group(2) @binding(11) var<storage> material_array: array<StandardMaterial>;\n#else\n@group(2) @binding(0) var<uniform> material: StandardMaterial;\n@group(2) @binding(1) var base_color_texture: texture_2d<f32>;\n@group(2) @binding(2) var base_color_sampler: sampler;\n#endif\n",
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {
@@ -442,8 +456,16 @@ mod tests {
                 ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
             ][..],
         ] {
-            if let Err(err) = cache.get(0, id, defs) {
-                panic!("WGSL validation failed for animated_flipbook.wgsl: {err:?}");
+            for bindless in [false, true] {
+                let mut vdefs = defs.to_vec();
+                if bindless {
+                    vdefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+                }
+                if let Err(err) = cache.get(0, id, &vdefs) {
+                    panic!(
+                        "WGSL validation failed for animated_flipbook.wgsl (bindless {bindless}): {err:?}"
+                    );
+                }
             }
         }
     }

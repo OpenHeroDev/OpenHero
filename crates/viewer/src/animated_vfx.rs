@@ -409,6 +409,7 @@ mod tests {
     use bevy::asset::AssetId;
     use bevy::asset::uuid::Uuid;
     use bevy::render::render_resource::DownlevelFlags;
+    use bevy::render::settings::WgpuFeatures;
     use bevy::shader::{
         Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader,
     };
@@ -532,6 +533,7 @@ struct VertexOutput {
     @location(2) uv: vec2<f32>,
     @location(3) world_tangent: vec4<f32>,
     @location(4) uv_b: vec2<f32>,
+    @location(5) @interpolate(flat) instance_index: u32,
 }
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
@@ -555,13 +557,44 @@ fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f
 "#,
             ),
             (
+                "bevy_pbr::mesh_bindings",
+                r#"
+#define_import_path bevy_pbr::mesh_bindings
+struct Mesh {
+    material_and_lightmap_bind_group_slot: u32,
+}
+@group(1) @binding(0) var<storage> mesh: array<Mesh>;
+"#,
+            ),
+            (
+                "bevy_render::bindless",
+                r#"
+#define_import_path bevy_render::bindless
+#ifdef BINDLESS
+@group(#{MATERIAL_BIND_GROUP}) @binding(51) var bindless_samplers_filtering: binding_array<sampler>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(55) var bindless_textures_2d: binding_array<texture_2d<f32>>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(56) var bindless_textures_2d_array: binding_array<texture_2d_array<f32>>;
+#endif
+"#,
+            ),
+            (
                 "bevy_pbr::pbr_bindings",
                 r#"
 #define_import_path bevy_pbr::pbr_bindings
 #import bevy_pbr::pbr_types::StandardMaterial
+#ifdef BINDLESS
+struct MaterialIndices {
+    material: u32,
+    base_color_texture: u32,
+    base_color_sampler: u32,
+}
+@group(2) @binding(10) var<storage> material_indices: array<MaterialIndices>;
+@group(2) @binding(11) var<storage> material_array: array<StandardMaterial>;
+#else
 @group(2) @binding(0) var<uniform> material: StandardMaterial;
 @group(2) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(2) var base_color_sampler: sampler;
+#endif
 "#,
             ),
             (
@@ -637,9 +670,18 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
 
     #[test]
     fn combat_fx_wgsl_shaders_compile_and_validate() {
-        let mut cache =
-            ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
+        let mut cache = ShaderCache::new(
+            (),
+            WgpuFeatures::TEXTURE_BINDING_ARRAY
+                | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            DownlevelFlags::empty(),
+            load_stub,
+        );
         register_pbr_stubs(&mut cache);
+        cache.set_shader(
+            test_asset_id(98),
+            Shader::from_wgsl(include_str!("swtor_tex.wgsl"), "viewer/swtor_tex.wgsl"),
+        );
 
         let vfx_id = test_asset_id(201);
         cache.set_shader(
@@ -662,8 +704,16 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
                 ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
             ][..],
         ] {
-            if let Err(err) = cache.get(0, vfx_id, defs) {
-                panic!("WGSL validation failed for animated_vfx.wgsl: {err:?}");
+            for bindless in [false, true] {
+                let mut vdefs = defs.to_vec();
+                if bindless {
+                    vdefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+                }
+                if let Err(err) = cache.get(0, vfx_id, &vdefs) {
+                    panic!(
+                        "WGSL validation failed for animated_vfx.wgsl (bindless {bindless}): {err:?}"
+                    );
+                }
             }
         }
 
@@ -681,11 +731,19 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
             ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
             ShaderDefVal::Bool("VERTEX_UVS".into(), true),
         ];
-        if let Err(err) = cache.get(0, holo_id, char_defs) {
-            panic!("WGSL validation failed for hologram.wgsl: {err:?}");
-        }
-        if let Err(err) = cache.get(0, ghost_id, char_defs) {
-            panic!("WGSL validation failed for force_ghost.wgsl: {err:?}");
+        for bindless in [false, true] {
+            let mut cdefs = char_defs.to_vec();
+            if bindless {
+                cdefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+            }
+            if let Err(err) = cache.get(0, holo_id, &cdefs) {
+                panic!("WGSL validation failed for hologram.wgsl (bindless {bindless}): {err:?}");
+            }
+            if let Err(err) = cache.get(0, ghost_id, &cdefs) {
+                panic!(
+                    "WGSL validation failed for force_ghost.wgsl (bindless {bindless}): {err:?}"
+                );
+            }
         }
     }
 }

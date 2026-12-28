@@ -3,6 +3,27 @@ use flash_hud::Value;
 
 pub(crate) static LIVE_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn ensure_temp_settings_dir() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "openhero-live-trace-tests-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        // SAFETY: Initialized once under `Once` while `LIVE_STATE_LOCK` serializes live tests.
+        unsafe {
+            std::env::set_var("OPENHERO_SETTINGS", &dir);
+        }
+    });
+}
+
+fn lock_live_state() -> std::sync::MutexGuard<'static, ()> {
+    let guard = LIVE_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_temp_settings_dir();
+    guard
+}
+
 struct CreditsFileGuard {
     path: Option<std::path::PathBuf>,
     saved: Option<Vec<u8>>,
@@ -10,6 +31,7 @@ struct CreditsFileGuard {
 
 impl CreditsFileGuard {
     fn capture() -> Self {
+        ensure_temp_settings_dir();
         let path = ::input::settings_dir()
             .map(|d| swtor_world::save::character_path(&d, swtor_world::save::DEFAULT_CHAR_ID));
         let saved = path.as_ref().and_then(|p| std::fs::read(p).ok());
@@ -250,7 +272,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
         eprintln!("skipping live vendor/armor trace: no SWTOR install found");
         return;
     };
-    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _state_guard = lock_live_state();
     let _credits_guard = CreditsFileGuard::capture();
     let game_install = tor_vfs::Install::open(&root).expect("open SWTOR install");
     let game = flash_hud::game::GameData::new(game_install);
@@ -780,7 +802,7 @@ fn trace_live_mission_rewards_end_to_end() {
     eprintln!("gear rewards: tank {}, damage {}", tank.len(), damage.len());
     assert!(!tank.is_empty() && !damage.is_empty() && tank != damage);
 
-    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _state_guard = lock_live_state();
     let credits_guard = CreditsFileGuard::capture();
 
     struct FlashHudActiveGuard(bool);
@@ -1175,7 +1197,7 @@ fn trace_live_elevator_floor_names_end_to_end() {
 
 #[test]
 fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
-    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _state_guard = lock_live_state();
     let mut session = vendor::VendorSession::default();
     let mut inv = inventory_ui::PlayerInventory::default();
     let mut taxis = crate::taxi::Taxis::default();
@@ -1325,7 +1347,7 @@ fn challenger_r1_adaptive_armor_across_loadouts_and_equip_unequip_sync() {
         eprintln!("skipping live adaptive armor probe: no SWTOR install found");
         return;
     };
-    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _state_guard = lock_live_state();
     let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
 
@@ -1398,7 +1420,7 @@ fn challenger_r1_adaptive_armor_across_loadouts_and_equip_unequip_sync() {
 
 #[test]
 fn challenger_r2_reward_edge_cases_and_headless_grant() {
-    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _state_guard = lock_live_state();
     let _credits_guard = CreditsFileGuard::capture();
 
     // 1. Multi-quantity non-stackable reward (max_stack=1, count=3) with bag_free==2 vs bag_free==3.
@@ -1562,7 +1584,7 @@ fn trace_live_wardrobe_looks_reach_the_body() {
         eprintln!("skipping live wardrobe trace: no SWTOR install found");
         return;
     };
-    let _state_guard = LIVE_STATE_LOCK.lock().unwrap();
+    let _state_guard = lock_live_state();
     let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
     let styles = super::wardrobe::read_styles(&install);
