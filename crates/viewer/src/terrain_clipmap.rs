@@ -38,6 +38,33 @@ pub const CLIPMAP_SNAP_TEXELS: i32 = 16;
 pub const MAX_BAKE_TEXELS_PER_FRAME: i64 = 256 * 1024;
 /// Maximum compute dispatches drained per frame.
 pub const MAX_BAKE_DISPATCHES_PER_FRAME: usize = 16;
+/// Maximum width or height (in texels) of a single ClipMap bake dispatch so
+/// large dirty regions can be spread across frames within `MAX_BAKE_TEXELS_PER_FRAME`.
+pub const MAX_BAKE_TILE_SIDE: i32 = 256;
+
+/// Subdivides `rect` into tiles of at most `MAX_BAKE_TILE_SIDE x MAX_BAKE_TILE_SIDE`
+/// texels and appends them to `pending`.
+fn push_subdivided_dispatches(
+    pending: &mut VecDeque<BakeDispatch>,
+    template: BakeDispatch,
+    rect: DirtyRect,
+) {
+    let mut y = rect.y;
+    let y_end = rect.y + rect.h;
+    while y < y_end {
+        let h = (y_end - y).min(MAX_BAKE_TILE_SIDE);
+        let mut x = rect.x;
+        let x_end = rect.x + rect.w;
+        while x < x_end {
+            let w = (x_end - x).min(MAX_BAKE_TILE_SIDE);
+            let mut d = template.clone();
+            d.rect = DirtyRect { x, y, w, h };
+            pending.push_back(d);
+            x += w;
+        }
+        y += h;
+    }
+}
 
 /// Snaps a camera XZ position to `CLIPMAP_SNAP_TEXELS` increments for a ring.
 pub fn snap_ring_center(cam_xz: Vec2, texel_m: f32) -> IVec2 {
@@ -384,17 +411,21 @@ fn update_terrain_clipmap(
             for &(bounds, mat) in &tile_list {
                 if let Some(sub_rect) = bounds.intersect_rect(rect, texel_m) {
                     let ext = &mat.extension.0;
-                    clipmap.pending_dispatches.push_back(BakeDispatch {
-                        ring,
-                        texel_m,
-                        rect: sub_rect,
-                        tile_bounds: bounds,
-                        uniform: ext.uniform,
-                        layers: ext.layers.id(),
-                        weights: ext.weights.id(),
-                        gloss_layers: ext.gloss_layers.id(),
-                        normal_layers: ext.normal_layers.id(),
-                    });
+                    push_subdivided_dispatches(
+                        &mut clipmap.pending_dispatches,
+                        BakeDispatch {
+                            ring,
+                            texel_m,
+                            rect: sub_rect,
+                            tile_bounds: bounds,
+                            uniform: ext.uniform,
+                            layers: ext.layers.id(),
+                            weights: ext.weights.id(),
+                            gloss_layers: ext.gloss_layers.id(),
+                            normal_layers: ext.normal_layers.id(),
+                        },
+                        sub_rect,
+                    );
                 }
             }
         }
@@ -411,17 +442,21 @@ fn update_terrain_clipmap(
             for &(bounds, mat) in &new_tile_list {
                 if let Some(sub_rect) = bounds.intersect_rect(full_ring, texel_m) {
                     let ext = &mat.extension.0;
-                    clipmap.pending_dispatches.push_back(BakeDispatch {
-                        ring,
-                        texel_m,
-                        rect: sub_rect,
-                        tile_bounds: bounds,
-                        uniform: ext.uniform,
-                        layers: ext.layers.id(),
-                        weights: ext.weights.id(),
-                        gloss_layers: ext.gloss_layers.id(),
-                        normal_layers: ext.normal_layers.id(),
-                    });
+                    push_subdivided_dispatches(
+                        &mut clipmap.pending_dispatches,
+                        BakeDispatch {
+                            ring,
+                            texel_m,
+                            rect: sub_rect,
+                            tile_bounds: bounds,
+                            uniform: ext.uniform,
+                            layers: ext.layers.id(),
+                            weights: ext.weights.id(),
+                            gloss_layers: ext.gloss_layers.id(),
+                            normal_layers: ext.normal_layers.id(),
+                        },
+                        sub_rect,
+                    );
                 }
             }
         }
@@ -722,5 +757,29 @@ mod tests {
         drain_budgeted_dispatches(&mut pending, &mut out, MAX_BAKE_TEXELS_PER_FRAME, 16);
         assert_eq!(out.len(), 1);
         assert_eq!(pending.len(), 1);
+
+        let mut tiled = VecDeque::new();
+        push_subdivided_dispatches(
+            &mut tiled,
+            dummy(0, 1024, 1024),
+            DirtyRect {
+                x: -512,
+                y: -512,
+                w: 1024,
+                h: 1024,
+            },
+        );
+        assert_eq!(tiled.len(), 16, "1024x1024 must subdivide into 16 256x256 tiles");
+        assert!(tiled.iter().all(|d| d.rect.w == 256 && d.rect.h == 256));
+        for frame in 0..4 {
+            drain_budgeted_dispatches(
+                &mut tiled,
+                &mut out,
+                MAX_BAKE_TEXELS_PER_FRAME,
+                MAX_BAKE_DISPATCHES_PER_FRAME,
+            );
+            assert_eq!(out.len(), 4, "frame {frame} drains 4 256x256 tiles (256k texels)");
+        }
+        assert!(tiled.is_empty());
     }
 }
