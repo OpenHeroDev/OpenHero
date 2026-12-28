@@ -2352,22 +2352,32 @@ pub fn visible_rooms_with_pvs(
             view_proj,
             portals,
         );
+        // Include 1-hop portal neighbors so protruding buildings/roofs never
+        // pop out when the ground-level doorway quad leaves the frustum.
+        for p in portals {
+            if let Some(other) = p.other_room(&active_lower) {
+                visible.insert(other.to_ascii_lowercase());
+            } else if active_is_outdoor
+                && (outdoor_rooms.contains(&p.from) || outdoor_rooms.contains(&p.to))
+            {
+                visible.insert(p.from.clone());
+                visible.insert(p.to.clone());
+            }
+        }
+        // Include HeroEngine's baked RoomMeta::visible_rooms broad PVS for
+        // the active room (and outdoor rooms when outdoors).
         if let Some(pvs) = room_visible_pvs.get(&active_lower) {
             for r in pvs {
-                let lower = r.to_ascii_lowercase();
-                if !portal_rooms.contains(lower.as_str()) {
-                    visible.insert(lower);
-                }
+                visible.insert(r.to_ascii_lowercase());
             }
         }
         if active_is_outdoor {
             for r in outdoor_rooms {
-                if !portal_rooms.contains(r.as_str())
-                    || room_visible_pvs
-                        .get(&active_lower)
-                        .is_some_and(|pvs| pvs.iter().any(|p| p.eq_ignore_ascii_case(r)))
-                {
-                    visible.insert(r.clone());
+                visible.insert(r.clone());
+                if let Some(pvs) = room_visible_pvs.get(r) {
+                    for n in pvs {
+                        visible.insert(n.to_ascii_lowercase());
+                    }
                 }
             }
         }
@@ -3658,6 +3668,41 @@ mod tests {
             visible_rooms_with_pvs("r0", false, &outdoor, eye, forward_proj, &[], &empty_pvs)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn visible_rooms_with_pvs_keeps_outdoor_and_oblique_doorway_rooms() {
+        let eye = [0.0, 1.0, 0.0];
+        // Looking away (+Z) from the r0 -> r1 doorway at -Z.
+        let backward_proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
+        let outdoor = std::collections::HashSet::from([
+            "out_a".to_string(),
+            "out_b".to_string(),
+        ]);
+        let portals = vec![
+            make_vertical_portal("out_a", "int_1", [0.0, 1.0, -2.0], 2.0, 2.0),
+            make_vertical_portal("out_b", "int_2", [10.0, 1.0, -2.0], 2.0, 2.0),
+            make_vertical_portal("int_2", "deep_int", [10.0, 1.0, -10.0], 2.0, 2.0),
+        ];
+        let pvs = std::collections::HashMap::new();
+
+        // Standing in out_a looking away from portals: out_b (outdoor, even
+        // though it appears in portal_rooms) and int_1 (1-hop) stay visible,
+        // while deep_int behind int_2 stays culled.
+        let vis = visible_rooms_with_pvs(
+            "out_a",
+            false,
+            &outdoor,
+            eye,
+            backward_proj,
+            &portals,
+            &pvs,
+        )
+        .expect("PVS should be active");
+        assert!(vis.contains("out_a"));
+        assert!(vis.contains("out_b"));
+        assert!(vis.contains("int_1"));
+        assert!(!vis.contains("deep_int"));
     }
 
     #[test]
