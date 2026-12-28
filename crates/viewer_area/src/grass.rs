@@ -423,6 +423,7 @@ pub fn hide_faded(
     mut commands: Commands,
     camera: Query<&Transform, With<viewer::MainCamera>>,
     game: Option<Res<crate::Game>>,
+    pending: Option<Res<crate::area_stream::PendingPropMaterials>>,
     dir_lights: Query<&DirectionalLight, Without<viewer::vegetation::VegetationMesh>>,
     mut chunks: Query<
         (
@@ -436,6 +437,7 @@ pub fn hide_faded(
     >,
 ) {
     let Ok(cam) = camera.single() else { return };
+    let hide_outdoor = pending.as_deref().is_some_and(|p| p.hide_outdoor);
     let dir_shadows_active =
         dir_lights.is_empty() || dir_lights.iter().any(|l| l.shadow_maps_enabled);
     let cast_shadows = dir_shadows_active
@@ -445,7 +447,7 @@ pub fn hide_faded(
     for (entity, aabb, fade, mut visibility, has_no_shadow) in &mut chunks {
         let gap = (Vec3::from(aabb.center) - cam.translation).abs() - Vec3::from(aabb.half_extents);
         let dist = gap.max(Vec3::ZERO).length();
-        visibility.set_if_neq(if dist > fade.end + 1.0 {
+        visibility.set_if_neq(if hide_outdoor || dist > fade.end + 1.0 {
             Visibility::Hidden
         } else {
             Visibility::Inherited

@@ -2317,19 +2317,19 @@ pub fn visible_rooms_through_portals(
     visible
 }
 
-/// Returns the set of lowercase room names visible from the active room using
-/// arbitrary-depth recursive BFS over `\engine\portal.p` connections and
-/// `room_visible_pvs` (`RoomMeta::visible_rooms`), without dropping rooms via
-/// frustum clipping. Returns `None` when the active room is outdoor or when
-/// neither portal quads nor `room_visible_pvs` exist for the area. If any
-/// reachable room is in `outdoor_rooms`, all `outdoor_rooms` are included so
-/// exterior cliffs and buildings never disappear from an indoor room or alcove.
+/// Returns the set of lowercase room names visible from the active room:
+/// 1-hop `\engine\portal.p` neighbors and `RoomMeta::visible_rooms` are kept
+/// unconditionally so oblique nearby doorways never pop out, while 2+ hop
+/// portals use frustum-clipped recursive traversal
+/// ([`visible_rooms_through_portals`]). Returns `None` when the active room is
+/// outdoor or when neither portal quads nor `room_visible_pvs` exist. Includes
+/// all `outdoor_rooms` only when an outdoor room is reached.
 pub fn visible_rooms_with_pvs(
     active_room: &str,
     active_is_outdoor_fallback: bool,
     outdoor_rooms: &std::collections::HashSet<String>,
-    _eye: [f32; 3],
-    _view_proj: [[f32; 4]; 4],
+    eye: [f32; 3],
+    view_proj: [[f32; 4]; 4],
     portals: &[RoomPortal],
     room_visible_pvs: &std::collections::HashMap<String, Vec<String>>,
 ) -> Option<std::collections::HashSet<String>> {
@@ -2342,27 +2342,24 @@ pub fn visible_rooms_with_pvs(
         return None;
     }
 
-    let mut visible = std::collections::HashSet::from([active_lower.clone()]);
-    let mut queue = std::collections::VecDeque::from([active_lower]);
-    while let Some(room) = queue.pop_front() {
-        for p in portals {
-            if let Some(other) = p.other_room(&room) {
-                let other_lower = other.to_ascii_lowercase();
-                if visible.insert(other_lower.clone()) {
-                    queue.push_back(other_lower);
-                }
-            }
-        }
-        if let Some(pvs) = room_visible_pvs.get(&room) {
-            for r in pvs {
-                let r_lower = r.to_ascii_lowercase();
-                if visible.insert(r_lower.clone()) {
-                    queue.push_back(r_lower);
-                }
-            }
+    let mut visible = visible_rooms_through_portals(
+        &active_lower,
+        false,
+        outdoor_rooms,
+        eye,
+        view_proj,
+        portals,
+    );
+    for p in portals {
+        if let Some(other) = p.other_room(&active_lower) {
+            visible.insert(other.to_ascii_lowercase());
         }
     }
-
+    if let Some(pvs) = room_visible_pvs.get(&active_lower) {
+        for r in pvs {
+            visible.insert(r.to_ascii_lowercase());
+        }
+    }
     if visible.iter().any(|r| outdoor_rooms.contains(r)) {
         for r in outdoor_rooms {
             visible.insert(r.clone());
@@ -3739,7 +3736,8 @@ mod tests {
         assert!(is_global_room("default"));
 
         let eye = [0.0, 1.0, 0.0];
-        let proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
+        let forward_proj = test_view_proj(eye, [0.0, 1.0, -10.0]);
+        let backward_proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
         let outdoor = std::collections::HashSet::from([
             "valley_gate".to_string(),
             "korriban_valley".to_string(),
@@ -3749,12 +3747,39 @@ mod tests {
             make_vertical_portal("vestibule", "valley_gate", [0.0, 1.0, -6.0], 2.0, 2.0),
         ];
         let pvs = std::collections::HashMap::new();
-        let vis = visible_rooms_with_pvs("inner_alcove", false, &outdoor, eye, proj, &portals, &pvs)
-            .expect("multi-hop PVS should be active");
-        assert!(vis.contains("inner_alcove"));
-        assert!(vis.contains("vestibule"));
-        assert!(vis.contains("valley_gate"));
-        assert!(vis.contains("korriban_valley"));
+
+        // Looking through the 2-hop doorway reaches outdoor rooms.
+        let vis_fwd = visible_rooms_with_pvs(
+            "inner_alcove",
+            false,
+            &outdoor,
+            eye,
+            forward_proj,
+            &portals,
+            &pvs,
+        )
+        .expect("multi-hop PVS should be active");
+        assert!(vis_fwd.contains("inner_alcove"));
+        assert!(vis_fwd.contains("vestibule"));
+        assert!(vis_fwd.contains("valley_gate"));
+        assert!(vis_fwd.contains("korriban_valley"));
+
+        // Looking away from the 2-hop doorway keeps 1-hop vestibule visible
+        // while culling outdoor valley rooms.
+        let vis_back = visible_rooms_with_pvs(
+            "inner_alcove",
+            false,
+            &outdoor,
+            eye,
+            backward_proj,
+            &portals,
+            &pvs,
+        )
+        .expect("multi-hop PVS should be active");
+        assert!(vis_back.contains("inner_alcove"));
+        assert!(vis_back.contains("vestibule"));
+        assert!(!vis_back.contains("valley_gate"));
+        assert!(!vis_back.contains("korriban_valley"));
     }
 
     #[test]

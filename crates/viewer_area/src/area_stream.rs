@@ -6370,6 +6370,7 @@ pub struct PendingPropMaterials {
     pub reveals: Vec<(Entity, String)>,
     pub logs: Vec<(&'static str, String)>,
     pub mat_decode_tasks: std::collections::HashMap<String, bevy::tasks::Task<DecodedPropWithTail>>,
+    pub hide_outdoor: bool,
 }
 
 /// Run condition for [`drain_pending_prop_materials`].
@@ -7171,6 +7172,14 @@ pub fn occlude(
         } else {
             None
         };
+        let hide_outdoor = visible_rooms_set
+            .as_ref()
+            .is_some_and(|set| !set.iter().any(|r| cache.cached_outdoor_rooms.contains(r)));
+        if let Some(pending_res) = pending.as_deref_mut()
+            && pending_res.hide_outdoor != hide_outdoor
+        {
+            pending_res.hide_outdoor = hide_outdoor;
+        }
         cache.room_visible_mask.clear();
         match &visible_rooms_set {
             Some(set) => {
@@ -7758,8 +7767,10 @@ pub fn drain_pending_prop_materials(
 /// tiles beyond the outdoor terrain draw distance.
 pub fn update_terrain_lod(
     camera: Query<&Transform, With<MainCamera>>,
+    pending: Option<Res<PendingPropMaterials>>,
     mut tiles: Query<(&mut TerrainTile, &mut Mesh3d, &mut Visibility)>,
     mut last_eye: Local<Option<Vec3>>,
+    mut last_hide_outdoor: Local<bool>,
 ) {
     let _slow = SlowSystem::new("update_terrain_lod");
     let Ok(cam) = camera.single() else {
@@ -7768,10 +7779,14 @@ pub fn update_terrain_lod(
     if tiles.is_empty() {
         return;
     }
+    let hide_outdoor = pending.as_deref().is_some_and(|p| p.hide_outdoor);
     let eye = cam.translation;
-    if last_eye.is_some_and(|prev| prev.distance_squared(eye) < 16.0) {
+    if *last_hide_outdoor == hide_outdoor
+        && last_eye.is_some_and(|prev| prev.distance_squared(eye) < 16.0)
+    {
         return;
     }
+    *last_hide_outdoor = hide_outdoor;
     *last_eye = Some(eye);
     const TERRAIN_HYSTERESIS_M: f32 = 20.0;
     let max_dist = terrain_draw_distance();
@@ -7788,11 +7803,12 @@ pub fn update_terrain_lod(
     let eye_arr = eye.to_array();
     for (mut tile, mut mesh, mut vis) in &mut tiles {
         let d2 = tile.bounds.distance_sq(eye_arr);
-        let visible = match (*vis, show_sq, hide_sq) {
-            (Visibility::Hidden, Some(show), _) => d2 <= show,
-            (_, _, Some(hide)) => d2 <= hide,
-            _ => true,
-        };
+        let visible = !hide_outdoor
+            && match (*vis, show_sq, hide_sq) {
+                (Visibility::Hidden, Some(show), _) => d2 <= show,
+                (_, _, Some(hide)) => d2 <= hide,
+                _ => true,
+            };
         let wanted_vis = if visible {
             Visibility::Inherited
         } else {
@@ -11150,6 +11166,10 @@ mod m4_tests {
                 .unwrap(),
             bevy::camera::visibility::RenderLayers::layer(0),
             "culled prop must NOT move to SHADOW_ONLY_RENDER_LAYER when dir shadows are disabled"
+        );
+        assert!(
+            app.world().resource::<PendingPropMaterials>().hide_outdoor,
+            "sealed interior with no outdoor rooms visible must set hide_outdoor"
         );
 
         let _ = std::fs::remove_dir_all(tmp);
