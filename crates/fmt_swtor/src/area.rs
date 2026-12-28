@@ -414,9 +414,10 @@ pub fn detail_assets(file: &[u8]) -> Result<Vec<(u32, String)>, Error> {
 /// (from Jedipedia's reference viewer, as SWTOR IO Tools decodes them):
 /// 0 sprite-sheet layout (billboards: 0 whole, 1 two by two, 2 two
 /// across), 1 density, 2 noise frequency (/25), 3-8 hue, saturation and
-/// brightness with their variations (/100), 10 base scale, 11 scale
-/// variation (/100), 12 how much thin paint shrinks an instance (/100),
-/// 13 wind, 14 a mesh's rotation mode.
+/// brightness with their variations (/100), 10 base scale, 11 how much thin
+/// paint shrinks an instance (/100), 12 scale variation (/100), 13 wind,
+/// 14 a mesh's rotation mode. The order of 11 and 12 is the game's own use
+/// of them, which is the other way round in that viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetailChannel {
     pub id: u32,

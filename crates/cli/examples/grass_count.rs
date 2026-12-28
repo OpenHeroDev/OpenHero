@@ -30,11 +30,11 @@ fn main() {
         }
         total += n;
         println!(
-            "{:3} {:<32} cells {:?} cand {:2}: {n:8} blades, height {:.2}..{:.2} m (mean {:.2}); texture {:?} {}",
+            "{:3} {:<32} cells {:?} density {:2}: {n:8} blades, height {:.2}..{:.2} m (mean {:.2}); texture {:?} {}",
             k.id,
             k.name,
             k.cells,
-            k.candidates,
+            k.placement.density,
             hmin,
             hmax,
             hsum / n.max(1) as f64,

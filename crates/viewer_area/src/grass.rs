@@ -1,4 +1,4 @@
-//! Terrain grass: the area's painted billboard detail
+//! Terrain grass and scatter: the area's painted detail
 //! (`swtor_world::detail`), built in chunks around the camera on worker
 //! threads and dropped again behind it.
 //!
@@ -7,18 +7,24 @@
 //! stands on, and oriented around its foot toward the camera in XZ by
 //! `vegetation_vertex.wgsl`.
 //!
+//! Pebbles, twigs and other painted models are entities that share their
+//! model's meshes and materials, so the renderer draws all of one model
+//! together. A model is read when the first chunk that uses it is built.
+//!
 //! The Graphics page sets the blade count (Ground Clutter and Grass Quality)
 //! and the reach (Grass Render Distance), live. `OPENHERO_GRASS_DENSITY`
 //! (1 is the game's own count, 0 turns grass off for the run) and
 //! `OPENHERO_GRASS_DISTANCE` (metres) override them when set.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
-use swtor_world::detail::{BillboardKind, Blade, scatter};
+use swtor_world::detail::{
+    BillboardKind, Blade, ModelKind, ScatteredModel, scatter, scatter_models,
+};
 use swtor_world::terrain::PlacedTile;
 
 /// Grid cells a chunk spans on a side (a tile has 63): 32 m.
@@ -29,6 +35,12 @@ const IN_FLIGHT: usize = 6;
 /// Maximum distance in metres at which near grass casts shadows when
 /// `DYDShadowCastEnabled` is active.
 const GRASS_SHADOW_DISTANCE: f32 = 30.0;
+/// The most scattered models a chunk draws. At the game's own density 16 of
+/// the 11,281 chunks of the four areas with the most of them hold more. Such
+/// a chunk leaves some out evenly.
+const MODELS_PER_CHUNK: usize = 1024;
+/// Scattered models added in one frame before the next finished chunk waits.
+const MODELS_PER_FRAME: usize = 1024;
 
 /// `OPENHERO_GRASS_DENSITY`, when set.
 fn density_override() -> Option<f32> {
@@ -89,16 +101,69 @@ fn reach(graphics: &input::options::Graphics) -> f32 {
 struct Kind {
     detail: BillboardKind,
     material: Handle<StandardMaterial>,
-    /// A sprite cell's width over its height.
-    aspect: f32,
 }
 
 /// A chunk: tile index and chunk column and row.
 type ChunkKey = (usize, usize, usize);
 
-/// The built geometry of one chunk: one mesh + precomputed AABB per kind.
+/// The built geometry of one chunk: one mesh + precomputed AABB per kind,
+/// and where each scattered model stands, by its place in
+/// [`GrassField::models`].
 struct ChunkMeshes {
     meshes: Vec<(usize, Mesh, Option<bevy::camera::primitives::Aabb>)>,
+    models: Vec<(usize, Vec<ScatteredModel>)>,
+}
+
+/// One kind of scattered model.
+struct Model {
+    detail: ModelKind,
+    /// What a worker read of it, until the main thread takes it. Set once.
+    read: std::sync::OnceLock<Mutex<Option<ReadModel>>>,
+}
+
+/// A scattered model's finest level, read by a worker: its parts with their
+/// materials' names, and those materials' textures.
+#[derive(Default)]
+struct ReadModel {
+    parts: Vec<(Mesh, String)>,
+    materials: Vec<viewer::materials::DecodedPropMaterial>,
+}
+
+/// One part of a scattered model as it is drawn.
+#[derive(Clone)]
+struct DrawnPart {
+    mesh: Handle<Mesh>,
+    aabb: Option<bevy::camera::primitives::Aabb>,
+    material: Handle<StandardMaterial>,
+    look: Look,
+}
+
+/// Which marker a scattered part's material needs, as an area prop's does.
+#[derive(Clone, Copy)]
+enum Look {
+    Plain,
+    Vegetation,
+    Glass,
+    Ice,
+    Fading([f32; 4]),
+}
+
+/// The parent of a chunk's scattered models.
+#[derive(Component)]
+pub struct ScatterChunk {
+    /// The box around where its models stand, in metres.
+    min: Vec3,
+    max: Vec3,
+    casts_shadows: bool,
+}
+
+impl ScatterChunk {
+    fn distance(&self, from: Vec3) -> f32 {
+        (self.min - from)
+            .max(from - self.max)
+            .max(Vec3::ZERO)
+            .length()
+    }
 }
 
 /// Reusable scratch buffers and camera-movement gate for [`stream`].
@@ -116,6 +181,12 @@ pub struct StreamScratch {
 pub struct GrassField {
     tiles: Arc<Vec<PlacedTile>>,
     kinds: Arc<Vec<Kind>>,
+    install: Option<Arc<tor_vfs::Install>>,
+    models: Arc<Vec<Model>>,
+    /// The parts of each of `models`, once the main thread has them.
+    drawn: Vec<Option<Vec<DrawnPart>>>,
+    /// Built chunks that wait for a model's parts.
+    waiting: Vec<(ChunkKey, ChunkMeshes)>,
     /// Each chunk's centre on the ground plane (x, z), metres.
     centres: Vec<(ChunkKey, Vec2)>,
     /// Persistent lookup table for chunk centres (avoids per-frame rebuild).
@@ -133,11 +204,11 @@ pub struct GrassField {
 
 /// Sets up an area's grass from its terrain tiles. `load_texture` reads one
 /// texture as an sRGB image. Returns a log line, or `None` when the area
-/// paints no billboard grass (or grass is turned off).
+/// paints no detail (or grass is turned off).
 #[allow(clippy::too_many_arguments)]
 pub fn setup(
     commands: &mut Commands,
-    install: &tor_vfs::Install,
+    install: &Arc<tor_vfs::Install>,
     area_bytes: &[u8],
     tiles: &[PlacedTile],
     outdoor_ramp: viewer::uber::SwtorRoomHandle,
@@ -160,12 +231,6 @@ pub fn setup(
         let Some(texture) = load_texture(path, images) else {
             continue;
         };
-        let size = images
-            .get(&texture)
-            .map(|i| i.size())
-            .unwrap_or(UVec2::new(256, 256));
-        let aspect = (size.x as f32 / detail.cells.0 as f32)
-            / (size.y as f32 / detail.cells.1 as f32).max(1.0);
         let material = materials.add(StandardMaterial {
             base_color_texture: Some(texture),
             alpha_mode: AlphaMode::Mask(0.4),
@@ -184,23 +249,24 @@ pub fn setup(
             [1.0, 1.0, 1.6, 4.0],
             [5.0, 1.0, 0.0, 0.0],
         );
-        kinds.push(Kind {
-            detail,
-            material,
-            aspect,
-        });
+        kinds.push(Kind { detail, material });
     }
-    if kinds.is_empty() {
+    let models: Vec<Model> = swtor_world::detail::area_models(area_bytes)
+        .into_iter()
+        .map(|detail| Model {
+            detail,
+            read: Default::default(),
+        })
+        .collect();
+    if kinds.is_empty() && models.is_empty() {
         return None;
     }
     let mut centres = Vec::new();
     for (ti, tile) in tiles.iter().enumerate() {
         let Some(f) = &tile.tile.field else { continue };
-        if !f
-            .detail
-            .iter()
-            .any(|(id, _)| kinds.iter().any(|k| k.detail.id == *id))
-        {
+        if !f.detail.iter().any(|(id, _)| {
+            kinds.iter().any(|k| k.detail.id == *id) || models.iter().any(|m| m.detail.id == *id)
+        }) {
             continue;
         }
         let cells = (f.width.saturating_sub(1), f.depth.saturating_sub(1));
@@ -215,8 +281,9 @@ pub fn setup(
         }
     }
     let line = format!(
-        "grass: {} kind(s) over {} chunk(s), density x{}, reach {} m",
+        "grass: {} kind(s) and {} scattered model(s) over {} chunk(s), density x{}, reach {} m",
         kinds.len(),
+        models.len(),
         centres.len(),
         density(graphics),
         reach(graphics)
@@ -225,6 +292,10 @@ pub fn setup(
     commands.insert_resource(GrassField {
         tiles: Arc::new(tiles.to_vec()),
         kinds: Arc::new(kinds),
+        install: Some(install.clone()),
+        drawn: vec![None; models.len()],
+        models: Arc::new(models),
+        waiting: Vec::new(),
         centres,
         centres_map,
         loaded: HashMap::new(),
@@ -266,6 +337,7 @@ pub fn stream(
             }
         }
         field.pending.clear();
+        field.waiting.clear();
         field.empty.clear();
         field.built_density = wanted_density;
         scratch.last_eye = None;
@@ -284,7 +356,7 @@ pub fn stream(
         .last_eye
         .is_none_or(|prev| prev.distance_squared(eye) >= 16.0);
     let reach_changed = (reach - scratch.last_reach).abs() > 0.001;
-    let has_pending = !field.pending.is_empty();
+    let has_pending = !field.pending.is_empty() || !field.waiting.is_empty();
     if !field_added && !moved && !reach_changed && !density_changed && !has_pending {
         return;
     }
@@ -295,11 +367,45 @@ pub fn stream(
     let near_sq = near * near;
     let far_sq = far * far;
 
-    // Finished builds.
+    // Finished builds. One whose models are not on the main thread yet waits.
     scratch.done.clear();
-    for (key, task) in field.pending.iter_mut() {
-        if let Some(built) = block_on(poll_once(task)) {
-            scratch.done.push((*key, built));
+    let mut models_added = 0;
+    {
+        let field = &mut *field;
+        let ready = |built: &ChunkMeshes, drawn: &[Option<Vec<DrawnPart>>]| {
+            built
+                .models
+                .iter()
+                .all(|(model, _)| drawn[*model].is_some())
+        };
+        let mut at = 0;
+        while at < field.waiting.len() && models_added < MODELS_PER_FRAME {
+            if ready(&field.waiting[at].1, &field.drawn) {
+                let (key, built) = field.waiting.swap_remove(at);
+                models_added += built.model_count();
+                scratch.done.push((key, built));
+            } else {
+                at += 1;
+            }
+        }
+        for (key, task) in field.pending.iter_mut() {
+            if models_added >= MODELS_PER_FRAME {
+                break;
+            }
+            if let Some(built) = block_on(poll_once(task)) {
+                if ready(&built, &field.drawn) {
+                    models_added += built.model_count();
+                    scratch.done.push((*key, built));
+                } else {
+                    field.waiting.push((*key, built));
+                }
+            }
+        }
+        for (key, _) in &field.waiting {
+            field.pending.remove(key);
+        }
+        if !field.waiting.is_empty() {
+            commands.run_system_cached(take_read_models);
         }
     }
     let fade_end = reach;
@@ -346,6 +452,8 @@ pub fn stream(
             }
             entities.push(ent.id());
         }
+        let casts = cast_shadows && dist_sq <= shadow_dist_sq;
+        entities.extend(spawn_models(&mut commands, &field, &built.models, casts));
         if entities.is_empty() {
             field.empty.insert(key);
             if let Some(old_entities) = field.loaded.remove(&key) {
@@ -392,6 +500,7 @@ pub fn stream(
     scratch.wanted.clear();
     for (k, c) in &field.centres {
         if field.pending.contains_key(k)
+            || field.waiting.iter().any(|(waiting, _)| waiting == k)
             || field.empty.contains(k)
             || field.loaded.contains_key(k)
         {
@@ -408,8 +517,21 @@ pub fn stream(
     for (_, key) in scratch.wanted.drain(..).take(room) {
         let tiles = field.tiles.clone();
         let kinds = field.kinds.clone();
-        let task =
-            pool.spawn(async move { build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density) });
+        let (models, install) = (field.models.clone(), field.install.clone());
+        let task = pool.spawn(async move {
+            let mut built = build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density);
+            if let Some(install) = install {
+                built.models = place_models(
+                    &tiles[key.0],
+                    &models,
+                    key.1,
+                    key.2,
+                    wanted_density,
+                    &install,
+                );
+            }
+            built
+        });
         field.pending.insert(key, task);
     }
 }
@@ -435,6 +557,11 @@ pub fn hide_faded(
         ),
         With<viewer::vegetation::VegetationMesh>,
     >,
+    mut scattered: Query<
+        (&mut ScatterChunk, &mut Visibility, &Children),
+        Without<viewer::vegetation::VegetationMesh>,
+    >,
+    suppressed: Query<(), With<viewer::vegetation::FoliageShadowSuppressed>>,
 ) {
     let Ok(cam) = camera.single() else { return };
     let hide_outdoor = pending.as_deref().is_some_and(|p| p.hide_outdoor);
@@ -444,6 +571,32 @@ pub fn hide_faded(
         && game
             .as_ref()
             .is_some_and(|g| grass_shadows_enabled(&g.menu.gameplay.graphics));
+    let model_reach = game
+        .as_ref()
+        .map_or(f32::INFINITY, |g| reach(&g.menu.gameplay.graphics));
+    for (mut chunk, mut visibility, models) in &mut scattered {
+        let dist = chunk.distance(cam.translation);
+        visibility.set_if_neq(if hide_outdoor || dist > model_reach {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+        let slack = if chunk.casts_shadows { 2.0 } else { 0.0 };
+        let casts = cast_shadows && dist <= GRASS_SHADOW_DISTANCE + slack;
+        if casts == chunk.casts_shadows {
+            continue;
+        }
+        chunk.casts_shadows = casts;
+        for model in models.iter() {
+            if !casts {
+                commands.entity(model).insert(bevy::light::NotShadowCaster);
+            } else if !suppressed.contains(model) {
+                commands
+                    .entity(model)
+                    .remove::<bevy::light::NotShadowCaster>();
+            }
+        }
+    }
     for (entity, aabb, fade, mut visibility, has_no_shadow) in &mut chunks {
         let gap = (Vec3::from(aabb.center) - cam.translation).abs() - Vec3::from(aabb.half_extents);
         let dist = gap.max(Vec3::ZERO).length();
@@ -488,12 +641,239 @@ fn build_chunk(
         let (mesh, aabb) = blade_mesh(&blades, kind);
         out.push((k, mesh, aabb));
     }
-    ChunkMeshes { meshes: out }
+    ChunkMeshes {
+        meshes: out,
+        models: Vec::new(),
+    }
 }
 
-/// Converts a display-space (sRGB) shade scalar to linear so Bevy's linear
-/// `ATTRIBUTE_COLOR` multiply reproduces gamma-space vertex darkening after
-/// `swtor_linear_to_srgb`.
+impl ChunkMeshes {
+    fn model_count(&self) -> usize {
+        self.models.iter().map(|(_, at)| at.len()).sum()
+    }
+}
+
+/// Where the scattered models of one chunk of one tile stand. Reads each
+/// model it places that no chunk has placed before.
+fn place_models(
+    tile: &PlacedTile,
+    models: &[Model],
+    cx: usize,
+    cy: usize,
+    density: f32,
+    install: &tor_vfs::Install,
+) -> Vec<(usize, Vec<ScatteredModel>)> {
+    let xs = cx * CHUNK_CELLS..(cx + 1) * CHUNK_CELLS;
+    let ys = cy * CHUNK_CELLS..(cy + 1) * CHUNK_CELLS;
+    let mut out = Vec::new();
+    for (k, model) in models.iter().enumerate() {
+        let placed = scatter_models(tile, &model.detail, xs.clone(), ys.clone(), density);
+        if !placed.is_empty() {
+            model
+                .read
+                .get_or_init(|| Mutex::new(Some(read_model(install, &model.detail.model))));
+            out.push((k, placed));
+        }
+    }
+    thin(&mut out, MODELS_PER_CHUNK);
+    out
+}
+
+/// Leaves out models evenly until at most `most` are left.
+fn thin(models: &mut Vec<(usize, Vec<ScatteredModel>)>, most: usize) {
+    let total: usize = models.iter().map(|(_, at)| at.len()).sum();
+    if total <= most {
+        return;
+    }
+    let mut n = 0;
+    for (_, placed) in models.iter_mut() {
+        placed.retain(|_| {
+            n += 1;
+            n * most / total != (n - 1) * most / total
+        });
+    }
+    models.retain(|(_, placed)| !placed.is_empty());
+}
+
+/// Reads a scattered model's finest level and its materials' textures. A
+/// model that does not read has no parts, and nothing of it is drawn.
+fn read_model(install: &tor_vfs::Install, path: &str) -> ReadModel {
+    let file = format!(
+        "/resources/{}",
+        path.replace('\\', "/")
+            .trim_start_matches('/')
+            .to_ascii_lowercase()
+    );
+    let Some(bytes) = install.read(&file).and_then(Result::ok) else {
+        warn!("scattered model {path} is not in the archives");
+        return ReadModel::default();
+    };
+    let model = match fmt_swtor::gr2::read(&bytes) {
+        Ok(model) => model,
+        Err(e) => {
+            warn!("scattered model {path}: {e:?}");
+            return ReadModel::default();
+        }
+    };
+    let levels = swtor_world::models::ModelLevels::new(
+        &model,
+        fmt_swtor::gr2::detail(&bytes).ok().as_ref(),
+        &swtor_world::models::lod_schemas(install),
+    );
+    let mut read = ReadModel::default();
+    let mut decoded = HashSet::new();
+    for part in viewer::model::submeshes(&model) {
+        let finest = levels
+            .span(part.source)
+            .is_some_and(|(_, (start, _))| start == 0.0);
+        let Some(material) = part.material.filter(|_| finest) else {
+            continue;
+        };
+        if decoded.insert(material.clone()) {
+            read.materials
+                .push(viewer::materials::decode_named_maps_with_images(
+                    install, &material,
+                ));
+        }
+        read.parts.push((part.mesh, material));
+    }
+    read
+}
+
+/// Gives the renderer the models the workers have read. Runs only in a frame
+/// in which a built chunk waits for one.
+fn take_read_models(
+    field: Option<ResMut<GrassField>>,
+    area: Option<ResMut<viewer::AreaMaterials>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    // The area's materials come a frame after its ground.
+    let (Some(mut field), Some(mut area)) = (field, area) else {
+        return;
+    };
+    let field = &mut *field;
+    let viewer::AreaMaterials {
+        install, library, ..
+    } = &mut *area;
+    for (model, drawn) in field.models.iter().zip(&mut field.drawn) {
+        if drawn.is_some() {
+            continue;
+        }
+        let Some(read) = model.read.get().and_then(|read| read.lock().ok()?.take()) else {
+            continue;
+        };
+        for made in read.materials {
+            library.absorb_gpu_images(made.gpu_images);
+            library.absorb_with_images(vec![made.library], made.images);
+        }
+        let mut parts = Vec::with_capacity(read.parts.len());
+        for (mut mesh, name) in read.parts {
+            let Some(material) = library.named(install, &name, &mut materials, &mut images) else {
+                continue;
+            };
+            let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&mesh);
+            if aabb.is_some() {
+                mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+            }
+            let look = if library.is_vegetation(&material) {
+                Look::Vegetation
+            } else if library.is_glass(&material) {
+                Look::Glass
+            } else if library.is_ice(&material) {
+                Look::Ice
+            } else if let Some(fade) = library.opacity_fade(&material) {
+                Look::Fading(fade)
+            } else {
+                Look::Plain
+            };
+            parts.push(DrawnPart {
+                mesh: meshes.add(mesh),
+                aabb,
+                material,
+                look,
+            });
+        }
+        *drawn = Some(parts);
+    }
+}
+
+/// Spawns a chunk's scattered models under one parent. `None` when it has
+/// none to draw.
+fn spawn_models(
+    commands: &mut Commands,
+    field: &GrassField,
+    models: &[(usize, Vec<ScatteredModel>)],
+    casts_shadows: bool,
+) -> Option<Entity> {
+    let parts_of = |model: usize| field.drawn[model].as_deref().unwrap_or_default();
+    let mut bounds: Option<(Vec3, Vec3)> = None;
+    for (model, placed) in models {
+        if parts_of(*model).is_empty() {
+            continue;
+        }
+        for at in placed {
+            let p = Vec3::from(at.position.to_array());
+            let (min, max) = bounds.unwrap_or((p, p));
+            bounds = Some((min.min(p), max.max(p)));
+        }
+    }
+    let (min, max) = bounds?;
+    let mut parent = commands.spawn((
+        ScatterChunk {
+            min,
+            max,
+            casts_shadows,
+        },
+        Transform::IDENTITY,
+        Visibility::Inherited,
+    ));
+    parent.with_children(|chunk| {
+        for (model, placed) in models {
+            for part in parts_of(*model) {
+                for at in placed {
+                    let mut entity = chunk.spawn((
+                        Mesh3d(part.mesh.clone()),
+                        MeshMaterial3d(part.material.clone()),
+                        Transform {
+                            translation: Vec3::from(at.position.to_array()),
+                            rotation: Quat::from_array(at.turn.to_xyzw()),
+                            scale: Vec3::from(at.scale),
+                        },
+                        viewer::uber::RoomLighting(field.ramp.clone()),
+                    ));
+                    if !casts_shadows {
+                        entity.insert(bevy::light::NotShadowCaster);
+                    }
+                    if let Some(aabb) = part.aabb {
+                        entity.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                    }
+                    match part.look {
+                        Look::Plain => {}
+                        Look::Vegetation => {
+                            entity.insert(viewer::vegetation::VegetationMesh);
+                        }
+                        Look::Glass => {
+                            entity.insert(viewer::glass::GlassMesh);
+                        }
+                        Look::Ice => {
+                            entity.insert(viewer::ice::IceMesh);
+                        }
+                        Look::Fading(fade) => {
+                            entity.insert(viewer::opacity_fade::OpacityFadeMesh(fade));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Some(parent.id())
+}
+
+/// Converts a display-space (sRGB) colour channel to linear so Bevy's linear
+/// `ATTRIBUTE_COLOR` multiply gives what the game's multiply in display space
+/// gives.
 fn srgb_to_linear(v: f32) -> f32 {
     let c = v.clamp(0.0, 1.0);
     if c <= 0.04045 {
@@ -520,23 +900,17 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::prim
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
     let (cols, rows) = (kind.detail.cells.0.max(1), kind.detail.cells.1.max(1));
     for b in blades {
-        let half = b.height * kind.aspect * 0.5;
+        let half = b.width * 0.5;
         let (col, row) = (b.cell % cols, (b.cell / cols) % rows);
         let (mut u0, mut u1) = (col as f32 / cols as f32, (col + 1) as f32 / cols as f32);
         if b.flip {
             std::mem::swap(&mut u0, &mut u1);
         }
         let (v_top, v_bottom) = (row as f32 / rows as f32, (row + 1) as f32 / rows as f32);
-        let foot = Vec3::new(b.foot.x, b.foot.y, b.foot.z);
+        let foot = Vec3::new(b.foot.x, b.foot.y - b.sunk, b.foot.z);
         let normal = b.normal.to_array();
-        // The kind's brightness varies blades around white rather than
-        // darkening them all: its meaning in the game's shader is not
-        // known [verify].
-        let shade_srgb = 0.55 + 0.45 * b.shade;
-        // Darker at the root, as grass is; converted to linear so gamma-space
-        // lighting sees the exact 0.75 root darkening factor.
-        let shade = srgb_to_linear(shade_srgb);
-        let root = srgb_to_linear(shade_srgb * 0.75);
+        // The game's shader multiplies the texture by the colour alone.
+        let [red, green, blue] = b.colour.map(|c| srgb_to_linear(f32::from(c) / 255.0));
         let side = Vec3::X * half;
         let up = Vec3::Y * b.height;
         let base = positions.len() as u32;
@@ -550,12 +924,7 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::prim
         max_pt = max_pt.max(foot + Vec3::new(half, b.height, half));
         normals.extend([normal, normal, normal, normal]);
         uvs.extend([[u0, v_bottom], [u1, v_bottom], [u1, v_top], [u0, v_top]]);
-        colours.extend([
-            [root, root, root, 1.0],
-            [root, root, root, 1.0],
-            [shade, shade, shade, 1.0],
-            [shade, shade, shade, 1.0],
-        ]);
+        colours.extend([[red, green, blue, 1.0]; 4]);
         sways.extend([0.0f32, 0.0, 1.0, 1.0]);
         feet.extend([[foot.x, foot.z]; 4]);
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -588,6 +957,15 @@ fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::prim
 mod tests {
     use super::*;
     use fmt_swtor::hms::{Field, Tile};
+    use swtor_world::detail::{ModelTurn, Placement, Tint};
+
+    const PLACEMENT: Placement = Placement {
+        density: 6.0,
+        noise_frequency: 0.1,
+        size: 100.0,
+        thin_paint_loss: 0.0,
+        size_variation: 0.0,
+    };
 
     fn test_field() -> (GrassField, ChunkKey) {
         let width = 17;
@@ -626,16 +1004,15 @@ mod tests {
                 name: "test".to_string(),
                 diffuse: None,
                 cells: (1, 1),
-                candidates: 4,
-                base_scale: 1.0,
-                scale_variation: 0.0,
-                scale_strength: 0.0,
-                noise_frequency: 0.1,
-                brightness: 1.0,
-                brightness_variation: 0.0,
+                narrow: false,
+                placement: PLACEMENT,
+                tint: Tint {
+                    hue: [30.0, 0.0],
+                    saturation: [40.0, 0.0],
+                    lightness: [60.0, 0.0],
+                },
             },
             material: Handle::default(),
-            aspect: 1.0,
         };
         let key: ChunkKey = (0, 0, 0);
         let centre = Vec2::new(8.0, 8.0);
@@ -646,6 +1023,10 @@ mod tests {
         let field = GrassField {
             tiles: Arc::new(vec![placed]),
             kinds: Arc::new(vec![kind]),
+            install: None,
+            models: Arc::new(Vec::new()),
+            drawn: Vec::new(),
+            waiting: Vec::new(),
             centres: vec![(key, centre)],
             centres_map,
             loaded: HashMap::new(),
@@ -758,6 +1139,166 @@ mod tests {
                 assert!((reach(i) - reach(i + k)).abs() < 0.001);
             }
         }
+    }
+
+    #[test]
+    fn a_card_has_its_kinds_colour_and_size_all_over() {
+        let (field, _) = test_field();
+        let kind = &field.kinds[0];
+        let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0);
+        let (_, mesh, _) = &built.meshes[0];
+        let (
+            Some(bevy::mesh::VertexAttributeValues::Float32x4(colours)),
+            Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)),
+        ) = (
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        )
+        else {
+            panic!("grass attributes have other formats");
+        };
+        let [r, g, b] = kind.detail.tint.colour(0.0);
+        let linear = |c: u8| srgb_to_linear(f32::from(c) / 255.0);
+        let wanted = [linear(r), linear(g), linear(b), 1.0];
+        assert!(colours.iter().all(|c| *c == wanted), "no darker roots");
+        // Its size is (100 + 32) / 2400 game units. A card is two sizes tall
+        // and wide, and a tenth of a size of it is under the ground.
+        let size = 132.0 / 2400.0 * 10.0;
+        for card in positions.chunks_exact(4) {
+            assert!((card[0][1] + 0.1 * size).abs() < 1e-4);
+            assert!((card[2][1] - 1.9 * size).abs() < 1e-4);
+            assert!((card[1][0] - card[0][0] - 2.0 * size).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn a_full_chunk_leaves_models_out_evenly() {
+        let at = |n: usize| ScatteredModel {
+            position: fmt_swtor::math::V3::new(n as f32, 0.0, 0.0),
+            turn: fmt_swtor::math::Quat::IDENTITY,
+            scale: [1.0; 3],
+        };
+        let mut models = vec![(0, (0..300).map(at).collect()), (2, vec![at(0); 100])];
+        thin(&mut models, 400);
+        assert_eq!((models[0].1.len(), models[1].1.len()), (300, 100));
+        thin(&mut models, 100);
+        assert_eq!((models[0].1.len(), models[1].1.len()), (75, 25));
+        for pair in models[0].1.windows(2) {
+            assert_eq!(pair[1].position.x - pair[0].position.x, 4.0);
+        }
+    }
+
+    #[test]
+    fn scattered_models_share_a_mesh_and_hide_past_the_reach() {
+        let (mut field, key) = test_field();
+        let tiles = Arc::get_mut(&mut field.tiles).unwrap();
+        tiles[0].tile.field.as_mut().unwrap().detail = vec![(32, vec![255; 17 * 17])];
+        let detail = ModelKind {
+            id: 32,
+            model: String::new(),
+            placement: PLACEMENT,
+            follows_ground: false,
+            turn: ModelTurn::Upright,
+        };
+        let placed = scatter_models(&field.tiles[0], &detail, 0..16, 0..16, 1.0);
+        let count = placed.len();
+        assert!(count > 200 && count <= 256);
+        field.models = Arc::new(vec![Model {
+            detail,
+            read: Default::default(),
+        }]);
+        field.waiting.push((
+            key,
+            ChunkMeshes {
+                meshes: Vec::new(),
+                models: vec![(0, placed)],
+            },
+        ));
+        let mesh = Handle::<Mesh>::default();
+        field.drawn = vec![Some(vec![DrawnPart {
+            mesh: mesh.clone(),
+            aabb: None,
+            material: Handle::default(),
+            look: Look::Vegetation,
+        }])];
+        let mut app = test_app(field, 0.0);
+        app.add_systems(Update, hide_faded.after(stream));
+        app.update();
+
+        let parent = app.world().resource::<GrassField>().loaded[&key][0];
+        let children = app.world().get::<Children>(parent).unwrap().to_vec();
+        assert_eq!(children.len(), count);
+        for &child in &children {
+            assert_eq!(app.world().get::<Mesh3d>(child).unwrap().0, mesh);
+            assert!(
+                app.world()
+                    .get::<viewer::vegetation::VegetationMesh>(child)
+                    .is_some()
+            );
+        }
+        let casting = |app: &App| {
+            let world = app.world();
+            let casts = |&&c: &&Entity| world.get::<bevy::light::NotShadowCaster>(c).is_none();
+            children.iter().filter(casts).count()
+        };
+        assert_eq!(casting(&app), count, "near models cast shadows on High");
+        // The chunk reaches to x = 16 and the setting to 100 m past it.
+        for (x, hidden, shadows) in [(60.0, false, 0), (122.0, true, 0), (30.0, false, count)] {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
+            q.single_mut(app.world_mut()).unwrap().translation.x = x;
+            app.update();
+            let shown = app.world().get::<Visibility>(parent).unwrap();
+            assert_eq!(*shown == Visibility::Hidden, hidden, "camera at x = {x}");
+            assert_eq!(casting(&app), shadows, "camera at x = {x}");
+        }
+        // Leaving takes every model away with the chunk.
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
+        q.single_mut(app.world_mut()).unwrap().translation.x = 400.0;
+        app.update();
+        assert!(children.iter().all(|c| app.world().get_entity(*c).is_err()));
+    }
+
+    /// The pebble the most tiles scatter reads with its material, and no
+    /// chunk of its area goes over the limit once thinned.
+    #[test]
+    fn a_real_scattered_model_reads_and_stands_on_its_tiles() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let parsed = swtor_world::areas::ParsedArea::read(&install, "4611686358907337000").unwrap();
+        let detail = swtor_world::detail::area_models(&parsed.area_bytes)
+            .into_iter()
+            .find(|k| k.id == 32)
+            .unwrap();
+        let models = vec![Model {
+            detail,
+            read: Default::default(),
+        }];
+        let (_, tiles, _) = swtor_world::terrain::area_tiles_from(&parsed).unwrap();
+        let mut placed = 0;
+        for tile in &tiles {
+            for (cx, cy) in (0..4).flat_map(|x| (0..4).map(move |y| (x, y))) {
+                let chunk = place_models(tile, &models, cx, cy, 1.0, &install);
+                let count: usize = chunk.iter().map(|(_, at)| at.len()).sum();
+                assert!(count <= MODELS_PER_CHUNK);
+                placed += count;
+            }
+        }
+        assert!(placed > 50_000, "{placed}");
+        let read = models[0].read.get().unwrap().lock().unwrap().take();
+        let read = read.unwrap();
+        assert!(!read.parts.is_empty() && !read.materials.is_empty());
+        let triangles: usize = read
+            .parts
+            .iter()
+            .map(|(mesh, _)| mesh.indices().unwrap().len() / 3)
+            .sum();
+        assert!((1..500).contains(&triangles), "{triangles}");
     }
 
     #[test]
