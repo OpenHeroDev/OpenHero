@@ -6,8 +6,8 @@ use swtor_world::gear_rules::{StyleGear, Wearer};
 use viewer_hud::TalkScene as _;
 
 use super::maps::{
-    MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, SMALLMAP_SIZE, WORLDMAP_SIZE, cached_radar,
-    load_area_map_cache, render_area_worldmap, MinimapJob, MinimapWorker,
+    MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, MinimapJob, MinimapWorker, SMALLMAP_SIZE, WORLDMAP_SIZE,
+    cached_radar, load_area_map_cache, render_area_worldmap,
 };
 use super::{Overlay, PLAYER_ID, inventory_ui, map_markers, panel_data};
 

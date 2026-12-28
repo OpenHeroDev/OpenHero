@@ -1836,7 +1836,10 @@ mod tests {
             img.texture_descriptor.format,
             TextureFormat::Bc3RgbaUnormSrgb
         );
-        assert_eq!(img.asset_usage, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(
+            img.asset_usage,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD
+        );
         assert_eq!(img.data.as_ref().map(Vec::len), Some(4 * 16));
     }
 }

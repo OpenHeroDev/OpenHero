@@ -1057,19 +1057,13 @@ pub(super) fn sync_nameplates(
         .world_to_viewport(cam_gt, head)
     {
         Ok(at) => {
-            let visible = query_nameplate_los(
-                id,
-                cam_pos,
-                head,
-                scratch,
-                &mut los_raycasts,
-                |c, h| {
+            let visible =
+                query_nameplate_los(id, cam_pos, head, scratch, &mut los_raycasts, |c, h| {
                     walk.as_deref().is_some_and(|w| {
                         let v = |p: Vec3| fmt_swtor::math::V3::new(p.x, p.y, p.z);
                         w.collision.segment_blocked(v(c), v(h))
                     })
-                },
-            );
+                });
             (at, visible)
         }
         Err(_) => (Vec2::ZERO, false),
@@ -1197,8 +1191,11 @@ pub(super) fn sync_nameplates(
         if distance > max_dist {
             continue;
         }
-        let (viewport_pos, visible) =
-            placed(&mut scratch, crate::hud_bridge::NPC_TARGET_ID_BASE + idx as u64, head);
+        let (viewport_pos, visible) = placed(
+            &mut scratch,
+            crate::hud_bridge::NPC_TARGET_ID_BASE + idx as u64,
+            head,
+        );
         let (hostile, aggressive) = game
             .npc_attitudes
             .get(&npc.record)
@@ -1685,10 +1682,17 @@ mod tests {
         let mut raycasts = 0usize;
         let mut calls = 0usize;
         for id in 0..10u64 {
-            let v = query_nameplate_los(id, Vec3::ZERO, Vec3::Z, &mut scratch, &mut raycasts, |_, _| {
-                calls += 1;
-                false
-            });
+            let v = query_nameplate_los(
+                id,
+                Vec3::ZERO,
+                Vec3::Z,
+                &mut scratch,
+                &mut raycasts,
+                |_, _| {
+                    calls += 1;
+                    false
+                },
+            );
             assert!(v);
         }
         assert_eq!(calls, 10);
@@ -1698,10 +1702,17 @@ mod tests {
         raycasts = 0;
         calls = 0;
         for id in 0..10u64 {
-            let v = query_nameplate_los(id, Vec3::ZERO, Vec3::Z, &mut scratch, &mut raycasts, |_, _| {
-                calls += 1;
-                true
-            });
+            let v = query_nameplate_los(
+                id,
+                Vec3::ZERO,
+                Vec3::Z,
+                &mut scratch,
+                &mut raycasts,
+                |_, _| {
+                    calls += 1;
+                    true
+                },
+            );
             assert!(v);
         }
         assert_eq!(calls, 0);
@@ -1711,10 +1722,17 @@ mod tests {
         raycasts = 0;
         calls = 0;
         for id in 0..10u64 {
-            let _ = query_nameplate_los(id, Vec3::ZERO, Vec3::Z, &mut scratch, &mut raycasts, |_, _| {
-                calls += 1;
-                false
-            });
+            let _ = query_nameplate_los(
+                id,
+                Vec3::ZERO,
+                Vec3::Z,
+                &mut scratch,
+                &mut raycasts,
+                |_, _| {
+                    calls += 1;
+                    false
+                },
+            );
         }
         assert_eq!(calls, NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME);
     }

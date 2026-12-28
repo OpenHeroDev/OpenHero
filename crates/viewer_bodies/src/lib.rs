@@ -1922,7 +1922,9 @@ fn merge_compatible_pieces(
     skeleton_key: usize,
     skeleton_joints: usize,
     meshes: &mut Assets<Mesh>,
-    mut merged_cache: Option<&mut std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>>,
+    mut merged_cache: Option<
+        &mut std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>,
+    >,
 ) {
     let mut groups: std::collections::HashMap<MergeKey, Vec<(usize, usize)>> =
         std::collections::HashMap::new();
@@ -1982,10 +1984,7 @@ fn merge_compatible_pieces(
         if !all_present {
             continue;
         }
-        let cache_key: MergedMeshKey = (
-            handles.iter().map(|h| h.id()).collect(),
-            skeleton_key,
-        );
+        let cache_key: MergedMeshKey = (handles.iter().map(|h| h.id()).collect(), skeleton_key);
         let cached = merged_cache
             .as_deref()
             .and_then(|cache| cache.get(&cache_key))
@@ -2045,7 +2044,13 @@ fn attach_outfit_inner(
     let skeleton_joints = set.skeleton.skeleton.len();
     let skeleton_key = std::sync::Arc::as_ptr(set) as usize;
     if let Some(meshes) = meshes {
-        merge_compatible_pieces(&mut parts, skeleton_key, skeleton_joints, meshes, merged_cache);
+        merge_compatible_pieces(
+            &mut parts,
+            skeleton_key,
+            skeleton_joints,
+            meshes,
+            merged_cache,
+        );
     }
     let mut needed = vec![false; skeleton_joints];
     for (idx, &keep) in set.compiled.keep_joint_bones.iter().enumerate() {
@@ -3695,8 +3700,7 @@ pub fn dress_area_npc_prepared(
         return DressAreaOutcome::Failed;
     }
 
-    let asset_hashes =
-        collect_outfit_hashes(outfit, Some(&read.weapons), &read.weapon_materials);
+    let asset_hashes = collect_outfit_hashes(outfit, Some(&read.weapons), &read.weapon_materials);
     placed.push((look, at, spawner.name.clone()));
     let root = commands
         .spawn((
@@ -7457,10 +7461,8 @@ enum PoseSource {
     Shared(usize),
 }
 
-static DO_NPC_CLOTH_SIM: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
-static DO_CONV_CLOTH_SIM: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
+static DO_NPC_CLOTH_SIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static DO_CONV_CLOTH_SIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Enables or disables cloth simulation on non-player characters (`DoNPCClothSimulation`).
 pub fn set_npc_cloth_simulation(enabled: bool) {
@@ -7470,8 +7472,8 @@ pub fn set_npc_cloth_simulation(enabled: bool) {
 /// Returns whether NPC cloth simulation is enabled (`OPENHERO_NPC_CLOTH_SIM=0` disables it).
 pub fn npc_cloth_simulation() -> bool {
     static ENV_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let env_off = *ENV_OFF
-        .get_or_init(|| std::env::var("OPENHERO_NPC_CLOTH_SIM").is_ok_and(|v| v == "0"));
+    let env_off =
+        *ENV_OFF.get_or_init(|| std::env::var("OPENHERO_NPC_CLOTH_SIM").is_ok_and(|v| v == "0"));
     !env_off && DO_NPC_CLOTH_SIM.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -7483,8 +7485,8 @@ pub fn set_conversation_cloth_simulation(enabled: bool) {
 /// Returns whether conversation cloth simulation is enabled (`OPENHERO_CONV_CLOTH_SIM=0` disables it).
 pub fn conversation_cloth_simulation() -> bool {
     static ENV_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let env_off = *ENV_OFF
-        .get_or_init(|| std::env::var("OPENHERO_CONV_CLOTH_SIM").is_ok_and(|v| v == "0"));
+    let env_off =
+        *ENV_OFF.get_or_init(|| std::env::var("OPENHERO_CONV_CLOTH_SIM").is_ok_and(|v| v == "0"));
     !env_off && DO_CONV_CLOTH_SIM.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -15026,7 +15028,10 @@ mod m1_tests {
             MAX_NPC_CLOTH_LOD0
         );
         assert_eq!(
-            lods[5..=12].iter().filter(|&&l| l == ClothLod::Lod1).count(),
+            lods[5..=12]
+                .iter()
+                .filter(|&&l| l == ClothLod::Lod1)
+                .count(),
             MAX_NPC_CLOTH_LOD1
         );
         assert!(lods[13..=17].iter().all(|&l| l == ClothLod::Lod2));
@@ -15062,23 +15067,27 @@ mod m1_tests {
                 vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
             );
             m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
-            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_UV_0,
+                vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            );
             m.insert_attribute(
                 Mesh::ATTRIBUTE_JOINT_INDEX,
                 bevy::mesh::VertexAttributeValues::Uint16x4(vec![[bone, 0, 0, 0]; 3]),
             );
-            m.insert_attribute(
-                Mesh::ATTRIBUTE_JOINT_WEIGHT,
-                vec![[1.0, 0.0, 0.0, 0.0]; 3],
-            );
+            m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
             m.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2]));
             m
         };
 
         let (src_a, src_b, mat, base_count) = {
             let world = app.world_mut();
-            let src_a = world.resource_mut::<Assets<Mesh>>().add(make_skinned(0.0, 1));
-            let src_b = world.resource_mut::<Assets<Mesh>>().add(make_skinned(2.0, 3));
+            let src_a = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(make_skinned(0.0, 1));
+            let src_b = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(make_skinned(2.0, 3));
             let mat = world
                 .resource_mut::<Assets<StandardMaterial>>()
                 .add(StandardMaterial::default());
@@ -15253,14 +15262,27 @@ mod m1_tests {
 
         // At 25 m (desired_base == 1), LOD 1 is missing so lod0 (nearest finer) stays visible.
         app.update();
-        assert_eq!(app.world().get::<Visibility>(lod0), Some(&Visibility::Inherited));
-        assert_eq!(app.world().get::<Visibility>(lod2), Some(&Visibility::Hidden));
+        assert_eq!(
+            app.world().get::<Visibility>(lod0),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(lod2),
+            Some(&Visibility::Hidden)
+        );
 
         // Move MainCamera to 45 m (desired_base == 2): lod2 becomes visible.
-        *app.world_mut().get_mut::<GlobalTransform>(cam_entity).unwrap() =
-            GlobalTransform::from_xyz(0.0, 0.0, 45.0);
+        *app.world_mut()
+            .get_mut::<GlobalTransform>(cam_entity)
+            .unwrap() = GlobalTransform::from_xyz(0.0, 0.0, 45.0);
         app.update();
-        assert_eq!(app.world().get::<Visibility>(lod0), Some(&Visibility::Hidden));
-        assert_eq!(app.world().get::<Visibility>(lod2), Some(&Visibility::Inherited));
+        assert_eq!(
+            app.world().get::<Visibility>(lod0),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(lod2),
+            Some(&Visibility::Inherited)
+        );
     }
 }

@@ -3673,8 +3673,12 @@ fn partition_merge_candidates<T, F: Fn(&T) -> AssetId<Mesh>>(
 fn merge_bucket_lod_range(lod_bucket: u8) -> Option<bevy::camera::visibility::VisibilityRange> {
     match lod_bucket {
         0 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0)),
-        1 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 110.0)),
-        2 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 160.0)),
+        1 => Some(bevy::camera::visibility::VisibilityRange::abrupt(
+            0.0, 110.0,
+        )),
+        2 => Some(bevy::camera::visibility::VisibilityRange::abrupt(
+            0.0, 160.0,
+        )),
         _ => None,
     }
 }
@@ -5114,20 +5118,23 @@ pub fn show_area(
                         });
                         let handle = meshes.add(merged);
                         if use_prop_chunks {
-                            prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
-                                mesh: handle,
-                                aabb,
-                                transform: batch_transform,
-                                bounds,
-                                occluder: None,
-                                material_name: key.material.clone(),
-                                no_shadow_caster: key.no_shadow_caster,
-                                lod_range: batch_lod_range.clone(),
-                                lod_levels: None,
-                                room_ramp: room_ramp.clone(),
-                                room: key.room.clone(),
-                                env_blend: key.env_blend,
-                            });
+                            prop_chunks
+                                .entry(key.chunk)
+                                .or_default()
+                                .push(PropBlueprint {
+                                    mesh: handle,
+                                    aabb,
+                                    transform: batch_transform,
+                                    bounds,
+                                    occluder: None,
+                                    material_name: key.material.clone(),
+                                    no_shadow_caster: key.no_shadow_caster,
+                                    lod_range: batch_lod_range.clone(),
+                                    lod_levels: None,
+                                    room_ramp: room_ramp.clone(),
+                                    room: key.room.clone(),
+                                    env_blend: key.env_blend,
+                                });
                             total_streamed_props += 1;
                         } else {
                             let material = if defer_materials {
@@ -5166,10 +5173,7 @@ pub fn show_area(
                                 spawned.insert(bevy::light::NotShadowCaster);
                             }
                             if defer_materials && let Some(name) = &key.material {
-                                spawned.insert((
-                                    Reveal(name.clone()),
-                                    viewer::uber::PendingReveal,
-                                ));
+                                spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                             }
                         }
                     }
@@ -5178,20 +5182,23 @@ pub fn show_area(
                 }
                 for c in unmerged {
                     if use_prop_chunks {
-                        prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
-                            mesh: c.handle,
-                            aabb: c.aabb,
-                            transform: c.transform,
-                            bounds: c.bounds,
-                            occluder: None,
-                            material_name: key.material.clone(),
-                            no_shadow_caster: key.no_shadow_caster,
-                            lod_range: c.lod_range,
-                            lod_levels: None,
-                            room_ramp: c.room_ramp,
-                            room: key.room.clone(),
-                            env_blend: key.env_blend,
-                        });
+                        prop_chunks
+                            .entry(key.chunk)
+                            .or_default()
+                            .push(PropBlueprint {
+                                mesh: c.handle,
+                                aabb: c.aabb,
+                                transform: c.transform,
+                                bounds: c.bounds,
+                                occluder: None,
+                                material_name: key.material.clone(),
+                                no_shadow_caster: key.no_shadow_caster,
+                                lod_range: c.lod_range,
+                                lod_levels: None,
+                                room_ramp: c.room_ramp,
+                                room: key.room.clone(),
+                                env_blend: key.env_blend,
+                            });
                         total_streamed_props += 1;
                     } else {
                         let material = if defer_materials {
@@ -7003,7 +7010,9 @@ pub fn occlude(
         if let Some(al) = area_lighting.as_deref() {
             for z in &al.zones {
                 if z.zone.lighting.outdoor {
-                    cache.cached_outdoor_rooms.insert(z.zone.room.to_ascii_lowercase());
+                    cache
+                        .cached_outdoor_rooms
+                        .insert(z.zone.room.to_ascii_lowercase());
                 }
             }
             cache.cached_outdoor_built = true;
@@ -7259,8 +7268,8 @@ pub fn occlude(
                 && let Some(p_zone) = al.zones.get(p_idx)
             {
                 let p_room = p_zone.zone.room.to_ascii_lowercase();
-                let p_outdoor = p_zone.zone.lighting.outdoor
-                    || cache.cached_outdoor_rooms.contains(&p_room);
+                let p_outdoor =
+                    p_zone.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&p_room);
                 let s_outdoor = secondary_idx
                     .and_then(|idx| al.zones.get(idx))
                     .is_some_and(|z| {
@@ -7270,9 +7279,9 @@ pub fn occlude(
                 if p_outdoor || s_outdoor {
                     None
                 } else {
-                    let view_proj =
-                        (projection.get_clip_from_view() * transform.to_matrix().inverse())
-                            .to_cols_array_2d();
+                    let view_proj = (projection.get_clip_from_view()
+                        * transform.to_matrix().inverse())
+                    .to_cols_array_2d();
                     static EMPTY_PVS: std::sync::OnceLock<
                         std::collections::HashMap<String, Vec<String>>,
                     > = std::sync::OnceLock::new();
@@ -7572,7 +7581,10 @@ fn try_collapse_prop_lod<'a, F>(
     sibling_indices: &[usize],
     consumed_lod_parts: &mut [bool],
     mut inspect: F,
-) -> Option<([Option<Handle<Mesh>>; 3], Option<bevy::camera::primitives::Aabb>)>
+) -> Option<(
+    [Option<Handle<Mesh>>; 3],
+    Option<bevy::camera::primitives::Aabb>,
+)>
 where
     F: FnMut(
         usize,
@@ -7787,8 +7799,7 @@ pub fn drain_pending_prop_materials(
                 if let Some(ms) = mip_stream.as_deref_mut() {
                     for resolved in made.library.resolved_materials() {
                         if let Some(diff_path) = resolved.diffuse_path.as_ref() {
-                            ms.mat_diffuse_paths
-                                .insert(name.clone(), diff_path.clone());
+                            ms.mat_diffuse_paths.insert(name.clone(), diff_path.clone());
                             break;
                         }
                     }
@@ -7825,13 +7836,13 @@ pub fn drain_pending_prop_materials(
                 if let Some(ms) = mip_stream.as_deref_mut() {
                     for resolved in made.library.resolved_materials() {
                         if let Some(diff_path) = resolved.diffuse_path.as_ref() {
-                            ms.mat_diffuse_paths
-                                .insert(name.clone(), diff_path.clone());
+                            ms.mat_diffuse_paths.insert(name.clone(), diff_path.clone());
                             break;
                         }
                     }
                     for (diff_path, full_bytes, tail_img) in tails {
-                        ms.pre_sliced_tails.insert(diff_path, (full_bytes, tail_img));
+                        ms.pre_sliced_tails
+                            .insert(diff_path, (full_bytes, tail_img));
                     }
                 }
                 let before = library.textures_read();
@@ -7935,7 +7946,9 @@ pub fn drain_pending_prop_materials(
     for (prefix, line) in pending.logs.drain(..) {
         log_line(&mut game, prefix, line);
     }
-    if let (Some(mip_stream), Some(tracker)) = (mip_stream.as_deref_mut(), vram_tracker.as_deref_mut()) {
+    if let (Some(mip_stream), Some(tracker)) =
+        (mip_stream.as_deref_mut(), vram_tracker.as_deref_mut())
+    {
         tracker.sync_render_targets(&images);
         mip_stream.step(
             area.as_deref().map(|a| &a.install),
@@ -11150,10 +11163,7 @@ mod m4_tests {
                 active_rim: 0.0,
             })
             .insert_resource(RoomPvs {
-                visible_rooms: std::collections::HashMap::from([(
-                    "room_a".to_string(),
-                    vec![],
-                )]),
+                visible_rooms: std::collections::HashMap::from([("room_a".to_string(), vec![])]),
             })
             .add_systems(Update, occlude);
 
@@ -11316,7 +11326,10 @@ mod m4_tests {
                 identity_lut: Handle::default(),
                 cloud_texture: None,
                 cloud_mask_texture: None,
-                zones: vec![make_zone("room_a", -5.0, 5.0), make_zone("room_b", 20.0, 30.0)],
+                zones: vec![
+                    make_zone("room_a", -5.0, 5.0),
+                    make_zone("room_b", 20.0, 30.0),
+                ],
                 portals: Default::default(),
                 portal_quads: vec![],
                 sky_anchors: Default::default(),
@@ -11522,14 +11535,11 @@ mod m4_tests {
             (Some("wall"), Some(2), h_2.clone(), None),
         ];
         let mut consumed = vec![false; single.len()];
-        let (levels, union_aabb) = try_collapse_prop_lod(
-            0,
-            Some("wall"),
-            &[0, 1, 2],
-            &mut consumed,
-            |i| single[i].clone(),
-        )
-        .expect("unique per-LOD submeshes should collapse");
+        let (levels, union_aabb) =
+            try_collapse_prop_lod(0, Some("wall"), &[0, 1, 2], &mut consumed, |i| {
+                single[i].clone()
+            })
+            .expect("unique per-LOD submeshes should collapse");
         assert!(levels[0].is_some() && levels[1].is_some() && levels[2].is_some());
         assert_eq!(consumed, vec![false, true, true]);
         let union = union_aabb.expect("union AABB should be present");
@@ -11606,11 +11616,7 @@ mod m4_tests {
                 .get::<bevy::light::NotShadowCaster>(prop)
                 .is_some()
         );
-        assert!(
-            app.world()
-                .get::<ShadowDistanceSuppressed>(prop)
-                .is_some()
-        );
+        assert!(app.world().get::<ShadowDistanceSuppressed>(prop).is_some());
 
         // Move camera to z = -10 -> 110 m (inside 105..115 m hysteresis band): stays suppressed.
         app.world_mut()
@@ -11619,9 +11625,7 @@ mod m4_tests {
             .translation = Vec3::new(0.0, 1.5, -10.0);
         app.update();
         assert!(
-            app.world()
-                .get::<ShadowDistanceSuppressed>(prop)
-                .is_some(),
+            app.world().get::<ShadowDistanceSuppressed>(prop).is_some(),
             "prop inside hysteresis band must stay suppressed without churn"
         );
 
@@ -11636,11 +11640,7 @@ mod m4_tests {
                 .get::<bevy::light::NotShadowCaster>(prop)
                 .is_none()
         );
-        assert!(
-            app.world()
-                .get::<ShadowDistanceSuppressed>(prop)
-                .is_none()
-        );
+        assert!(app.world().get::<ShadowDistanceSuppressed>(prop).is_none());
 
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -11847,8 +11847,16 @@ mod m4_tests {
         };
 
         for (cam_x, active_zone_idx, label) in [
-            (0.0_f32, Some(1_usize), "known camera room + unknown player room"),
-            (25.0_f32, Some(0_usize), "unknown camera room + known player room"),
+            (
+                0.0_f32,
+                Some(1_usize),
+                "known camera room + unknown player room",
+            ),
+            (
+                25.0_f32,
+                Some(0_usize),
+                "unknown camera room + known player room",
+            ),
         ] {
             let (tmp, install) = make_temp_install("occlude-unknown-room");
             let mut pvs = std::collections::HashMap::new();
@@ -12007,9 +12015,7 @@ mod m4_tests {
                 if outdoor.contains(&lower) {
                     continue;
                 }
-                let has_portal = portal_quads
-                    .iter()
-                    .any(|p| p.other_room(&lower).is_some());
+                let has_portal = portal_quads.iter().any(|p| p.other_room(&lower).is_some());
                 let has_pvs = pvs.contains_key(&lower);
                 let vis = swtor_world::lighting::visible_rooms_with_pvs(
                     &lower,
@@ -12221,8 +12227,7 @@ mod m4_tests {
         for _ in 0..5 {
             group.push(repeated.clone());
         }
-        let (to_merge, to_keep_instanced) =
-            super::partition_merge_candidates(group, 3, |h| h.id());
+        let (to_merge, to_keep_instanced) = super::partition_merge_candidates(group, 3, |h| h.id());
         assert_eq!(to_merge.len(), 2);
         assert_eq!(to_keep_instanced.len(), 5);
         assert!(to_keep_instanced.iter().all(|h| h.id() == repeated.id()));

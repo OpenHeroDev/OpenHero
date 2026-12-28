@@ -3326,7 +3326,7 @@ pub fn film(
                         &actors,
                     )
                     .and_then(|e| actors.get(e).ok())
-                        .map(|(_, _, _, tr, _)| tr.translation + Vec3::Y),
+                    .map(|(_, _, _, tr, _)| tr.translation + Vec3::Y),
                 };
                 for fx in &parsed.effects {
                     // A sound dummy has no effect graph of its own: it plays
@@ -3486,8 +3486,7 @@ pub fn film(
                     &cutscene.spawned_cast,
                     &preload.companion_entities,
                     &actors,
-                )
-                    && let Ok((_, _, _, transform, mut vis)) = actors.get_mut(entity)
+                ) && let Ok((_, _, _, transform, mut vis)) = actors.get_mut(entity)
                 {
                     cutscene
                         .saved_npcs

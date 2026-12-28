@@ -1634,7 +1634,11 @@ impl Library {
         self.images
             .values()
             .chain(self.gpu_images.values())
-            .filter_map(|h| images.get(h).and_then(|img| img.data.as_ref().map(Vec::len)))
+            .filter_map(|h| {
+                images
+                    .get(h)
+                    .and_then(|img| img.data.as_ref().map(Vec::len))
+            })
             .sum()
     }
 
@@ -2537,8 +2541,10 @@ pub fn build_image_with_usages(
             encode_rgba_mips_to_bc5(decoded.width, decoded.height, levels, &rgba_data),
             TextureFormat::Bc5RgUnorm,
         )
-    } else if matches!(policy, MipPolicy::CharacterColor | MipPolicy::CharacterGloss)
-        && decoded.width >= 4
+    } else if matches!(
+        policy,
+        MipPolicy::CharacterColor | MipPolicy::CharacterGloss
+    ) && decoded.width >= 4
         && decoded.height >= 4
         && decoded.width.is_multiple_of(4)
         && decoded.height.is_multiple_of(4)
@@ -2645,7 +2651,10 @@ mod tests {
             MipPolicy::LinearData,
             RenderAssetUsages::RENDER_WORLD,
         );
-        assert_eq!(img_linear.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            img_linear.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
     }
 
     #[test]

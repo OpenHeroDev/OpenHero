@@ -15,8 +15,8 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedComputePipelineId,
-    ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, PipelineCache,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StorageTextureAccess,
+    ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, PipelineCache, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, StorageTextureAccess,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
     TextureViewDimension,
 };
@@ -292,11 +292,7 @@ pub fn compute_dirty_rects(
     let mut rects = Vec::with_capacity(2);
     if dx != 0 {
         let w = dx.abs();
-        let x = if dx > 0 {
-            min_x + clip_size - w
-        } else {
-            min_x
-        };
+        let x = if dx > 0 { min_x + clip_size - w } else { min_x };
         rects.push(DirtyRect {
             x,
             y: min_y,
@@ -306,11 +302,7 @@ pub fn compute_dirty_rects(
     }
     if dy != 0 {
         let h = dy.abs();
-        let y = if dy > 0 {
-            min_y + clip_size - h
-        } else {
-            min_y
-        };
+        let y = if dy > 0 { min_y + clip_size - h } else { min_y };
         // Exclude the corner already covered by the X strip.
         let x_skip = dx.abs();
         let w = clip_size - x_skip;
@@ -667,7 +659,12 @@ fn aabb_xz_bounds(aabb: &Aabb, world_xf: &GlobalTransform) -> TileWorldBounds {
 fn update_terrain_clipmap(
     mut clipmap: ResMut<TerrainClipMap>,
     cameras: Query<(&GlobalTransform, Has<crate::MainCamera>), With<Camera3d>>,
-    tiles: Query<(Entity, &Aabb, &MeshMaterial3d<TerrainSplatMaterial>, &GlobalTransform)>,
+    tiles: Query<(
+        Entity,
+        &Aabb,
+        &MeshMaterial3d<TerrainSplatMaterial>,
+        &GlobalTransform,
+    )>,
     splat_mats: Res<Assets<TerrainSplatMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -691,7 +688,9 @@ fn update_terrain_clipmap(
         clipmap.known_tile_entities.clear();
         clipmap.reset_state();
         if let Some(mut params_img) = images.get_mut(&clipmap.clip_params) {
-            let data = params_img.data.get_or_insert_with(|| vec![0u8; PARAMS_PIXELS * 16]);
+            let data = params_img
+                .data
+                .get_or_insert_with(|| vec![0u8; PARAMS_PIXELS * 16]);
             clipmap.write_params_data(data, cam_xz);
         }
         return;
@@ -812,7 +811,9 @@ fn update_terrain_clipmap(
     }
 
     if let Some(mut params_img) = images.get_mut(&clipmap.clip_params) {
-        let data = params_img.data.get_or_insert_with(|| vec![0u8; PARAMS_PIXELS * 16]);
+        let data = params_img
+            .data
+            .get_or_insert_with(|| vec![0u8; PARAMS_PIXELS * 16]);
         clipmap.write_params_data(data, cam_xz);
     }
 
@@ -877,9 +878,18 @@ fn init_clipmap_pipeline(
                 sampler(SamplerBindingType::Filtering),
                 texture_2d_array(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
-                texture_storage_2d_array(TextureFormat::Rgba16Float, StorageTextureAccess::WriteOnly),
-                texture_storage_2d_array(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
-                texture_storage_2d_array(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
+                texture_storage_2d_array(
+                    TextureFormat::Rgba16Float,
+                    StorageTextureAccess::WriteOnly,
+                ),
+                texture_storage_2d_array(
+                    TextureFormat::Rgba8Unorm,
+                    StorageTextureAccess::WriteOnly,
+                ),
+                texture_storage_2d_array(
+                    TextureFormat::Rgba8Unorm,
+                    StorageTextureAccess::WriteOnly,
+                ),
             ),
         ),
     );
@@ -889,9 +899,18 @@ fn init_clipmap_pipeline(
             ShaderStages::COMPUTE,
             (
                 (12, uniform_buffer::<DownsampleUniform>(false)),
-                (13, texture_2d_array(TextureSampleType::Float { filterable: false })),
-                (14, texture_2d_array(TextureSampleType::Float { filterable: false })),
-                (15, texture_2d_array(TextureSampleType::Float { filterable: false })),
+                (
+                    13,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    14,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
+                (
+                    15,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
                 (
                     16,
                     texture_storage_2d_array(
@@ -1002,9 +1021,15 @@ fn run_clipmap_bake(
             ..Default::default()
         })
     };
-    let diff_mips: Vec<_> = (0..CLIPMAP_MIPS).map(|m| make_mip_view(clip_diff, m)).collect();
-    let norm_mips: Vec<_> = (0..CLIPMAP_MIPS).map(|m| make_mip_view(clip_norm, m)).collect();
-    let gloss_mips: Vec<_> = (0..CLIPMAP_MIPS).map(|m| make_mip_view(clip_gloss, m)).collect();
+    let diff_mips: Vec<_> = (0..CLIPMAP_MIPS)
+        .map(|m| make_mip_view(clip_diff, m))
+        .collect();
+    let norm_mips: Vec<_> = (0..CLIPMAP_MIPS)
+        .map(|m| make_mip_view(clip_norm, m))
+        .collect();
+    let gloss_mips: Vec<_> = (0..CLIPMAP_MIPS)
+        .map(|m| make_mip_view(clip_gloss, m))
+        .collect();
 
     let bgl = pipeline_cache.get_bind_group_layout(&pipeline_res.layout);
     let ds_bgl = pipeline_cache.get_bind_group_layout(&pipeline_res.downsample_layout);
@@ -1065,7 +1090,11 @@ fn run_clipmap_bake(
             });
             pass.set_pipeline(compute_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups((d.rect.w as u32).div_ceil(8), (d.rect.h as u32).div_ceil(8), 1);
+            pass.dispatch_workgroups(
+                (d.rect.w as u32).div_ceil(8),
+                (d.rect.h as u32).div_ceil(8),
+                1,
+            );
         }
 
         for mip in 1..CLIPMAP_MIPS {
@@ -1236,15 +1265,20 @@ mod tests {
             gloss_layers: AssetId::default(),
             normal_layers: AssetId::default(),
         };
-        let mut pending = VecDeque::from([
-            dummy(0, 512, 512),
-            dummy(1, 512, 512),
-            dummy(2, 512, 512),
-        ]);
+        let mut pending =
+            VecDeque::from([dummy(0, 512, 512), dummy(1, 512, 512), dummy(2, 512, 512)]);
         let mut out = Vec::new();
         drain_budgeted_dispatches(&mut pending, &mut out, MAX_BAKE_TEXELS_PER_FRAME, 16);
-        assert_eq!(out.len(), 1, "first 512x512 dispatch fills 256k texel budget");
-        assert_eq!(pending.len(), 2, "remaining rings defer to subsequent frames");
+        assert_eq!(
+            out.len(),
+            1,
+            "first 512x512 dispatch fills 256k texel budget"
+        );
+        assert_eq!(
+            pending.len(),
+            2,
+            "remaining rings defer to subsequent frames"
+        );
 
         drain_budgeted_dispatches(&mut pending, &mut out, MAX_BAKE_TEXELS_PER_FRAME, 16);
         assert_eq!(out.len(), 1);
@@ -1261,7 +1295,11 @@ mod tests {
                 h: 1024,
             },
         );
-        assert_eq!(tiled.len(), 16, "1024x1024 must subdivide into 16 256x256 tiles");
+        assert_eq!(
+            tiled.len(),
+            16,
+            "1024x1024 must subdivide into 16 256x256 tiles"
+        );
         assert!(tiled.iter().all(|d| d.rect.w == 256 && d.rect.h == 256));
         for frame in 0..4 {
             drain_budgeted_dispatches(
@@ -1270,7 +1308,11 @@ mod tests {
                 MAX_BAKE_TEXELS_PER_FRAME,
                 MAX_BAKE_DISPATCHES_PER_FRAME,
             );
-            assert_eq!(out.len(), 4, "frame {frame} drains 4 256x256 tiles (256k texels)");
+            assert_eq!(
+                out.len(),
+                4,
+                "frame {frame} drains 4 256x256 tiles (256k texels)"
+            );
         }
         assert!(tiled.is_empty());
     }

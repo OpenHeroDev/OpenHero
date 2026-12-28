@@ -1565,7 +1565,9 @@ fn write_instance_image(img: &mut Image, tex_cap: &mut usize, texels: &[[f32; 4]
             bevy::asset::RenderAssetUsages::default(),
         );
     }
-    let data = img.data.get_or_insert_with(|| vec![0u8; *tex_cap * INSTANCE_TEX_WIDTH as usize * 16]);
+    let data = img
+        .data
+        .get_or_insert_with(|| vec![0u8; *tex_cap * INSTANCE_TEX_WIDTH as usize * 16]);
     let src_bytes = texels.len() * 16;
     if data.len() < src_bytes {
         data.resize(src_bytes, 0);
@@ -2646,9 +2648,10 @@ fn fill_model_batch_scratch(
         let xf = d.transform.to_matrix();
         let rot = d.transform.rotation;
         for i in 0..v_count {
-            scratch
-                .out_pos
-                .push(xf.transform_point3(Vec3::from_array(scratch.src_pos[i])).to_array());
+            scratch.out_pos.push(
+                xf.transform_point3(Vec3::from_array(scratch.src_pos[i]))
+                    .to_array(),
+            );
             scratch.out_norm.push(
                 rot.mul_vec3(Vec3::from_array(scratch.src_norm[i]))
                     .normalize_or(Vec3::Y)
@@ -3040,11 +3043,8 @@ pub fn step_particle_systems(
             if !draw_culled && !sys.sim.trails.is_empty() {
                 let entry =
                     trail_pool.entry_or_spawn(t_key, t_mat, &mut commands, &mut meshes, entities);
-                sys.sim.draw_trails_strip(
-                    clock,
-                    &mut entry.ribbon,
-                    trail_pairs_scratch,
-                );
+                sys.sim
+                    .draw_trails_strip(clock, &mut entry.ribbon, trail_pairs_scratch);
             }
         } else if let Some(t) = &mut sys.trail {
             if draw_culled {
@@ -3195,15 +3195,8 @@ pub fn step_particle_systems(
             }
             sys.vert_count = inst_count * 4;
             if inst_count > 0 {
-                let entry = pool.entry_or_spawn(
-                    key,
-                    mat,
-                    &mut commands,
-                    &mut meshes,
-                    sm,
-                    imgs,
-                    entities,
-                );
+                let entry =
+                    pool.entry_or_spawn(key, mat, &mut commands, &mut meshes, sm, imgs, entities);
                 entry.instances.extend_from_slice(&instance_scratch);
             }
         } else {
@@ -3376,7 +3369,9 @@ pub fn step_particle_systems(
                             *vis = Visibility::Visible;
                         }
                     } else {
-                        commands.entity(entry.entity).try_insert(Visibility::Visible);
+                        commands
+                            .entity(entry.entity)
+                            .try_insert(Visibility::Visible);
                     }
                     entry.was_visible = true;
                 }
@@ -5494,7 +5489,13 @@ mod tests {
         };
         sim.update(0.05, 0.05, frame, Vec3::new(0.0, 0.0, 20.0), false);
         let mut out = Vec::new();
-        sim.draw_instances(0.05, frame, Vec3::new(0.0, 0.0, 20.0), Quat::IDENTITY, &mut out);
+        sim.draw_instances(
+            0.05,
+            frame,
+            Vec3::new(0.0, 0.0, 20.0),
+            Quat::IDENTITY,
+            &mut out,
+        );
         assert_eq!(out.len(), 5, "each billboard instance packs 5 RGBA texels");
         // Orientation::Y keeps the up vector aligned with +Y (scaled by FX_TO_METRES = 10).
         assert!((out[2][1] - 10.0).abs() < 1e-4, "up_h.y={}", out[2][1]);

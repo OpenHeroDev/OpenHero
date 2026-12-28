@@ -3018,10 +3018,7 @@ mod tests {
                 Mesh::ATTRIBUTE_JOINT_INDEX,
                 bevy::mesh::VertexAttributeValues::Uint16x4(vec![[joint, 0, 0, 0]; 3]),
             );
-            m.insert_attribute(
-                Mesh::ATTRIBUTE_JOINT_WEIGHT,
-                vec![[1.0, 0.0, 0.0, 0.0]; 3],
-            );
+            m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
             m.insert_indices(Indices::U16(vec![0, 1, 2]));
             m
         };
@@ -3096,7 +3093,11 @@ mod tests {
             skeleton: vec![bone],
             attachments: vec![],
         };
-        let parts = skinned_gpu_inner(&model, &|name| (name == "Root").then_some(0), &HashMap::new());
+        let parts = skinned_gpu_inner(
+            &model,
+            &|name| (name == "Root").then_some(0),
+            &HashMap::new(),
+        );
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].lod, Some((0, 1)));
         assert_eq!(parts[1].lod, Some((1, 1)));

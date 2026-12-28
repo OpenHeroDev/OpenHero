@@ -152,7 +152,9 @@ impl MaterialExtension for GarmentScrollingMaterialExt {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             if key.bind_group_data.dissolve_active {
                 fragment.shader_defs.push("PLAYER_DISSOLVE".into());
-                fragment.shader_defs.push("SWTOR_DISSOLVE_GARMENT_SCROLLING".into());
+                fragment
+                    .shader_defs
+                    .push("SWTOR_DISSOLVE_GARMENT_SCROLLING".into());
             }
             if key.bind_group_data.use_palette {
                 fragment.shader_defs.push("USE_PALETTE".into());

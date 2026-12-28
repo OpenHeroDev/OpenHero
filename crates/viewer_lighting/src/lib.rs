@@ -2237,8 +2237,7 @@ pub fn shadow_near_lamps(
                             return false;
                         };
                         let connects_active = other == active
-                            || (active_is_outdoor_fallback
-                                && cached_outdoor_rooms.contains(other));
+                            || (active_is_outdoor_fallback && cached_outdoor_rooms.contains(other));
                         connects_active && portal.distance_to_point(pos) <= range
                     })
                 });
@@ -2371,7 +2370,8 @@ fn patch_swtor_local_light_shadow_hints(
     let Some(gpu_image) = gpu_images.get(image_id) else {
         return;
     };
-    if gpu_image.texture_descriptor.format != bevy::render::render_resource::TextureFormat::Rgba32Float
+    if gpu_image.texture_descriptor.format
+        != bevy::render::render_resource::TextureFormat::Rgba32Float
         || gpu_image.texture_descriptor.size.height <= 8
     {
         return;
@@ -2411,7 +2411,11 @@ fn patch_swtor_local_light_shadow_hints(
             bevy::render::render_resource::TexelCopyTextureInfo {
                 texture: &gpu_image.texture,
                 mip_level: 0,
-                origin: bevy::render::render_resource::Origin3d { x: slot, y: 8, z: 0 },
+                origin: bevy::render::render_resource::Origin3d {
+                    x: slot,
+                    y: 8,
+                    z: 0,
+                },
                 aspect: bevy::render::render_resource::TextureAspect::All,
             },
             &texel,
@@ -4138,7 +4142,12 @@ mod tests {
             .id();
 
         app.update();
-        assert!(!app.world().get::<PointLight>(omni_a).unwrap().shadow_maps_enabled);
+        assert!(
+            !app.world()
+                .get::<PointLight>(omni_a)
+                .unwrap()
+                .shadow_maps_enabled
+        );
     }
 
     #[test]

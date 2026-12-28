@@ -886,7 +886,10 @@ impl FxLightningBatchPool {
         entry.ribbon.normals.extend_from_slice(&src.normals);
         entry.ribbon.uvs.extend_from_slice(&src.uvs);
         entry.ribbon.colors.extend_from_slice(&src.colors);
-        entry.ribbon.indices.extend(src.indices.iter().map(|&i| i + base));
+        entry
+            .ribbon
+            .indices
+            .extend(src.indices.iter().map(|&i| i + base));
     }
 
     pub(super) fn flush(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
@@ -907,7 +910,9 @@ impl FxLightningBatchPool {
             if let Some(mut mesh) = meshes.get_mut(&entry.mesh) {
                 update_ribbon_mesh(&mut mesh, &entry.ribbon);
                 if !entry.was_visible {
-                    commands.entity(entry.entity).try_insert(Visibility::Visible);
+                    commands
+                        .entity(entry.entity)
+                        .try_insert(Visibility::Visible);
                     entry.was_visible = true;
                 }
             }

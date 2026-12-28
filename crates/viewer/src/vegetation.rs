@@ -372,15 +372,9 @@ mod tests {
                 .is_some(),
             "tree gets NotShadowCaster when FoliageShadowsEnabled(false)"
         );
+        assert!(app.world().get::<FoliageShadowSuppressed>(tree).is_some());
         assert!(
-            app.world()
-                .get::<FoliageShadowSuppressed>(tree)
-                .is_some()
-        );
-        assert!(
-            app.world()
-                .get::<FoliageShadowSuppressed>(grass)
-                .is_none(),
+            app.world().get::<FoliageShadowSuppressed>(grass).is_none(),
             "grass with pre-existing NotShadowCaster is not tagged as suppressed"
         );
 

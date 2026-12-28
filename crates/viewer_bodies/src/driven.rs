@@ -290,9 +290,11 @@ impl ClipBank {
             {
                 let len = self.length(install, folder, skeleton, n);
                 if len.is_none()
-                    && self
-                        .in_flight
-                        .contains_key(&(folder.to_string(), skeleton_key(skeleton), n.to_string()))
+                    && self.in_flight.contains_key(&(
+                        folder.to_string(),
+                        skeleton_key(skeleton),
+                        n.to_string(),
+                    ))
                 {
                     any_pending = true;
                 }
@@ -303,9 +305,11 @@ impl ClipBank {
             {
                 let len = self.length(install, folder, skeleton, n);
                 if len.is_none()
-                    && self
-                        .in_flight
-                        .contains_key(&(folder.to_string(), skeleton_key(skeleton), n.to_string()))
+                    && self.in_flight.contains_key(&(
+                        folder.to_string(),
+                        skeleton_key(skeleton),
+                        n.to_string(),
+                    ))
                 {
                     any_pending = true;
                 }
@@ -392,9 +396,8 @@ impl ClipBank {
         };
         if let Some(shared_install) = self.install.as_ref().cloned() {
             let skel = skeleton.clone();
-            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                load_clip_from_install(&shared_install, &path, &skel)
-            });
+            let task = bevy::tasks::AsyncComputeTaskPool::get()
+                .spawn(async move { load_clip_from_install(&shared_install, &path, &skel) });
             self.in_flight.insert(key, task);
             return None;
         }
@@ -3114,7 +3117,10 @@ impl Driven {
                 .and_then(|m| m.get(name))
                 .copied()
                 .flatten()
-                .or_else(|| bank.clip_cached(&base.folder, &base.skeleton, name).map(|l| l.clip.length.max(0.001)))
+                .or_else(|| {
+                    bank.clip_cached(&base.folder, &base.skeleton, name)
+                        .map(|l| l.clip.length.max(0.001))
+                })
         };
         let applied_prev = std::mem::take(&mut self.applied_last_frame);
         let pose = self.driver.step(dt, motion, &self.sets, &lengths);
@@ -4330,7 +4336,10 @@ mod defeat_ragdoll_tests {
         let tmp = std::env::temp_dir().join("openhero_clip_bank_dedup");
         let _ = std::fs::create_dir_all(tmp.join("Assets"));
         let install = tor_vfs::Install::open(&tmp).expect("open empty temp install");
-        assert!(bank.clip(&install, "bfnnew", &skeleton, "missing_clip").is_none());
+        assert!(
+            bank.clip(&install, "bfnnew", &skeleton, "missing_clip")
+                .is_none()
+        );
         assert_eq!(bank.in_flight_count(), 1);
 
         for _ in 0..50 {
@@ -4368,7 +4377,10 @@ mod defeat_ragdoll_tests {
         let tmp = std::env::temp_dir().join("openhero_clip_bank_missing");
         let _ = std::fs::create_dir_all(tmp.join("Assets"));
         let install = tor_vfs::Install::open(&tmp).expect("open empty temp install");
-        assert!(bank.clip(&install, "bfnnew", &skeleton, "no_such_clip").is_none());
+        assert!(
+            bank.clip(&install, "bfnnew", &skeleton, "no_such_clip")
+                .is_none()
+        );
         assert_eq!(bank.in_flight_count(), 0);
         assert!(
             bank.clips

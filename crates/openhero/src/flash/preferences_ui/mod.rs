@@ -364,7 +364,11 @@ pub(super) struct PrefsQueries<'w, 's> {
     pub root_q: Query<
         'w,
         's,
-        (&'static mut Node, &'static mut Visibility, &'static mut GlobalZIndex),
+        (
+            &'static mut Node,
+            &'static mut Visibility,
+            &'static mut GlobalZIndex,
+        ),
         With<PrefsRoot>,
     >,
     pub scroll_q: Query<
@@ -504,7 +508,11 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         .single()
         .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
         .unwrap_or_else(|_| sheet_ui::stage(&overlay));
-    fit(&mut env.rust_frames, stage_size, env.game.menu.hud_scale_value());
+    fit(
+        &mut env.rust_frames,
+        stage_size,
+        env.game.menu.hud_scale_value(),
+    );
 
     let root = *env
         .state
@@ -548,7 +556,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             node.padding = UiRect::all(Val::Px(8.0 * scale));
             node.row_gap = Val::Px(6.0 * scale);
         }
-        z.set_if_neq(GlobalZIndex(env.rust_frames.content_z_index(PREFERENCES_ID)));
+        z.set_if_neq(GlobalZIndex(
+            env.rust_frames.content_z_index(PREFERENCES_ID),
+        ));
         if *vis != Visibility::Visible {
             *vis = Visibility::Visible;
         }
@@ -930,7 +940,11 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         .single()
                         .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
                         .unwrap_or_else(|_| sheet_ui::stage(&overlay));
-                    fit(&mut env.rust_frames, stage_size, env.game.menu.hud_scale_value());
+                    fit(
+                        &mut env.rust_frames,
+                        stage_size,
+                        env.game.menu.hud_scale_value(),
+                    );
                     crate::ui_sound::request("play_gui_interface_applysettings");
                     force_rebuild = true;
                 }
@@ -1184,13 +1198,11 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
     let next = !get_bool(s, id);
     let mut preset_owned = false;
     match id {
-        BoolId::Vsync => s
-            .display
-            .set_vsync_mode(if next {
-                viewer::display::VsyncMode::On
-            } else {
-                viewer::display::VsyncMode::Off
-            }),
+        BoolId::Vsync => s.display.set_vsync_mode(if next {
+            viewer::display::VsyncMode::On
+        } else {
+            viewer::display::VsyncMode::Off
+        }),
         BoolId::Bloom => {
             s.gameplay.graphics.bloom = next;
             preset_owned = true;

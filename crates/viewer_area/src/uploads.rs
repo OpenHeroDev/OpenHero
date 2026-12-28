@@ -560,7 +560,9 @@ impl MipStreamState {
         if self.entries.contains_key(&id) {
             return;
         }
-        let Some(tail_image) = slice_in_memory_mip_tail(full_image, fmt_swtor::dds::BASE_MIP_MAX_SIDE) else {
+        let Some(tail_image) =
+            slice_in_memory_mip_tail(full_image, fmt_swtor::dds::BASE_MIP_MAX_SIDE)
+        else {
             return;
         };
         let full_bytes = image_bytes(full_image);
@@ -608,8 +610,7 @@ impl MipStreamState {
             let cooled_down = e
                 .demoted_frame
                 .is_none_or(|f| self.frame.saturating_sub(f) >= REPROMOTE_COOLDOWN_FRAMES);
-            e.in_flight.is_some()
-                || (!e.promoted && cooled_down && e.min_dist_sq <= promote_sq)
+            e.in_flight.is_some() || (!e.promoted && cooled_down && e.min_dist_sq <= promote_sq)
         })
     }
 
@@ -697,9 +698,9 @@ impl MipStreamState {
                 .entries
                 .iter()
                 .filter(|(_, e)| {
-                    let cooled_down = e
-                        .demoted_frame
-                        .is_none_or(|f| current_frame.saturating_sub(f) >= REPROMOTE_COOLDOWN_FRAMES);
+                    let cooled_down = e.demoted_frame.is_none_or(|f| {
+                        current_frame.saturating_sub(f) >= REPROMOTE_COOLDOWN_FRAMES
+                    });
                     !e.promoted
                         && cooled_down
                         && e.in_flight.is_none()
@@ -818,8 +819,9 @@ impl MipStreamState {
 fn render_target_bytes(image: &Image) -> usize {
     use bevy::render::render_resource::TextureFormat;
     let desc = &image.texture_descriptor;
-    let texels =
-        desc.size.width as usize * desc.size.height as usize * desc.size.depth_or_array_layers as usize;
+    let texels = desc.size.width as usize
+        * desc.size.height as usize
+        * desc.size.depth_or_array_layers as usize;
     let bpp = match desc.format {
         TextureFormat::R8Unorm | TextureFormat::R8Snorm | TextureFormat::R8Uint => 1,
         TextureFormat::R16Float | TextureFormat::Rg8Unorm | TextureFormat::Depth16Unorm => 2,
@@ -834,14 +836,20 @@ fn render_target_bytes(image: &Image) -> usize {
         | TextureFormat::Depth24PlusStencil8
         | TextureFormat::Rgb10a2Unorm
         | TextureFormat::Rg11b10Ufloat => 4,
-        TextureFormat::Rgba16Float | TextureFormat::Rg32Float | TextureFormat::Depth32FloatStencil8 => 8,
+        TextureFormat::Rgba16Float
+        | TextureFormat::Rg32Float
+        | TextureFormat::Depth32FloatStencil8 => 8,
         TextureFormat::Rgba32Float => 16,
         _ => 4,
     };
     texels * bpp
 }
 
-fn mip_level_bytes(format: bevy::render::render_resource::TextureFormat, w: u32, h: u32) -> Option<usize> {
+fn mip_level_bytes(
+    format: bevy::render::render_resource::TextureFormat,
+    w: u32,
+    h: u32,
+) -> Option<usize> {
     use bevy::render::render_resource::TextureFormat;
     let bw = w.div_ceil(4) as usize;
     let bh = h.div_ceil(4) as usize;
@@ -856,7 +864,9 @@ fn mip_level_bytes(format: bevy::render::render_resource::TextureFormat, w: u32,
         | TextureFormat::Bc5RgUnorm
         | TextureFormat::Bc7RgbaUnorm
         | TextureFormat::Bc7RgbaUnormSrgb => Some(bw * bh * 16),
-        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => Some(w as usize * h as usize * 4),
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => {
+            Some(w as usize * h as usize * 4)
+        }
         _ => None,
     }
 }
@@ -1064,7 +1074,15 @@ mod tests {
             let mut images = app.world_mut().resource_mut::<Assets<Image>>();
             let (_, demoted) = state.step(None, &mut tracker, &mut images, 8 * 1024 * 1024);
             assert_eq!(demoted, 1);
-            assert_eq!(images.get(tex_h.id()).unwrap().texture_descriptor.size.height, 16);
+            assert_eq!(
+                images
+                    .get(tex_h.id())
+                    .unwrap()
+                    .texture_descriptor
+                    .size
+                    .height,
+                16
+            );
         }
 
         // Flush material rebinds and verify both StandardMaterial and Bindless UberMaterial

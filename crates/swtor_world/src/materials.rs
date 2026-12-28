@@ -1439,9 +1439,7 @@ impl Library {
         };
         // The sampler comes from the `.tex` beside the diffuse, and the maps
         // beside it share its sampler in the install.
-        let sampler = diffuse_path
-            .as_deref()
-            .and_then(|p| self.sampler(files, p));
+        let sampler = diffuse_path.as_deref().and_then(|p| self.sampler(files, p));
         let uses_reflection = material.uses_reflection();
         let reflection_intensity = material.reflection_intensity();
         let reflection_blur = material.reflection_blur_intensity();
@@ -1499,7 +1497,8 @@ impl Library {
             dye
         };
         if gpu_char_passthrough && gpu_hue_shader {
-            if let (Some(settings), Some(diff_path)) = (recolour.as_ref(), diffuse_path.as_deref()) {
+            if let (Some(settings), Some(diff_path)) = (recolour.as_ref(), diffuse_path.as_deref())
+            {
                 if let Some((palettes, map_gpu, mask_gpu)) =
                     self.recolour_gpu_inputs(files, settings, diff_path, max_side, effective_dye)
                 {
@@ -2390,9 +2389,9 @@ impl Library {
         }
         let path_changed = |p: &str| changed.contains(&tor_vfs::hash::game_path_hash(p));
         let tex_key_changed = |k: &TexKey| match k {
-            TexKey::Raw { path, .. }
-            | TexKey::Gloss { path, .. }
-            | TexKey::Normal { path, .. } => path_changed(path),
+            TexKey::Raw { path, .. } | TexKey::Gloss { path, .. } | TexKey::Normal { path, .. } => {
+                path_changed(path)
+            }
             TexKey::Diffuse { path, opacity, .. } => path_changed(path) || path_changed(opacity),
             TexKey::Emissive {
                 diffuse_path,
@@ -2442,18 +2441,19 @@ impl Library {
             }
         });
         self.materials.retain(|k, v| {
-            let hit = path_changed(&k.path)
-                || match v.as_ref() {
-                    None => true,
-                    Some(res) => {
-                        res.diffuse_gpu.as_ref().is_some_and(|arc| {
-                            evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
-                        }) || res.emissive_gpu.as_ref().is_some_and(|arc| {
-                            evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
-                        }) || held_by(v)
-                            .any(|arc| evicted_decoded.contains(&(Arc::as_ptr(&arc) as usize)))
-                    }
-                };
+            let hit =
+                path_changed(&k.path)
+                    || match v.as_ref() {
+                        None => true,
+                        Some(res) => {
+                            res.diffuse_gpu.as_ref().is_some_and(|arc| {
+                                evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
+                            }) || res.emissive_gpu.as_ref().is_some_and(|arc| {
+                                evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
+                            }) || held_by(v)
+                                .any(|arc| evicted_decoded.contains(&(Arc::as_ptr(&arc) as usize)))
+                        }
+                    };
             if hit {
                 removed += 1;
                 false

@@ -653,10 +653,12 @@ impl NameplateMovie {
                         );
                         hide_unused_indicators(ctx, entry.id);
                         let clip_size = if in_range {
-                            let w = ruffle_core::external::get_avm1_path(ctx, &plate_path, "_width")
-                                .and_then(|s| s.parse::<f64>().ok());
-                            let h = ruffle_core::external::get_avm1_path(ctx, &plate_path, "_height")
-                                .and_then(|s| s.parse::<f64>().ok());
+                            let w =
+                                ruffle_core::external::get_avm1_path(ctx, &plate_path, "_width")
+                                    .and_then(|s| s.parse::<f64>().ok());
+                            let h =
+                                ruffle_core::external::get_avm1_path(ctx, &plate_path, "_height")
+                                    .and_then(|s| s.parse::<f64>().ok());
                             w.zip(h)
                         } else {
                             None
@@ -668,7 +670,8 @@ impl NameplateMovie {
                     if let Some((w, h)) = clip_size
                         && let Some(cached) = self.cached.get_mut(&id)
                     {
-                        cached.clip_size = Some(((w * 2.0).round() as i32, (h * 2.0).round() as i32));
+                        cached.clip_size =
+                            Some(((w * 2.0).round() as i32, (h * 2.0).round() as i32));
                     }
                     if in_range {
                         let cur_rect = nameplate_bounds_px_with_clip(
@@ -685,7 +688,8 @@ impl NameplateMovie {
                 }
                 self.dirty = true;
                 if let Some(rect) = dirty_rect {
-                    self.pending_damage_rect = union_damage_rect(self.pending_damage_rect, Some(rect));
+                    self.pending_damage_rect =
+                        union_damage_rect(self.pending_damage_rect, Some(rect));
                 }
             } else if player.needs_render() {
                 self.dirty = true;
