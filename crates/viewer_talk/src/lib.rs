@@ -1135,6 +1135,11 @@ pub fn restore_cutscene(
         for piece in &body.helmet_pieces {
             commands.entity(*piece).try_insert(Visibility::Inherited);
         }
+        // That showed every detail level of the helmet at once.
+        commands
+            .entity(entity)
+            .entry::<SkinnedBodyLods>()
+            .and_modify(|mut lods| lods.refresh(false));
     }
     if music.in_cutscene_cue {
         music.in_cutscene_cue = false;
@@ -3118,6 +3123,11 @@ pub fn film(
                             Visibility::Inherited
                         });
                     }
+                    // That showed or hid every detail level of the helmet.
+                    commands
+                        .entity(entity)
+                        .entry::<SkinnedBodyLods>()
+                        .and_modify(move |mut lods| lods.refresh(hide));
                     let msg = format!(
                         "cutscene helmet: {who} -> {} ({} piece{}{}{})",
                         if hide { "hidden" } else { "shown" },

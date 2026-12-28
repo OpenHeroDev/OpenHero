@@ -6586,6 +6586,15 @@ pub struct SkinnedBodyLods {
     pub last_helmet_hidden: bool,
 }
 
+impl SkinnedBodyLods {
+    /// Makes the next update choose each piece's visibility again. Call it
+    /// after code outside this module shows or hides helmet pieces, passing
+    /// the body's current `helmet_hidden`.
+    pub fn refresh(&mut self, helmet_hidden: bool) {
+        self.last_helmet_hidden = !helmet_hidden;
+    }
+}
+
 /// Switches character mesh LODs based on distance to the active main camera
 /// (falling back to the player position when no camera is active, or LOD0 in
 /// cutscenes) with hysteresis bands, respecting `SkinnedBody::helmet_hidden` and
@@ -15757,6 +15766,24 @@ mod m1_tests {
         *app.world_mut()
             .get_mut::<GlobalTransform>(cam_entity)
             .unwrap() = GlobalTransform::from_xyz(0.0, 0.0, 45.0);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(lod0),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(lod2),
+            Some(&Visibility::Inherited)
+        );
+
+        // A conversation's end shows every helmet piece, so it asks for the
+        // levels to be chosen again even though nothing else changed.
+        *app.world_mut().get_mut::<Visibility>(lod0).unwrap() = Visibility::Inherited;
+        app.world_mut()
+            .query::<&mut SkinnedBodyLods>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .refresh(false);
         app.update();
         assert_eq!(
             app.world().get::<Visibility>(lod0),
