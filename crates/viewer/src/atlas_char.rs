@@ -3,6 +3,9 @@
 //! shadow-map alpha-test and player-dissolve variants (`ZPrepass_AtlasBody`,
 //! `ZPrepass_AtlasHead`, `ShadowMap_AtlasBody`).
 
+#[path = "atlas_char_baker.rs"]
+pub mod baker;
+
 use std::collections::HashMap;
 
 use bevy::asset::embedded_asset;

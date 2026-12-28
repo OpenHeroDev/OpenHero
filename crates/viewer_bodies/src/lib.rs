@@ -73,6 +73,7 @@ impl Plugin for BodiesPlugin {
                     (saber_blades, stow_weapons, holster_weapons)
                         .chain()
                         .after(animate_skinned_bodies),
+                    drain_pending_character_atlases,
                 )
                     .in_set(Stage::Animation),
             )
@@ -1993,6 +1994,55 @@ fn merge_compatible_pieces(
         for &(part_idx, piece_idx) in &indices[1..] {
             parts[part_idx].pieces[piece_idx].mesh = None;
         }
+    }
+}
+
+/// Remaps `ATTRIBUTE_UV_0` vertices of `mesh` into a packed character atlas
+/// sub-rectangle (`uv * scale + offset`).
+pub fn remap_mesh_uvs(mesh: &mut Mesh, rect: viewer::atlas_char::baker::AtlasUvRect) {
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+    {
+        for uv in uvs.iter_mut() {
+            *uv = rect.remap_uv(*uv);
+        }
+    }
+}
+
+/// Pending async `AtlasBody` / `AtlasHead` texture bake task attached to a
+/// character piece until `drain_pending_character_atlases` uploads its BC1/BC3
+/// atlas images and binds them to `material`.
+#[derive(Component)]
+pub struct PendingCharacterAtlas {
+    pub task: bevy::tasks::Task<viewer::atlas_char::baker::BakedCharacterAtlas>,
+    pub material: Handle<viewer::atlas_char::AtlasCharMaterial>,
+}
+
+/// Polls completed [`PendingCharacterAtlas`] worker tasks, uploads their
+/// BC1/BC3 `RENDER_WORLD` images, and binds them to the target `AtlasCharMaterial`.
+pub fn drain_pending_character_atlases(
+    mut commands: Commands,
+    mut pending: Query<(Entity, &mut PendingCharacterAtlas)>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<viewer::atlas_char::AtlasCharMaterial>>,
+) {
+    for (entity, mut job) in &mut pending {
+        let Some(baked) =
+            bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut job.task))
+        else {
+            continue;
+        };
+        let diff_h = images.add(baked.diffuse);
+        let rot_h = images.add(baked.rotation);
+        let gloss_h = images.add(baked.gloss);
+        if let Some(mut mat) = materials.get_mut(&job.material) {
+            mat.base.base_color_texture = Some(diff_h);
+            mat.extension.rotation_map = Some(rot_h);
+            mat.extension.gloss_map = Some(gloss_h);
+            mat.extension.flags |= viewer::atlas_char::ATLAS_FLAG_ROTATION_MAP
+                | viewer::atlas_char::ATLAS_FLAG_GLOSS_MAP;
+        }
+        commands.entity(entity).remove::<PendingCharacterAtlas>();
     }
 }
 

@@ -2339,6 +2339,43 @@ fn build_image_with_usages(
             encode_rgba_mips_to_bc5(decoded.width, decoded.height, levels, &rgba_data),
             TextureFormat::Bc5RgUnorm,
         )
+    } else if matches!(policy, MipPolicy::CharacterColor | MipPolicy::LinearData)
+        && decoded.width >= 4
+        && decoded.height >= 4
+        && decoded.width.is_multiple_of(4)
+        && decoded.height.is_multiple_of(4)
+    {
+        let has_alpha =
+            policy == MipPolicy::LinearData || rgba_data.chunks_exact(4).any(|px| px[3] < 255);
+        if has_alpha {
+            (
+                crate::atlas_char::baker::encode_rgba_mips_to_bc3(
+                    decoded.width,
+                    decoded.height,
+                    levels,
+                    &rgba_data,
+                ),
+                if linear {
+                    TextureFormat::Bc3RgbaUnorm
+                } else {
+                    TextureFormat::Bc3RgbaUnormSrgb
+                },
+            )
+        } else {
+            (
+                crate::atlas_char::baker::encode_rgba_mips_to_bc1(
+                    decoded.width,
+                    decoded.height,
+                    levels,
+                    &rgba_data,
+                ),
+                if linear {
+                    TextureFormat::Bc1RgbaUnorm
+                } else {
+                    TextureFormat::Bc1RgbaUnormSrgb
+                },
+            )
+        }
     } else if linear {
         (rgba_data, TextureFormat::Rgba8Unorm)
     } else {
@@ -2372,6 +2409,37 @@ mod tests {
             ..CharacterParams::default()
         };
         assert_eq!(skin_flush_tint(&params), Vec3::new(0.85, 0.35, 0.25));
+    }
+
+    #[test]
+    fn character_color_and_linear_data_upload_as_bc1_bc3() {
+        let opaque = Decoded {
+            width: 8,
+            height: 8,
+            rgba: vec![255u8; 8 * 8 * 4],
+            mips: Vec::new(),
+        };
+        let img_bc1 = build_image_with_usages(
+            &opaque,
+            false,
+            MipPolicy::CharacterColor,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        assert_eq!(
+            img_bc1.texture_descriptor.format,
+            TextureFormat::Bc1RgbaUnormSrgb
+        );
+
+        let img_bc3 = build_image_with_usages(
+            &opaque,
+            true,
+            MipPolicy::LinearData,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        assert_eq!(
+            img_bc3.texture_descriptor.format,
+            TextureFormat::Bc3RgbaUnorm
+        );
     }
 
     #[test]

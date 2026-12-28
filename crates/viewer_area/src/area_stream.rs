@@ -7838,6 +7838,7 @@ pub fn stream_area_npcs(
             break;
         }
     }
+    let dressed_any = !to_remove.is_empty();
     to_remove.sort_unstable_by(|a, b| b.cmp(a));
     for idx in to_remove {
         let gone = list.swap_remove(idx);
@@ -7845,6 +7846,17 @@ pub fn stream_area_npcs(
         arrival.remove(&gone.name);
         read.remove(&key);
         prepared.remove(&key);
+    }
+    if dressed_any
+        && reading.is_empty()
+        && read.is_empty()
+        && look_library.holds_decoded()
+    {
+        let bytes = look_library.release_decoded();
+        bevy::log::debug!(
+            "perf: released {:.0} MB of NPC look textures from system memory after dressing NPC",
+            bytes as f64 / 1.0e6
+        );
     }
 }
 
