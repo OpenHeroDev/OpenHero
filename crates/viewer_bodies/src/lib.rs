@@ -7679,8 +7679,6 @@ pub fn conversation_cloth_simulation() -> bool {
 const MAX_NPC_CLOTH_LOD0: usize = 4;
 const MAX_NPC_CLOTH_LOD0_DIST_M: f32 = 18.0;
 const MAX_NPC_CLOTH_LOD1: usize = 8;
-const CLOTH_LOD1_STEP_INTERVAL_S: f32 = 1.0 / 32.0;
-const CLOTH_LOD2_STEP_INTERVAL_S: f32 = 1.0 / 16.0;
 
 fn max_cloth_lod(
     a: swtor_physics::cloth::ClothLod,
@@ -7722,15 +7720,6 @@ fn compute_adaptive_cloth_min_lods(
     out
 }
 
-fn should_step_cloth_this_frame(effective_lod: swtor_physics::cloth::ClothLod, dt: f32) -> bool {
-    use swtor_physics::cloth::ClothLod;
-    match effective_lod {
-        ClothLod::Lod0 => true,
-        ClothLod::Lod1 | ClothLod::Lod3 => dt >= CLOTH_LOD1_STEP_INTERVAL_S,
-        ClothLod::Lod2 => dt >= CLOTH_LOD2_STEP_INTERVAL_S,
-    }
-}
-
 #[doc(hidden)]
 pub struct ClothStepJob {
     entity: Entity,
@@ -7743,8 +7732,41 @@ pub struct ClothStepJob {
     cloth_physics: bool,
     is_player: bool,
     min_lod: swtor_physics::cloth::ClothLod,
-    step_skipped: bool,
     matrices: Vec<Vec<fmt_swtor::gr2::Mat4>>,
+}
+
+/// Moves one body's cloth on by the frame's time and works out its joints.
+/// The simulation keeps its own clock and takes a step of 1/64 or 1/32 of a
+/// second, by its detail level, whenever one is due. So it is handed every
+/// frame's time and the joints are written every frame.
+fn step_cloth_job(job: &mut ClothStepJob) {
+    for (run, mats) in job.cloth.iter_mut().zip(job.matrices.iter_mut()) {
+        if job.cloth_physics {
+            let natural_lod = job
+                .cam_dist
+                .map(|d| {
+                    let g = d / swtor_world::spawners::GR2_TO_METRES;
+                    run.sim.sim.select_lod(g * g)
+                })
+                .unwrap_or(Some(swtor_physics::cloth::ClothLod::Lod0));
+            match natural_lod {
+                Some(nat) => {
+                    let effective = max_cloth_lod(nat, job.min_lod);
+                    run.sim.sim.set_lod(effective);
+                    run.sim
+                        .step(&job.world_mats, job.world_rot, job.world_pos, job.dt, None);
+                }
+                None => {
+                    run.sim
+                        .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
+                }
+            }
+        } else {
+            run.sim
+                .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
+        }
+        run.sim.joint_matrices_metres_into(&job.world_mats, mats);
+    }
 }
 
 #[doc(hidden)]
@@ -9201,7 +9223,6 @@ pub fn animate_skinned_bodies(
                 cloth_physics,
                 is_player,
                 min_lod: swtor_physics::cloth::ClothLod::Lod0,
-                step_skipped: false,
                 matrices,
             });
         }
@@ -9216,87 +9237,31 @@ pub fn animate_skinned_bodies(
         for (job, min_lod) in cloth_jobs.iter_mut().zip(min_lods) {
             job.min_lod = min_lod;
         }
-        let step_job = |job: &mut ClothStepJob| {
-            if job.cloth_physics {
-                let first_nat = job.cloth.first().and_then(|run| {
-                    job.cam_dist
-                        .map(|d| {
-                            let g = d / swtor_world::spawners::GR2_TO_METRES;
-                            run.sim.sim.select_lod(g * g)
-                        })
-                        .unwrap_or(Some(swtor_physics::cloth::ClothLod::Lod0))
-                });
-                if let Some(nat) = first_nat {
-                    let effective = max_cloth_lod(nat, job.min_lod);
-                    if !should_step_cloth_this_frame(effective, job.dt) {
-                        job.step_skipped = true;
-                        return;
-                    }
-                }
-            }
-            for (run, mats) in job.cloth.iter_mut().zip(job.matrices.iter_mut()) {
-                if job.cloth_physics {
-                    let natural_lod = job
-                        .cam_dist
-                        .map(|d| {
-                            let g = d / swtor_world::spawners::GR2_TO_METRES;
-                            run.sim.sim.select_lod(g * g)
-                        })
-                        .unwrap_or(Some(swtor_physics::cloth::ClothLod::Lod0));
-                    match natural_lod {
-                        Some(nat) => {
-                            let effective = max_cloth_lod(nat, job.min_lod);
-                            run.sim.sim.set_lod(effective);
-                            run.sim.step(
-                                &job.world_mats,
-                                job.world_rot,
-                                job.world_pos,
-                                job.dt,
-                                None,
-                            );
-                        }
-                        None => {
-                            run.sim
-                                .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
-                        }
-                    }
-                } else {
-                    run.sim
-                        .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
-                }
-                run.sim.joint_matrices_metres_into(&job.world_mats, mats);
-            }
-        };
         if cloth_jobs.len() == 1 {
-            step_job(&mut cloth_jobs[0]);
+            step_cloth_job(&mut cloth_jobs[0]);
         } else {
             bevy::tasks::ComputeTaskPool::get().scope(|s| {
                 for job in cloth_jobs.iter_mut() {
                     s.spawn(async move {
-                        step_job(job);
+                        step_cloth_job(job);
                     });
                 }
             });
         }
         for job in cloth_jobs.drain(..) {
-            if !job.step_skipped {
-                for (run, mats) in job.cloth.iter().zip(&job.matrices) {
-                    for (joint, place) in run.joints.iter().zip(mats) {
-                        let next = viewer::model::cloth_joint_transform(place);
-                        if let Ok(mut transform) = transforms.get_mut(*joint)
-                            && !transform_approx_eq(&transform, &next)
-                        {
-                            *transform = next;
-                        }
+            for (run, mats) in job.cloth.iter().zip(&job.matrices) {
+                for (joint, place) in run.joints.iter().zip(mats) {
+                    let next = viewer::model::cloth_joint_transform(place);
+                    if let Ok(mut transform) = transforms.get_mut(*joint)
+                        && !transform_approx_eq(&transform, &next)
+                    {
+                        *transform = next;
                     }
-                    stats.cloth += 1;
                 }
+                stats.cloth += 1;
             }
             if let Ok((_, mut body, ..)) = bodies.get_mut(job.entity) {
                 body.cloth = job.cloth;
-                if job.step_skipped {
-                    body.cloth_skipped_secs = job.dt;
-                }
             }
         }
         stats.cloth_us += t_cloth.elapsed().as_secs_f64() * 1e6;
@@ -15411,17 +15376,154 @@ mod m1_tests {
     }
 
     #[test]
-    fn skip_frame_cloth_writeback_respects_lod_intervals() {
-        use swtor_physics::cloth::ClothLod;
-        let dt_60fps = 1.0 / 60.0;
-        let dt_30fps = 1.0 / 30.0;
-        let dt_15fps = 1.0 / 15.0;
-        assert!(should_step_cloth_this_frame(ClothLod::Lod0, dt_60fps));
-        assert!(!should_step_cloth_this_frame(ClothLod::Lod1, dt_60fps));
-        assert!(should_step_cloth_this_frame(ClothLod::Lod1, dt_30fps));
-        assert!(!should_step_cloth_this_frame(ClothLod::Lod2, dt_60fps));
-        assert!(!should_step_cloth_this_frame(ClothLod::Lod2, dt_30fps));
-        assert!(should_step_cloth_this_frame(ClothLod::Lod2, dt_15fps));
+    fn cloth_joints_follow_the_body_at_60_fps_on_every_detail_level() {
+        use swtor_physics::cloth::*;
+        let particle = |bone_idx: usize, pinned: bool| ClothParticleDef {
+            bone_idx,
+            damping: 0.2,
+            movement_force_factor: 0.5,
+            inv_sim_weight: if pinned { 1.0 } else { 0.0 },
+            is_pinned: pinned,
+            is_fully_simulated: !pinned,
+            collider_mask: 0,
+        };
+        let identity = GlamMat4::IDENTITY.to_cols_array_2d();
+        let bone = |name: &str, parent_idx: usize, y: f32| AttachedBone {
+            name: name.into(),
+            parent_idx,
+            bone_to_parent: PoseTransform {
+                rot: swtor_physics::cloth::Quat::IDENTITY,
+                pos: swtor_physics::cloth::Vec3::new(0.0, y, 0.0),
+            },
+            inverse_bind_metres: identity,
+        };
+        let bound = BoundCloth {
+            def: ClothDef {
+                gravity: swtor_physics::cloth::Vec3::new(0.0, -2.5, 0.0),
+                lod_scale: 0.01,
+                has_custom_lod_distances: false,
+                lod_dist_sq: [-1.0; 4],
+                bones: vec![ClothBoneDef {
+                    bone_idx: 1,
+                    rest_dir_local: swtor_physics::cloth::Vec3::NEG_Y,
+                    start_particle: Some(0),
+                    end_particle: Some(1),
+                }],
+                particles: vec![particle(1, true), particle(2, false)],
+                collidable_particles: vec![],
+                edges: vec![ClothEdgeDef {
+                    node1: 0,
+                    node2: 1,
+                    rest_length: 0.02,
+                    min_length: 0.015,
+                    max_length: 0.025,
+                    spring_strength: 4.0,
+                    weight_mode: 0,
+                }],
+                colliders: vec![],
+                angle_constraints: vec![],
+                triangles: vec![],
+            },
+            attached_bones: vec![bone("cloth_0", 0, 0.0), bone("cloth_1", 1, -0.02)],
+            base_bone_count: 1,
+        };
+        for min_lod in [ClothLod::Lod0, ClothLod::Lod1, ClothLod::Lod2] {
+            let mut job = ClothStepJob {
+                entity: Entity::PLACEHOLDER,
+                cloth: vec![ClothRun {
+                    sim: ClothInstance::new(bound.clone()),
+                    joints: vec![],
+                }],
+                world_mats: vec![identity],
+                world_rot: swtor_physics::cloth::Quat::IDENTITY,
+                world_pos: swtor_physics::cloth::Vec3::ZERO,
+                dt: 1.0 / 60.0,
+                cam_dist: None,
+                cloth_physics: true,
+                is_player: false,
+                min_lod,
+                matrices: vec![Vec::new()],
+            };
+            // The body rises 1 cm a frame. A step is due at least every
+            // second frame, so the pinned joint is never further behind.
+            for frame in 0..30 {
+                let height = frame as f32 * 0.01;
+                job.world_mats[0][3][1] = height;
+                step_cloth_job(&mut job);
+                assert_eq!(job.matrices[0].len(), 2, "{min_lod:?} frame {frame}");
+                let behind = height - job.matrices[0][0][3][1];
+                assert!(
+                    (-1e-3..=0.011).contains(&behind),
+                    "{min_lod:?} frame {frame}: the joint is {behind} m behind"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn merge_keeps_models_with_different_detail_levels_apart() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mesh = |bone: u16| {
+            let mut m = Mesh::new(
+                bevy::mesh::PrimitiveTopology::TriangleList,
+                bevy::asset::RenderAssetUsages::default(),
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            );
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_UV_0,
+                vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                bevy::mesh::VertexAttributeValues::Uint16x4(vec![[bone, 0, 0, 0]; 3]),
+            );
+            m.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+            m.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2]));
+            meshes.add(m)
+        };
+        let material = Handle::<StandardMaterial>::default();
+        let mut part = |slot: &str, levels: &[u32]| OutfitPart {
+            slot: slot.into(),
+            pieces: levels
+                .iter()
+                .map(|&level| OutfitPiece {
+                    weapon_fx: None,
+                    mesh: Some(mesh(1)),
+                    has_skin: true,
+                    used_bones: vec![1],
+                    lod: Some((level, 2)),
+                    material: material.clone(),
+                    is_eye: false,
+                    shader: None,
+                    palette: None,
+                    transform: Transform::IDENTITY,
+                })
+                .collect(),
+            weapon: None,
+            on_back: false,
+            stow: None,
+            muzzle: None,
+            weapon_attachments: vec![],
+            weapon_color: None,
+        };
+        let mut parts = vec![
+            part("chest", &[0, 1, 2]),
+            part("leg", &[0, 2]),
+            part("boot", &[0, 1, 2]),
+        ];
+        let sets = lod_level_sets(&parts);
+        assert_eq!(sets[0], sets[2]);
+        assert_ne!(sets[0][0], sets[1][0]);
+        merge_compatible_pieces(&mut parts, 1, 16, &mut meshes, None);
+        // The legs have no middle level, so they stay whole: merged by level,
+        // they would vanish at the distance that shows the middle one.
+        assert!(parts[1].pieces.iter().all(|p| p.mesh.is_some()));
+        assert!(parts[0].pieces.iter().all(|p| p.mesh.is_some()));
+        assert!(parts[2].pieces.iter().all(|p| p.mesh.is_none()));
     }
 
     #[test]
