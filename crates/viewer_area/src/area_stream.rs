@@ -3648,6 +3648,37 @@ fn eval_spawner_visibility_at_spawn(
     swtor_story::phases::resolve_visibility(&input, &ps.0, cached_phase_rules()).visible
 }
 
+fn partition_merge_candidates<T, F: Fn(&T) -> AssetId<Mesh>>(
+    group: Vec<T>,
+    max_repeats: usize,
+    mesh_id: F,
+) -> (Vec<T>, Vec<T>) {
+    let mut counts: std::collections::HashMap<AssetId<Mesh>, usize> =
+        std::collections::HashMap::new();
+    for item in &group {
+        *counts.entry(mesh_id(item)).or_default() += 1;
+    }
+    let mut to_merge = Vec::new();
+    let mut to_keep_instanced = Vec::new();
+    for item in group {
+        if counts.get(&mesh_id(&item)).copied().unwrap_or(0) > max_repeats {
+            to_keep_instanced.push(item);
+        } else {
+            to_merge.push(item);
+        }
+    }
+    (to_merge, to_keep_instanced)
+}
+
+fn merge_bucket_lod_range(lod_bucket: u8) -> Option<bevy::camera::visibility::VisibilityRange> {
+    match lod_bucket {
+        0 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0)),
+        1 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 110.0)),
+        2 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 160.0)),
+        _ => None,
+    }
+}
+
 pub fn show_area(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -5044,26 +5075,41 @@ pub fn show_area(
                 }
             }
             for (key, group) in merge_batches {
-                if group.len() >= 2 && group.iter().all(|c| c.cpu.is_some()) {
-                    let parts_ref: Vec<(&Mesh, Mat4)> = group
+                const MAX_MERGED_MESH_REPEATS: usize = 3;
+                let (to_merge, mut unmerged) =
+                    partition_merge_candidates(group, MAX_MERGED_MESH_REPEATS, |c| c.handle.id());
+                if to_merge.len() >= 2 && to_merge.iter().all(|c| c.cpu.is_some()) {
+                    let mut min_b = [f32::INFINITY; 3];
+                    let mut max_b = [f32::NEG_INFINITY; 3];
+                    for c in &to_merge {
+                        for k in 0..3 {
+                            min_b[k] = min_b[k].min(c.bounds.min[k]);
+                            max_b[k] = max_b[k].max(c.bounds.max[k]);
+                        }
+                    }
+                    let batch_center = Vec3::new(
+                        (min_b[0] + max_b[0]) * 0.5,
+                        (min_b[1] + max_b[1]) * 0.5,
+                        (min_b[2] + max_b[2]) * 0.5,
+                    );
+                    let inv_center = Mat4::from_translation(-batch_center);
+                    let parts_ref: Vec<(&Mesh, Mat4)> = to_merge
                         .iter()
                         .filter_map(|c| {
                             c.cpu
                                 .as_deref()
-                                .map(|m| (m, c.transform.to_matrix()))
+                                .map(|m| (m, inv_center * c.transform.to_matrix()))
                         })
                         .collect();
                     let merged_meshes = viewer::model::merge_static_meshes(&parts_ref);
-                    let room_ramp = group[0].room_ramp.clone();
-                    // Merged batches use Transform::IDENTITY (baked world-space
-                    // vertices), so omit VisibilityRange (which measures distance
-                    // to GlobalTransform::translation (0,0,0)); PropChunks +
-                    // PropBudget already cull them by Box3::distance_sq.
+                    let room_ramp = to_merge[0].room_ramp.clone();
+                    let batch_lod_range = merge_bucket_lod_range(key.lod_bucket);
+                    let batch_transform = Transform::from_translation(batch_center);
                     for merged in merged_meshes {
                         let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&merged);
-                        let bounds = aabb.map_or(group[0].bounds, |a| {
-                            let min = a.min();
-                            let max = a.max();
+                        let bounds = aabb.map_or(to_merge[0].bounds, |a| {
+                            let min = Vec3::from(a.min()) + batch_center;
+                            let max = Vec3::from(a.max()) + batch_center;
                             Box3::new([min.x, min.y, min.z], [max.x, max.y, max.z])
                         });
                         let handle = meshes.add(merged);
@@ -5071,12 +5117,12 @@ pub fn show_area(
                             prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
                                 mesh: handle,
                                 aabb,
-                                transform: Transform::IDENTITY,
+                                transform: batch_transform,
                                 bounds,
                                 occluder: None,
                                 material_name: key.material.clone(),
                                 no_shadow_caster: key.no_shadow_caster,
-                                lod_range: None,
+                                lod_range: batch_lod_range.clone(),
                                 lod_levels: None,
                                 room_ramp: room_ramp.clone(),
                                 room: key.room.clone(),
@@ -5097,7 +5143,7 @@ pub fn show_area(
                             let mut spawned = commands.spawn((
                                 Mesh3d(handle),
                                 MeshMaterial3d(material),
-                                Transform::IDENTITY,
+                                batch_transform,
                                 Visibility::Hidden,
                                 AreaProp {
                                     bounds,
@@ -5109,6 +5155,9 @@ pub fn show_area(
                             ));
                             if let Some(aabb) = aabb {
                                 spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                            }
+                            if let Some(range) = &batch_lod_range {
+                                spawned.insert(range.clone());
                             }
                             if let Some(layer) = key.env_blend {
                                 spawned.insert(viewer::uber::EnvBlendLayer(layer));
@@ -5125,65 +5174,63 @@ pub fn show_area(
                         }
                     }
                 } else {
-                    for c in group {
-                        if use_prop_chunks {
-                            prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
-                                mesh: c.handle,
-                                aabb: c.aabb,
-                                transform: c.transform,
+                    unmerged.extend(to_merge);
+                }
+                for c in unmerged {
+                    if use_prop_chunks {
+                        prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
+                            mesh: c.handle,
+                            aabb: c.aabb,
+                            transform: c.transform,
+                            bounds: c.bounds,
+                            occluder: None,
+                            material_name: key.material.clone(),
+                            no_shadow_caster: key.no_shadow_caster,
+                            lod_range: c.lod_range,
+                            lod_levels: None,
+                            room_ramp: c.room_ramp,
+                            room: key.room.clone(),
+                            env_blend: key.env_blend,
+                        });
+                        total_streamed_props += 1;
+                    } else {
+                        let material = if defer_materials {
+                            grey.clone()
+                        } else {
+                            key.material
+                                .as_deref()
+                                .and_then(|name| {
+                                    library.named(&install, name, &mut materials, &mut images)
+                                })
+                                .unwrap_or_else(|| grey.clone())
+                        };
+                        let mut spawned = commands.spawn((
+                            Mesh3d(c.handle),
+                            MeshMaterial3d(material),
+                            c.transform,
+                            Visibility::Hidden,
+                            AreaProp {
                                 bounds: c.bounds,
                                 occluder: None,
-                                material_name: key.material.clone(),
-                                no_shadow_caster: key.no_shadow_caster,
-                                lod_range: c.lod_range,
-                                lod_levels: None,
-                                room_ramp: c.room_ramp,
-                                room: key.room.clone(),
-                                env_blend: key.env_blend,
-                            });
-                            total_streamed_props += 1;
-                        } else {
-                            let material = if defer_materials {
-                                grey.clone()
-                            } else {
-                                key.material
-                                    .as_deref()
-                                    .and_then(|name| {
-                                        library.named(&install, name, &mut materials, &mut images)
-                                    })
-                                    .unwrap_or_else(|| grey.clone())
-                            };
-                            let mut spawned = commands.spawn((
-                                Mesh3d(c.handle),
-                                MeshMaterial3d(material),
-                                c.transform,
-                                Visibility::Hidden,
-                                AreaProp {
-                                    bounds: c.bounds,
-                                    occluder: None,
-                                },
-                                PropRoom(key.room.clone()),
-                                bevy::camera::visibility::RenderLayers::layer(0),
-                                viewer::uber::RoomLighting(c.room_ramp),
-                            ));
-                            if let Some(aabb) = c.aabb {
-                                spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
-                            }
-                            if let Some(layer) = key.env_blend {
-                                spawned.insert(viewer::uber::EnvBlendLayer(layer));
-                            }
-                            if let Some(range) = c.lod_range {
-                                spawned.insert(range);
-                            }
-                            if key.no_shadow_caster {
-                                spawned.insert(bevy::light::NotShadowCaster);
-                            }
-                            if defer_materials && let Some(name) = &key.material {
-                                spawned.insert((
-                                    Reveal(name.clone()),
-                                    viewer::uber::PendingReveal,
-                                ));
-                            }
+                            },
+                            PropRoom(key.room.clone()),
+                            bevy::camera::visibility::RenderLayers::layer(0),
+                            viewer::uber::RoomLighting(c.room_ramp),
+                        ));
+                        if let Some(aabb) = c.aabb {
+                            spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                        }
+                        if let Some(layer) = key.env_blend {
+                            spawned.insert(viewer::uber::EnvBlendLayer(layer));
+                        }
+                        if let Some(range) = c.lod_range {
+                            spawned.insert(range);
+                        }
+                        if key.no_shadow_caster {
+                            spawned.insert(bevy::light::NotShadowCaster);
+                        }
+                        if defer_materials && let Some(name) = &key.material {
+                            spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                         }
                     }
                 }
@@ -6842,33 +6889,36 @@ const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
 const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
 const MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
 
+#[allow(clippy::too_many_arguments)]
 fn apply_prop_shadow_distance_transition(
     commands: &mut Commands,
-    cache: &mut PropOcclusionCache,
+    entities: &[Entity],
+    shadow_dist_suppressed: &mut [bool],
+    has_pending_shadow_transitions: &mut bool,
     idx: usize,
     prop_dist_sq: f32,
     shadow_out_sq: f32,
     shadow_in_sq: f32,
     shadow_transitions_left: &mut usize,
 ) {
-    let needs_suppress = !cache.shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq;
-    let needs_restore = cache.shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq;
+    let needs_suppress = !shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq;
+    let needs_restore = shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq;
     if !needs_suppress && !needs_restore {
         return;
     }
     if *shadow_transitions_left == 0 {
-        cache.has_pending_shadow_transitions = true;
+        *has_pending_shadow_transitions = true;
         return;
     }
     *shadow_transitions_left -= 1;
-    let entity = cache.entities[idx];
+    let entity = entities[idx];
     if needs_suppress {
-        cache.shadow_dist_suppressed[idx] = true;
+        shadow_dist_suppressed[idx] = true;
         commands
             .entity(entity)
             .insert((bevy::light::NotShadowCaster, ShadowDistanceSuppressed));
     } else {
-        cache.shadow_dist_suppressed[idx] = false;
+        shadow_dist_suppressed[idx] = false;
         commands
             .entity(entity)
             .remove::<(bevy::light::NotShadowCaster, ShadowDistanceSuppressed)>();
@@ -7081,7 +7131,9 @@ pub fn occlude(
                         let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
                         apply_prop_shadow_distance_transition(
                             &mut commands,
-                            &mut *cache,
+                            &cache.entities,
+                            &mut cache.shadow_dist_suppressed,
+                            &mut cache.has_pending_shadow_transitions,
                             idx,
                             prop_dist_sq,
                             shadow_out_sq,
@@ -7344,7 +7396,9 @@ pub fn occlude(
             if has_dir_shadows && cache.is_shadow_caster[idx] {
                 apply_prop_shadow_distance_transition(
                     &mut commands,
-                    &mut *cache,
+                    &cache.entities,
+                    &mut cache.shadow_dist_suppressed,
+                    &mut cache.has_pending_shadow_transitions,
                     idx,
                     prop_dist_sq,
                     shadow_out_sq,
@@ -7968,6 +8022,13 @@ pub fn update_terrain_lod(
     }
 }
 
+#[derive(Default)]
+pub struct StagedLookAssets {
+    pub libraries: Vec<swtor_world::materials::Library>,
+    pub images: Vec<((usize, bool), Image)>,
+    pub skins: Vec<viewer::materials::PreparedSkin>,
+}
+
 /// Streams deferred creature spawners into the scene as the player approaches
 /// them, dressing at most a small budget per frame so large hubs and planets
 /// stay smooth while walking.
@@ -7991,6 +8052,7 @@ pub fn stream_area_npcs(
         Option<ResMut<openhero_state::QuestIndex>>,
         Option<Res<AreaPlay>>,
     ),
+    mut staged_assets: Local<std::collections::HashMap<String, StagedLookAssets>>,
 ) {
     let _slow = SlowSystem::new("stream_area_npcs");
     let Some(pending) = pending.as_deref_mut() else {
@@ -8063,11 +8125,14 @@ pub fn stream_area_npcs(
         .iter_mut()
         .filter_map(|(name, task)| {
             bevy::tasks::block_on(bevy::tasks::poll_once(task)).map(|made| {
-                look_library.absorb_with_images(
-                    made.libraries.into_iter().map(|(lib, _)| lib).collect(),
-                    made.images,
+                staged_assets.insert(
+                    name.clone(),
+                    StagedLookAssets {
+                        libraries: made.libraries.into_iter().map(|(lib, _)| lib).collect(),
+                        images: made.images,
+                        skins: made.skins,
+                    },
                 );
-                look_library.add_prepared(made.skins);
                 if let Some((body, set, names)) = made.body {
                     if clip_names.is_none() {
                         *clip_names = Some((*names).clone());
@@ -8247,6 +8312,10 @@ pub fn stream_area_npcs(
             .remove(&key)
             .flatten()
             .filter(|p| early.is_some_and(|l| p.body_type == l.outfit.body_type));
+        if let Some(staged) = staged_assets.remove(&key) {
+            look_library.absorb_with_images(staged.libraries, staged.images);
+            look_library.add_prepared(staged.skins);
+        }
         let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
         let allow_dedup = spawner_allows_look_dedup(spawner, &game, missions_ref);
         let outcome = if *looks_enabled {
@@ -8372,12 +8441,9 @@ pub fn stream_area_npcs(
         arrival.remove(&gone.name);
         read.remove(&key);
         prepared.remove(&key);
+        staged_assets.remove(&key);
     }
-    if dressed_any
-        && reading.is_empty()
-        && read.is_empty()
-        && look_library.holds_decoded()
-    {
+    if dressed_any && look_library.holds_decoded() {
         let bytes = look_library.release_decoded();
         bevy::log::debug!(
             "perf: released {:.0} MB of NPC look textures from system memory after dressing NPC",
@@ -12127,6 +12193,194 @@ mod m4_tests {
 
         assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 2);
         assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h2.id());
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn partition_merge_candidates_keeps_repeated_meshes_instanced_and_restores_bucket_ranges() {
+        let mut meshes = Assets::<Mesh>::default();
+        let repeated = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+        let rare_a = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+        let rare_b = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+
+        let mut group = vec![rare_a.clone(), rare_b.clone()];
+        for _ in 0..5 {
+            group.push(repeated.clone());
+        }
+        let (to_merge, to_keep_instanced) =
+            super::partition_merge_candidates(group, 3, |h| h.id());
+        assert_eq!(to_merge.len(), 2);
+        assert_eq!(to_keep_instanced.len(), 5);
+        assert!(to_keep_instanced.iter().all(|h| h.id() == repeated.id()));
+
+        let r0 = super::merge_bucket_lod_range(0).expect("small clutter range");
+        assert_eq!(r0.end_margin.end, 60.0);
+        let r1 = super::merge_bucket_lod_range(1).expect("medium clutter range");
+        assert_eq!(r1.end_margin.end, 110.0);
+        let r2 = super::merge_bucket_lod_range(2).expect("large clutter range");
+        assert_eq!(r2.end_margin.end, 160.0);
+        assert!(super::merge_bucket_lod_range(3).is_none());
+    }
+
+    #[test]
+    fn live_path_occlude_and_drain_pending_prop_materials_stream_and_rebind_mips() {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+        let (tmp, install) = make_temp_install("live-mip-stream-rebind");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<viewer::uber::UberMaterial>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            });
+
+        let make_gpu_only_img = |h: u32| {
+            Image::new(
+                Extent3d {
+                    width: 4,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                vec![0u8; 4 * h as usize * 4],
+                TextureFormat::Rgba8Unorm,
+                bevy::asset::RenderAssetUsages::RENDER_WORLD,
+            )
+        };
+        let (img_near, img_far, mat_far) = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let img_near = images.add(make_gpu_only_img(200));
+            let img_far = images.add(make_gpu_only_img(200));
+            let mut std_mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let _mat_near = std_mats.add(StandardMaterial {
+                base_color_texture: Some(img_near.clone()),
+                ..default()
+            });
+            let mat_far = std_mats.add(StandardMaterial {
+                base_color_texture: Some(img_far.clone()),
+                ..default()
+            });
+            (img_near, img_far, mat_far)
+        };
+
+        let mut tracker = crate::uploads::TextureVramTracker::with_budget_bytes(1024);
+        let mut ms = crate::uploads::MipStreamState::default();
+        ms.register_resident_with_tail(
+            img_near.id(),
+            "near_d.dds".into(),
+            false,
+            Some(512),
+            4 * 200 * 4,
+            make_gpu_only_img(16),
+            &mut tracker,
+        );
+        ms.register_resident_with_tail(
+            img_far.id(),
+            "far_d.dds".into(),
+            false,
+            Some(512),
+            4 * 200 * 4,
+            make_gpu_only_img(16),
+            &mut tracker,
+        );
+
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let prop_near = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -11.0], [1.0, 2.0, -9.0]),
+                    occluder: None,
+                },
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+        let prop_far = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -91.0], [1.0, 2.0, -89.0]),
+                    occluder: None,
+                },
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+        ms.link_entity_image(prop_near, img_near.id());
+        ms.link_entity_image(prop_far, img_far.id());
+
+        app.insert_resource(tracker);
+        app.insert_resource(ms);
+        app.add_systems(
+            Update,
+            (
+                occlude,
+                drain_pending_prop_materials.run_if(has_pending_prop_materials),
+            )
+                .chain(),
+        );
+
+        app.update();
+
+        let ms_after = app.world().resource::<crate::uploads::MipStreamState>();
+        assert!(ms_after.entries[&img_near.id()].promoted);
+        assert!(
+            !ms_after.entries[&img_far.id()].promoted,
+            "far prop (> 75 m) must be demoted via live occlude + drain_pending_prop_materials"
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(img_far.id())
+                .unwrap()
+                .texture_descriptor
+                .size
+                .height,
+            16
+        );
+        let events = app
+            .world()
+            .resource::<Messages<AssetEvent<StandardMaterial>>>();
+        let mut cursor = events.get_cursor();
+        assert!(
+            cursor.read(events).any(|e| matches!(
+                e,
+                AssetEvent::Modified { id } if *id == mat_far.id()
+            )),
+            "mat_far must receive AssetEvent::Modified after demotion"
+        );
 
         let _ = std::fs::remove_dir_all(tmp);
     }
