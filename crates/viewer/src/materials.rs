@@ -1958,7 +1958,7 @@ pub fn prepare_skin(
             build_image_with_usages(
                 &d,
                 true,
-                MipPolicy::LinearData,
+                MipPolicy::CharacterGloss,
                 RenderAssetUsages::RENDER_WORLD,
             )
         });
@@ -2022,7 +2022,10 @@ enum MipPolicy {
     WorldColor,
     /// Character diffuse texture: no cutout alpha coverage boost.
     CharacterColor,
-    /// Non-color linear data (gloss, roughness, masks): plain box mips.
+    /// Character gloss map (`_s.dds`): BC3-compressed linear data.
+    CharacterGloss,
+    /// Non-color packed linear data (rotation maps, roughness/metallic, masks):
+    /// plain box mips kept uncompressed `Rgba8Unorm` to avoid RGB565 bleed.
     LinearData,
     /// Tangent-space RGB normal map: renormalizes each CPU mip level.
     Normal,
@@ -2032,7 +2035,7 @@ impl MipPolicy {
     fn max_anisotropy(self) -> u16 {
         match self {
             Self::WorldColor | Self::CharacterColor => 16,
-            Self::LinearData | Self::Normal => 8,
+            Self::CharacterGloss | Self::LinearData | Self::Normal => 8,
         }
     }
 }
@@ -2324,7 +2327,7 @@ fn build_image_with_usages(
                 let keep = crate::mips::is_cutout(&decoded.rgba);
                 crate::mips::chain(decoded.width, decoded.height, &decoded.rgba, keep)
             }
-            MipPolicy::CharacterColor | MipPolicy::LinearData => {
+            MipPolicy::CharacterColor | MipPolicy::CharacterGloss | MipPolicy::LinearData => {
                 crate::mips::chain(decoded.width, decoded.height, &decoded.rgba, false)
             }
         }
@@ -2339,14 +2342,14 @@ fn build_image_with_usages(
             encode_rgba_mips_to_bc5(decoded.width, decoded.height, levels, &rgba_data),
             TextureFormat::Bc5RgUnorm,
         )
-    } else if matches!(policy, MipPolicy::CharacterColor | MipPolicy::LinearData)
+    } else if matches!(policy, MipPolicy::CharacterColor | MipPolicy::CharacterGloss)
         && decoded.width >= 4
         && decoded.height >= 4
         && decoded.width.is_multiple_of(4)
         && decoded.height.is_multiple_of(4)
     {
         let has_alpha =
-            policy == MipPolicy::LinearData || rgba_data.chunks_exact(4).any(|px| px[3] < 255);
+            policy == MipPolicy::CharacterGloss || rgba_data.chunks_exact(4).any(|px| px[3] < 255);
         if has_alpha {
             (
                 crate::atlas_char::baker::encode_rgba_mips_to_bc3(
@@ -2433,13 +2436,21 @@ mod tests {
         let img_bc3 = build_image_with_usages(
             &opaque,
             true,
-            MipPolicy::LinearData,
+            MipPolicy::CharacterGloss,
             RenderAssetUsages::RENDER_WORLD,
         );
         assert_eq!(
             img_bc3.texture_descriptor.format,
             TextureFormat::Bc3RgbaUnorm
         );
+
+        let img_linear = build_image_with_usages(
+            &opaque,
+            true,
+            MipPolicy::LinearData,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        assert_eq!(img_linear.texture_descriptor.format, TextureFormat::Rgba8Unorm);
     }
 
     #[test]

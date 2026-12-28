@@ -83,7 +83,7 @@ pub fn bake_character_atlas_sync(
     slots: &[AtlasSlotInput],
     srgb_diffuse: bool,
 ) -> BakedCharacterAtlas {
-    let side = atlas_side.max(4);
+    let side = atlas_side.max(4).div_ceil(4) * 4;
     let px_count = (side * side) as usize;
     let mut diff_buf = vec![0u8; px_count * 4];
     let mut rot_buf = vec![128u8; px_count * 4];
@@ -138,7 +138,20 @@ pub fn bake_character_atlas_sync(
     let (gloss_chain, gloss_mips) = crate::mips::chain(side, side, &gloss_buf, false);
 
     let diffuse = compressed_char_image(side, side, diff_mips, &diff_chain, false, srgb_diffuse);
-    let rotation = compressed_char_image(side, side, rot_mips, &rot_chain, true, false);
+    // Keep packed rotation atlas (`1 - opacity`, `ny`, `region_tag`, `nx`)
+    // uncompressed `Rgba8Unorm` so unrelated channels do not bleed in RGB565.
+    let rotation = crate::mips::image(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rot_chain,
+        TextureFormat::Rgba8Unorm,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        rot_mips.max(1),
+    );
     let gloss = compressed_char_image(side, side, gloss_mips, &gloss_chain, true, false);
 
     BakedCharacterAtlas {
@@ -461,7 +474,7 @@ mod tests {
         );
         assert_eq!(
             baked.rotation.texture_descriptor.format,
-            TextureFormat::Bc3RgbaUnorm
+            TextureFormat::Rgba8Unorm
         );
         assert_eq!(
             baked.gloss.texture_descriptor.format,
