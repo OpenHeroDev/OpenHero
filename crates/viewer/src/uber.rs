@@ -1019,6 +1019,10 @@ impl MaterialExtension for UberMaterialExt {
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/uber.wgsl".into()
     }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
+    }
 }
 
 #[derive(Resource, Default)]
@@ -1085,6 +1089,7 @@ impl Plugin for UberPlugin {
             Shader::from_wgsl
         );
         embedded_asset!(app, "uber.wgsl");
+        embedded_asset!(app, "swtor_prepass.wgsl");
 
         let (ramp_handle, cloud_texture, cloud_mask_texture, gobo_atlas, falloff_ramp_atlas) = {
             let mut images = app.world_mut().resource_mut::<Assets<Image>>();

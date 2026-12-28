@@ -81,6 +81,10 @@ impl MaterialExtension for TerrainSplatExt {
         "embedded://viewer/terrain_splat.wgsl".into()
     }
 
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
+    }
+
     fn enable_shadows() -> bool {
         false
     }

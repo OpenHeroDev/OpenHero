@@ -108,6 +108,7 @@ impl MaterialExtension for HairMaterialExt {
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
             fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+            fragment.shader_defs.push("SWTOR_DISSOLVE_HAIR".into());
         }
         Ok(())
     }
@@ -118,6 +119,10 @@ impl MaterialExtension for HairMaterialExt {
 
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/hair.wgsl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
     }
 }
 

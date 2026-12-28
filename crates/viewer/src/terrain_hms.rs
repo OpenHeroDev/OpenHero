@@ -96,6 +96,10 @@ impl MaterialExtension for HmsTerrainExt {
         "embedded://viewer/terrain_hms.wgsl".into()
     }
 
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
+    }
+
     fn enable_shadows() -> bool {
         false
     }

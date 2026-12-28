@@ -60,6 +60,10 @@ impl MaterialExtension for IceMaterialExt {
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/ice.wgsl".into()
     }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
+    }
 }
 
 #[derive(Component, Clone, Copy, Default)]

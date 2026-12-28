@@ -64,6 +64,10 @@ impl MaterialExtension for GlassMaterialExt {
         "embedded://viewer/glass.wgsl".into()
     }
 
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
+    }
+
     fn enable_prepass() -> bool {
         false
     }

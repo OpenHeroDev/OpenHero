@@ -104,6 +104,7 @@ impl MaterialExtension for EyeMaterialExt {
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
             fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+            fragment.shader_defs.push("SWTOR_DISSOLVE_EYE".into());
         }
         Ok(())
     }
@@ -114,6 +115,10 @@ impl MaterialExtension for EyeMaterialExt {
 
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/eye.wgsl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
     }
 }
 

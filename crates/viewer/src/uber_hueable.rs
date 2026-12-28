@@ -108,6 +108,7 @@ impl MaterialExtension for UberHueableMaterialExt {
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
             fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+            fragment.shader_defs.push("SWTOR_DISSOLVE_UBER_HUEABLE".into());
         }
         Ok(())
     }
@@ -118,6 +119,10 @@ impl MaterialExtension for UberHueableMaterialExt {
 
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/uber_hueable.wgsl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
     }
 }
 

@@ -109,6 +109,7 @@ impl MaterialExtension for GarmentScrollingMaterialExt {
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
             fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+            fragment.shader_defs.push("SWTOR_DISSOLVE_GARMENT_SCROLLING".into());
         }
         Ok(())
     }
@@ -119,6 +120,10 @@ impl MaterialExtension for GarmentScrollingMaterialExt {
 
     fn deferred_fragment_shader() -> ShaderRef {
         "embedded://viewer/garment_scrolling.wgsl".into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
+        "embedded://viewer/swtor_prepass.wgsl".into()
     }
 }
 
