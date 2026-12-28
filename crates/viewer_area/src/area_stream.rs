@@ -2115,7 +2115,6 @@ pub fn terrain_splat_material(
     base: &StandardMaterial,
     room_handle: viewer::uber::SwtorRoomHandle,
     global_ramp: &viewer::uber::SwtorRampTexture,
-    clipmap: &viewer::terrain_splat::clipmap::TerrainClipMap,
 ) -> Option<viewer::terrain_splat::TerrainSplatMaterial> {
     use viewer::terrain_splat::{MAX_SLOTS, TerrainSplatExt, TerrainSplatUniform};
     let f = tile.tile.field.as_ref()?;
@@ -2151,10 +2150,6 @@ pub fn terrain_splat_material(
             cloud_mask_texture: room_handle.cloud_mask_texture,
             gloss_layers: layers.gloss_array.clone(),
             normal_layers: layers.normal_array.clone(),
-            clip_diffuse: clipmap.clip_diffuse.clone(),
-            clip_normal: clipmap.clip_normal.clone(),
-            clip_gloss: clipmap.clip_gloss.clone(),
-            clip_params: clipmap.clip_params.clone(),
             local_lights: global_ramp.local_lights.clone(),
             gobo_atlas_texture: global_ramp.gobo_atlas.clone(),
             falloff_ramp_texture: global_ramp.falloff_ramp_atlas.clone(),
@@ -5436,7 +5431,6 @@ fn spawn_area_ground(
     splats: &mut Assets<viewer::terrain_splat::TerrainSplatMaterial>,
     room_ramps: &viewer::uber::SwtorRoomRamps,
     global_ramp: &viewer::uber::SwtorRampTexture,
-    clipmap: &viewer::terrain_splat::clipmap::TerrainClipMap,
     parsed_area: Option<&ParsedAreaCache>,
 ) {
     let GroundWork {
@@ -5526,7 +5520,6 @@ fn spawn_area_ground(
                     &splat_base,
                     tile_ramp.clone(),
                     global_ramp,
-                    clipmap,
                 )
             });
             let mut entity = commands.spawn(Mesh3d(fine.clone()));
@@ -5653,13 +5646,12 @@ pub fn show_area_people(
     ),
     mut staged: ResMut<crate::uploads::StagedUploads>,
     drawn: Res<viewer::drawn::DrawnFrames>,
-    (ground, mut splats, parsed_area, room_ramps, global_ramp, clipmap): (
+    (ground, mut splats, parsed_area, room_ramps, global_ramp): (
         Option<ResMut<AreaGround>>,
         ResMut<Assets<viewer::terrain_splat::TerrainSplatMaterial>>,
         Option<Res<ParsedAreaCache>>,
         Res<viewer::uber::SwtorRoomRamps>,
         Res<viewer::uber::SwtorRampTexture>,
-        Res<viewer::terrain_splat::clipmap::TerrainClipMap>,
     ),
     (phase_state, mut quest_index, area_play): (
         Option<Res<openhero_state::phases::PhaseState>>,
@@ -5686,7 +5678,6 @@ pub fn show_area_people(
             &mut splats,
             &room_ramps,
             &global_ramp,
-            &clipmap,
             parsed_area.as_deref(),
         );
         crate::uploads::stage_new(before, &mut meshes, &mut images, &mut staged);

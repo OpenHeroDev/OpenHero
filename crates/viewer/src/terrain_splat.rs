@@ -16,9 +16,6 @@ use bevy::shader::ShaderRef;
 
 use crate::bindless::Bindless;
 
-#[path = "terrain_clipmap.rs"]
-pub mod clipmap;
-
 /// A `StandardMaterial` whose albedo comes from the tile's terrain layers.
 pub type TerrainSplatMaterial = ExtendedMaterial<StandardMaterial, Bindless<TerrainSplatExt>>;
 
@@ -61,21 +58,6 @@ pub struct TerrainSplatExt {
     #[texture(109, dimension = "2d_array")]
     #[sampler(110)]
     pub normal_layers: Handle<Image>,
-    /// Toroidal GPU ClipMap diffuse rings (4 layers).
-    #[texture(111, dimension = "2d_array")]
-    #[sampler(112)]
-    pub clip_diffuse: Handle<Image>,
-    /// Toroidal GPU ClipMap normal rings (4 layers).
-    #[texture(113, dimension = "2d_array")]
-    #[sampler(114)]
-    pub clip_normal: Handle<Image>,
-    /// Toroidal GPU ClipMap gloss rings (4 layers).
-    #[texture(115, dimension = "2d_array")]
-    #[sampler(116)]
-    pub clip_gloss: Handle<Image>,
-    /// ClipMap camera center, enabled flag, and ring extents (`2 x 1` `Rgba32Float`).
-    #[texture(117, filterable = false)]
-    pub clip_params: Handle<Image>,
     /// The room's lighting numbers, for the scrolling light mask.
     #[texture(120, filterable = false)]
     pub lighting: Handle<Image>,
@@ -122,10 +104,7 @@ pub struct TerrainSplatPlugin;
 impl Plugin for TerrainSplatPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "terrain_splat.wgsl");
-        app.add_plugins((
-            MaterialPlugin::<TerrainSplatMaterial>::default(),
-            clipmap::TerrainClipMapPlugin,
-        ));
+        app.add_plugins(MaterialPlugin::<TerrainSplatMaterial>::default());
     }
 }
 
