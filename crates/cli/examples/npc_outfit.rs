@@ -3,12 +3,22 @@
 //! garment code treats it as an anchor.
 //!
 //! cargo run --release -p cli --example npc_outfit -- <npc. or npp. name>
+//! cargo run --release -p cli --example npc_outfit -- --survey [npc_limit]
 
 fn main() {
-    let name = std::env::args().nth(1).expect("usage: npc_outfit <name>");
+    let arg = std::env::args().nth(1).expect("usage: npc_outfit <name> | --survey [npc_limit]");
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+    if arg == "--survey" {
+        let npc_limit = std::env::args()
+            .nth(2)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(250);
+        run_survey(&install, &catalog, npc_limit);
+        return;
+    }
+    let name = arg;
     let outfit =
         swtor_world::appearance::outfit_for_record(&install, &catalog, &name).expect("outfit");
     println!(
@@ -116,4 +126,99 @@ fn is_anchor(model: &fmt_swtor::gr2::Model) -> bool {
             let name = mesh.name.to_ascii_lowercase();
             name.contains("_invisible_") && name.ends_with("_archetype")
         })
+}
+
+fn first_model_id(install: &tor_vfs::Install, slot: &str) -> Option<u32> {
+    swtor_world::appearance::slot_index(install, slot)?
+        .entries
+        .first()
+        .map(|e| e.model)
+}
+
+fn summarize_outfit(outfit: &swtor_world::appearance::Outfit) -> String {
+    let mut parts: Vec<String> = outfit
+        .parts
+        .iter()
+        .map(|p| {
+            let mesh = p.mesh.rsplit('/').next().unwrap_or(&p.mesh);
+            format!("{}:{}({}a)", p.slot, mesh, p.attachments.len())
+        })
+        .collect();
+    parts.sort();
+    parts.join(",")
+}
+
+fn run_survey(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    npc_limit: usize,
+) {
+    let (cat, _) = swtor_world::creator::Catalog::read(install);
+    let mut creator = swtor_world::creator::Creator::new(cat, vec![]);
+    let base_slots: Vec<fmt_swtor::appearance::Slot> = ["face", "hair", "chest", "leg", "hand", "boot"]
+        .into_iter()
+        .filter_map(|slot| {
+            first_model_id(install, slot).map(|model| fmt_swtor::appearance::Slot {
+                slot: slot.to_string(),
+                model,
+                material: None,
+                attachments: vec![],
+                hues: vec![],
+            })
+        })
+        .collect();
+
+    let mut creator_count = 0usize;
+    for (sp_idx, sp) in swtor_world::creator::SPECIES.iter().enumerate() {
+        creator.set_species(sp_idx);
+        for (bt_idx, bt) in swtor_world::creator::BODY_TYPES.iter().enumerate() {
+            creator.set_body(bt_idx);
+            let head_count = creator.part_count(swtor_world::creator::Part::Head);
+            for h_idx in 0..head_count {
+                creator.set_pick(swtor_world::creator::Part::Head, h_idx);
+                let head_name = creator
+                    .chosen(swtor_world::creator::Part::Head)
+                    .map(|a| a.name.as_str())
+                    .unwrap_or("none");
+                let rec = creator.record();
+                let mut slots = rec.slots;
+                for base in &base_slots {
+                    if !slots.iter().any(|s| s.slot.eq_ignore_ascii_case(&base.slot)) {
+                        slots.push(base.clone());
+                    }
+                }
+                let app = fmt_swtor::appearance::Appearance {
+                    body_type: rec.body.unwrap_or_else(|| bt.code.to_string()),
+                    slots,
+                };
+                let outfit = swtor_world::appearance::outfit_for_appearance(install, &app);
+                println!(
+                    "CREATOR|{}|{}|{}|{}",
+                    sp.label,
+                    bt.code,
+                    head_name,
+                    summarize_outfit(&outfit)
+                );
+                creator_count += 1;
+            }
+        }
+    }
+
+    let mut npc_names = catalog.names_starting_with("npc.");
+    npc_names.sort();
+    let mut npc_count = 0usize;
+    for name in npc_names {
+        if npc_count >= npc_limit {
+            break;
+        }
+        let Ok(outfit) = swtor_world::appearance::outfit_for_record(install, catalog, &name) else {
+            continue;
+        };
+        if outfit.parts.is_empty() {
+            continue;
+        }
+        println!("NPC|{}|{}", name, summarize_outfit(&outfit));
+        npc_count += 1;
+    }
+    println!("SUMMARY|creator_heads={creator_count}|npcs={npc_count}");
 }

@@ -259,14 +259,19 @@ impl TestRules {
         let eval = self.evaluate(&worn, None);
         let hidden = |file: &str| {
             let words = file_words(file);
-            let (Some(slot), Some(last)) = (words.first(), words.last()) else {
+            let (Some(raw_slot), Some(last)) = (words.first(), words.last()) else {
                 return false;
+            };
+            let slot = if raw_slot == "facialhair" {
+                "facehair"
+            } else {
+                raw_slot.as_str()
             };
             if words.starts_with(&["face".to_string(), "forceshow".to_string()]) {
                 return false;
             }
             self.rules.iter().any(|rule| {
-                rule.slot == *slot
+                rule.slot == slot
                     && rule.archetype.as_ref().is_none_or(|a| words.contains(a))
                     && rule
                         .attachment_name
@@ -869,6 +874,110 @@ mod tests {
         assert_eq!(
             left(worn(&[(head, &[]), (hair, &[]), (helmet, &[])])),
             [head, hair, helmet]
+        );
+    }
+
+    #[test]
+    fn alien_heads_only_hide_retail_rule_slots_and_closed_helmets_hide_lekku() {
+        let rules = parse_test_rules(
+            br#"<Rules>
+  <Rule Slot="hair" Tags="helmetclosed, rubberheadshandsfeet, rubberheadshands, rubberheads"/>
+  <Rule Slot="facehair" Tags="helmetclosed, rubberheadshandsfeet, rubberheadshands, rubberheads"/>
+  <Rule Slot="head" Tags="helmetclosed"/>
+  <Rule Slot="hand" Tags="rubberheadshandsfeet, rubberheadshands, rubberheadshandshair"/>
+  <Rule Slot="face" Tags="rubberheadshandsfeet, rubberheadshands, rubberheads, rubberheadshandshair"/>
+  <Rule Slot="boot" Tags="rubberheadshandsfeet"/>
+  <Group Name="rubberheads" Tags="nautolan"/>
+  <Group Name="rubberheadshands" Tags="duros"/>
+  <Group Name="rubberheadshandshair" Tags="bothan"/>
+  <Group Name="rubberheadshandsfeet" Tags="trandoshan"/>
+  <Group Name="helmetclosed" Tags="gehelmet170"/>
+</Rules>"#,
+        )
+        .unwrap();
+
+        let chest = "/art/dynamic/chest/model/chest_robe01_bmn.gr2";
+        let leg = "/art/dynamic/leg/model/leg_pants01_bmn.gr2";
+        let hand = "/art/dynamic/hand/model/hand_gloves01_bmn.gr2";
+        let boot = "/art/dynamic/boot/model/boot_boots01_bmn.gr2";
+        let face = "/art/dynamic/face/model/face_bmn_a01.gr2";
+        let hair = "/art/dynamic/hair/model/hair_human_bmn_a01.gr2";
+
+        let left = |mut outfit: Outfit| {
+            rules.hide_pieces(&mut outfit);
+            outfit
+                .parts
+                .into_iter()
+                .map(|p| p.mesh)
+                .collect::<Vec<_>>()
+        };
+
+        // Duros (rubberheadshands): hides hair, facehair, hand, face; keeps head, chest, leg, boot.
+        let duros_head = "/art/dynamic/head/model/head_duros_bmn_non_a01.gr2";
+        assert_eq!(
+            left(worn(&[
+                (duros_head, &[]),
+                (chest, &[]),
+                (leg, &[]),
+                (hand, &[]),
+                (boot, &[]),
+                (face, &[]),
+                (hair, &[]),
+            ])),
+            [duros_head, chest, leg, boot]
+        );
+
+        // Nautolan (rubberheads): hides hair, facehair, face; keeps head, chest, leg, hand, boot.
+        let nautolan_head = "/art/dynamic/head/model/head_nautolan_bmn_non_a01.gr2";
+        assert_eq!(
+            left(worn(&[
+                (nautolan_head, &[]),
+                (chest, &[]),
+                (leg, &[]),
+                (hand, &[]),
+                (boot, &[]),
+                (face, &[]),
+                (hair, &[]),
+            ])),
+            [nautolan_head, chest, leg, hand, boot]
+        );
+
+        // Trandoshan (rubberheadshandsfeet): hides hair, facehair, hand, face, boot; keeps head, chest, leg.
+        let trandoshan_head = "/art/dynamic/head/model/head_trandoshan_bmn_non_a01.gr2";
+        assert_eq!(
+            left(worn(&[
+                (trandoshan_head, &[]),
+                (chest, &[]),
+                (leg, &[]),
+                (hand, &[]),
+                (boot, &[]),
+                (face, &[]),
+                (hair, &[]),
+            ])),
+            [trandoshan_head, chest, leg]
+        );
+
+        // Bothan (rubberheadshandshair): hides hand, face; keeps head, hair, chest, leg, boot.
+        let bothan_head = "/art/dynamic/head/model/head_bothan_bmn_non_a01.gr2";
+        assert_eq!(
+            left(worn(&[
+                (bothan_head, &[]),
+                (chest, &[]),
+                (leg, &[]),
+                (hand, &[]),
+                (boot, &[]),
+                (face, &[]),
+                (hair, &[]),
+            ])),
+            [bothan_head, chest, leg, boot, hair]
+        );
+
+        // Closed helmet still hides hair and head (including Twi'lek lekku).
+        let twilek_head = "/art/dynamic/head/model/head_twilek_bfn_a01.gr2";
+        let helmet = "/art/dynamic/face/model/face_gehelmet170_bfn_archetype.gr2";
+        assert_eq!(
+            left(worn(&[(twilek_head, &[]), (hair, &[]), (helmet, &[]), (chest, &[])])),
+            [helmet, chest]
         );
     }
 

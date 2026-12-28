@@ -948,7 +948,6 @@ struct AppearanceXmlCache {
         tor_vfs::ContentKey,
         Option<std::sync::Arc<fmt_swtor::rules::DynamicCharacterSpec>>,
     >,
-    slot_tags: HashMap<tor_vfs::ContentKey, Option<std::sync::Arc<fmt_swtor::rules::SlotTagIndex>>>,
 }
 
 fn xml_cache() -> &'static std::sync::RwLock<AppearanceXmlCache> {
@@ -997,27 +996,6 @@ fn cached_hide_rules(
         .map(std::sync::Arc::new);
     if let Ok(mut guard) = xml_cache().write() {
         guard.hide_rules.insert(key, parsed.clone());
-    }
-    parsed
-}
-
-fn cached_slot_tags(
-    install: &tor_vfs::Install,
-    slot: &str,
-) -> Option<std::sync::Arc<fmt_swtor::rules::SlotTagIndex>> {
-    let path = appearance::index_path(slot);
-    let key = install.content_key(tor_vfs::hash::game_path_hash(&path))?;
-    if let Ok(guard) = xml_cache().read()
-        && let Some(cached) = guard.slot_tags.get(&key)
-    {
-        return cached.clone();
-    }
-    let parsed = install
-        .read(&path)
-        .and_then(Result::ok)
-        .map(|xml| std::sync::Arc::new(fmt_swtor::rules::SlotTagIndex::parse(&xml)));
-    if let Ok(mut guard) = xml_cache().write() {
-        guard.slot_tags.insert(key, parsed.clone());
     }
     parsed
 }
@@ -1074,70 +1052,12 @@ pub fn dynamic_character_spec(
     None
 }
 
-/// Applies `.dyc` dynamic character config context and `testrules.rul`
-/// slot-hides-slot / attachment-hiding rules to `outfit`.
+/// Applies `testrules.rul` slot-hides-slot and attachment-hiding rules to
+/// `outfit` using the worn `.gr2` filenames.
 pub fn apply_slot_hide_rules(install: &tor_vfs::Install, outfit: &mut Outfit) {
-    let dyc = dynamic_character_spec(install, &outfit.body_type);
-    let Some(rules) = cached_hide_rules(install) else {
-        return;
-    };
-    rules.hide_pieces(outfit);
-
-    // Also evaluate `<Tags>` and `<Attachment>` names from each slot's
-    // `index.xml` so items whose hide tags live in XML metadata (such as
-    // `helmetclosed`, `hoodup`, or species tags) hide `hair`, `facehair`,
-    // `head`, `ear`, or `lekku` reliably.
-    let mut tags: std::collections::HashSet<String> = outfit
-        .parts
-        .iter()
-        .flat_map(|part| std::iter::once(&part.mesh).chain(&part.attachments))
-        .flat_map(|file| fmt_swtor::rules::file_words(file))
-        .collect();
-    if let Some(dyc_spec) = &dyc {
-        if let Some(bt) = dyc_spec.body_type() {
-            tags.insert(bt.to_ascii_lowercase());
-        }
-        if let Some(gender) = dyc_spec.gender() {
-            tags.insert(gender.to_ascii_lowercase());
-        }
+    if let Some(rules) = cached_hide_rules(install) {
+        rules.hide_pieces(outfit);
     }
-    for part in &outfit.parts {
-        if let Some(tag_idx) = cached_slot_tags(install, &part.slot)
-            && let Some(entry) = tag_idx.by_model.get(&part.model)
-        {
-            for t in &entry.tags {
-                tags.insert(t.clone());
-            }
-            for (_, att_name) in &entry.attachments {
-                tags.insert(att_name.clone());
-            }
-        }
-    }
-    let eval = rules.evaluate(&tags, None);
-    if eval.hidden_slots.is_empty() && eval.hidden_attachments.is_empty() {
-        return;
-    }
-    outfit.parts.retain_mut(|part| {
-        let slot_lower = part.slot.to_ascii_lowercase();
-        let had_mesh = !part.mesh.is_empty();
-        let had_pieces = !part.attachments.is_empty();
-        if eval.is_slot_hidden(&slot_lower) {
-            let force_show = fmt_swtor::rules::file_words(&part.mesh)
-                .starts_with(&["face".to_string(), "forceshow".to_string()]);
-            if !force_show {
-                part.mesh.clear();
-                part.attachments.clear();
-            }
-        } else if !eval.hidden_attachments.is_empty() {
-            part.attachments.retain(|att| {
-                let words = fmt_swtor::rules::file_words(att);
-                words
-                    .last()
-                    .is_none_or(|last| !eval.is_attachment_hidden(&slot_lower, last))
-            });
-        }
-        !part.mesh.is_empty() || !part.attachments.is_empty() || !(had_mesh || had_pieces)
-    });
 }
 
 fn cached_colour_table(install: &tor_vfs::Install, slot: &str) -> Option<std::sync::Arc<Colours>> {
