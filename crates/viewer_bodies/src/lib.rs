@@ -1848,11 +1848,12 @@ pub fn attach_outfit(
     speaks: bool,
     who: (&str, Option<&str>),
 ) {
-    attach_outfit_with_optional_meshes(commands, set, root, outfit, speaks, who, None);
+    attach_outfit_with_optional_meshes(commands, set, root, outfit, speaks, who, None, None);
 }
 
 /// [`attach_outfit`] with access to `meshes` so compatible non-cloth skinned
 /// submeshes sharing a material and LOD are merged into fewer draw calls.
+#[allow(clippy::too_many_arguments)]
 pub fn attach_outfit_with_meshes(
     commands: &mut Commands,
     set: &std::sync::Arc<AnimationSet>,
@@ -1861,10 +1862,22 @@ pub fn attach_outfit_with_meshes(
     speaks: bool,
     who: (&str, Option<&str>),
     meshes: &mut Assets<Mesh>,
+    mesh_cache: Option<&mut OutfitMeshCache>,
 ) {
-    attach_outfit_with_optional_meshes(commands, set, root, outfit, speaks, who, Some(meshes));
+    let merged = mesh_cache.map(|cache| &mut cache.merged);
+    attach_outfit_with_optional_meshes(
+        commands,
+        set,
+        root,
+        outfit,
+        speaks,
+        who,
+        Some(meshes),
+        merged,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn attach_outfit_with_optional_meshes(
     commands: &mut Commands,
     set: &std::sync::Arc<AnimationSet>,
@@ -1873,6 +1886,7 @@ fn attach_outfit_with_optional_meshes(
     speaks: bool,
     who: (&str, Option<&str>),
     meshes: Option<&mut Assets<Mesh>>,
+    merged: Option<&mut std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>>,
 ) {
     let OutfitAssets {
         parts,
@@ -1897,7 +1911,7 @@ fn attach_outfit_with_optional_meshes(
         speaks,
         who,
         meshes,
-        None,
+        merged,
     );
 }
 
@@ -2064,6 +2078,8 @@ fn merge_compatible_pieces(
             union_bones.sort_unstable();
             union_bones.dedup();
             if let Some(cache) = merged_cache.as_deref_mut() {
+                // The entries are weak, so drop those whose mesh is gone.
+                cache.retain(|_, (id, _)| meshes.contains(*id));
                 cache.insert(cache_key, (merged_handle.id(), union_bones.clone()));
             }
             (merged_handle, union_bones)
@@ -3522,6 +3538,7 @@ pub fn dress_area_npc_cached(
         false,
         (outfit.body_type.as_str(), Some(spawner.name.as_str())),
         meshes,
+        Some(mesh_cache),
     );
     apply_weapon_sound_types(commands, root, &weapons);
     if let Some((offset, [pitch, yaw, roll])) = read.map(|r| r.placement)
@@ -5503,6 +5520,7 @@ fn dress_unit_with_inner(
         false,
         (outfit.body_type.as_str(), None),
         meshes,
+        None,
     );
     apply_weapon_sound_types(commands, root, &weapons);
     step.mark("attach");
@@ -15535,7 +15553,14 @@ mod m1_tests {
             merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
             assert!(parts[0].pieces[0].mesh.is_some());
             assert_eq!(meshes.len(), base_count + 1);
+            // Another skeleton's merge drops the entries of freed meshes.
+            drop(parts);
         }
+        app.update();
+        let mut parts = make_parts();
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        merge_compatible_pieces(&mut parts, 0x5678, 16, &mut meshes, Some(&mut cache.merged));
+        assert_eq!(cache.merged.len(), 1);
     }
 
     #[test]
