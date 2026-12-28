@@ -69,6 +69,7 @@ impl Plugin for BodiesPlugin {
                         .before(animate_skinned_bodies),
                     attach_drivers.before(animate_skinned_bodies),
                     animate_skinned_bodies,
+                    update_character_lods.after(animate_skinned_bodies),
                     (saber_blades, stow_weapons, holster_weapons)
                         .chain()
                         .after(animate_skinned_bodies),
@@ -325,6 +326,8 @@ pub struct PieceMesh {
     pub group: Option<u32>,
     /// Unique skeleton or cloth joint indices referenced by this piece.
     pub used_bones: Vec<u16>,
+    /// `(level, coarsest)` when the source model stores multiple mesh LODs.
+    pub lod: Option<(u32, u32)>,
 }
 
 fn look_timing() -> bool {
@@ -439,6 +442,7 @@ pub struct PreparedMesh {
     pub has_skin: bool,
     pub group: Option<u32>,
     pub used_bones: Vec<u16>,
+    pub lod: Option<(u32, u32)>,
 }
 
 /// One CPU-prepared mesh source or weapon piece inside [`PreparedOutfitPart`].
@@ -515,6 +519,8 @@ pub struct OutfitPiece {
     pub has_skin: bool,
     /// Unique skeleton or cloth joint indices referenced by this piece.
     pub used_bones: Vec<u16>,
+    /// `(level, coarsest)` when the source model stores multiple mesh LODs.
+    pub lod: Option<(u32, u32)>,
     pub material: Handle<StandardMaterial>,
     pub is_eye: bool,
     pub shader: Option<viewer::materials::CharacterShader>,
@@ -1112,6 +1118,7 @@ fn dress_part_shapes(
             mesh: Some(shape.mesh),
             has_skin: shape.has_skin,
             used_bones: shape.used_bones,
+            lod: shape.lod,
             material,
             is_eye,
             shader,
@@ -1318,6 +1325,7 @@ fn weapon_assets_with_model(
             mesh: Some(meshes.add(mesh)),
             has_skin: false,
             used_bones: Vec::new(),
+            lod: None,
             material: material.clone(),
             is_eye: false,
             shader: shader.clone(),
@@ -1360,6 +1368,7 @@ fn weapon_assets_with_model(
                 mesh: None,
                 has_skin: false,
                 used_bones: Vec::new(),
+                lod: None,
                 material: material.clone(),
                 is_eye: false,
                 shader: None,
@@ -1473,6 +1482,7 @@ pub fn prepared_piece_meshes(
                 has_skin: false,
                 group: None,
                 used_bones: Vec::new(),
+                lod: None,
             })
             .collect();
     }
@@ -1483,6 +1493,7 @@ pub fn prepared_piece_meshes(
             has_skin: part.has_skin,
             group: part.group,
             used_bones: part.used_bones,
+            lod: part.lod,
         })
         .collect()
 }
@@ -1556,6 +1567,7 @@ pub fn skinned_pieces(
             has_skin: part.has_skin,
             group: part.group,
             used_bones: part.used_bones,
+            lod: part.lod,
         })
         .collect()
 }
@@ -1822,6 +1834,32 @@ pub fn attach_outfit(
     speaks: bool,
     who: (&str, Option<&str>),
 ) {
+    attach_outfit_with_optional_meshes(commands, set, root, outfit, speaks, who, None);
+}
+
+/// [`attach_outfit`] with access to `meshes` so compatible non-cloth skinned
+/// submeshes sharing a material and LOD are merged into fewer draw calls.
+pub fn attach_outfit_with_meshes(
+    commands: &mut Commands,
+    set: &std::sync::Arc<AnimationSet>,
+    root: Entity,
+    outfit: OutfitAssets,
+    speaks: bool,
+    who: (&str, Option<&str>),
+    meshes: &mut Assets<Mesh>,
+) {
+    attach_outfit_with_optional_meshes(commands, set, root, outfit, speaks, who, Some(meshes));
+}
+
+fn attach_outfit_with_optional_meshes(
+    commands: &mut Commands,
+    set: &std::sync::Arc<AnimationSet>,
+    root: Entity,
+    outfit: OutfitAssets,
+    speaks: bool,
+    who: (&str, Option<&str>),
+    meshes: Option<&mut Assets<Mesh>>,
+) {
     let OutfitAssets {
         parts,
         notes: _,
@@ -1844,7 +1882,112 @@ pub fn attach_outfit(
         cloth_inverse_binds,
         speaks,
         who,
+        meshes,
     );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MergeBucket {
+    Body,
+    Head,
+    Helmet,
+}
+
+type MergeKey = (
+    MergeBucket,
+    AssetId<StandardMaterial>,
+    Option<(u32, u32)>,
+    bool,
+    Option<std::mem::Discriminant<viewer::materials::CharacterShader>>,
+);
+fn merge_compatible_pieces(
+    parts: &mut [OutfitPart],
+    skeleton_joints: usize,
+    meshes: &mut Assets<Mesh>,
+) {
+    let mut groups: std::collections::HashMap<MergeKey, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
+    for (part_idx, part) in parts.iter().enumerate() {
+        if WEAPON_SLOTS.contains(&part.slot.as_str()) {
+            continue;
+        }
+        let bucket = if part.slot == "face" {
+            MergeBucket::Helmet
+        } else if part.slot == "head" {
+            MergeBucket::Head
+        } else {
+            MergeBucket::Body
+        };
+        for (piece_idx, piece) in part.pieces.iter().enumerate() {
+            let uses_cloth = piece
+                .used_bones
+                .iter()
+                .any(|&b| (b as usize) >= skeleton_joints);
+            if !piece.has_skin
+                || piece.is_eye
+                || piece.mesh.is_none()
+                || piece.weapon_fx.is_some()
+                || piece.transform != Transform::IDENTITY
+                || uses_cloth
+            {
+                continue;
+            }
+            groups
+                .entry((
+                    bucket,
+                    piece.material.id(),
+                    piece.lod,
+                    piece.is_eye,
+                    piece.shader.as_ref().map(std::mem::discriminant),
+                ))
+                .or_default()
+                .push((part_idx, piece_idx));
+        }
+    }
+    for indices in groups.into_values() {
+        if indices.len() < 2 {
+            continue;
+        }
+        let mut handles: Vec<Handle<Mesh>> = Vec::with_capacity(indices.len());
+        let mut all_present = true;
+        for &(part_idx, piece_idx) in &indices {
+            if let Some(h) = &parts[part_idx].pieces[piece_idx].mesh
+                && meshes.contains(h.id())
+            {
+                handles.push(h.clone());
+            } else {
+                all_present = false;
+                break;
+            }
+        }
+        if !all_present {
+            continue;
+        }
+        let merged = {
+            let refs: Vec<&Mesh> = handles.iter().filter_map(|h| meshes.get(h.id())).collect();
+            if refs.len() != handles.len() {
+                None
+            } else {
+                viewer::model::merge_skinned_meshes(&refs)
+            }
+        };
+        let Some(merged_mesh) = merged else {
+            continue;
+        };
+        let merged_handle = meshes.add(merged_mesh);
+        let mut union_bones: Vec<u16> = Vec::new();
+        for &(part_idx, piece_idx) in &indices {
+            union_bones.extend_from_slice(&parts[part_idx].pieces[piece_idx].used_bones);
+        }
+        union_bones.sort_unstable();
+        union_bones.dedup();
+        let (first_part, first_piece) = indices[0];
+        parts[first_part].pieces[first_piece].mesh = Some(merged_handle);
+        parts[first_part].pieces[first_piece].used_bones = union_bones;
+        for &(part_idx, piece_idx) in &indices[1..] {
+            parts[part_idx].pieces[piece_idx].mesh = None;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1852,13 +1995,17 @@ fn attach_outfit_inner(
     commands: &mut Commands,
     set: &std::sync::Arc<AnimationSet>,
     root: Entity,
-    parts: Vec<OutfitPart>,
+    mut parts: Vec<OutfitPart>,
     cloth: Vec<PreparedClothPiece>,
     cloth_inverse_binds: Vec<fmt_swtor::gr2::Mat4>,
     speaks: bool,
     who: (&str, Option<&str>),
+    meshes: Option<&mut Assets<Mesh>>,
 ) {
     let skeleton_joints = set.skeleton.skeleton.len();
+    if let Some(meshes) = meshes {
+        merge_compatible_pieces(&mut parts, skeleton_joints, meshes);
+    }
     let mut needed = vec![false; skeleton_joints];
     for (idx, &keep) in set.compiled.keep_joint_bones.iter().enumerate() {
         if keep {
@@ -1942,6 +2089,7 @@ fn attach_outfit_inner(
     let mut ranged_pieces = Vec::new();
     let mut head_pieces = Vec::new();
     let mut helmet_pieces = Vec::new();
+    let mut lod_pieces = Vec::new();
     let mut weapon_homes: Vec<(Entity, Entity, Entity)> = Vec::new();
     let mut melee_kind = None;
     let mut ranged_kind = None;
@@ -2048,6 +2196,9 @@ fn attach_outfit_inner(
         let is_helmet = part.slot == "face";
         let is_head = part.slot == "head";
         for piece in part.pieces {
+            if piece.mesh.is_none() && piece.weapon_fx.is_none() {
+                continue;
+            }
             let parent = if piece.has_skin {
                 root
             } else {
@@ -2061,13 +2212,22 @@ fn attach_outfit_inner(
             };
             // Characters cast shadows from directional lights and nearby lamps
             // so the player and NPCs ground cleanly on the terrain and decks.
+            let piece_lod = piece.lod;
             let mut entity = match piece.mesh {
-                Some(mesh) => commands.spawn((
-                    Mesh3d(mesh),
-                    MeshMaterial3d(piece.material),
-                    piece.transform,
-                    ChildOf(parent),
-                )),
+                Some(mesh) => {
+                    let mut spawned = commands.spawn((
+                        Mesh3d(mesh),
+                        MeshMaterial3d(piece.material),
+                        piece.transform,
+                        ChildOf(parent),
+                    ));
+                    if let Some((level, _)) = piece_lod
+                        && level != 0
+                    {
+                        spawned.insert(Visibility::Hidden);
+                    }
+                    spawned
+                }
                 None => commands.spawn((piece.transform, Visibility::Inherited, ChildOf(parent))),
             };
             if let Some(viewer::materials::CharacterShader::Eye {
@@ -2262,6 +2422,9 @@ fn attach_outfit_inner(
             if is_head {
                 head_pieces.push(drawn);
             }
+            if let Some((level, coarsest)) = piece_lod {
+                lod_pieces.push((drawn, level, coarsest));
+            }
             if piece.has_skin {
                 // A skinned piece's vertices are placed on the whole body,
                 // so it hangs off the root; the joints move it.
@@ -2304,6 +2467,13 @@ fn attach_outfit_inner(
             .iter()
             .find(|(n, _)| n == "fx_muzzle_offhand")
             .map(|(_, e)| *e);
+    }
+    if !lod_pieces.is_empty() {
+        commands.entity(root).insert(SkinnedBodyLods {
+            pieces: lod_pieces,
+            active_lod: Some(0),
+            last_helmet_hidden: false,
+        });
     }
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
@@ -3108,13 +3278,14 @@ pub fn dress_area_npc_cached(
     }
     let weapons_ms = weapons_at.elapsed().as_secs_f64() * 1000.0;
     let attach_at = std::time::Instant::now();
-    attach_outfit(
+    attach_outfit_with_meshes(
         commands,
         &set,
         root,
         assets,
         false,
         (outfit.body_type.as_str(), Some(spawner.name.as_str())),
+        meshes,
     );
     apply_weapon_sound_types(commands, root, &weapons);
     if let Some((offset, [pitch, yaw, roll])) = read.map(|r| r.placement)
@@ -3346,6 +3517,7 @@ pub fn dress_area_npc_prepared(
                                         has_skin: p.has_skin,
                                         group: p.group,
                                         used_bones: p.used_bones,
+                                        lod: p.lod,
                                     })
                                     .collect();
                                 mesh_cache.pieces.insert(key, uploaded.clone());
@@ -3358,6 +3530,7 @@ pub fn dress_area_npc_prepared(
                                     has_skin: p.has_skin,
                                     group: p.group,
                                     used_bones: p.used_bones,
+                                    lod: p.lod,
                                 });
                             }
                         }
@@ -3413,6 +3586,7 @@ pub fn dress_area_npc_prepared(
                         mesh: mesh.map(|m| meshes.add(m)),
                         has_skin: false,
                         used_bones: Vec::new(),
+                        lod: None,
                         material: material.clone(),
                         is_eye: false,
                         shader: shader.clone(),
@@ -3500,6 +3674,7 @@ pub fn dress_area_npc_prepared(
         cloth_inverse_binds,
         false,
         (outfit.body_type.as_str(), Some(spawner.name.as_str())),
+        Some(meshes),
     );
     apply_weapon_sound_types(commands, root, &read.weapons);
     let (offset, [pitch, yaw, roll]) = read.placement;
@@ -3901,6 +4076,7 @@ impl PreparedModels {
                             has_skin: part.has_skin,
                             group: part.group,
                             used_bones: part.used_bones,
+                            lod: part.lod,
                         })
                         .collect();
                     if built.is_cloth {
@@ -3920,6 +4096,7 @@ impl PreparedModels {
                             has_skin: part.has_skin,
                             group: part.group,
                             used_bones: part.used_bones.clone(),
+                            lod: part.lod,
                         })
                         .collect();
                     if built.is_cloth {
@@ -5073,13 +5250,14 @@ fn dress_unit_with_inner(
             ),
         );
     }
-    attach_outfit(
+    attach_outfit_with_meshes(
         commands,
         &set,
         root,
         assets,
         false,
         (outfit.body_type.as_str(), None),
+        meshes,
     );
     apply_weapon_sound_types(commands, root, &weapons);
     step.mark("attach");
@@ -6126,6 +6304,89 @@ impl SkinnedBody {
             None
         } else {
             Some(entity)
+        }
+    }
+}
+
+/// Per-body character mesh LOD state, stored as a separate component so
+/// [`SkinnedBody`] keeps its existing fields unchanged.
+#[derive(Component, Default)]
+pub struct SkinnedBodyLods {
+    /// `(piece_entity, level, coarsest)` for skinned meshes that carry LODs.
+    pub pieces: Vec<(Entity, u32, u32)>,
+    /// Currently active base LOD tier for `pieces`.
+    pub active_lod: Option<u32>,
+    /// Tracks `SkinnedBody::helmet_hidden` so unhiding a helmet re-applies LOD visibility.
+    pub last_helmet_hidden: bool,
+}
+
+/// Switches character mesh LODs based on distance to the player (or LOD0 in
+/// cutscenes) with hysteresis bands, respecting `SkinnedBody::helmet_hidden`.
+pub fn update_character_lods(
+    mut commands: Commands,
+    game: Res<Game>,
+    player_q: Query<(&Body, &Transform, &Visibility)>,
+    mut bodies: Query<(&SkinnedBody, &mut SkinnedBodyLods, &Visibility, &Transform)>,
+) {
+    let in_cutscene = game.talk.is_some();
+    let player_pos = player_q
+        .iter()
+        .find(|(b, _, vis)| b.0 == PLAYER && !matches!(**vis, Visibility::Hidden))
+        .map(|(_, tf, _)| tf.translation);
+
+    for (body, mut lods, vis, transform) in &mut bodies {
+        if matches!(*vis, Visibility::Hidden) || lods.pieces.is_empty() {
+            continue;
+        }
+        let desired_base = if in_cutscene {
+            0
+        } else if let Some(origin) = player_pos {
+            let d2 = transform.translation.distance_squared(origin);
+            match lods.active_lod.unwrap_or(0) {
+                0 => {
+                    if d2 > 38.0 * 38.0 {
+                        2
+                    } else if d2 > 18.0 * 18.0 {
+                        1
+                    } else {
+                        0
+                    }
+                }
+                1 => {
+                    if d2 < 14.0 * 14.0 {
+                        0
+                    } else if d2 > 38.0 * 38.0 {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                _ => {
+                    if d2 < 14.0 * 14.0 {
+                        0
+                    } else if d2 < 34.0 * 34.0 {
+                        1
+                    } else {
+                        2
+                    }
+                }
+            }
+        } else {
+            0
+        };
+        if lods.active_lod != Some(desired_base) || lods.last_helmet_hidden != body.helmet_hidden {
+            lods.active_lod = Some(desired_base);
+            lods.last_helmet_hidden = body.helmet_hidden;
+            for &(piece, level, coarsest) in &lods.pieces {
+                let wanted = desired_base.min(coarsest);
+                let show =
+                    level == wanted && !(body.helmet_hidden && body.helmet_pieces.contains(&piece));
+                commands.entity(piece).insert(if show {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
         }
     }
 }
@@ -10451,6 +10712,7 @@ mod m3_tests {
                     mesh: Some(piece_meshes[0].mesh.clone()),
                     has_skin: piece_meshes[0].has_skin,
                     used_bones: piece_meshes[0].used_bones.clone(),
+                    lod: piece_meshes[0].lod,
                     material: mat,
                     is_eye: false,
                     shader: None,
@@ -12751,6 +13013,7 @@ mod m1_tests {
                 has_skin: true,
                 group: None,
                 used_bones: vec![],
+                lod: None,
             }];
             let out = dress_part_shapes(
                 install,
@@ -12792,6 +13055,7 @@ mod m1_tests {
                 has_skin: true,
                 group: None,
                 used_bones: vec![],
+                lod: None,
             }],
             look.skin,
             look.skin_palette,
@@ -12811,6 +13075,7 @@ mod m1_tests {
                 has_skin: true,
                 group: None,
                 used_bones: vec![],
+                lod: None,
             }],
             look.skin,
             look.skin_palette,
@@ -12972,6 +13237,7 @@ mod m1_tests {
                     has_skin: true,
                     group: None,
                     used_bones: vec![],
+                    lod: None,
                 }],
                 Some([63, 106, 109]),
                 Some(skin_pal),
@@ -13512,6 +13778,7 @@ mod m1_tests {
                     has_skin: true,
                     group,
                     used_bones: vec![],
+                    lod: None,
                 }],
                 look.skin,
                 look.skin_palette,
@@ -13531,6 +13798,7 @@ mod m1_tests {
                     has_skin: true,
                     group,
                     used_bones: vec![],
+                    lod: None,
                 }],
                 look.skin,
                 look.skin_palette,

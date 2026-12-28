@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::mat::decode_text;
+pub use crate::rules::{DynamicCharacterSpec, parse_dyc_spec};
 
 /// A parsed character specification.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -66,6 +67,32 @@ impl CharacterSpec {
             "/resources/art/dynamic/spec/{}.gr2",
             stem.to_ascii_lowercase()
         ))
+    }
+
+    /// Returns the install VFS path to this spec's `.dyc` dynamic model config.
+    pub fn dyc_path(&self) -> Option<String> {
+        let raw = self.model.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if raw.contains('/') || raw.contains('\\') {
+            let path = normalise_resource_path(raw);
+            return (!path.is_empty()).then_some(path);
+        }
+        let lower = raw.to_ascii_lowercase();
+        let file = if lower.ends_with(".dyc") {
+            lower
+        } else {
+            format!("{lower}.dyc")
+        };
+        Some(format!("/resources/art/dynamic/spec/{file}"))
+    }
+
+    /// Returns the default install VFS path to a body type's `.dyc` config.
+    pub fn dyc_path_for_body(body_type: &str) -> String {
+        let trimmed = body_type.trim().to_ascii_lowercase();
+        let stem = trimmed.strip_suffix(".dyc").unwrap_or(&trimmed);
+        format!("/resources/art/dynamic/spec/{stem}.dyc")
     }
 
     /// Returns `Some(true)` for Female, `Some(false)` for Male, and `None`
@@ -255,6 +282,14 @@ Version=2
         assert_eq!(
             s.skeleton_path().as_deref(),
             Some("/resources/art/dynamic/spec/acklay_skeleton.gr2")
+        );
+        assert_eq!(
+            s.dyc_path().as_deref(),
+            Some("/resources/art/dynamic/spec/acklay.dyc")
+        );
+        assert_eq!(
+            CharacterSpec::dyc_path_for_body("bfn"),
+            "/resources/art/dynamic/spec/bfn.dyc"
         );
         assert_eq!(s.is_female(), None);
         assert!(!s.is_humanoid());

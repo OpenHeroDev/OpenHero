@@ -703,6 +703,8 @@ pub struct SkinnedGpuPart {
     pub mesh: Mesh,
     pub has_skin: bool,
     pub used_bones: Vec<u16>,
+    /// `(level, coarsest)` when the source model stores multiple mesh LODs.
+    pub lod: Option<(u32, u32)>,
 }
 
 /// Assigns unweighted vertices the bone indices and weights of their nearest
@@ -1032,7 +1034,8 @@ fn skinned_gpu_inner(
     extra: &HashMap<String, usize>,
 ) -> Vec<SkinnedGpuPart> {
     let mut out = Vec::new();
-    for m in &model.meshes {
+    let lods = swtor_world::models::lod_levels(model);
+    for (mi, m) in model.meshes.iter().enumerate() {
         if !swtor_world::models::drawn(m) || m.indices.is_empty() {
             continue;
         }
@@ -1118,10 +1121,164 @@ fn skinned_gpu_inner(
                 mesh,
                 has_skin: true,
                 used_bones,
+                lod: lods[mi],
             });
         }
     }
     out
+}
+
+/// Combines multiple compatible skinned `TriangleList` meshes into a single
+/// Bevy `Mesh` so modular character pieces sharing a material draw in one call.
+pub fn merge_skinned_meshes(meshes: &[&Mesh]) -> Option<Mesh> {
+    use bevy::mesh::VertexAttributeValues;
+
+    if meshes.len() < 2 {
+        return None;
+    }
+    let mut total_verts = 0usize;
+    let mut total_indices = 0usize;
+    let mut any_uv1 = false;
+    let mut any_uv2 = false;
+    let mut any_tangent = false;
+
+    for m in meshes {
+        if m.primitive_topology() != PrimitiveTopology::TriangleList {
+            return None;
+        }
+        let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            return None;
+        };
+        if m.attribute(Mesh::ATTRIBUTE_NORMAL).is_none()
+            || m.attribute(Mesh::ATTRIBUTE_UV_0).is_none()
+            || m.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none()
+            || m.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none()
+        {
+            return None;
+        }
+        let indices = m.indices()?;
+        total_verts = total_verts.checked_add(pos.len())?;
+        total_indices = total_indices.checked_add(indices.len())?;
+        any_uv1 |= m.attribute(Mesh::ATTRIBUTE_UV_1).is_some();
+        any_uv2 |= m.attribute(crate::animated_uv::ATTRIBUTE_UV_2).is_some();
+        any_tangent |= m.attribute(Mesh::ATTRIBUTE_TANGENT).is_some();
+    }
+
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
+    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
+    let mut uv0s: Vec<[f32; 2]> = Vec::with_capacity(total_verts);
+    let mut uv1s: Vec<[f32; 2]> = if any_uv1 {
+        Vec::with_capacity(total_verts)
+    } else {
+        Vec::new()
+    };
+    let mut uv2s: Vec<[f32; 2]> = if any_uv2 {
+        Vec::with_capacity(total_verts)
+    } else {
+        Vec::new()
+    };
+    let mut tangents: Vec<[f32; 4]> = if any_tangent {
+        Vec::with_capacity(total_verts)
+    } else {
+        Vec::new()
+    };
+    let mut joints: Vec<[u16; 4]> = Vec::with_capacity(total_verts);
+    let mut weights: Vec<[f32; 4]> = Vec::with_capacity(total_verts);
+    let mut indices_u32: Vec<u32> = Vec::with_capacity(total_indices);
+
+    for m in meshes {
+        let base = positions.len() as u32;
+        let VertexAttributeValues::Float32x3(pos) = m.attribute(Mesh::ATTRIBUTE_POSITION)? else {
+            return None;
+        };
+        let VertexAttributeValues::Float32x3(norm) = m.attribute(Mesh::ATTRIBUTE_NORMAL)? else {
+            return None;
+        };
+        let VertexAttributeValues::Float32x2(u0) = m.attribute(Mesh::ATTRIBUTE_UV_0)? else {
+            return None;
+        };
+        let VertexAttributeValues::Uint16x4(ji) = m.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)? else {
+            return None;
+        };
+        let VertexAttributeValues::Float32x4(jw) = m.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)?
+        else {
+            return None;
+        };
+        let vcount = pos.len();
+        if norm.len() != vcount || u0.len() != vcount || ji.len() != vcount || jw.len() != vcount {
+            return None;
+        }
+        positions.extend_from_slice(pos);
+        normals.extend_from_slice(norm);
+        uv0s.extend_from_slice(u0);
+        joints.extend_from_slice(ji);
+        weights.extend_from_slice(jw);
+
+        if any_uv1 {
+            if let Some(VertexAttributeValues::Float32x2(u1)) = m.attribute(Mesh::ATTRIBUTE_UV_1)
+                && u1.len() == vcount
+            {
+                uv1s.extend_from_slice(u1);
+            } else {
+                uv1s.extend(std::iter::repeat_n([0.0, 0.0], vcount));
+            }
+        }
+        if any_uv2 {
+            if let Some(VertexAttributeValues::Float32x2(u2)) =
+                m.attribute(crate::animated_uv::ATTRIBUTE_UV_2)
+                && u2.len() == vcount
+            {
+                uv2s.extend_from_slice(u2);
+            } else {
+                uv2s.extend(std::iter::repeat_n([0.0, 0.0], vcount));
+            }
+        }
+        if any_tangent {
+            if let Some(VertexAttributeValues::Float32x4(t)) = m.attribute(Mesh::ATTRIBUTE_TANGENT)
+                && t.len() == vcount
+            {
+                tangents.extend_from_slice(t);
+            } else {
+                tangents.extend(std::iter::repeat_n([1.0, 0.0, 0.0, 1.0], vcount));
+            }
+        }
+        match m.indices()? {
+            Indices::U16(idx) => indices_u32.extend(idx.iter().map(|&i| base + u32::from(i))),
+            Indices::U32(idx) => indices_u32.extend(idx.iter().map(|&i| base + i)),
+        }
+    }
+
+    let mut merged = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    merged.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    merged.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    merged.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv0s);
+    if any_uv1 {
+        merged.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1s);
+    }
+    if any_uv2 {
+        merged.insert_attribute(crate::animated_uv::ATTRIBUTE_UV_2, uv2s);
+    }
+    if any_tangent {
+        merged.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    }
+    merged.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_INDEX,
+        VertexAttributeValues::Uint16x4(joints),
+    );
+    merged.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights);
+    if total_verts <= u16::MAX as usize {
+        merged.insert_indices(Indices::U16(
+            indices_u32.into_iter().map(|i| i as u16).collect(),
+        ));
+    } else {
+        merged.insert_indices(Indices::U32(indices_u32));
+    }
+    let _ = merged.generate_skinned_mesh_bounds();
+    Some(merged)
 }
 
 /// Each joint's place at `seconds` into `clip`, in metres, y up: what
@@ -2636,5 +2793,109 @@ mod tests {
                 .attribute(crate::animated_uv::ATTRIBUTE_UV_2)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn merge_skinned_meshes_combines_vertices_and_offsets_indices() {
+        let make_tri = |x0: f32, joint: u16| {
+            let mut m = Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[x0, 0.0, 0.0], [x0 + 1.0, 0.0, 0.0], [x0, 1.0, 0.0]],
+            );
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_UV_0,
+                vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                bevy::mesh::VertexAttributeValues::Uint16x4(vec![[joint, 0, 0, 0]; 3]),
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_WEIGHT,
+                vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            );
+            m.insert_indices(Indices::U16(vec![0, 1, 2]));
+            m
+        };
+        let m1 = make_tri(0.0, 2);
+        let m2 = make_tri(5.0, 7);
+        let merged = merge_skinned_meshes(&[&m1, &m2]).unwrap();
+        assert_eq!(merged.count_vertices(), 6);
+        assert_eq!(
+            merged.indices(),
+            Some(&Indices::U16(vec![0, 1, 2, 3, 4, 5]))
+        );
+    }
+
+    #[test]
+    fn skinned_gpu_inner_tracks_mesh_lod_levels() {
+        let bone = gr2::Bone {
+            name: "Root".into(),
+            parent: None,
+            local: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            inverse_bind: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+        };
+        let make_mesh = |name: &str| gr2::Mesh {
+            name: name.into(),
+            vertex_size: 32,
+            vertices: vec![
+                gr2::Vertex {
+                    position: [0.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    bones: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                gr2::Vertex {
+                    position: [1.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    bones: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                gr2::Vertex {
+                    position: [0.0, 1.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    bones: [0, 0, 0, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            indices: vec![0, 1, 2],
+            pieces: vec![gr2::Piece {
+                first_face: 0,
+                faces: 1,
+                material: Some(0),
+                bounds: gr2::Bounds::default(),
+            }],
+            bones: vec!["Root".into()],
+        };
+        let model = gr2::Model {
+            kind: gr2::Kind::Model,
+            bounds: gr2::Bounds::default(),
+            meshes: vec![make_mesh("armor_l0"), make_mesh("armor_l1")],
+            materials: vec!["mat".into()],
+            skeleton: vec![bone],
+            attachments: vec![],
+        };
+        let parts = skinned_gpu_inner(&model, &|name| (name == "Root").then_some(0), &HashMap::new());
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].lod, Some((0, 1)));
+        assert_eq!(parts[1].lod, Some((1, 1)));
     }
 }
