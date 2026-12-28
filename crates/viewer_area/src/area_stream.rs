@@ -6472,18 +6472,104 @@ pub fn prop_load_radii(draw_distance: f32) -> (f32, f32) {
     }
 }
 
+/// Scores a chunk for directional `ConePreload` / radial `PointPreload` material
+/// pre-warming. Smaller scores have higher priority; `None` means outside the
+/// lookahead cone and near-camera radius.
+pub fn cone_preload_score(
+    eye: Vec2,
+    forward_xz: Vec2,
+    chunk_center: Vec2,
+    max_dist: f32,
+) -> Option<f32> {
+    let delta = chunk_center - eye;
+    let dist = delta.length();
+    if dist > max_dist {
+        return None;
+    }
+    if dist <= 24.0 {
+        return Some(dist * 0.25);
+    }
+    if forward_xz.length_squared() < 0.01 {
+        return None;
+    }
+    let cos_angle = (delta / dist).dot(forward_xz);
+    if cos_angle >= 0.45 {
+        Some(dist * (1.2 - cos_angle))
+    } else {
+        None
+    }
+}
+
+fn prewarm_cone_materials(
+    regular: &PropChunkTier,
+    large: &PropChunkTier,
+    eye: Vec2,
+    forward_xz: Vec2,
+    area: &mut AreaMaterials,
+) {
+    const MAX_CONCURRENT_DECODES: usize = 32;
+    const MAX_NEW_PER_CALL: usize = 16;
+    if area.decoding.len() >= MAX_CONCURRENT_DECODES {
+        return;
+    }
+    let mut scored_chunks: Vec<(f32, bool, (i32, i32))> = Vec::new();
+    for (is_large, tier) in [(false, regular), (true, large)] {
+        let cell = tier.cell_size;
+        let half = cell * 0.5;
+        let max_dist = tier.load_radius + 40.0;
+        for &key in tier.chunks.keys() {
+            let center = Vec2::new(key.0 as f32 * cell + half, key.1 as f32 * cell + half);
+            if let Some(score) = cone_preload_score(eye, forward_xz, center, max_dist) {
+                scored_chunks.push((score, is_large, key));
+            }
+        }
+    }
+    scored_chunks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spawned = 0usize;
+    for (_, is_large, key) in scored_chunks {
+        let tier = if is_large { large } else { regular };
+        let Some(blueprints) = tier.chunks.get(&key) else {
+            continue;
+        };
+        for bp in blueprints {
+            if area.decoding.len() >= MAX_CONCURRENT_DECODES || spawned >= MAX_NEW_PER_CALL {
+                return;
+            }
+            let Some(name) = bp.material_name.as_ref() else {
+                continue;
+            };
+            if area.decoded.contains(name) || area.decoding.contains_key(name) {
+                continue;
+            }
+            let install = area.install.clone();
+            let wanted = name.clone();
+            area.decoding.insert(
+                wanted.clone(),
+                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    viewer::materials::decode_named_maps_with_images(&install, &wanted)
+                }),
+            );
+            spawned += 1;
+        }
+    }
+}
+
 pub fn stream_prop_chunks(
     mut commands: Commands,
     camera: Query<&Transform, With<MainCamera>>,
     mut chunks: Option<ResMut<PropChunks>>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
+    mut area: Option<ResMut<AreaMaterials>>,
     mut last_draw_setting: Local<Option<f32>>,
+    mut last_fwd: Local<Option<Vec2>>,
 ) {
     let _slow = SlowSystem::new("stream_prop_chunks");
     let (Ok(cam), Some(chunks)) = (camera.single(), chunks.as_deref_mut()) else {
         return;
     };
     let eye = Vec2::new(cam.translation.x, cam.translation.z);
+    let fwd_3d = cam.forward().as_vec3();
+    let forward_xz = Vec2::new(fwd_3d.x, fwd_3d.z).normalize_or_zero();
     // The View Distance option changes the load radii live. The unload
     // radii keep their margins (60 m and 100 m) past them.
     let draw_distance = viewer::draw_distance();
@@ -6501,36 +6587,47 @@ pub fn stream_prop_chunks(
         chunks.last_eye = None;
     }
     let initial = chunks.last_eye.is_none();
-    if !initial
-        && chunks
+    let moved = initial
+        || chunks
             .last_eye
-            .is_some_and(|prev| prev.distance_squared(eye) < 64.0)
-    {
+            .is_some_and(|prev| prev.distance_squared(eye) >= 64.0);
+    let turned = last_fwd.is_none_or(|prev| prev.dot(forward_xz) < 0.96);
+    if !moved && !turned {
         return;
     }
-    chunks.last_eye = Some(eye);
-    let grey = chunks.grey.clone();
-    let defer_materials = chunks.defer_materials;
-    let more_regular = stream_prop_tier(
-        &mut chunks.regular,
-        eye,
-        initial,
-        &grey,
-        defer_materials,
-        &mut commands,
-        pending.as_deref_mut(),
-    );
-    let more_large = stream_prop_tier(
-        &mut chunks.large,
-        eye,
-        initial,
-        &grey,
-        defer_materials,
-        &mut commands,
-        pending.as_deref_mut(),
-    );
-    if more_regular || more_large {
-        chunks.last_eye = None;
+    if moved {
+        chunks.last_eye = Some(eye);
+        let grey = chunks.grey.clone();
+        let defer_materials = chunks.defer_materials;
+        let more_regular = stream_prop_tier(
+            &mut chunks.regular,
+            eye,
+            initial,
+            &grey,
+            defer_materials,
+            &mut commands,
+            pending.as_deref_mut(),
+        );
+        let more_large = stream_prop_tier(
+            &mut chunks.large,
+            eye,
+            initial,
+            &grey,
+            defer_materials,
+            &mut commands,
+            pending.as_deref_mut(),
+        );
+        if more_regular || more_large {
+            chunks.last_eye = None;
+        }
+    }
+    if (moved || turned)
+        && let Some(area) = area.as_deref_mut()
+        && area.enabled
+        && !sync_materials()
+    {
+        *last_fwd = Some(forward_xz);
+        prewarm_cone_materials(&chunks.regular, &chunks.large, eye, forward_xz, area);
     }
 }
 
@@ -7132,7 +7229,7 @@ pub fn drain_pending_prop_materials(
     mut images: ResMut<Assets<Image>>,
 ) {
     let _slow = SlowSystem::new("drain_pending_prop_materials");
-    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(450);
     let mut decoding = std::time::Duration::ZERO;
     let mut decoded_maps = 0usize;
     let mut decoded = false;
@@ -7149,11 +7246,21 @@ pub fn drain_pending_prop_materials(
             ..
         } = area;
 
-        // Apply non-deferred chunk prop materials queued by `stream_prop_chunks`.
-        for (entity, name) in pending.chunk_materials.drain(..) {
-            if let Some(mat) = library.named(install, &name, &mut materials, &mut images) {
-                commands.entity(entity).try_insert(MeshMaterial3d(mat));
+        // Apply non-deferred chunk prop materials queued by `stream_prop_chunks` within budget.
+        let mut applied_chunks = 0usize;
+        for (idx, (entity, name)) in pending.chunk_materials.iter().enumerate() {
+            if decoding >= FRAME_DECODE_BUDGET {
+                break;
             }
+            let step_started = std::time::Instant::now();
+            if let Some(mat) = library.named(install, name, &mut materials, &mut images) {
+                commands.entity(*entity).try_insert(MeshMaterial3d(mat));
+            }
+            decoding += step_started.elapsed();
+            applied_chunks = idx + 1;
+        }
+        if applied_chunks > 0 {
+            pending.chunk_materials.drain(..applied_chunks);
         }
 
         // Poll finished background map decode workers within `FRAME_DECODE_BUDGET`.
@@ -7264,18 +7371,26 @@ pub fn update_terrain_lod(
         return;
     }
     *last_eye = Some(eye);
+    const TERRAIN_HYSTERESIS_M: f32 = 20.0;
     let max_dist = terrain_draw_distance();
-    let max_dist_sq = if max_dist > 0.0 {
-        Some(max_dist * max_dist)
+    let (show_sq, hide_sq) = if max_dist > 0.0 {
+        (
+            Some(max_dist * max_dist),
+            Some((max_dist + TERRAIN_HYSTERESIS_M) * (max_dist + TERRAIN_HYSTERESIS_M)),
+        )
     } else {
-        None
+        (None, None)
     };
     const MID_LOD_DIST_SQ: f32 = 80.0 * 80.0;
     const COARSE_LOD_DIST_SQ: f32 = 200.0 * 200.0;
     let eye_arr = eye.to_array();
     for (mut tile, mut mesh, mut vis) in &mut tiles {
         let d2 = tile.bounds.distance_sq(eye_arr);
-        let visible = max_dist_sq.is_none_or(|limit| d2 <= limit);
+        let visible = match (*vis, show_sq, hide_sq) {
+            (Visibility::Hidden, Some(show), _) => d2 <= show,
+            (_, _, Some(hide)) => d2 <= hide,
+            _ => true,
+        };
         let wanted_vis = if visible {
             Visibility::Inherited
         } else {
@@ -10713,6 +10828,19 @@ mod m4_tests {
         );
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn cone_preload_prioritizes_forward_chunks_over_rear_chunks() {
+        let eye = Vec2::ZERO;
+        let forward = Vec2::new(0.0, -1.0);
+        // Forward chunk at 60 m is scored and prioritized.
+        let fwd_score = super::cone_preload_score(eye, forward, Vec2::new(0.0, -60.0), 120.0);
+        assert!(fwd_score.is_some());
+        // Rear chunk at 60 m is outside the cone.
+        assert!(super::cone_preload_score(eye, forward, Vec2::new(0.0, 60.0), 120.0).is_none());
+        // Near-camera radial chunk at 16 m is always preloaded.
+        assert!(super::cone_preload_score(eye, forward, Vec2::new(0.0, 16.0), 120.0).is_some());
     }
 }
 
