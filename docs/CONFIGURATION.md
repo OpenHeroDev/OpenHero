@@ -22,7 +22,7 @@ option applies at once except Texture Anisotropy, which applies to textures
 loaded after the change. The distances and amounts behind each choice are
 OpenHero's own, because the game's numbers are not known.
 
-The same page has nine options that SWTOR does not have:
+The same page has ten options that SWTOR does not have:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
@@ -39,6 +39,10 @@ The same page has nine options that SWTOR does not have:
   colour behind a lightsaber that is swung fast. It is off by default. The
   fan covers the last 1/48 of a second of the swing, which is how long a film
   camera's shutter is open for one frame.
+- **Rounded Lightsaber Blades** draws each lightsaber blade as a round beam. It
+  is off by default. SWTOR draws a blade as several flat planes that cross, so
+  the blade looks like a star from its tip. The round blade keeps the
+  weapon's own textures, colours and animation.
 - **Dismemberment** lets a killing blow with a lightsaber cut an enemy apart.
   It is off by default. The blow cuts off the head, an arm, a leg or the upper
   body, and the wound glows for 3 seconds. Each cut plays one of four of the

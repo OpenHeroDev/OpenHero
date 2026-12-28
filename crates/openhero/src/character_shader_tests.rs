@@ -122,6 +122,7 @@ struct Globals {
 #define_import_path bevy_pbr::pbr_types
 const STANDARD_MATERIAL_FLAGS_UNLIT_BIT: u32 = 1u;
 const STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT: u32 = 2u;
+const STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT: u32 = 256u;
 
 struct StandardMaterial {
     base_color: vec4<f32>,
@@ -540,6 +541,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/hologram.wgsl",
             include_str!("../../viewer/src/hologram.wgsl"),
             109,
+        ),
+        (
+            "viewer_fx/saber_blade.wgsl",
+            include_str!("../../viewer_fx/src/saber_blade.wgsl"),
+            1010,
         ),
         (
             "viewer/force_ghost.wgsl",

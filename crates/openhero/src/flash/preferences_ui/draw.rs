@@ -1084,6 +1084,7 @@ fn build_graphics_page(
             &[
                 ("Lightsaber Marks", BoolId::SaberMarks, true),
                 ("Lightsaber Smear", BoolId::SaberSmear, true),
+                ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
                 ("Dismemberment", BoolId::Dismemberment, true),
                 ("Decapitations", BoolId::Decapitation, dismember_on),
                 ("Animated Deaths", BoolId::AnimatedDeaths, dismember_on),

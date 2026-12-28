@@ -28,10 +28,13 @@ impl Plugin for FxPlugin {
         bevy::asset::embedded_asset!(app, "soft_particle.wgsl");
         bevy::asset::embedded_asset!(app, "projector_decal.wgsl");
         bevy::asset::embedded_asset!(app, "blaster_bolt.wgsl");
+        bevy::asset::embedded_asset!(app, "saber_blade.wgsl");
         bevy::asset::embedded_asset!(app, "post_accum_blend.wgsl");
         bevy::asset::embedded_asset!(app, "distortion.wgsl");
         app.add_plugins(MaterialPlugin::<fx::SoftParticleMaterial>::default())
             .add_plugins(MaterialPlugin::<fx::ProjectorDecalMaterial>::default())
+            .add_plugins(MaterialPlugin::<fx::SaberBladeMaterial>::default())
+            .init_resource::<fx::RoundBlades>()
             .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())
             .add_plugins(MaterialPlugin::<accum_trails::PostAccumBlendMaterial>::default())
             .add_plugins(MaterialPlugin::<distortion::DistortionMaterial>::default())
@@ -90,6 +93,7 @@ impl Plugin for FxPlugin {
                         fx::step_fx_instances,
                         fx::step_fx,
                         fx::step_particle_systems,
+                        fx::round_blades,
                         fx::sync_stealth_and_interact_vfx,
                         fx::step_action_fx,
                         accum_trails::sync_post_accum_blend,
@@ -315,6 +319,7 @@ mod held_hits_oracle_tests {
         }
 
         assert_disabled::<fx::SoftParticleMaterial>("SoftParticleMaterial");
+        assert_disabled::<fx::SaberBladeMaterial>("SaberBladeMaterial");
         assert_disabled::<fx::ProjectorDecalMaterial>("ProjectorDecalMaterial");
         assert_disabled::<blaster::BlasterBoltMaterial>("BlasterBoltMaterial");
         assert_disabled::<accum_trails::PostAccumBlendMaterial>("PostAccumBlendMaterial");

@@ -321,6 +321,7 @@ pub(super) fn build_graphics(
         grass_distance: f64::from(gr.grass_distance()),
         saber_marks: gr.saber_marks,
         saber_smear: gr.saber_smear,
+        round_sabers: gr.round_sabers,
         dismemberment: gr.dismemberment,
         decapitation: gr.decapitation,
         animated_deaths: gr.animated_deaths,

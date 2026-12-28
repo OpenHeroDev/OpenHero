@@ -236,6 +236,8 @@ pub struct GraphicsOptions {
     pub saber_marks: bool,
     /// A fast swing of a lightsaber leaves a fan of light.
     pub saber_smear: bool,
+    /// A lightsaber's blade is drawn round and not as flat planes.
+    pub round_sabers: bool,
     /// A lightsaber's killing blow can cut a part off an enemy.
     pub dismemberment: bool,
     pub decapitation: bool,
@@ -275,6 +277,7 @@ impl Default for GraphicsOptions {
             grass_distance: 50.0,
             saber_marks: true,
             saber_smear: false,
+            round_sabers: false,
             dismemberment: false,
             decapitation: true,
             animated_deaths: true,
@@ -571,6 +574,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "A lightsaber that is swung fast leaves a white fan of light with a rim in the blade's color, as in the films. SWTOR does not have this effect.",
             false,
             g.saber_smear,
+        ),
+        record_bool(
+            "openhero_round_sabers",
+            "Rounded Lightsaber Blades",
+            "A lightsaber's blade is drawn as a round beam, so it does not look like a star from its tip. SWTOR draws a blade as several flat planes that cross.",
+            false,
+            g.round_sabers,
         ),
         record_bool(
             "openhero_dismemberment",
