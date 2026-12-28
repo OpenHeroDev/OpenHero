@@ -953,6 +953,37 @@ pub(super) struct NameplateScratch {
     fighting: std::collections::HashSet<String>,
     plated: std::collections::HashSet<String>,
     name: String,
+    los_cache: std::collections::HashMap<u64, (bool, u64)>,
+    los_cam_pos: Option<Vec3>,
+    los_frame: u64,
+}
+
+const NAMEPLATE_LOS_TTL_FRAMES: u64 = 6;
+const NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME: usize = 6;
+const NAMEPLATE_LOS_CAM_MOVE_SQ: f32 = 1.5 * 1.5;
+
+fn query_nameplate_los(
+    id: u64,
+    cam_pos: Vec3,
+    head: Vec3,
+    scratch: &mut NameplateScratch,
+    raycasts_used: &mut usize,
+    segment_blocked: impl FnOnce(Vec3, Vec3) -> bool,
+) -> bool {
+    if let Some(&(cached_visible, checked_frame)) = scratch.los_cache.get(&id)
+        && scratch.los_frame.saturating_sub(checked_frame) < NAMEPLATE_LOS_TTL_FRAMES
+    {
+        return cached_visible;
+    }
+    if *raycasts_used >= NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME
+        && let Some(&(cached_visible, _)) = scratch.los_cache.get(&id)
+    {
+        return cached_visible;
+    }
+    *raycasts_used += 1;
+    let visible = !segment_blocked(cam_pos, head);
+    scratch.los_cache.insert(id, (visible, scratch.los_frame));
+    visible
 }
 
 /// Project live actors onto the screen and feed SWTOR's `bwaui_nameplates.gfx`
@@ -1004,22 +1035,43 @@ pub(super) fn sync_nameplates(
         })
         .unwrap_or((1.0, 1.0));
     let cam_pos = cam_gt.translation();
+    scratch.los_frame = scratch.los_frame.wrapping_add(1);
+    if scratch
+        .los_cam_pos
+        .is_none_or(|p| p.distance_squared(cam_pos) > NAMEPLATE_LOS_CAM_MOVE_SQ)
+    {
+        scratch.los_cam_pos = Some(cam_pos);
+        scratch.los_cache.clear();
+    } else if scratch.los_cache.len() > 256 {
+        let cur = scratch.los_frame;
+        scratch
+            .los_cache
+            .retain(|_, (_, checked)| cur.saturating_sub(*checked) < 60);
+    }
+    let mut los_raycasts = 0usize;
     let selected_id = game.world.unit(crate::PLAYER).and_then(|me| me.target);
     let max_dist = overlay.thread.nameplate_max_distance();
     // A nameplate shows only while its character can be seen: none through
     // a wall or the ground.
-    let seen = |head: Vec3| {
-        walk.as_deref().is_none_or(|w| {
-            let v = |p: Vec3| fmt_swtor::math::V3::new(p.x, p.y, p.z);
-            !w.collision.segment_blocked(v(cam_pos), v(head))
-        })
-    };
-    // Where a plate goes on screen, and whether it shows: behind the camera
-    // or a wall it is kept but hidden, so it is not made again each time it
-    // comes back into view.
-    let placed = |head: Vec3| match camera.world_to_viewport(cam_gt, head) {
-        Ok(at) if seen(head) => (at, true),
-        Ok(at) => (at, false),
+    let mut placed = |scratch: &mut NameplateScratch, id: u64, head: Vec3| match camera
+        .world_to_viewport(cam_gt, head)
+    {
+        Ok(at) => {
+            let visible = query_nameplate_los(
+                id,
+                cam_pos,
+                head,
+                scratch,
+                &mut los_raycasts,
+                |c, h| {
+                    walk.as_deref().is_some_and(|w| {
+                        let v = |p: Vec3| fmt_swtor::math::V3::new(p.x, p.y, p.z);
+                        w.collision.segment_blocked(v(c), v(h))
+                    })
+                },
+            );
+            (at, visible)
+        }
         Err(_) => (Vec2::ZERO, false),
     };
     // Where each dressed area NPC stands, by its spawner name.
@@ -1085,7 +1137,7 @@ pub(super) fn sync_nameplates(
         if distance > max_dist {
             continue;
         }
-        let (viewport_pos, visible) = placed(head);
+        let (viewport_pos, visible) = placed(&mut scratch, u.id.0 as u64, head);
         let health_ratio = if u.max_hp > 0 {
             (u.hp as f32 / u.max_hp as f32).clamp(0.0, 1.0)
         } else {
@@ -1145,7 +1197,8 @@ pub(super) fn sync_nameplates(
         if distance > max_dist {
             continue;
         }
-        let (viewport_pos, visible) = placed(head);
+        let (viewport_pos, visible) =
+            placed(&mut scratch, crate::hud_bridge::NPC_TARGET_ID_BASE + idx as u64, head);
         let (hostile, aggressive) = game
             .npc_attitudes
             .get(&npc.record)
@@ -1623,5 +1676,46 @@ mod tests {
                 Value::Number(1011.0),
             ]
         );
+    }
+
+    #[test]
+    fn nameplate_los_cache_throttles_and_invalidates_on_camera_move() {
+        let mut scratch = NameplateScratch::default();
+        scratch.los_frame = 1;
+        let mut raycasts = 0usize;
+        let mut calls = 0usize;
+        for id in 0..10u64 {
+            let v = query_nameplate_los(id, Vec3::ZERO, Vec3::Z, &mut scratch, &mut raycasts, |_, _| {
+                calls += 1;
+                false
+            });
+            assert!(v);
+        }
+        assert_eq!(calls, 10);
+
+        // Next frame within TTL: zero raycasts needed.
+        scratch.los_frame = 2;
+        raycasts = 0;
+        calls = 0;
+        for id in 0..10u64 {
+            let v = query_nameplate_los(id, Vec3::ZERO, Vec3::Z, &mut scratch, &mut raycasts, |_, _| {
+                calls += 1;
+                true
+            });
+            assert!(v);
+        }
+        assert_eq!(calls, 0);
+
+        // After TTL expires: capped at NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME (6).
+        scratch.los_frame = 1 + NAMEPLATE_LOS_TTL_FRAMES;
+        raycasts = 0;
+        calls = 0;
+        for id in 0..10u64 {
+            let _ = query_nameplate_los(id, Vec3::ZERO, Vec3::Z, &mut scratch, &mut raycasts, |_, _| {
+                calls += 1;
+                false
+            });
+        }
+        assert_eq!(calls, NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME);
     }
 }

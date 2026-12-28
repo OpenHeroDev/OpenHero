@@ -119,7 +119,7 @@ impl Default for Display {
             mode: DisplayMode::Window,
             size: None,
             vsync: true,
-            mailbox: false,
+            mailbox: true,
             max_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
             frame_limit: None,
         }
@@ -522,6 +522,9 @@ mod tests {
 
     #[test]
     fn display_parse_clamps_frame_latency_and_maps_vsync_modes() {
+        assert_eq!(Display::default().vsync_mode(), VsyncMode::Mailbox);
+        assert_eq!(Display::default().present_mode(), PresentMode::Mailbox);
+
         let off = Display::parse("vsync=0\nmax_frame_latency=0\n");
         assert_eq!(off.vsync_mode(), VsyncMode::Off);
         assert_eq!(off.present_mode(), PresentMode::AutoNoVsync);
