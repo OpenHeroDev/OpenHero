@@ -177,6 +177,31 @@ pub fn read_gpu(bytes: &[u8], max_side: Option<u32>) -> Result<GpuTexture, Strin
 /// and is 64 times cheaper to decode, upload and keep.
 pub const MAX_SIDE: u32 = 512;
 
+/// Maximum side (texels) for low-mip base tails uploaded on first sight before
+/// higher mips promote asynchronously.
+pub const BASE_MIP_MAX_SIDE: u32 = 128;
+
+/// Reads a low-resolution BCn mip tail (capped at `tail_max_side` texels)
+/// in O(1) without decoding or copying leading high-resolution mips.
+pub fn mip_tail(bytes: &[u8], tail_max_side: u32) -> Result<GpuTexture, String> {
+    read_gpu(bytes, Some(tail_max_side))
+}
+
+/// Returns `true` when `bytes` is a compressed DDS whose authored dimensions
+/// exceed `tail_max_side` (up to `full_max_side`) and has multiple mip levels
+/// so staged mip promotion can upgrade it later.
+pub fn has_higher_mips(bytes: &[u8], tail_max_side: u32, full_max_side: Option<u32>) -> bool {
+    let Ok((w, h)) = size(bytes) else {
+        return false;
+    };
+    let declared_mips = u32_at(bytes, 28).unwrap_or(1);
+    if declared_mips <= 1 {
+        return false;
+    }
+    let effective_max = full_max_side.map_or(w.max(h), |cap| w.max(h).min(cap));
+    effective_max > tail_max_side && (w / 2) >= 4 && (h / 2) >= 4
+}
+
 /// A `.dds` file's size in texels, from its header: no pixels are decoded,
 /// so a coverage report can look at a whole area's textures without paying
 /// for them.
@@ -1941,5 +1966,20 @@ mod tests {
         assert_eq!(unpacked.mip_count(), 3);
         assert_eq!(unpacked.mips[0][0], 255); // mip 1 alpha=255 -> nx=+1 -> 255
         assert_eq!(unpacked.mips[1][0], 0); // mip 2 alpha=0 -> nx=-1 -> 0
+    }
+
+    #[test]
+    fn mip_tail_and_has_higher_mips_detect_promotable_levels() {
+        let mut file = header(8, 8, b"DXT5", 0, [0; 4]);
+        file[28..32].copy_from_slice(&2u32.to_le_bytes()); // 2 mips: 8x8, 4x4
+        file.extend_from_slice(&[0u8; 4 * 16 + 16]);
+
+        assert!(has_higher_mips(&file, 4, Some(8)));
+        assert!(!has_higher_mips(&file, 8, Some(8)));
+
+        let tail = mip_tail(&file, 4).unwrap();
+        assert_eq!((tail.width, tail.height), (4, 4));
+        assert_eq!(tail.mip_count, 1);
+        assert_eq!(tail.data.len(), 16);
     }
 }

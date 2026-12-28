@@ -434,6 +434,7 @@ pub(crate) fn log_draw_stats(
     world_mats: WorldDrawMaterials,
     char_mats: CharDrawMaterials,
     props: Query<&ViewVisibility, With<AreaProp>>,
+    vram_tracker: Option<Res<viewer_area::uploads::TextureVramTracker>>,
 ) {
     let now = time.elapsed_secs();
     if now - *last < 5.0 {
@@ -595,6 +596,9 @@ pub(crate) fn log_draw_stats(
         kinds.join(", "),
         pairs.len()
     );
+    if let Some(tracker) = vram_tracker.as_deref() {
+        info!("{}", tracker.summary_line());
+    }
 }
 
 /// How long the render thread worked on its frames since [`log_fps`] last

@@ -6279,6 +6279,10 @@ pub fn show_area_people(
         total
     );
     commands.insert_resource(walk);
+    let mut vram_tracker = crate::uploads::TextureVramTracker::from_env();
+    vram_tracker.record_base(library.resident_image_bytes(&images));
+    commands.insert_resource(vram_tracker);
+    commands.insert_resource(crate::uploads::MipStreamState::default());
     commands.insert_resource(AreaMaterials {
         install,
         library,
@@ -6335,12 +6339,20 @@ pub struct PendingPropMaterials {
 pub fn has_pending_prop_materials(
     pending: Option<Res<PendingPropMaterials>>,
     area: Option<Res<AreaMaterials>>,
+    mip_stream: Option<Res<crate::uploads::MipStreamState>>,
+    vram_tracker: Option<Res<crate::uploads::TextureVramTracker>>,
 ) -> bool {
     let has_queued = pending.as_deref().is_some_and(|p| {
         !p.chunk_materials.is_empty() || !p.reveals.is_empty() || !p.logs.is_empty()
     });
     let has_tasks = area.as_deref().is_some_and(|a| !a.decoding.is_empty());
-    has_queued || has_tasks
+    let has_mip_work = mip_stream
+        .as_deref()
+        .is_some_and(|m| m.entries.values().any(|e| e.in_flight.is_some()))
+        || vram_tracker
+            .as_deref()
+            .is_some_and(|t| t.over_budget());
+    has_queued || has_tasks || has_mip_work
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -7227,6 +7239,8 @@ pub fn drain_pending_prop_materials(
     mut pending: ResMut<PendingPropMaterials>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
+    mut vram_tracker: Option<ResMut<crate::uploads::TextureVramTracker>>,
 ) {
     let _slow = SlowSystem::new("drain_pending_prop_materials");
     const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(450);
@@ -7349,6 +7363,14 @@ pub fn drain_pending_prop_materials(
 
     for (prefix, line) in pending.logs.drain(..) {
         log_line(&mut game, prefix, line);
+    }
+    if let (Some(mip_stream), Some(tracker)) = (mip_stream.as_deref_mut(), vram_tracker.as_deref_mut()) {
+        mip_stream.step(
+            area.as_deref().map(|a| &a.install),
+            tracker,
+            &mut images,
+            crate::uploads::image_budget(),
+        );
     }
 }
 

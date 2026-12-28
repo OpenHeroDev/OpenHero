@@ -1594,6 +1594,21 @@ impl Library {
         made
     }
 
+    /// Iterates all cached GPU-compressed image handles in this library.
+    pub fn iter_gpu_images(&self) -> impl Iterator<Item = &Handle<Image>> {
+        self.gpu_images.values()
+    }
+
+    /// Sums resident CPU/GPU image byte sizes currently tracked in `images` for
+    /// this library's uploaded handles.
+    pub fn resident_image_bytes(&self, images: &Assets<Image>) -> usize {
+        self.images
+            .values()
+            .chain(self.gpu_images.values())
+            .filter_map(|h| images.get(h).and_then(|img| img.data.as_ref().map(Vec::len)))
+            .sum()
+    }
+
     /// The image for `decoded`, made once: the library's maps are shared by
     /// every material that names the same file, and so is the upload.
     fn image(

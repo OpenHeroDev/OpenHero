@@ -70,7 +70,7 @@ fn byte_budget() -> usize {
 /// Image bytes handed back a frame (`OPENHERO_UPLOAD_IMAGE_MB`, default
 /// 8 MB): an image costs the render world more a byte than a mesh (24 MB of
 /// them took 170 ms in one frame).
-fn image_budget() -> usize {
+pub fn image_budget() -> usize {
     static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VAL.get_or_init(|| megabytes("OPENHERO_UPLOAD_IMAGE_MB", 8))
 }
@@ -224,5 +224,360 @@ pub fn drain_staged(
             reveal.drawn = drawn.count();
             reveal.since = std::time::Instant::now();
         }
+    }
+}
+
+/// Camera distance within which low-mip base tails promote to full mips.
+pub const PROMOTE_DIST_M: f32 = 45.0;
+
+/// Camera distance beyond which promoted high-mip textures become eligible for
+/// eviction back to their low-mip tail (30 m hysteresis band).
+pub const DEMOTE_DIST_M: f32 = 75.0;
+
+/// Default soft VRAM budget for promoted high-resolution textures (1 GiB).
+pub const DEFAULT_VRAM_BUDGET_MB: usize = 1024;
+
+/// Live VRAM residency buckets across base mip tails, promoted high mips, and
+/// render targets.
+#[derive(Resource, Debug, Clone)]
+pub struct TextureVramTracker {
+    pub base_texture_mem: usize,
+    pub loaded_texture_mem: usize,
+    pub render_target_texture_mem: usize,
+    pub soft_budget_bytes: usize,
+}
+
+impl Default for TextureVramTracker {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl TextureVramTracker {
+    /// Creates a tracker configured from `OPENHERO_VRAM_BUDGET_MB` (default 1024 MB).
+    pub fn from_env() -> Self {
+        let mb = viewer::run_env::var("OPENHERO_VRAM_BUDGET_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&mb| mb > 0)
+            .unwrap_or(DEFAULT_VRAM_BUDGET_MB);
+        Self::with_budget_mb(mb)
+    }
+
+    pub fn with_budget_mb(mb: usize) -> Self {
+        Self {
+            base_texture_mem: 0,
+            loaded_texture_mem: 0,
+            render_target_texture_mem: 0,
+            soft_budget_bytes: mb.saturating_mul(1024 * 1024),
+        }
+    }
+
+    pub fn with_budget_bytes(bytes: usize) -> Self {
+        Self {
+            base_texture_mem: 0,
+            loaded_texture_mem: 0,
+            render_target_texture_mem: 0,
+            soft_budget_bytes: bytes,
+        }
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.base_texture_mem
+            .saturating_add(self.loaded_texture_mem)
+            .saturating_add(self.render_target_texture_mem)
+    }
+
+    pub fn over_budget(&self) -> bool {
+        self.loaded_texture_mem > self.soft_budget_bytes
+    }
+
+    pub fn record_base(&mut self, bytes: usize) {
+        self.base_texture_mem = self.base_texture_mem.saturating_add(bytes);
+    }
+
+    pub fn record_promote(&mut self, base_bytes: usize, full_bytes: usize) {
+        self.loaded_texture_mem = self
+            .loaded_texture_mem
+            .saturating_add(full_bytes.saturating_sub(base_bytes));
+    }
+
+    pub fn record_demote(&mut self, base_bytes: usize, full_bytes: usize) {
+        self.loaded_texture_mem = self
+            .loaded_texture_mem
+            .saturating_sub(full_bytes.saturating_sub(base_bytes));
+    }
+
+    pub fn record_render_target(&mut self, bytes: usize) {
+        self.render_target_texture_mem = self.render_target_texture_mem.saturating_add(bytes);
+    }
+
+    pub fn release_render_target(&mut self, bytes: usize) {
+        self.render_target_texture_mem = self.render_target_texture_mem.saturating_sub(bytes);
+    }
+
+    pub fn summary_line(&self) -> String {
+        format!(
+            "vram: base {:.1} MB, loaded {:.1} MB / {:.1} MB budget, rt {:.1} MB",
+            self.base_texture_mem as f64 / 1_048_576.0,
+            self.loaded_texture_mem as f64 / 1_048_576.0,
+            self.soft_budget_bytes as f64 / 1_048_576.0,
+            self.render_target_texture_mem as f64 / 1_048_576.0,
+        )
+    }
+}
+
+/// Per-texture staged mip streaming state.
+pub struct MipStreamEntry {
+    pub path: String,
+    pub linear: bool,
+    pub full_max_side: Option<u32>,
+    pub base_bytes: usize,
+    pub full_bytes: usize,
+    pub promoted: bool,
+    pub last_used_frame: u64,
+    pub min_dist_sq: f32,
+    pub base_image: Image,
+    pub in_flight: Option<bevy::tasks::Task<Option<Image>>>,
+}
+
+/// Manages asynchronous high-mip promotion and distance/LRU demotion back to
+/// low-mip base tails under [`TextureVramTracker`] budgets.
+#[derive(Resource, Default)]
+pub struct MipStreamState {
+    pub entries: std::collections::HashMap<AssetId<Image>, MipStreamEntry>,
+    pub frame: u64,
+}
+
+impl MipStreamState {
+    /// Registers a texture that was uploaded as a low-mip base tail (`<= 128 px`)
+    /// so it can promote asynchronously when near the camera and demote under
+    /// VRAM pressure.
+    pub fn register(
+        &mut self,
+        id: AssetId<Image>,
+        path: String,
+        linear: bool,
+        full_max_side: Option<u32>,
+        base_image: Image,
+        tracker: &mut TextureVramTracker,
+    ) {
+        if self.entries.contains_key(&id) {
+            return;
+        }
+        let base_bytes = image_bytes(&base_image);
+        tracker.record_base(base_bytes);
+        self.entries.insert(
+            id,
+            MipStreamEntry {
+                path,
+                linear,
+                full_max_side,
+                base_bytes,
+                full_bytes: base_bytes,
+                promoted: false,
+                last_used_frame: self.frame,
+                min_dist_sq: f32::INFINITY,
+                base_image,
+                in_flight: None,
+            },
+        );
+    }
+
+    /// Updates the nearest observed camera distance squared for `id` on the
+    /// current frame.
+    pub fn touch_distance(&mut self, id: AssetId<Image>, dist_sq: f32) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.min_dist_sq = entry.min_dist_sq.min(dist_sq);
+            entry.last_used_frame = self.frame;
+        }
+    }
+
+    /// Clears all tracked entries (e.g. on area unload) and resets base/loaded
+    /// VRAM counters.
+    pub fn clear(&mut self, tracker: &mut TextureVramTracker) {
+        self.entries.clear();
+        tracker.base_texture_mem = 0;
+        tracker.loaded_texture_mem = 0;
+    }
+
+    /// Polls finished promotion tasks within `byte_budget`, demotes distant/LRU
+    /// textures when `tracker.over_budget()`, and dispatches new async
+    /// promotions for nearby textures. Returns `(promoted, demoted)`.
+    pub fn step(
+        &mut self,
+        install: Option<&std::sync::Arc<tor_vfs::Install>>,
+        tracker: &mut TextureVramTracker,
+        images: &mut Assets<Image>,
+        byte_budget: usize,
+    ) -> (usize, usize) {
+        self.frame += 1;
+        let mut promoted = 0usize;
+        let mut demoted = 0usize;
+        let mut bytes_this_frame = 0usize;
+
+        // 1. Poll completed promotion tasks within frame byte budget.
+        for (&id, entry) in &mut self.entries {
+            if bytes_this_frame >= byte_budget {
+                break;
+            }
+            let Some(task) = entry.in_flight.as_mut() else {
+                continue;
+            };
+            if let Some(result) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
+                entry.in_flight = None;
+                if let Some(full_img) = result {
+                    let full_bytes = image_bytes(&full_img);
+                    let _ = images.insert(id, full_img);
+                    entry.full_bytes = full_bytes;
+                    if !entry.promoted {
+                        entry.promoted = true;
+                        tracker.record_promote(entry.base_bytes, full_bytes);
+                        promoted += 1;
+                    }
+                    bytes_this_frame += full_bytes;
+                }
+            }
+        }
+
+        // 2. Evict distant or least-recently-used high mips back to base tails
+        // when over the soft VRAM budget.
+        if tracker.over_budget() {
+            let demote_sq = DEMOTE_DIST_M * DEMOTE_DIST_M;
+            let mut candidates: Vec<(AssetId<Image>, bool, u64, f32)> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| e.promoted)
+                .map(|(&id, e)| {
+                    let beyond_hysteresis = e.min_dist_sq > demote_sq;
+                    (id, beyond_hysteresis, e.last_used_frame, e.min_dist_sq)
+                })
+                .collect();
+            candidates.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| b.3.total_cmp(&a.3))
+            });
+            for (id, _, _, _) in candidates.into_iter().take(8) {
+                if !tracker.over_budget() {
+                    break;
+                }
+                if let Some(entry) = self.entries.get_mut(&id)
+                    && entry.promoted
+                {
+                    let _ = images.insert(id, entry.base_image.clone());
+                    entry.promoted = false;
+                    tracker.record_demote(entry.base_bytes, entry.full_bytes);
+                    demoted += 1;
+                }
+            }
+        }
+
+        // 3. Queue new promotions for nearby textures when under budget.
+        if !tracker.over_budget()
+            && let Some(install) = install
+        {
+            let promote_sq = PROMOTE_DIST_M * PROMOTE_DIST_M;
+            let mut to_promote: Vec<(AssetId<Image>, f32)> = self
+                .entries
+                .iter()
+                .filter(|(_, e)| {
+                    !e.promoted && e.in_flight.is_none() && e.min_dist_sq <= promote_sq
+                })
+                .map(|(&id, e)| (id, e.min_dist_sq))
+                .collect();
+            to_promote.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (id, _) in to_promote.into_iter().take(4) {
+                let Some(entry) = self.entries.get_mut(&id) else {
+                    continue;
+                };
+                let install = install.clone();
+                let path = entry.path.clone();
+                let linear = entry.linear;
+                let max_side = entry.full_max_side;
+                let sampler = entry.base_image.sampler.clone();
+                entry.in_flight = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    let bytes = install.read(&path)?.ok()?;
+                    let gpu = fmt_swtor::dds::read_gpu(&bytes, max_side).ok()?;
+                    let mut img = viewer::dds::compressed_image(&gpu, linear);
+                    img.sampler = sampler;
+                    Some(img)
+                }));
+            }
+        }
+
+        (promoted, demoted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+    fn test_image(bytes: usize) -> Image {
+        Image::new(
+            Extent3d {
+                width: 4,
+                height: (bytes / 4).max(1) as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            vec![0u8; bytes],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+    }
+
+    #[test]
+    fn vram_tracker_and_mip_stream_enforce_budget_and_demote_with_hysteresis() {
+        let mut tracker = TextureVramTracker::with_budget_bytes(1024);
+        let mut state = MipStreamState::default();
+        let mut images = Assets::<Image>::default();
+
+        let h_near = images.add(test_image(64));
+        let h_far = images.add(test_image(64));
+        state.register(
+            h_near.id(),
+            "near.dds".into(),
+            false,
+            Some(512),
+            test_image(64),
+            &mut tracker,
+        );
+        state.register(
+            h_far.id(),
+            "far.dds".into(),
+            false,
+            Some(512),
+            test_image(64),
+            &mut tracker,
+        );
+        assert_eq!(tracker.base_texture_mem, 128);
+        assert!(!tracker.over_budget());
+
+        // Simulate both promoted to 800 bytes each (736 loaded delta each = 1472 > 1024 budget).
+        if let Some(e) = state.entries.get_mut(&h_near.id()) {
+            e.promoted = true;
+            e.full_bytes = 800;
+            e.min_dist_sq = 10.0 * 10.0;
+            e.last_used_frame = 5;
+            tracker.record_promote(e.base_bytes, e.full_bytes);
+        }
+        if let Some(e) = state.entries.get_mut(&h_far.id()) {
+            e.promoted = true;
+            e.full_bytes = 800;
+            e.min_dist_sq = 90.0 * 90.0; // > DEMOTE_DIST_M (75 m)
+            e.last_used_frame = 2;
+            tracker.record_promote(e.base_bytes, e.full_bytes);
+        }
+        assert!(tracker.over_budget());
+
+        let (_, demoted) = state.step(None, &mut tracker, &mut images, 8 * 1024 * 1024);
+        assert_eq!(demoted, 1);
+        assert!(!tracker.over_budget());
+        assert!(!state.entries[&h_far.id()].promoted);
+        assert!(state.entries[&h_near.id()].promoted);
     }
 }
