@@ -12,6 +12,8 @@
 //! audio stage, before the music and the lip sync that follow it. The
 //! program still draws the conversation panel in its HUD.
 
+pub mod background;
+
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
 use viewer::tune::Tunable;
@@ -33,10 +35,18 @@ impl Plugin for TalkPlugin {
             .init_resource::<CutscenePreloadState>()
             .init_resource::<viewer_bodies::PreloadedFaceLines>()
             .init_resource::<VoiceDecodeState>()
+            .init_resource::<background::BackgroundSpeech>()
             .add_systems(Update, (film, scene_shakes).chain().in_set(Stage::Cutscene))
             .add_systems(
                 Update,
                 speak.in_set(Stage::Audio).before(MusicSet).before(lip_sync),
+            )
+            .add_systems(
+                Update,
+                background::speak_in_background
+                    .in_set(Stage::Audio)
+                    .after(lip_sync)
+                    .before(MusicSet),
             )
             .configure_sets(Update, MusicSet.after(lip_sync));
     }
@@ -196,6 +206,26 @@ fn conversation_class_for_loadout(loadout: &str) -> &'static str {
         "bounty_hunter" => "bounty_hunter",
         "agent" | "spy" => "spy",
         _ => "jedi_knight",
+    }
+}
+
+/// The player's class as conversations name it. A run started as
+/// `jedi_consular` is the data's `jedi_wizard` (the Consular's hologram
+/// talks gate every node on it).
+fn conversation_class(game: &Game) -> String {
+    let active_loadout = input::options::LOADOUTS
+        .get(game.menu.gameplay.loadout)
+        .map(|(key, _)| *key)
+        .unwrap_or("jedi_knight");
+    match viewer::run_env::var("OPENHERO_CLASS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(c) if matches!(c.as_str(), "jedi_consular" | "sith_inquisitor" | "agent") => {
+            conversation_class_for_loadout(&c).into()
+        }
+        Some(c) => c,
+        None => conversation_class_for_loadout(active_loadout).into(),
     }
 }
 
@@ -508,24 +538,7 @@ pub fn open_conversation_with(
         };
         game.log.push(format!("  checks quest {}: {at}", short(*q)));
     }
-    let loadouts = &input::options::LOADOUTS;
-    let active_loadout = loadouts
-        .get(game.menu.gameplay.loadout)
-        .map(|(key, _)| *key)
-        .unwrap_or("jedi_knight");
-    // The class as conversations name it: a run started as
-    // `jedi_consular` is the data's `jedi_wizard` (the Consular's hologram
-    // talks gate every node on it).
-    let class: String = match viewer::run_env::var("OPENHERO_CLASS")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(c) if matches!(c.as_str(), "jedi_consular" | "sith_inquisitor" | "agent") => {
-            conversation_class_for_loadout(&c).into()
-        }
-        Some(c) => c,
-        None => conversation_class_for_loadout(active_loadout).into(),
-    };
+    let class = conversation_class(game);
     let female = player_female();
     match viewer::talk::start(&c, quests, &game.world.quests, &class, female) {
         Some(id) => {

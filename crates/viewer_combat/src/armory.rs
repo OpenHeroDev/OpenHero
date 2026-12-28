@@ -1417,8 +1417,7 @@ pub fn ability_script_plans(
                     if cnv.is_empty() || line <= 0 {
                         return None;
                     }
-                    let short = cnv.rsplit('.').next().unwrap_or(cnv);
-                    format!("Play_vo_{short}_{line}")
+                    viewer_talk::background::bark_event(cnv, line)
                 };
                 let always_play = vc.always_play_sound || vc.bark_broadcast_filter == Some(1);
                 let mut f = carrier("voice");
@@ -2673,6 +2672,17 @@ pub fn play_fx_sounds(
                 commands.spawn(DelayedFxSound {
                     remaining: ev.delay,
                     ev,
+                });
+                continue;
+            }
+            // A bark is a line of a conversation. The background speech system
+            // plays its voice and moves the speaker's face.
+            if let Some((conversation, node)) = viewer_talk::background::bark_of(&ev.start_event) {
+                viewer_talk::background::ask(viewer_talk::background::SpeechAsk {
+                    conversation: conversation.to_string(),
+                    opening: viewer_talk::background::Opening::Line(node),
+                    unit: ev.source_entity,
+                    target: None,
                 });
                 continue;
             }

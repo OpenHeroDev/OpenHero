@@ -6848,6 +6848,10 @@ pub struct FacePlayback {
     looping: bool,
     /// The line is over or was cut. Its last pose fades out.
     ended: bool,
+    /// The line is said in the world, not in the player's conversation. The
+    /// scene does not cut it, and its body is posed only while it can be
+    /// seen.
+    background: bool,
 }
 
 impl FacePlayback {
@@ -6862,7 +6866,22 @@ impl FacePlayback {
             weight: face_weight_at(late),
             looping: false,
             ended: false,
+            background: false,
         }
+    }
+
+    /// `line`, said in the world outside the player's conversation and
+    /// started `late` seconds ago. Whoever starts it also cuts it.
+    pub fn background(line: swtor_world::face::SpokenLine, late: f32) -> Self {
+        FacePlayback {
+            background: true,
+            ..Self::new(line, late)
+        }
+    }
+
+    /// Whether the line is said outside the player's conversation.
+    pub fn is_background(&self) -> bool {
+        self.background
     }
 
     /// `line`, over and over.
@@ -6933,7 +6952,7 @@ fn face_weight_at(seconds: f32) -> f32 {
 pub fn stop_scene_faces(world: &mut World) {
     let mut faces = world.query::<&mut FacePlayback>();
     for mut face in faces.iter_mut(world) {
-        if !face.looping {
+        if !face.looping && !face.background {
             face.stop();
         }
     }
@@ -7022,7 +7041,7 @@ pub fn lip_sync(
 ) {
     let mut cut_faces = || {
         for mut face in &mut faces {
-            if !face.looping {
+            if !face.looping && !face.background {
                 face.stop();
             }
         }
@@ -8175,6 +8194,9 @@ pub fn animate_skinned_bodies(
         // A line goes on while its body is hidden, as its voice does. The
         // frame its face has faded out, the body is still posed, without it.
         let had_face = face.is_some();
+        // A face in a scene is always posed. One in the background follows
+        // the rules for bodies that are far away or out of sight.
+        let in_scene = face.as_deref().is_some_and(|face| !face.background);
         let has_face = face
             .as_deref_mut()
             .is_some_and(|face| face.step(time.delta_secs(), face_time));
@@ -8232,7 +8254,7 @@ pub fn animate_skinned_bodies(
         if !player
             && !in_cutscene
             && sim.is_none()
-            && !had_face
+            && !in_scene
             && let (Some(d2), Some(limit_sq)) = (dist_sq, anim_dist_sq)
             && d2 > limit_sq
         {
@@ -8250,7 +8272,7 @@ pub fn animate_skinned_bodies(
         let sim_idle_far = !player
             && !in_cutscene
             && sim.is_some()
-            && !had_face
+            && !in_scene
             && !npc_moving
             && driven.as_ref().is_none_or(|d| {
                 !d.activating
@@ -8263,7 +8285,7 @@ pub fn animate_skinned_bodies(
             && matches!((dist_sq, anim_dist_sq), (Some(d2), Some(limit_sq)) if d2 > limit_sq);
         let first_pose = !body.posed_once;
         body.posed_once = true;
-        let on_screen = if player || in_cutscene || had_face || first_pose {
+        let on_screen = if player || in_cutscene || in_scene || first_pose {
             true
         } else {
             let mut has_view_vis = false;
@@ -8282,7 +8304,7 @@ pub fn animate_skinned_bodies(
         let dt_rate = time.delta_secs();
         let rate_throttled = if !player
             && !in_cutscene
-            && !had_face
+            && !in_scene
             && on_screen
             && !sim_idle_far
             && let Some(d2) = dist_sq
@@ -14974,6 +14996,31 @@ mod m1_tests {
         run(&mut world, 4);
         assert!(world.get::<FacePlayback>(long).is_none());
         assert_eq!(shown(&world, long).0, 0.0);
+    }
+
+    #[test]
+    fn a_background_face_is_not_cut_with_the_scene() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.init_resource::<CutsceneState>();
+        let background = world
+            .spawn(FacePlayback::background(test_line(60.0), 0.0))
+            .id();
+        let scene = world.spawn(FacePlayback::new(test_line(60.0), 0.0)).id();
+        let ended = |world: &World, e: Entity| world.get::<FacePlayback>(e).unwrap().ended;
+
+        // No conversation is open, which cuts a scene's faces every frame.
+        let mut schedule = Schedule::default();
+        schedule.add_systems(lip_sync);
+        schedule.run(&mut world);
+        assert!(ended(&world, scene));
+        assert!(!ended(&world, background));
+
+        stop_scene_faces(&mut world);
+        assert!(!ended(&world, background));
+        world.get_mut::<FacePlayback>(background).unwrap().stop();
+        assert!(ended(&world, background), "its own talk can cut it");
     }
 
     #[cfg(unix)]

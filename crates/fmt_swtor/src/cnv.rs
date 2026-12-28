@@ -185,6 +185,11 @@ pub const GENERIC_LINES: &str = "cnv.misc.generic_lines";
 /// The voice bank (`.acb` name) and the sound within it.
 pub const VOICE_BANK: u64 = 0x4000_0004_7332_dbd7;
 pub const SOUND: u64 = 0x4000_0004_7332_dbd6;
+/// `cnvAmbientTag`: marks a node an area's script can start an ambient talk
+/// at. It is the 64-bit FNV-1a hash of the ambient line's name in capitals.
+/// Checked on Tython's companion talks: `forge_rem` and `jedi_temp` give the
+/// tags of two of their nodes.
+pub const AMBIENT_TAG: u64 = 0x4000_0011_238b_658a;
 /// The node's line: a map of one object holding the string id and table.
 pub const LINE: u64 = 0x4000_0013_a787_ee87;
 pub const LINE_STRING: u64 = 0x4000_0011_5ce8_7488;
@@ -724,6 +729,8 @@ pub struct Node {
     pub listener: Option<u64>,
     pub voice_bank: Option<String>,
     pub sound: Option<i64>,
+    /// The node's ambient tag ([`AMBIENT_TAG`]), when it has one.
+    pub ambient_tag: Option<i64>,
     /// The string table (`str.cnv...`) and the string's id in it.
     pub line: Option<(String, u64)>,
     /// Light Side or Dark Side alignment reward for picking this choice.
@@ -1758,6 +1765,10 @@ fn node(fields: &[Field]) -> Option<Node> {
             Some(Value::Int(i)) => Some(*i),
             _ => None,
         },
+        ambient_tag: match get(fields, AMBIENT_TAG) {
+            Some(Value::Int(tag)) => Some(*tag),
+            _ => None,
+        },
         line,
         posture: match get(fields, POSTURE) {
             Some(Value::Str(s)) if !s.is_empty() => Some(s.clone()),
@@ -2008,6 +2019,19 @@ mod tests {
         assert_eq!(c.root, [2, 1]);
         assert_eq!(c.resolve(7).map(|n| n.id), Some(1));
         assert_eq!(c.dangling(), [(2, 9)]);
+    }
+
+    #[test]
+    fn a_node_keeps_its_ambient_tag() {
+        let Value::Object(mut fields) = node_value(1, &[], 100) else {
+            unreachable!()
+        };
+        assert_eq!(node(&fields).unwrap().ambient_tag, None);
+        fields.push(f(AMBIENT_TAG, Value::Int(-6729554921632447809)));
+        assert_eq!(
+            node(&fields).unwrap().ambient_tag,
+            Some(-6729554921632447809)
+        );
     }
 
     #[test]

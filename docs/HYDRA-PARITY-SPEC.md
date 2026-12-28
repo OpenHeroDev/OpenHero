@@ -319,7 +319,7 @@ In the retail game, these commands run on the server and mutate world, quest, NP
 | `Play Conversation` | `cnv.*` FQN | Starts the named conversation on the resolved actor. |
 | `Play Ambush Conversation` | `cnv.*` FQN | Starts an ambush conversation on the resolved actor or encounter member. |
 | `Play Transmission` | Type-19 transmission variable name (`cnv.<proto>.<line>`) | Plays a one-sided holocom transmission in the corner panel for the player. |
-| `Play Ambient` | Type-13 ambient line variable name (`cnv.<proto>.<line>`) | Plays an ambient NPC chatter conversation spoken by the target NPC for the instigating player. |
+| `Play Ambient` | Type-13 ambient line variable name (`cnv.<proto>.<line>`) | Plays an ambient NPC chatter conversation spoken by the target NPC for the instigating player. The name's last part, in capitals and hashed with 64-bit FNV-1a, is the ambient tag of the conversation node the talk starts at. The nodes that follow it are said in turn, each by its own speaker, with voice and face. |
 | `Play Ambient CC` | Ambient conversation name | Triggers companion point-of-interest ambient chatter on the instigating companion. |
 | `Play Bark` | Bark kind token (e.g. `bark_ai_enemy_spotted`) | Triggers an NPC or companion voice bark. **Explicit inference:** retail wire delivery is unverified; OpenHero routes it to the audio/bark queue. |
 | `Morph Apply` | Morph spec name | Applies a visual transformation morph to the player. |

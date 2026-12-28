@@ -6407,16 +6407,20 @@ pub fn consume_hydra_commands(
                 is_cc,
             } => {
                 let (ent_id, world_pos) = resolve_hydra_actor_entity(&game, target.as_deref());
-                if is_actor_phased_or_hidden(&game, target.as_deref(), ent_id) {
-                    continue;
-                }
-                if ambient.starts_with("cnv.") {
+                // The background speech system finds the speakers itself, and
+                // waits for those whose bodies are not shown yet.
+                if let Some((conversation, tag)) = viewer_talk::background::ambient_line(&ambient) {
                     info!(
                         "hydra_audio: ambient{} conversation '{ambient}' on {target:?}",
                         if is_cc { " CC" } else { "" }
                     );
-                    game.log.push(format!("Ambient: {ambient}"));
-                } else {
+                    viewer_talk::background::ask(viewer_talk::background::SpeechAsk {
+                        conversation: conversation.to_string(),
+                        opening: viewer_talk::background::Opening::Tag(tag),
+                        unit: ent_id,
+                        target,
+                    });
+                } else if !is_actor_phased_or_hidden(&game, target.as_deref(), ent_id) {
                     fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
                         start_event: ambient,
                         stop_event: String::new(),
