@@ -6843,11 +6843,11 @@ pub fn occlude(
                 && prev.6 == view_key.6
                 && prev.2 == view_key.2
                 && prev.3 == view_key.3
-                && (Vec3::from_array(prev.0) - transform.translation).length_squared() < 0.25
+                && (Vec3::from_array(prev.0) - transform.translation).length_squared() < 0.04
                 && Vec4::from_array(prev.1)
                     .dot(Vec4::from_array(view_key.1))
                     .abs()
-                    > 0.999
+                    > 0.9999
         });
     if camera_unchanged && !cache.had_pending_reveals && area.decoding.is_empty() {
         return;
@@ -6976,8 +6976,8 @@ pub fn occlude(
                 );
             }
         }
-        let visible_rooms_set = if area.enabled
-            && let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower.as_deref())
+        let visible_rooms_set = if let (Some(al), Some(active)) =
+            (area_lighting.as_deref(), active_room_lower.as_deref())
         {
             let active_is_outdoor_fallback = active == "area"
                 && active_zone
@@ -6991,7 +6991,7 @@ pub fn occlude(
                 .as_deref()
                 .map(|p| &p.visible_rooms)
                 .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
-            swtor_world::lighting::visible_rooms_with_pvs(
+            let mut vis = swtor_world::lighting::visible_rooms_with_pvs(
                 active,
                 active_is_outdoor_fallback,
                 &cache.cached_outdoor_rooms,
@@ -6999,7 +6999,33 @@ pub fn occlude(
                 view_proj,
                 &al.portal_quads,
                 pvs_map,
-            )
+            );
+            // In 3rd-person the camera can sit in an adjacent room behind the
+            // player; union its portal-reachable rooms too so doorway views
+            // never lose objects across the threshold.
+            if let Some(cam_idx) =
+                swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye)
+                && let Some(cam_zone) = al.zones.get(cam_idx)
+            {
+                let cam_room = cam_zone.zone.room.to_ascii_lowercase();
+                if cam_room != active
+                    && let Some(cam_vis) = swtor_world::lighting::visible_rooms_with_pvs(
+                        &cam_room,
+                        cam_room == "area" && cam_zone.zone.lighting.outdoor,
+                        &cache.cached_outdoor_rooms,
+                        eye,
+                        view_proj,
+                        &al.portal_quads,
+                        pvs_map,
+                    )
+                {
+                    match &mut vis {
+                        Some(set) => set.extend(cam_vis),
+                        None => vis = Some(cam_vis),
+                    }
+                }
+            }
+            vis
         } else {
             None
         };
@@ -10875,6 +10901,170 @@ mod m4_tests {
         assert!(super::cone_preload_score(eye, forward, Vec2::new(0.0, 60.0), 120.0).is_none());
         // Near-camera radial chunk at 16 m is always preloaded.
         assert!(super::cone_preload_score(eye, forward, Vec2::new(0.0, 16.0), 120.0).is_some());
+    }
+
+    #[test]
+    fn occlude_portal_pvs_runs_with_obb_grid_disabled_and_keeps_doorway_rooms() {
+        let (tmp, install) = make_temp_install("occlude-doorway-pvs");
+        let empty_profile = swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let make_zone = |room: &str, min_z: f32, max_z: f32| viewer_lighting::LoadedZone {
+            zone: swtor_world::lighting::RoomZone {
+                room: room.to_string(),
+                min: [-10.0, -5.0, min_z],
+                max: [10.0, 5.0, max_z],
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+            },
+            room: viewer_lighting::RoomLight {
+                ambient: Color::WHITE,
+                brightness: 1.0,
+                lights: Vec::new(),
+            },
+            ramp: None,
+            ramp_shadow: None,
+            lamps: Vec::new(),
+            environment: None,
+            color_cube: None,
+            cloud_texture: None,
+            cloud_mask_texture: None,
+        };
+        // Portal doorway connecting room_a to room_b at z = -5.
+        let portal = swtor_world::lighting::RoomPortal {
+            from: "room_a".to_string(),
+            to: "room_b".to_string(),
+            center: [0.0, 1.5, -5.0],
+            corners: [
+                [-1.5, 0.0, -5.0],
+                [1.5, 0.0, -5.0],
+                [1.5, 3.0, -5.0],
+                [-1.5, 3.0, -5.0],
+            ],
+            normal: [0.0, 0.0, 1.0],
+            axis_u: [1.0, 0.0, 0.0],
+            axis_v: [0.0, 1.0, 0.0],
+            half_extents_xz: [1.5, 1.5],
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false, // OBB software depth grid off by default
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .insert_resource(viewer_lighting::AreaLighting {
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+                lamps: vec![],
+                fx_lights: vec![],
+                ramp: None,
+                ramp_shadow: None,
+                environment: None,
+                color_cube: None,
+                identity_lut: Handle::default(),
+                cloud_texture: None,
+                cloud_mask_texture: None,
+                zones: vec![
+                    make_zone("room_a", -5.0, 5.0),
+                    make_zone("room_b", -25.0, -5.0),
+                    make_zone("room_c", 20.0, 40.0),
+                ],
+                portals: Default::default(),
+                portal_quads: vec![portal],
+                sky_anchors: Default::default(),
+            })
+            .insert_resource(viewer_lighting::RoomTransition {
+                active_zone: Some(0),
+                active_sky: None,
+                lut_blend: 1.0,
+                active_rim: 0.0,
+            })
+            .insert_resource(RoomPvs::default())
+            .add_systems(Update, occlude);
+
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        // Bulkhead wall in room_a whose solid OBB spans across the doorway at z = -5.
+        let bulkhead_bounds = Box3::new([-8.0, 0.0, -5.5], [8.0, 4.0, -4.5]);
+        let bulkhead = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: bulkhead_bounds,
+                    occluder: Some(Occluder::placed(
+                        &bulkhead_bounds,
+                        [0.0; 3],
+                        fmt_swtor::math::Quat::IDENTITY,
+                        [1.0; 3],
+                    )),
+                },
+                PropRoom("room_a".to_string()),
+                Visibility::Hidden,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        // Object past the doorway in room_b (behind bulkhead's OBB).
+        let prop_past_door = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -12.0], [1.0, 2.0, -10.0]),
+                    occluder: None,
+                },
+                PropRoom("room_b".to_string()),
+                Visibility::Hidden,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        // Unreachable room_c prop must still be culled by portal/PVS.
+        let prop_unreachable = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, 25.0], [1.0, 2.0, 27.0]),
+                    occluder: None,
+                },
+                PropRoom("room_c".to_string()),
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            *app.world().get::<Visibility>(bulkhead).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(prop_past_door).unwrap(),
+            Visibility::Inherited,
+            "object past open doorway must stay visible when OBB depth grid is off"
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(prop_unreachable).unwrap(),
+            Visibility::Hidden,
+            "unreachable room behind closed walls must still be culled by portal PVS"
+        );
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }
 
