@@ -110,6 +110,11 @@ pub struct ClipBank {
     folders: HashMap<String, Arc<BTreeSet<String>>>,
     clips: HashMap<String, HashMap<u64, HashMap<String, Option<Arc<Loaded>>>>>,
     in_flight: HashMap<(String, u64, String), bevy::tasks::Task<Option<Arc<Loaded>>>>,
+    /// Clip lengths in seconds keyed by `(folder, clip_name)`, populated from
+    /// 20-byte `.jba`/`JAWB` headers or completed clip loads so timing never
+    /// requires decoding or blocking on the full clip.
+    clip_lengths: HashMap<String, HashMap<String, Option<f32>>>,
+    length_in_flight: HashMap<(String, String), bevy::tasks::Task<Option<f32>>>,
     paths: HashMap<String, HashMap<String, String>>,
     /// Shared movement animation sets per `(folder, skeleton_key, stance)` so
     /// NPCs sharing both skeleton and folder reuse the same `Arc<AnimationSet>`.
@@ -129,17 +134,39 @@ impl ClipBank {
 
     /// Number of clip loads currently running on `AsyncComputeTaskPool`.
     pub fn in_flight_count(&self) -> usize {
-        self.in_flight.len()
+        self.in_flight.len() + self.length_in_flight.len()
     }
 
-    /// Polls in-flight async clip loads and drains up to `max_per_frame`
-    /// completed results into `self.clips` (including negative `None` results).
+    /// Polls in-flight async clip and header-length loads and drains up to
+    /// `max_per_frame` completed results into `self.clips` and `self.clip_lengths`.
     pub fn drain_async(&mut self, max_per_frame: usize) -> usize {
-        if self.in_flight.is_empty() || max_per_frame == 0 {
+        if (self.in_flight.is_empty() && self.length_in_flight.is_empty()) || max_per_frame == 0 {
             return 0;
         }
-        let keys: Vec<(String, u64, String)> = self.in_flight.keys().cloned().collect();
         let mut drained = 0;
+        if !self.length_in_flight.is_empty() {
+            let lkeys: Vec<(String, String)> = self.length_in_flight.keys().cloned().collect();
+            for key in lkeys {
+                if drained >= max_per_frame {
+                    break;
+                }
+                let Some(mut task) = self.length_in_flight.remove(&key) else {
+                    continue;
+                };
+                if let Some(len) =
+                    bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut task))
+                {
+                    self.clip_lengths
+                        .entry(key.0)
+                        .or_default()
+                        .insert(key.1, len);
+                    drained += 1;
+                } else {
+                    self.length_in_flight.insert(key, task);
+                }
+            }
+        }
+        let keys: Vec<(String, u64, String)> = self.in_flight.keys().cloned().collect();
         for key in keys {
             if drained >= max_per_frame {
                 break;
@@ -153,6 +180,11 @@ impl ClipBank {
                 if result.is_none() {
                     eprintln!("driver: clip {}/{} could not be loaded", key.0, key.2);
                 }
+                let len = result.as_ref().map(|l| l.clip.length.max(0.001));
+                self.clip_lengths
+                    .entry(key.0.clone())
+                    .or_default()
+                    .insert(key.2.clone(), len);
                 self.clips
                     .entry(key.0)
                     .or_default()
@@ -442,7 +474,8 @@ impl ClipBank {
         loaded
     }
 
-    /// A clip's length, loading it asynchronously if needed.
+    /// A clip's length, reading from the header-only length cache first,
+    /// otherwise queuing an async load (never blocking on `AsyncComputeTaskPool`).
     fn length(
         &mut self,
         install: &tor_vfs::Install,
@@ -450,11 +483,131 @@ impl ClipBank {
         skeleton: &fmt_swtor::gr2::Model,
         name: &str,
     ) -> Option<f32> {
-        self.clip(install, folder, skeleton, name)
-            .map(|l| l.clip.length.max(0.001))
+        if let Some(hit) = self.clip_lengths.get(folder).and_then(|m| m.get(name)) {
+            return *hit;
+        }
+        if let Some(loaded) = self.clip(install, folder, skeleton, name) {
+            let len = Some(loaded.clip.length.max(0.001));
+            self.clip_lengths
+                .entry(folder.to_string())
+                .or_default()
+                .insert(name.to_string(), len);
+            return len;
+        }
+        self.length_async_header(install, folder, name)
+    }
+
+    /// Reads only the `.jba`/`JAWB` header length asynchronously when
+    /// `self.install` is set, falling back to synchronous header-only read
+    /// only in headless/no-shared-install contexts.
+    fn length_async_header(
+        &mut self,
+        install: &tor_vfs::Install,
+        folder: &str,
+        name: &str,
+    ) -> Option<f32> {
+        if let Some(hit) = self.clip_lengths.get(folder).and_then(|m| m.get(name)) {
+            return *hit;
+        }
+        let key = (folder.to_string(), name.to_string());
+        if self.length_in_flight.contains_key(&key) {
+            return None;
+        }
+        self.folder_clips(install, folder);
+        let Some(path) = self.paths.get(folder).and_then(|m| m.get(name)).cloned() else {
+            self.clip_lengths
+                .entry(folder.to_string())
+                .or_default()
+                .insert(name.to_string(), None);
+            return None;
+        };
+        if let Some(shared_install) = self.install.as_ref().cloned() {
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                let bytes = shared_install.read(&path)?.ok()?;
+                read_jba_length_from_bytes(&bytes)
+            });
+            self.length_in_flight.insert(key, task);
+            return None;
+        }
+        let len = install
+            .read(&path)
+            .and_then(Result::ok)
+            .and_then(|bytes| read_jba_length_from_bytes(&bytes));
+        self.clip_lengths
+            .entry(folder.to_string())
+            .or_default()
+            .insert(name.to_string(), len);
+        len
+    }
+
+    /// Prewarms stance, weapon, combat, and death clips asynchronously for a
+    /// fighter when its weapon/stance is assigned so first-fight triggers find
+    /// both lengths and decoded clips already resident.
+    pub fn prewarm_weapon_and_stance_clips(
+        &mut self,
+        install: &tor_vfs::Install,
+        folder: &str,
+        skeleton: &fmt_swtor::gr2::Model,
+        sets: &Sets,
+        stance: Stance,
+        weapon: Weapon,
+    ) {
+        let mut names: Vec<String> = Vec::new();
+        for s in [stance, Stance::Combat(weapon)] {
+            for role in [
+                Role::Idle,
+                Role::WalkForward,
+                Role::WalkBack,
+                Role::RunForward,
+                Role::RunBack,
+                Role::RunLeft,
+                Role::RunRight,
+                Role::Sprint,
+                Role::Parry,
+                Role::Draw,
+                Role::Sheathe,
+                Role::Attack,
+                Role::Special1,
+                Role::Special2,
+                Role::Special3,
+                Role::ForcePush,
+                Role::ForceLightning,
+                Role::Charge,
+                Role::Hurt,
+                Role::HurtCrit,
+                Role::Knockdown,
+                Role::GetUpFromBack,
+                Role::GetUpFromFront,
+                Role::JumpStart,
+                Role::JumpAir,
+                Role::JumpLand,
+                Role::RunJumpLand,
+                Role::Fall,
+                Role::HardLand,
+                Role::TurnLeft,
+                Role::TurnRight,
+            ] {
+                if let Some(n) = sets.clip(s, role) {
+                    names.push(n.to_string());
+                }
+            }
+        }
+        for n in sets
+            .deaths
+            .iter()
+            .chain(sets.death_pose_back.iter())
+            .chain(sets.death_pose_front.iter())
+        {
+            names.push(n.clone());
+        }
+        for name in names {
+            let _ = self.length_async_header(install, folder, &name);
+            let _ = self.clip(install, folder, skeleton, &name);
+        }
     }
 
     /// A clip's length, resolving synchronously if not yet cached.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn length_sync(
         &mut self,
         install: &tor_vfs::Install,
@@ -465,6 +618,19 @@ impl ClipBank {
         self.clip_sync(install, folder, skeleton, name)
             .map(|l| l.clip.length.max(0.001))
     }
+}
+
+/// Reads the clip length in seconds from the 20-byte `.jba` (32-bit) or `JAWB`
+/// (64-bit) header without decoding any bone keyframes.
+pub(crate) fn read_jba_length_from_bytes(bytes: &[u8]) -> Option<f32> {
+    let len = if bytes.len() >= 20 && &bytes[0..4] == b"JAWB" {
+        f32::from_le_bytes(bytes[0x10..0x14].try_into().ok()?)
+    } else if bytes.len() >= 8 && u32::from_le_bytes(bytes[0..4].try_into().ok()?) == 0 {
+        f32::from_le_bytes(bytes[4..8].try_into().ok()?)
+    } else {
+        return None;
+    };
+    len.is_finite().then(|| len.max(0.001))
 }
 
 fn load_clip_from_install(
@@ -1872,6 +2038,11 @@ pub struct Driven {
     /// The clip the last ability ask played, for the log and for the
     /// defender's choice of defence.
     pub ability_clip: Option<String>,
+    /// True when `ability_clip` is still loading asynchronously so `step`
+    /// populates `strike`/`fire`/`fires` as soon as it arrives.
+    ability_clip_pending: bool,
+    /// Last `(stance, weapon)` pair prewarmed on `ClipBank`.
+    prewarmed_weapon_stance: Option<(Stance, Weapon)>,
     /// The overlay the body plays on top of everything else (a damage
     /// reaction): its clip, its time and its length.
     pub overlay: Option<(String, f32, f32)>,
@@ -2009,6 +2180,8 @@ impl Driven {
             flurry_bolts: Vec::new(),
             moving: false,
             ability_clip: None,
+            ability_clip_pending: false,
+            prewarmed_weapon_stance: None,
             overlay: None,
             ability_action: None,
             flurry: None,
@@ -2055,6 +2228,8 @@ impl Driven {
             flurry_bolts: Vec::new(),
             moving: false,
             ability_clip: None,
+            ability_clip_pending: false,
+            prewarmed_weapon_stance: None,
             overlay: None,
             ability_action: None,
             flurry: None,
@@ -2159,16 +2334,11 @@ impl Driven {
             self.fire = None;
             self.fires.clear();
             self.ability_clip = None;
+            self.ability_clip_pending = false;
         }
         let mut extra_clips: Vec<String> = Vec::new();
         let request = {
-            let mut lengths = |name: &str| {
-                if is_one_shot {
-                    bank.length_sync(install, folder, skeleton, name)
-                } else {
-                    bank.length(install, folder, skeleton, name)
-                }
-            };
+            let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
             match ask {
                 Ask::Fight => Request::EnterCombat,
                 Ask::Holster => Request::ToggleWeapon,
@@ -2354,11 +2524,7 @@ impl Driven {
         let mut extra_map: HashMap<String, Option<f32>> = HashMap::new();
         for name in extra_clips {
             if !cached.contains_key(name.as_str()) {
-                let length = if is_one_shot {
-                    bank.length_sync(install, folder, skeleton, &name)
-                } else {
-                    bank.length(install, folder, skeleton, &name)
-                };
+                let length = bank.length(install, folder, skeleton, &name);
                 extra_map.insert(name, length);
             }
         }
@@ -2369,11 +2535,7 @@ impl Driven {
                 .copied()
                 .flatten()
                 .or_else(|| extra_map.get(name).copied().flatten())
-                .or_else(|| {
-                    is_one_shot
-                        .then(|| bank.borrow_mut().length_sync(install, folder, skeleton, name))
-                        .flatten()
-                })
+                .or_else(|| bank.borrow_mut().length(install, folder, skeleton, name))
         };
         if self.id == viewer::PLAYER.0 && is_ability_or_use {
             self.overlay = None;
@@ -2391,7 +2553,8 @@ impl Driven {
         }
         if let Some(name) = chosen {
             self.ability_clip = Some(name.clone());
-            let loaded = bank.borrow_mut().clip_sync(install, folder, skeleton, &name);
+            let loaded = bank.borrow_mut().clip(install, folder, skeleton, &name);
+            self.ability_clip_pending = loaded.is_none();
             self.strike = loaded.as_ref().and_then(|loaded| loaded.strike);
             self.fire = loaded.as_ref().and_then(|loaded| loaded.fire);
             self.fires = loaded
@@ -2616,7 +2779,7 @@ impl Driven {
         };
         let folder = set.folder.as_str();
         let skeleton = &set.skeleton;
-        let mut lengths = |name: &str| bank.length_sync(install, folder, skeleton, name);
+        let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
         let Some((choice, length)) =
             self.network_choice(&action, Some(chain), install, set, &mut lengths)
         else {
@@ -2634,7 +2797,7 @@ impl Driven {
             self.activating,
         );
         let bank = std::cell::RefCell::new(bank);
-        let known = |n: &str| bank.borrow_mut().length_sync(install, folder, skeleton, n);
+        let known = |n: &str| bank.borrow_mut().length(install, folder, skeleton, n);
         if self.id == viewer::PLAYER.0 {
             self.overlay = None;
         }
@@ -2644,7 +2807,8 @@ impl Driven {
             eprintln!("driver #{}: blow {chain} of {action} plays {name}", self.id);
         }
         self.ability_clip = Some(name.clone());
-        let loaded = bank.borrow_mut().clip_sync(install, folder, skeleton, &name);
+        let loaded = bank.borrow_mut().clip(install, folder, skeleton, &name);
+        self.ability_clip_pending = loaded.is_none();
         self.strike = loaded.as_ref().and_then(|l| l.strike);
         self.fire = loaded.as_ref().and_then(|l| l.fire);
         self.fires = loaded.as_ref().map(|l| l.fires.clone()).unwrap_or_default();
@@ -2883,9 +3047,32 @@ impl Driven {
         if !self.driver.swinging() && crate::fx::caster_action_playing(play::EntityId(self.id)) {
             crate::fx::caster_action_finished(play::EntityId(self.id), false);
         }
+        // Prewarm clips for the fighter's current stance and weapon when assigned.
+        let stance = self.driver.stance();
+        let cur_ws = (stance, self.driver.weapon);
+        if self.prewarmed_weapon_stance != Some(cur_ws) {
+            self.prewarmed_weapon_stance = Some(cur_ws);
+            bank.prewarm_weapon_and_stance_clips(
+                install,
+                &base.folder,
+                &base.skeleton,
+                &self.sets,
+                stance,
+                self.driver.weapon,
+            );
+        }
+        // Populate strike/fire metadata as soon as an async one-shot clip arrives.
+        if self.ability_clip_pending
+            && let Some(name) = self.ability_clip.clone()
+            && let Some(loaded) = bank.clip(install, &base.folder, &base.skeleton, &name)
+        {
+            self.ability_clip_pending = false;
+            self.strike = loaded.strike;
+            self.fire = loaded.fire;
+            self.fires = loaded.fires.clone();
+        }
         // Load every clip the driver may name once per stance and cache its
         // length so per-frame stepping does zero allocations and zero clones.
-        let stance = self.driver.stance();
         if !self.role_lengths.contains_key(&stance) {
             let mut map = HashMap::new();
             let mut any_pending = false;
@@ -4279,6 +4466,92 @@ mod defeat_ragdoll_tests {
             ev2.contains(&fmt_swtor::aam::RIGHT_WEAPON_ON),
             "RIGHT_WEAPON_ON must not be skipped while clip was in-flight: {ev2:?}"
         );
+    }
+
+    #[test]
+    fn read_jba_length_from_bytes_parses_32bit_and_64bit_headers() {
+        // 32-bit .jba header: u32(0) at 0..4, f32 length at 4..8.
+        let mut buf32 = [0u8; 20];
+        buf32[4..8].copy_from_slice(&1.35f32.to_le_bytes());
+        let len32 = read_jba_length_from_bytes(&buf32).expect("32-bit length");
+        assert!((len32 - 1.35).abs() < 1e-5);
+
+        // 64-bit JAWB header: b"JAWB" at 0..4, f32 length at 0x10..0x14.
+        let mut buf64 = [0u8; 20];
+        buf64[0..4].copy_from_slice(b"JAWB");
+        buf64[0x10..0x14].copy_from_slice(&2.25f32.to_le_bytes());
+        let len64 = read_jba_length_from_bytes(&buf64).expect("64-bit length");
+        assert!((len64 - 2.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn late_async_clip_resolves_strike_and_samples_at_elapsed_time_without_blocking() {
+        let _pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let skeleton = fmt_swtor::gr2::Model {
+            kind: fmt_swtor::gr2::Kind::Skeleton,
+            bounds: fmt_swtor::gr2::Bounds::default(),
+            materials: Vec::new(),
+            skeleton: Vec::new(),
+            meshes: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let compiled = viewer::model::CompiledSkeleton::from_gr2(&skeleton);
+        let base = Arc::new(AnimationSet {
+            folder: "bfnnew".to_string(),
+            skeleton: skeleton.clone(),
+            compiled,
+            clips: HashMap::new(),
+            actions: None,
+            anim_path: None,
+        });
+        let tmp = std::env::temp_dir().join("openhero_driven_late_clip");
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = Arc::new(tor_vfs::Install::open(&tmp).expect("open empty temp install"));
+        let mut bank = ClipBank::default();
+        bank.set_install(install.clone());
+        bank.clip_lengths
+            .entry("bfnnew".to_string())
+            .or_default()
+            .insert("late_slash".to_string(), Some(1.0));
+
+        let mut driven = Driven::new_for_test(&base, Weapon::Lightsaber, 1);
+        driven.ability_clip = Some("late_slash".to_string());
+        driven.ability_clip_pending = true;
+        driven.prewarmed_weapon_stance = Some((driven.driver.stance(), driven.driver.weapon));
+
+        // Simulate in-flight async clip load while Driven::step runs without blocking.
+        let loaded = Arc::new(Loaded {
+            clip: Jba {
+                length: 1.0,
+                fps: 30.0,
+                frames: 0,
+                bones: Vec::new(),
+                root_motion: fmt_swtor::jba::RootMotion::default(),
+            },
+            bones: Vec::new(),
+            strike: Some(0.35),
+            fire: None,
+            fires: Vec::new(),
+            events: Vec::new(),
+        });
+        let skel_key = skeleton_key(&skeleton);
+        bank.in_flight.insert(
+            ("bfnnew".to_string(), skel_key, "late_slash".to_string()),
+            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { Some(loaded) }),
+        );
+
+        let motion = Motion::default();
+        for _ in 0..20 {
+            bank.drain_async(8);
+            let _ = driven.step(0.02, motion, None, &mut bank, &install, &base);
+            if !driven.ability_clip_pending {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        assert!(!driven.ability_clip_pending);
+        assert_eq!(driven.strike, Some(0.35));
     }
 }
 
