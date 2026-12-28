@@ -1,6 +1,6 @@
 //! The launcher (`--launcher`): a small window in SWTOR's own window frame
-//! that starts the game, downloads the newest build from GitHub and turns
-//! addons on and off.
+//! that starts the game, downloads the newest build from GitHub, lists what is
+//! new in it and turns addons on and off.
 //!
 //! The launcher is an app of its own. It loads no HUD movie and no area. Play
 //! closes it and starts the chosen build as a new program, because Bevy's
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{PrimaryWindow, WindowFocused};
 use bevy::winit::{UpdateMode, WinitSettings};
 
 use crate::addon_runtime::{AddonCatalog, AddonView, catalog_of};
@@ -28,7 +28,7 @@ use crate::flash::window_frame::{
     sync_rust_window_frames,
 };
 use crate::flash::{GameUiFont, GameUiFontBold, StandaloneFramePlugin};
-use builds::{Builds, Progress, Release};
+use builds::{Builds, Changes, Found, Progress, Release};
 
 /// The argument that opens the launcher.
 pub(crate) const FLAG: &str = "--launcher";
@@ -51,6 +51,12 @@ struct Start {
     program: PathBuf,
     /// A downloaded build runs in its own folder, where its `data` is.
     folder: Option<PathBuf>,
+}
+
+/// Whether the addon tab is shown. It is left out while no addon is
+/// installed, but not when there is a problem to tell the player about.
+fn shows_addons(addons: Option<&AddonCatalog>) -> bool {
+    addons.is_none_or(|a| !a.entries.is_empty() || !a.notices.is_empty())
 }
 
 /// Shows the launcher, then starts the game if Play was pressed.
@@ -88,7 +94,16 @@ pub(crate) fn run() {
         Update,
         (
             window_moves_and_closes.after(sync_rust_window_frames),
-            (take_answers, press, draw, show_progress, hover, scroll).chain(),
+            (
+                look_for_addons,
+                take_answers,
+                press,
+                draw,
+                show_progress,
+                hover,
+                scroll,
+            )
+                .chain(),
         ),
     )
     .run();
@@ -131,9 +146,16 @@ fn start_game(start: &Start) -> std::io::Error {
 static INSTALLER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 enum Answer {
-    Checked(Result<Release, String>),
+    Checked(Result<Found, String>),
     Installed(String, Result<(), String>),
     Addons(AddonCatalog, Option<String>),
+}
+
+/// What the lower half of the window lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Changelog,
+    Addons,
 }
 
 /// The line under the update heading.
@@ -150,6 +172,9 @@ struct Launcher {
     /// The downloaded build Play starts, or none for this copy.
     current: Option<String>,
     release: Option<Release>,
+    /// What is new in the last builds, newest first, or why it is not known.
+    changes: Option<Result<Vec<Changes>, String>>,
+    tab: Tab,
     checking: bool,
     installing: Option<Release>,
     progress: Arc<Progress>,
@@ -237,6 +262,23 @@ impl Launcher {
         })
     }
 
+    /// The tab shown. The addon tab can go away while it is chosen.
+    fn tab(&self) -> Tab {
+        if shows_addons(self.addons.as_ref()) {
+            self.tab
+        } else {
+            Tab::Changelog
+        }
+    }
+
+    /// Whether Play starts the build that `changes` is about.
+    fn plays(&self, changes: &Changes) -> bool {
+        match &self.current {
+            Some(tag) => *tag == changes.tag,
+            None => builds::is_commit(&changes.commit, viewer::crash::build_hash()),
+        }
+    }
+
     /// The status line of the update card.
     fn line(&self) -> Line {
         let good = |text: String| Line { text, bad: false };
@@ -292,6 +334,8 @@ fn start(
         tags: Vec::new(),
         current: None,
         release: None,
+        changes: None,
+        tab: Tab::Changelog,
         checking: false,
         installing: None,
         progress: Arc::default(),
@@ -336,6 +380,18 @@ fn window_moves_and_closes(
     }
 }
 
+/// Reads the addon folder again when the player comes back to the window while
+/// the addon tab, and its Refresh button, are not shown.
+fn look_for_addons(
+    mut focus: MessageReader<WindowFocused>,
+    mut launcher: ResMut<Launcher>,
+    install: Option<Res<viewer::SharedInstall>>,
+) {
+    if focus.read().filter(|f| f.focused).count() > 0 && !shows_addons(launcher.addons.as_ref()) {
+        launcher.addons(install.as_deref(), None);
+    }
+}
+
 fn take_answers(mut launcher: ResMut<Launcher>) {
     let answers: Vec<Answer> = launcher
         .answers
@@ -347,7 +403,10 @@ fn take_answers(mut launcher: ResMut<Launcher>) {
             Answer::Checked(found) => {
                 launcher.checking = false;
                 match found {
-                    Ok(release) => launcher.release = Some(release),
+                    Ok(found) => {
+                        launcher.release = Some(found.release);
+                        launcher.changes = Some(found.changes);
+                    }
                     Err(text) => launcher.said = Some(Line { text, bad: true }),
                 }
             }
@@ -379,6 +438,7 @@ enum Press {
     Update,
     /// Play starts this downloaded build, or this copy for none.
     Choose(Option<String>),
+    Show(Tab),
     Addon(String, bool),
     AddonFolder,
     ReadAddons,
@@ -421,6 +481,10 @@ fn press(
                     _ => None,
                 };
                 launcher.read_builds();
+            }
+            Press::Show(tab) => {
+                launcher.tab = tab;
+                launcher.dirty = true;
             }
             Press::Addon(id, on) => launcher.addons(install.as_deref(), Some((id, on))),
             Press::ReadAddons => launcher.addons(install.as_deref(), None),
@@ -481,8 +545,9 @@ fn open_folder(dir: &Path) -> Result<(), String> {
 #[derive(Component)]
 struct Content;
 
+/// The changelog or the addon list, whichever is shown.
 #[derive(Component)]
-struct AddonList;
+struct TabList(Tab);
 
 #[derive(Component)]
 struct ProgressBar;
@@ -590,7 +655,7 @@ fn draw(
     plain: Res<GameUiFont>,
     bold: Res<GameUiFontBold>,
     old: Query<Entity, With<Content>>,
-    list: Query<&ScrollPosition, With<AddonList>>,
+    list: Query<(&ScrollPosition, &TabList)>,
 ) {
     if !launcher.dirty {
         return;
@@ -601,7 +666,12 @@ fn draw(
         plain: plain.0.clone(),
         bold: bold.0.clone(),
     };
-    let scrolled = list.iter().next().cloned().unwrap_or_default();
+    // The same list stays where it was scrolled to. The other starts at its top.
+    let scrolled = list
+        .iter()
+        .find(|(_, shown)| shown.0 == launcher.tab())
+        .map(|(at, _)| at.clone())
+        .unwrap_or_default();
     for entity in &old {
         commands.entity(entity).despawn();
     }
@@ -625,7 +695,7 @@ fn draw(
         .with_children(|page| {
             draw_play(page, launcher, &fonts);
             draw_update(page, launcher, &fonts);
-            draw_addons(page, launcher, &fonts, scrolled);
+            draw_tabs(page, launcher, &fonts, scrolled);
         });
 }
 
@@ -730,14 +800,30 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
     });
 }
 
-fn draw_addons(
+fn draw_tabs(
     page: &mut ChildSpawnerCommands,
     launcher: &Launcher,
     fonts: &Fonts,
     scrolled: ScrollPosition,
 ) {
     page.spawn(row(8.0)).with_children(|line| {
-        line.spawn(fonts.heading("ADDONS", 16.0, ui_theme::TEXT_HEADER_GOLD));
+        let shown = launcher.tab();
+        let mut tab = |label: &str, tab: Tab| {
+            let kind = if tab == shown {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Ghost
+            };
+            fonts.button(line, label, kind, 14.0, Some(Press::Show(tab)));
+        };
+        tab("CHANGELOG", Tab::Changelog);
+        if !shows_addons(launcher.addons.as_ref()) {
+            return;
+        }
+        tab("ADDONS", Tab::Addons);
+        if shown != Tab::Addons {
+            return;
+        }
         if let Some(catalog) = &launcher.addons {
             let on = catalog.entries.iter().filter(|e| e.enabled).count();
             line.spawn(fonts.text(
@@ -757,11 +843,13 @@ fn draw_addons(
         let read = launcher.addons.is_some().then_some(Press::ReadAddons);
         fonts.button(line, "Refresh", ButtonKind::Ghost, 13.0, read);
     });
-    if let Some(error) = &launcher.addons_error {
+    if launcher.tab() == Tab::Addons
+        && let Some(error) = &launcher.addons_error
+    {
         page.spawn(fonts.text(error.as_str(), 13.0, ui_theme::TEXT_DANGER));
     }
     page.spawn((
-        AddonList,
+        TabList(launcher.tab()),
         scrolled,
         Node {
             width: Val::Percent(100.0),
@@ -775,6 +863,10 @@ fn draw_addons(
         },
     ))
     .with_children(|list| {
+        if launcher.tab() == Tab::Changelog {
+            draw_changes(list, launcher, fonts);
+            return;
+        }
         let Some(catalog) = &launcher.addons else {
             list.spawn(fonts.text(
                 "The SWTOR folder could not be opened, so the addons cannot be listed.",
@@ -785,7 +877,7 @@ fn draw_addons(
         };
         if catalog.entries.is_empty() {
             list.spawn(fonts.text(
-                "No addons are installed. Put an addon's folder or zip file in the addon folder, then press Refresh.",
+                "No addon could be read. The reasons are below.",
                 13.5,
                 ui_theme::TEXT_COUNT,
             ));
@@ -798,6 +890,45 @@ fn draw_addons(
             list.spawn(fonts.text(notice, 12.0, ui_theme::TEXT_DANGER));
         }
     });
+}
+
+fn draw_changes(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
+    let builds = match &launcher.changes {
+        Some(Ok(builds)) if !builds.is_empty() => builds,
+        Some(Err(text)) => {
+            list.spawn(fonts.text(text.as_str(), 13.5, ui_theme::TEXT_DANGER));
+            return;
+        }
+        _ => {
+            let text = if launcher.checking {
+                "Loading the changelog."
+            } else {
+                "The changelog could not be loaded. Press Check again to try once more."
+            };
+            list.spawn(fonts.text(text, 13.5, ui_theme::TEXT_COUNT));
+            return;
+        }
+    };
+    for build in builds {
+        let mut title = format!("{} from {}", build.tag, build.day);
+        if launcher.plays(build) {
+            title.push_str(" (Play starts this build)");
+        }
+        list.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(3.0),
+            padding: UiRect::new(Val::Px(4.0), Val::Px(10.0), Val::Px(4.0), Val::Px(8.0)),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|about| {
+            about.spawn(fonts.heading(title, 14.5, ui_theme::TEXT_HEADER_CYAN));
+            for line in &build.lines {
+                about.spawn(fonts.text(format!("- {line}"), 13.0, ui_theme::TEXT_COUNT));
+            }
+        });
+    }
 }
 
 /// The notices that belong to no listed addon.
@@ -903,7 +1034,7 @@ fn hover(mut buttons: Query<(&Interaction, &Border, &mut BorderColor), Changed<I
 
 fn scroll(
     wheel: Res<AccumulatedMouseScroll>,
-    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<AddonList>>,
+    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<TabList>>,
 ) {
     if wheel.delta.y == 0.0 {
         return;
@@ -940,6 +1071,8 @@ mod tests {
             tags: Vec::new(),
             current: None,
             release: None,
+            changes: None,
+            tab: Tab::Changelog,
             checking: false,
             installing: None,
             progress: Arc::default(),
@@ -983,6 +1116,18 @@ mod tests {
         assert!(l.installing.is_none() && l.dirty);
         assert!(l.line().bad);
         assert_eq!(l.line().text, "No room.");
+    }
+
+    #[test]
+    fn the_addon_tab_needs_an_addon_or_a_problem() {
+        let mut l = launcher();
+        l.tab = Tab::Addons;
+        assert!(l.tab() == Tab::Addons);
+        l.addons = Some(AddonCatalog::default());
+        assert!(l.tab() == Tab::Changelog);
+        let broken = "x: addon.txt: no `id` line".to_string();
+        l.addons.as_mut().unwrap().notices.push(broken);
+        assert!(l.tab() == Tab::Addons);
     }
 
     #[test]

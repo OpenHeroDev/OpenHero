@@ -85,9 +85,12 @@ your addons. Run `openhero.exe --launcher` on Windows, or
 - **Update** downloads the newest build from GitHub. The launcher checks for one
   each time it opens. It keeps the build you used before, so you can pick that
   one again if the new build has a problem. Older downloads are removed.
+- **Changelog** lists what is new in the last few builds.
 - **Addons** lists your installed addons. The button on each row turns that
   addon on or off. **Open folder** opens the folder that addons go in, and
-  **Refresh** reads it again after you change it.
+  **Refresh** reads it again after you change it. The tab is hidden while
+  you have no addons. It appears when you put one in the
+  [override folder](#addons) and go back to the launcher.
 
 Downloaded builds are kept in a `builds` folder beside the settings folder. An
 update never changes the copy of OpenHero that you unzipped yourself.

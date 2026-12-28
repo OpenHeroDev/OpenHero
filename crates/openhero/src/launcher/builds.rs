@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 const RELEASES: &str = "https://api.github.com/repos/OpenHeroDev/OpenHero/releases?per_page=20";
+const COMMITS: &str =
+    "https://api.github.com/repos/OpenHeroDev/OpenHero/commits?per_page=100&sha=";
 const DOWNLOADS: &str = "https://github.com/OpenHeroDev/OpenHero/releases/download/";
 const CURRENT: &str = "current.txt";
 const MARKER: &str = "build.txt";
@@ -63,8 +65,104 @@ impl Release {
     /// Whether a program built from the commit `hash` (as `git rev-parse
     /// --short` gives it) is this release.
     pub fn is_commit(&self, hash: &str) -> bool {
-        hash.len() >= 7 && self.commit.starts_with(hash)
+        is_commit(&self.commit, hash)
     }
+}
+
+/// Whether the short `hash` names the full `commit`.
+pub(super) fn is_commit(commit: &str, hash: &str) -> bool {
+    hash.len() >= 7 && commit.starts_with(hash)
+}
+
+/// What is new in one build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Changes {
+    pub tag: String,
+    /// The day it was published, such as `2026-12-27`.
+    pub day: String,
+    pub commit: String,
+    pub lines: Vec<String>,
+}
+
+/// What a check for updates found.
+pub(super) struct Found {
+    pub release: Release,
+    pub changes: Result<Vec<Changes>, String>,
+}
+
+/// The lines of a release's notes that a person wrote. The notes GitHub
+/// writes by itself only name pull requests and their authors.
+fn written_notes(body: &str) -> Vec<String> {
+    body.lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("**Full Changelog**")
+                && !l.starts_with("## What's Changed")
+                && !l.starts_with("## New Contributors")
+                && !(l.starts_with("* ") && l.contains("https://github.com/"))
+        })
+        .map(|l| l.trim_start_matches(['#', '*', '-', '•', ' ']).to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// The changes in each build, newest first: the notes someone wrote for its
+/// release, else the titles of the commits since the build before. `commits`
+/// is GitHub's list, newest first, starting at the newest build.
+fn changelog(releases: &str, commits: &str) -> Result<Vec<Changes>, String> {
+    let unread = |e: serde_json::Error| format!("The changelog could not be read: {e}");
+    let releases: serde_json::Value = serde_json::from_str(releases).map_err(unread)?;
+    let commits: serde_json::Value = serde_json::from_str(commits).map_err(unread)?;
+    let commits = commits
+        .as_array()
+        .ok_or("The changelog could not be read: GitHub sent no list of commits.")?;
+    let mut builds: Vec<Changes> = Vec::new();
+    for commit in commits {
+        let sha = commit["sha"].as_str().unwrap_or("");
+        // Two builds can come from one commit. GitHub lists the newer first.
+        let release = releases.as_array().into_iter().flatten().find(|r| {
+            r["target_commitish"].as_str() == Some(sha) && r["draft"].as_bool() != Some(true)
+        });
+        if let Some(r) = release {
+            let published = r["published_at"].as_str().unwrap_or("");
+            builds.push(Changes {
+                tag: r["tag_name"].as_str().unwrap_or("").to_string(),
+                day: published.split('T').next().unwrap_or("").to_string(),
+                commit: sha.to_string(),
+                lines: Vec::new(),
+            });
+        }
+        let title = commit["commit"]["message"]
+            .as_str()
+            .and_then(|m| m.lines().next())
+            .unwrap_or("")
+            .trim();
+        // Merges repeat the commits they bring, and formatting changes nothing.
+        let merge = commit["parents"].as_array().is_some_and(|p| p.len() > 1);
+        if let Some(build) = builds.last_mut()
+            && !merge
+            && !title.is_empty()
+            && !title.starts_with("Format ")
+        {
+            build.lines.push(title.to_string());
+        }
+    }
+    for build in &mut builds {
+        let body = releases
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["tag_name"].as_str() == Some(&build.tag))
+            .and_then(|r| r["body"].as_str())
+            .unwrap_or("");
+        let written = written_notes(body);
+        if !written.is_empty() {
+            build.lines = written;
+        }
+    }
+    builds.retain(|b| !b.lines.is_empty());
+    Ok(builds)
 }
 
 /// Whether `tag` is safe to use as a folder name.
@@ -160,19 +258,29 @@ fn curl_failed(stderr: &[u8]) -> String {
     format!("GitHub could not be reached: {line}")
 }
 
-/// Asks GitHub for the newest build. Blocks; call it on a worker thread.
-pub(super) fn check() -> Result<Release, String> {
+/// Asks GitHub for the newest build and the changelog. Blocks; call it on a
+/// worker thread.
+pub(super) fn check() -> Result<Found, String> {
     let suffix = platform_suffix().ok_or("OpenHero publishes no builds for this system.")?;
+    let releases = ask(RELEASES)?;
+    let release = newest(&releases, suffix)?;
+    let changes = ask(&format!("{COMMITS}{}", release.tag))
+        .and_then(|commits| changelog(&releases, &commits));
+    Ok(Found { release, changes })
+}
+
+/// What GitHub's API answers at `url`.
+fn ask(url: &str) -> Result<String, String> {
     let out = curl()
         .args(["--max-time", "30"])
         .args(["--header", "Accept: application/vnd.github+json"])
-        .arg(RELEASES)
+        .arg(url)
         .output()
         .map_err(curl_missing)?;
     if !out.status.success() {
         return Err(curl_failed(&out.stderr));
     }
-    newest(&String::from_utf8_lossy(&out.stdout), suffix)
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// How far an install has come, for the progress bar.
@@ -469,6 +577,34 @@ mod tests {
     }
 
     #[test]
+    fn the_changelog_puts_commits_under_the_build_they_came_in() {
+        let releases = r###"[
+            {"tag_name":"build-3","published_at":"2026-12-03T01:00:00Z","target_commitish":"ccc","body":"**Full Changelog**: https://github.com/x"},
+            {"tag_name":"build-2","published_at":"2026-12-02T01:00:00Z","target_commitish":"aaa","body":"## What's Changed\r\n* A by @b in https://github.com/x\r\n\r\n• New windows"},
+            {"tag_name":"build-1","published_at":"2026-12-01T01:00:00Z","target_commitish":"aaa","body":""}]"###;
+        let commit = |sha: &str, title: &str, parents: &str| {
+            format!(
+                r#"{{"sha":"{sha}","parents":[{parents}],"commit":{{"message":"{title}\n\nMore."}}}}"#
+            )
+        };
+        let commits = format!(
+            "[{},{},{},{},{}]",
+            commit("ccc", "Merge branch 'x'", "{},{}"),
+            commit("bbb", "Elevators", "{}"),
+            commit("bb2", "Format the code", "{}"),
+            commit("aaa", "Old commit", "{}"),
+            commit("999", "Older commit", "{}"),
+        );
+        let builds = changelog(releases, &commits).unwrap();
+        assert_eq!(builds.len(), 2);
+        assert_eq!((&*builds[0].tag, &*builds[0].day), ("build-3", "2026-12-03"));
+        assert_eq!(builds[0].lines, ["Elevators"]);
+        assert_eq!(builds[1].tag, "build-2");
+        assert_eq!(builds[1].lines, ["New windows"]);
+        assert!(changelog(releases, r#"{"message":"rate limit"}"#).is_err());
+    }
+
+    #[test]
     fn unsafe_releases_are_passed_over() {
         let suffix = "-linux-x64.zip";
         let good = release("b", "2026-12-20T00:00:00Z", "a-linux-x64.zip");
@@ -514,7 +650,13 @@ mod tests {
     #[ignore = "downloads about 160 MB from GitHub"]
     fn a_real_build_installs() {
         let builds = Builds { dir: folder("real") };
-        let release = check().unwrap();
+        let found = check().unwrap();
+        let changes = found.changes.unwrap();
+        assert_eq!(changes[0].tag, found.release.tag);
+        for build in &changes {
+            println!("{} {} {:#?}", build.tag, build.day, build.lines);
+        }
+        let release = found.release;
         builds.install(&release, &Progress::default()).unwrap();
         assert_eq!(builds.current().as_deref(), Some(release.tag.as_str()));
         let program = builds.program(&release.tag);
