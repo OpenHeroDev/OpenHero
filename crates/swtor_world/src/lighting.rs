@@ -2315,6 +2315,92 @@ pub fn visible_rooms_through_portals(
     visible
 }
 
+/// Returns the set of lowercase room names visible from `eye` using
+/// [`visible_rooms_through_portals`] when `\engine\portal.p` quads exist for
+/// the active room, supplemented with `room_visible_pvs` (`RoomMeta::visible_rooms`)
+/// for rooms lacking portal quads and with outdoor connectivity. Returns
+/// `None` when neither portal quads nor `room_visible_pvs` exist for the area.
+pub fn visible_rooms_with_pvs(
+    active_room: &str,
+    active_is_outdoor_fallback: bool,
+    outdoor_rooms: &std::collections::HashSet<String>,
+    eye: [f32; 3],
+    view_proj: [[f32; 4]; 4],
+    portals: &[RoomPortal],
+    room_visible_pvs: &std::collections::HashMap<String, Vec<String>>,
+) -> Option<std::collections::HashSet<String>> {
+    let active_lower = active_room.to_ascii_lowercase();
+    let mut portal_rooms: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(portals.len() * 2);
+    for p in portals {
+        portal_rooms.insert(p.from.as_str());
+        portal_rooms.insert(p.to.as_str());
+    }
+    let active_is_outdoor = active_is_outdoor_fallback || outdoor_rooms.contains(&active_lower);
+    let active_has_portals = portal_rooms.contains(active_lower.as_str())
+        || (active_is_outdoor_fallback
+            && outdoor_rooms
+                .iter()
+                .any(|r| portal_rooms.contains(r.as_str())));
+
+    if active_has_portals {
+        let mut visible = visible_rooms_through_portals(
+            &active_lower,
+            active_is_outdoor_fallback,
+            outdoor_rooms,
+            eye,
+            view_proj,
+            portals,
+        );
+        if let Some(pvs) = room_visible_pvs.get(&active_lower) {
+            for r in pvs {
+                let lower = r.to_ascii_lowercase();
+                if !portal_rooms.contains(lower.as_str()) {
+                    visible.insert(lower);
+                }
+            }
+        }
+        if active_is_outdoor {
+            for r in outdoor_rooms {
+                if !portal_rooms.contains(r.as_str())
+                    || room_visible_pvs
+                        .get(&active_lower)
+                        .is_some_and(|pvs| pvs.iter().any(|p| p.eq_ignore_ascii_case(r)))
+                {
+                    visible.insert(r.clone());
+                }
+            }
+        }
+        return Some(visible);
+    }
+
+    if let Some(pvs) = room_visible_pvs.get(&active_lower) {
+        let mut visible = std::collections::HashSet::with_capacity(pvs.len() + 1);
+        visible.insert(active_lower);
+        for r in pvs {
+            visible.insert(r.to_ascii_lowercase());
+        }
+        if active_is_outdoor {
+            for r in outdoor_rooms {
+                visible.insert(r.clone());
+            }
+        }
+        return Some(visible);
+    }
+
+    if active_is_outdoor {
+        let mut visible = outdoor_rooms.clone();
+        visible.insert(active_lower);
+        return Some(visible);
+    }
+
+    if !portals.is_empty() || !room_visible_pvs.is_empty() {
+        return Some(std::collections::HashSet::from([active_lower]));
+    }
+
+    None
+}
+
 /// Every room in `area_id` that carries a matched lighting profile and placed
 /// geometry, in file order, for dynamic per-room lighting transitions.
 pub fn room_zones(install: &Install, area_id: &str) -> Result<Vec<RoomZone>, String> {
@@ -3526,6 +3612,52 @@ mod tests {
             visible_rooms_through_portals("r0", false, &outdoor, eye, backward_proj, &portals);
         assert_eq!(away.len(), 1);
         assert!(away.contains("r0"));
+    }
+
+    #[test]
+    fn visible_rooms_with_pvs_falls_back_to_room_meta_when_portals_missing() {
+        let eye = [0.0, 1.0, 0.0];
+        let forward_proj = test_view_proj(eye, [0.0, 1.0, -10.0]);
+        let outdoor = std::collections::HashSet::new();
+        let portals = vec![make_vertical_portal("r0", "r1", [0.0, 1.0, -2.0], 2.0, 2.0)];
+        let mut pvs = std::collections::HashMap::new();
+        pvs.insert(
+            "r0".to_string(),
+            vec!["r1".to_string(), "r_no_portal".to_string()],
+        );
+        pvs.insert("r_isolated".to_string(), vec!["r_neighbor".to_string()]);
+
+        // r0 has a portal to r1 (visible forward) and a RoomMeta neighbor
+        // r_no_portal that has no portal quads at all.
+        let vis = visible_rooms_with_pvs("r0", false, &outdoor, eye, forward_proj, &portals, &pvs)
+            .expect("PVS should be active");
+        assert!(vis.contains("r0"));
+        assert!(vis.contains("r1"));
+        assert!(vis.contains("r_no_portal"));
+        assert!(!vis.contains("r_isolated"));
+
+        // r_isolated has no portal quads at all, so it falls back to its
+        // RoomMeta::visible_rooms list.
+        let iso = visible_rooms_with_pvs(
+            "r_isolated",
+            false,
+            &outdoor,
+            eye,
+            forward_proj,
+            &portals,
+            &pvs,
+        )
+        .expect("fallback PVS should be active");
+        assert!(iso.contains("r_isolated"));
+        assert!(iso.contains("r_neighbor"));
+        assert!(!iso.contains("r0"));
+
+        // When neither portals nor PVS exist, returns None so nothing is culled.
+        let empty_pvs = std::collections::HashMap::new();
+        assert!(
+            visible_rooms_with_pvs("r0", false, &outdoor, eye, forward_proj, &[], &empty_pvs)
+                .is_none()
+        );
     }
 
     #[test]

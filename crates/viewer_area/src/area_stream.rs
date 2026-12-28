@@ -9,6 +9,22 @@ pub const BOUNTY_HUNTER_SHIP: &str = "4611686051849071023";
 #[derive(Component)]
 pub struct TargetMarker;
 
+/// Render layer for main-camera-occluded props that must continue casting
+/// directional shadows. `MainCamera` renders `[0, 2]` (excluding `14`), while
+/// shadow-casting `DirectionalLight`s render `[0, 14]`.
+pub const SHADOW_ONLY_RENDER_LAYER: usize = 14;
+
+/// Owning lowercase room name for a static area prop.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct PropRoom(pub String);
+
+/// Per-room broad PVS list (`RoomMeta::visible_rooms`) read from `<room>.dat`
+/// section 1, keyed by lowercase room name.
+#[derive(Resource, Default, Clone)]
+pub struct RoomPvs {
+    pub visible_rooms: std::collections::HashMap<String, Vec<String>>,
+}
+
 /// A placed prop the frame may hide, with the box it fills: the grid rasters
 /// it when it is solid enough to hide others, and tests it on itself.
 #[derive(Component)]
@@ -917,6 +933,8 @@ pub struct PropBlueprint {
     pub lod_range: Option<bevy::camera::visibility::VisibilityRange>,
     /// Per-room 64x4 lighting ramp + floating-point lighting buffer handle for this prop's room.
     pub room_ramp: viewer::uber::SwtorRoomHandle,
+    /// Owning lowercase room name for portal/PVS culling.
+    pub room: String,
     /// The environment blend its placement names (`Placed::env_blend`).
     pub env_blend: Option<u32>,
 }
@@ -2711,6 +2729,23 @@ pub fn load_area_play(
 
     let portals = swtor_world::lighting::room_portals_from(&parsed);
     let portal_quads = swtor_world::lighting::room_portal_quads_from(&parsed);
+    let mut room_pvs = RoomPvs::default();
+    let area_dir = swtor_world::areas::area_folder(&id);
+    for room in &parsed.area.rooms {
+        if let Some(Ok(bytes)) = install.read(&format!("{area_dir}/{room}.dat"))
+            && let Ok(meta) = fmt_swtor::area::read_room_meta(&bytes)
+            && !meta.visible_rooms.is_empty()
+        {
+            room_pvs.visible_rooms.insert(
+                room.to_ascii_lowercase(),
+                meta.visible_rooms
+                    .into_iter()
+                    .map(|r| r.to_ascii_lowercase())
+                    .collect(),
+            );
+        }
+    }
+    commands.insert_resource(room_pvs);
     let fx_lights = prefetched_fx_lights(&id)
         .unwrap_or_else(|| swtor_combat_data::fx::area_fx_lights_from(&install, &parsed));
     commands.insert_resource(ParsedAreaCache(parsed));
@@ -4793,6 +4828,7 @@ pub fn show_area(
                         no_shadow_caster,
                         lod_range: effective_lod_range,
                         room_ramp: prop_ramp,
+                        room: room_lower.clone(),
                         env_blend: placement.env_blend,
                     };
                     if diag_sq < LARGE_PROP_DIAG * LARGE_PROP_DIAG {
@@ -4822,6 +4858,8 @@ pub fn show_area(
                         bounds: part.bounds,
                         occluder: part.occluder,
                     },
+                    PropRoom(room_lower.clone()),
+                    bevy::camera::visibility::RenderLayers::layer(0),
                     viewer::uber::RoomLighting(prop_ramp),
                 ));
                 if let Some(aabb) = *mesh_aabb {
@@ -6065,6 +6103,8 @@ pub fn stream_prop_tier(
                     bounds: bp.bounds,
                     occluder: bp.occluder,
                 },
+                PropRoom(bp.room.clone()),
+                bevy::camera::visibility::RenderLayers::layer(0),
                 viewer::uber::RoomLighting(bp.room_ramp.clone()),
             ));
             if let Some(aabb) = bp.aabb {
@@ -6183,6 +6223,15 @@ impl ClampSubF32 for f32 {
     }
 }
 
+/// Effective visibility state of a prop tracked by [`PropOcclusionCache`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PropVisState {
+    #[default]
+    Hidden,
+    Visible,
+    ShadowOnly,
+}
+
 /// Cached per-area prop snapshot, CSR support graph, and scratch buffers for [`occlude`].
 #[derive(Default)]
 pub struct PropOcclusionCache {
@@ -6190,7 +6239,12 @@ pub struct PropOcclusionCache {
     pub bounds: Vec<Box3>,
     pub occluders: Vec<Option<Occluder>>,
     pub has_reveal: Vec<bool>,
-    pub visibilities: Vec<Visibility>,
+    pub is_shadow_caster: Vec<bool>,
+    pub room_ids: Vec<u32>,
+    pub room_names: Vec<String>,
+    pub room_lookup: std::collections::HashMap<String, u32>,
+    pub room_visible_mask: Vec<bool>,
+    pub vis_states: Vec<PropVisState>,
     pub support_graph: swtor_world::occlusion::SupportGraph,
     pub support_scratch: swtor_world::occlusion::SupportScratch,
     pub select_scratch: swtor_world::occlusion::SelectScratch,
@@ -6198,6 +6252,14 @@ pub struct PropOcclusionCache {
     pub occluder_indices: Vec<usize>,
     pub keep: Vec<bool>,
     pub pending_rebuild: bool,
+    pub to_reveal: Vec<(Entity, usize, f32)>,
+    pub last_view: Option<([f32; 3], [f32; 4], f32, f32, usize, Option<usize>, bool)>,
+    pub had_pending_reveals: bool,
+    pub last_occluder_count: usize,
+    pub grid_buf: Option<Occlusion>,
+    pub last_draw_setting: Option<f32>,
+    pub cached_outdoor_rooms: std::collections::HashSet<String>,
+    pub cached_outdoor_built: bool,
 }
 
 #[cfg(test)]
@@ -6215,22 +6277,37 @@ fn test_support_rebuilds() -> usize {
     TEST_SUPPORT_REBUILDS.with(|c| c.get())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn occlude(
+    mut commands: Commands,
     game: Res<Game>,
     mut area: Option<ResMut<AreaMaterials>>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
+    area_lighting: Option<Res<viewer_lighting::AreaLighting>>,
+    transition: Option<Res<viewer_lighting::RoomTransition>>,
+    room_pvs: Option<Res<RoomPvs>>,
     camera: Query<(&Transform, &Projection), With<MainCamera>>,
-    mut props: Query<(Entity, &AreaProp, &mut Visibility, Option<&Reveal>)>,
+    dir_lights: Query<
+        (
+            Entity,
+            &DirectionalLight,
+            Option<&bevy::light::CascadeShadowConfig>,
+            Option<&bevy::camera::visibility::RenderLayers>,
+        ),
+        Without<AreaProp>,
+    >,
+    mut props: Query<(
+        Entity,
+        &AreaProp,
+        Option<&PropRoom>,
+        &mut Visibility,
+        Option<&mut bevy::camera::visibility::RenderLayers>,
+        Option<&Reveal>,
+        Has<bevy::light::NotShadowCaster>,
+    )>,
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
     mut cache: Local<PropOcclusionCache>,
-    mut to_reveal: Local<Vec<(Entity, usize, f32)>>,
-    mut last_view: Local<Option<([f32; 3], [f32; 4], f32, f32, usize)>>,
-    mut had_pending_reveals: Local<bool>,
-    mut last_occluder_count: Local<usize>,
-    mut grid_buf: Local<Option<Occlusion>>,
-    mut last_draw_setting: Local<Option<f32>>,
 ) {
     let _slow = SlowSystem::new("occlude");
     let started = std::time::Instant::now();
@@ -6241,25 +6318,65 @@ pub fn occlude(
     let (Ok((transform, projection)), Some(area)) = (camera.single(), area.as_mut()) else {
         return;
     };
+    // Ensure shadow-casting directional lights see SHADOW_ONLY_RENDER_LAYER so
+    // main-camera-occluded structures continue casting directional shadows.
+    let mut has_dir_shadows = false;
+    let mut max_shadow_dist: f32 = 0.0;
+    let shadow_layer = bevy::camera::visibility::RenderLayers::layer(SHADOW_ONLY_RENDER_LAYER);
+    for (light_ent, dir_light, cascade_cfg, layers) in &dir_lights {
+        if dir_light.shadow_maps_enabled {
+            has_dir_shadows = true;
+            let dist = cascade_cfg
+                .and_then(|c| c.bounds.last().copied())
+                .unwrap_or(140.0);
+            max_shadow_dist = max_shadow_dist.max(dist);
+            if layers.is_none_or(|l| !l.intersects(&shadow_layer)) {
+                let new_layers = layers
+                    .cloned()
+                    .unwrap_or_else(|| bevy::camera::visibility::RenderLayers::layer(0))
+                    .with(SHADOW_ONLY_RENDER_LAYER);
+                commands.entity(light_ent).insert(new_layers);
+            }
+        }
+    }
+    let max_shadow_dist_sq = max_shadow_dist * max_shadow_dist;
+
+    if area_lighting.as_ref().is_some_and(|al| al.is_changed()) || !cache.cached_outdoor_built {
+        cache.cached_outdoor_rooms.clear();
+        if let Some(al) = area_lighting.as_deref() {
+            for z in &al.zones {
+                if z.zone.lighting.outdoor {
+                    cache.cached_outdoor_rooms.insert(z.zone.room.to_ascii_lowercase());
+                }
+            }
+            cache.cached_outdoor_built = true;
+        }
+    }
+    let active_zone = transition.as_deref().and_then(|t| t.active_zone);
+    let active_room_lower = active_zone
+        .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
+        .map(|z| z.zone.room.to_ascii_lowercase());
+
     // The options' prop detail, unless `OPENHERO_PROP_BUDGET` sets it. A
     // change chooses the props again at once.
     let budget = viewer::prop_budget_override().unwrap_or_else(|| game.menu.gameplay.prop_budget());
     if budget != area.prop_budget {
         area.prop_budget = budget;
-        *last_view = None;
+        cache.last_view = None;
     }
     // The View Distance option, likewise, once it changes (an area loads
     // with the current one). An area loaded with distance culling off
     // (`OPENHERO_DRAW_DISTANCE=off`) keeps it off.
     let draw_distance = viewer::draw_distance();
-    if last_draw_setting
+    if cache
+        .last_draw_setting
         .replace(draw_distance)
         .is_some_and(|prev| prev != draw_distance)
         && area.draw_distance > 0.0
         && draw_distance > 0.0
     {
         area.draw_distance = draw_distance;
-        *last_view = None;
+        cache.last_view = None;
     }
     if !area.enabled && area.draw_distance <= 0.0 && area.prop_budget == 0 {
         return;
@@ -6278,10 +6395,14 @@ pub fn occlude(
         perspective.fov,
         perspective.aspect_ratio,
         prop_count,
+        active_zone,
+        has_dir_shadows,
     );
     let camera_unchanged = !prop_set_changed
-        && last_view.is_some_and(|prev| {
+        && cache.last_view.is_some_and(|prev| {
             prev.4 == view_key.4
+                && prev.5 == view_key.5
+                && prev.6 == view_key.6
                 && prev.2 == view_key.2
                 && prev.3 == view_key.3
                 && (Vec3::from_array(prev.0) - transform.translation).length_squared() < 0.25
@@ -6290,11 +6411,11 @@ pub fn occlude(
                     .abs()
                     > 0.999
         });
-    if camera_unchanged && !*had_pending_reveals && area.decoding.is_empty() {
+    if camera_unchanged && !cache.had_pending_reveals && area.decoding.is_empty() {
         return;
     }
     if !camera_unchanged {
-        *last_view = Some(view_key);
+        cache.last_view = Some(view_key);
     }
 
     let view = View {
@@ -6306,19 +6427,19 @@ pub fn occlude(
         aspect: perspective.aspect_ratio,
     };
 
-    to_reveal.clear();
+    cache.to_reveal.clear();
     let (mut hidden, mut in_view, mut away) = (0, 0, 0);
     let occluder_count;
 
     if camera_unchanged {
-        occluder_count = *last_occluder_count;
+        occluder_count = cache.last_occluder_count;
         for idx in 0..cache.entities.len() {
-            match cache.visibilities[idx] {
-                Visibility::Hidden => hidden += 1,
-                _ => {
+            match cache.vis_states[idx] {
+                PropVisState::Hidden | PropVisState::ShadowOnly => hidden += 1,
+                PropVisState::Visible => {
                     in_view += 1;
                     if cache.has_reveal[idx] {
-                        to_reveal.push((
+                        cache.to_reveal.push((
                             cache.entities[idx],
                             idx,
                             cache.bounds[idx].distance_sq(eye),
@@ -6334,18 +6455,50 @@ pub fn occlude(
             cache.bounds.clear();
             cache.occluders.clear();
             cache.has_reveal.clear();
-            cache.visibilities.clear();
+            cache.is_shadow_caster.clear();
+            cache.room_ids.clear();
+            cache.room_names.clear();
+            cache.room_lookup.clear();
+            cache.vis_states.clear();
             cache.entities.reserve(prop_count);
             cache.bounds.reserve(prop_count);
             cache.occluders.reserve(prop_count);
             cache.has_reveal.reserve(prop_count);
-            cache.visibilities.reserve(prop_count);
-            for (entity, prop, visibility, reveal) in &props {
+            cache.is_shadow_caster.reserve(prop_count);
+            cache.room_ids.reserve(prop_count);
+            cache.vis_states.reserve(prop_count);
+            for (entity, prop, prop_room, visibility, layers, reveal, no_shadow) in &props {
                 cache.entities.push(entity);
                 cache.bounds.push(prop.bounds);
                 cache.occluders.push(prop.occluder);
                 cache.has_reveal.push(reveal.is_some());
-                cache.visibilities.push(*visibility);
+                cache.is_shadow_caster.push(!no_shadow);
+                let rid = match prop_room {
+                    Some(PropRoom(r)) if !swtor_world::lighting::is_global_room(r) => {
+                        let lower = r.to_ascii_lowercase();
+                        if let Some(&id) = cache.room_lookup.get(&lower) {
+                            id
+                        } else {
+                            let id = cache.room_names.len() as u32;
+                            cache.room_names.push(lower.clone());
+                            cache.room_lookup.insert(lower, id);
+                            id
+                        }
+                    }
+                    _ => u32::MAX,
+                };
+                cache.room_ids.push(rid);
+                let init_state = match *visibility {
+                    Visibility::Hidden => PropVisState::Hidden,
+                    _ => {
+                        if layers.is_some_and(|l| l.intersects(&shadow_layer)) {
+                            PropVisState::ShadowOnly
+                        } else {
+                            PropVisState::Visible
+                        }
+                    }
+                };
+                cache.vis_states.push(init_state);
             }
             let started = std::time::Instant::now();
             swtor_world::occlusion::supports_into(
@@ -6363,25 +6516,69 @@ pub fn occlude(
                 );
             }
         }
+        let visible_rooms_set = if area.enabled
+            && let (Some(al), Some(active)) = (area_lighting.as_deref(), active_room_lower.as_deref())
+        {
+            let active_is_outdoor_fallback = active == "area"
+                && active_zone
+                    .and_then(|idx| al.zones.get(idx))
+                    .is_some_and(|z| z.zone.lighting.outdoor);
+            let view_proj =
+                (projection.get_clip_from_view() * transform.to_matrix().inverse()).to_cols_array_2d();
+            static EMPTY_PVS: std::sync::OnceLock<std::collections::HashMap<String, Vec<String>>> =
+                std::sync::OnceLock::new();
+            let pvs_map = room_pvs
+                .as_deref()
+                .map(|p| &p.visible_rooms)
+                .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
+            swtor_world::lighting::visible_rooms_with_pvs(
+                active,
+                active_is_outdoor_fallback,
+                &cache.cached_outdoor_rooms,
+                eye,
+                view_proj,
+                &al.portal_quads,
+                pvs_map,
+            )
+        } else {
+            None
+        };
+        cache.room_visible_mask.clear();
+        match &visible_rooms_set {
+            Some(set) => {
+                cache.room_visible_mask.reserve(cache.room_names.len());
+                for name in &cache.room_names {
+                    cache.room_visible_mask.push(set.contains(name));
+                }
+            }
+            None => {
+                cache.room_visible_mask.resize(cache.room_names.len(), true);
+            }
+        }
+
         PropBudget {
             draw_distance: area.draw_distance,
             max_visible: area.prop_budget,
         }
-        .select_supported_into(
+        .select_supported_in_rooms_into(
             eye,
             &cache.bounds,
             &cache.support_graph,
+            &cache.room_ids,
+            &cache.room_visible_mask,
             &mut cache.keep,
             &mut cache.select_scratch,
         );
 
         let mut grid = if area.enabled {
-            let g = match grid_buf.as_mut() {
+            let g = match cache.grid_buf.as_mut() {
                 Some(g) => {
                     g.reset(view, swtor_world::occlusion::COLUMNS);
                     g
                 }
-                None => grid_buf.insert(Occlusion::new(view, swtor_world::occlusion::COLUMNS)),
+                None => cache
+                    .grid_buf
+                    .insert(Occlusion::new(view, swtor_world::occlusion::COLUMNS)),
             };
             // Only a prop covering a good part of the frame can hide anything worth
             // the work, and only the biggest of those are rastered. `tor occlusion`
@@ -6404,45 +6601,84 @@ pub fn occlude(
             None
         };
         occluder_count = grid.as_ref().map_or(0, |g| g.occluders());
-        *last_occluder_count = occluder_count;
+        cache.last_occluder_count = occluder_count;
 
         for idx in 0..cache.entities.len() {
-            let wanted_vis;
-            if !cache.keep[idx] {
-                hidden += 1;
-                wanted_vis = Visibility::Hidden;
+            let mut out_of_frame = false;
+            let main_visible = if !cache.keep[idx] {
+                false
             } else {
                 let sight = grid
                     .as_mut()
                     .map_or(Sight::Visible, |g| g.sight(&cache.bounds[idx]));
                 match sight {
-                    Sight::Hidden => {
-                        hidden += 1;
-                        wanted_vis = Visibility::Hidden;
-                    }
-                    Sight::Visible => {
-                        in_view += 1;
-                        wanted_vis = Visibility::Inherited;
-                        if cache.has_reveal[idx] {
-                            to_reveal.push((
-                                cache.entities[idx],
-                                idx,
-                                cache.bounds[idx].distance_sq(eye),
-                            ));
-                        }
-                    }
+                    Sight::Hidden => false,
+                    Sight::Visible => true,
                     Sight::OutOfFrame => {
-                        away += 1;
-                        wanted_vis = Visibility::Inherited;
+                        out_of_frame = true;
+                        true
                     }
                 }
-            }
-            if cache.visibilities[idx] != wanted_vis {
-                cache.visibilities[idx] = wanted_vis;
-                if let Ok((_, _, mut visibility, _)) = props.get_mut(cache.entities[idx])
-                    && *visibility != wanted_vis
-                {
-                    *visibility = wanted_vis;
+            };
+            let wanted_state = if main_visible {
+                if out_of_frame {
+                    away += 1;
+                } else {
+                    in_view += 1;
+                    if cache.has_reveal[idx] {
+                        cache.to_reveal.push((
+                            cache.entities[idx],
+                            idx,
+                            cache.bounds[idx].distance_sq(eye),
+                        ));
+                    }
+                }
+                PropVisState::Visible
+            } else {
+                hidden += 1;
+                let keep_shadow = has_dir_shadows
+                    && cache.is_shadow_caster[idx]
+                    && cache.bounds[idx].distance_sq(eye) <= max_shadow_dist_sq;
+                if keep_shadow {
+                    PropVisState::ShadowOnly
+                } else {
+                    PropVisState::Hidden
+                }
+            };
+            if cache.vis_states[idx] != wanted_state {
+                cache.vis_states[idx] = wanted_state;
+                let entity = cache.entities[idx];
+                if let Ok((_, _, _, mut visibility, layers, _, _)) = props.get_mut(entity) {
+                    match wanted_state {
+                        PropVisState::Visible => {
+                            if *visibility != Visibility::Inherited {
+                                *visibility = Visibility::Inherited;
+                            }
+                            if let Some(mut layers) = layers {
+                                let target = bevy::camera::visibility::RenderLayers::layer(0);
+                                if *layers != target {
+                                    *layers = target;
+                                }
+                            }
+                        }
+                        PropVisState::ShadowOnly => {
+                            if *visibility != Visibility::Inherited {
+                                *visibility = Visibility::Inherited;
+                            }
+                            if let Some(mut layers) = layers {
+                                if *layers != shadow_layer {
+                                    *layers = shadow_layer.clone();
+                                }
+                            } else {
+                                commands.entity(entity).insert(shadow_layer.clone());
+                            }
+                        }
+                        PropVisState::Hidden => {
+                            if *visibility != Visibility::Hidden {
+                                *visibility = Visibility::Hidden;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -6459,16 +6695,18 @@ pub fn occlude(
         decoded: decoded_names,
         ..
     } = &mut **area;
-    let remaining_after_budget = *decode_budget > 0 && to_reveal.len() > *decode_budget;
+    let remaining_after_budget = *decode_budget > 0 && cache.to_reveal.len() > *decode_budget;
     if remaining_after_budget {
-        to_reveal.select_nth_unstable_by(*decode_budget - 1, |a, b| a.2.total_cmp(&b.2));
-        to_reveal.truncate(*decode_budget);
+        cache
+            .to_reveal
+            .select_nth_unstable_by(*decode_budget - 1, |a, b| a.2.total_cmp(&b.2));
+        cache.to_reveal.truncate(*decode_budget);
     }
-    *had_pending_reveals = remaining_after_budget || !decoding_tasks.is_empty();
+    cache.had_pending_reveals = remaining_after_budget || !decoding_tasks.is_empty();
     let sync = sync_materials();
-    for idx in 0..to_reveal.len() {
-        let (entity, cache_idx, _) = to_reveal[idx];
-        let Ok((_, _, _, Some(Reveal(name)))) = props.get(entity) else {
+    for idx in 0..cache.to_reveal.len() {
+        let (entity, cache_idx, _) = cache.to_reveal[idx];
+        let Ok((_, _, _, _, _, Some(Reveal(name)), _)) = props.get(entity) else {
             cache.has_reveal[cache_idx] = false;
             continue;
         };
@@ -6486,7 +6724,7 @@ pub fn occlude(
                     }),
                 );
             }
-            *had_pending_reveals = true;
+            cache.had_pending_reveals = true;
             continue;
         }
         if let Some(pending) = pending.as_deref_mut() {
@@ -9725,6 +9963,183 @@ mod m4_tests {
         assert_ne!(spawner_look_key(&a), spawner_look_key(&b));
         assert_ne!(spawner_look_key(&a), spawner_look_key(&c));
         assert_eq!(spawner_look_key(&a), spawner_look_key(&a));
+    }
+
+    #[test]
+    fn occlude_culls_unreachable_rooms_and_preserves_shadow_only_casters() {
+        let (tmp, install) = make_temp_install("occlude-pvs-shadow");
+        let empty_profile = swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let make_zone = |room: &str, min_x: f32, max_x: f32| viewer_lighting::LoadedZone {
+            zone: swtor_world::lighting::RoomZone {
+                room: room.to_string(),
+                min: [min_x, -10.0, -10.0],
+                max: [max_x, 10.0, 10.0],
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+            },
+            room: viewer_lighting::RoomLight {
+                ambient: Color::WHITE,
+                brightness: 1.0,
+                lights: Vec::new(),
+            },
+            ramp: None,
+            ramp_shadow: None,
+            lamps: Vec::new(),
+            environment: None,
+            color_cube: None,
+            cloud_texture: None,
+            cloud_mask_texture: None,
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: true,
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .insert_resource(viewer_lighting::AreaLighting {
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+                lamps: vec![],
+                fx_lights: vec![],
+                ramp: None,
+                ramp_shadow: None,
+                environment: None,
+                color_cube: None,
+                identity_lut: Handle::default(),
+                cloud_texture: None,
+                cloud_mask_texture: None,
+                zones: vec![
+                    make_zone("room_a", -10.0, 10.0),
+                    make_zone("room_b", 20.0, 40.0),
+                ],
+                portals: Default::default(),
+                portal_quads: vec![],
+                sky_anchors: Default::default(),
+            })
+            .insert_resource(viewer_lighting::RoomTransition {
+                active_zone: Some(0),
+                active_sky: None,
+                lut_blend: 1.0,
+                active_rim: 0.0,
+            })
+            .insert_resource(RoomPvs {
+                visible_rooms: std::collections::HashMap::from([(
+                    "room_a".to_string(),
+                    vec![],
+                )]),
+            })
+            .add_systems(Update, occlude);
+
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+        let dir_light = app
+            .world_mut()
+            .spawn((
+                DirectionalLight {
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                bevy::light::CascadeShadowConfig::default(),
+            ))
+            .id();
+
+        let prop_a = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -6.0], [1.0, 2.0, -4.0]),
+                    occluder: None,
+                },
+                PropRoom("room_a".to_string()),
+                Visibility::Hidden,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        // Unreachable room_b shadow-casting structure within directional shadow distance.
+        let prop_b_caster = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-2.0, 0.0, 25.0], [2.0, 10.0, 29.0]),
+                    occluder: None,
+                },
+                PropRoom("room_b".to_string()),
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        // Unreachable room_b non-shadow-casting clutter must be Visibility::Hidden.
+        let prop_b_clutter = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-0.5, 0.0, 25.0], [0.5, 0.5, 26.0]),
+                    occluder: None,
+                },
+                PropRoom("room_b".to_string()),
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+                bevy::light::NotShadowCaster,
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            *app.world().get::<Visibility>(prop_a).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world()
+                .get::<bevy::camera::visibility::RenderLayers>(prop_a)
+                .unwrap(),
+            bevy::camera::visibility::RenderLayers::layer(0)
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(prop_b_caster).unwrap(),
+            Visibility::Inherited,
+            "culled shadow caster within shadow range must keep Inherited visibility"
+        );
+        assert_eq!(
+            *app.world()
+                .get::<bevy::camera::visibility::RenderLayers>(prop_b_caster)
+                .unwrap(),
+            bevy::camera::visibility::RenderLayers::layer(SHADOW_ONLY_RENDER_LAYER),
+            "culled shadow caster must move to SHADOW_ONLY_RENDER_LAYER"
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(prop_b_clutter).unwrap(),
+            Visibility::Hidden,
+            "culled non-shadow-caster must be Hidden"
+        );
+        assert!(
+            app.world()
+                .get::<bevy::camera::visibility::RenderLayers>(dir_light)
+                .unwrap()
+                .intersects(&bevy::camera::visibility::RenderLayers::layer(
+                    SHADOW_ONLY_RENDER_LAYER
+                )),
+            "shadow-casting DirectionalLight must include SHADOW_ONLY_RENDER_LAYER"
+        );
+
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }
 

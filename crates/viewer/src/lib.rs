@@ -296,13 +296,14 @@ pub fn talk_camera(pose: &CameraPose) -> (Vec3, Quat, f32) {
 }
 
 /// Whether an `OPENHERO_OCCLUSION` value turns the occlusion pass on. The
-/// pass is off unless the value is `1`, `on`, `true` or `yes`. While it is
-/// off, every placed prop draws and is decoded as the area is built.
+/// pass is on by default unless the value is `0`, `off`, `false` or `no`.
+/// While it is off, every placed prop draws and is decoded as the area is
+/// built.
 pub fn occlusion_on(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
+    !value.is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
-            "1" | "on" | "true" | "yes"
+            "0" | "off" | "false" | "no"
         )
     })
 }
@@ -560,12 +561,12 @@ mod tests {
     }
 
     #[test]
-    fn the_occlusion_switch_is_on_only_when_said_so() {
-        for on in ["1", "on", "true", " yes ", " ON "] {
-            assert!(occlusion_on(Some(on)), "{on} turns the pass on");
+    fn the_occlusion_switch_is_on_by_default_and_off_when_disabled() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("true"), Some(" yes "), Some(" ON ")] {
+            assert!(occlusion_on(on), "{on:?} leaves the pass on");
         }
-        for off in [None, Some(""), Some("0"), Some("off"), Some("no")] {
-            assert!(!occlusion_on(off), "{off:?} leaves the pass off");
+        for off in ["0", "off", "false", "no", " OFF "] {
+            assert!(!occlusion_on(Some(off)), "{off} turns the pass off");
         }
     }
 

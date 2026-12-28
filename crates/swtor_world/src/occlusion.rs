@@ -229,13 +229,14 @@ impl PropBudget {
         };
         let mut structures: Vec<(usize, f32)> = Vec::with_capacity(cap_hint / 4);
         let mut props: Vec<(usize, f32)> = Vec::with_capacity(cap_hint);
-        self.select_with_scratch(eye, boxes, keep, &mut structures, &mut props);
+        self.select_with_scratch(eye, boxes, None, keep, &mut structures, &mut props);
     }
 
     fn select_with_scratch(
         &self,
         eye: [f32; 3],
         boxes: &[Box3],
+        room_filter: Option<(&[u32], &[bool])>,
         keep: &mut Vec<bool>,
         structures: &mut Vec<(usize, f32)>,
         props: &mut Vec<(usize, f32)>,
@@ -245,7 +246,15 @@ impl PropBudget {
         structures.clear();
         props.clear();
         let use_dist = self.draw_distance > 0.0;
+        let room_ids = room_filter.map(|(ids, _)| ids).filter(|ids| ids.len() == boxes.len());
+        let room_visible = room_filter.map(|(_, vis)| vis);
         for (i, b) in boxes.iter().enumerate() {
+            if let (Some(ids), Some(vis)) = (room_ids, room_visible) {
+                let rid = ids[i];
+                if rid != u32::MAX && !vis.get(rid as usize).copied().unwrap_or(true) {
+                    continue;
+                }
+            }
             let d2 = b.distance_sq(eye);
             let dx = (b.max[0] - b.min[0]).max(0.0);
             let dy = (b.max[1] - b.min[1]).max(0.0);
@@ -339,24 +348,60 @@ impl PropBudget {
         self.select_with_scratch(
             eye,
             boxes,
+            None,
             keep,
             &mut scratch.structures,
             &mut scratch.props,
         );
+        self.propagate_supports(boxes, graph, keep, &mut scratch.stack);
+    }
+
+    /// Same as [`PropBudget::select_supported_into`], but skips props whose
+    /// room ID is marked `false` in `room_visible` before applying `max_visible`.
+    /// Props with room ID `u32::MAX` are treated as always visible.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_supported_in_rooms_into(
+        &self,
+        eye: [f32; 3],
+        boxes: &[Box3],
+        graph: &SupportGraph,
+        room_ids: &[u32],
+        room_visible: &[bool],
+        keep: &mut Vec<bool>,
+        scratch: &mut SelectScratch,
+    ) {
+        self.select_with_scratch(
+            eye,
+            boxes,
+            Some((room_ids, room_visible)),
+            keep,
+            &mut scratch.structures,
+            &mut scratch.props,
+        );
+        self.propagate_supports(boxes, graph, keep, &mut scratch.stack);
+    }
+
+    fn propagate_supports(
+        &self,
+        boxes: &[Box3],
+        graph: &SupportGraph,
+        keep: &mut [bool],
+        stack: &mut Vec<u32>,
+    ) {
         if graph.len() != boxes.len() {
             return;
         }
-        scratch.stack.clear();
+        stack.clear();
         for (i, &kept) in keep.iter().enumerate() {
             if kept {
-                scratch.stack.push(i as u32);
+                stack.push(i as u32);
             }
         }
-        while let Some(i) = scratch.stack.pop() {
+        while let Some(i) = stack.pop() {
             for &s in graph.supports_of(i as usize) {
                 if !keep[s as usize] {
                     keep[s as usize] = true;
-                    scratch.stack.push(s);
+                    stack.push(s);
                 }
             }
         }
@@ -1912,5 +1957,35 @@ mod tests {
             );
             assert_eq!(occ_out, leg_occluders);
         }
+    }
+
+    #[test]
+    fn select_supported_in_rooms_excludes_hidden_rooms_from_budget() {
+        let boxes = vec![
+            Box3::new([-1.0, 0.0, -1.0], [1.0, 2.0, 1.0]), // room 0 (hidden), closest
+            Box3::new([10.0, 0.0, -1.0], [12.0, 2.0, 1.0]), // room 1 (visible)
+            Box3::new([20.0, 0.0, -1.0], [22.0, 2.0, 1.0]), // u32::MAX (global)
+        ];
+        let mut graph = SupportGraph::default();
+        let mut sup_scratch = SupportScratch::default();
+        supports_into(&boxes, &mut graph, &mut sup_scratch);
+        let room_ids = [0, 1, u32::MAX];
+        let room_visible = [false, true];
+        let budget = PropBudget {
+            draw_distance: 100.0,
+            max_visible: 2,
+        };
+        let mut keep = Vec::new();
+        let mut scratch = SelectScratch::default();
+        budget.select_supported_in_rooms_into(
+            [0.0, 1.0, 0.0],
+            &boxes,
+            &graph,
+            &room_ids,
+            &room_visible,
+            &mut keep,
+            &mut scratch,
+        );
+        assert_eq!(keep, vec![false, true, true]);
     }
 }
