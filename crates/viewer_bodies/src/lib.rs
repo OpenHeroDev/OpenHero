@@ -73,6 +73,7 @@ impl Plugin for BodiesPlugin {
                     (saber_blades, stow_weapons, holster_weapons)
                         .chain()
                         .after(animate_skinned_bodies),
+                    queue_pending_npc_atlases.before(drain_pending_character_atlases),
                     drain_pending_character_atlases,
                 )
                     .in_set(Stage::Animation),
@@ -2009,6 +2010,23 @@ pub fn remap_mesh_uvs(mesh: &mut Mesh, rect: viewer::atlas_char::baker::AtlasUvR
     }
 }
 
+/// Marks a non-player NPC `Body` armor piece eligible for async `AtlasBody`
+/// texture compositing and draw-call merging.
+#[derive(Component)]
+struct AtlasBodyCandidate;
+
+/// Marks a newly spawned NPC body root to inspect for async `AtlasBody` baking.
+#[derive(Component)]
+struct PendingNpcAtlasCheck;
+
+/// Companion component on an async-baked `AtlasBody` merged mesh entity that
+/// keeps the original per-slot meshes visible until the bake finishes.
+#[derive(Component)]
+struct PendingAtlasSwap {
+    std_material: Handle<StandardMaterial>,
+    originals: Vec<Entity>,
+}
+
 /// Pending async `AtlasBody` / `AtlasHead` texture bake task attached to a
 /// character piece until `drain_pending_character_atlases` uploads its BC1/BC3
 /// atlas images and binds them to `material`.
@@ -2018,15 +2036,207 @@ pub struct PendingCharacterAtlas {
     pub material: Handle<viewer::atlas_char::AtlasCharMaterial>,
 }
 
+/// Queues an asynchronous [`PendingCharacterAtlas`] `AtlasBody` bake job for
+/// newly spawned non-player NPCs that have at least two opaque `Body` armor
+/// slots with distinct diffuse textures. Original per-slot meshes remain
+/// visible until the bake completes in [`drain_pending_character_atlases`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn queue_pending_npc_atlases(
+    mut commands: Commands,
+    pending_roots: Query<(Entity, &Children), With<PendingNpcAtlasCheck>>,
+    candidates: Query<
+        (
+            &Mesh3d,
+            &MeshMaterial3d<StandardMaterial>,
+            Option<&bevy::mesh::skinning::SkinnedMesh>,
+            Option<&viewer::garment::GarmentMesh>,
+        ),
+        With<AtlasBodyCandidate>,
+    >,
+    mut meshes: ResMut<Assets<Mesh>>,
+    images: Res<Assets<Image>>,
+    mut std_materials: ResMut<Assets<StandardMaterial>>,
+) {
+    const NPC_ATLAS_SIDE: u32 = 512;
+    for (root, children) in &pending_roots {
+        commands.entity(root).remove::<PendingNpcAtlasCheck>();
+
+        struct SlotPiece {
+            entity: Entity,
+            mesh: Handle<Mesh>,
+            skinned: Option<bevy::mesh::skinning::SkinnedMesh>,
+            diff_id: AssetId<Image>,
+            diff_w: u32,
+            diff_h: u32,
+            diff_rgba: Vec<u8>,
+            rot_rgba: Option<Vec<u8>>,
+            gloss_rgba: Option<Vec<u8>>,
+        }
+
+        let mut eligible: Vec<SlotPiece> = Vec::new();
+        let mut candidate_entities: Vec<Entity> = Vec::new();
+        for &child in children {
+            let Ok((mesh_h, mat_h, skinned, garment)) = candidates.get(child) else {
+                continue;
+            };
+            candidate_entities.push(child);
+            let Some(std_mat) = std_materials.get(&mat_h.0) else {
+                continue;
+            };
+            if std_mat.alpha_mode != AlphaMode::Opaque {
+                continue;
+            }
+            let Some(diff_h) = std_mat.base_color_texture.as_ref() else {
+                continue;
+            };
+            let Some(diff_img) = images.get(diff_h) else {
+                continue;
+            };
+            let Some((diff_w, diff_h_px, diff_rgba)) =
+                viewer::atlas_char::baker::image_mip0_to_rgba8(diff_img)
+            else {
+                continue;
+            };
+            if !meshes.contains(mesh_h.0.id()) {
+                continue;
+            }
+            let rot_rgba = std_mat
+                .normal_map_texture
+                .as_ref()
+                .and_then(|h| images.get(h))
+                .and_then(viewer::atlas_char::baker::image_mip0_to_rgba8)
+                .and_then(|(rw, rh, px)| (rw == diff_w && rh == diff_h_px).then_some(px));
+            let gloss_rgba = garment
+                .and_then(|g| g.gloss_map.as_ref())
+                .and_then(|h| images.get(h))
+                .and_then(viewer::atlas_char::baker::image_mip0_to_rgba8)
+                .and_then(|(gw, gh, px)| (gw == diff_w && gh == diff_h_px).then_some(px));
+            eligible.push(SlotPiece {
+                entity: child,
+                mesh: mesh_h.0.clone(),
+                skinned: skinned.cloned(),
+                diff_id: diff_h.id(),
+                diff_w,
+                diff_h: diff_h_px,
+                diff_rgba,
+                rot_rgba,
+                gloss_rgba,
+            });
+        }
+
+        for e in candidate_entities {
+            commands.entity(e).remove::<AtlasBodyCandidate>();
+        }
+
+        if eligible.len() < 2 {
+            continue;
+        }
+        let mut distinct_diffuse = std::collections::HashSet::with_capacity(eligible.len());
+        for slot in &eligible {
+            distinct_diffuse.insert(slot.diff_id);
+        }
+        if distinct_diffuse.len() < 2 {
+            continue;
+        }
+
+        let count = eligible.len() as u32;
+        let cols = (count as f32).sqrt().ceil() as u32;
+        let rows = count.div_ceil(cols);
+        let grid_dim = cols.max(rows).max(1);
+        let cell_side = (NPC_ATLAS_SIDE / grid_dim).max(4);
+
+        let mut slots = Vec::with_capacity(eligible.len());
+        let mut remapped_meshes = Vec::with_capacity(eligible.len());
+        let mut originals = Vec::with_capacity(eligible.len());
+        let mut first_skinned: Option<bevy::mesh::skinning::SkinnedMesh> = None;
+
+        for (idx, piece) in eligible.into_iter().enumerate() {
+            let col = (idx as u32) % cols;
+            let row = (idx as u32) / cols;
+            let rect = viewer::atlas_char::baker::AtlasRegionRect {
+                x: col * cell_side,
+                y: row * cell_side,
+                width: cell_side,
+                height: cell_side,
+            };
+            let uv_rect = viewer::atlas_char::baker::AtlasUvRect::from_pixels(
+                rect,
+                NPC_ATLAS_SIDE,
+                NPC_ATLAS_SIDE,
+            );
+            let Some(mut cloned_mesh) = meshes.get(&piece.mesh).cloned() else {
+                remapped_meshes.clear();
+                break;
+            };
+            remap_mesh_uvs(&mut cloned_mesh, uv_rect);
+            remapped_meshes.push(cloned_mesh);
+            if first_skinned.is_none() {
+                first_skinned = piece.skinned;
+            }
+            originals.push(piece.entity);
+            slots.push(viewer::atlas_char::baker::AtlasSlotInput {
+                width: piece.diff_w,
+                height: piece.diff_h,
+                diffuse_rgba: piece.diff_rgba,
+                rotation_rgba: piece.rot_rgba,
+                gloss_rgba: piece.gloss_rgba,
+                rect,
+            });
+        }
+
+        if remapped_meshes.len() < 2 {
+            continue;
+        }
+        let mesh_refs: Vec<&Mesh> = remapped_meshes.iter().collect();
+        let Some(merged_mesh) = viewer::model::merge_skinned_meshes(&mesh_refs) else {
+            continue;
+        };
+        let merged_handle = meshes.add(merged_mesh);
+        let std_mat = std_materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            alpha_mode: AlphaMode::Opaque,
+            ..default()
+        });
+        let task = viewer::atlas_char::baker::spawn_atlas_bake_job(NPC_ATLAS_SIDE, slots, true);
+        let mut merged_entity = commands.spawn((
+            Mesh3d(merged_handle),
+            MeshMaterial3d(std_mat.clone()),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            ChildOf(root),
+            PendingCharacterAtlas {
+                task,
+                material: Handle::default(),
+            },
+            PendingAtlasSwap {
+                std_material: std_mat,
+                originals,
+            },
+        ));
+        if let Some(skinned) = first_skinned {
+            merged_entity.insert(skinned);
+        }
+    }
+}
+
 /// Polls completed [`PendingCharacterAtlas`] worker tasks, uploads their
 /// BC1/BC3 `RENDER_WORLD` images, and binds them to the target `AtlasCharMaterial`.
+#[allow(clippy::too_many_arguments)]
 pub fn drain_pending_character_atlases(
     mut commands: Commands,
-    mut pending: Query<(Entity, &mut PendingCharacterAtlas)>,
+    mut pending: Query<(
+        Entity,
+        &mut PendingCharacterAtlas,
+        Option<&PendingAtlasSwap>,
+        Option<&ChildOf>,
+    )>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<viewer::atlas_char::AtlasCharMaterial>>,
+    mut std_materials: ResMut<Assets<StandardMaterial>>,
+    mut visibilities: Query<&mut Visibility>,
+    mut bodies: Query<&mut SkinnedBody>,
 ) {
-    for (entity, mut job) in &mut pending {
+    for (entity, mut job, swap, child_of) in &mut pending {
         let Some(baked) =
             bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut job.task))
         else {
@@ -2036,11 +2246,38 @@ pub fn drain_pending_character_atlases(
         let rot_h = images.add(baked.rotation);
         let gloss_h = images.add(baked.gloss);
         if let Some(mut mat) = materials.get_mut(&job.material) {
-            mat.base.base_color_texture = Some(diff_h);
-            mat.extension.rotation_map = Some(rot_h);
-            mat.extension.gloss_map = Some(gloss_h);
+            mat.base.base_color_texture = Some(diff_h.clone());
+            mat.extension.rotation_map = Some(rot_h.clone());
+            mat.extension.gloss_map = Some(gloss_h.clone());
             mat.extension.flags |= viewer::atlas_char::ATLAS_FLAG_ROTATION_MAP
                 | viewer::atlas_char::ATLAS_FLAG_GLOSS_MAP;
+        }
+        if let Some(swap) = swap {
+            if let Some(mut std_mat) = std_materials.get_mut(&swap.std_material) {
+                std_mat.base_color_texture = Some(diff_h);
+            }
+            commands
+                .entity(entity)
+                .insert(viewer::atlas_char::AtlasCharMesh {
+                    mode: viewer::atlas_char::AtlasCharMode::AtlasBody,
+                    rotation_map: Some(rot_h),
+                    gloss_map: Some(gloss_h),
+                    ..default()
+                });
+            if let Ok(mut vis) = visibilities.get_mut(entity) {
+                *vis = Visibility::Inherited;
+            }
+            for &orig in &swap.originals {
+                if let Ok(mut vis) = visibilities.get_mut(orig) {
+                    *vis = Visibility::Hidden;
+                }
+            }
+            if let Some(parent) = child_of
+                && let Ok(mut body) = bodies.get_mut(parent.parent())
+            {
+                body.pieces.push(entity);
+            }
+            commands.entity(entity).remove::<PendingAtlasSwap>();
         }
         commands.entity(entity).remove::<PendingCharacterAtlas>();
     }
@@ -2251,10 +2488,27 @@ fn attach_outfit_inner(
         // `head` slot is the face underneath.
         let is_helmet = part.slot == "face";
         let is_head = part.slot == "head";
+        let is_npc_for_atlas = who.1.is_some();
         for piece in part.pieces {
             if piece.mesh.is_none() && piece.weapon_fx.is_none() {
                 continue;
             }
+            let uses_cloth = piece
+                .used_bones
+                .iter()
+                .any(|&b| (b as usize) >= skeleton_joints);
+            let is_atlas_body_candidate = is_npc_for_atlas
+                && !weapon
+                && !is_head
+                && !is_helmet
+                && piece.has_skin
+                && !piece.is_eye
+                && !uses_cloth
+                && piece.lod.is_none_or(|(l, _)| l == 0)
+                && matches!(
+                    piece.shader,
+                    None | Some(viewer::materials::CharacterShader::Garment { .. })
+                );
             let parent = if piece.has_skin {
                 root
             } else {
@@ -2281,6 +2535,9 @@ fn attach_outfit_inner(
                         && level != 0
                     {
                         spawned.insert(Visibility::Hidden);
+                    }
+                    if is_atlas_body_candidate {
+                        spawned.insert(AtlasBodyCandidate);
                     }
                     spawned
                 }
@@ -2544,6 +2801,9 @@ fn attach_outfit_inner(
             active_lod: Some(0),
             last_helmet_hidden: false,
         });
+    }
+    if who.1.is_some() {
+        commands.entity(root).insert(PendingNpcAtlasCheck);
     }
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
@@ -7459,6 +7719,61 @@ pub fn conversation_cloth_simulation() -> bool {
     !env_off && DO_CONV_CLOTH_SIM.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+const MAX_NPC_CLOTH_LOD0: usize = 4;
+const MAX_NPC_CLOTH_LOD0_DIST_M: f32 = 18.0;
+const MAX_NPC_CLOTH_LOD1: usize = 8;
+const CLOTH_LOD1_STEP_INTERVAL_S: f32 = 1.0 / 32.0;
+const CLOTH_LOD2_STEP_INTERVAL_S: f32 = 1.0 / 16.0;
+
+fn max_cloth_lod(
+    a: swtor_physics::cloth::ClothLod,
+    b: swtor_physics::cloth::ClothLod,
+) -> swtor_physics::cloth::ClothLod {
+    if (a as u8) >= (b as u8) { a } else { b }
+}
+
+/// Assigns the minimum [`ClothLod`] for each cloth-bearing body in a frame.
+/// The player always keeps `Lod0`; at most [`MAX_NPC_CLOTH_LOD0`] nearest NPCs
+/// within [`MAX_NPC_CLOTH_LOD0_DIST_M`] run at `Lod0`, the next
+/// [`MAX_NPC_CLOTH_LOD1`] step at `Lod1`, and remaining NPCs step at `Lod2`.
+fn compute_adaptive_cloth_min_lods(
+    entries: &[(bool, bool, Option<f32>)],
+) -> Vec<swtor_physics::cloth::ClothLod> {
+    use swtor_physics::cloth::ClothLod;
+    let mut out = vec![ClothLod::Lod0; entries.len()];
+    let mut npc_indices: Vec<(usize, f32)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(is_player, cloth_physics, cam_dist))| {
+            (!is_player && cloth_physics).then_some((i, cam_dist.unwrap_or(f32::MAX)))
+        })
+        .collect();
+    npc_indices.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut lod0_used = 0usize;
+    let mut lod1_used = 0usize;
+    for (idx, dist) in npc_indices {
+        if dist <= MAX_NPC_CLOTH_LOD0_DIST_M && lod0_used < MAX_NPC_CLOTH_LOD0 {
+            out[idx] = ClothLod::Lod0;
+            lod0_used += 1;
+        } else if lod1_used < MAX_NPC_CLOTH_LOD1 {
+            out[idx] = ClothLod::Lod1;
+            lod1_used += 1;
+        } else {
+            out[idx] = ClothLod::Lod2;
+        }
+    }
+    out
+}
+
+fn should_step_cloth_this_frame(effective_lod: swtor_physics::cloth::ClothLod, dt: f32) -> bool {
+    use swtor_physics::cloth::ClothLod;
+    match effective_lod {
+        ClothLod::Lod0 => true,
+        ClothLod::Lod1 | ClothLod::Lod3 => dt >= CLOTH_LOD1_STEP_INTERVAL_S,
+        ClothLod::Lod2 => dt >= CLOTH_LOD2_STEP_INTERVAL_S,
+    }
+}
+
 #[doc(hidden)]
 pub struct ClothStepJob {
     entity: Entity,
@@ -7469,6 +7784,9 @@ pub struct ClothStepJob {
     dt: f32,
     cam_dist: Option<f32>,
     cloth_physics: bool,
+    is_player: bool,
+    min_lod: swtor_physics::cloth::ClothLod,
+    step_skipped: bool,
     matrices: Vec<Vec<fmt_swtor::gr2::Mat4>>,
 }
 
@@ -8919,22 +9237,67 @@ pub fn animate_skinned_bodies(
                 dt,
                 cam_dist,
                 cloth_physics,
+                is_player,
+                min_lod: swtor_physics::cloth::ClothLod::Lod0,
+                step_skipped: false,
                 matrices,
             });
         }
     }
     if !cloth_jobs.is_empty() {
         let t_cloth = std::time::Instant::now();
+        let entries: Vec<(bool, bool, Option<f32>)> = cloth_jobs
+            .iter()
+            .map(|j| (j.is_player, j.cloth_physics, j.cam_dist))
+            .collect();
+        let min_lods = compute_adaptive_cloth_min_lods(&entries);
+        for (job, min_lod) in cloth_jobs.iter_mut().zip(min_lods) {
+            job.min_lod = min_lod;
+        }
         let step_job = |job: &mut ClothStepJob| {
+            if job.cloth_physics {
+                let first_nat = job.cloth.first().and_then(|run| {
+                    job.cam_dist
+                        .map(|d| {
+                            let g = d / swtor_world::spawners::GR2_TO_METRES;
+                            run.sim.sim.select_lod(g * g)
+                        })
+                        .unwrap_or(Some(swtor_physics::cloth::ClothLod::Lod0))
+                });
+                if let Some(nat) = first_nat {
+                    let effective = max_cloth_lod(nat, job.min_lod);
+                    if !should_step_cloth_this_frame(effective, job.dt) {
+                        job.step_skipped = true;
+                        return;
+                    }
+                }
+            }
             for (run, mats) in job.cloth.iter_mut().zip(job.matrices.iter_mut()) {
                 if job.cloth_physics {
-                    run.sim.step(
-                        &job.world_mats,
-                        job.world_rot,
-                        job.world_pos,
-                        job.dt,
-                        job.cam_dist,
-                    );
+                    let natural_lod = job
+                        .cam_dist
+                        .map(|d| {
+                            let g = d / swtor_world::spawners::GR2_TO_METRES;
+                            run.sim.sim.select_lod(g * g)
+                        })
+                        .unwrap_or(Some(swtor_physics::cloth::ClothLod::Lod0));
+                    match natural_lod {
+                        Some(nat) => {
+                            let effective = max_cloth_lod(nat, job.min_lod);
+                            run.sim.sim.set_lod(effective);
+                            run.sim.step(
+                                &job.world_mats,
+                                job.world_rot,
+                                job.world_pos,
+                                job.dt,
+                                None,
+                            );
+                        }
+                        None => {
+                            run.sim
+                                .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
+                        }
+                    }
                 } else {
                     run.sim
                         .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
@@ -8954,19 +9317,24 @@ pub fn animate_skinned_bodies(
             });
         }
         for job in cloth_jobs.drain(..) {
-            for (run, mats) in job.cloth.iter().zip(&job.matrices) {
-                for (joint, place) in run.joints.iter().zip(mats) {
-                    let next = viewer::model::cloth_joint_transform(place);
-                    if let Ok(mut transform) = transforms.get_mut(*joint)
-                        && !transform_approx_eq(&transform, &next)
-                    {
-                        *transform = next;
+            if !job.step_skipped {
+                for (run, mats) in job.cloth.iter().zip(&job.matrices) {
+                    for (joint, place) in run.joints.iter().zip(mats) {
+                        let next = viewer::model::cloth_joint_transform(place);
+                        if let Ok(mut transform) = transforms.get_mut(*joint)
+                            && !transform_approx_eq(&transform, &next)
+                        {
+                            *transform = next;
+                        }
                     }
+                    stats.cloth += 1;
                 }
-                stats.cloth += 1;
             }
             if let Ok((_, mut body, ..)) = bodies.get_mut(job.entity) {
                 body.cloth = job.cloth;
+                if job.step_skipped {
+                    body.cloth_skipped_secs = job.dt;
+                }
             }
         }
         stats.cloth_us += t_cloth.elapsed().as_secs_f64() * 1e6;
@@ -14865,5 +15233,45 @@ mod m1_tests {
             aliases.get("ambient_2").map(String::as_str),
             Some("ambient_1")
         );
+    }
+
+    #[test]
+    fn adaptive_cloth_lod0_caps_npcs_and_preserves_player() {
+        use swtor_physics::cloth::ClothLod;
+        let mut entries = Vec::new();
+        // Index 0: player at 25 m (still keeps Lod0).
+        entries.push((true, true, Some(25.0)));
+        // Indices 1..=16: NPCs at 2 m .. 17 m.
+        for i in 1..=16 {
+            entries.push((false, true, Some(i as f32 + 1.0)));
+        }
+        // Index 17: NPC at 25 m (beyond 18 m, cannot get Lod0 even if slots were open).
+        entries.push((false, true, Some(25.0)));
+
+        let lods = compute_adaptive_cloth_min_lods(&entries);
+        assert_eq!(lods[0], ClothLod::Lod0);
+        assert_eq!(
+            lods[1..=4].iter().filter(|&&l| l == ClothLod::Lod0).count(),
+            MAX_NPC_CLOTH_LOD0
+        );
+        assert_eq!(
+            lods[5..=12].iter().filter(|&&l| l == ClothLod::Lod1).count(),
+            MAX_NPC_CLOTH_LOD1
+        );
+        assert!(lods[13..=17].iter().all(|&l| l == ClothLod::Lod2));
+    }
+
+    #[test]
+    fn skip_frame_cloth_writeback_respects_lod_intervals() {
+        use swtor_physics::cloth::ClothLod;
+        let dt_60fps = 1.0 / 60.0;
+        let dt_30fps = 1.0 / 30.0;
+        let dt_15fps = 1.0 / 15.0;
+        assert!(should_step_cloth_this_frame(ClothLod::Lod0, dt_60fps));
+        assert!(!should_step_cloth_this_frame(ClothLod::Lod1, dt_60fps));
+        assert!(should_step_cloth_this_frame(ClothLod::Lod1, dt_30fps));
+        assert!(!should_step_cloth_this_frame(ClothLod::Lod2, dt_60fps));
+        assert!(!should_step_cloth_this_frame(ClothLod::Lod2, dt_30fps));
+        assert!(should_step_cloth_this_frame(ClothLod::Lod2, dt_15fps));
     }
 }

@@ -404,6 +404,151 @@ fn encode_rgba_mips_with(
     out
 }
 
+/// Extracts mip 0 of a CPU-accessible Bevy [`Image`] as tightly packed RGBA8
+/// pixels (`width * height * 4` bytes). Supports uncompressed RGBA8 as well as
+/// BC1 and BC3 compressed textures.
+pub fn image_mip0_to_rgba8(image: &Image) -> Option<(u32, u32, Vec<u8>)> {
+    let data = image.data.as_deref()?;
+    let w = image.texture_descriptor.size.width;
+    let h = image.texture_descriptor.size.height;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    match image.texture_descriptor.format {
+        TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm => {
+            let need = (w * h * 4) as usize;
+            (data.len() >= need).then(|| (w, h, data[..need].to_vec()))
+        }
+        TextureFormat::Bc1RgbaUnormSrgb | TextureFormat::Bc1RgbaUnorm => {
+            decode_bc1_mip0(data, w, h).map(|px| (w, h, px))
+        }
+        TextureFormat::Bc3RgbaUnormSrgb | TextureFormat::Bc3RgbaUnorm => {
+            decode_bc3_mip0(data, w, h).map(|px| (w, h, px))
+        }
+        _ => None,
+    }
+}
+
+fn rgb565_to_rgb8(c: u16) -> [u8; 3] {
+    let r = ((c >> 11) & 0x1f) as u8;
+    let g = ((c >> 5) & 0x3f) as u8;
+    let b = (c & 0x1f) as u8;
+    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
+}
+
+fn decode_bc1_color_block(block: &[u8], has_alpha_mode: bool) -> [[u8; 4]; 16] {
+    let c0 = u16::from_le_bytes([block[0], block[1]]);
+    let c1 = u16::from_le_bytes([block[2], block[3]]);
+    let rgb0 = rgb565_to_rgb8(c0);
+    let rgb1 = rgb565_to_rgb8(c1);
+    let mut palette = [[0u8; 4]; 4];
+    palette[0] = [rgb0[0], rgb0[1], rgb0[2], 255];
+    palette[1] = [rgb1[0], rgb1[1], rgb1[2], 255];
+    if c0 > c1 || !has_alpha_mode {
+        for ch in 0..3 {
+            palette[2][ch] = ((2 * rgb0[ch] as u16 + rgb1[ch] as u16 + 1) / 3) as u8;
+            palette[3][ch] = ((rgb0[ch] as u16 + 2 * rgb1[ch] as u16 + 1) / 3) as u8;
+        }
+        palette[2][3] = 255;
+        palette[3][3] = 255;
+    } else {
+        for ch in 0..3 {
+            palette[2][ch] = ((rgb0[ch] as u16 + rgb1[ch] as u16) / 2) as u8;
+        }
+        palette[2][3] = 255;
+        palette[3] = [0, 0, 0, 0];
+    }
+    let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+    let mut out = [[0u8; 4]; 16];
+    for (i, px) in out.iter_mut().enumerate() {
+        *px = palette[((indices >> (i * 2)) & 0x3) as usize];
+    }
+    out
+}
+
+fn decode_bc1_mip0(data: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    let bx_count = w.div_ceil(4) as usize;
+    let by_count = h.div_ceil(4) as usize;
+    if data.len() < bx_count * by_count * 8 {
+        return None;
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let off = (by * bx_count + bx) * 8;
+            let pixels = decode_bc1_color_block(&data[off..off + 8], true);
+            for py in 0..4usize {
+                let y = by * 4 + py;
+                if y >= h as usize {
+                    continue;
+                }
+                for px in 0..4usize {
+                    let x = bx * 4 + px;
+                    if x >= w as usize {
+                        continue;
+                    }
+                    let dst = (y * w as usize + x) * 4;
+                    out[dst..dst + 4].copy_from_slice(&pixels[py * 4 + px]);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn decode_bc3_mip0(data: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
+    let bx_count = w.div_ceil(4) as usize;
+    let by_count = h.div_ceil(4) as usize;
+    if data.len() < bx_count * by_count * 16 {
+        return None;
+    }
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for by in 0..by_count {
+        for bx in 0..bx_count {
+            let off = (by * bx_count + bx) * 16;
+            let block = &data[off..off + 16];
+            let a0 = block[0] as u16;
+            let a1 = block[1] as u16;
+            let mut alphas = [0u8; 8];
+            alphas[0] = a0 as u8;
+            alphas[1] = a1 as u8;
+            if a0 > a1 {
+                for i in 1..7u16 {
+                    alphas[(i + 1) as usize] = (((7 - i) * a0 + i * a1 + 3) / 7) as u8;
+                }
+            } else {
+                for i in 1..5u16 {
+                    alphas[(i + 1) as usize] = (((5 - i) * a0 + i * a1 + 2) / 5) as u8;
+                }
+                alphas[6] = 0;
+                alphas[7] = 255;
+            }
+            let a_bits = u64::from_le_bytes([
+                block[2], block[3], block[4], block[5], block[6], block[7], 0, 0,
+            ]);
+            let mut pixels = decode_bc1_color_block(&block[8..16], false);
+            for (i, px) in pixels.iter_mut().enumerate() {
+                px[3] = alphas[((a_bits >> (i * 3)) & 0x7) as usize];
+            }
+            for py in 0..4usize {
+                let y = by * 4 + py;
+                if y >= h as usize {
+                    continue;
+                }
+                for px in 0..4usize {
+                    let x = bx * 4 + px;
+                    if x >= w as usize {
+                        continue;
+                    }
+                    let dst = (y * w as usize + x) * 4;
+                    out[dst..dst + 4].copy_from_slice(&pixels[py * 4 + px]);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +625,14 @@ mod tests {
             baked.gloss.texture_descriptor.format,
             TextureFormat::Bc3RgbaUnorm
         );
+
+        let (dw, dh, drgba) = image_mip0_to_rgba8(&baked.diffuse).expect("bc1 decode");
+        assert_eq!((dw, dh), (8, 8));
+        assert_eq!(drgba.len(), 8 * 8 * 4);
+        assert!(drgba[0] > 200);
+
+        let (gw, gh, grgba) = image_mip0_to_rgba8(&baked.gloss).expect("bc3 decode");
+        assert_eq!((gw, gh), (8, 8));
+        assert_eq!(grgba.len(), 8 * 8 * 4);
     }
 }
