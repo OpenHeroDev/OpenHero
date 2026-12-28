@@ -1387,9 +1387,16 @@ pub(super) fn spawn_light_node(
     } else {
         sampled_intensity
     };
+    let is_player_fx = inst.caster == viewer::PLAYER || inst.owner_caster == viewer::PLAYER;
     let is_character_attached =
         inst.target_entity.is_some() || inst.caster.0 != 0 || inst.owner_caster.0 != 0;
-    let priority = if is_character_attached { 0 } else { 1 };
+    let priority = if is_player_fx || inst.target_entity.is_some() {
+        0
+    } else if is_character_attached {
+        1
+    } else {
+        2
+    };
     let init_mult = l
         .fade_in
         .as_ref()

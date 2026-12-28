@@ -73,8 +73,8 @@ const BURN_REDRAW_SECS: f32 = 0.1;
 /// The most pieces one strip is cut into.
 const MOST_PIECES: usize = 48;
 /// A swing is traced once for each this many metres the blade moved.
-const TRACE_STEP: f32 = 0.15;
-const MOST_TRACES: usize = 12;
+const TRACE_STEP: f32 = 0.25;
+const MOST_TRACES: usize = 4;
 /// A blade that moved further than this in a frame was put somewhere else,
 /// not swung.
 const JUMP: f32 = 4.0;
@@ -155,17 +155,31 @@ impl SaberMarks {
     }
 
     /// Moves `blade` to `hilt` and `tip`, laying what it burns on the way.
-    fn swing(&mut self, blade: Entity, (hilt, tip): (Vec3, Vec3), now: f32, area: &Collision) {
+    fn swing(
+        &mut self,
+        blade: Entity,
+        (hilt, tip): (Vec3, Vec3),
+        now: f32,
+        dt: f32,
+        area: &Collision,
+    ) {
         let mut state = self.blades.remove(&blade).unwrap_or_default();
+        let moved = state
+            .pose
+            .map_or(f32::INFINITY, |(h, t)| h.distance(hilt).max(t.distance(tip)));
+        if moved < MIN_STEP * 0.5 && state.contact.is_some() {
+            self.blades.insert(blade, state);
+            return;
+        }
         let from = state.pose.replace((hilt, tip));
-        let moved = from.map_or(0.0, |(h, t)| h.distance(hilt).max(t.distance(tip)));
         if moved > JUMP {
             state.contact = None;
         }
+        let cap = if dt > 1.0 / 45.0 { 2 } else { MOST_TRACES };
         let (from, steps) = match from {
             Some(from) if moved <= JUMP => (
                 from,
-                ((moved / TRACE_STEP).ceil() as usize).clamp(1, MOST_TRACES),
+                ((moved / TRACE_STEP).ceil() as usize).clamp(1, cap),
             ),
             _ => ((hilt, tip), 1),
         };
@@ -459,7 +473,7 @@ pub fn burn_marks(
                     continue;
                 }
                 let tip = place.transform_point(Vec3::Y * BLADE_LENGTH);
-                state.swing(entity, (hilt, tip), now, area);
+                state.swing(entity, (hilt, tip), now, time.delta_secs(), area);
             }
             // A blade put out mid-drag still ends its mark in a point.
             let out: Vec<Entity> = state
@@ -739,7 +753,7 @@ mod tests {
             let z = from.lerp(to, i as f32 / frames as f32);
             let hilt = Vec3::new(0.3, 1.0, z);
             let pose = (hilt, hilt + Vec3::X);
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, area);
+            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, area);
         }
     }
 
@@ -796,19 +810,19 @@ mod tests {
         let mut marks = SaberMarks::default();
         for i in 0..30 {
             let pose = (Vec3::new(0.3, 1.0, 0.0), Vec3::new(1.3, 1.0, 0.0));
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, &area);
+            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
         }
         assert!(marks.is_empty());
         for i in 0..30 {
             let z = i as f32 / 30.0;
             let pose = (Vec3::new(-1.0, 1.0, z), Vec3::new(0.0, 1.0, z));
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, &area);
+            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
         }
         assert!(marks.is_empty());
         let mut marks = SaberMarks::default();
         for (i, y) in [-9.0, 1.0].into_iter().enumerate() {
             let pose = (Vec3::new(0.3, y, 0.0), Vec3::new(1.3, y, 0.0));
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, &area);
+            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
         }
         assert!(marks.is_empty());
     }
@@ -826,7 +840,7 @@ mod tests {
             let angle = -1.4 * i as f32 / 60.0;
             let hilt = Vec3::new(0.4, 0.5, -3.0);
             let tip = hilt + Vec3::new(angle.cos(), angle.sin(), 0.0) * 1.2;
-            marks.swing(Entity::PLACEHOLDER, (hilt, tip), i as f32 / 60.0, &area);
+            marks.swing(Entity::PLACEHOLDER, (hilt, tip), i as f32 / 60.0, 1.0 / 60.0, &area);
         }
         let on_wall = marks.points().filter(|p| (p.x - 1.0).abs() < 0.01).count();
         let on_floor = marks.points().filter(|p| p.y.abs() < 0.01).count();
@@ -878,7 +892,7 @@ mod tests {
             let x = -1.5 + i as f32 / 20.0;
             let hilt = Vec3::new(x, ground(x, 0.3) + 0.6, 0.3);
             let pose = (hilt, hilt + Vec3::NEG_Y);
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, &area);
+            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
         }
         assert!(marks.len() > 20, "{} pieces", marks.len());
         for p in marks.points() {

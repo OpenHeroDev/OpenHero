@@ -433,6 +433,153 @@ fn build_addressed_image_fmt(bytes: &[u8], repeat: bool, linear: bool) -> Option
     Some(image)
 }
 
+fn pack_rgb565(r: u8, g: u8, b: u8) -> u16 {
+    let r5 = (u16::from(r) >> 3) & 0x1f;
+    let g6 = (u16::from(g) >> 2) & 0x3f;
+    let b5 = (u16::from(b) >> 3) & 0x1f;
+    (r5 << 11) | (g6 << 5) | b5
+}
+
+fn unpack_rgb565(c: u16) -> [i32; 3] {
+    let r = ((c >> 11) & 0x1f) as i32;
+    let g = ((c >> 5) & 0x3f) as i32;
+    let b = (c & 0x1f) as i32;
+    [
+        (r << 3) | (r >> 2),
+        (g << 2) | (g >> 4),
+        (b << 3) | (b >> 2),
+    ]
+}
+
+fn encode_rgba_to_bc3(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let bw = (width / 4) as usize;
+    let bh = (height / 4) as usize;
+    let w = width as usize;
+    let mut out = Vec::with_capacity(bw * bh * 16);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let mut a_min = 255u8;
+            let mut a_max = 0u8;
+            let mut l_min = i32::MAX;
+            let mut l_max = i32::MIN;
+            let mut c_min = [0u8; 3];
+            let mut c_max = [0u8; 3];
+            let mut block = [[0u8; 4]; 16];
+            for py in 0..4 {
+                for px in 0..4 {
+                    let idx = ((by * 4 + py) * w + (bx * 4 + px)) * 4;
+                    let p = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
+                    block[py * 4 + px] = p;
+                    a_min = a_min.min(p[3]);
+                    a_max = a_max.max(p[3]);
+                    let lum = 77 * i32::from(p[0]) + 150 * i32::from(p[1]) + 29 * i32::from(p[2]);
+                    if lum < l_min {
+                        l_min = lum;
+                        c_min = [p[0], p[1], p[2]];
+                    }
+                    if lum > l_max {
+                        l_max = lum;
+                        c_max = [p[0], p[1], p[2]];
+                    }
+                }
+            }
+            // BC3 alpha block (8 bytes): 8-alpha interpolation (a0 >= a1).
+            out.push(a_max);
+            out.push(a_min);
+            if a_max == a_min {
+                out.extend_from_slice(&[0u8; 6]);
+            } else {
+                let span = u32::from(a_max - a_min);
+                let mut abits = 0u64;
+                for (i, p) in block.iter().enumerate() {
+                    let t = (u32::from(p[3] - a_min) * 7 + span / 2) / span;
+                    let code = match t {
+                        7 => 0u64,
+                        0 => 1u64,
+                        _ => u64::from(8 - t),
+                    };
+                    abits |= code << (i * 3);
+                }
+                out.extend_from_slice(&abits.to_le_bytes()[..6]);
+            }
+            // BC3 color block (8 bytes): 4-color mode (c0 >= c1).
+            let mut c0 = pack_rgb565(c_max[0], c_max[1], c_max[2]);
+            let mut c1 = pack_rgb565(c_min[0], c_min[1], c_min[2]);
+            if c0 < c1 {
+                std::mem::swap(&mut c0, &mut c1);
+            }
+            out.extend_from_slice(&c0.to_le_bytes());
+            out.extend_from_slice(&c1.to_le_bytes());
+            if c0 == c1 {
+                out.extend_from_slice(&[0u8; 4]);
+            } else {
+                let p0 = unpack_rgb565(c0);
+                let p1 = unpack_rgb565(c1);
+                let palette = [
+                    p0,
+                    p1,
+                    [
+                        (2 * p0[0] + p1[0]) / 3,
+                        (2 * p0[1] + p1[1]) / 3,
+                        (2 * p0[2] + p1[2]) / 3,
+                    ],
+                    [
+                        (p0[0] + 2 * p1[0]) / 3,
+                        (p0[1] + 2 * p1[1]) / 3,
+                        (p0[2] + 2 * p1[2]) / 3,
+                    ],
+                ];
+                let mut cbits = 0u32;
+                for (i, p) in block.iter().enumerate() {
+                    let mut best = 0u32;
+                    let mut best_err = i32::MAX;
+                    for (ci, pal) in palette.iter().enumerate() {
+                        let dr = i32::from(p[0]) - pal[0];
+                        let dg = i32::from(p[1]) - pal[1];
+                        let db = i32::from(p[2]) - pal[2];
+                        let err = dr * dr + dg * dg + db * db;
+                        if err < best_err {
+                            best_err = err;
+                            best = ci as u32;
+                        }
+                    }
+                    cbits |= best << (i * 2);
+                }
+                out.extend_from_slice(&cbits.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+fn rgba_to_compressed_image(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+    if width >= 4 && height >= 4 && width.is_multiple_of(4) && height.is_multiple_of(4) {
+        let bc3 = encode_rgba_to_bc3(width, height, &rgba);
+        return Image::new(
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            bc3,
+            TextureFormat::Bc3RgbaUnormSrgb,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        );
+    }
+    Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 fn build_hue_image(bytes: &[u8], hue_ramp: Option<&Curve<[f32; 4]>>) -> Option<Image> {
     let Some(ramp) = hue_ramp else {
         return decode_dds_to_image(bytes);
@@ -457,17 +604,7 @@ fn build_hue_image(bytes: &[u8], hue_ramp: Option<&Curve<[f32; 4]>>) -> Option<I
         };
         px[3] = (src_a * c[3].clamp(0.0, 1.0) * 255.0).round() as u8;
     }
-    Some(Image::new(
-        Extent3d {
-            width: dds.width,
-            height: dds.height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        dds.rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    ))
+    Some(rgba_to_compressed_image(dds.width, dds.height, dds.rgba))
 }
 
 fn build_masked_image(bytes: &[u8], mask_dds: Option<&fmt_swtor::dds::Decoded>) -> Option<Image> {
@@ -501,29 +638,14 @@ fn build_masked_image(bytes: &[u8], mask_dds: Option<&fmt_swtor::dds::Decoded>) 
             }
         }
     }
-    Some(Image::new(
-        Extent3d {
-            width: dds.width,
-            height: dds.height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        dds.rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    ))
+    Some(rgba_to_compressed_image(dds.width, dds.height, dds.rgba))
 }
 
 fn build_model_meshes(bytes: &[u8]) -> Option<Vec<(String, Mesh)>> {
     let model = fmt_swtor::gr2::read(bytes).ok()?;
     let mut list = viewer::model::meshes(&model);
-    // Model-particle emitters read vertex attributes on CPU in
-    // `BatchedModelSource::from_mesh` even on frames after the cached mesh
-    // was extracted to `RenderWorld`, so FX model meshes must retain
-    // `MAIN_WORLD`.
     for (_, mesh) in &mut list {
-        mesh.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD
-            | bevy::asset::RenderAssetUsages::RENDER_WORLD;
+        mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
     }
     if list.is_empty() { None } else { Some(list) }
 }
@@ -1704,5 +1826,17 @@ mod tests {
             .filter(|j| matches!(j, PrewarmJob::TextureOpt { path, .. } if path == "/resources/art/fx/prewarm_test_unique.dds"))
             .count();
         assert!(count <= 1, "expected deduplicated prewarm job, got {count}");
+    }
+
+    #[test]
+    fn bc3_compression_encodes_4x4_rgba_to_render_world() {
+        let rgba = vec![200u8; 8 * 8 * 4];
+        let img = rgba_to_compressed_image(8, 8, rgba);
+        assert_eq!(
+            img.texture_descriptor.format,
+            TextureFormat::Bc3RgbaUnormSrgb
+        );
+        assert_eq!(img.asset_usage, bevy::asset::RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(img.data.as_ref().map(Vec::len), Some(4 * 16));
     }
 }

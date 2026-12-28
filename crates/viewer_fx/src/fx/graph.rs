@@ -1059,17 +1059,28 @@ pub fn step_fx_instances(
         ResMut<Assets<crate::distortion::DistortionMaterial>>,
     ),
     mut sound_queue: ResMut<FxSoundQueue>,
-    cameras: Query<
-        (
-            &GlobalTransform,
-            Option<&Projection>,
-            Has<viewer::MainCamera>,
-        ),
-        With<Camera3d>,
-    >,
-    bodies: Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
-    places: Query<&GlobalTransform>,
-    children: Query<&Children>,
+    (
+        cameras,
+        bodies,
+        places,
+        children,
+        active_emitters,
+        active_beams,
+    ): (
+        Query<
+            (
+                &GlobalTransform,
+                Option<&Projection>,
+                Has<viewer::MainCamera>,
+            ),
+            With<Camera3d>,
+        >,
+        Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+        Query<&GlobalTransform>,
+        Query<&Children>,
+        Query<(), With<super::particle_sim::FxParticleSystem>>,
+        Query<(), With<FxBeam>>,
+    ),
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
     mesh_mats: Query<(
         Option<&MeshMaterial3d<StandardMaterial>>,
@@ -1093,7 +1104,8 @@ pub fn step_fx_instances(
                 (Some(xf.translation()), fov)
             })
             .unwrap_or((None, std::f32::consts::FRAC_PI_3));
-    let active_fx_count = instances.iter().len();
+    let active_fx_count =
+        instances.iter().len() + active_emitters.iter().len() + active_beams.iter().len();
     if let Some(g) = game.as_ref()
         && g.is_changed()
     {
@@ -1322,6 +1334,20 @@ pub fn step_fx_instances(
         if let Some(anchor) = inst.target_entity
             && prev_age > 0.0
             && places.get(anchor).is_err()
+        {
+            destroy_now = true;
+        }
+        if !inst.spec.master_critical
+            && inst.owner_caster != viewer::PLAYER
+            && inst.caster != viewer::PLAYER
+            && budget.effective_limit() > 0
+            && budget.threshold > 0.0
+            && let Some(pos) = bodies
+                .iter()
+                .find(|(_, b, _, _)| b.0 == inst.caster)
+                .map(|(_, _, _, xf)| xf.translation())
+                .or(inst.ground_pos)
+            && !budget.passes(pos, 3.0)
         {
             destroy_now = true;
         }
