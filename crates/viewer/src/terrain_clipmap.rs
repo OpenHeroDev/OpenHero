@@ -1,7 +1,7 @@
 //! Toroidal GPU terrain ClipMap baker replacing per-pixel 16-layer terrain
 //! splatting with pre-baked concentric ClipMap rings centered on the camera.
 
-use std::collections::HashMap;
+use std::collections::{HashSet, VecDeque};
 
 use bevy::asset::{AssetId, RenderAssetUsages, embedded_asset, load_embedded_asset};
 use bevy::camera::primitives::Aabb;
@@ -31,6 +31,46 @@ pub const CLIPMAP_RINGS: usize = 4;
 pub const CLIPMAP_SIZE: u32 = 1024;
 /// World-space extent (in metres) covered by each concentric ClipMap ring.
 pub const RING_EXTENTS_M: [f32; CLIPMAP_RINGS] = [64.0, 128.0, 256.0, 512.0];
+/// Quantization step (in texels) for ClipMap ring recentering so small camera
+/// movements do not trigger per-frame compute bakes.
+pub const CLIPMAP_SNAP_TEXELS: i32 = 16;
+/// Maximum ClipMap texels baked per frame across all pending dispatches.
+pub const MAX_BAKE_TEXELS_PER_FRAME: i64 = 256 * 1024;
+/// Maximum compute dispatches drained per frame.
+pub const MAX_BAKE_DISPATCHES_PER_FRAME: usize = 16;
+
+/// Snaps a camera XZ position to `CLIPMAP_SNAP_TEXELS` increments for a ring.
+pub fn snap_ring_center(cam_xz: Vec2, texel_m: f32) -> IVec2 {
+    let tx = (cam_xz.x / texel_m).floor() as i32;
+    let ty = (cam_xz.y / texel_m).floor() as i32;
+    IVec2::new(
+        tx.div_euclid(CLIPMAP_SNAP_TEXELS) * CLIPMAP_SNAP_TEXELS,
+        ty.div_euclid(CLIPMAP_SNAP_TEXELS) * CLIPMAP_SNAP_TEXELS,
+    )
+}
+
+/// Drains pending ClipMap bake dispatches up to `max_texels` and `max_dispatches`,
+/// always emitting at least one dispatch when `pending` is non-empty.
+fn drain_budgeted_dispatches(
+    pending: &mut VecDeque<BakeDispatch>,
+    out: &mut Vec<BakeDispatch>,
+    max_texels: i64,
+    max_dispatches: usize,
+) {
+    out.clear();
+    let mut baked_texels = 0i64;
+    while let Some(front) = pending.front() {
+        let rect_texels = i64::from(front.rect.w.max(0)) * i64::from(front.rect.h.max(0));
+        if !out.is_empty()
+            && (out.len() >= max_dispatches || baked_texels + rect_texels > max_texels)
+        {
+            break;
+        }
+        let d = pending.pop_front().unwrap();
+        baked_texels += rect_texels;
+        out.push(d);
+    }
+}
 
 /// A rectangular region of world texels to bake for a given ClipMap ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +206,8 @@ pub struct TerrainClipMap {
     pub clip_params: Handle<Image>,
     pub enabled: bool,
     ring_centers: [Option<IVec2>; CLIPMAP_RINGS],
-    known_tiles: usize,
+    known_tile_entities: HashSet<Entity>,
+    pending_dispatches: VecDeque<BakeDispatch>,
     dispatches: Vec<BakeDispatch>,
 }
 
@@ -205,7 +246,8 @@ impl FromWorld for TerrainClipMap {
             clip_params,
             enabled: false,
             ring_centers: [None; CLIPMAP_RINGS],
-            known_tiles: 0,
+            known_tile_entities: HashSet::new(),
+            pending_dispatches: VecDeque::new(),
             dispatches: Vec::new(),
         }
     }
@@ -278,7 +320,7 @@ fn aabb_xz_bounds(aabb: &Aabb, world_xf: &GlobalTransform) -> TileWorldBounds {
 fn update_terrain_clipmap(
     mut clipmap: ResMut<TerrainClipMap>,
     cameras: Query<(&GlobalTransform, Has<crate::MainCamera>), With<Camera3d>>,
-    tiles: Query<(&Aabb, &MeshMaterial3d<TerrainSplatMaterial>, &GlobalTransform)>,
+    tiles: Query<(Entity, &Aabb, &MeshMaterial3d<TerrainSplatMaterial>, &GlobalTransform)>,
     splat_mats: Res<Assets<TerrainSplatMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -297,14 +339,9 @@ fn update_terrain_clipmap(
     if tile_count == 0 {
         clipmap.enabled = false;
         clipmap.ring_centers = [None; CLIPMAP_RINGS];
-        clipmap.known_tiles = 0;
+        clipmap.known_tile_entities.clear();
+        clipmap.pending_dispatches.clear();
         return;
-    }
-
-    // If new terrain tiles streamed in, invalidate ring centers so they bake.
-    if tile_count != clipmap.known_tiles {
-        clipmap.ring_centers = [None; CLIPMAP_RINGS];
-        clipmap.known_tiles = tile_count;
     }
     clipmap.enabled = true;
 
@@ -320,31 +357,61 @@ fn update_terrain_clipmap(
     }
 
     let mut tile_list = Vec::with_capacity(tile_count);
-    for (aabb, mat_h, gt) in &tiles {
+    let mut new_tile_list = Vec::new();
+    let mut live_entities = HashSet::with_capacity(tile_count);
+    for (tile_entity, aabb, mat_h, gt) in &tiles {
         let Some(mat) = splat_mats.get(&mat_h.0) else {
             continue;
         };
-        tile_list.push((aabb_xz_bounds(aabb, gt), mat));
+        live_entities.insert(tile_entity);
+        let bounds = aabb_xz_bounds(aabb, gt);
+        if !clipmap.known_tile_entities.contains(&tile_entity) {
+            new_tile_list.push((bounds, mat));
+        }
+        tile_list.push((bounds, mat));
     }
+    clipmap.known_tile_entities = live_entities;
 
+    let half = CLIPMAP_SIZE as i32 / 2;
     for ring in 0..CLIPMAP_RINGS {
         let texel_m = RING_EXTENTS_M[ring] / CLIPMAP_SIZE as f32;
-        let new_center = IVec2::new(
-            (cam_xz.x / texel_m).floor() as i32,
-            (cam_xz.y / texel_m).floor() as i32,
-        );
-        let rects = compute_dirty_rects(
-            clipmap.ring_centers[ring],
-            new_center,
-            CLIPMAP_SIZE as i32,
-        );
+        let new_center = snap_ring_center(cam_xz, texel_m);
+        let prev_center = clipmap.ring_centers[ring];
+        let rects = compute_dirty_rects(prev_center, new_center, CLIPMAP_SIZE as i32);
         clipmap.ring_centers[ring] = Some(new_center);
 
         for rect in rects {
             for &(bounds, mat) in &tile_list {
                 if let Some(sub_rect) = bounds.intersect_rect(rect, texel_m) {
                     let ext = &mat.extension.0;
-                    clipmap.dispatches.push(BakeDispatch {
+                    clipmap.pending_dispatches.push_back(BakeDispatch {
+                        ring,
+                        texel_m,
+                        rect: sub_rect,
+                        tile_bounds: bounds,
+                        uniform: ext.uniform,
+                        layers: ext.layers.id(),
+                        weights: ext.weights.id(),
+                        gloss_layers: ext.gloss_layers.id(),
+                        normal_layers: ext.normal_layers.id(),
+                    });
+                }
+            }
+        }
+
+        // Only bake newly streamed tiles across already-initialized rings instead
+        // of invalidating all 4 full ClipMap rings for existing tiles.
+        if prev_center.is_some() && !new_tile_list.is_empty() {
+            let full_ring = DirtyRect {
+                x: new_center.x - half,
+                y: new_center.y - half,
+                w: CLIPMAP_SIZE as i32,
+                h: CLIPMAP_SIZE as i32,
+            };
+            for &(bounds, mat) in &new_tile_list {
+                if let Some(sub_rect) = bounds.intersect_rect(full_ring, texel_m) {
+                    let ext = &mat.extension.0;
+                    clipmap.pending_dispatches.push_back(BakeDispatch {
                         ring,
                         texel_m,
                         rect: sub_rect,
@@ -359,6 +426,18 @@ fn update_terrain_clipmap(
             }
         }
     }
+
+    let TerrainClipMap {
+        pending_dispatches,
+        dispatches,
+        ..
+    } = &mut *clipmap;
+    drain_budgeted_dispatches(
+        pending_dispatches,
+        dispatches,
+        MAX_BAKE_TEXELS_PER_FRAME,
+        MAX_BAKE_DISPATCHES_PER_FRAME,
+    );
 }
 
 #[derive(ShaderType, Clone, Copy)]
@@ -604,5 +683,44 @@ mod tests {
             h: 50,
         };
         assert!(bounds.intersect_rect(outside, 1.0).is_none());
+    }
+
+    #[test]
+    fn snap_ring_center_quantizes_and_drain_budget_caps_per_frame() {
+        let texel_m = 64.0 / 1024.0;
+        let a = snap_ring_center(Vec2::new(0.1, 0.2), texel_m);
+        let b = snap_ring_center(Vec2::new(0.9, 0.8), texel_m);
+        assert_eq!(a, b, "sub-1m movement must not recenter Ring 0");
+        let neg = snap_ring_center(Vec2::new(-0.1, -0.1), texel_m);
+        assert_eq!(neg, IVec2::splat(-CLIPMAP_SNAP_TEXELS));
+
+        let dummy = |ring: usize, w: i32, h: i32| BakeDispatch {
+            ring,
+            texel_m: 1.0,
+            rect: DirtyRect { x: 0, y: 0, w, h },
+            tile_bounds: TileWorldBounds {
+                min_xz: Vec2::ZERO,
+                max_xz: Vec2::ONE,
+                inv_size_xz: Vec2::ONE,
+            },
+            uniform: TerrainSplatUniform::default(),
+            layers: AssetId::default(),
+            weights: AssetId::default(),
+            gloss_layers: AssetId::default(),
+            normal_layers: AssetId::default(),
+        };
+        let mut pending = VecDeque::from([
+            dummy(0, 512, 512),
+            dummy(1, 512, 512),
+            dummy(2, 512, 512),
+        ]);
+        let mut out = Vec::new();
+        drain_budgeted_dispatches(&mut pending, &mut out, MAX_BAKE_TEXELS_PER_FRAME, 16);
+        assert_eq!(out.len(), 1, "first 512x512 dispatch fills 256k texel budget");
+        assert_eq!(pending.len(), 2, "remaining rings defer to subsequent frames");
+
+        drain_budgeted_dispatches(&mut pending, &mut out, MAX_BAKE_TEXELS_PER_FRAME, 16);
+        assert_eq!(out.len(), 1);
+        assert_eq!(pending.len(), 1);
     }
 }
