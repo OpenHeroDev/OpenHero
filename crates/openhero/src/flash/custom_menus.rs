@@ -22,7 +22,7 @@ pub(crate) const LOAD_GAME_ID: &str = "openhero_load_game";
 pub(crate) const TRAVEL_ID: &str = "openhero_travel";
 pub(crate) const SPAWNER_ID: &str = "openhero_spawner";
 
-pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [640.0, 560.0];
+pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [768.0, 728.0];
 pub(crate) const TRAVEL_MENU_SIZE: [f32; 2] = [860.0, 620.0];
 pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 

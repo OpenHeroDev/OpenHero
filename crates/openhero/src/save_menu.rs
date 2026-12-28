@@ -153,6 +153,21 @@ fn area_display_name(area: &viewer::AreaPlay) -> String {
     }
 }
 
+#[cfg(feature = "flash_hud")]
+fn resolved_area_display_name(
+    overlay: &crate::flash::Overlay,
+    area: Option<&viewer::AreaPlay>,
+) -> String {
+    let zone = overlay.last_map_info.area_name.trim();
+    let here = overlay.last_map_info.map_name.trim();
+    match (zone.is_empty(), here.is_empty()) {
+        (false, false) if here != zone => format!("{zone} — {here}"),
+        (false, _) => zone.to_string(),
+        (true, false) => here.to_string(),
+        (true, true) => area.map_or_else(|| "Area".to_string(), area_display_name),
+    }
+}
+
 pub(crate) fn setup_ui(mut commands: Commands) {
     #[cfg(feature = "flash_hud")]
     let mut cmd = commands.spawn((
@@ -319,13 +334,12 @@ pub(crate) fn update_ui(
             SaveModalBtn::NewSave => {
                 let now = now_unix_secs();
                 let slot_id = format!("slot_{now}");
-                let area_name = area
-                    .as_deref()
-                    .map_or_else(|| "Area".into(), area_display_name);
+                let area_name = resolved_area_display_name(&overlay, area.as_deref());
                 let label = format_slot_label(state.slots.len() + 1, &area_name);
                 match save_current_to_slot(
                     &slot_id,
                     &label,
+                    &area_name,
                     &mut game,
                     taxis.as_deref(),
                     qt.as_deref(),
@@ -347,18 +361,17 @@ pub(crate) fn update_ui(
                 state.dirty = true;
             }
             SaveModalBtn::Overwrite(slot_id) => {
-                let area_name = area
-                    .as_deref()
-                    .map_or_else(|| "Area".into(), area_display_name);
-                let label = state
+                let area_name = resolved_area_display_name(&overlay, area.as_deref());
+                let slot_idx = state
                     .slots
                     .iter()
-                    .find(|s| &s.slot_id == slot_id)
-                    .map(|s| s.label.clone())
-                    .unwrap_or_else(|| format_slot_label(1, &area_name));
+                    .position(|s| &s.slot_id == slot_id)
+                    .map_or(1, |i| state.slots.len().saturating_sub(i));
+                let label = format_slot_label(slot_idx, &area_name);
                 match save_current_to_slot(
                     slot_id,
                     &label,
+                    &area_name,
                     &mut game,
                     taxis.as_deref(),
                     qt.as_deref(),
@@ -507,35 +520,6 @@ fn rebuild_modal_ui(
 
     commands.entity(root).despawn_children();
     commands.entity(root).with_children(|parent| {
-        if mode == SaveModalMode::Save {
-            parent
-                .spawn((
-                    Button,
-                    SaveModalBtn::NewSave,
-                    Node {
-                        width: Val::Percent(100.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                    BackgroundColor(primary_bg),
-                    ui_theme::button_gradient(ButtonKind::Primary),
-                    BorderColor::all(primary_border),
-                    ui_theme::active_pill_shadow(),
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        Text::new("New Save"),
-                        ui_theme::text_font(font.as_ref(), 13.0),
-                        TextColor(primary_text),
-                    ));
-                });
-        }
-
         if let Some(msg) = status {
             let status_color = if msg.contains("failed") {
                 ui_theme::TEXT_DANGER
@@ -578,7 +562,7 @@ fn rebuild_modal_ui(
         parent
             .spawn(Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
+                row_gap: Val::Px(5.0),
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 min_height: Val::Px(0.0),
@@ -589,7 +573,7 @@ fn rebuild_modal_ui(
                 if slots.is_empty() {
                     list.spawn((
                         Text::new("No manual saves yet for this character."),
-                        ui_theme::text_font(font.as_ref(), 13.0),
+                        ui_theme::text_font(font.as_ref(), 12.0),
                         TextColor(ui_theme::TEXT_MUTED),
                     ));
                     return;
@@ -601,10 +585,10 @@ fn rebuild_modal_ui(
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
                             width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                            padding: UiRect::axes(Val::Px(9.0), Val::Px(6.5)),
                             border: UiRect::all(Val::Px(1.0)),
                             border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                            column_gap: Val::Px(8.0),
+                            column_gap: Val::Px(7.0),
                             flex_shrink: 0.0,
                             ..default()
                         },
@@ -617,13 +601,13 @@ fn rebuild_modal_ui(
                         row.spawn(Node {
                             flex_direction: FlexDirection::Column,
                             flex_grow: 1.0,
-                            row_gap: Val::Px(2.0),
+                            row_gap: Val::Px(1.5),
                             ..default()
                         })
                         .with_children(|info| {
                             info.spawn((
                                 Text::new(&slot.label),
-                                ui_theme::text_font(font.as_ref(), 13.0),
+                                ui_theme::text_font(font.as_ref(), 11.5),
                                 TextColor(ui_theme::TEXT_PRIMARY),
                             ));
                             info.spawn((
@@ -633,7 +617,7 @@ fn rebuild_modal_ui(
                                     slot.credits,
                                     format_saved_at(slot.saved_at)
                                 )),
-                                ui_theme::text_font(font.as_ref(), 11.0),
+                                ui_theme::text_font(font.as_ref(), 10.0),
                                 TextColor(ui_theme::TEXT_COUNT),
                             ));
                         });
@@ -650,7 +634,7 @@ fn rebuild_modal_ui(
                             Button,
                             primary_action,
                             Node {
-                                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                                padding: UiRect::axes(Val::Px(9.0), Val::Px(4.0)),
                                 border: UiRect::all(Val::Px(1.0)),
                                 border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                 ..default()
@@ -662,7 +646,7 @@ fn rebuild_modal_ui(
                         .with_children(|b| {
                             b.spawn((
                                 Text::new(primary_label),
-                                ui_theme::text_font(font.as_ref(), 12.0),
+                                ui_theme::text_font(font.as_ref(), 11.0),
                                 TextColor(primary_text),
                             ));
                         });
@@ -671,7 +655,7 @@ fn rebuild_modal_ui(
                             Button,
                             SaveModalBtn::Delete(slot.slot_id.clone()),
                             Node {
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                                padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
                                 border: UiRect::all(Val::Px(1.0)),
                                 border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                                 ..default()
@@ -683,21 +667,52 @@ fn rebuild_modal_ui(
                         .with_children(|b| {
                             b.spawn((
                                 Text::new("Delete"),
-                                ui_theme::text_font(font.as_ref(), 12.0),
+                                ui_theme::text_font(font.as_ref(), 11.0),
                                 TextColor(danger_text),
                             ));
                         });
                     });
                 }
             });
+
+        if mode == SaveModalMode::Save {
+            parent
+                .spawn((
+                    Button,
+                    SaveModalBtn::NewSave,
+                    Node {
+                        width: Val::Percent(100.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    BackgroundColor(primary_bg),
+                    ui_theme::button_gradient(ButtonKind::Primary),
+                    BorderColor::all(primary_border),
+                    ui_theme::active_pill_shadow(),
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        Text::new("New Save"),
+                        ui_theme::text_font(font.as_ref(), 13.0),
+                        TextColor(primary_text),
+                    ));
+                });
+        }
     });
 }
 
 /// Flushes active character state to `saves/<char_id>/` and snapshots it to `slot_id`.
 #[cfg(feature = "flash_hud")]
+#[allow(clippy::too_many_arguments)]
 fn save_current_to_slot(
     slot_id: &str,
     label: &str,
+    area_name: &str,
     game: &mut Game,
     taxis: Option<&crate::taxi::Taxis>,
     qt: Option<&crate::travel::QuickTravel>,
@@ -744,7 +759,7 @@ fn save_current_to_slot(
         .unwrap_or([0.0, 0.0, 0.0]);
     let yaw = game.rig.yaw;
     let area_id = area.map_or_else(String::new, |a| a.id.clone());
-    let area_name = area.map_or_else(|| "Area".to_string(), area_display_name);
+    let area_name = area_name.to_string();
 
     let meta = SaveSlotMeta {
         slot_id: slot_id.to_string(),
