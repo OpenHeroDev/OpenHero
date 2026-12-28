@@ -8077,6 +8077,9 @@ pub fn animate_skinned_bodies(
                     - std::f32::consts::PI;
                 Some(rel.to_degrees())
             };
+            if player {
+                d.prewarm_abilities(&game.bar, &mut bank, install, &body.set);
+            }
             d.script_actions.clear();
             if !script_actions.is_empty() {
                 for a in &script_actions {
@@ -8462,16 +8465,16 @@ pub fn animate_skinned_bodies(
                     (true, false) => (swtor_world::clipset::Role::WalkBack, "mv_walk_back"),
                 };
                 let clip_name = d.sets().clip(d.driver.stance(), role).unwrap_or(fallback);
-                let loaded = bank.clip(install, &body.set.folder, &body.set.skeleton, clip_name);
-                let clip_len = loaded.as_ref().map_or(0.8, |l| l.clip.length.max(0.1));
+                let facts = bank.facts(install, &body.set.folder, clip_name);
+                let clip_len = facts.as_ref().map_or(0.8, |f| f.length.max(0.1));
                 let cur_t = body.phase * clip_len;
                 let prev_t = match &d.prev_loco_time {
                     Some((prev_name, t)) if prev_name == clip_name => *t,
                     _ => cur_t,
                 };
                 let mut fired_fs = false;
-                if let Some(loaded) = loaded.as_ref() {
-                    let has_fs = loaded.events.iter().any(|(id, _)| {
+                if let Some(facts) = facts.as_ref() {
+                    let has_fs = facts.events.iter().any(|(id, _)| {
                         matches!(
                             *id,
                             fmt_swtor::aam::FS_LEFT_TOE_RUN
@@ -8481,7 +8484,7 @@ pub fn animate_skinned_bodies(
                         )
                     });
                     if has_fs {
-                        for ev_id in loaded.events_between(prev_t, cur_t, true) {
+                        for ev_id in facts.events_between(prev_t, cur_t, true) {
                             let sound = match ev_id {
                                 fmt_swtor::aam::FS_LEFT_TOE_RUN
                                 | fmt_swtor::aam::FS_RIGHT_TOE_RUN => {

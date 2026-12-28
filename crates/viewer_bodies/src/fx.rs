@@ -494,6 +494,15 @@ static PENDING_PREWARM_PLANS: Mutex<
     Vec<Vec<Arc<swtor_combat_data::appearance_script::ScriptPlan>>>,
 > = Mutex::new(Vec::new());
 
+static ABILITY_SCRIPTS_REVISION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Counts the changes made through [`set_ability_scripts`], so a reader can
+/// tell when what it took from the scripts is out of date.
+pub fn ability_scripts_revision() -> u64 {
+    ABILITY_SCRIPTS_REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Records the appearance scripts an ability plays. An ability with scripts
 /// plays its effects through the script runner, not through its use and hit
 /// lists.
@@ -513,6 +522,7 @@ pub fn set_ability_scripts(
     } else {
         map.insert(id, plans);
     }
+    ABILITY_SCRIPTS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
 /// Drains newly registered ability script plans queued for background FX
