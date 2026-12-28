@@ -627,11 +627,7 @@ fn main() {
     viewer::set_anisotropy_cap(game.menu.gameplay.graphics.max_anisotropy());
     let shadow_spec = game.menu.gameplay.shadow_quality_spec();
     let shadow_tier = game.menu.gameplay.shadow_quality.min(2) as u32;
-    let point_shadow_size = match shadow_tier {
-        0 => 512,
-        1 => 1024,
-        _ => 2048,
-    };
+    let point_shadow_size = scene_setup::point_shadow_size(shadow_tier);
     // Bevy packs shadow-casting SpotLight textures into layers of the shadow map array.
     // The active Shadow Quality preset controls both the directional shadow map resolution
     // and the nearby spot-light shadow budget (`LampShadowLimit`).

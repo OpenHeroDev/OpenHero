@@ -135,6 +135,13 @@ pub(crate) fn directional_shadow_cascades(
 /// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance,
 /// Shadow Quality, Shadow Map Resolution and Shadow Map Cascades preferences.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn point_shadow_size(tier: u32) -> usize {
+    match tier {
+        0 => 512,
+        _ => 1024,
+    }
+}
+
 pub(crate) fn sync_shadow_settings(
     mut commands: Commands,
     game: Res<Game>,
@@ -149,10 +156,7 @@ pub(crate) fn sync_shadow_settings(
 ) {
     let spec = game.menu.gameplay.shadow_quality_spec();
     let tier = game.menu.gameplay.shadow_quality.min(2) as u32;
-    let point_size = match tier {
-        0 => 512,
-        _ => 1024,
-    };
+    let point_size = point_shadow_size(tier);
     let graphics = game.menu.gameplay.graphics;
     let map_size = graphics.shadow_map_size();
     let cascade_count = graphics.shadow_cascades();

@@ -44,9 +44,10 @@ impl Plugin for StagesPlugin {
     fn build(&self, app: &mut App) {
         // Window -> Loading -> Input -> Cutscene -> World must remain sequential
         // because each stage feeds the next. After World, Lighting, Hud, and
-        // Animation -> Audio operate on disjoint resources/components and can
-        // run in parallel across Bevy's worker threads (Audio stays after
-        // Animation so lip_sync never races animate_skinned_bodies).
+        // Animation operate on disjoint resources/components and can run in
+        // parallel across Bevy's worker threads. Audio runs after both
+        // Animation (so lip_sync never races animate_skinned_bodies) and Hud
+        // (so talk::speak never races talk_pointer on Game::talk).
         //
         // Note: setting `OPENHERO_FPS_LOG` at startup registers `stage_mark_*`
         // timing barriers in `openhero/src/main.rs` with `.before()` / `.after()`
@@ -69,6 +70,7 @@ impl Plugin for StagesPlugin {
                 Stage::Lighting.after(Stage::World),
                 Stage::Hud.after(Stage::World),
                 (Stage::Animation, Stage::Audio).chain().after(Stage::World),
+                Stage::Audio.after(Stage::Hud),
             ),
         )
         // The input stage can ask the program to quit, and so can Bevy's
@@ -167,6 +169,7 @@ mod tests {
                 assert!(has_dependency_path(schedule, world_node, hud_node));
                 assert!(has_dependency_path(schedule, world_node, anim_node));
                 assert!(has_dependency_path(schedule, anim_node, audio_node));
+                assert!(has_dependency_path(schedule, hud_node, audio_node));
 
                 assert!(!has_dependency_path(schedule, light_node, hud_node));
                 assert!(!has_dependency_path(schedule, hud_node, light_node));

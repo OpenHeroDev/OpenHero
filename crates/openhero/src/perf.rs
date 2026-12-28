@@ -166,12 +166,14 @@ pub(crate) fn record_frame_times(
     drawn: Option<Res<viewer::drawn::DrawnFrames>>,
     meshes: Option<Res<Assets<Mesh>>>,
     images: Option<Res<Assets<Image>>>,
+    mut attempted: Local<bool>,
     mut state: Local<Option<FrameLogState>>,
 ) {
     let Some(path) = frame_log_path() else {
         return;
     };
-    if state.is_none() {
+    if !*attempted {
+        *attempted = true;
         *state = std::fs::File::create(path).ok().map(FrameLogState::new);
     }
     let Some(log) = state.as_mut() else {

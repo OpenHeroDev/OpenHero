@@ -357,7 +357,8 @@ impl Plugin for LightingPlugin {
                 .add_systems(
                     bevy::render::Render,
                     patch_swtor_local_light_shadow_hints
-                        .in_set(bevy::render::RenderSystems::PrepareResources),
+                        .in_set(bevy::render::RenderSystems::PrepareResources)
+                        .after(bevy::pbr::prepare_lights),
                 );
         }
     }
@@ -2358,6 +2359,11 @@ fn patch_swtor_local_light_shadow_hints(
     let Some(gpu_image) = gpu_images.get(image_id) else {
         return;
     };
+    if gpu_image.texture_descriptor.format != bevy::render::render_resource::TextureFormat::Rgba32Float
+        || gpu_image.texture_descriptor.size.height <= 8
+    {
+        return;
+    }
     let Some(meta) = meta else {
         return;
     };
@@ -2375,7 +2381,11 @@ fn patch_swtor_local_light_shadow_hints(
         }
     }
 
+    let max_slots = gpu_image.texture_descriptor.size.width;
     for &(slot, main_entity, meta_xyz) in &slots.slots {
+        if slot >= max_slots {
+            continue;
+        }
         let cluster_idx = main_to_cluster
             .iter()
             .find_map(|&(e, idx)| (e == main_entity).then_some(idx));
@@ -2555,8 +2565,9 @@ pub fn sync_swtor_local_lights(
     // The list has a fixed size, so past that size only the lights nearest
     // the camera are kept.
     if gpu_lights.len() > viewer::swtor_lights::MAX_LOCAL_LIGHTS {
+        let total_lit = gpu_lights.len();
         let eye = cam_pos.unwrap_or(Vec3::ZERO);
-        let mut order: Vec<usize> = (0..gpu_lights.len()).collect();
+        let mut order: Vec<usize> = (0..total_lit).collect();
         order.sort_by(|&a, &b| {
             let da = gpu_lights[a].pos_range.truncate().distance_squared(eye);
             let db = gpu_lights[b].pos_range.truncate().distance_squared(eye);
@@ -2570,8 +2581,7 @@ pub fn sync_swtor_local_lights(
         if !*warned_overflow {
             *warned_overflow = true;
             warn!(
-                "{} local lights are lit, more than the {} the light list holds; the farthest are left out",
-                gpu_lights.len(),
+                "{total_lit} local lights are lit, more than the {} the light list holds; the farthest are left out",
                 viewer::swtor_lights::MAX_LOCAL_LIGHTS
             );
         }

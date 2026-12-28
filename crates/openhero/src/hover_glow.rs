@@ -92,11 +92,13 @@ impl Plugin for HoverGlowPlugin {
         embedded_asset!(app, "hover_glow.wgsl");
         app.add_plugins(UiMaterialPlugin::<GlowMaterial>::default())
             .add_systems(Startup, setup)
-            .add_systems(Update, (fit, mark).chain().after(viewer::Stage::Input))
+            .add_systems(Update, (fit, mark).chain().in_set(viewer::Stage::Hud))
             .add_systems(
                 PostUpdate,
                 (
-                    follow.before(bevy::transform::TransformSystems::Propagate),
+                    follow
+                        .after(viewer_fx::fx::apply_camera_shake)
+                        .before(bevy::transform::TransformSystems::Propagate),
                     project_glow_rect.after(bevy::transform::TransformSystems::Propagate),
                 ),
             );
