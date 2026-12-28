@@ -2149,8 +2149,12 @@ impl Driven {
         let creature = self.sets.creature;
         // The ability clip this ask plays, whose blow the target waits for.
         let mut chosen: Option<String> = None;
-        let is_one_shot = matches!(ask, Ask::Ability(_) | Ask::Use(_));
-        if is_one_shot {
+        let is_ability_or_use = matches!(ask, Ask::Ability(_) | Ask::Use(_));
+        let is_one_shot = matches!(
+            ask,
+            Ask::Ability(_) | Ask::Use(_) | Ask::Fight | Ask::Holster
+        );
+        if is_ability_or_use {
             self.strike = None;
             self.fire = None;
             self.fires.clear();
@@ -2348,7 +2352,6 @@ impl Driven {
             self.driver.weapon,
         );
         let mut extra_map: HashMap<String, Option<f32>> = HashMap::new();
-        let is_one_shot = matches!(ask, Ask::Ability(_) | Ask::Use(_));
         for name in extra_clips {
             if !cached.contains_key(name.as_str()) {
                 let length = if is_one_shot {
@@ -2359,14 +2362,20 @@ impl Driven {
                 extra_map.insert(name, length);
             }
         }
+        let bank = std::cell::RefCell::new(bank);
         let known = |name: &str| {
             cached
                 .get(name)
                 .copied()
                 .flatten()
                 .or_else(|| extra_map.get(name).copied().flatten())
+                .or_else(|| {
+                    is_one_shot
+                        .then(|| bank.borrow_mut().length_sync(install, folder, skeleton, name))
+                        .flatten()
+                })
         };
-        if self.id == viewer::PLAYER.0 && is_one_shot {
+        if self.id == viewer::PLAYER.0 && is_ability_or_use {
             self.overlay = None;
         }
         self.driver.request(request, &self.sets, &known);
@@ -2382,7 +2391,7 @@ impl Driven {
         }
         if let Some(name) = chosen {
             self.ability_clip = Some(name.clone());
-            let loaded = bank.clip_sync(install, folder, skeleton, &name);
+            let loaded = bank.borrow_mut().clip_sync(install, folder, skeleton, &name);
             self.strike = loaded.as_ref().and_then(|loaded| loaded.strike);
             self.fire = loaded.as_ref().and_then(|loaded| loaded.fire);
             self.fires = loaded
@@ -2817,52 +2826,11 @@ impl Driven {
             self.prev_upper_event = None;
             return out;
         };
-        // Besides the clip's own events, a layer reports the built-in notes:
-        // 0 when a clip starts, and 1 (end) and 2 (blend-out) when a clip
-        // that does not loop reaches its end or is replaced before it. The
-        // time of the blend-out note is not known, so it comes with the end
-        // (inferred). A slot whose time is infinite has reported its end.
+        let mut out = Vec::new();
         let mut check = |play: Option<&swtor_physics::driver::Play>,
                          prev_slot: &mut Option<(String, f32)>| {
-            let Some(play) = play else {
-                if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
-                    out.extend([NOTE_END, NOTE_BLEND_OUT]);
-                }
-                *prev_slot = None;
-                return;
-            };
-            let prev_t = match prev_slot {
-                Some((prev_clip, t)) if prev_clip == &play.clip => *t,
-                _ => {
-                    if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
-                        out.extend([NOTE_END, NOTE_BLEND_OUT]);
-                    }
-                    out.push(NOTE_BEGIN);
-                    -0.001
-                }
-            };
-            let mut ended = !prev_t.is_finite();
-            if let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, &play.clip) {
-                if prev_t.is_finite() {
-                    out.extend(loaded.events_between(prev_t, play.time, play.looped));
-                }
-                if !play.looped && !ended && play.time >= loaded.clip.length - 1e-3 {
-                    out.extend([NOTE_END, NOTE_BLEND_OUT]);
-                    ended = true;
-                }
-            }
-            let t = if ended { f32::INFINITY } else { play.time };
-            match prev_slot {
-                Some((prev_clip, prev_time)) => {
-                    if prev_clip != &play.clip {
-                        prev_clip.clone_from(&play.clip);
-                    }
-                    *prev_time = t;
-                }
-                None => {
-                    *prev_slot = Some((play.clip.clone(), t));
-                }
-            }
+            let loaded = play.and_then(|p| bank.clip(install, &set.folder, &set.skeleton, &p.clip));
+            step_layer_events(play, prev_slot, loaded.as_deref(), &mut out);
         };
         check(pose.full.as_ref(), &mut self.prev_full_event);
         check(pose.upper.as_ref(), &mut self.prev_upper_event);
@@ -2918,8 +2886,9 @@ impl Driven {
         // Load every clip the driver may name once per stance and cache its
         // length so per-frame stepping does zero allocations and zero clones.
         let stance = self.driver.stance();
-        let known = self.role_lengths.entry(stance).or_insert_with(|| {
+        if !self.role_lengths.contains_key(&stance) {
             let mut map = HashMap::new();
+            let mut any_pending = false;
             for role in [
                 Role::JumpStart,
                 Role::JumpAir,
@@ -2935,13 +2904,31 @@ impl Driven {
                     && !map.contains_key(name)
                 {
                     let length = bank.length(install, &base.folder, &base.skeleton, name);
+                    if length.is_none()
+                        && bank.in_flight.contains_key(&(
+                            base.folder.clone(),
+                            skeleton_key(&base.skeleton),
+                            name.to_string(),
+                        ))
+                    {
+                        any_pending = true;
+                    }
                     map.insert(name.to_string(), length);
                 }
             }
-            map
-        });
+            if !any_pending {
+                self.role_lengths.insert(stance, map);
+            }
+        }
         self.moving = motion.moving;
-        let lengths = |name: &str| known.get(name).copied().flatten();
+        let lengths = |name: &str| {
+            self.role_lengths
+                .get(&stance)
+                .and_then(|m| m.get(name))
+                .copied()
+                .flatten()
+                .or_else(|| bank.clip_cached(&base.folder, &base.skeleton, name).map(|l| l.clip.length.max(0.001)))
+        };
         let applied_prev = std::mem::take(&mut self.applied_last_frame);
         let pose = self.driver.step(dt, motion, &self.sets, &lengths);
         if pose.stance != self.stance {
@@ -4251,5 +4238,99 @@ mod defeat_ragdoll_tests {
             .clip_sync(&install, "bfnnew", &skeleton, "ability_hit")
             .expect("clip_sync returns resolved clip");
         assert_eq!(res.strike, Some(0.25));
+    }
+
+    #[test]
+    fn drain_layer_events_does_not_skip_weapon_on_while_clip_in_flight() {
+        let play1 = swtor_physics::driver::Play {
+            clip: "draw_saber".to_string(),
+            time: 0.15,
+            looped: false,
+            weight: 1.0,
+        };
+        let mut prev_slot = None;
+        let mut ev1 = Vec::new();
+        // Frame 1: clip is still in-flight (loaded = None), play.time has reached 0.15s.
+        step_layer_events(Some(&play1), &mut prev_slot, None, &mut ev1);
+        assert!(!ev1.contains(&fmt_swtor::aam::RIGHT_WEAPON_ON));
+
+        // Frame 2: clip finishes loading and carries RIGHT_WEAPON_ON at 0.10s.
+        let loaded = Loaded {
+            clip: Jba {
+                length: 0.5,
+                fps: 30.0,
+                frames: 0,
+                bones: Vec::new(),
+                root_motion: fmt_swtor::jba::RootMotion::default(),
+            },
+            bones: Vec::new(),
+            strike: None,
+            fire: None,
+            fires: Vec::new(),
+            events: vec![(fmt_swtor::aam::RIGHT_WEAPON_ON, 0.10)],
+        };
+        let play2 = swtor_physics::driver::Play {
+            time: 0.20,
+            ..play1
+        };
+        let mut ev2 = Vec::new();
+        step_layer_events(Some(&play2), &mut prev_slot, Some(&loaded), &mut ev2);
+        assert!(
+            ev2.contains(&fmt_swtor::aam::RIGHT_WEAPON_ON),
+            "RIGHT_WEAPON_ON must not be skipped while clip was in-flight: {ev2:?}"
+        );
+    }
+}
+
+fn step_layer_events(
+    play: Option<&swtor_physics::driver::Play>,
+    prev_slot: &mut Option<(String, f32)>,
+    loaded: Option<&Loaded>,
+    out: &mut Vec<u32>,
+) {
+    let Some(play) = play else {
+        if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
+            out.extend([NOTE_END, NOTE_BLEND_OUT]);
+        }
+        *prev_slot = None;
+        return;
+    };
+    let prev_t = match prev_slot {
+        Some((prev_clip, t)) if prev_clip == &play.clip => *t,
+        _ => {
+            if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
+                out.extend([NOTE_END, NOTE_BLEND_OUT]);
+            }
+            out.push(NOTE_BEGIN);
+            -0.001
+        }
+    };
+    let mut ended = !prev_t.is_finite();
+    if let Some(loaded) = loaded {
+        if prev_t.is_finite() {
+            out.extend(loaded.events_between(prev_t, play.time, play.looped));
+        }
+        if !play.looped && !ended && play.time >= loaded.clip.length - 1e-3 {
+            out.extend([NOTE_END, NOTE_BLEND_OUT]);
+            ended = true;
+        }
+    }
+    let t = if ended {
+        f32::INFINITY
+    } else if loaded.is_some() {
+        play.time
+    } else {
+        prev_t
+    };
+    match prev_slot {
+        Some((prev_clip, prev_time)) => {
+            if prev_clip != &play.clip {
+                prev_clip.clone_from(&play.clip);
+            }
+            *prev_time = t;
+        }
+        None => {
+            *prev_slot = Some((play.clip.clone(), t));
+        }
     }
 }
