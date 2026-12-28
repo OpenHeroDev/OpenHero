@@ -138,3 +138,71 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(clip_gloss, coord, ring, vec4<f32>(0.0));
     }
 }
+
+struct DownsampleUniform {
+    // x = ring, y = dst_x0, z = dst_y0, w = dst_w
+    dst_info: vec4<i32>,
+    // x = dst_h, y = dst_size, z = src_size, w = 0
+    size_info: vec4<i32>,
+}
+
+@group(0) @binding(12) var<uniform> ds_uni: DownsampleUniform;
+@group(0) @binding(13) var ds_src_diffuse: texture_2d_array<f32>;
+@group(0) @binding(14) var ds_src_normal: texture_2d_array<f32>;
+@group(0) @binding(15) var ds_src_gloss: texture_2d_array<f32>;
+@group(0) @binding(16) var ds_dst_diffuse: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(17) var ds_dst_normal: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(18) var ds_dst_gloss: texture_storage_2d_array<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn downsample_mip(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let lx = i32(gid.x);
+    let ly = i32(gid.y);
+    if lx >= ds_uni.dst_info.w || ly >= ds_uni.size_info.x {
+        return;
+    }
+    let ring = ds_uni.dst_info.x;
+    let dst_sz = ds_uni.size_info.y;
+    let src_sz = ds_uni.size_info.z;
+
+    let wx = ds_uni.dst_info.y + lx;
+    let wy = ds_uni.dst_info.z + ly;
+    let dx = ((wx % dst_sz) + dst_sz) % dst_sz;
+    let dy = ((wy % dst_sz) + dst_sz) % dst_sz;
+
+    let sx0 = (dx * 2) % src_sz;
+    let sx1 = (dx * 2 + 1) % src_sz;
+    let sy0 = (dy * 2) % src_sz;
+    let sy1 = (dy * 2 + 1) % src_sz;
+
+    let d00 = textureLoad(ds_src_diffuse, vec2<i32>(sx0, sy0), ring, 0);
+    let d10 = textureLoad(ds_src_diffuse, vec2<i32>(sx1, sy0), ring, 0);
+    let d01 = textureLoad(ds_src_diffuse, vec2<i32>(sx0, sy1), ring, 0);
+    let d11 = textureLoad(ds_src_diffuse, vec2<i32>(sx1, sy1), ring, 0);
+    let w_sum = d00.a + d10.a + d01.a + d11.a;
+    let dst_coord = vec2<i32>(dx, dy);
+    if w_sum > 0.001 {
+        let rgb = (d00.rgb * d00.a + d10.rgb * d10.a + d01.rgb * d01.a + d11.rgb * d11.a) / w_sum;
+        textureStore(ds_dst_diffuse, dst_coord, ring, vec4<f32>(rgb, w_sum * 0.25));
+    } else {
+        textureStore(ds_dst_diffuse, dst_coord, ring, vec4<f32>(0.0));
+    }
+
+    let n00 = textureLoad(ds_src_normal, vec2<i32>(sx0, sy0), ring, 0);
+    let n10 = textureLoad(ds_src_normal, vec2<i32>(sx1, sy0), ring, 0);
+    let n01 = textureLoad(ds_src_normal, vec2<i32>(sx0, sy1), ring, 0);
+    let n11 = textureLoad(ds_src_normal, vec2<i32>(sx1, sy1), ring, 0);
+    let nw = n00.a + n10.a + n01.a + n11.a;
+    if nw > 0.001 {
+        let n_avg = (n00.xy * n00.a + n10.xy * n10.a + n01.xy * n01.a + n11.xy * n11.a) / nw;
+        textureStore(ds_dst_normal, dst_coord, ring, vec4<f32>(n_avg, 0.0, nw * 0.25));
+    } else {
+        textureStore(ds_dst_normal, dst_coord, ring, vec4<f32>(0.5, 0.5, 0.0, 0.0));
+    }
+
+    let g00 = textureLoad(ds_src_gloss, vec2<i32>(sx0, sy0), ring, 0);
+    let g10 = textureLoad(ds_src_gloss, vec2<i32>(sx1, sy0), ring, 0);
+    let g01 = textureLoad(ds_src_gloss, vec2<i32>(sx0, sy1), ring, 0);
+    let g11 = textureLoad(ds_src_gloss, vec2<i32>(sx1, sy1), ring, 0);
+    textureStore(ds_dst_gloss, dst_coord, ring, (g00 + g10 + g01 + g11) * 0.25);
+}

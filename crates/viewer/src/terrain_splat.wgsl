@@ -219,9 +219,10 @@ fn fragment(
     var normal_xy_accum = vec2<f32>(0.0);
     var normal_total = 0.0;
 
-    // Sample pre-baked toroidal GPU ClipMap rings when active and covering this pixel.
+    // Sample pre-baked toroidal GPU ClipMap rings beyond 16 m (closer terrain
+    // uses direct splatting for full native texel sharpness).
     var used_clipmap = false;
-    if !fully_fogged {
+    if !fully_fogged && cam_dist >= 16.0 {
         let cp0 = tex_load(clip_params, vec2<i32>(0, 0));
         if cp0.z > 0.5 {
             let cp1 = tex_load(clip_params, vec2<i32>(1, 0));

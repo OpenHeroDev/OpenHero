@@ -30,6 +30,11 @@ use super::{TerrainSplatMaterial, TerrainSplatUniform};
 pub const CLIPMAP_RINGS: usize = 4;
 /// Resolution (in texels) of each ClipMap ring along X and Z.
 pub const CLIPMAP_SIZE: u32 = 1024;
+/// Number of mip levels generated per ClipMap ring to prevent grazing shimmer.
+pub const CLIPMAP_MIPS: u32 = 4;
+/// Minimum camera distance (in metres) at which the ClipMap is sampled;
+/// closer terrain uses direct splatting for full native texel sharpness.
+pub const CLIPMAP_NEAR_DIST_M: f32 = 16.0;
 /// World-space extent (in metres) covered by each concentric ClipMap ring.
 pub const RING_EXTENTS_M: [f32; CLIPMAP_RINGS] = [64.0, 128.0, 256.0, 512.0];
 /// Quantization step (in texels) for ClipMap ring recentering so small camera
@@ -451,17 +456,27 @@ impl FromWorld for TerrainClipMap {
 }
 
 fn make_clipmap_array(format: TextureFormat) -> Image {
-    let mut img = Image::new_fill(
+    let pixel_bytes = match format {
+        TextureFormat::Rgba16Float => 8usize,
+        _ => 4usize,
+    };
+    let mut total_bytes = 0usize;
+    for mip in 0..CLIPMAP_MIPS {
+        let side = (CLIPMAP_SIZE >> mip) as usize;
+        total_bytes += side * side * CLIPMAP_RINGS * pixel_bytes;
+    }
+    let mut img = Image::new(
         Extent3d {
             width: CLIPMAP_SIZE,
             height: CLIPMAP_SIZE,
             depth_or_array_layers: CLIPMAP_RINGS as u32,
         },
         TextureDimension::D2,
-        &[0u8; 8],
+        vec![0u8; total_bytes],
         format,
         RenderAssetUsages::RENDER_WORLD,
     );
+    img.texture_descriptor.mip_level_count = CLIPMAP_MIPS;
     img.texture_descriptor.usage =
         TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_DST;
     img.texture_view_descriptor = Some(TextureViewDescriptor {
@@ -474,6 +489,7 @@ fn make_clipmap_array(format: TextureFormat) -> Image {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
         ..default()
     });
     img
@@ -825,10 +841,18 @@ struct ClipMapBakeUniform {
     ring_info: Vec4,
 }
 
+#[derive(ShaderType, Clone, Copy)]
+struct DownsampleUniform {
+    dst_info: IVec4,
+    size_info: IVec4,
+}
+
 #[derive(Resource)]
 struct TerrainClipMapPipeline {
     layout: BindGroupLayoutDescriptor,
     pipeline: CachedComputePipelineId,
+    downsample_layout: BindGroupLayoutDescriptor,
+    downsample_pipeline: CachedComputePipelineId,
     sampler: Sampler,
     weight_sampler: Sampler,
 }
@@ -859,12 +883,52 @@ fn init_clipmap_pipeline(
             ),
         ),
     );
+    let downsample_layout = BindGroupLayoutDescriptor::new(
+        "terrain_clipmap_downsample_layout",
+        &BindGroupLayoutEntries::with_indices(
+            ShaderStages::COMPUTE,
+            (
+                (12, uniform_buffer::<DownsampleUniform>(false)),
+                (13, texture_2d_array(TextureSampleType::Float { filterable: false })),
+                (14, texture_2d_array(TextureSampleType::Float { filterable: false })),
+                (15, texture_2d_array(TextureSampleType::Float { filterable: false })),
+                (
+                    16,
+                    texture_storage_2d_array(
+                        TextureFormat::Rgba16Float,
+                        StorageTextureAccess::WriteOnly,
+                    ),
+                ),
+                (
+                    17,
+                    texture_storage_2d_array(
+                        TextureFormat::Rgba8Unorm,
+                        StorageTextureAccess::WriteOnly,
+                    ),
+                ),
+                (
+                    18,
+                    texture_storage_2d_array(
+                        TextureFormat::Rgba8Unorm,
+                        StorageTextureAccess::WriteOnly,
+                    ),
+                ),
+            ),
+        ),
+    );
     let shader = load_embedded_asset!(asset_server.as_ref(), "terrain_clipmap_bake.wgsl");
     let pipeline = pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("terrain_clipmap_bake_pipeline".into()),
         layout: vec![layout.clone()],
-        shader,
+        shader: shader.clone(),
         entry_point: Some("main".into()),
+        ..default()
+    });
+    let downsample_pipeline = pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("terrain_clipmap_downsample_pipeline".into()),
+        layout: vec![downsample_layout.clone()],
+        shader,
+        entry_point: Some("downsample_mip".into()),
         ..default()
     });
     let sampler = render_device.create_sampler(&SamplerDescriptor {
@@ -887,6 +951,8 @@ fn init_clipmap_pipeline(
     commands.insert_resource(TerrainClipMapPipeline {
         layout,
         pipeline,
+        downsample_layout,
+        downsample_pipeline,
         sampler,
         weight_sampler,
     });
@@ -912,7 +978,10 @@ fn run_clipmap_bake(
         requeue_all();
         return;
     };
-    let Some(compute_pipeline) = pipeline_cache.get_compute_pipeline(pipeline_res.pipeline) else {
+    let (Some(compute_pipeline), Some(downsample_pipeline)) = (
+        pipeline_cache.get_compute_pipeline(pipeline_res.pipeline),
+        pipeline_cache.get_compute_pipeline(pipeline_res.downsample_pipeline),
+    ) else {
         requeue_all();
         return;
     };
@@ -925,7 +994,20 @@ fn run_clipmap_bake(
         return;
     };
 
+    let make_mip_view = |gpu_img: &GpuImage, mip: u32| {
+        gpu_img.texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            base_mip_level: mip,
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
+    };
+    let diff_mips: Vec<_> = (0..CLIPMAP_MIPS).map(|m| make_mip_view(clip_diff, m)).collect();
+    let norm_mips: Vec<_> = (0..CLIPMAP_MIPS).map(|m| make_mip_view(clip_norm, m)).collect();
+    let gloss_mips: Vec<_> = (0..CLIPMAP_MIPS).map(|m| make_mip_view(clip_gloss, m)).collect();
+
     let bgl = pipeline_cache.get_bind_group_layout(&pipeline_res.layout);
+    let ds_bgl = pipeline_cache.get_bind_group_layout(&pipeline_res.downsample_layout);
     let mut encoder = render_device.create_command_encoder(&Default::default());
     let mut submitted = Vec::new();
     let mut requeued = Vec::new();
@@ -971,18 +1053,62 @@ fn run_clipmap_bake(
                 &pipeline_res.sampler,
                 &normals.texture_view,
                 &pipeline_res.sampler,
-                &clip_diff.texture_view,
-                &clip_norm.texture_view,
-                &clip_gloss.texture_view,
+                &diff_mips[0],
+                &norm_mips[0],
+                &gloss_mips[0],
             )),
         );
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("terrain_clipmap_bake"),
-            ..default()
-        });
-        pass.set_pipeline(compute_pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups((d.rect.w as u32).div_ceil(8), (d.rect.h as u32).div_ceil(8), 1);
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("terrain_clipmap_bake"),
+                ..default()
+            });
+            pass.set_pipeline(compute_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups((d.rect.w as u32).div_ceil(8), (d.rect.h as u32).div_ceil(8), 1);
+        }
+
+        for mip in 1..CLIPMAP_MIPS {
+            let dst_sz = (CLIPMAP_SIZE >> mip) as i32;
+            let src_sz = (CLIPMAP_SIZE >> (mip - 1)) as i32;
+            let mx0 = d.rect.x.div_euclid(1 << mip);
+            let my0 = d.rect.y.div_euclid(1 << mip);
+            let mx1 = (d.rect.x + d.rect.w - 1).div_euclid(1 << mip) + 1;
+            let my1 = (d.rect.y + d.rect.h - 1).div_euclid(1 << mip) + 1;
+            let mw = (mx1 - mx0).min(dst_sz).max(1);
+            let mh = (my1 - my0).min(dst_sz).max(1);
+
+            let ds_uni = DownsampleUniform {
+                dst_info: IVec4::new(d.ring as i32, mx0, my0, mw),
+                size_info: IVec4::new(mh, dst_sz, src_sz, 0),
+            };
+            let mut ds_buf = bevy::render::render_resource::UniformBuffer::from(ds_uni);
+            ds_buf.write_buffer(&render_device, &render_queue);
+            let Some(ds_binding) = ds_buf.binding() else {
+                continue;
+            };
+            let ds_bg = render_device.create_bind_group(
+                "terrain_clipmap_downsample_bg",
+                &ds_bgl,
+                &BindGroupEntries::with_indices((
+                    (12, ds_binding),
+                    (13, &diff_mips[mip as usize - 1]),
+                    (14, &norm_mips[mip as usize - 1]),
+                    (15, &gloss_mips[mip as usize - 1]),
+                    (16, &diff_mips[mip as usize]),
+                    (17, &norm_mips[mip as usize]),
+                    (18, &gloss_mips[mip as usize]),
+                )),
+            );
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("terrain_clipmap_downsample"),
+                ..default()
+            });
+            pass.set_pipeline(downsample_pipeline);
+            pass.set_bind_group(0, &ds_bg, &[]);
+            pass.dispatch_workgroups((mw as u32).div_ceil(8), (mh as u32).div_ceil(8), 1);
+        }
+
         submitted.push(CompletedBake {
             id: d.id,
             generation: d.generation,
