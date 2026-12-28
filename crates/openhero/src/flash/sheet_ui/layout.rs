@@ -7,12 +7,13 @@ use bevy::prelude::Vec2;
 /// The character sheet's tabs stand in the frame's own dark strip, which does
 /// not grow with the window. These are HUD units: from the top of the tabs to
 /// the body, and the height of a tab.
-pub(super) const STRIP: f32 = 45.0;
+pub(super) const STRIP: f32 = 53.0;
 pub(super) const TAB: f32 = 36.0;
 /// What the frame with the strip keeps on each side of the tabs and the body:
 /// left, top, right, bottom.
-pub(crate) const STRIP_INSETS: [f32; 4] = [20.0, 41.0, 22.0, 43.0];
+pub(crate) const STRIP_INSETS: [f32; 4] = [20.0, 33.0, 22.0, 43.0];
 /// Where the last tab ends. The rest of the strip drags the window.
+#[allow(dead_code)]
 pub(super) const TABS_END: f32 = 921.0;
 
 /// The window's body.

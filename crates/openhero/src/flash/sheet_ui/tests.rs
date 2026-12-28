@@ -13,13 +13,15 @@ fn item(id: u32, slot: Option<u8>) -> ItemEntry {
 #[test]
 fn both_windows_have_a_frame() {
     for id in IDS {
-        let spec = shell_spec(id, Some([10.0, 20.0])).unwrap();
-        spec.validate().unwrap();
+        let spec = frame_spec(id, Some([10.0, 20.0])).unwrap();
         assert_eq!(spec.title.is_empty(), id == CHARACTER_ID);
-        assert!(spec.close_on_escape && spec.draggable && !spec.modal);
-        assert_eq!((spec.anchor.x, spec.anchor.y), (10.0, 20.0));
+        assert!(spec.close_on_escape);
+        assert_eq!(
+            spec.anchor,
+            super::super::window_frame::RustFrameAnchor::TopLeft(10.0, 20.0)
+        );
     }
-    assert!(shell_spec("openhero_wardrobe", None).is_none());
+    assert!(frame_spec("openhero_wardrobe", None).is_none());
 }
 
 #[test]

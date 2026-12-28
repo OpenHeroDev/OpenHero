@@ -40,6 +40,7 @@ pub(super) fn pointer(
     mut flytext: ResMut<flytext_ui::FlytextState>,
     mut inventory: ResMut<inventory_ui::PlayerInventory>,
     mut cmd_ctx: hud_commands::CommandContext,
+    rust_frames: Option<Res<super::window_frame::RustWindowFrames>>,
 ) {
     if crate::ccs::active() && !game.flash_prefs_open {
         return;
@@ -270,25 +271,22 @@ pub(super) fn pointer(
             let [x0, y0, x1, y1] = super::docks::char_select_play_dock_rect(raw, o.size);
             x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
         });
-    let nx = (x / f64::from(o.size.0.max(1))) as f32;
-    let ny = (y / f64::from(o.size.1.max(1))) as f32;
-    let in_modern_dock = !modal_open
-        && [
-            super::preferences_ui::PREFERENCES_ID,
-            super::wardrobe_ui::WARDROBE_ID,
-            super::saber_bench::ID,
-            super::custom_menus::SAVE_GAME_ID,
-            super::custom_menus::LOAD_GAME_ID,
-            super::custom_menus::TRAVEL_ID,
-            super::custom_menus::SPAWNER_ID,
-        ]
-        .into_iter()
-        .any(|id| o.windows.is_open(id) && super::docks::modern_window_covers(o, id, nx, ny));
-    let in_sheet_dock = !modal_open && super::sheet_ui::covers(o, nx, ny);
-    let in_dock = in_char_select_play_dock
-        || in_modern_dock
-        || in_sheet_dock
-        || super::game_windows::covers(o, nx, ny);
+    let cursor_logical = window
+        .cursor_position()
+        .filter(|_| cursor.visible && o.shown);
+    let pressing_any = mouse.just_pressed(MouseButton::Left)
+        || mouse.just_pressed(MouseButton::Right)
+        || mouse.just_pressed(MouseButton::Middle);
+    let any_pressed = mouse.pressed(MouseButton::Left)
+        || mouse.pressed(MouseButton::Right)
+        || mouse.pressed(MouseButton::Middle);
+    let world_drag_active = !game.hud_pointer && !o.held && !pressing_any && any_pressed;
+    let in_rust_frame = rust_frames.as_deref().is_some_and(|rf| {
+        rf.is_dragging()
+            || (!world_drag_active
+                && cursor_logical.is_some_and(|pos| rf.covers_point_visible(pos, modal_open)))
+    });
+    let in_dock = in_char_select_play_dock || in_rust_frame;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)
@@ -484,6 +482,7 @@ pub(super) fn escape(
     mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
     picker: Option<Res<viewer::chooser::Picker>>,
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
+    mut rust_frames: Option<ResMut<super::window_frame::RustWindowFrames>>,
 ) {
     if !std::mem::take(&mut game.escape) {
         return;
@@ -555,11 +554,14 @@ pub(super) fn escape(
                 }
             }
             custom_or_registered => {
-                if custom_or_registered == super::preferences_ui::PREFERENCES_ID {
-                    o.thread
-                        .set_custom_menu_visible(super::preferences_ui::PREFERENCES_ID, false);
+                if super::custom_menus::is_builtin_custom_menu(custom_or_registered) {
+                    if let Some(rf) = rust_frames.as_deref_mut() {
+                        rf.close(custom_or_registered);
+                    }
                     crate::ui_sound::request("play_gui_interface_generalwindowclose");
-                    super::preferences_ui::close(o, g);
+                    if custom_or_registered == super::preferences_ui::PREFERENCES_ID {
+                        super::preferences_ui::close(o, g);
+                    }
                     return;
                 }
                 let entry_info = o

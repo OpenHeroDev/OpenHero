@@ -60,10 +60,10 @@ fn every_window_has_a_frame_that_fits_the_stage() {
         (Win::Abilities, "ABILITIES"),
         (Win::Vendor, "VENDOR"),
     ] {
-        let spec = shell_spec(win.id()).expect("a frame");
+        let spec = frame_spec(win.id()).expect("a frame");
         assert_eq!((spec.id.as_str(), spec.title.as_str()), (win.id(), title));
         assert!(custom_menus::is_builtin_custom_menu(win.id()));
-        assert!(custom_menus::docked_shell_spec(win.id(), None).is_some());
+        assert!(custom_menus::rust_frame_spec(win.id(), None).is_some());
         for stage in [
             Vec2::new(1280.0, 720.0),
             Vec2::new(1920.0, 1080.0),
@@ -74,7 +74,7 @@ fn every_window_has_a_frame_that_fits_the_stage() {
             assert!(size.x <= stage.x && size.y <= stage.y, "{win:?} on {stage}");
         }
     }
-    assert!(shell_spec("openhero_wardrobe").is_none());
+    assert!(frame_spec("openhero_wardrobe").is_none());
 }
 
 #[test]

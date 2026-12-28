@@ -16,13 +16,13 @@ use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
-use flash_hud::custom_menu::{CustomMenuState, MenuSpec};
 use swtor_world::wardrobe::{FIRST_WEAPON, Source, Style};
 
-use super::docks::{modern_window_covers, modern_window_dock_frac, modern_window_shell_spec_at};
+use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::outfitter::{OUTFIT_TO_GEAR, Outfits, Stamp, Tint, WeaponClass};
 use super::ui_theme::{self, ButtonKind};
 use super::wardrobe::{Collection, Styles};
+use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, Overlay, inventory_ui::PlayerInventory};
 use crate::portrait::VirtualRoomState;
 
@@ -52,18 +52,15 @@ const SLOT_NAMES: [&str; 9] = [
 /// The slots from the head down, as the list shows them.
 const SLOT_ORDER: [usize; 9] = [0, 6, 5, 1, 2, 3, 4, 7, 8];
 
-/// Builds the empty-interior custom Flash `DockedPanel` shell that hosts the
-/// docked Bevy Wardrobe UI.
-pub(crate) fn shell_spec(saved_position: Option<[f32; 2]>) -> MenuSpec {
-    modern_window_shell_spec_at(WARDROBE_ID, "WARDROBE", SHELL_SIZE, saved_position)
-}
-
-/// Whether the docked Bevy Wardrobe interior covers the point at these
-/// fractions of the screen. Returns `false` over the Flash `DockedPanel`
-/// titlebar, close button, and outer border so Flash handles dragging and close.
-#[allow(dead_code)]
-pub(super) fn covers(overlay: &Overlay, x: f32, y: f32) -> bool {
-    modern_window_covers(overlay, WARDROBE_ID, x, y)
+/// Builds the [`RustFrameSpec`] for the Wardrobe window.
+pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
+    rust_frame_spec_at(
+        WARDROBE_ID,
+        "WARDROBE",
+        RustFrameChrome::DockedPanel,
+        SHELL_SIZE,
+        saved_position,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -284,7 +281,7 @@ pub(crate) struct Nodes<'w, 's> {
     root_q: Query<
         'w,
         's,
-        (&'static mut Node, &'static mut Visibility),
+        (&'static mut Node, &'static mut Visibility, &'static mut GlobalZIndex),
         (With<WardrobeDockRoot>, Without<Mark>),
     >,
     buttons: Buttons<'w, 's>,
@@ -341,6 +338,7 @@ pub(super) fn update(
     facts: Facts,
     mut nodes: Nodes,
     mut hands: Hands,
+    mut rust_frames: ResMut<RustWindowFrames>,
 ) {
     let Some(mut overlay) = overlay else { return };
     let state = &mut *state;
@@ -353,10 +351,8 @@ pub(super) fn update(
             || crate::ccs::active()
             || crate::charselect::active())
     {
-        overlay.thread.set_custom_menu_visible(WARDROBE_ID, false);
-        overlay
-            .windows
-            .set_custom_state(WARDROBE_ID, CustomMenuState::Hidden);
+        overlay.windows.set_open(WARDROBE_ID, false);
+        rust_frames.close(WARDROBE_ID);
         is_open = false;
     }
     overlay.wardrobe_open = is_open;
@@ -404,14 +400,14 @@ pub(super) fn update(
         state.drawn = 0;
     }
 
-    // Hide docked Bevy content whenever a Flash modal (Escape menu, dialog,
-    // defeat window) is open on top, or before the Flash shell publishes its
-    // live stage bounds.
+    // Hide docked Bevy content whenever a modal (Escape menu, dialog,
+    // defeat window) is open on top, or before the Rust frame publishes bounds.
+    let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
     let dock = (!overlay.modal_open())
-        .then(|| modern_window_dock_frac(&overlay, WARDROBE_ID))
+        .then(|| modern_window_dock_frac(&rust_frames, stage, WARDROBE_ID))
         .flatten();
     let Some(place) = dock else {
-        if let Ok((_, mut vis)) = nodes.root_q.get_mut(root)
+        if let Ok((_, mut vis, _)) = nodes.root_q.get_mut(root)
             && *vis != Visibility::Hidden
         {
             *vis = Visibility::Hidden;
@@ -423,11 +419,12 @@ pub(super) fn update(
         hands.typed.clear();
         return;
     };
-    if let Ok((mut node, mut vis)) = nodes.root_q.get_mut(root) {
+    if let Ok((mut node, mut vis, mut z)) = nodes.root_q.get_mut(root) {
         node.left = Val::Percent(place[0] * 100.0);
         node.top = Val::Percent(place[1] * 100.0);
         node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
         node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
+        z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(WARDROBE_ID)));
         if *vis != Visibility::Visible {
             *vis = Visibility::Visible;
         }

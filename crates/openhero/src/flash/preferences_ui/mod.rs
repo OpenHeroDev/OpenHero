@@ -23,7 +23,6 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
-use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec};
 use flash_hud::options::OptionControlKind;
 use input::Modifiers;
 use input::options as opts;
@@ -32,10 +31,11 @@ use viewer::display::Display;
 use crate::Game;
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest};
 
-use super::docks::{modern_window_dock_frac, modern_window_shell_spec_at};
+use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::flytext_ui::FlytextState;
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
+use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{Overlay, SavedProfiles, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
@@ -54,12 +54,13 @@ const SCROLL_STEP_PX: f32 = 34.0;
 
 static ADDONS_TAB_WANTED: AtomicBool = AtomicBool::new(false);
 
-/// Builds the `DockedPanel` shell specification for `openhero_preferences`.
-pub(crate) fn shell_spec(saved_position: Option<[f32; 2]>) -> MenuSpec {
+/// Builds the [`RustFrameSpec`] for `openhero_preferences`.
+pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
     let size = frame_size(Vec2::new(1920.0, 1080.0), 1.0);
-    modern_window_shell_spec_at(
+    rust_frame_spec_at(
         PREFERENCES_ID,
         "PREFERENCES",
+        RustFrameChrome::DockedPanel,
         size.to_array(),
         saved_position,
     )
@@ -89,30 +90,9 @@ pub(crate) fn compute_ui_scale(logical_win: Vec2, ui_scale: f32, place: [f32; 4]
         .clamp(0.35, 2.0)
 }
 
-fn fit(o: &mut Overlay, hud_scale: f32) -> bool {
-    let stage = sheet_ui::stage(o);
+fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, hud_scale: f32) {
     let size = frame_size(stage, hud_scale);
-    let Some(spec) = o.windows.custom_spec_mut(PREFERENCES_ID) else {
-        return false;
-    };
-    let mut anchor = spec.anchor;
-    if anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment {
-        let room = (stage - size).max(Vec2::ZERO);
-        anchor = MenuAnchor::top_left(anchor.x.clamp(0.0, room.x), anchor.y.clamp(0.0, room.y));
-    }
-    if spec.size == size.to_array() && spec.anchor.x == anchor.x && spec.anchor.y == anchor.y {
-        return false;
-    }
-    spec.size = size.to_array();
-    spec.anchor = anchor;
-    let updated = spec.clone();
-    if o.windows.is_open(PREFERENCES_ID) {
-        o.thread.open_custom_menu(updated);
-    } else {
-        o.windows
-            .set_custom_state(PREFERENCES_ID, CustomMenuState::Registered);
-    }
-    true
+    rust_frames.set_size(PREFERENCES_ID, size.x, size.y, stage);
 }
 
 /// Returns whether the Preferences window is currently open.
@@ -125,16 +105,11 @@ pub fn set_open(o: &mut Overlay, game: &mut Game, want_open: bool) {
     let was_open = is_open(o);
     if want_open {
         super::custom_menus::register_builtins(o);
-        fit(o, game.menu.hud_scale_value());
         super::custom_menus::open_builtin_menu(o, PREFERENCES_ID);
-        if !was_open {
-            crate::ui_sound::request("play_gui_interface_generalwindowopen");
-        }
     } else if was_open {
         super::custom_menus::toggle_builtin_menu(o, PREFERENCES_ID);
-        crate::ui_sound::request("play_gui_interface_generalwindowclose");
     } else {
-        o.thread.set_custom_menu_visible(PREFERENCES_ID, false);
+        o.windows.set_open(PREFERENCES_ID, false);
     }
     let now_open = is_open(o);
     o.prefs_open = now_open;
@@ -379,12 +354,18 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub wheel: Res<'w, AccumulatedMouseScroll>,
     pub windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     pub gamepads: Query<'w, 's, &'static Gamepad>,
+    pub rust_frames: ResMut<'w, RustWindowFrames>,
 }
 
 #[derive(SystemParam)]
 pub(super) struct PrefsQueries<'w, 's> {
     pub typed: MessageReader<'w, 's, KeyboardInput>,
-    pub root_q: Query<'w, 's, (&'static mut Node, &'static mut Visibility), With<PrefsRoot>>,
+    pub root_q: Query<
+        'w,
+        's,
+        (&'static mut Node, &'static mut Visibility, &'static mut GlobalZIndex),
+        With<PrefsRoot>,
+    >,
     pub scroll_q: Query<
         'w,
         's,
@@ -479,6 +460,8 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     }
 
     if !open_now {
+        overlay.prefs_open = false;
+        env.game.flash_prefs_open = false;
         q.typed.clear();
         if let Some(root) = env.state.root.take() {
             commands.entity(root).despawn();
@@ -514,8 +497,13 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         ));
     }
 
-    // Keep the Flash DockedPanel frame sized to the current stage and HUD scale.
-    fit(&mut overlay, env.game.menu.hud_scale_value());
+    // Keep the Rust frame sized to the current stage and HUD scale.
+    let stage_size = env
+        .windows
+        .single()
+        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
+        .unwrap_or_else(|_| sheet_ui::stage(&overlay));
+    fit(&mut env.rust_frames, stage_size, env.game.menu.hud_scale_value());
 
     let root = *env
         .state
@@ -523,10 +511,10 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         .get_or_insert_with(|| draw::spawn_root(&mut commands));
 
     let dock = (!overlay.modal_open())
-        .then(|| modern_window_dock_frac(&overlay, PREFERENCES_ID))
+        .then(|| modern_window_dock_frac(&env.rust_frames, stage_size, PREFERENCES_ID))
         .flatten();
     let Some(place) = dock else {
-        if let Ok((_, mut vis)) = q.root_q.get_mut(root)
+        if let Ok((_, mut vis, _)) = q.root_q.get_mut(root)
             && *vis != Visibility::Hidden
         {
             *vis = Visibility::Hidden;
@@ -541,7 +529,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         return;
     };
 
-    let stage_size = sheet_ui::stage(&overlay);
     let logical_win = env
         .windows
         .single()
@@ -550,7 +537,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     let ui = env.ui_scale.0.max(0.1);
     let scale = compute_ui_scale(logical_win, ui, place);
 
-    if let Ok((mut node, mut vis)) = q.root_q.get_mut(root) {
+    if let Ok((mut node, mut vis, mut z)) = q.root_q.get_mut(root) {
         if env.state.last_place_scale != Some((place, scale)) {
             env.state.last_place_scale = Some((place, scale));
             node.left = Val::Percent(place[0] * 100.0);
@@ -560,6 +547,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             node.padding = UiRect::all(Val::Px(8.0 * scale));
             node.row_gap = Val::Px(6.0 * scale);
         }
+        z.set_if_neq(GlobalZIndex(env.rust_frames.content_z_index(PREFERENCES_ID)));
         if *vis != Visibility::Visible {
             *vis = Visibility::Visible;
         }
@@ -764,7 +752,21 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     }
 
     for action in pref_actions {
-        crate::ui_sound::request("play_gui_interface_buttonclick");
+        let sound = match &action {
+            PrefAction::SelectTab(_) | PrefAction::SelectSidebar(_) => {
+                "play_gui_interface_windowtab"
+            }
+            PrefAction::ToggleDropdown(id) => {
+                if env.state.open_dropdown.as_ref() == Some(id) {
+                    "play_gui_interface_dropdown_deactivate"
+                } else {
+                    "play_gui_interface_dropdown"
+                }
+            }
+            PrefAction::SelectDropdown(_, _) => "play_gui_interface_dropdown_deactivate",
+            _ => "play_gui_interface_buttonclick",
+        };
+        crate::ui_sound::request(sound);
         match action {
             PrefAction::SelectTab(tab) => {
                 if env.state.tab != tab {
@@ -887,7 +889,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                 }
                 set_open(&mut overlay, &mut env.game, false);
                 overlay.prefs_typing = false;
-                if let Ok((_, mut vis)) = q.root_q.get_mut(root) {
+                if let Ok((_, mut vis, _)) = q.root_q.get_mut(root) {
                     *vis = Visibility::Hidden;
                 }
                 return;
@@ -922,7 +924,12 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         env.profiles.as_deref(),
                         &mut env.inventory,
                     );
-                    fit(&mut overlay, env.game.menu.hud_scale_value());
+                    let stage_size = env
+                        .windows
+                        .single()
+                        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
+                        .unwrap_or_else(|_| sheet_ui::stage(&overlay));
+                    fit(&mut env.rust_frames, stage_size, env.game.menu.hud_scale_value());
                     crate::ui_sound::request("play_gui_interface_applysettings");
                     force_rebuild = true;
                 }
@@ -944,7 +951,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                 }
                 set_open(&mut overlay, &mut env.game, false);
                 overlay.prefs_typing = false;
-                if let Ok((_, mut vis)) = q.root_q.get_mut(root) {
+                if let Ok((_, mut vis, _)) = q.root_q.get_mut(root) {
                     *vis = Visibility::Hidden;
                 }
                 return;

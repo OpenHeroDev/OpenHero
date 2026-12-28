@@ -18,14 +18,14 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
-use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec};
 use flash_hud::hsl_enums as con;
 
-use super::docks::{modern_window_covers, modern_window_dock_frac, modern_window_shell_spec};
+use super::docks::{modern_window_covers, modern_window_dock_frac, rust_frame_spec_at};
 use super::inventory_ui::PlayerInventory;
 use super::kit::{self, Paint, Tip};
 use super::sheet_ui::{self, SheetState};
 use super::vendor::VendorSession;
+use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{Feed, Overlay, Slot, custom_menus, ui_theme};
 
 /// The frames' custom menu ids.
@@ -71,70 +71,44 @@ impl Win {
 }
 
 /// The frame of one of the windows, sized for a 1080p stage until it opens.
-pub(crate) fn shell_spec(id: &str) -> Option<MenuSpec> {
+pub(crate) fn frame_spec(id: &str) -> Option<RustFrameSpec> {
     let win = Win::ALL.into_iter().find(|w| w.id() == id)?;
     let size = layout::frame_size(win, Vec2::new(1920.0, 1080.0));
-    Some(modern_window_shell_spec(id, win.title(), size.to_array()))
+    let mut spec = rust_frame_spec_at(
+        id,
+        win.title(),
+        RustFrameChrome::DockedPanel,
+        size.to_array(),
+        None,
+    );
+    if win == Win::Vendor {
+        spec.anchor = RustFrameAnchor::CenterOffset(-layout::ASIDE, 0.0);
+    }
+    Some(spec)
 }
 
-/// Sizes a window's frame for the stage, keeps it on the stage and gives it
-/// its title. A frame that changed is built again as it opens.
-fn fit(o: &mut Overlay, win: Win, title: &str) {
-    let stage = sheet_ui::stage(o);
+/// Sizes a window's frame for the stage and gives it its title.
+fn fit(rust_frames: &mut RustWindowFrames, win: Win, title: &str, stage: Vec2) {
     let size = layout::frame_size(win, stage);
-    let Some(spec) = o.windows.custom_spec_mut(win.id()) else {
-        return;
-    };
-    let room = (stage - size).max(Vec2::ZERO);
-    let moved = spec.anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment;
-    let anchor = if moved {
-        MenuAnchor::top_left(
-            spec.anchor.x.clamp(0.0, room.x),
-            spec.anchor.y.clamp(0.0, room.y),
-        )
-    } else {
-        // The vendor stands left of the middle, where the bag opens.
-        let aside = if win == Win::Vendor {
-            layout::ASIDE
-        } else {
-            0.0
-        };
-        MenuAnchor::centered(-aside.min(room.x * 0.5), 0.0)
-    };
-    if spec.size == size.to_array()
-        && spec.title == title
-        && (spec.anchor.x, spec.anchor.y) == (anchor.x, anchor.y)
-    {
-        return;
-    }
-    spec.size = size.to_array();
-    spec.anchor = anchor;
-    spec.title = title.to_string();
-    o.windows
-        .set_custom_state(win.id(), CustomMenuState::Registered);
+    rust_frames.set_size(win.id(), size.x, size.y, stage);
+    rust_frames.set_title(win.id(), title);
 }
 
 pub(crate) fn is_open(o: &Overlay, win: Win) -> bool {
     o.windows.is_open(win.id())
 }
 
-fn set_open_as(o: &mut Overlay, win: Win, open: bool, title: &str) {
+fn set_open_as(o: &mut Overlay, win: Win, open: bool, _title: &str) {
     if is_open(o, win) == open {
         return;
     }
     if open {
         custom_menus::register_builtins(o);
-        fit(o, win, title);
         if win != Win::Escape {
             set_open(o, Win::Escape, false);
         }
     }
     o.windows.toggle(win.id(), &o.thread);
-    crate::ui_sound::request(if open {
-        "play_gui_interface_generalwindowopen"
-    } else {
-        "play_gui_interface_generalwindowclose"
-    });
 }
 
 /// Opens or closes the Escape menu or the Abilities window. The vendor
@@ -154,41 +128,22 @@ fn shows(o: &Overlay, win: Win) -> bool {
     is_open(o, win) && o.shown && (win == Win::Escape || !o.modal_open())
 }
 
-/// Whether one of the windows' insides covers this point (screen fractions).
-pub(super) fn covers(o: &Overlay, x: f32, y: f32) -> bool {
-    Win::ALL
-        .into_iter()
-        .any(|w| shows(o, w) && modern_window_covers(o, w.id(), x, y))
-}
-
-/// The height a rebuilt window is drawn at: the one used last is on top, and
-/// the Escape menu is over them all.
-pub(super) fn height(o: &Overlay, id: &str) -> i32 {
-    if id == ESCAPE_ID {
-        return 29;
-    }
-    let above = o
-        .windows
-        .escape_stack()
-        .iter()
-        .rev()
-        .take_while(|x| *x != id)
-        .filter(|x| *x != ESCAPE_ID && GAME_KEY_IDS.contains(&x.as_str()))
-        .count();
-    20 - above as i32
-}
-
 /// The rebuilt window that gets the mouse at this point: the highest whose
 /// inside is there.
-pub(super) fn on_top(o: &Overlay, at: Vec2) -> Option<&'static str> {
+pub(super) fn on_top(
+    o: &Overlay,
+    rust_frames: &RustWindowFrames,
+    stage: Vec2,
+    at: Vec2,
+) -> Option<&'static str> {
     GAME_KEY_IDS
         .into_iter()
         .filter(|id| match Win::ALL.into_iter().find(|w| w.id() == *id) {
             Some(win) => shows(o, win),
             None => o.windows.is_open(id) && !o.modal_open(),
         })
-        .filter(|id| modern_window_covers(o, id, at.x, at.y))
-        .max_by_key(|id| height(o, id))
+        .filter(|id| modern_window_covers(rust_frames, stage, id, at.x, at.y))
+        .max_by_key(|id| rust_frames.content_z_index(id))
 }
 
 /// The mouse as a part of the screen, as the frames' places are given.
@@ -199,7 +154,7 @@ pub(super) fn cursor_part(window: &Window) -> Option<Vec2> {
 
 /// The buttons of the Escape menu, from top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entry {
+pub(super) enum Entry {
     Update,
     Tutorials,
     Preferences,
@@ -224,7 +179,7 @@ const MENU: [(Entry, &str); 9] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Page {
+pub(super) enum Page {
     #[default]
     Sale,
     Buyback,
@@ -232,7 +187,7 @@ enum Page {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pull {
+pub(super) enum Pull {
     Category,
     Filter,
     Sort,
@@ -245,7 +200,7 @@ const OTHER_GROUPS: [&str; 4] = ["General", "Legacy", "Pets", "Mounts"];
 
 /// What a click does, and what the mouse is over.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Act {
+pub(super) enum Act {
     /// Takes the mouse and does nothing.
     Block,
     Menu(Entry),
@@ -485,6 +440,8 @@ pub(super) fn update(
     facts: Facts,
     mut nodes: Nodes,
     mut hands: Hands,
+    mut rust_frames: ResMut<RustWindowFrames>,
+    mut last_hot: Local<Option<Act>>,
 ) {
     let Some(mut overlay) = overlay else { return };
     let o = &mut *overlay;
@@ -542,17 +499,24 @@ pub(super) fn update(
     let ui = facts.ui_scale.0.max(0.1);
     let logical = Vec2::new(window.width(), window.height()) / ui;
     let mut scales: HashMap<Win, f32> = HashMap::new();
+    let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
     for win in Win::ALL {
         if !is_open(o, win) {
             continue;
         }
+        let title = if win == Win::Vendor && !vendor.vendor_name.is_empty() {
+            vendor.vendor_name.as_str()
+        } else {
+            win.title()
+        };
+        fit(&mut rust_frames, win, title, stage);
         let root = state
             .roots
             .entry(win)
             .or_insert_with(|| (draw::spawn_root(&mut commands, win), 0))
             .0;
         let place = shows(o, win)
-            .then(|| modern_window_dock_frac(o, win.id()))
+            .then(|| modern_window_dock_frac(&rust_frames, stage, win.id()))
             .flatten();
         let Ok((mut node, mut shown, mut z)) = nodes.roots.get_mut(root) else {
             continue;
@@ -571,7 +535,7 @@ pub(super) fn update(
         };
         node.set_if_neq(want);
         shown.set_if_neq(Visibility::Visible);
-        z.set_if_neq(GlobalZIndex(height(o, win.id())));
+        z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(win.id())));
         let inside = logical * Vec2::new(right - left, bottom - top);
         let scale = (inside / layout::design(win)).min_element().max(0.2);
         scales.insert(win, scale);
@@ -580,7 +544,7 @@ pub(super) fn update(
     // --- What the player does ---
     let cursor = window.physical_cursor_position();
     let part = cursor_part(window);
-    let top = part.and_then(|at| on_top(o, at));
+    let top = part.and_then(|at| on_top(o, &rust_frames, stage, at));
     let hovered = nodes
         .parts
         .iter()
@@ -589,6 +553,10 @@ pub(super) fn update(
         .max_by_key(|(_, _, _, stack, _)| stack.0)
         .map(|(entity, _, _, _, part)| (entity, *part));
     let hot = hovered.map(|h| h.1.1);
+    if hot.is_some() && hot != *last_hot && !matches!(hot, Some(Act::Block)) {
+        crate::ui_sound::request("play_gui_interface_rollover");
+    }
+    *last_hot = hot;
     for (entity, rim, mut border) in &mut nodes.rims {
         let lit = hovered.is_some_and(|h| h.0 == entity) && state.drag.is_none();
         border.set_if_neq(BorderColor::all(if lit {
@@ -606,6 +574,7 @@ pub(super) fn update(
         }
         if let (Some((_, Part(win, act))), Some(at)) = (hovered, cursor) {
             o.windows.set_focused(win.id(), true);
+            rust_frames.bring_to_front(win.id());
             state.pressed =
                 icon_of(act, &vendor, &facts.feed.bar).map(|icon| (Drag { act, icon }, at));
             if act == Act::Track {
@@ -884,11 +853,21 @@ fn use_row(act: Act, alt: bool, o: &mut Overlay) {
 
 /// Does what a left click asks.
 fn click(act: Act, state: &mut WindowsState, o: &mut Overlay, game: &mut crate::Game) {
-    if matches!(
-        act,
-        Act::Menu(_) | Act::Open(_) | Act::Pick(..) | Act::Page(_) | Act::RepairAll | Act::SellJunk
-    ) {
-        crate::ui_sound::request("play_gui_interface_buttonclick");
+    match act {
+        Act::Page(_) => crate::ui_sound::request("play_gui_interface_windowtab"),
+        Act::Open(pull) => crate::ui_sound::request(if state.pull == Some(pull) {
+            "play_gui_interface_dropdown_deactivate"
+        } else {
+            "play_gui_interface_dropdown"
+        }),
+        Act::Pick(..) => crate::ui_sound::request("play_gui_interface_dropdown_deactivate"),
+        Act::RepairAll | Act::Repair(_) => {
+            crate::ui_sound::request("play_gui_interface_repairitems")
+        }
+        Act::Menu(_) | Act::SellJunk => {
+            crate::ui_sound::request("play_gui_interface_buttonclick")
+        }
+        _ => {}
     }
     match act {
         Act::Menu(entry) => choose(entry, o, game),

@@ -3,11 +3,11 @@
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use flash_hud::custom_menu::{MenuAnchor, MenuSpec, WindowChrome};
 
 use super::Overlay;
 use super::render::{NameplateOverlayNode, OverlayNode, SharedHudGpuBridge};
 use super::ui_theme::{self, ButtonKind};
+use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 
 #[derive(Component)]
 pub(super) struct CharSelectPlayDockRoot;
@@ -200,35 +200,34 @@ pub(crate) const MODERN_WINDOW_INSET_TOP: f32 = 62.0;
 pub(crate) const MODERN_WINDOW_INSET_RIGHT: f32 = 26.0;
 pub(crate) const MODERN_WINDOW_INSET_BOTTOM: f32 = 46.0;
 
-/// Builds a draggable, centered, empty-interior SWTOR `DockedPanel` shell
-/// specification for hosting a docked Bevy UI panel.
-pub(crate) fn modern_window_shell_spec(id: &str, title: &str, size: [f32; 2]) -> MenuSpec {
-    modern_window_shell_spec_at(id, title, size, None)
+/// Builds a draggable, centered, empty-interior Rust frame specification
+/// for hosting a docked Bevy UI panel.
+#[allow(dead_code)]
+pub(crate) fn modern_window_shell_spec(id: &str, title: &str, size: [f32; 2]) -> RustFrameSpec {
+    rust_frame_spec_at(id, title, RustFrameChrome::DockedPanel, size, None)
 }
 
-/// Builds a `DockedPanel` shell specification at a persisted top-left position
-/// (or centered when `saved_position` is `None`).
-pub(crate) fn modern_window_shell_spec_at(
+/// Builds a [`RustFrameSpec`] at a persisted top-left position (or centered
+/// when `saved_position` is `None`).
+pub(crate) fn rust_frame_spec_at(
     id: &str,
     title: &str,
+    chrome: RustFrameChrome,
     size: [f32; 2],
     saved_position: Option<[f32; 2]>,
-) -> MenuSpec {
+) -> RustFrameSpec {
     let anchor = match saved_position {
-        Some([x, y]) => MenuAnchor::top_left(x, y),
-        None => MenuAnchor::centered(0.0, 0.0),
+        Some([x, y]) => RustFrameAnchor::TopLeft(x, y),
+        None => RustFrameAnchor::Center,
     };
-    MenuSpec {
+    RustFrameSpec {
         id: id.to_string(),
         title: title.to_string(),
-        chrome: WindowChrome::DockedPanel,
-        size,
+        chrome,
+        width: size[0],
+        height: size[1],
         anchor,
-        draggable: true,
-        modal: false,
         close_on_escape: true,
-        cache_static_chrome: true,
-        children: Vec::new(),
     }
 }
 
@@ -247,33 +246,30 @@ pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
 }
 
 /// Computes the docked Bevy interior rectangle in screen fractions
-/// `[left, top, right, bottom]` (`0.0..=1.0`) from the live Flash custom
-/// `DockedPanel` bounds in the HUD frame being shown, so the interior moves
-/// in the same frame as the window around it.
-pub(crate) fn modern_window_dock_frac(overlay: &Overlay, menu_id: &str) -> Option<[f32; 4]> {
-    let r = overlay.frame_rects.iter().find(|r| r.name == menu_id)?;
-    let [left, top, right, bottom] = insets(menu_id);
-    let sf = overlay.scale_factor.max(0.1);
-    let stage_w = (f64::from(overlay.frame_size.0.max(1)) / sf) as f32;
-    let stage_h = (f64::from(overlay.frame_size.1.max(1)) / sf) as f32;
-    let x0 = (r.x_min as f32) + left;
-    let y0 = (r.y_min as f32) + top;
-    let x1 = ((r.x_max as f32) - right).max(x0 + 1.0);
-    let y1 = ((r.y_max as f32) - bottom).max(y0 + 1.0);
-    Some([
-        (x0 / stage_w).clamp(0.0, 1.0),
-        (y0 / stage_h).clamp(0.0, 1.0),
-        (x1 / stage_w).clamp(0.0, 1.0),
-        (y1 / stage_h).clamp(0.0, 1.0),
-    ])
+/// `[left, top, right, bottom]` (`0.0..=1.0`) from the live [`RustWindowFrames`]
+/// bounds, so the interior moves in the same frame as the window around it.
+pub(crate) fn modern_window_dock_frac(
+    rust_frames: &RustWindowFrames,
+    stage: Vec2,
+    menu_id: &str,
+) -> Option<[f32; 4]> {
+    rust_frames.content_frac(menu_id, stage, insets(menu_id))
 }
 
 /// Returns whether normalized screen coordinates `(nx, ny)` fall inside the
-/// docked Bevy interior of custom Flash `DockedPanel` `menu_id`. Returns
-/// `false` over the Flash titlebar, `X` close button, and outer border so Flash
-/// handles window dragging and closing.
-pub(crate) fn modern_window_covers(overlay: &Overlay, menu_id: &str, nx: f32, ny: f32) -> bool {
-    let Some([left, top, right, bottom]) = modern_window_dock_frac(overlay, menu_id) else {
+/// docked Bevy interior of Rust window `menu_id`. Returns `false` over the
+/// titlebar, `X` close button, and outer border so `RustWindowFrames` handles
+/// window dragging and closing.
+#[allow(dead_code)]
+pub(crate) fn modern_window_covers(
+    rust_frames: &RustWindowFrames,
+    stage: Vec2,
+    menu_id: &str,
+    nx: f32,
+    ny: f32,
+) -> bool {
+    let Some([left, top, right, bottom]) = modern_window_dock_frac(rust_frames, stage, menu_id)
+    else {
         return false;
     };
     (left..=right).contains(&nx) && (top..=bottom).contains(&ny)

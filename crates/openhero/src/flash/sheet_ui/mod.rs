@@ -20,13 +20,13 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
-use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec, WindowChrome};
 use flash_hud::hsl_enums as con;
 
-use super::docks::{modern_window_covers, modern_window_dock_frac, modern_window_shell_spec_at};
+use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::inventory_ui::PlayerInventory;
 use super::kit::{self, Paint, Tip};
 use super::outfitter::Outfits;
+use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{Feed, Overlay, game_windows, ui_theme};
 use crate::portrait::VirtualRoomState;
 use data::{Styles, StylesKey};
@@ -35,6 +35,7 @@ pub(crate) use layout::STRIP_INSETS;
 /// The frames' custom menu ids.
 pub(crate) const CHARACTER_ID: &str = "openhero_character";
 pub(crate) const INVENTORY_ID: &str = "openhero_inventory";
+#[allow(dead_code)]
 pub(crate) const IDS: [&str; 2] = [CHARACTER_ID, INVENTORY_ID];
 
 /// The small pictures cut from SWTOR's atlases.
@@ -75,19 +76,21 @@ impl Which {
 
 /// The frame of one of the two windows, sized for a 1080p stage until it
 /// opens ([`fit`]).
-pub(crate) fn shell_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<MenuSpec> {
-    let (title, character) = match id {
+pub(crate) fn frame_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<RustFrameSpec> {
+    let (title, chrome, character) = match id {
         // SWTOR's has no title: its tabs stand in the header.
-        CHARACTER_ID => ("", true),
-        INVENTORY_ID => ("INVENTORY", false),
+        CHARACTER_ID => ("", RustFrameChrome::ModernWindow, true),
+        INVENTORY_ID => ("INVENTORY", RustFrameChrome::DockedPanel, false),
         _ => return None,
     };
     let size = layout::frame_size(character, Vec2::new(1920.0, 1080.0));
-    let mut spec = modern_window_shell_spec_at(id, title, size.to_array(), saved_position);
-    if character {
-        spec.chrome = WindowChrome::ModernWindow;
-    }
-    Some(spec)
+    Some(rust_frame_spec_at(
+        id,
+        title,
+        chrome,
+        size.to_array(),
+        saved_position,
+    ))
 }
 
 /// The HUD stage's size in its own units.
@@ -96,26 +99,10 @@ pub(super) fn stage(o: &Overlay) -> Vec2 {
     Vec2::new(o.frame_size.0.max(1) as f32, o.frame_size.1.max(1) as f32) / scale
 }
 
-/// Sizes a window's frame for the stage and keeps it on the stage. A frame
-/// that changed is built again as it opens.
-fn fit(o: &mut Overlay, which: Which) {
-    let stage = stage(o);
+/// Sizes a window's frame for the stage.
+fn fit(rust_frames: &mut RustWindowFrames, which: Which, stage: Vec2) {
     let size = layout::frame_size(which == Which::Character, stage);
-    let Some(spec) = o.windows.custom_spec_mut(which.id()) else {
-        return;
-    };
-    let mut anchor = spec.anchor;
-    if anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment {
-        let room = (stage - size).max(Vec2::ZERO);
-        anchor = MenuAnchor::top_left(anchor.x.clamp(0.0, room.x), anchor.y.clamp(0.0, room.y));
-    }
-    if spec.size == size.to_array() && spec.anchor.x == anchor.x && spec.anchor.y == anchor.y {
-        return;
-    }
-    spec.size = size.to_array();
-    spec.anchor = anchor;
-    o.windows
-        .set_custom_state(which.id(), CustomMenuState::Registered);
+    rust_frames.set_size(which.id(), size.x, size.y, stage);
 }
 
 fn is_open(o: &Overlay, which: Which) -> bool {
@@ -138,7 +125,6 @@ pub(super) fn set_open(o: &mut Overlay, which: Which, open: bool) {
             super::custom_menus::toggle_builtin_menu(o, wardrobe);
         }
         super::custom_menus::register_builtins(o);
-        fit(o, which);
     }
     if o.windows.is_open(which.id()) != open {
         super::custom_menus::toggle_builtin_menu(o, which.id());
@@ -160,24 +146,8 @@ pub(super) fn toggle_styles(o: &mut Overlay) {
     o.sheet_styles_wanted = o.char_sheet_open;
 }
 
-/// Whether one of the windows' insides covers this point (screen fractions).
-pub(super) fn covers(o: &Overlay, x: f32, y: f32) -> bool {
-    IDS.iter()
-        .any(|id| o.windows.is_open(id) && modern_window_covers(o, id, x, y) && !drags(o, id, x, y))
-}
-
-/// Whether this point is in the strip of the character sheet past its tabs,
-/// where the mouse moves the window.
-fn drags(o: &Overlay, id: &str, x: f32, y: f32) -> bool {
-    id == CHARACTER_ID
-        && modern_window_dock_frac(o, id).is_some_and(|[left, top, right, _]| {
-            y < top + layout::STRIP / stage(o).y
-                && x > left + (right - left) * layout::TABS_END / layout::BODY.x
-        })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Tab {
+pub(super) enum Tab {
     #[default]
     Gear,
     Outfitter,
@@ -187,7 +157,7 @@ enum Tab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Side {
+pub(super) enum Side {
     #[default]
     Bag,
     Missions,
@@ -205,7 +175,7 @@ enum Typing {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum List {
+pub(super) enum List {
     Bag,
     Missions,
     Currency,
@@ -216,7 +186,7 @@ enum List {
 
 /// What a click does, and what the mouse is over.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
-enum Action {
+pub(super) enum Action {
     /// Takes the mouse and does nothing.
     Block,
     Tab(Tab),
@@ -454,6 +424,8 @@ pub(super) fn update(
     facts: Facts,
     mut nodes: Nodes,
     mut hands: Hands,
+    mut rust_frames: ResMut<RustWindowFrames>,
+    mut last_hot: Local<Option<Action>>,
 ) {
     let Some(mut overlay) = overlay else { return };
     let o = &mut *overlay;
@@ -538,8 +510,10 @@ pub(super) fn update(
     }
 
     // Hidden under the Escape menu and dialogs, and until the frame is up.
+    let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
+    fit(&mut rust_frames, which, stage);
     let dock = (!o.modal_open())
-        .then(|| modern_window_dock_frac(o, which.id()))
+        .then(|| modern_window_dock_frac(&rust_frames, stage, which.id()))
         .flatten();
     let Some(place) = dock else {
         if let Ok((_, mut shown, _)) = nodes.root.get_mut(root) {
@@ -559,7 +533,7 @@ pub(super) fn update(
         };
         node.set_if_neq(want);
         shown.set_if_neq(Visibility::Visible);
-        z.set_if_neq(GlobalZIndex(game_windows::height(o, which.id())));
+        z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(which.id())));
     }
 
     let ui = facts.ui_scale.0.max(0.1);
@@ -595,7 +569,8 @@ pub(super) fn update(
         cursor.is_some_and(|c| node.contains_point(*at, c))
     };
     // The window on top there, of those that are not Flash.
-    let top = game_windows::cursor_part(window).and_then(|at| game_windows::on_top(o, at));
+    let top = game_windows::cursor_part(window)
+        .and_then(|at| game_windows::on_top(o, &rust_frames, stage, at));
     let hovered = nodes
         .actions
         .iter()
@@ -603,6 +578,10 @@ pub(super) fn update(
         .max_by_key(|(_, _, _, stack, _)| stack.0)
         .map(|(entity, _, _, _, action)| (entity, *action));
     let hot = hovered.map(|h| h.1);
+    if hot.is_some() && hot != *last_hot && !matches!(hot, Some(Action::Block)) {
+        crate::ui_sound::request("play_gui_interface_rollover");
+    }
+    *last_hot = hot;
     state.bag_slot = match hot {
         Some(Action::Bag(slot)) => Some(slot),
         _ => None,
@@ -632,6 +611,7 @@ pub(super) fn update(
         }
         if let (Some(action), Some(at)) = (hot, cursor) {
             o.windows.set_focused(which.id(), true);
+            rust_frames.bring_to_front(which.id());
             state.pressed = draggable(action, o, &inventory, &facts.feed).map(|d| (d, at));
             match action {
                 Action::Preview => state.turning = Some(at),
@@ -995,7 +975,21 @@ fn act(
             | Action::Missing(_)
     );
     if !quiet {
-        crate::ui_sound::request("play_gui_interface_buttonclick");
+        let sound = match action {
+            Action::Tab(_) | Action::Side(_) | Action::AbilityList(_) => {
+                "play_gui_interface_windowtab"
+            }
+            Action::SortMenu => {
+                if state.sort_menu {
+                    "play_gui_interface_dropdown_deactivate"
+                } else {
+                    "play_gui_interface_dropdown"
+                }
+            }
+            Action::Sort(_) => "play_gui_interface_dropdown_deactivate",
+            _ => "play_gui_interface_buttonclick",
+        };
+        crate::ui_sound::request(sound);
     }
     match action {
         Action::Tab(tab) => {

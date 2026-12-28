@@ -1849,11 +1849,7 @@ pub(super) fn drain_hud_commands(
                         ),
                     };
                     if o.windows.is_open(other_id) {
-                        o.thread.set_custom_menu_visible(other_id, false);
-                        o.windows.set_custom_state(
-                            other_id,
-                            flash_hud::custom_menu::CustomMenuState::Hidden,
-                        );
+                        o.windows.set_open(other_id, false);
                     }
                     super::custom_menus::open_builtin_menu(o, open_id);
                     if let Some(save_menu) = ctx.save_menu.as_deref_mut() {

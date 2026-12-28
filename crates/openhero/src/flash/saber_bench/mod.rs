@@ -17,7 +17,6 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
-use flash_hud::custom_menu::{CustomMenuState, MenuAnchor, MenuSpec};
 use saber_parts::bench::{Act, Bench, Tab};
 use saber_parts::blade::{self, Colour};
 use saber_parts::catalog::{self, Catalog};
@@ -25,7 +24,8 @@ use saber_parts::design::Design;
 use viewer_bodies::Body;
 use viewer_bodies::driven::WeaponFxAnchor;
 
-use super::docks::{modern_window_dock_frac, modern_window_shell_spec_at};
+use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
+use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, Overlay, built_saber, ui_theme};
 
 /// The window's menu ID, which is also its entry in the menu bar.
@@ -36,8 +36,14 @@ const MOST: f32 = 0.96;
 /// The height the inside is laid out for.
 const DESIGN_HEIGHT: f32 = 720.0;
 
-pub(crate) fn shell_spec(saved_position: Option<[f32; 2]>) -> MenuSpec {
-    modern_window_shell_spec_at(ID, "LIGHTSABER WORKBENCH", SIZE.to_array(), saved_position)
+pub(crate) fn frame_spec(saved_position: Option<[f32; 2]>) -> RustFrameSpec {
+    rust_frame_spec_at(
+        ID,
+        "LIGHTSABER WORKBENCH",
+        RustFrameChrome::DockedPanel,
+        SIZE.to_array(),
+        saved_position,
+    )
 }
 
 pub(crate) fn is_open(o: &Overlay) -> bool {
@@ -78,7 +84,6 @@ pub(super) fn toggle(o: &mut Overlay) {
             super::custom_menus::toggle_builtin_menu(o, super::wardrobe_ui::WARDROBE_ID);
         }
         super::custom_menus::register_builtins(o);
-        fit(o);
     }
     super::custom_menus::toggle_builtin_menu(o, ID);
 }
@@ -88,24 +93,10 @@ fn window_size(stage: Vec2) -> Vec2 {
     SIZE * (stage * MOST / SIZE).min_element().min(1.0)
 }
 
-/// Sizes the window for the screen as it opens, and keeps one that was moved
-/// on the screen.
-fn fit(o: &mut Overlay) {
-    let stage = super::sheet_ui::stage(o);
+/// Sizes the window for the screen.
+fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2) {
     let size = window_size(stage);
-    let Some(spec) = o.windows.custom_spec_mut(ID) else {
-        return;
-    };
-    let mut anchor = spec.anchor;
-    if anchor.alignment == MenuAnchor::top_left(0.0, 0.0).alignment {
-        let room = (stage - size).max(Vec2::ZERO);
-        anchor = MenuAnchor::top_left(anchor.x.clamp(0.0, room.x), anchor.y.clamp(0.0, room.y));
-    }
-    if spec.size != size.to_array() || (spec.anchor.x, spec.anchor.y) != (anchor.x, anchor.y) {
-        spec.size = size.to_array();
-        spec.anchor = anchor;
-        o.windows.set_custom_state(ID, CustomMenuState::Registered);
-    }
+    rust_frames.set_size(ID, size.x, size.y, stage);
 }
 
 /// What a click on the window does.
@@ -324,7 +315,12 @@ type Pressed<'w, 's> = Query<'w, 's, (&'static Interaction, &'static Press), Cha
 /// The window's nodes, and what is known of the character's weapon.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct World<'w, 's> {
-    root: Query<'w, 's, (&'static mut Node, &'static mut Visibility), With<BenchRoot>>,
+    root: Query<
+        'w,
+        's,
+        (&'static mut Node, &'static mut Visibility, &'static mut GlobalZIndex),
+        With<BenchRoot>,
+    >,
     buttons: Pressed<'w, 's>,
     viewport: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<Viewport>>,
     blades: Blades<'w, 's>,
@@ -374,6 +370,7 @@ pub(super) fn update(
     mut world: World,
     hands: Hands,
     mut stores: stage::Stores,
+    mut rust_frames: ResMut<RustWindowFrames>,
     mut last_place: Local<Option<[f32; 4]>>,
 ) {
     let Some(mut overlay) = overlay else { return };
@@ -389,10 +386,8 @@ pub(super) fn update(
             || crate::ccs::active()
             || crate::charselect::active())
     {
-        overlay.thread.set_custom_menu_visible(ID, false);
-        overlay
-            .windows
-            .set_custom_state(ID, CustomMenuState::Hidden);
+        overlay.windows.set_open(ID, false);
+        rust_frames.close(ID);
         open = false;
     }
     if !open {
@@ -407,6 +402,8 @@ pub(super) fn update(
     let (Some(install), Ok(window)) = (world.install.as_deref(), hands.windows.single()) else {
         return;
     };
+    let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
+    fit(&mut rust_frames, stage);
     let (carried, colour) = carried(&world.blades, &world.parents, &world.bodies);
     // A blade drawn in a picked colour does not tell the saber's own.
     let picked = state
@@ -436,9 +433,9 @@ pub(super) fn update(
     // A window of the game's that is on top hides the inside, which Bevy
     // draws over all of them.
     let place = (!overlay.modal_open())
-        .then(|| modern_window_dock_frac(&overlay, ID))
+        .then(|| modern_window_dock_frac(&rust_frames, stage, ID))
         .flatten();
-    let Ok((mut node, mut seen)) = world.root.get_mut(root) else {
+    let Ok((mut node, mut seen, mut z)) = world.root.get_mut(root) else {
         return;
     };
     let Some(place_arr) = place else {
@@ -455,6 +452,7 @@ pub(super) fn update(
         node.width = Val::Percent(wide * 100.0);
         node.height = Val::Percent(tall * 100.0);
     }
+    z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(ID)));
     seen.set_if_neq(Visibility::Visible);
 
     // --- What the player does ---

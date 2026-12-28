@@ -14,7 +14,7 @@ fn the_window_fits_every_screen() {
         assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
         assert!((size.x / size.y - SIZE.x / SIZE.y).abs() < 1e-3);
     }
-    assert!(shell_spec(None).validate().is_ok());
+    assert_eq!(frame_spec(None).id, ID);
 }
 
 #[test]

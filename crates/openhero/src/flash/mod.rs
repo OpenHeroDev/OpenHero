@@ -54,6 +54,7 @@ pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
 mod wardrobe_ui;
+pub(crate) mod window_frame;
 pub(crate) mod worn_look;
 
 use bevy::prelude::*;
@@ -394,6 +395,7 @@ pub(crate) struct WindowSpec {
     pub(crate) closes_on_escape: bool,
     pub(crate) modal: bool,
     pub(crate) is_custom: bool,
+    pub(crate) is_rust_frame: bool,
     pub(crate) custom_state: Option<flash_hud::custom_menu::CustomMenuState>,
     pub(crate) custom_spec: Option<flash_hud::custom_menu::MenuSpec>,
 }
@@ -439,6 +441,7 @@ impl WindowRegistry {
             existing.closes_on_escape = closes_on_escape;
             existing.modal = modal;
             existing.is_custom = true;
+            existing.is_rust_frame = false;
             if existing.custom_state.is_none() {
                 existing.custom_state = Some(flash_hud::custom_menu::CustomMenuState::Registered);
             }
@@ -455,8 +458,41 @@ impl WindowRegistry {
             closes_on_escape,
             modal,
             is_custom: true,
+            is_rust_frame: false,
             custom_state: Some(flash_hud::custom_menu::CustomMenuState::Registered),
             custom_spec: Some(spec),
+        });
+    }
+
+    pub(crate) fn register_rust_frame(
+        &mut self,
+        id: &str,
+        frees_cursor: bool,
+        closes_on_escape: bool,
+    ) {
+        if let Some(existing) = self.entries.iter_mut().find(|w| w.id == id) {
+            existing.frees_cursor = frees_cursor;
+            existing.closes_on_escape = closes_on_escape;
+            existing.modal = false;
+            existing.is_custom = false;
+            existing.is_rust_frame = true;
+            existing.custom_state = None;
+            existing.custom_spec = None;
+            return;
+        }
+        self.entries.push(WindowSpec {
+            id: id.to_string(),
+            open: false,
+            focused: false,
+            toggle_event: None,
+            close_aliases: Vec::new(),
+            frees_cursor,
+            closes_on_escape,
+            modal: false,
+            is_custom: false,
+            is_rust_frame: true,
+            custom_state: None,
+            custom_spec: None,
         });
     }
 
@@ -539,9 +575,11 @@ impl WindowRegistry {
 
     /// Whether a custom window other than those in `besides` is open.
     pub(crate) fn any_custom_open_besides(&self, besides: &[&str]) -> bool {
-        self.entries
-            .iter()
-            .any(|w| w.is_custom && (w.open || w.focused) && !besides.contains(&w.id.as_str()))
+        self.entries.iter().any(|w| {
+            (w.is_custom || w.is_rust_frame)
+                && (w.open || w.focused)
+                && !besides.contains(&w.id.as_str())
+        })
     }
 
     #[allow(dead_code)]
@@ -573,12 +611,15 @@ impl WindowRegistry {
         self.entries.iter().any(|w| w.id == id && w.open)
     }
 
-    /// Whether a window a Bevy panel is docked in is open.
+    /// Whether a Ruffle-backed window a Bevy panel is docked in is open.
     pub(crate) fn any_docked_open(&self) -> bool {
         use flash_hud::custom_menu::WindowChrome;
         self.entries.iter().any(|w| {
             let spec = w.custom_spec.as_ref();
-            w.open && spec.is_some_and(|s| s.chrome == WindowChrome::DockedPanel)
+            w.open
+                && w.is_custom
+                && !w.is_rust_frame
+                && spec.is_some_and(|s| s.chrome == WindowChrome::DockedPanel)
         })
     }
 
@@ -1072,6 +1113,8 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<menubar_ui::MenubarState>()
             .init_resource::<galaxy_map_ui::GalaxyMapState>()
             .init_resource::<custom_menus::CustomMenusState>()
+            .init_resource::<window_frame::RustWindowFrames>()
+            .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
             .add_systems(
@@ -1105,6 +1148,8 @@ impl Plugin for FlashHudPlugin {
                         panels_sync::sync_panels,
                         galaxy_map_ui::drive,
                         custom_menus::sync_and_drain,
+                        window_frame::sync_rust_window_frames.after(custom_menus::sync_and_drain),
+                        window_frame::bevy_button_rollover_sound,
                         mod_hot_reload::poll_mod_hot_reload,
                         death_window::sync,
                         holocom::sync,

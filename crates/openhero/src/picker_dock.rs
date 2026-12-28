@@ -4,15 +4,18 @@
 use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
-use flash_hud::custom_menu::CustomMenuState;
+use bevy::window::PrimaryWindow;
 
+use crate::flash::window_frame::RustWindowFrames;
 use crate::flash::{GameUiFont, Overlay, docks, ui_theme};
 use crate::{Game, area_stream, spawner};
 
 pub(crate) const TRAVEL_ID: &str = "openhero_travel";
 pub(crate) const SPAWNER_ID: &str = "openhero_spawner";
 
+#[allow(dead_code)]
 pub(crate) const TRAVEL_SHELL_SIZE: [f32; 2] = [860.0, 620.0];
+#[allow(dead_code)]
 pub(crate) const SPAWNER_SHELL_SIZE: [f32; 2] = [920.0, 680.0];
 
 #[derive(Component)]
@@ -35,23 +38,21 @@ pub(crate) struct PickerDockState {
     spawner: DockSlot,
 }
 
-fn ensure_registered(overlay: &mut Overlay, menu_id: &str, title: &str, size: [f32; 2]) {
-    if overlay.windows.custom_spec(menu_id).is_none() {
-        overlay
-            .windows
-            .register_custom_menu(docks::modern_window_shell_spec(menu_id, title, size), true);
+fn ensure_registered(overlay: &mut Overlay) {
+    for id in [TRAVEL_ID, SPAWNER_ID] {
+        overlay.windows.register_rust_frame(id, true, true);
     }
 }
 
 fn sync_window_pair(
     slot: &mut DockSlot,
     overlay: &mut Overlay,
+    rust_frames: &mut RustWindowFrames,
+    stage: Vec2,
     menu_id: &str,
-    title: &str,
-    size: [f32; 2],
     res_open: bool,
 ) -> (bool, bool) {
-    ensure_registered(overlay, menu_id, title, size);
+    ensure_registered(overlay);
     let win_open = overlay.windows.is_open(menu_id);
     let mut close_res = false;
     let mut open_res = false;
@@ -59,13 +60,12 @@ fn sync_window_pair(
     if !slot.was_res_open && res_open {
         if !win_open {
             overlay.windows.toggle(menu_id, &overlay.thread);
+            rust_frames.open(menu_id, stage);
         }
     } else if slot.was_res_open && !res_open {
         if win_open {
-            overlay.thread.set_custom_menu_visible(menu_id, false);
-            overlay
-                .windows
-                .set_custom_state(menu_id, CustomMenuState::Hidden);
+            overlay.windows.set_open(menu_id, false);
+            rust_frames.close(menu_id);
         }
     } else if slot.was_win_open && !win_open && res_open {
         close_res = true;
@@ -254,20 +254,26 @@ pub(crate) fn update_docks(
     picker: Option<Res<viewer::chooser::Picker>>,
     enemy_picker: Option<Res<spawner::EnemyPicker>>,
     font: Option<Res<GameUiFont>>,
-    mut roots: Query<(Entity, &mut Node, &mut Visibility)>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut rust_frames: ResMut<RustWindowFrames>,
+    mut roots: Query<(Entity, &mut Node, &mut Visibility, &mut GlobalZIndex)>,
 ) {
     let Some(overlay) = overlay.as_deref_mut() else {
         return;
     };
     let font_handle = font.as_deref().and_then(|f| f.0.clone());
+    let stage = windows
+        .single()
+        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
+        .unwrap_or_else(|_| Vec2::new(1920.0, 1080.0));
 
     // 1. Map selection (`openhero_travel`)
     let (close_travel, open_travel) = sync_window_pair(
         &mut state.travel,
         overlay,
+        &mut rust_frames,
+        stage,
         TRAVEL_ID,
-        "SELECT MAP",
-        TRAVEL_SHELL_SIZE,
         picker.is_some(),
     );
     if close_travel {
@@ -281,9 +287,9 @@ pub(crate) fn update_docks(
     let (close_spawner, open_spawner) = sync_window_pair(
         &mut state.spawner,
         overlay,
+        &mut rust_frames,
+        stage,
         SPAWNER_ID,
-        "SPAWN NPC",
-        SPAWNER_SHELL_SIZE,
         enemy_picker.is_some(),
     );
     if close_spawner {
@@ -297,7 +303,7 @@ pub(crate) fn update_docks(
 
     // Travel dock
     let travel_rect = (!modal_blocked && !close_travel && picker.is_some())
-        .then(|| docks::modern_window_dock_frac(overlay, TRAVEL_ID))
+        .then(|| docks::modern_window_dock_frac(&rust_frames, stage, TRAVEL_ID))
         .flatten();
     if let Some(frac) = travel_rect
         && let Some(p) = picker.as_deref()
@@ -328,11 +334,12 @@ pub(crate) fn update_docks(
                 e
             }
         };
-        if let Ok((_, mut node, mut vis)) = roots.get_mut(root) {
+        if let Ok((_, mut node, mut vis, mut z)) = roots.get_mut(root) {
             node.left = Val::Percent(frac[0] * 100.0);
             node.top = Val::Percent(frac[1] * 100.0);
             node.width = Val::Percent((frac[2] - frac[0]).max(0.01) * 100.0);
             node.height = Val::Percent((frac[3] - frac[1]).max(0.01) * 100.0);
+            z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(TRAVEL_ID)));
             *vis = Visibility::Inherited;
         }
         let title = p.title();
@@ -362,14 +369,14 @@ pub(crate) fn update_docks(
             );
         }
     } else if let Some(root) = state.travel.root
-        && let Ok((_, _, mut vis)) = roots.get_mut(root)
+        && let Ok((_, _, mut vis, _)) = roots.get_mut(root)
     {
         *vis = Visibility::Hidden;
     }
 
     // Spawner dock
     let spawner_rect = (!modal_blocked && !close_spawner && enemy_picker.is_some())
-        .then(|| docks::modern_window_dock_frac(overlay, SPAWNER_ID))
+        .then(|| docks::modern_window_dock_frac(&rust_frames, stage, SPAWNER_ID))
         .flatten();
     if let Some(frac) = spawner_rect
         && let Some(ep) = enemy_picker.as_deref()
@@ -400,11 +407,12 @@ pub(crate) fn update_docks(
                 e
             }
         };
-        if let Ok((_, mut node, mut vis)) = roots.get_mut(root) {
+        if let Ok((_, mut node, mut vis, mut z)) = roots.get_mut(root) {
             node.left = Val::Percent(frac[0] * 100.0);
             node.top = Val::Percent(frac[1] * 100.0);
             node.width = Val::Percent((frac[2] - frac[0]).max(0.01) * 100.0);
             node.height = Val::Percent((frac[3] - frac[1]).max(0.01) * 100.0);
+            z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(SPAWNER_ID)));
             *vis = Visibility::Inherited;
         }
         let pl = spawner::pick_list(ep);
@@ -432,7 +440,7 @@ pub(crate) fn update_docks(
             );
         }
     } else if let Some(root) = state.spawner.root
-        && let Ok((_, _, mut vis)) = roots.get_mut(root)
+        && let Ok((_, _, mut vis, _)) = roots.get_mut(root)
     {
         *vis = Visibility::Hidden;
     }

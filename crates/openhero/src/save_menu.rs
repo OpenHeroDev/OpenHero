@@ -210,13 +210,16 @@ pub(crate) fn update_ui(
     area: Option<Res<viewer::AreaPlay>>,
     loading: Query<(), With<crate::LoadingScreen>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut modal_q: Query<(Entity, &mut Node, &mut Visibility), With<SaveModalRoot>>,
+    mut modal_q: Query<
+        (Entity, &mut Node, &mut Visibility, &mut GlobalZIndex),
+        With<SaveModalRoot>,
+    >,
     modal_btns: Query<(&Interaction, &SaveModalBtn), Changed<Interaction>>,
     font: Option<Res<crate::flash::GameUiFont>>,
+    mut rust_frames: ResMut<crate::flash::window_frame::RustWindowFrames>,
 ) {
     use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID};
     use crate::flash::docks::modern_window_dock_frac;
-    use flash_hud::custom_menu::CustomMenuState;
 
     let char_loaded = area.is_some() && loading.is_empty();
     let char_select_load_ok = state.from_char_select && crate::charselect::active();
@@ -224,17 +227,13 @@ pub(crate) fn update_ui(
     let mut load_open = overlay.windows.is_open(LOAD_GAME_ID);
 
     if save_open && (!char_loaded || !overlay.shown) {
-        overlay.thread.set_custom_menu_visible(SAVE_GAME_ID, false);
-        overlay
-            .windows
-            .set_custom_state(SAVE_GAME_ID, CustomMenuState::Hidden);
+        overlay.windows.set_open(SAVE_GAME_ID, false);
+        rust_frames.close(SAVE_GAME_ID);
         save_open = false;
     }
     if load_open && (!(char_loaded || char_select_load_ok) || !overlay.shown) {
-        overlay.thread.set_custom_menu_visible(LOAD_GAME_ID, false);
-        overlay
-            .windows
-            .set_custom_state(LOAD_GAME_ID, CustomMenuState::Hidden);
+        overlay.windows.set_open(LOAD_GAME_ID, false);
+        rust_frames.close(LOAD_GAME_ID);
         load_open = false;
     }
 
@@ -255,7 +254,7 @@ pub(crate) fn update_ui(
             state.was_open = false;
             state.dirty = false;
         }
-        for (_, _, mut vis) in &mut modal_q {
+        for (_, _, mut vis, _) in &mut modal_q {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
@@ -291,13 +290,17 @@ pub(crate) fn update_ui(
     }
 
     // Hide docked Bevy content while a Flash modal (Escape menu, dialog,
-    // defeat window) is open on top, or before the Flash shell publishes bounds.
+    // defeat window) is open on top, or before the Rust frame publishes bounds.
+    let stage = windows
+        .single()
+        .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
+        .unwrap_or_else(|_| Vec2::new(1920.0, 1080.0));
     let dock = (!overlay.modal_open())
-        .then(|| modern_window_dock_frac(&overlay, menu_id))
+        .then(|| modern_window_dock_frac(&rust_frames, stage, menu_id))
         .flatten();
     let Some(place) = dock else {
         state.modal_rect = None;
-        for (_, _, mut vis) in &mut modal_q {
+        for (_, _, mut vis, _) in &mut modal_q {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
             }
@@ -311,6 +314,7 @@ pub(crate) fn update_ui(
         if *interaction != Interaction::Pressed {
             continue;
         }
+        crate::ui_sound::request("play_gui_interface_buttonclick");
         match btn {
             SaveModalBtn::NewSave => {
                 let now = now_unix_secs();
@@ -412,10 +416,8 @@ pub(crate) fn update_ui(
                                 state.target_char_id = None;
                                 state.from_char_select = false;
                                 state.was_open = false;
-                                overlay.thread.set_custom_menu_visible(LOAD_GAME_ID, false);
-                                overlay
-                                    .windows
-                                    .set_custom_state(LOAD_GAME_ID, CustomMenuState::Hidden);
+                                overlay.windows.set_open(LOAD_GAME_ID, false);
+                                rust_frames.close(LOAD_GAME_ID);
                                 crate::charselect::queue_play_toon(&mut commands, toon);
                                 return;
                             }
@@ -457,22 +459,20 @@ pub(crate) fn update_ui(
         state.modal = None;
         state.modal_rect = None;
         state.was_open = false;
-        overlay.thread.set_custom_menu_visible(menu_id, false);
-        overlay
-            .windows
-            .set_custom_state(menu_id, CustomMenuState::Hidden);
+        overlay.windows.set_open(menu_id, false);
+        rust_frames.close(menu_id);
         crate::flash::close_escape_menu(&mut overlay);
         return;
     }
 
     let ui_font = font.as_ref().and_then(|f| f.0.clone());
-    let _ = windows;
 
-    if let Ok((modal_entity, mut node, mut vis)) = modal_q.single_mut() {
+    if let Ok((modal_entity, mut node, mut vis, mut z)) = modal_q.single_mut() {
         node.left = Val::Percent(place[0] * 100.0);
         node.top = Val::Percent(place[1] * 100.0);
         node.width = Val::Percent((place[2] - place[0]).max(0.001) * 100.0);
         node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
+        z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(menu_id)));
         state.modal_rect = Some(place);
         let was_hidden = *vis == Visibility::Hidden;
         *vis = Visibility::Visible;

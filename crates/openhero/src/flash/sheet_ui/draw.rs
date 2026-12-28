@@ -633,9 +633,15 @@ impl View<'_> {
         let off = action == Action::Block;
         let mut made = to.spawn((
             action,
+            Interaction::default(),
+            bevy::ui::FocusPolicy::Block,
             Node {
                 border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::top(Val::Px(ui_theme::RADIUS_MD)),
+                border_radius: if big {
+                    BorderRadius::all(Val::Px(ui_theme::RADIUS_MD))
+                } else {
+                    BorderRadius::top(Val::Px(ui_theme::RADIUS_MD))
+                },
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..self.place(x, y, w, h)
