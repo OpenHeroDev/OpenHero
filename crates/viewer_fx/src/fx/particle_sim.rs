@@ -2479,9 +2479,12 @@ fn billboard_material_for(
 }
 
 /// Marker for model-particle root entities so `step_particle_systems` can
-/// update their transform and visibility directly via `Query`.
+/// update their transform and visibility directly via `Query` and despawn
+/// orphans if the owning `FxParticleSystem` is despawned externally.
 #[derive(Component)]
-pub struct FxModelParticleRoot;
+pub struct FxModelParticleRoot {
+    pub owner: Entity,
+}
 
 /// Marker for child-emitter node entities so `step_particle_systems` can
 /// update their transform directly via `Query` without per-frame `Commands`.
@@ -2547,13 +2550,14 @@ pub fn step_particle_systems(
     >,
     mut model_roots: Query<
         (
+            Entity,
+            &FxModelParticleRoot,
             &mut Transform,
             &mut GlobalTransform,
             &mut Visibility,
             &mut MeshMaterial3d<StandardMaterial>,
         ),
         (
-            With<FxModelParticleRoot>,
             Without<FxParticleSystem>,
             Without<FxChildEmitterNode>,
             Without<FxParticleTrail>,
@@ -2625,6 +2629,16 @@ pub fn step_particle_systems(
         let fy = viewer::area_to_bevy(swtor_prep::math::V3::new(area_p.x, fy_area, area_p.z)).y;
         Some((Vec3::new(pos_m.x, fy, pos_m.z), Vec3::Y))
     };
+    orphan_scratch.clear();
+    for (root_entity, root, ..) in &model_roots {
+        if !systems.contains(root.owner) {
+            orphan_scratch.push(root_entity);
+        }
+    }
+    for orphan in orphan_scratch.drain(..) {
+        commands.entity(orphan).try_despawn();
+    }
+
     for (entity, mut sys, mut sys_vis, mut sys_mesh) in &mut systems {
         let sys = &mut *sys;
         // A removed node stops its emitter where it was.
@@ -2888,7 +2902,7 @@ pub fn step_particle_systems(
             if draw_culled {
                 for slot in &mut model.slots {
                     for inst in slot.instances.iter().take(slot.active_count) {
-                        if let Ok((_, _, mut vis, _)) = model_roots.get_mut(inst.entity)
+                        if let Ok((_, _, _, _, mut vis, _)) = model_roots.get_mut(inst.entity)
                             && *vis != Visibility::Hidden
                         {
                             *vis = Visibility::Hidden;
@@ -2933,7 +2947,7 @@ pub fn step_particle_systems(
                     };
                     let gt = GlobalTransform::from(d.transform);
                     if let Some(inst) = slot.instances.get_mut(i) {
-                        if let Ok((mut tf, mut gtf, mut vis, mut m_mat)) =
+                        if let Ok((_, _, mut tf, mut gtf, mut vis, mut m_mat)) =
                             model_roots.get_mut(inst.entity)
                         {
                             *tf = d.transform;
@@ -2964,7 +2978,7 @@ pub fn step_particle_systems(
                                 Visibility::Visible,
                                 bevy::light::NotShadowCaster,
                                 super::FxNode,
-                                FxModelParticleRoot,
+                                FxModelParticleRoot { owner: entity },
                             ))
                             .id();
                         slot.instances.push(ModelParticleInstance {
@@ -2974,7 +2988,7 @@ pub fn step_particle_systems(
                     }
                 }
                 for inst in slot.instances.iter().skip(needed).take(slot.active_count.saturating_sub(needed)) {
-                    if let Ok((_, _, mut vis, _)) = model_roots.get_mut(inst.entity)
+                    if let Ok((_, _, _, _, mut vis, _)) = model_roots.get_mut(inst.entity)
                         && *vis != Visibility::Hidden
                     {
                         *vis = Visibility::Hidden;
@@ -5305,5 +5319,33 @@ mod tests {
         // Orientation::Y keeps the up vector aligned with +Y (scaled by FX_TO_METRES = 10).
         assert!((out[2][1] - 10.0).abs() < 1e-4, "up_h.y={}", out[2][1]);
         assert!(out[2][0].abs() < 1e-4 && out[2][2].abs() < 1e-4);
+    }
+
+    #[test]
+    fn external_particle_system_despawn_cleans_up_model_particle_roots() {
+        let (mut world, mut schedule, owner, _) =
+            spawn_culling_test_world(Vec3::ZERO, &[("NumberToEmit", "1")], &[], false);
+        let root = world
+            .spawn((
+                FxModelParticleRoot { owner },
+                Transform::default(),
+                GlobalTransform::default(),
+                Visibility::Visible,
+                MeshMaterial3d(Handle::<StandardMaterial>::default()),
+            ))
+            .id();
+
+        schedule.run(&mut world);
+        assert!(
+            world.get_entity(root).is_ok(),
+            "model particle root stays alive while owning FxParticleSystem exists"
+        );
+
+        world.entity_mut(owner).despawn();
+        schedule.run(&mut world);
+        assert!(
+            world.get_entity(root).is_err(),
+            "external despawn of FxParticleSystem must despawn orphaned FxModelParticleRoot"
+        );
     }
 }
