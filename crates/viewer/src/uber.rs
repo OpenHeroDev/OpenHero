@@ -1208,7 +1208,7 @@ impl MaterialExtension for UberMaterialExt {
             match key.bind_group_data.kind {
                 SurfaceKind::Scrolling => fragment.shader_defs.push("UBER_SCROLLING".into()),
                 SurfaceKind::Rock => fragment.shader_defs.push("UBER_ROCK".into()),
-                SurfaceKind::Plain | SurfaceKind::Waterfall => {}
+                SurfaceKind::Plain | SurfaceKind::Waterfall | SurfaceKind::Flat(_) => {}
             }
         }
         Ok(())
@@ -1347,6 +1347,7 @@ impl Plugin for UberPlugin {
             BindlessPlugin,
             MaterialPlugin::<UberMaterial>::default(),
             crate::waterfall::WaterfallPlugin,
+            crate::flat::FlatPlugin,
         ))
         .init_resource::<UpgradedUbers>()
         .add_systems(PostUpdate, upgrade_uber_materials)

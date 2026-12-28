@@ -385,8 +385,8 @@ Math:
 
 ```
 h = tex2D(diffuseMap2, uv).r * parallaxHeightMultiplier
-V = normalize(texcoord1 - texcoord2)
-offset = h * (-V.xy / abs(V.z + 2.0)) * V.z * 0.00195312
+V = the unit vector toward the camera in tangent space
+offset = -V.xy * h * sign(V.z) / 512
 colour = tex2D(diffuseMap, uv + offset) * diffuseFlatColorProp
 ```
 
@@ -608,11 +608,10 @@ oC0.w = tex.a * diffuseFlatColorProp.w * alphaAsBloomAmount.y
 `EmissiveOnly` draws the emissive term with fog fading.
 
 ```
-tex = tex2D(diffuseMap, uv) * diffuseFlatColorProp
-clip(tex.a - AlphaRef)
+tex = tex2D(diffuseMap, uv)
+clip(dot(tex.rgb, (0.299, 0.587, 0.114)) - tex.a / 128 - 1 / 128)
 fade = saturate(1.4 - fog_amount)
-oC0.rgb = tex.rgb * fade * bloomMaterialParams.x
-oC0.w = 1
+oC0.rgb = tex.rgb * diffuseFlatColorProp.rgb * fade * saturate(bloomMaterialParams.x + 0.5 * bloomMaterialParams.y)
 ```
 
 The `#emissive` permutation writes the bloom colour to the second output.
@@ -643,8 +642,11 @@ Some permutations also sample `materialMaskMap` and `terrainColorMap` and multip
 `NoShadeTexFogged` always blends to the two-colour fog.
 
 ```
-oC0.rgb = lerp(tex.rgb, fog_colour, fog_amount)
+oC0.rgb = saturate(lerp(tex.rgb, fog_colour, fog_amount) + minReturnColor)
+oC0.w = 1
 ```
+
+The same math draws the materials that multiply and the ones that add. A distant stain therefore multiplies the floor by the fog colour. The shader has no alpha test and no tint.
 
 Some permutations multiply the fogged color by `materialMaskMap` and `terrainColorMap`. These are used for distant terrain cards.
 
@@ -844,8 +846,13 @@ Uniforms: `SDFTransitionParams`, `SDFTransitionKeys`, `CrossFadeBlend`, and `dif
 Math:
 
 ```
+cycle = time / SDFTransitionParams.x
+v = saturate(cycle) when SDFTransitionParams.y is 1, and frac(cycle) when it is 2 or 3
+v = clamp(v, SDFTransitionKeys.x, SDFTransitionKeys.z)
+v = 1 - v when SDFTransitionParams.y is 3 and floor(cycle) is odd
+edge = 1 - lerp(SDFTransitionKeys.y, SDFTransitionKeys.w, v)
 sdf = tex2D(animatedTexture1, uv).g
-d = (sdf - uv.z) * scale
+d = (sdf - edge) / SDFTransitionParams.z
 soft = saturate(d)
 hard = saturate(abs(d))
 t = lerp(soft, hard, SDFTransitionParams.w)

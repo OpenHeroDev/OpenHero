@@ -760,6 +760,48 @@ impl Surface {
 
 /// A material the library resolved: the pixels the viewer would upload, and
 /// the look they are drawn with.
+/// Which of the game's small shaders without lamps draws a material. One
+/// shader file of the viewer draws them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlatKind {
+    /// `NoShadeTexFogged`: the picture alone under the room's fog.
+    Fogged,
+    /// `EmissiveOnly`: glowing signs, which the fog dims.
+    Emissive,
+    /// A solid `DiffuseFlat`: the picture times a colour. A see-through one
+    /// needs no shader of its own.
+    Plain,
+    /// `SimpleParallax`: a flat card that looks like a deep room.
+    Parallax,
+    /// `SDFTransition`: one picture wipes over another.
+    Transition,
+    /// `Cloud`: two copies of a cloud picture that drift over each other.
+    Cloud,
+}
+
+/// The [`FlatKind`] of a material, or `None` for one of another family.
+fn flat_kind(material: &Material) -> Option<FlatKind> {
+    let solid = matches!(
+        material.alpha_mode,
+        mat::AlphaMode::None | mat::AlphaMode::Test
+    );
+    if material.is(&["NoShadeTexFogged"]) {
+        Some(FlatKind::Fogged)
+    } else if material.is(&["EmissiveOnly"]) {
+        Some(FlatKind::Emissive)
+    } else if material.is(&["DiffuseFlat"]) && solid {
+        Some(FlatKind::Plain)
+    } else if material.is(&["SimpleParallax"]) {
+        Some(FlatKind::Parallax)
+    } else if material.is(&["SDFTransition"]) {
+        Some(FlatKind::Transition)
+    } else if material.is(&["Cloud"]) {
+        Some(FlatKind::Cloud)
+    } else {
+        None
+    }
+}
+
 /// Character shader family read from a `.mat` file's `<Derived>` element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShaderKind {
@@ -789,6 +831,8 @@ pub enum ShaderKind {
     /// `Rock`: `Uber` with a detail normal map and a colour projected along
     /// the world's axes.
     Rock,
+    /// One of the small shaders without lamps.
+    Flat(FlatKind),
     #[default]
     Other,
 }
@@ -835,6 +879,14 @@ pub struct WorldLayers {
     ///
     /// `Rock`: `RockProjectionColor`, then `RockProjectionScale` and the
     /// detail normal's two scales.
+    ///
+    /// [`ShaderKind::Flat`]: `diffuseFlatColorProp`, then the alpha test's
+    /// cut, the picture's and the bloom's share of the colour and the highest
+    /// opacity, then what the kind has of its own. `Transition` has its
+    /// parameters and its keys, `Parallax` its height, and `Cloud` its four
+    /// parameter sets. `mask2` holds the kind's map of numbers: `Transition`'s
+    /// `AnimatedTexture1`, `Parallax`'s heights in `DiffuseMap2`, or `Cloud`'s
+    /// `AnimatedTexture2`.
     pub numbers: [[f32; 4]; 6],
 }
 
@@ -1570,6 +1622,8 @@ impl Library {
             ShaderKind::UberScrolling
         } else if material.is(&["Rock"]) {
             ShaderKind::Rock
+        } else if let Some(kind) = flat_kind(&material) {
+            ShaderKind::Flat(kind)
         } else {
             ShaderKind::Other
         };
@@ -1896,7 +1950,7 @@ impl Library {
         let is_skydome = material.is(&["Skydome"]);
         let hdr_gain = if let Some(a) = anim {
             (a.bloom_gain * 1.6).clamp(1.0, 3.0)
-        } else if look.glows && !is_skydome {
+        } else if look.glows && !is_skydome && shader != ShaderKind::Flat(FlatKind::Emissive) {
             1.4
         } else {
             1.0
@@ -2154,7 +2208,11 @@ impl Library {
             decal: material.decal,
             // A multiply decal's texture is the darkening itself: lighting
             // it would darken the floor twice.
-            unlit: look.glows || alpha_mode == Alpha::Multiply || flat_unlit || no_shade,
+            unlit: look.glows
+                || alpha_mode == Alpha::Multiply
+                || flat_unlit
+                || no_shade
+                || matches!(shader, ShaderKind::Flat(_)),
             skydome: is_skydome,
             fogged: !(is_skydome || flat_unlit || material.is(&["NoShadeTex"])),
             env_blend_tile: material
@@ -2303,6 +2361,40 @@ impl Library {
                     ],
                     ..WorldLayers::default()
                 })
+            }
+            ShaderKind::Flat(kind) => {
+                let [glow, bloom, ..] = numbers("BloomMaterialParams", [1.0, 0.0, 0.0, 0.0]);
+                let cut = material.look().cut.unwrap_or(0.0);
+                let most = material.float("DiffuseTextureAlphaMax").unwrap_or(1.0);
+                let mut out = WorldLayers::default();
+                out.numbers[0] = material
+                    .vector::<4>("diffuseFlatColorProp", 1.0)
+                    .unwrap_or([1.0; 4]);
+                out.numbers[1] = [cut, glow, bloom, most];
+                match kind {
+                    FlatKind::Fogged | FlatKind::Emissive | FlatKind::Plain => {}
+                    FlatKind::Parallax => {
+                        out.mask2 = map("DiffuseMap2");
+                        out.numbers[2][0] = material
+                            .float("ParallaxHeightMultiplier")
+                            .filter(|_| out.mask2.is_some())
+                            .unwrap_or(0.0);
+                    }
+                    FlatKind::Transition => {
+                        out.diffuse2 = map("DiffuseMap2");
+                        out.mask2 = map("AnimatedTexture1");
+                        out.numbers[2] = numbers("SDFTransitionParams", [1.0, 0.0, 1.0, 0.0]);
+                        out.numbers[3] = numbers("SDFTransitionKeys", [0.0, 0.0, 1.0, 1.0]);
+                    }
+                    FlatKind::Cloud => {
+                        out.mask2 = map("AnimatedTexture2");
+                        out.numbers[2] = numbers("cloudParams1", [0.0, 0.0, 1.0, 0.0]);
+                        out.numbers[3] = numbers("cloudParams2", [0.0, 0.0, 1.0, 1.0]);
+                        out.numbers[4] = numbers("cloudParams3", [0.0; 4]);
+                        out.numbers[5] = numbers("cloudParams4", [1.0, 1.0, 1000.0, 0.0]);
+                    }
+                }
+                Some(out)
             }
             _ => None,
         }
@@ -4630,6 +4722,54 @@ mod tests {
         let layers = rock.world.layers.as_ref().expect("a rock's layers");
         assert_eq!(layers.numbers[0], [0.1, 0.2, 0.3, 0.5]);
         assert_eq!(layers.numbers[1][..3], [10.0, 20.0, 20.0]);
+    }
+
+    /// One installed material of each small shader without lamps carries its
+    /// own numbers and maps to the viewer.
+    #[test]
+    fn installed_flat_materials_carry_their_numbers() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+        let mut read = |name: &str, kind: FlatKind, alpha: Alpha| {
+            let made = library.named(&install, name).expect(name);
+            assert_eq!(made.shader, ShaderKind::Flat(kind), "{name}");
+            assert_eq!(made.alpha, alpha, "{name}");
+            assert!(made.unlit, "{name}");
+            assert_eq!(made.hdr_gain, 1.0, "{name}");
+            made.world.layers.clone().expect(name)
+        };
+        read(
+            "all_item_city_corner_stain",
+            FlatKind::Fogged,
+            Alpha::Multiply,
+        );
+        let sign = read("nar_item_signage_trims", FlatKind::Emissive, Alpha::Add);
+        assert_eq!(sign.numbers[0], [1.0; 4]);
+        assert_eq!(sign.numbers[1][1..3], [0.75, 0.75]);
+        let ticker = read(
+            "air_compressor_screen_ticker",
+            FlatKind::Transition,
+            Alpha::Opaque,
+        );
+        assert!(ticker.diffuse2.is_some() && ticker.mask2.is_some());
+        assert_eq!(ticker.numbers[2], [2.333, 3.0, 0.06, 1.0]);
+        assert_eq!(ticker.numbers[3], [0.0, 0.0, 1.0, 0.9]);
+        let room = read(
+            "ond_arch_fake_interior_01",
+            FlatKind::Parallax,
+            Alpha::Opaque,
+        );
+        assert!(room.mask2.is_some());
+        assert_eq!(room.numbers[2][0], 230.0);
+        let cloud = read("cloud_plane_01", FlatKind::Cloud, Alpha::Blend);
+        assert!(cloud.mask2.is_some());
+        assert_eq!(cloud.numbers[2], [-0.005, 0.001, 1.5, 12.0]);
+        assert_eq!(cloud.numbers[5], [1.0, 1.0, 1000.0, 100.0]);
+        read("design_state_blocks", FlatKind::Plain, Alpha::Opaque);
     }
 
     /// The throne room's window glass, read from the installed game.

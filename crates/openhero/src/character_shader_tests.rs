@@ -501,6 +501,8 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         "viewer/glass.wgsl",
         "viewer/ice.wgsl",
         "viewer/waterfall.wgsl",
+        "viewer/water.wgsl",
+        "viewer/flat.wgsl",
         "viewer/hologram.wgsl",
         "viewer/force_ghost.wgsl",
         "viewer/opacity_fade.wgsl",
@@ -623,6 +625,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             include_str!("../../viewer/src/waterfall.wgsl"),
             1011,
         ),
+        (
+            "viewer/flat.wgsl",
+            include_str!("../../viewer/src/flat.wgsl"),
+            1012,
+        ),
     ];
 
     let def_sets: &[&[ShaderDefVal]] = &[
@@ -712,6 +719,19 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         ("viewer/glass.wgsl", 1003, &[""][..]),
         ("viewer/ice.wgsl", 1004, &[""][..]),
         ("viewer/waterfall.wgsl", 1011, &[""][..]),
+        ("viewer/water.wgsl", 1007, &[""][..]),
+        (
+            "viewer/flat.wgsl",
+            1012,
+            &[
+                "FLAT_FOGGED",
+                "FLAT_EMISSIVE",
+                "FLAT_PLAIN",
+                "FLAT_PARALLAX",
+                "FLAT_TRANSITION",
+                "FLAT_CLOUD",
+            ][..],
+        ),
     ] {
         for kind in kinds {
             for flags in 0..8u32 {
@@ -730,6 +750,30 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
                 }
                 if let Err(err) = cache.get(0, test_asset_id(id_num), &defs) {
                     panic!("WGSL validation failed for {name} ({kind}, {flags:03b}): {err:?}");
+                }
+            }
+        }
+    }
+
+    // Each small shader without lamps under each blend it can have.
+    for kind in [
+        "FLAT_FOGGED",
+        "FLAT_EMISSIVE",
+        "FLAT_PLAIN",
+        "FLAT_PARALLAX",
+        "FLAT_TRANSITION",
+        "FLAT_CLOUD",
+    ] {
+        for blend in ["FLAT_ADDITIVE", "FLAT_SEE_THROUGH"] {
+            for bindless in [false, true] {
+                let mut defs = def_sets[0].to_vec();
+                defs.push(ShaderDefVal::Bool(kind.into(), true));
+                defs.push(ShaderDefVal::Bool(blend.into(), true));
+                if bindless {
+                    defs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+                }
+                if let Err(err) = cache.get(0, test_asset_id(1012), &defs) {
+                    panic!("WGSL validation failed for {kind}, {blend}, {bindless}: {err:?}");
                 }
             }
         }
@@ -813,6 +857,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/swtor_ssao.wgsl",
             include_str!("../../viewer/src/swtor_ssao.wgsl"),
             9115,
+        ),
+        (
+            "viewer/swtor_dof.wgsl",
+            include_str!("../../viewer/src/swtor_dof.wgsl"),
+            9214,
         ),
     ] {
         let id = test_asset_id(id_num);
@@ -921,6 +970,8 @@ fn world_shaders_take_the_scrolling_light_mask() {
     }
     let glass = include_str!("../../viewer/src/glass.wgsl");
     assert!(glass.contains("shadow_vis * sun_mask * term"));
+    // Water takes the lower of the clouds and the light's height.
+    assert!(include_str!("../../viewer/src/water.wgsl").contains("min(sun_mask * 0.4 + 0.6, L.y)"));
     // The water in a waterfall is lit without shadows, so it has no mask.
     assert!(!include_str!("../../viewer/src/waterfall.wgsl").contains("sun_mask"));
 

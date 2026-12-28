@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 use bevy::prelude::*;
-use swtor_world::materials::DetailUse;
+use swtor_world::materials::{DetailUse, FlatKind};
 
 /// Which world shader draws a surface, where one shader file draws several.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -24,6 +24,8 @@ pub enum SurfaceKind {
     Rock,
     /// `Waterfall`, which has a material of its own.
     Waterfall,
+    /// The small shaders without lamps ([`crate::flat`]).
+    Flat(FlatKind),
 }
 
 /// The second set of maps, as `swtor_world::materials::WorldLayers` lists
@@ -90,6 +92,14 @@ pub fn is_waterfall(material: AssetId<StandardMaterial>) -> bool {
         map.get(&material)
             .is_some_and(|s| s.kind == SurfaceKind::Waterfall)
     })
+}
+
+/// Which small shader without lamps draws `material`, if one does.
+pub fn flat_kind(material: AssetId<StandardMaterial>) -> Option<FlatKind> {
+    match SURFACES.lock().ok()?.get(&material)?.kind {
+        SurfaceKind::Flat(kind) => Some(kind),
+        _ => None,
+    }
 }
 
 /// Drops what was recorded for materials that are gone, and with it the hold

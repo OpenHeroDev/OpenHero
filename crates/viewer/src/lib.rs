@@ -17,6 +17,7 @@ pub mod dds;
 pub mod display;
 pub mod drawn;
 pub mod eye;
+pub mod flat;
 pub mod force_ghost;
 pub mod fsr;
 pub mod garment;
@@ -695,6 +696,7 @@ mod tests {
             assert!(M::enable_prepass(), "{name} must draw the depth prepass");
         }
         assert_draws_depth::<uber::UberMaterial>("UberMaterial");
+        assert_draws_depth::<flat::FlatMaterial>("FlatMaterial");
         assert_draws_depth::<atlas_char::AtlasCharMaterial>("AtlasCharMaterial");
         assert_draws_depth::<skin::SkinMaterial>("SkinMaterial");
         assert_draws_depth::<hair::HairMaterial>("HairMaterial");

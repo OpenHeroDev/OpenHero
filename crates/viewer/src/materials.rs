@@ -1781,6 +1781,7 @@ impl Library {
             ShaderKind::Waterfall => SurfaceKind::Waterfall,
             ShaderKind::UberScrolling => SurfaceKind::Scrolling,
             ShaderKind::Rock => SurfaceKind::Rock,
+            ShaderKind::Flat(kind) => SurfaceKind::Flat(kind),
             _ if world.reads_gloss => SurfaceKind::Plain,
             // These have their gloss map already, and take only the
             // reflection from here.
@@ -2079,6 +2080,7 @@ pub enum MaterialAssetRef {
     Glass(AssetId<crate::glass::GlassMaterial>),
     Ice(AssetId<crate::ice::IceMaterial>),
     Waterfall(AssetId<crate::waterfall::WaterfallMaterial>),
+    Flat(AssetId<crate::flat::FlatMaterial>),
     Skydome(AssetId<crate::skydome::SkydomeMaterial>),
     OpacityFade(AssetId<crate::opacity_fade::OpacityFadeMaterial>),
     Water(AssetId<crate::water::WaterMaterial>),
@@ -2125,6 +2127,7 @@ pub struct RebindWorldMaterials<'w> {
     pub glass: Option<ResMut<'w, Assets<crate::glass::GlassMaterial>>>,
     pub ice: Option<ResMut<'w, Assets<crate::ice::IceMaterial>>>,
     pub waterfall: Option<ResMut<'w, Assets<crate::waterfall::WaterfallMaterial>>>,
+    pub flat: Option<ResMut<'w, Assets<crate::flat::FlatMaterial>>>,
     pub skydome: Option<ResMut<'w, Assets<crate::skydome::SkydomeMaterial>>>,
     pub opacity_fade: Option<ResMut<'w, Assets<crate::opacity_fade::OpacityFadeMaterial>>>,
     pub water: Option<ResMut<'w, Assets<crate::water::WaterMaterial>>>,
@@ -2226,6 +2229,7 @@ impl<'w> RebindMaterials<'w> {
         scan_ext!(self.world.glass, Glass);
         scan_ext!(self.world.ice, Ice);
         scan_ext!(self.world.waterfall, Waterfall);
+        scan_ext!(self.world.flat, Flat);
         scan_ext!(self.world.skydome, Skydome);
         scan_ext!(self.world.opacity_fade, OpacityFade);
         scan_ext!(self.world.water, Water);
@@ -2267,6 +2271,7 @@ impl<'w> RebindMaterials<'w> {
             MaterialAssetRef::Glass(id) => touch(self.world.glass.as_deref_mut(), id),
             MaterialAssetRef::Ice(id) => touch(self.world.ice.as_deref_mut(), id),
             MaterialAssetRef::Waterfall(id) => touch(self.world.waterfall.as_deref_mut(), id),
+            MaterialAssetRef::Flat(id) => touch(self.world.flat.as_deref_mut(), id),
             MaterialAssetRef::Skydome(id) => touch(self.world.skydome.as_deref_mut(), id),
             MaterialAssetRef::OpacityFade(id) => touch(self.world.opacity_fade.as_deref_mut(), id),
             MaterialAssetRef::Water(id) => touch(self.world.water.as_deref_mut(), id),
