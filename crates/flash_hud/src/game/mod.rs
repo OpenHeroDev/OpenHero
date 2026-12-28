@@ -52,6 +52,8 @@ use strings::translate_with;
 #[derive(Default)]
 struct PrefetchedImages {
     done: HashMap<String, Arc<Image>>,
+    /// Icons pre-resized to SWTOR's default 52x52 slot size off the HUD thread.
+    done_52: HashMap<String, Arc<Image>>,
     queued: std::collections::HashSet<String>,
 }
 
@@ -104,12 +106,18 @@ fn spawn_image_prefetch(
                     );
                 }
                 let decoded = bytes.and_then(|b| decode_texture_rgba(&b, &path));
+                let resized_52 = decoded.as_ref().and_then(|img| {
+                    (img.width != 52 || img.height != 52).then(|| Arc::new(resize(img, 52, 52)))
+                });
                 let Ok(mut state) = state.lock() else { return };
                 state.queued.remove(&path);
                 if let Some(image) = decoded
                     && state.done.len() < PREFETCH_CACHE_LIMIT
                 {
-                    state.done.insert(path, Arc::new(image));
+                    state.done.insert(path.clone(), Arc::new(image));
+                    if let Some(img_52) = resized_52 {
+                        state.done_52.insert(path, img_52);
+                    }
                     decoded_count += 1;
                     if decoded_count.is_multiple_of(32) {
                         eprintln!(
@@ -962,8 +970,17 @@ impl GameData {
     }
 
     fn load_image_parsed(&self, parsed: &ParsedImageAddress) -> Option<Arc<Image>> {
-        let base = self.base_image(parsed)?;
         let (w, h) = parsed.target_size;
+        if w == 52 && h == 52
+            && let Some(prefetched_52) = self
+                .prefetch
+                .lock()
+                .ok()
+                .and_then(|state| state.done_52.get(&parsed.path).cloned())
+        {
+            return Some(prefetched_52);
+        }
+        let base = self.base_image(parsed)?;
         Some(if w > 0 && h > 0 && (w, h) != (base.width, base.height) {
             Arc::new(resize(&base, w, h))
         } else {

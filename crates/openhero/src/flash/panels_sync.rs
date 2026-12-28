@@ -7,7 +7,7 @@ use viewer_hud::TalkScene as _;
 
 use super::maps::{
     MINIMAP_RANGE_AT_ZOOM_1, MINIMAP_SIZE, SMALLMAP_SIZE, WORLDMAP_SIZE, cached_radar,
-    load_area_map_cache, render_area_worldmap, render_minimap,
+    load_area_map_cache, render_area_worldmap, MinimapJob, MinimapWorker,
 };
 use super::{Overlay, PLAYER_ID, inventory_ui, map_markers, panel_data};
 
@@ -752,7 +752,7 @@ pub(super) struct SyncPanelsLocals {
     /// What the played combat style can use, by its key and the character's
     /// class.
     style_gear: Option<([&'static str; 2], std::sync::Arc<StyleGear>)>,
-    minimap_scratch: Vec<u8>,
+    minimap_worker: MinimapWorker,
 }
 
 impl SyncPanelsLocals {
@@ -1189,7 +1189,7 @@ pub(super) fn sync_panels(
                     .set_ability(flash_hud::game::fqn_ability_id(fqn), ability.clone());
             }
         }
-        overlay.area_map = loaded;
+        overlay.area_map = loaded.map(std::sync::Arc::new);
         overlay.area_map_rx = None;
         map_loaded = true;
     }
@@ -1390,24 +1390,12 @@ pub(super) fn sync_panels(
             overlay.map_page,
             overlay.minimap_zoom,
         ));
-        let page = overlay
-            .area_map
-            .as_ref()
-            .zip(overlay.map_page)
-            .and_then(|(cached, i)| cached.page(i));
-        let mini = overlay
-            .area_map
-            .as_ref()
-            .zip(overlay.map_page)
-            .and_then(|(cached, i)| cached.mini_window(i, player_feet, range));
-        let image = render_minimap(
-            page.as_ref(),
-            mini.as_ref(),
+        locals.minimap_worker.request(MinimapJob {
+            area_map: overlay.area_map.clone(),
+            map_page: overlay.map_page,
             player_feet,
             range,
-            &mut locals.minimap_scratch,
-        );
-        overlay.thread.set_dynamic_image("img://rtt_minimap", image);
+        });
         let (min_x, min_z) = (player_feet.x - range, player_feet.z - range);
         let (max_x, max_z) = (player_feet.x + range, player_feet.z + range);
         // The world rectangle the picture covers. The minimap's container
@@ -1436,6 +1424,9 @@ pub(super) fn sync_panels(
         );
     } else if rotated && let Some((feet, _, page, zoom)) = overlay.last_minimap {
         overlay.last_minimap = Some((feet, facing, page, zoom));
+    }
+    if let Some(image) = locals.minimap_worker.take() {
+        overlay.thread.set_dynamic_image("img://rtt_minimap", image);
     }
     if redraw || rotated {
         // The arrow's turn. The HUD's `MapContainer.setPlayerRotationY`

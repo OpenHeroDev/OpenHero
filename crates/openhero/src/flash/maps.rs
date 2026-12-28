@@ -648,6 +648,107 @@ pub(super) fn render_minimap(
     }
 }
 
+pub(super) struct MinimapJob {
+    pub(super) area_map: Option<std::sync::Arc<AreaMapCache>>,
+    pub(super) map_page: Option<usize>,
+    pub(super) player_feet: Vec3,
+    pub(super) range: f32,
+}
+
+/// Offloads CPU minimap sampling off the main and HUD threads, coalescing
+/// pending requests so only the latest position/page/zoom is rendered.
+pub(super) struct MinimapWorker {
+    pending: std::sync::Arc<(std::sync::Mutex<Option<MinimapJob>>, std::sync::Condvar)>,
+    ready: std::sync::Arc<std::sync::Mutex<Option<flash_hud::game::Image>>>,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Default for MinimapWorker {
+    fn default() -> Self {
+        let pending = std::sync::Arc::new((
+            std::sync::Mutex::<Option<MinimapJob>>::new(None),
+            std::sync::Condvar::new(),
+        ));
+        let ready = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p = pending.clone();
+        let r = ready.clone();
+        let s = shutdown.clone();
+        let handle = std::thread::Builder::new()
+            .name("openhero-minimap".into())
+            .spawn(move || {
+                let mut scratch = Vec::new();
+                loop {
+                    let job = {
+                        let (lock, cvar) = &*p;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.is_none() && !s.load(std::sync::atomic::Ordering::Acquire) {
+                            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if s.load(std::sync::atomic::Ordering::Acquire) {
+                            return;
+                        }
+                        guard.take()
+                    };
+                    if let Some(job) = job {
+                        let page = job
+                            .area_map
+                            .as_ref()
+                            .zip(job.map_page)
+                            .and_then(|(cached, i)| cached.page(i));
+                        let mini = job
+                            .area_map
+                            .as_ref()
+                            .zip(job.map_page)
+                            .and_then(|(cached, i)| cached.mini_window(i, job.player_feet, job.range));
+                        let img = render_minimap(
+                            page.as_ref(),
+                            mini.as_ref(),
+                            job.player_feet,
+                            job.range,
+                            &mut scratch,
+                        );
+                        if let Ok(mut out) = r.lock() {
+                            *out = Some(img);
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self {
+            pending,
+            ready,
+            shutdown,
+            handle,
+        }
+    }
+}
+
+impl Drop for MinimapWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
+        self.pending.1.notify_all();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl MinimapWorker {
+    pub(super) fn request(&self, job: MinimapJob) {
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(job);
+            cvar.notify_one();
+        }
+    }
+
+    pub(super) fn take(&self) -> Option<flash_hud::game::Image> {
+        self.ready.lock().ok()?.take()
+    }
+}
+
 /// Cached radar fallback image for [`SMALLMAP_SIZE`] and [`WORLDMAP_SIZE`],
 /// avoiding synchronous per-`area_changed` 1024x1024 pixel generation.
 pub(super) fn cached_radar(size: u32) -> flash_hud::game::Image {

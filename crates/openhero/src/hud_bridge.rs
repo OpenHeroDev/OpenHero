@@ -1278,7 +1278,9 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
 #[cfg(feature = "flash_hud")]
 #[derive(PartialEq)]
 pub(crate) struct FlashFeedKey {
-    now: u64,
+    /// Quantized timer bucket: `0` when idle, `now / 33` during active casts,
+    /// `now / 250` during active cooldowns, auras, or combat timers.
+    timer_bucket: u64,
     events_len: usize,
     player_hp: i64,
     player_max_hp: i64,
@@ -1348,8 +1350,36 @@ pub(crate) fn hud(
         g.bar.hash(&mut bar_hasher);
         let mut keys_hasher = std::collections::hash_map::DefaultHasher::new();
         g.bar_keys.hash(&mut keys_hasher);
+        let player_cast = me
+            .and_then(|u| u.caster.activating)
+            .map(|a| (a.ability, a.started as i64, a.ends as i64));
+        let target_cast = target_unit
+            .and_then(|u| u.caster.activating)
+            .map(|a| (a.ability, a.started as i64, a.ends as i64));
+        let player_auras_len = me.map_or(0, |u| g.world.auras_on(u.id).count());
+        let target_auras_len = target_unit.map_or(0, |u| g.world.auras_on(u.id).count());
+        let has_timers = player_auras_len > 0
+            || target_auras_len > 0
+            || g.defeat.is_some()
+            || me.is_some_and(|u| {
+                u.gcd_until > g.world.now
+                    || u.resolve_immune_until > g.world.now
+                    || u.stunned_until > g.world.now
+                    || u.staggered_until > g.world.now
+                    || u.knocked_down_until > g.world.now
+                    || u.off_balance_until > g.world.now
+                    || (0..g.world.abilities.len() as u32)
+                        .any(|i| u.caster.ready_at(i, g.world.now).is_some())
+            });
+        let timer_bucket = if player_cast.is_some() || target_cast.is_some() {
+            g.world.now / 33
+        } else if has_timers {
+            g.world.now / 250
+        } else {
+            0
+        };
         let key = FlashFeedKey {
-            now: g.world.now,
+            timer_bucket,
             events_len: g.world.events.len(),
             player_hp: me.map_or(0, |u| u.hp),
             player_max_hp: me.map_or(0, |u| u.max_hp),
@@ -1358,20 +1388,16 @@ pub(crate) fn hud(
             player_in_combat: me.is_some_and(|u| u.in_combat),
             player_stealthed: me.is_some_and(|u| u.stealthed),
             player_in_cover: me.is_some_and(|u| u.in_cover),
-            player_auras_len: me.map_or(0, |u| g.world.auras_on(u.id).count()),
-            player_cast: me
-                .and_then(|u| u.caster.activating)
-                .map(|a| (a.ability, a.started as i64, a.ends as i64)),
+            player_auras_len,
+            player_cast,
             player_target: me.and_then(|u| u.target),
             target_hp: target_unit.map_or(0, |u| u.hp),
             target_max_hp: target_unit.map_or(0, |u| u.max_hp),
             target_resource: target_unit.map_or(0, |u| u.resource.current),
             target_max_resource: target_unit.map_or(0, |u| u.resource.max),
             target_in_combat: target_unit.is_some_and(|u| u.in_combat),
-            target_auras_len: target_unit.map_or(0, |u| g.world.auras_on(u.id).count()),
-            target_cast: target_unit
-                .and_then(|u| u.caster.activating)
-                .map(|a| (a.ability, a.started as i64, a.ends as i64)),
+            target_auras_len,
+            target_cast,
             focus_target: g.focus_target,
             picked_npc: g.picked_npc,
             queued: g.queue.queued_ability(),
