@@ -6837,10 +6837,7 @@ impl ClampSubF32 for f32 {
     }
 }
 
-/// Marker on static [`AreaProp`] entities whose `NotShadowCaster` was added
-/// by [`occlude`] because they lie beyond `shadow_distance + 15 m`.
-#[derive(Component, Clone, Copy, Default)]
-pub struct ShadowDistanceSuppressed;
+pub use viewer::vegetation::ShadowDistanceSuppressed;
 
 /// Effective visibility state of a prop tracked by [`PropOcclusionCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -6934,7 +6931,14 @@ fn apply_prop_shadow_distance_transition(
         shadow_dist_suppressed[idx] = false;
         commands
             .entity(entity)
-            .remove::<(bevy::light::NotShadowCaster, ShadowDistanceSuppressed)>();
+            .queue_silenced(|mut prop: EntityWorldMut| {
+                prop.remove::<ShadowDistanceSuppressed>();
+                // Foliage shadows may be off as well, and then the prop still
+                // casts none.
+                if !prop.contains::<viewer::vegetation::FoliageShadowSuppressed>() {
+                    prop.remove::<bevy::light::NotShadowCaster>();
+                }
+            });
     }
 }
 
