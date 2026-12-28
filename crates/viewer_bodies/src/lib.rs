@@ -5718,7 +5718,6 @@ pub fn dress_env_player(
         }
     }
     let mut library = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
-    library.track_upscale = false;
     // The player's maps, skins, images and meshes, made on the loading
     // screen's worker: dressing the player took about a second of the
     // arrival's frame otherwise.
@@ -11265,9 +11264,9 @@ mod m3_tests {
         assert_eq!(piece_meshes.len(), 1);
         assert!(piece_meshes[0].has_skin);
         assert_eq!(piece_meshes[0].used_bones, vec![0, 3]);
-        // PieceMesh has no CPU Skin field (only Handle<Mesh>, bool, Option<u32>, Vec<u16>).
+        // PieceMesh has no CPU Skin field (only Handle<Mesh>, bool, Option<u32>, Vec<u16>, Option<(u32, u32)>).
         assert!(
-            std::mem::size_of::<PieceMesh>() <= 64,
+            std::mem::size_of::<PieceMesh>() <= 72,
             "PieceMesh unexpectedly large: {}",
             std::mem::size_of::<PieceMesh>()
         );

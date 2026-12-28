@@ -103,23 +103,55 @@ mod tests {
     fn anim_sys() {}
     fn audio_sys() {}
 
+    fn collect_hierarchy(
+        graph: &bevy::ecs::schedule::graph::DiGraph<NodeId>,
+        start: NodeId,
+        dir: Direction,
+    ) -> Vec<NodeId> {
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        let mut out = Vec::new();
+        seen.insert(start);
+        queue.push_back(start);
+        while let Some(node) = queue.pop_front() {
+            out.push(node);
+            for next in graph.neighbors_directed(node, dir) {
+                if seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        out
+    }
+
     fn has_dependency_path(
         schedule: &Schedule,
         from: NodeId,
         to: NodeId,
     ) -> bool {
-        let graph = schedule.graph().dependency().graph();
+        let dep = schedule.graph().dependency().graph();
+        let hier = schedule.graph().hierarchy().graph();
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();
-        visited.insert(from);
-        queue.push_back(from);
+        for anc in collect_hierarchy(hier, from, Direction::Incoming) {
+            if visited.insert(anc) {
+                queue.push_back(anc);
+            }
+        }
         while let Some(node) = queue.pop_front() {
             if node == to {
                 return true;
             }
-            for next in graph.neighbors_directed(node, Direction::Outgoing) {
-                if visited.insert(next) {
-                    queue.push_back(next);
+            for next in dep.neighbors_directed(node, Direction::Outgoing) {
+                for desc in collect_hierarchy(hier, next, Direction::Outgoing) {
+                    if desc == to {
+                        return true;
+                    }
+                    for anc in collect_hierarchy(hier, desc, Direction::Incoming) {
+                        if visited.insert(anc) {
+                            queue.push_back(anc);
+                        }
+                    }
                 }
             }
         }

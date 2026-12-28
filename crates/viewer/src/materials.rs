@@ -336,9 +336,6 @@ pub struct Library {
     prebuilt: HashMap<(usize, bool), Image>,
     /// Materials with `AnimatedUV` scroll or rotation speeds, updated each frame.
     pub animated: Vec<AnimatedMaterial>,
-    /// Track 1x image handles for `HEAD_MAX_SIDE` character materials so
-    /// conversations and the character creator can lazily upscale them 2x on demand.
-    pub track_upscale: bool,
     /// Pairs of 1x and (lazily populated) 2x image handles for character materials.
     pub upscale_pairs: Vec<UpscalePair>,
     /// How many times [`Library::release_decoded`] has dropped the decoded
@@ -368,7 +365,6 @@ impl Default for Library {
             built_skins: BuiltSkins::default(),
             prebuilt: HashMap::new(),
             animated: Vec::new(),
-            track_upscale: false,
             upscale_pairs: Vec::new(),
             releases: 0,
         }
@@ -656,7 +652,6 @@ impl Library {
             skin_by_shader,
         } = dress;
         let face = face.filter(|face| !face.is_empty());
-        let track = self.track_upscale && max_side == HEAD_MAX_SIDE;
         let key = material_key(path, max_side, &dress);
         if let Some(cached) = self.materials.get(&key) {
             return cached.clone();
@@ -735,10 +730,6 @@ impl Library {
             } else {
                 MipPolicy::WorldColor
             };
-            let mut pair = UpscalePair {
-                base_1x: None,
-                base_2x: None,
-            };
             let mut scar_baked = false;
             let mut cpu_diffuse_painted = false;
             let needs_cpu_face = use_skin
@@ -762,10 +753,7 @@ impl Library {
                     // the game paints the character's skin over it.
                     if prepared.as_ref().is_some_and(|p| p.base.is_some()) {
                         scar_baked = face.is_some_and(|f| f.scar.is_some());
-                        let mut base = prepared.as_mut().and_then(|p| p.base.take()).unwrap();
-                        if track {
-                            base.asset_usage = RenderAssetUsages::default();
-                        }
+                        let base = prepared.as_mut().and_then(|p| p.base.take()).unwrap();
                         add_image(base, images, resolved.sampler)
                     } else {
                         let timing = std::env::var_os("OPENHERO_LOOK_TIMING").is_some();
@@ -812,18 +800,13 @@ impl Library {
                             }
                         }
                         let t3 = std::time::Instant::now();
-                        let usages = if track {
-                            RenderAssetUsages::default()
-                        } else {
-                            RenderAssetUsages::RENDER_WORLD
-                        };
                         let handle = into_image_with_usages(
                             tinted,
                             images,
                             diffuse_linear,
                             diffuse_policy,
                             resolved.sampler,
-                            usages,
+                            RenderAssetUsages::RENDER_WORLD,
                         );
                         if timing {
                             eprintln!("head timing: image {:.0} ms", t3.elapsed().as_secs_f64() * 1000.0);
@@ -831,21 +814,15 @@ impl Library {
                         handle
                     }
                 } else {
-                    let usages = if track {
-                        RenderAssetUsages::default()
-                    } else {
-                        RenderAssetUsages::RENDER_WORLD
-                    };
                     self.image_with_policy_usages(
                         diffuse,
                         images,
                         diffuse_linear,
                         diffuse_policy,
                         resolved.sampler,
-                        usages,
+                        RenderAssetUsages::RENDER_WORLD,
                     )
                 };
-                pair.base_1x = Some(handle.clone());
                 out.base_color_texture = Some(handle);
             }
             if out.base_color_texture.is_none() && !has_custom_fx_shader {
@@ -942,9 +919,6 @@ impl Library {
                     None => self.image_with_policy(normal, images, true, MipPolicy::Normal, None),
                 };
                 out.normal_map_texture = Some(n1);
-            }
-            if track && pair.base_1x.is_some() {
-                self.upscale_pairs.push(pair);
             }
             let emissive_color = material_emissive_color(is_character);
             if let Some(emissive_gpu) = &resolved.emissive_gpu {
@@ -1790,45 +1764,6 @@ impl Library {
     }
 }
 
-/// Upscales a 2D RGBA8 diffuse [`Image`] 2x on the CPU using Hybrid 2x xBRZ,
-/// preserving its `TextureFormat` and sampler and regenerating a full mip chain
-/// without cutout alpha boosting. Returns `None` if the image has no CPU pixel
-/// data or is already at or above `UPSCALE_MAX_SIDE`.
-pub fn upscale_image_2x(src: &Image) -> Option<Image> {
-    let w = src.width();
-    let h = src.height();
-    if w >= swtor_world::materials::UPSCALE_MAX_SIDE
-        || h >= swtor_world::materials::UPSCALE_MAX_SIDE
-    {
-        return None;
-    }
-    let data = src.data.as_ref()?;
-    let mip0_bytes = (w as usize) * (h as usize) * 4;
-    if data.len() < mip0_bytes {
-        return None;
-    }
-    let decoded = Decoded::new(w, h, data[..mip0_bytes].to_vec());
-    let up = swtor_world::materials::upscale_2x_deposterize(&decoded);
-    if up.width == w && up.height == h {
-        return None;
-    }
-    let (mip_data, levels) = crate::mips::chain(up.width, up.height, &up.rgba, false);
-    let mut out = crate::mips::image(
-        Extent3d {
-            width: up.width,
-            height: up.height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        mip_data,
-        src.texture_descriptor.format,
-        RenderAssetUsages::RENDER_WORLD,
-        levels,
-    );
-    out.sampler = src.sampler.clone();
-    Some(out)
-}
-
 /// Decoded pixels as an image. A diffuse is sRGB; the maps a shader reads
 /// as numbers (roughness, a normal) are linear. Textures repeat, because a
 /// prop's coordinates tile across its surface.
@@ -2462,11 +2397,17 @@ mod tests {
             mips: vec![[99u8, 88, 77, 255].repeat(4), vec![42, 43, 44, 255]],
         };
         let img = build_image_with_policy(&decoded, true, MipPolicy::CharacterColor);
-        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Bc1RgbaUnorm);
         assert_eq!(img.texture_descriptor.mip_level_count, 3);
         let bytes = img.data.as_ref().unwrap();
-        assert_eq!(&bytes[64..68], &[99, 88, 77, 255]);
-        assert_eq!(&bytes[80..84], &[42, 43, 44, 255]);
+        assert_eq!(bytes.len(), 3 * 8);
+
+        let raw_img = build_image_with_policy(&decoded, true, MipPolicy::LinearData);
+        assert_eq!(raw_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(raw_img.texture_descriptor.mip_level_count, 3);
+        let raw_bytes = raw_img.data.as_ref().unwrap();
+        assert_eq!(&raw_bytes[64..68], &[99, 88, 77, 255]);
+        assert_eq!(&raw_bytes[80..84], &[42, 43, 44, 255]);
     }
 
     #[test]
@@ -2483,7 +2424,7 @@ mod tests {
         let char_img = build_image_with_policy(&decoded, true, MipPolicy::CharacterColor);
         assert_eq!(
             char_img.texture_descriptor.format,
-            TextureFormat::Rgba8Unorm
+            TextureFormat::Bc3RgbaUnorm
         );
         let world_img = build_image_with_policy(&decoded, false, MipPolicy::WorldColor);
         assert_eq!(
@@ -2491,9 +2432,10 @@ mod tests {
             TextureFormat::Rgba8UnormSrgb
         );
 
-        // At mip 2 (4x4), character map has unboosted alpha (~64) whereas world cutout boosts it.
+        // At mip 2 (4x4), character map uses the unboosted mip chain (~64) whereas world cutout boosts it.
         let mip2_at = ((16 * 16 + 8 * 8) * 4) as usize;
-        let char_a = char_img.data.as_ref().unwrap()[mip2_at + 3];
+        let (char_mips, _) = crate::mips::chain(w, h, &decoded.rgba, false);
+        let char_a = char_mips[mip2_at + 3];
         let world_a = world_img.data.as_ref().unwrap()[mip2_at + 3];
         assert!(
             char_a < 128,
@@ -2502,20 +2444,6 @@ mod tests {
         assert!(
             world_a > char_a,
             "world cutout mip alpha should be boosted: {world_a} vs {char_a}"
-        );
-    }
-
-    #[test]
-    fn upscale_image_2x_retains_full_mip_chain_and_unorm_format() {
-        let decoded = Decoded::new(8, 8, [120u8, 80, 40, 255].repeat(64));
-        let src = build_image_with_policy(&decoded, true, MipPolicy::CharacterColor);
-        let up = upscale_image_2x(&src).expect("8x8 image should upscale to 16x16");
-        assert_eq!((up.width(), up.height()), (16, 16));
-        assert_eq!(up.texture_descriptor.format, TextureFormat::Rgba8Unorm);
-        assert_eq!(up.texture_descriptor.mip_level_count, 5); // 16, 8, 4, 2, 1
-        assert_eq!(
-            up.data.as_ref().unwrap().len(),
-            (16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) * 4
         );
     }
 
@@ -2563,43 +2491,6 @@ mod tests {
     }
 
     #[test]
-    fn prebuild_images_uses_render_world_and_track_upscale_restores_cpu_access() {
-        let mut lib = Library::default();
-        lib.track_upscale = true;
-
-        let map = Arc::new(Decoded::new(8, 8, [110u8, 70, 30, 255].repeat(64)));
-        let built = prebuild_images(&[(Arc::clone(&map), true)]);
-        assert_eq!(built.len(), 1);
-        assert_eq!(built[0].1.asset_usage, RenderAssetUsages::RENDER_WORLD);
-
-        for (k, img) in built {
-            lib.prebuilt.insert(k, img);
-        }
-        let mut images = Assets::<Image>::default();
-        let handle = lib.image_with_policy_usages(
-            &map,
-            &mut images,
-            true,
-            MipPolicy::CharacterColor,
-            None,
-            RenderAssetUsages::default(),
-        );
-        let stored = images.get(&handle).expect("image added");
-        assert_eq!(stored.asset_usage, RenderAssetUsages::default());
-        assert!(upscale_image_2x(stored).is_some());
-
-        let normal = Arc::new(Decoded::new(4, 4, [128u8, 128, 255, 255].repeat(16)));
-        let normal_handle =
-            lib.image_with_policy(&normal, &mut images, true, MipPolicy::Normal, None);
-        let normal_img = images.get(&normal_handle).expect("normal added");
-        assert_eq!(normal_img.asset_usage, RenderAssetUsages::RENDER_WORLD);
-        assert_eq!(
-            normal_img.texture_descriptor.format,
-            TextureFormat::Bc5RgUnorm
-        );
-    }
-
-    #[test]
     fn dropped_and_reallocated_arc_decoded_does_not_alias_cache_key() {
         let mut lib = Library::default();
         let mut images = Assets::<Image>::default();
@@ -2625,35 +2516,6 @@ mod tests {
             images.get(&h2).unwrap().data.as_ref().unwrap()[..4],
             [200, 150, 100, 255]
         );
-    }
-
-    #[test]
-    fn prepared_skin_uses_render_world_and_track_upscale_restores_default_usage() {
-        let base = build_image_with_usages(
-            &Decoded::new(8, 8, [90u8, 60, 40, 255].repeat(64)),
-            true,
-            MipPolicy::CharacterColor,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        assert_eq!(base.asset_usage, RenderAssetUsages::RENDER_WORLD);
-
-        let mut prepared = PreparedSkin {
-            key: "k".to_string(),
-            base: Some(base),
-            scarred: None,
-            gloss: None,
-        };
-        let mut lib = Library::default();
-        lib.track_upscale = true;
-        let mut images = Assets::<Image>::default();
-        let mut base_img = prepared.base.take().unwrap();
-        if lib.track_upscale {
-            base_img.asset_usage = RenderAssetUsages::default();
-        }
-        let handle = add_image(base_img, &mut images, None);
-        let stored = images.get(&handle).unwrap();
-        assert_eq!(stored.asset_usage, RenderAssetUsages::default());
-        assert!(upscale_image_2x(stored).is_some());
     }
 
     #[test]

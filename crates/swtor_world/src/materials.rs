@@ -1422,7 +1422,7 @@ impl Library {
                 || shader.is_character()
         };
         let diffuse_path = material.diffuse().map(mat::full_path);
-        let diffuse_gpu = if self.prefer_gpu_textures && !needs_cpu_diffuse {
+        let mut diffuse_gpu = if self.prefer_gpu_textures && !needs_cpu_diffuse {
             diffuse_path
                 .as_deref()
                 .and_then(|p| self.raw_gpu(files, p, Some(max_side)))
@@ -1455,7 +1455,7 @@ impl Library {
             .unwrap_or([1.0; 4]);
         let effective_reflection =
             reflection_intensity * (1.0 - reflection_contrast.clamp(0.0, 1.0) * 0.5);
-        let gloss_gpu = if all && gpu_char_passthrough {
+        let mut gloss_gpu = if all && gpu_char_passthrough {
             material
                 .texture("GlossMap")
                 .and_then(|g| self.raw_gpu(files, &mat::full_path(g), Some(max_side)))
@@ -1513,11 +1513,32 @@ impl Library {
         // Fallback to CPU recolouring when GPU HuePixel inputs were not used
         // (e.g. non-BCn palette/mask maps or non-GPU-hueable shaders).
         let palette = if !recoloured {
-            if diffuse.is_none() && recolour.is_some() {
-                diffuse = material.diffuse().and_then(|d| {
-                    let garment = matches!(shader, ShaderKind::Garment | ShaderKind::GarmentScrolling);
-                    self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
-                });
+            if recolour.is_some() {
+                diffuse_gpu = None;
+                gloss_gpu = None;
+                if diffuse.is_none() {
+                    diffuse = material.diffuse().and_then(|d| {
+                        let garment =
+                            matches!(shader, ShaderKind::Garment | ShaderKind::GarmentScrolling);
+                        self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
+                    });
+                }
+                if all && roughness.is_none() {
+                    roughness = material.texture("GlossMap").and_then(|gloss| {
+                        self.roughness(
+                            files,
+                            &mat::full_path(gloss),
+                            max_side,
+                            uses_reflection,
+                            effective_reflection,
+                        )
+                    });
+                }
+                if all && gloss.is_none() {
+                    gloss = material
+                        .texture("GlossMap")
+                        .and_then(|g| self.raw(files, &mat::full_path(g), max_side));
+                }
             }
             match (&diffuse, recolour.as_ref(), diffuse_path.as_deref()) {
                 (Some(diffuse), Some(settings), Some(diff_path)) => {
@@ -1764,6 +1785,31 @@ impl Library {
                     palette_map_gpu = Some(map_gpu);
                     palette_mask_gpu = Some(mask_gpu);
                 }
+            }
+        }
+        if gpu_palettes.is_none() && shader == ShaderKind::Skin && skin_recolour.is_some() {
+            diffuse_gpu = None;
+            gloss_gpu = None;
+            if diffuse.is_none() {
+                diffuse = material
+                    .diffuse()
+                    .and_then(|d| self.diffuse(files, d, opacity_path.as_deref(), false, max_side));
+            }
+            if all && roughness.is_none() {
+                roughness = material.texture("GlossMap").and_then(|gloss| {
+                    self.roughness(
+                        files,
+                        &mat::full_path(gloss),
+                        max_side,
+                        uses_reflection,
+                        effective_reflection,
+                    )
+                });
+            }
+            if all && gloss.is_none() {
+                gloss = material
+                    .texture("GlossMap")
+                    .and_then(|g| self.raw(files, &mat::full_path(g), max_side));
             }
         }
         let skin_palette = if gpu_palettes.is_none() {
@@ -4297,5 +4343,91 @@ mod tests {
         assert!(e.gloss.is_none());
         assert!(e.raw_rotation_gpu.is_some());
         assert!(e.raw_rotation.is_none());
+    }
+
+    #[test]
+    fn cpu_fallback_recolour_clears_gpu_maps_and_loads_cpu_gloss_and_roughness() {
+        let bc3_dds = || -> Vec<u8> {
+            let mut bytes = vec![0u8; 128 + 16];
+            bytes[0..4].copy_from_slice(b"DDS ");
+            bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+            bytes[8..12].copy_from_slice(&0x0002_1007u32.to_le_bytes());
+            bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+            bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+            bytes[20..24].copy_from_slice(&16u32.to_le_bytes());
+            bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
+            bytes[76..80].copy_from_slice(&32u32.to_le_bytes());
+            bytes[80..84].copy_from_slice(&4u32.to_le_bytes());
+            bytes[84..88].copy_from_slice(b"DXT5");
+            bytes[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+            bytes
+        };
+
+        for (derived, expected_kind) in [
+            ("Garment", ShaderKind::Garment),
+            ("HairC", ShaderKind::Hair),
+            ("SkinB", ShaderKind::Skin),
+        ] {
+            for uncompressed_palette in [true, false] {
+                let mat = format!(
+                    r#"<Material><Name>test_{derived}</Name><Derived>{derived}</Derived><AlphaMode>None</AlphaMode>
+                        <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\char_d</value></input>
+                        <input><semantic>GlossMap</semantic><type>texture</type><value>\art\char_s</value></input>
+                        <input><semantic>PaletteMap</semantic><type>texture</type><value>\art\char_h</value></input>
+                        <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\art\char_m</value></input>
+                        <input><semantic>palette1</semantic><type>vector4</type><value>0.35,0.6,0.2,1.0</value></input>
+                    </Material>"#
+                );
+                let palette_bytes = if uncompressed_palette {
+                    dds(4, 4, [200, 120, 60, 255])
+                } else {
+                    bc3_dds()
+                };
+                let mask_bytes = if uncompressed_palette {
+                    bc3_dds()
+                } else {
+                    dds(4, 4, [255, 0, 0, 255])
+                };
+                let files = Map::new()
+                    .file("resources/art/test_mat.mat", mat.as_bytes())
+                    .file("resources/art/char_d.dds", bc3_dds())
+                    .file("resources/art/char_s.dds", bc3_dds())
+                    .file("resources/art/char_h.dds", palette_bytes)
+                    .file("resources/art/char_m.dds", mask_bytes);
+
+                let mut gpu_lib = Library::default();
+                gpu_lib.set_prefer_gpu_textures(true);
+                let got = gpu_lib.named(&files, r"\art\test_mat").unwrap();
+
+                let mut cpu_lib = Library::default();
+                cpu_lib.set_prefer_gpu_textures(false);
+                let expected = cpu_lib.named(&files, r"\art\test_mat").unwrap();
+
+                assert_eq!(got.shader, expected_kind);
+                assert!(
+                    got.diffuse_gpu.is_none(),
+                    "{derived} (uncompressed_palette={uncompressed_palette}) must clear diffuse_gpu on CPU fallback"
+                );
+                assert!(
+                    got.gloss_gpu.is_none(),
+                    "{derived} (uncompressed_palette={uncompressed_palette}) must clear gloss_gpu on CPU fallback"
+                );
+                assert!(got.palette_map_gpu.is_none());
+                assert!(got.palette_mask_gpu.is_none());
+                assert!(got.gpu_palettes.is_none());
+                if expected_kind == ShaderKind::Skin {
+                    assert!(got.skin_palette.is_some());
+                } else {
+                    assert!(got.recolour);
+                }
+                assert!(got.gloss.is_some());
+                assert!(got.roughness.is_some());
+                assert_eq!(
+                    got.diffuse.as_ref().map(|d| &d.rgba),
+                    expected.diffuse.as_ref().map(|d| &d.rgba),
+                    "{derived} (uncompressed_palette={uncompressed_palette}) fallback diffuse must match CPU reference"
+                );
+            }
+        }
     }
 }
