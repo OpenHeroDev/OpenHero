@@ -7511,6 +7511,8 @@ pub fn animate_skinned_bodies(
     shared_jobs.clear();
     write_jobs.clear();
     let clock_phase = clock.phase;
+    const MAX_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
+    let mut shadow_transitions_left = MAX_SHADOW_TRANSITIONS_PER_FRAME;
     for (entity, mut body, sim, visibility, transform, _global, mut driven, npc_loco) in &mut bodies
     {
         // A hidden test body waits its turn; posing it would only cost time.
@@ -7523,31 +7525,40 @@ pub fn animate_skinned_bodies(
         let in_cutscene = game.talk.is_some();
         let dist_sq = player_pos.map(|origin| transform.translation.distance_squared(origin));
         // Toggle NotShadowCaster on distant NPC pieces with a 52 m / 58 m
-        // hysteresis band to prevent shadow popping and archetype churn.
+        // hysteresis band, skipping steady-state frames and rate-limiting
+        // transitions per frame to prevent bulk archetype-migration spikes.
         if !player && let Some(d2) = dist_sq {
-            if in_cutscene {
-                body.shadow_culled = false;
+            let want_culled = if in_cutscene {
+                false
             } else if !body.shadow_culled && d2 > 58.0 * 58.0 {
-                body.shadow_culled = true;
+                true
             } else if body.shadow_culled && d2 < 52.0 * 52.0 {
-                body.shadow_culled = false;
-            }
-            let far_shadow = body.shadow_culled;
-            for &piece in &body.pieces {
-                if let Ok((_, has_no_shadow, is_eye, _)) = piece_info.get(piece) {
-                    if is_eye {
-                        continue;
-                    }
-                    if far_shadow && !has_no_shadow {
-                        commands
-                            .entity(piece)
-                            .try_insert(bevy::light::NotShadowCaster);
-                    } else if !far_shadow && has_no_shadow {
-                        commands
-                            .entity(piece)
-                            .remove::<bevy::light::NotShadowCaster>();
+                false
+            } else {
+                body.shadow_culled
+            };
+            if want_culled != body.shadow_culled && (in_cutscene || shadow_transitions_left > 0) {
+                let mut changed = 0usize;
+                for &piece in &body.pieces {
+                    if let Ok((_, has_no_shadow, is_eye, _)) = piece_info.get(piece) {
+                        if is_eye {
+                            continue;
+                        }
+                        if want_culled && !has_no_shadow {
+                            commands
+                                .entity(piece)
+                                .try_insert(bevy::light::NotShadowCaster);
+                            changed += 1;
+                        } else if !want_culled && has_no_shadow {
+                            commands
+                                .entity(piece)
+                                .remove::<bevy::light::NotShadowCaster>();
+                            changed += 1;
+                        }
                     }
                 }
+                body.shadow_culled = want_culled;
+                shadow_transitions_left = shadow_transitions_left.saturating_sub(changed);
             }
         }
         // Skip per-frame skeleton posing for distant idle NPCs outside cutscenes

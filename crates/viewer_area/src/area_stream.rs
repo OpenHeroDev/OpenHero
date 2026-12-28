@@ -6956,20 +6956,24 @@ pub fn occlude(
 
         const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
         const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
+        const MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
         let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
         let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
+        let mut shadow_transitions_left = MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME;
 
         for idx in 0..cache.entities.len() {
             let entity = cache.entities[idx];
             let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
-            if has_dir_shadows && cache.is_shadow_caster[idx] {
+            if has_dir_shadows && cache.is_shadow_caster[idx] && shadow_transitions_left > 0 {
                 if !cache.shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq {
                     cache.shadow_dist_suppressed[idx] = true;
+                    shadow_transitions_left -= 1;
                     commands
                         .entity(entity)
                         .insert((bevy::light::NotShadowCaster, ShadowDistanceSuppressed));
                 } else if cache.shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq {
                     cache.shadow_dist_suppressed[idx] = false;
+                    shadow_transitions_left -= 1;
                     commands
                         .entity(entity)
                         .remove::<(bevy::light::NotShadowCaster, ShadowDistanceSuppressed)>();
