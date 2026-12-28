@@ -2004,6 +2004,99 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
     }
 }
 
+/// An item's lightsaber effect comes from its row in the weapon table, and
+/// the effect's file is always in the install.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_13_items_name_their_own_saber_effects() {
+    let env = live_env();
+    let items = swtor_world::designer_catalog::DesignerCatalog::load(&env.install)
+        .expect("the item catalog")
+        .items;
+    let mut sabers: Vec<_> = items
+        .values()
+        .filter(|i| {
+            i.weapon_appearance_spec
+                .as_deref()
+                .is_some_and(|row| row.contains("saber"))
+        })
+        .collect();
+    // The Arbiter's come first, because a slow disk cuts the list short.
+    sabers.sort_by_key(|i| (!i.name.contains("Unstable Arbiter"), i.id));
+    let started = std::time::Instant::now();
+    let mut effects = std::collections::BTreeMap::<String, usize>::new();
+    let (mut read, mut arbiter) = (0, 0);
+    for item in &sabers {
+        if started.elapsed() > Duration::from_secs(40) {
+            break;
+        }
+        read += 1;
+        let (fx, hue, _) =
+            swtor_world::appearance::weapon_fx_from_item(&env.install, &env.catalog, item.id, true);
+        let fx = fx.expect("a saber always has a blade");
+        if item.name.contains("Unstable Arbiter") {
+            eprintln!(
+                "[trace 13] {} ({:?}): {fx}, {hue:?}",
+                item.name, item.weapon_appearance_spec
+            );
+            assert_ne!(fx, "all_lightsaber_dynamic", "{}", item.name);
+            arbiter += 1;
+        }
+        *effects.entry(fx).or_default() += 1;
+    }
+    for fx in effects.keys() {
+        assert!(
+            swtor_combat_data::fx::resolve(&env.install, fx, true).is_some(),
+            "{fx} cannot be read"
+        );
+    }
+    eprintln!(
+        "[trace 13] {read} of {} sabers read, with {} effects: {effects:?}",
+        sabers.len(),
+        effects.len()
+    );
+    assert!(arbiter > 0, "no Unstable Arbiter's saber was found");
+
+    // The two blades of every double hilt come out of opposite ends.
+    let models: std::collections::BTreeSet<String> = sabers
+        .iter()
+        .filter_map(|i| {
+            env.catalog
+                .weapon_row(&env.install, i.weapon_appearance_spec.as_deref()?)
+        })
+        .filter_map(|row| Some(row.model.as_deref()?.replace('\\', "/")))
+        .map(|path| format!("/resources/{}", path.trim_start_matches('/')))
+        .collect();
+    let (mut double, mut bent) = (0, Vec::new());
+    for path in &models {
+        let Some(Ok(bytes)) = env.install.read(path) else {
+            continue;
+        };
+        let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+            continue;
+        };
+        let [one, two] = ["_01", "_02"].map(|end| viewer_bodies::blade_way(&model, end));
+        if one == Vec3::ZERO || two == Vec3::ZERO {
+            continue;
+        }
+        double += 1;
+        if one.dot(two) > -0.98 {
+            bent.push((path.rsplit('/').next().unwrap(), one.dot(two)));
+        }
+    }
+    eprintln!(
+        "[trace 13] {} hilts, {double} of them double, not straight: {bent:?}",
+        models.len()
+    );
+    // Every point of these two hilts, blade and clash, is turned the same way.
+    assert!(
+        bent.iter().all(|(name, _)| {
+            ["dualsaber_mtx03_a02_v01.gr2", "dualsaber_mtx_tyth_a01_v01.gr2"].contains(name)
+        }),
+        "{bent:?}"
+    );
+}
+
 /// The Sith Inquisitor's arrival: the shuttle the film flies in comes to rest
 /// level and on the heading of the parked one that takes its place. The marks
 /// and the 13.25 degree turn are the film's own (nodes 1017 and 911).

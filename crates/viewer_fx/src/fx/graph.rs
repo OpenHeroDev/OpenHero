@@ -574,6 +574,8 @@ pub struct FxInstance {
     /// Optional target entity override (used for weapon `.fxspec` anchors so
     /// `TARGET` binds to `fx_saber` while `CASTER` stays the character).
     pub(super) target_entity: Option<Entity>,
+    /// The points of the weapon a weapon's effect plays on.
+    pub(super) weapon_points: Option<viewer_bodies::fx::WeaponPoints>,
     /// The script's caster bone override (the client's caster block bone).
     pub(super) caster_bone_override: Option<String>,
     /// The flying projectile this effect rides on. When set, it is both the
@@ -918,6 +920,7 @@ pub(super) fn spawn_cue_effect(
             effect_scale: Vec3::ONE,
             target_bone_override,
             target_entity: None,
+            weapon_points: None,
             nodes: HashMap::new(),
             caster_bone_override: None,
             carrier: None,
@@ -955,13 +958,21 @@ pub(super) fn spawn_cue_effect(
 /// components on the same entity before [`step_fx_instances`] runs.
 pub fn materialize_pending_fx_spawns(
     mut commands: Commands,
-    pending: Query<(Entity, &viewer_bodies::fx::PendingFxSpawn)>,
+    pending: Query<(
+        Entity,
+        &viewer_bodies::fx::PendingFxSpawn,
+        Option<&viewer_bodies::fx::WeaponPoints>,
+    )>,
 ) {
-    for (entity, req) in &pending {
-        let group_names = build_group_names(&req.spec);
+    for (entity, req, points) in &pending {
+        let mut spec = req.spec.clone();
+        if let Some(points) = points {
+            Arc::make_mut(&mut spec).keep_nodes_of_blade(|bones| points.takes(bones));
+        }
+        let group_names = build_group_names(&spec);
         let mut initial_events = vec![FxEvent::FxStart];
-        if !req.spec.master_name.is_empty() {
-            initial_events.push(FxEvent::Started(req.spec.master_name.clone()));
+        if !spec.master_name.is_empty() {
+            initial_events.push(FxEvent::Started(spec.master_name.clone()));
         }
         let mut overrides = FxInstanceOverrides::default();
         overrides.takes_caster_scale = req.takes_caster_scale;
@@ -969,7 +980,7 @@ pub fn materialize_pending_fx_spawns(
             .entity(entity)
             .remove::<viewer_bodies::fx::PendingFxSpawn>()
             .insert(FxInstance {
-                spec: req.spec.clone(),
+                spec,
                 owner_caster: req.caster,
                 caster: req.caster,
                 target: req.target,
@@ -992,6 +1003,7 @@ pub fn materialize_pending_fx_spawns(
                 effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: req.target_entity,
+                weapon_points: points.cloned(),
                 nodes: HashMap::new(),
                 caster_bone_override: None,
                 carrier: None,
@@ -2853,6 +2865,7 @@ pub(super) fn spawn_fx_instance(
             effect_scale: Vec3::ONE,
             target_bone_override: None,
             target_entity: None,
+            weapon_points: None,
             nodes: HashMap::new(),
             caster_bone_override: None,
             carrier: None,
@@ -3149,6 +3162,7 @@ mod timer_tests {
                 effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: None,
+                weapon_points: None,
                 caster_bone_override: None,
                 carrier: None,
                 carrier_flight: None,
@@ -3268,6 +3282,7 @@ mod timer_tests {
                 effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: Some(anchor),
+                weapon_points: None,
                 caster_bone_override: None,
                 carrier: None,
                 carrier_flight: None,
@@ -3544,6 +3559,7 @@ mod timer_tests {
                 effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: None,
+                weapon_points: None,
                 caster_bone_override: None,
                 carrier: None,
                 carrier_flight: None,
@@ -3905,6 +3921,7 @@ mod timer_tests {
                 effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: None,
+                weapon_points: None,
                 caster_bone_override: None,
                 carrier: None,
                 carrier_flight: None,
@@ -4123,6 +4140,7 @@ mod timer_tests {
                 effect_scale: Vec3::ONE,
                 target_bone_override: None,
                 target_entity: None,
+                weapon_points: None,
                 caster_bone_override: None,
                 carrier: None,
                 carrier_flight: None,

@@ -483,6 +483,26 @@ pub struct WeaponFxAnchor {
     pub hand: &'static str,
     pub active_fx: Option<Entity>,
     pub lit: bool,
+    /// Whether this is a lightsaber's main blade. Such a blade hums, burns
+    /// marks and can leave a smear.
+    pub saber: bool,
+    /// The named points of the weapon this anchor is on.
+    pub points: crate::fx::WeaponPoints,
+}
+
+/// Whether a weapon is a lightsaber, by its model's file and its effect. The
+/// practice sabers, the electroblades and the pikes whose models have "saber"
+/// in their names are not.
+pub fn is_lightsaber(model: Option<&str>, fx_spec: &str) -> bool {
+    let named = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        let file = name.rsplit(['/', '\\']).next().unwrap_or(&name);
+        file.contains("saber")
+            && !["training", "eblade", "electro", "saberstaff"]
+                .iter()
+                .any(|other| file.contains(other))
+    };
+    !fx_spec.to_ascii_lowercase().contains("training") && named(model.unwrap_or(fx_spec))
 }
 
 /// The hand a weapon slot's effects are played on, by the game's name for it.
@@ -498,12 +518,14 @@ impl WeaponFxAnchor {
         hand: &'static str,
     ) -> Self {
         Self {
+            saber: is_lightsaber(None, &fx_spec),
             fx_spec,
             hue_name,
             weapon_color,
             hand,
             active_fx: None,
             lit: false,
+            points: Default::default(),
         }
     }
 }

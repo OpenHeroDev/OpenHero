@@ -374,7 +374,7 @@ impl Bodies<'_, '_> {
             .iter()
             .filter_map(|piece| {
                 let (anchor, place) = self.blades.get(*piece).ok()?;
-                let lit = anchor.lit && anchor.fx_spec.contains("lightsaber");
+                let lit = anchor.lit && anchor.saber;
                 let tip = place.transform_point(Vec3::Y * BLADE_LENGTH);
                 (lit && tip.is_finite()).then(|| (*piece, place.translation(), tip))
             })

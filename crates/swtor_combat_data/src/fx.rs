@@ -1075,6 +1075,74 @@ pub struct ResolvedFx {
 }
 
 impl ResolvedFx {
+    /// Keeps only one blade's share of a weapon's effect. `takes` tells
+    /// whether the blade plays a node placed at one of the given points of the
+    /// weapon. A node that hangs from another node goes where that one goes,
+    /// and a node that is on neither goes with those that name no point.
+    pub fn keep_nodes_of_blade(&mut self, takes: impl Fn(&[String]) -> bool) {
+        // Every node's own place, by its name.
+        let mut places: Vec<(String, NodeRef, Vec<String>)> = Vec::new();
+        macro_rules! each_list {
+            ($act:ident) => {
+                $act!(dummies);
+                $act!(emitters);
+                $act!(models);
+                $act!(projectors);
+                $act!(lights);
+                $act!(lightning);
+                $act!(sounds);
+            };
+        }
+        macro_rules! gather {
+            ($list:ident) => {
+                places.extend(self.$list.iter().map(|n| {
+                    (
+                        n.name.to_ascii_lowercase(),
+                        n.place.attach.clone(),
+                        n.place.attach_bones.clone(),
+                    )
+                }));
+            };
+        }
+        each_list!(gather);
+        let kept = |attach: &NodeRef, bones: &[String]| {
+            let (mut attach, mut bones) = (attach, bones);
+            for _ in 0..16 {
+                match attach {
+                    NodeRef::Target => return takes(bones),
+                    NodeRef::Node(parent) => {
+                        let parent = parent.to_ascii_lowercase();
+                        let Some(up) = places.iter().find(|(name, ..)| *name == parent) else {
+                            return takes(&[]);
+                        };
+                        (attach, bones) = (&up.1, &up.2);
+                    }
+                    NodeRef::Caster | NodeRef::None => return takes(&[]),
+                }
+            }
+            true
+        };
+        macro_rules! keep {
+            ($list:ident) => {
+                self.$list
+                    .retain(|n| kept(&n.place.attach, &n.place.attach_bones));
+            };
+        }
+        // What moves a node goes with it.
+        let still = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            places
+                .iter()
+                .find(|(n, ..)| *n == name)
+                .is_none_or(|(_, attach, bones)| kept(attach, bones))
+        };
+        self.transformers.retain(|t| still(&t.asset_name));
+        self.arcs.retain(|a| still(&a.asset_name));
+        self.attachers.retain(|a| still(&a.attach_this));
+        self.model_faders.retain(|f| still(&f.asset_name));
+        each_list!(keep);
+    }
+
     /// Applies the dynamic data an `epp.*` `PlayFx` command passes when it
     /// plays the effect. A `@` key is a binding: its value goes into the nodes
     /// whose `_fxStartIF` table names that key (see

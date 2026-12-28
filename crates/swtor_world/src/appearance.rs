@@ -621,8 +621,23 @@ pub fn weapon_color_bucket(name: &str) -> &'static str {
     }
 }
 
+/// Whether the install has the `.fxspec` file of this name.
+fn fx_file_exists(install: &tor_vfs::Install, name: &str) -> bool {
+    fmt_swtor::fxspec::normalize_fx_path(
+        &format!("{}.fxspec", name.trim_end_matches(".fxspec")),
+        "/resources/art/fx/fxspec",
+    )
+    .and_then(|path| install.read_hash_prefix(tor_vfs::hash::game_path_hash(&path), 4))
+    .is_some_and(|read| read.is_ok())
+}
+
 /// Resolves a weapon item's `.fxspec`, `fxhuecolors.tbl` hue name, and
-/// `WeaponColor` texture bucket from its `itm.*` and `ipp.*` records.
+/// `WeaponColor` texture bucket.
+///
+/// The effect is the item's own, else its row's in the weapon appearance
+/// table, else its `ipp.*` record's. An effect whose file the install does not
+/// have is passed over, and a lightsaber with none left has the standard
+/// blade. The colour is the item's own, else the row's, else the record's.
 pub fn weapon_fx_from_item(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
@@ -642,10 +657,20 @@ pub fn weapon_fx_from_item(
         .and_then(|id| catalog.fields_and_name_by_id(install, id).ok())
         .map(|(_, f)| fmt_swtor::gom::known::ItemAppearanceRecord::from_fields(&f));
 
-    let fx_spec = rec
-        .fx_spec
-        .or_else(|| ipp.as_ref().and_then(|i| i.fx_spec.clone()))
-        .or_else(|| is_saber.then(|| "all_lightsaber_dynamic".to_string()));
+    let row = rec
+        .weapon_appearance_spec
+        .as_deref()
+        .and_then(|spec| catalog.weapon_row(install, spec));
+
+    let fx_spec = [
+        rec.fx_spec,
+        row.and_then(|r| r.fx_spec.clone()),
+        ipp.as_ref().and_then(|i| i.fx_spec.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|name| fx_file_exists(install, name))
+    .or_else(|| is_saber.then(|| "all_lightsaber_dynamic".to_string()));
 
     let hue_name = fields
         .fields
@@ -668,6 +693,7 @@ pub fn weapon_fx_from_item(
                     _ => None,
                 })
         })
+        .or_else(|| row.and_then(|r| r.default_color.clone()))
         .or_else(|| ipp.and_then(|i| i.fx_default_color));
 
     let bucket = hue_name
