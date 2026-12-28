@@ -234,25 +234,28 @@ fn fragment(
                 }
             }
             if ring >= 0 {
-                let ext = cp1[ring];
-                let cuv = fract(world_xz / ext);
-                let cdx = dpdx_xz / ext;
-                let cdy = dpdy_xz / ext;
-                let cd = tex_array_grad(clip_diffuse, clip_diffuse_sampler, cuv, ring, cdx, cdy);
-                if cd.a > 0.5 {
-                    albedo = cd.rgb;
-                    total = 1.0;
-                    used_clipmap = true;
-                    if near_detail {
-                        if has_gloss {
-                            gloss_accum = tex_array_grad(clip_gloss, clip_gloss_sampler, cuv, ring, cdx, cdy);
-                            gloss_total = 1.0;
-                        }
-                        if has_normal {
-                            let cn = tex_array_grad(clip_normal, clip_normal_sampler, cuv, ring, cdx, cdy);
-                            if cn.a > 0.5 {
-                                normal_xy_accum = cn.xy * 2.0 - 1.0;
-                                normal_total = 1.0;
+                let vr = tex_load(clip_params, vec2<i32>(2 + ring, 0));
+                if world_xz.x >= vr.x && world_xz.x <= vr.z && world_xz.y >= vr.y && world_xz.y <= vr.w {
+                    let ext = cp1[ring];
+                    let cuv = fract(world_xz / ext);
+                    let cdx = dpdx_xz / ext;
+                    let cdy = dpdy_xz / ext;
+                    let cd = tex_array_grad(clip_diffuse, clip_diffuse_sampler, cuv, ring, cdx, cdy);
+                    if cd.a > 0.5 {
+                        albedo = cd.rgb;
+                        total = 1.0;
+                        used_clipmap = true;
+                        if near_detail {
+                            if has_gloss {
+                                gloss_accum = tex_array_grad(clip_gloss, clip_gloss_sampler, cuv, ring, cdx, cdy);
+                                gloss_total = 1.0;
+                            }
+                            if has_normal {
+                                let cn = tex_array_grad(clip_normal, clip_normal_sampler, cuv, ring, cdx, cdy);
+                                if cn.a > 0.5 {
+                                    normal_xy_accum = cn.xy * 2.0 - 1.0;
+                                    normal_total = 1.0;
+                                }
                             }
                         }
                     }
