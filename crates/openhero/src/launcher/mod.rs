@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
-use bevy::window::{PrimaryWindow, WindowFocused};
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{Backends, RenderCreation, WgpuSettings};
+use bevy::window::{CompositeAlphaMode, PrimaryWindow, WindowFocused};
 use bevy::winit::{UpdateMode, WinitSettings};
 
 use crate::addon_runtime::{AddonCatalog, AddonView, catalog_of};
@@ -53,6 +55,42 @@ struct Start {
     folder: Option<PathBuf>,
 }
 
+/// Tells wgpu to draw DirectX 12 windows through DirectComposition, the only
+/// way they can be see-through on Windows.
+const DX12_PRESENTATION: &str = "WGPU_DX12_PRESENTATION_SYSTEM";
+
+/// Whether the desktop shows through the window around the frame. Asking for
+/// a blend the driver does not have ends the program, so this is only asked
+/// for where it is always there: on Wayland with Vulkan, and on Windows with
+/// DirectX 12 through DirectComposition. X11 drivers differ, so there the
+/// window stays dark.
+fn see_through() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("WGPU_BACKEND") {
+        return false;
+    }
+    if cfg!(windows) {
+        !set(DX12_PRESENTATION)
+    } else {
+        cfg!(target_os = "linux") && (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET"))
+    }
+}
+
+/// The game's renderer settings, but with only DirectX 12 for a see-through
+/// window on Windows.
+fn render_plugin(see_through: bool) -> RenderPlugin {
+    if !(cfg!(windows) && see_through) {
+        return crate::render_plugin();
+    }
+    RenderPlugin {
+        render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+            backends: Some(Backends::DX12),
+            ..default()
+        })),
+        ..default()
+    }
+}
+
 /// Whether the addon tab is shown. It is left out while no addon is
 /// installed, but not when there is a problem to tell the player about.
 fn shows_addons(addons: Option<&AddonCatalog>) -> bool {
@@ -61,6 +99,12 @@ fn shows_addons(addons: Option<&AddonCatalog>) -> bool {
 
 /// Shows the launcher, then starts the game if Play was pressed.
 pub(crate) fn run() {
+    let see_through = see_through();
+    if cfg!(windows) && see_through {
+        // SAFETY: changing the environment is safe on Windows at any time.
+        // This runs there only.
+        unsafe { std::env::set_var(DX12_PRESENTATION, "Visual") };
+    }
     let install = tor_vfs::Install::find().and_then(|root| {
         tor_vfs::Install::open(&root)
             .inspect_err(|e| eprintln!("launcher: {} could not be opened: {e}", root.display()))
@@ -71,19 +115,29 @@ pub(crate) fn run() {
     if let Some(install) = install {
         app.insert_resource(viewer::SharedInstall(Arc::new(install)));
     }
-    app.add_plugins(DefaultPlugins.set(crate::render_plugin()).set(WindowPlugin {
+    app.add_plugins(DefaultPlugins.set(render_plugin(see_through)).set(WindowPlugin {
         primary_window: Some(Window {
             title: "OpenHero launcher".into(),
             resolution: (SIZE.x as u32, SIZE.y as u32).into(),
             resizable: false,
             // The frame has its own title and close button.
             decorations: false,
+            transparent: see_through,
+            composite_alpha_mode: if see_through {
+                CompositeAlphaMode::PreMultiplied
+            } else {
+                CompositeAlphaMode::Auto
+            },
             ..default()
         }),
         ..default()
     }))
     .add_plugins((StandaloneFramePlugin, crate::window_brand::WindowBrandPlugin))
-    .insert_resource(ClearColor(Color::srgb(0.008, 0.02, 0.036)))
+    .insert_resource(ClearColor(if see_through {
+        Color::NONE
+    } else {
+        Color::srgb(0.008, 0.02, 0.036)
+    }))
     // Drawn when something happens, and often enough for the progress bar.
     .insert_resource(WinitSettings {
         focused_mode: UpdateMode::reactive(Duration::from_millis(100)),
@@ -115,14 +169,18 @@ pub(crate) fn run() {
     }
     let chosen = PLAY.lock().ok().and_then(|mut p| p.take());
     if let Some(start) = chosen {
-        let error = start_game(&start);
+        let error = start_game(&start, see_through);
         eprintln!("could not start {}: {error}", start.program.display());
     }
 }
 
 /// Replaces the launcher with the game. Returns only when that failed.
-fn start_game(start: &Start) -> std::io::Error {
+fn start_game(start: &Start, see_through: bool) -> std::io::Error {
     let mut command = std::process::Command::new(&start.program);
+    if cfg!(windows) && see_through {
+        // The game chooses how it draws by itself.
+        command.env_remove(DX12_PRESENTATION);
+    }
     // Whatever else the launcher was given is meant for the game.
     command.args(std::env::args_os().skip(1).filter(|a| a != FLAG));
     if let Some(folder) = &start.folder {
