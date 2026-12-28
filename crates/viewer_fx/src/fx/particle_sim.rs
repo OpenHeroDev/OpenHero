@@ -1208,15 +1208,7 @@ impl EmitterSim {
             for i in 0..4 {
                 col[i] *= self.tint[i];
             }
-            let col = col.map(|c| {
-                if c >= 1.0 {
-                    1.0
-                } else if c <= 0.0 {
-                    0.0
-                } else {
-                    ((c * 255.0 + 0.5) as u32) as f32 / 255.0
-                }
-            });
+            let col = saturate_to_bytes(col);
             let (pu, pv) = part.pivot.unwrap_or((0.0, 0.0));
             // Facing.
             let (mut r, mut u) = match p.orientation {
@@ -1384,7 +1376,7 @@ impl EmitterSim {
             out.push([rw_m.x, rw_m.y, rw_m.z, pv]);
             out.push([uh_m.x, uh_m.y, uh_m.z, 0.0]);
             out.push([u0, v0, u1, v1]);
-            out.push(col);
+            out.push(saturate_to_bytes(col));
         }
     }
 }
@@ -5640,6 +5632,292 @@ mod tests {
         // Orientation::Y keeps the up vector aligned with +Y (scaled by FX_TO_METRES = 10).
         assert!((out[2][1] - 10.0).abs() < 1e-4, "up_h.y={}", out[2][1]);
         assert!(out[2][0].abs() < 1e-4 && out[2][2].abs() < 1e-4);
+    }
+
+    #[test]
+    fn instance_colours_saturate_to_bytes_like_the_drawn_ribbon() {
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "1.0"),
+            ],
+        );
+        let cam = Vec3::new(0.0, 0.0, 20.0);
+        let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [3.0, -1.0, 0.25, 1.0]);
+        sim.update(0.05, 0.05, frame(), cam, false);
+        let mut texels = Vec::new();
+        sim.draw_instances(0.05, frame(), cam, Quat::IDENTITY, &mut texels);
+        // 0.25 of 255 is 63.75, which rounds to 64.
+        assert_eq!(texels[4], [1.0, 0.0, 64.0 / 255.0, 1.0]);
+
+        let mut ribbon = Ribbon::default();
+        sim.draw(0.05, 0.05, frame(), cam, Quat::IDENTITY, &mut ribbon);
+        assert_eq!(ribbon.colors[0], texels[4]);
+    }
+
+    #[test]
+    fn model_batch_skips_a_mesh_that_left_the_main_world() {
+        let draws = [ModelDraw {
+            id: 1,
+            transform: Transform::IDENTITY,
+            color: [1.0; 4],
+        }];
+        let mut scratch = ModelBatchScratch::default();
+        let mut mesh = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+        assert!(fill_model_batch_scratch(&mesh, &draws, true, &mut scratch));
+        assert!(!scratch.out_pos.is_empty());
+
+        mesh.take_gpu_data().expect("first extraction");
+        assert!(!fill_model_batch_scratch(&mesh, &draws, true, &mut scratch));
+    }
+
+    #[test]
+    fn model_tint_is_linear_for_standard_materials_only() {
+        let draws = [ModelDraw {
+            id: 1,
+            transform: Transform::IDENTITY,
+            color: [0.5, 1.0, 0.0, 0.5],
+        }];
+        let mesh = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+        let mut scratch = ModelBatchScratch::default();
+
+        assert!(fill_model_batch_scratch(&mesh, &draws, true, &mut scratch));
+        let c = scratch.out_col[0];
+        assert!((c[0] - 0.214_04).abs() < 1e-4, "sRGB 0.5 is {}", c[0]);
+        assert!((c[1] - 1.0).abs() < 1e-6 && c[2].abs() < 1e-6);
+        assert_eq!(c[3], 0.5, "alpha is not a colour and stays as authored");
+
+        assert!(fill_model_batch_scratch(&mesh, &draws, false, &mut scratch));
+        assert_eq!(scratch.out_col[0], [0.5, 1.0, 0.0, 0.5]);
+    }
+
+    /// One billboard emitter at each place, in world metres, all with the same
+    /// material. `pooled` draws them through the batch pool.
+    fn billboard_world(
+        dest_blend: &str,
+        places: &[Vec3],
+        pooled: bool,
+    ) -> (World, Schedule, Vec<Entity>) {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(FxBillboardBatchPool::default());
+        let mut images = Assets::<Image>::default();
+        let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
+        let img = images.add(Image::default());
+        let mut cache = super::super::FxTextureCache::default();
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.05")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "0.1"),
+                // Full buoyancy cancels gravity, so the billboard stays put.
+                ("Buoyancy", "1.0"),
+                ("SourceBlend", "D3DBLEND_SRCALPHA"),
+                ("DestBlend", dest_blend),
+            ],
+        );
+        let (mat, key) = billboard_material_for(
+            &t.child.as_ref().unwrap().spec,
+            None,
+            false,
+            None,
+            [[1.0; 4]; 4],
+            0,
+            img,
+            None,
+            &mut cache,
+            &mut images,
+            &mut soft,
+        );
+        assert!(key.is_some(), "the fixture's look can be batched");
+        world.insert_resource(images);
+        world.insert_resource(soft);
+
+        let mut emitters = Vec::new();
+        for (i, &at) in places.iter().enumerate() {
+            let node = world
+                .spawn((
+                    Transform::from_translation(at),
+                    GlobalTransform::from_translation(at),
+                ))
+                .id();
+            let mesh = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(super::super::lightning::empty_ribbon_mesh());
+            let emitter = world
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    FxParticleSystem {
+                        sim: EmitterSim::new(t.clone(), f64::NAN, i as u32 + 1, 1.0, [1.0; 4]),
+                        node,
+                        mesh,
+                        vert_count: 0,
+                        model: None,
+                        effect: None,
+                        billboard_material: Some(mat.clone()),
+                        batch_key: key.filter(|_| pooled),
+                        instance_tex: None,
+                        instance_tex_cap: 0,
+                        mesh_cap: 0,
+                        chase_target: None,
+                        one_shot: false,
+                        despawn_node_on_finish: false,
+                        parent_system: None,
+                        emit_at_death: None,
+                        child_emitter: None,
+                        child_emitters_live: std::collections::HashMap::new(),
+                        live: std::collections::HashMap::new(),
+                        trail: None,
+                        trail_material: None,
+                        trail_batch_key: None,
+                        stopped: false,
+                        was_visible: false,
+                    },
+                ))
+                .id();
+            emitters.push(emitter);
+        }
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+        for _ in 0..3 {
+            step_billboards(&mut world, &mut schedule);
+        }
+        (world, schedule, emitters)
+    }
+
+    fn step_billboards(world: &mut World, schedule: &mut Schedule) {
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(world);
+    }
+
+    /// Where the batch entities stand, from the lowest x to the highest.
+    fn batch_places(world: &World) -> Vec<Vec3> {
+        let mut places: Vec<Vec3> = world
+            .resource::<FxBillboardBatchPool>()
+            .batches
+            .values()
+            .map(|b| {
+                let global = world.get::<GlobalTransform>(b.entity).unwrap();
+                let local = world.get::<Transform>(b.entity).unwrap();
+                assert_eq!(global.translation(), local.translation);
+                global.translation()
+            })
+            .collect();
+        places.sort_by(|a, b| a.x.total_cmp(&b.x));
+        places
+    }
+
+    #[test]
+    fn instance_centre_follows_the_quads_and_their_pivots() {
+        assert_eq!(instance_centre(&[]), None);
+        // A quad 2 wide and 4 high. The pivot moves it up by its half height.
+        let quad = |x: f32| {
+            [
+                [x, 0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, -1.0],
+                [0.0, 2.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0; 4],
+            ]
+        };
+        assert_eq!(
+            instance_centre(&quad(10.0)),
+            Some(Vec3::new(10.0, 2.0, 0.0))
+        );
+        let two = [quad(10.0), quad(20.0)].concat();
+        assert_eq!(instance_centre(&two), Some(Vec3::new(15.0, 2.0, 0.0)));
+    }
+
+    #[test]
+    fn billboards_are_sorted_where_they_are_drawn() {
+        let at = Vec3::new(40.0, 5.0, -30.0);
+
+        let (world, _, _) = billboard_world("D3DBLEND_ONE", &[at], true);
+        let places = batch_places(&world);
+        assert_eq!(places.len(), 1);
+        assert!(places[0].distance(at) < 0.01, "pooled at {}", places[0]);
+
+        let (mut world, mut schedule, emitters) = billboard_world("D3DBLEND_ONE", &[at], false);
+        let place = |world: &World| {
+            world
+                .get::<GlobalTransform>(emitters[0])
+                .unwrap()
+                .translation()
+        };
+        assert_eq!(
+            world.get::<Visibility>(emitters[0]),
+            Some(&Visibility::Visible)
+        );
+        assert!(place(&world).distance(at) < 0.01, "at {}", place(&world));
+        step_billboards(&mut world, &mut schedule);
+        assert!(place(&world).distance(at) < 0.01, "at {}", place(&world));
+    }
+
+    #[test]
+    fn alpha_blended_emitters_keep_their_own_sort_point() {
+        let (a, b) = (Vec3::new(-40.0, 0.0, -10.0), Vec3::new(40.0, 0.0, -10.0));
+
+        let (mut world, mut schedule, emitters) =
+            billboard_world("D3DBLEND_INVSRCALPHA", &[a, b], true);
+        let places = batch_places(&world);
+        assert_eq!(places.len(), 2, "each emitter needs its own distance");
+        assert!(places[0].distance(a) < 0.01 && places[1].distance(b) < 0.01);
+
+        // A batch goes with its emitter instead of waiting to be reused.
+        world.despawn(emitters[0]);
+        step_billboards(&mut world, &mut schedule);
+        let places = batch_places(&world);
+        assert_eq!(places.len(), 1);
+        assert!(places[0].distance(b) < 0.01);
+        let drawers = world
+            .query_filtered::<(), With<FxParticleTrail>>()
+            .iter(&world)
+            .count();
+        assert_eq!(drawers, 1, "the first emitter's batch entity is removed");
+
+        let (world, _, _) = billboard_world("D3DBLEND_ONE", &[a, b], true);
+        assert_eq!(
+            batch_places(&world).len(),
+            1,
+            "additive emitters with the same look share a batch"
+        );
+    }
+
+    #[test]
+    fn batch_slots_split_by_emitter_only_when_order_matters() {
+        let mut world = World::new();
+        let (a, b) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let look = |dest_blend: u32, blend_mode: u32| {
+            BillboardBatchKey::for_lightning(
+                bevy::asset::AssetId::invalid(),
+                5,
+                dest_blend,
+                blend_mode,
+                [Vec4::ONE; 4],
+                false,
+                1.0,
+            )
+        };
+        assert_eq!(look(2, 2).slot_for(a), look(2, 2).slot_for(b));
+        assert_ne!(look(6, 0).slot_for(a), look(6, 0).slot_for(b));
+        let opaque = BillboardBatchKey {
+            source_blend: 2,
+            ..look(1, 0)
+        };
+        assert_eq!(opaque.slot_for(a), opaque.slot_for(b));
+        world.despawn(a);
+        assert!(look(6, 0).slot_for(a).is_orphaned(world.entities()));
+        assert!(!look(6, 0).slot_for(b).is_orphaned(world.entities()));
+        assert!(!look(2, 2).slot_for(a).is_orphaned(world.entities()));
     }
 
     #[test]
