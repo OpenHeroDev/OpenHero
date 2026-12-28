@@ -5,9 +5,11 @@
 // and multiplies by the bloom intensity parameter.
 
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
     forward_io::{VertexOutput, FragmentOutput},
+    mesh_view_bindings::view,
+    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_functions::main_pass_post_lighting_processing,
+    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
 }
 
 struct BlasterBoltUniform {
@@ -36,12 +38,19 @@ fn eval_hue_ramp(lum: f32) -> vec3<f32> {
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     var out: FragmentOutput;
 
-    var base = pbr_input.material.base_color;
+    var base = material.base_color;
+#ifdef VERTEX_COLORS
+    base = base * vertex_output.color;
+#endif
+#ifdef VERTEX_UVS_A
+    if bolt_ext.use_procedural == 0u && (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        base = base * textureSample(base_color_texture, base_color_sampler, uv);
+    }
+#endif
     if bolt_ext.use_procedural != 0u {
         // Procedural plasma bolt profile: hot tapered core along V with soft radial halo across U.
         let u = abs(vertex_output.uv.x * 2.0 - 1.0);
@@ -64,6 +73,11 @@ fn fragment(
     let lum = base.r * 0.33 + base.g * 0.34 + base.b * 0.33;
     let ramped = eval_hue_ramp(lum) * bolt_ext.bloom_gain;
     let pre_fog = vec4<f32>(ramped * base.a, base.a);
+    var pbr_input: PbrInput;
+    pbr_input.material = material;
+    pbr_input.world_position = vertex_output.world_position;
+    pbr_input.frag_coord = vertex_output.position;
+    pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     let post_fog = main_pass_post_lighting_processing(pbr_input, pre_fog);
     // Additive blaster bolts attenuate fog by 0.75 under (One, One) blend.
     out.color = mix(pre_fog, post_fog, 0.75);

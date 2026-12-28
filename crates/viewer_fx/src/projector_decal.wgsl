@@ -44,9 +44,10 @@
 // - Luminance / alpha discard threshold (1/128)
 
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
     forward_io::{VertexOutput, FragmentOutput},
+    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_functions::main_pass_post_lighting_processing,
+    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
     mesh_view_bindings::view,
 }
 
@@ -121,11 +122,19 @@ fn angle_term(angle: vec4<f32>, nz: f32) -> f32 {
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     var out: FragmentOutput;
-    out.color = pbr_input.material.base_color;
+    var base_color = material.base_color;
+#ifdef VERTEX_COLORS
+    base_color = base_color * vertex_output.color;
+#endif
+#ifdef VERTEX_UVS_A
+    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        base_color = base_color * textureSample(base_color_texture, base_color_sampler, uv);
+    }
+#endif
+    out.color = base_color;
 
     let n = normalize(vertex_output.world_normal);
     let v = normalize(view.world_position - vertex_output.world_position.xyz);
@@ -235,6 +244,11 @@ fn fragment(
         }
     }
 
+    var pbr_input: PbrInput;
+    pbr_input.material = material;
+    pbr_input.world_position = vertex_output.world_position;
+    pbr_input.frag_coord = vertex_output.position;
+    pbr_input.is_orthographic = view.clip_from_view[3].w == 1.0;
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

@@ -23,8 +23,17 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::main_pass_post_lighting_processing,
-    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    pbr_types::{
+        PbrInput,
+        STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
+        STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    },
 }
+#ifdef BINDLESS
+#import bevy_pbr::pbr_bindings::{material_indices, material_array}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 #import bevy_pbr::mesh_functions
 #import viewer::swtor_lighting::{
     apply_swtor_uber_lighting_with_lamps_and_fog,
@@ -109,17 +118,20 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+#ifdef PREPASS_PIPELINE
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
 #ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 #endif
-
-#ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);
 #else
     var out: FragmentOutput;
 #ifdef BINDLESS
     let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let pbr_bound = material_indices[slot];
+    let material = material_array[pbr_bound.material];
+    let base_color_texture = pbr_bound.base_color_texture;
+    let base_color_sampler = pbr_bound.base_color_sampler;
     let bound = uber_indices[slot];
     let uber_ext = uber_materials[bound.material];
     let ramp_texture = bound.ramp_texture;
@@ -134,6 +146,38 @@ fn fragment(
 #else
     let uber_ext = uber_material;
 #endif
+    if (material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u && uber_ext.env_extra.x <= 0.5 {
+        var base_color = material.base_color;
+#ifdef VERTEX_COLORS
+        base_color = base_color * vertex_output.color;
+#endif
+#ifdef VERTEX_UVS_A
+        if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+            let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+#ifdef BINDLESS
+            base_color = base_color * tex_sample(base_color_texture, base_color_sampler, uv);
+#else
+            base_color = base_color * textureSample(base_color_texture, base_color_sampler, uv);
+#endif
+        }
+#endif
+#ifdef MAY_DISCARD
+        base_color = alpha_discard(material, base_color);
+#endif
+        var pbr_input: PbrInput;
+        pbr_input.material = material;
+        pbr_input.world_position = vertex_output.world_position;
+        pbr_input.frag_coord = vertex_output.position;
+        pbr_input.is_orthographic = view_bindings::view.clip_from_view[3].w == 1.0;
+        out.color = main_pass_post_lighting_processing(pbr_input, base_color);
+        return out;
+    }
+
+    var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+#ifdef MAY_DISCARD
+    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+#endif
+    var diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
 #ifdef VERTEX_UVS_A
     if uber_ext.env_extra.x > 0.5 {
         let p1 = uber_ext.env_params1;
@@ -156,12 +200,8 @@ fn fragment(
         cover = clamp((cover - 0.5) * p2.x + env_d.a, 0.0, 1.0);
         // The colour blends by `cover * p1.y`, in the game's sRGB terms.
         let colour_mix = clamp(cover * p1.y, 0.0, 1.0);
-        let base_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
         let env_srgb = swtor_linear_to_srgb(env_d.rgb);
-        pbr_input.material.base_color = vec4<f32>(
-            swtor_srgb_to_linear(mix(base_srgb, env_srgb, colour_mix)),
-            pbr_input.material.base_color.a,
-        );
+        diffuse_srgb = mix(diffuse_srgb, env_srgb, colour_mix);
         // The gloss exponent moves toward the blend's own (`p1.x`).
         let gloss_a = clamp((1.0 - pbr_input.material.perceptual_roughness) / 0.85, 0.0, 1.0);
         pbr_input.material.perceptual_roughness = 1.0 - 0.85 * mix(gloss_a, clamp(p1.x, 0.0, 1.0), cover);
@@ -181,11 +221,10 @@ fn fragment(
     }
 #endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = pbr_input.material.base_color;
+        out.color = vec4<f32>(swtor_srgb_to_linear(diffuse_srgb), pbr_input.material.base_color.a);
     } else {
         // The placed lamps, each through its own ramp, falloff and projected
         // map, as the characters take them.
-        let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
         let gloss = swtor_extract_gloss_srgb(pbr_input, diffuse_srgb);
         let view_z = dot(vec4<f32>(
             view_bindings::view.view_from_world[0].z,

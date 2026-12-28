@@ -5,10 +5,16 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
 }
 #ifdef BINDLESS
-#import bevy_pbr::mesh_bindings::mesh
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import viewer::swtor_tex::tex_sample
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
 #endif
 
 struct OpacityFadeUniform {
@@ -32,15 +38,28 @@ var<uniform> fade_material: OpacityFadeUniform;
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
-    let base_color = pbr_input.material.base_color;
 #ifdef BINDLESS
     let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let pbr_bound = material_indices[slot];
+    let material = material_array[pbr_bound.material];
     let fade_ext = fade_materials[fade_indices[slot].material];
 #else
     let fade_ext = fade_material;
+#endif
+    var base_color = material.base_color;
+#ifdef VERTEX_COLORS
+    base_color = base_color * vertex_output.color;
+#endif
+#ifdef VERTEX_UVS_A
+    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+#ifdef BINDLESS
+        base_color = base_color * tex_sample(pbr_bound.base_color_texture, pbr_bound.base_color_sampler, uv);
+#else
+        base_color = base_color * textureSample(base_color_texture, base_color_sampler, uv);
+#endif
+    }
 #endif
     let d = distance(view.world_position, vertex_output.world_position.xyz);
     let span = max(fade_ext.fade.y - fade_ext.fade.x, 0.0001);

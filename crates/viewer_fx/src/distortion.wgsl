@@ -5,9 +5,10 @@
 // shimmer and refractive tint modulation.
 
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{globals, view},
+    pbr_bindings::{material, base_color_texture, base_color_sampler},
+    pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
 }
 
 #ifdef DEPTH_PREPASS
@@ -36,11 +37,18 @@ var dist_map2_sampler: sampler;
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
-    @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     var out: FragmentOutput;
-    let base = pbr_input.material.base_color;
+    var base = material.base_color;
+#ifdef VERTEX_COLORS
+    base = base * vertex_output.color;
+#endif
+#ifdef VERTEX_UVS_A
+    if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        base = base * textureSample(base_color_texture, base_color_sampler, uv);
+    }
+#endif
     let t = globals.time;
     let scale = max(dist_ext.pan_xy_rot_z_scale_w.w, 0.01);
     let ang = dist_ext.pan_xy_rot_z_scale_w.z * t;
