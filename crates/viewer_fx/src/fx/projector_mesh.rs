@@ -5,13 +5,15 @@
 //! projector's material, and the material places the picture from the surface's
 //! position in the box. Here the triangles are cut out of the area once, when
 //! the projector starts. The mesh stays where the ground is, and only the box
-//! in the material turns, grows or moves.
+//! in the material turns, grows or moves. When the box leaves the surfaces that
+//! were cut, [`super::projector_follow`] cuts the ones under its new place.
 
 use std::collections::HashSet;
 
 use bevy::prelude::*;
 use fmt_swtor::fxspec::Curve;
 use viewer::collision::Collision;
+use viewer::state::Walk;
 use viewer::{area_to_bevy, bevy_to_area};
 
 /// The most triangles taken from the area's models for one projector.
@@ -30,6 +32,11 @@ const LIFT: f32 = 0.04;
 /// A surface that stands almost along the projector's axis takes no picture. It
 /// would be one line of texels smeared over the whole wall.
 const LEAST_FACING: f32 = 0.05;
+/// How far a box may stand outside its cut before the cut is made again, in
+/// metres. It only covers rounding, so that a box at rest is never cut twice.
+const REACH_SLACK: f32 = 0.01;
+/// The cosine of the largest turn, 8 degrees, that keeps an old cut in use.
+const SAME_DIRECTION: f32 = 0.99;
 
 /// How a projector's box moves after it starts, in the box's own frame.
 #[derive(Clone, Copy, Default)]
@@ -48,19 +55,20 @@ impl Motion<'_> {
             || self.full_rotation_deg.is_some()
     }
 
-    /// Where the box is when the projector starts.
-    pub fn start(&self, base: Transform, duration: f32) -> Transform {
+    /// Where the box is `age` seconds after the projector starts. `base` is
+    /// where the box would be without a motion of its own.
+    pub fn at(&self, base: Transform, age: f32, duration: f32) -> Transform {
         let mut at = base;
         if let Some(c) = self.position {
-            at.translation += base.rotation * Vec3::from_array(c.sample_at(0.0, duration));
+            at.translation += base.rotation * Vec3::from_array(c.sample_at(age, duration));
         }
         if let Some(c) = self.scale {
-            at.scale *= Vec3::from_array(c.sample_at(0.0, duration));
+            at.scale *= Vec3::from_array(c.sample_at(age, duration));
         }
         if let Some(c) = self.full_rotation_deg {
-            at.rotation *= super::attach::rot_deg_yxz(c.sample_at(0.0, duration));
+            at.rotation *= super::attach::rot_deg_yxz(c.sample_at(age, duration));
         } else if let Some(c) = self.rotation {
-            at.rotation *= Quat::from_rotation_z(c.sample_at(0.0, duration));
+            at.rotation *= Quat::from_rotation_z(c.sample_at(age, duration));
         }
         // An empty box has no inverse.
         at.scale = at.scale.abs().max(Vec3::splat(0.01));
@@ -135,6 +143,28 @@ impl Reach {
     pub fn from_every_side(self) -> Self {
         Reach { axis: None, ..self }
     }
+
+    /// The same reach with `spare` metres more on every side.
+    pub fn with_spare(self, spare: f32) -> Self {
+        Reach {
+            low: self.low - spare,
+            high: self.high + spare,
+            ..self
+        }
+    }
+
+    /// Whether surfaces cut to this reach also serve a box that needs `other`.
+    pub fn serves(&self, other: &Reach) -> bool {
+        // The projector's direction decides which side of a surface is painted.
+        let same_side = match (self.axis, other.axis) {
+            (None, _) => true,
+            (Some(was), Some(now)) => was.dot(now) > SAME_DIRECTION,
+            (Some(_), None) => false,
+        };
+        same_side
+            && self.low.cmple(other.low + REACH_SLACK).all()
+            && self.high.cmpge(other.high - REACH_SLACK).all()
+    }
 }
 
 /// Which of the area's surfaces a projector paints.
@@ -202,14 +232,23 @@ impl Cut {
     }
 }
 
-/// Cuts the area's surfaces to `reach`. The mesh's own zero is at `origin`, and
-/// it stands level in the world. `None` when no surface is in reach.
-pub(super) fn surface_mesh(
+/// The mesh for a box at `origin`: the area's surfaces, or a level square in a
+/// place that has none. `None` when there is nothing in reach.
+pub(super) fn cut_mesh(
     origin: Vec3,
     reach: Reach,
     surfaces: Surfaces,
-    area: &Collision,
+    walk: Option<&Walk>,
 ) -> Option<Mesh> {
+    match walk.filter(|w| !w.collision.is_empty()) {
+        Some(walk) => surface_mesh(origin, reach, surfaces, &walk.collision),
+        None => level_mesh(origin, reach),
+    }
+}
+
+/// Cuts the area's surfaces to `reach`. The mesh's own zero is at `origin`, and
+/// it stands level in the world. `None` when no surface is in reach.
+fn surface_mesh(origin: Vec3, reach: Reach, surfaces: Surfaces, area: &Collision) -> Option<Mesh> {
     let mut cut = Cut::new(origin);
     if surfaces.objects {
         add_objects(&mut cut, reach, surfaces.both_sides, area);
@@ -222,7 +261,7 @@ pub(super) fn surface_mesh(
 
 /// A level square under a projector in a place that has no surfaces to cut,
 /// such as the practice arena.
-pub(super) fn level_mesh(origin: Vec3, reach: Reach) -> Option<Mesh> {
+fn level_mesh(origin: Vec3, reach: Reach) -> Option<Mesh> {
     let mut cut = Cut::new(origin);
     let (low, high) = (reach.low, reach.high);
     let corners = [

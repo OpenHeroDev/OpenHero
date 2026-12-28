@@ -97,6 +97,7 @@ impl Plugin for FxPlugin {
                         accum_trails::sync_post_accum_blend,
                     )
                         .chain(),
+                    fx::follow_projector_boxes.after(fx::step_fx),
                     (fx::step_decal_shells, fx::step_projector_fresnel)
                         .chain()
                         .after(fx::step_fx),

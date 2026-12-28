@@ -40,10 +40,10 @@ use viewer_fx::fx::{
     FxDecalOverlay, FxDecalShell, FxId, FxInstance, FxLookStops, FxNode, FxParticleSystem,
     FxProjectorFresnel, FxScripts, FxSoundQueue, FxStops, FxTextureCache, HitPart,
     ProjectorDecalMaterial, SoftParticleMaterial, caster_action_finished, caster_action_playing,
-    caster_action_started, end_appearances, hue_table, materialize_pending_fx_spawns,
-    mirror_body_ids, push_body_notes, set_ability_scripts, spawn_fx, spawn_weapon_fx,
-    step_decal_shells, step_fx, step_fx_instances, step_particle_systems, step_projector_fresnel,
-    step_scripts, watch_activations,
+    caster_action_started, end_appearances, follow_projector_boxes, hue_table,
+    materialize_pending_fx_spawns, mirror_body_ids, push_body_notes, set_ability_scripts, spawn_fx,
+    spawn_weapon_fx, step_decal_shells, step_fx, step_fx_instances, step_particle_systems,
+    step_projector_fresnel, step_scripts, watch_activations,
 };
 use viewer_fx::fx_budget::FxRelevanceBudget;
 use viewer_fx::projectile_oracle::ProjectileOracle;
@@ -126,6 +126,7 @@ fn build_fx_app(install: Arc<Install>) -> App {
             step_fx_instances,
             step_fx,
             step_particle_systems,
+            follow_projector_boxes,
             step_decal_shells,
             step_projector_fresnel,
         )

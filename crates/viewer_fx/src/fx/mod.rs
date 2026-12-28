@@ -14,6 +14,7 @@ mod particle_sim;
 mod particle_trail;
 mod particles;
 mod place;
+mod projector_follow;
 mod projector_mesh;
 mod projectors_lights;
 mod registry;
@@ -44,6 +45,7 @@ pub use materials::{
 };
 pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};
+pub use projector_follow::{FxProjectorBox, follow_projector_boxes};
 pub use registry::{
     AbilityProjectileMeta, ActiveShake, AttenuatedSoundEvent, FxAreaWind, FxCameraShake, FxCue,
     FxCues, FxLookStops, FxSoundQueue, FxStops, HitPart, ability_launches_projectile,

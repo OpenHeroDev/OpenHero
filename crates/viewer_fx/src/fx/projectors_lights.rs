@@ -1,65 +1,14 @@
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use fmt_swtor::fxspec::Curve;
 use swtor_combat_data::fx::{ResolvedLight, ResolvedProjector};
 use viewer::state::{SharedInstall, Walk};
 
-use super::projector_mesh::{Motion, Reach, Surfaces, level_mesh, surface_mesh};
+use super::projector_follow::{BoxSetup, FxProjectorBox};
+use super::projector_mesh::{Motion, Reach, Surfaces, cut_mesh};
 use super::*;
 use viewer_bodies::SkinnedBody;
-
-/// Drives a projector's box after it starts. It draws nothing: the material
-/// reads the entity's place, and the entity ends with the projector.
-fn box_driver(
-    p: &ResolvedProjector,
-    base: Transform,
-    motion: Motion,
-) -> (Transform, GlobalTransform, Visibility, FxNode, FxTimedMesh) {
-    let start = motion.start(base, p.duration);
-    let driver = FxTimedMesh {
-        age: 0.0,
-        delay: 0.0,
-        duration: p.duration,
-        base_pos: base.translation,
-        base_scale: base.scale,
-        animated_position: motion.position.cloned(),
-        animated_scale: motion.scale.cloned(),
-        animated_rotation: motion.rotation.cloned(),
-        animated_full_rotation_deg: motion.full_rotation_deg.cloned(),
-        base_rot: base.rotation,
-        fade_in: None,
-        fade_out: None,
-        fade_out_secs: p
-            .fade_out
-            .as_ref()
-            .and_then(|c| c.cycle_duration)
-            .unwrap_or(0.2),
-        fade_out_on_fx_stop: false,
-        how_to_stop: p.how_to_stop.clone(),
-        stopping: false,
-        stop_age: 0.0,
-        color: None,
-        tint: [1.0; 4],
-        u_scroll: 0.0,
-        v_scroll: 0.0,
-        u_tile: 1.0,
-        v_tile: 1.0,
-        is_opaque: true,
-        additive: false,
-        material: None,
-        anim_vfx_material: None,
-        anim_uv_material: None,
-        anim_flipbook_material: None,
-        decal_material: None,
-    };
-    (
-        start,
-        GlobalTransform::from(start),
-        Visibility::Inherited,
-        FxNode,
-        driver,
-    )
-}
 
 /// The feather's shape in the decal shader: 2 is a box and 3 is a cylinder.
 /// Adding [`PLACED_BY_BOX`] places the picture from the surface's position in
@@ -471,6 +420,14 @@ pub(super) fn spawn_projector_node(
             .as_ref()
             .or(motion.full_rotation_deg),
     });
+    // A cylinder paints the surfaces around its axis.
+    let every_side = p.projection_shape.eq_ignore_ascii_case("CYLINDER");
+    let surfaces = Surfaces {
+        terrain: p.project_on_heightmaps,
+        objects: p.project_on_objects,
+        both_sides: p.project_two_sided,
+    };
+    let mut covered = None;
     let shown_mesh = if is_attached_volume {
         volume.clone()
     } else {
@@ -478,29 +435,50 @@ pub(super) fn spawn_projector_node(
         if let Some(motion1) = motion1 {
             reach = reach.with(Reach::new(base_box, motion1));
         }
-        // A cylinder paints the surfaces around its axis.
-        if p.projection_shape.eq_ignore_ascii_case("CYLINDER") {
+        if every_side {
             reach = reach.from_every_side();
         }
-        let surfaces = Surfaces {
-            terrain: p.project_on_heightmaps,
-            objects: p.project_on_objects,
-            both_sides: p.project_two_sided,
-        };
-        let cut = match walk.filter(|w| !w.collision.is_empty()) {
-            Some(walk) => surface_mesh(base_pos, reach, surfaces, &walk.collision),
-            None => level_mesh(base_pos, reach),
-        };
-        // With no surface in reach the projector has nothing to paint.
-        let Some(cut) = cut else {
-            return;
-        };
-        meshes.add(cut)
+        covered = Some(reach);
+        match cut_mesh(base_pos, reach, surfaces, walk) {
+            Some(cut) => meshes.add(cut),
+            // An attached projector can be carried to a surface later, such as
+            // one on a character who starts it in the middle of a jump.
+            None if placed.attached && (surfaces.terrain || surfaces.objects) => Handle::default(),
+            // With no surface in reach the projector has nothing to paint.
+            None => return,
+        }
     };
+    // The box of a picture on the area's surfaces goes where the projector's
+    // node goes, and the surfaces under it are cut again when it leaves them.
+    // A node that nothing moves keeps its box and its surfaces.
+    let nothing_yet = shown_mesh == Handle::default();
+    let node_box =
+        |motion: Motion, material: &Handle<ProjectorDecalMaterial>, layers: RenderLayers| {
+            covered.map(|covered| {
+                let shown_on = if nothing_yet {
+                    RenderLayers::none()
+                } else {
+                    layers.clone()
+                };
+                let node_box = FxProjectorBox::new(BoxSetup {
+                    node: placed.entity,
+                    node_at: placed.world,
+                    half: base_box.scale,
+                    motion,
+                    duration: p.duration,
+                    surfaces,
+                    every_side,
+                    covered,
+                    layers,
+                    material: material.clone(),
+                });
+                (node_box, shown_on)
+            })
+        };
     let world_to_proj = if is_attached_volume {
         base_box
     } else {
-        motion.start(base_box, p.duration)
+        motion.at(base_box, 0.0, p.duration)
     }
     .to_matrix()
     .inverse();
@@ -612,17 +590,12 @@ pub(super) fn spawn_projector_node(
         base_pos
     };
     let spawn_tf = Transform::from_translation(tm_base_pos).with_scale(mesh_scale);
-    // The surfaces stay where they are, and a second entity moves the box.
+    // The surfaces stay where they are, and `FxProjectorBox` moves the box.
     let on_mesh = if is_attached_volume {
         motion
     } else {
         Motion::default()
     };
-    let driver = (!is_attached_volume && motion.moves()).then(|| {
-        let driver = commands.spawn(box_driver(p, base_box, motion)).id();
-        inst.owned.push(driver);
-        driver
-    });
     let mut surface_layers = vec![0usize];
     if p.project_on_water {
         surface_layers.push(3);
@@ -630,6 +603,7 @@ pub(super) fn spawn_projector_node(
     if p.project_on_speed_tree {
         surface_layers.push(4);
     }
+    let surface_layers = RenderLayers::from_layers(&surface_layers);
     let ent = commands
         .spawn((
             Mesh3d(shown_mesh.clone()),
@@ -638,7 +612,7 @@ pub(super) fn spawn_projector_node(
             Visibility::Visible,
             NotShadowCaster,
             FxNode,
-            bevy::camera::visibility::RenderLayers::from_layers(&surface_layers),
+            surface_layers.clone(),
             ProjectorSurfaceMask {
                 speed_tree: p.project_on_speed_tree,
                 water: p.project_on_water,
@@ -685,6 +659,9 @@ pub(super) fn spawn_projector_node(
         try_add_child(commands, parent, ent);
     }
     inst.owned.push(ent);
+    if let Some(node_box) = node_box(motion, &mat, surface_layers) {
+        commands.entity(ent).insert(node_box);
+    }
     commands.entity(ent).insert(FxProjectorFresnel {
         age: 0.0,
         duration: p.duration,
@@ -707,10 +684,7 @@ pub(super) fn spawn_projector_node(
             .map(|l| l.falloff_angle_stop.clone())
             .unwrap_or_else(|| Curve::constant(180.0)),
         color1: p.layer1.as_ref().map(|l| l.color.clone()),
-        world_matrix: is_attached_volume
-            .then_some(ent)
-            .or(driver)
-            .map(|e| (e, Vec3::ONE)),
+        world_matrix: is_attached_volume.then_some((ent, Vec3::ONE)),
         material: mat.clone(),
     });
     if let Some(l1) = &p.layer1
@@ -814,15 +788,11 @@ pub(super) fn spawn_projector_node(
         } else {
             Motion::default()
         };
-        let driver1 = (!is_attached_volume && motion1.moves()).then(|| {
-            let driver = commands.spawn(box_driver(p, base_box, motion1)).id();
-            inst.owned.push(driver);
-            driver
-        });
-        if driver1.is_some()
+        if !is_attached_volume
+            && motion1.moves()
             && let Some(mut m) = decal_materials.get_mut(&mat1)
         {
-            m.extension.world_to_proj = motion1.start(base_box, p.duration).to_matrix().inverse();
+            m.extension.world_to_proj = motion1.at(base_box, 0.0, p.duration).to_matrix().inverse();
         }
         let ent1 = commands
             .spawn((
@@ -870,6 +840,9 @@ pub(super) fn spawn_projector_node(
                 },
             ))
             .id();
+        if let Some(node_box) = node_box(motion1, &mat1, RenderLayers::layer(0)) {
+            commands.entity(ent1).insert(node_box);
+        }
         commands.entity(ent1).insert(FxProjectorFresnel {
             age: 0.0,
             duration: p.duration,
@@ -884,10 +857,7 @@ pub(super) fn spawn_projector_node(
             angle_start1: Curve::constant(180.0),
             angle_stop1: Curve::constant(180.0),
             color1: None,
-            world_matrix: is_attached_volume
-                .then_some(ent1)
-                .or(driver1)
-                .map(|e| (e, Vec3::ONE)),
+            world_matrix: is_attached_volume.then_some((ent1, Vec3::ONE)),
             material: mat1,
         });
         if let Some(parent) = attached_parent {

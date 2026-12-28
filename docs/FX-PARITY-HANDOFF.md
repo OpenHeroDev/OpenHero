@@ -235,6 +235,7 @@ The remaining FX-parity and G1 cleanup items were completed on `main` without cr
 - L7 is done. An effect the graph builds starts its own sounds, and only a sound dummy (`audio_…`) keeps its event with the caller.
 - S1 to S8 are replaced by the live appearance script runner (`FX-SCRIPT-RUNNER-PLAN.md`).
 - `FxTimedMesh` (`spawn_nodes.rs`, `projectors_lights.rs`, and `step.rs`) still drives `_fxModelList` nodes and ground or attached-volume projectors for transform, fade, and material animation.
+- A ground projector follows its node. `projector_follow.rs` moves the box in the material with the node, and it cuts the area's surfaces again when the box leaves the ones it has. Moving platforms are still not painted, because the surface cut leaves them out.
 - Ground projectors still build an 8x8 terrain-draped mesh (`build_terrain_projector_mesh`), and attached non-`ModelsInFxOnly` CUBE volume projectors still draw an inward box mesh (`volume`), because OpenHero does not yet run full screen-space deferred decal projection against arbitrary scene geometry.
 - Ground or attached-volume projectors with animated transforms on `_layer1` still spawn a second mesh entity (`ent1`) rather than compositing two animated projector transforms in one pass.
 - `fx_light_lumens` (`fx_eval.rs`) still scales FX light intensity by `Lighting::lamp_lumens` and `OPENHERO_LAMP_LIGHT` pending in-game brightness confirmation.
