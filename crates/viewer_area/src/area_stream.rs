@@ -6348,10 +6348,7 @@ pub fn has_pending_prop_materials(
     let has_tasks = area.as_deref().is_some_and(|a| !a.decoding.is_empty());
     let has_mip_work = mip_stream
         .as_deref()
-        .is_some_and(|m| m.entries.values().any(|e| e.in_flight.is_some()))
-        || vram_tracker
-            .as_deref()
-            .is_some_and(|t| t.over_budget());
+        .is_some_and(|m| m.has_pending_work(vram_tracker.as_deref()));
     has_queued || has_tasks || has_mip_work
 }
 
@@ -6745,6 +6742,7 @@ pub fn occlude(
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
     mut prop_lods: Query<(&AreaProp, &mut PropLod, &mut Mesh3d)>,
+    mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
     mut cache: Local<PropOcclusionCache>,
 ) {
     let _slow = SlowSystem::new("occlude");
@@ -7135,6 +7133,11 @@ pub fn occlude(
                     away += 1;
                 } else {
                     in_view += 1;
+                    if let Some(ms) = mip_stream.as_deref_mut()
+                        && let Some(&img_id) = ms.entity_images.get(&entity)
+                    {
+                        ms.touch_distance(img_id, prop_dist_sq);
+                    }
                     if cache.has_reveal[idx] {
                         cache.to_reveal.push((entity, idx, prop_dist_sq));
                     }
@@ -7254,6 +7257,61 @@ pub fn occlude(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn register_prop_mip_stream(
+    entity: Entity,
+    mat_name: &str,
+    mat_handle: &Handle<StandardMaterial>,
+    install: &std::sync::Arc<tor_vfs::Install>,
+    materials: &Assets<StandardMaterial>,
+    images: &Assets<Image>,
+    mip_stream: Option<&mut crate::uploads::MipStreamState>,
+    vram_tracker: Option<&mut crate::uploads::TextureVramTracker>,
+) {
+    let (Some(ms), Some(tracker)) = (mip_stream, vram_tracker) else {
+        return;
+    };
+    let Some(base_tex) = materials
+        .get(mat_handle)
+        .and_then(|m| m.base_color_texture.as_ref())
+    else {
+        return;
+    };
+    ms.entity_images.insert(entity, base_tex.id());
+    if ms.entries.contains_key(&base_tex.id()) {
+        return;
+    }
+    let Some(dds_path) = ms.mat_diffuse_paths.get(mat_name).cloned() else {
+        return;
+    };
+    let Some(img) = images.get(base_tex) else {
+        return;
+    };
+    let Some(Ok(bytes)) = install.read(&dds_path) else {
+        return;
+    };
+    if !fmt_swtor::dds::has_higher_mips(
+        &bytes,
+        fmt_swtor::dds::BASE_MIP_MAX_SIDE,
+        Some(fmt_swtor::dds::MAX_SIDE),
+    ) {
+        return;
+    }
+    let Ok(tail_gpu) = fmt_swtor::dds::mip_tail(&bytes, fmt_swtor::dds::BASE_MIP_MAX_SIDE) else {
+        return;
+    };
+    let mut tail_img = viewer::dds::compressed_image(&tail_gpu, false);
+    tail_img.sampler = img.sampler.clone();
+    ms.register(
+        base_tex.id(),
+        dds_path,
+        false,
+        Some(fmt_swtor::dds::MAX_SIDE),
+        tail_img,
+        tracker,
+    );
+}
+
 /// Applies queued prop materials, finishes background material/image decode
 /// tasks, and flushes occlusion/material status logs. Guarded by
 /// [`has_pending_prop_materials`] so steady-state frames never lock
@@ -7294,6 +7352,16 @@ pub fn drain_pending_prop_materials(
             }
             let step_started = std::time::Instant::now();
             if let Some(mat) = library.named(install, name, &mut materials, &mut images) {
+                register_prop_mip_stream(
+                    *entity,
+                    name,
+                    &mat,
+                    install,
+                    &materials,
+                    &images,
+                    mip_stream.as_deref_mut(),
+                    vram_tracker.as_deref_mut(),
+                );
                 commands.entity(*entity).try_insert(MeshMaterial3d(mat));
             }
             decoding += step_started.elapsed();
@@ -7308,6 +7376,15 @@ pub fn drain_pending_prop_materials(
         for (name, task) in decoding_tasks.iter_mut() {
             let step_started = std::time::Instant::now();
             if let Some(made) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
+                if let Some(ms) = mip_stream.as_deref_mut() {
+                    for resolved in made.library.resolved_materials() {
+                        if let Some(diff_path) = resolved.diffuse_path.as_ref() {
+                            ms.mat_diffuse_paths
+                                .insert(name.clone(), diff_path.clone());
+                            break;
+                        }
+                    }
+                }
                 let before = library.textures_read();
                 library.absorb_with_images(vec![made.library], made.images);
                 decoded_maps += library.textures_read() - before;
@@ -7335,6 +7412,16 @@ pub fn drain_pending_prop_materials(
             let before = library.textures_read();
             let look = std::time::Instant::now();
             if let Some(material) = library.named(install, name, &mut materials, &mut images) {
+                register_prop_mip_stream(
+                    *entity,
+                    name,
+                    &material,
+                    install,
+                    &materials,
+                    &images,
+                    mip_stream.as_deref_mut(),
+                    vram_tracker.as_deref_mut(),
+                );
                 commands
                     .entity(*entity)
                     .try_remove::<viewer::uber::PendingReveal>()

@@ -346,6 +346,8 @@ pub struct MipStreamEntry {
 #[derive(Resource, Default)]
 pub struct MipStreamState {
     pub entries: std::collections::HashMap<AssetId<Image>, MipStreamEntry>,
+    pub entity_images: std::collections::HashMap<Entity, AssetId<Image>>,
+    pub mat_diffuse_paths: std::collections::HashMap<String, String>,
     pub frame: u64,
 }
 
@@ -397,8 +399,23 @@ impl MipStreamState {
     /// VRAM counters.
     pub fn clear(&mut self, tracker: &mut TextureVramTracker) {
         self.entries.clear();
+        self.entity_images.clear();
+        self.mat_diffuse_paths.clear();
         tracker.base_texture_mem = 0;
         tracker.loaded_texture_mem = 0;
+    }
+
+    /// Returns `true` when any promotion task is in flight, any nearby entry is
+    /// eligible to promote, or `tracker` is over its soft VRAM budget.
+    pub fn has_pending_work(&self, tracker: Option<&TextureVramTracker>) -> bool {
+        if tracker.is_some_and(TextureVramTracker::over_budget) {
+            return true;
+        }
+        let promote_sq = PROMOTE_DIST_M * PROMOTE_DIST_M;
+        self.entries.values().any(|e| {
+            e.in_flight.is_some()
+                || (!e.promoted && e.min_dist_sq <= promote_sq)
+        })
     }
 
     /// Polls finished promotion tasks within `byte_budget`, demotes distant/LRU
