@@ -8740,7 +8740,10 @@ pub fn stream_area_npcs(
         prepared.remove(&key);
         staged_assets.remove(&key);
     }
-    if dressed_any && look_library.holds_decoded() {
+    // The loading screen's worker decoded the textures of every arrival NPC
+    // together. Freeing them after the first one would make this thread
+    // decode the rest again, at 100 to 350 ms a head.
+    if dressed_any && arrival.is_empty() && look_library.holds_decoded() {
         let bytes = look_library.release_decoded();
         bevy::log::debug!(
             "perf: released {:.0} MB of NPC look textures from system memory after dressing NPC",
