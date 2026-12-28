@@ -90,15 +90,20 @@ pub const MAX_LOCAL_LIGHTS: usize = 1024;
 
 /// Rows of the light list's image:
 /// - rows `0..9`: 9 `Vec4` fields per light (`x = 0..1023`)
-/// - row `9`: `(0, 9) = (count, grid_origin_x, grid_origin_z, inv_cell_size)`
-/// - rows `10..18`: 32x32 XZ spatial light grid (`x = cz * 32 + cx`), up to 62 light indices per cell
-///   packed two 11-bit indices per `f32` (`a | (b << 11)`).
-pub const LIGHT_GRID_DIM: usize = 32;
+/// - row `9`:
+///   - `(0, 9) = (count, grid_origin_x, grid_origin_z, inv_xz_cell_size)`
+///   - `(1, 9) = (grid_origin_y, inv_y_cell_size, inv_y_band_size, 0.0)`
+///   - `(2..258, 9)` = 24-bit vertical Y-band bitmasks per light (`4` lights per texel)
+/// - rows `10..18`: `16x16x4` 3D spatial light grid (`x = (cy * 16 + cz) * 16 + cx`),
+///   up to 62 light indices per cell packed two 11-bit indices per `f32` (`a | (b << 11)`).
+pub const LIGHT_GRID_XZ_DIM: usize = 16;
+pub const LIGHT_GRID_Y_DIM: usize = 4;
+pub const LIGHT_GRID_CELLS: usize = LIGHT_GRID_XZ_DIM * LIGHT_GRID_XZ_DIM * LIGHT_GRID_Y_DIM;
+pub const LIGHT_Y_BANDS: usize = 24;
 pub const LIGHT_GRID_FIRST_ROW: usize = 10;
 pub const LIGHT_GRID_ROWS: usize = 8;
 pub const LIGHT_GRID_MAX_PER_CELL: usize = 62;
 const LIGHT_TEXEL_ROWS: usize = LIGHT_GRID_FIRST_ROW + LIGHT_GRID_ROWS;
-const LIGHT_GRID_OVERFLOW: f32 = 65535.0;
 
 #[inline]
 fn write_vec4_bytes(bytes: &mut [u8], texel_idx: usize, v: Vec4) {
@@ -155,27 +160,51 @@ pub struct SpatialGridScratch {
     cell_lists: Vec<u16>,
 }
 
+#[inline]
+fn cell_light_priority(light: &GpuSwtorLocalLight, reach: f32, cell_center: Vec3) -> f32 {
+    let d = light.pos_range.truncate() - cell_center;
+    let dist_sq = d.length_squared();
+    let r_sq = (reach * reach).max(0.01);
+    let att = 1.0 / (1.0 + dist_sq / r_sq);
+    let brightness = light
+        .color_intensity
+        .x
+        .max(light.color_intensity.y)
+        .max(light.color_intensity.z)
+        .max(light.color_intensity.w)
+        .max(0.001);
+    let shadow_boost = if (light.meta.y & SWTOR_LIGHT_FLAG_CASTS_SHADOWS) != 0 {
+        4.0
+    } else {
+        1.0
+    };
+    brightness * att * shadow_boost
+}
+
 fn write_spatial_grid(
     lights: &[GpuSwtorLocalLight],
     bytes: &mut [u8],
     scratch: &mut SpatialGridScratch,
 ) {
     let count = lights.len().min(MAX_LOCAL_LIGHTS);
-    let cell_total = LIGHT_GRID_DIM * LIGHT_GRID_DIM;
+    let cell_total = LIGHT_GRID_CELLS;
+    let band_texels_total = MAX_LOCAL_LIGHTS.div_ceil(4);
     if count == 0 {
         write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS, Vec4::ZERO);
-        for cell in 0..cell_total {
-            write_vec4_bytes(
-                bytes,
-                LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell,
-                Vec4::ZERO,
-            );
+        write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS + 1, Vec4::ZERO);
+        for tx in 0..band_texels_total {
+            write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS + 2 + tx, Vec4::ZERO);
         }
+        let grid_start = LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS * 16;
+        let grid_end = LIGHT_TEXEL_ROWS * MAX_LOCAL_LIGHTS * 16;
+        bytes[grid_start..grid_end].fill(0);
         return;
     }
 
     let mut min_x = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
     let mut min_z = f32::INFINITY;
     let mut max_z = f32::NEG_INFINITY;
     let mut reaches = [0.0f32; MAX_LOCAL_LIGHTS];
@@ -183,28 +212,74 @@ fn write_spatial_grid(
         let r = (l.extents_rear.truncate().length() * 2.0).max(l.pos_range.w);
         reaches[i] = r;
         let px = l.pos_range.x;
+        let py = l.pos_range.y;
         let pz = l.pos_range.z;
         min_x = min_x.min(px - r);
         max_x = max_x.max(px + r);
+        min_y = min_y.min(py - r);
+        max_y = max_y.max(py + r);
         min_z = min_z.min(pz - r);
         max_z = max_z.max(pz + r);
     }
     min_x -= 0.5;
+    min_y -= 0.5;
     min_z -= 0.5;
     max_x += 0.5;
+    max_y += 0.5;
     max_z += 0.5;
 
-    let span = (max_x - min_x).max(max_z - min_z).max(1.0);
-    let cell_size = (span / LIGHT_GRID_DIM as f32).max(2.0);
-    let inv_cell_size = 1.0 / cell_size;
+    let span_xz = (max_x - min_x).max(max_z - min_z).max(1.0);
+    let xz_cell_size = (span_xz / LIGHT_GRID_XZ_DIM as f32).max(2.0);
+    let inv_xz_cell_size = 1.0 / xz_cell_size;
+
+    let span_y = (max_y - min_y).max(1.0);
+    let y_cell_size = (span_y / LIGHT_GRID_Y_DIM as f32).max(2.0);
+    let inv_y_cell_size = 1.0 / y_cell_size;
+    let y_band_size = (span_y / LIGHT_Y_BANDS as f32).max(1.0);
+    let inv_y_band_size = 1.0 / y_band_size;
 
     write_vec4_bytes(
         bytes,
         9 * MAX_LOCAL_LIGHTS,
-        Vec4::new(count as f32, min_x, min_z, inv_cell_size),
+        Vec4::new(count as f32, min_x, min_z, inv_xz_cell_size),
+    );
+    write_vec4_bytes(
+        bytes,
+        9 * MAX_LOCAL_LIGHTS + 1,
+        Vec4::new(min_y, inv_y_cell_size, inv_y_band_size, 0.0),
     );
 
-    let mut cell_counts = [0u16; LIGHT_GRID_DIM * LIGHT_GRID_DIM];
+    // Pack 24-bit Y-band bitmasks (4 lights per texel) into row 9 starting at x = 2.
+    let mut band_texel = [0.0f32; 4];
+    for (li, l) in lights.iter().take(count).enumerate() {
+        let r = reaches[li];
+        let by0 = (((l.pos_range.y - r - min_y) * inv_y_band_size).floor() as i32)
+            .clamp(0, LIGHT_Y_BANDS as i32 - 1) as u32;
+        let by1 = (((l.pos_range.y + r - min_y) * inv_y_band_size).floor() as i32)
+            .clamp(0, LIGHT_Y_BANDS as i32 - 1) as u32;
+        let span_bits = by1 - by0 + 1;
+        let mask: u32 = if span_bits >= LIGHT_Y_BANDS as u32 {
+            (1u32 << LIGHT_Y_BANDS) - 1
+        } else {
+            ((1u32 << span_bits) - 1) << by0
+        };
+        let lane = li & 3;
+        band_texel[lane] = mask as f32;
+        if lane == 3 || li + 1 == count {
+            write_vec4_bytes(
+                bytes,
+                9 * MAX_LOCAL_LIGHTS + 2 + (li >> 2),
+                Vec4::from_array(band_texel),
+            );
+            band_texel = [0.0; 4];
+        }
+    }
+    let used_band_texels = count.div_ceil(4);
+    for tx in used_band_texels..band_texels_total {
+        write_vec4_bytes(bytes, 9 * MAX_LOCAL_LIGHTS + 2 + tx, Vec4::ZERO);
+    }
+
+    let mut cell_counts = [0u16; LIGHT_GRID_CELLS];
     let needed = cell_total * LIGHT_GRID_MAX_PER_CELL;
     if scratch.cell_lists.len() < needed {
         scratch.cell_lists.resize(needed, 0);
@@ -213,25 +288,54 @@ fn write_spatial_grid(
 
     for (li, l) in lights.iter().take(count).enumerate() {
         let r = reaches[li];
-        let x0 = (((l.pos_range.x - r - min_x) * inv_cell_size).floor() as i32)
-            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
-        let x1 = (((l.pos_range.x + r - min_x) * inv_cell_size).floor() as i32)
-            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
-        let z0 = (((l.pos_range.z - r - min_z) * inv_cell_size).floor() as i32)
-            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
-        let z1 = (((l.pos_range.z + r - min_z) * inv_cell_size).floor() as i32)
-            .clamp(0, LIGHT_GRID_DIM as i32 - 1) as usize;
+        let x0 = (((l.pos_range.x - r - min_x) * inv_xz_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
+        let x1 = (((l.pos_range.x + r - min_x) * inv_xz_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
+        let y0 = (((l.pos_range.y - r - min_y) * inv_y_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_Y_DIM as i32 - 1) as usize;
+        let y1 = (((l.pos_range.y + r - min_y) * inv_y_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_Y_DIM as i32 - 1) as usize;
+        let z0 = (((l.pos_range.z - r - min_z) * inv_xz_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
+        let z1 = (((l.pos_range.z + r - min_z) * inv_xz_cell_size).floor() as i32)
+            .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
         let li_u16 = li as u16;
-        for cz in z0..=z1 {
-            let row_base = cz * LIGHT_GRID_DIM;
-            for cx in x0..=x1 {
-                let cell = row_base + cx;
-                let c = cell_counts[cell] as usize;
-                if c < LIGHT_GRID_MAX_PER_CELL {
-                    cell_lists[cell * LIGHT_GRID_MAX_PER_CELL + c] = li_u16;
-                    cell_counts[cell] = (c + 1) as u16;
-                } else {
-                    cell_counts[cell] = u16::MAX;
+        for cy in y0..=y1 {
+            let y_base = cy * LIGHT_GRID_XZ_DIM * LIGHT_GRID_XZ_DIM;
+            let ccy = min_y + (cy as f32 + 0.5) * y_cell_size;
+            for cz in z0..=z1 {
+                let row_base = y_base + cz * LIGHT_GRID_XZ_DIM;
+                let ccz = min_z + (cz as f32 + 0.5) * xz_cell_size;
+                for cx in x0..=x1 {
+                    let cell = row_base + cx;
+                    let c = cell_counts[cell] as usize;
+                    let list_base = cell * LIGHT_GRID_MAX_PER_CELL;
+                    if c < LIGHT_GRID_MAX_PER_CELL {
+                        cell_lists[list_base + c] = li_u16;
+                        cell_counts[cell] = (c + 1) as u16;
+                    } else {
+                        let ccx = min_x + (cx as f32 + 0.5) * xz_cell_size;
+                        let center = Vec3::new(ccx, ccy, ccz);
+                        let new_score = cell_light_priority(l, r, center);
+                        let mut worst_idx = 0usize;
+                        let mut worst_score = f32::INFINITY;
+                        for k in 0..LIGHT_GRID_MAX_PER_CELL {
+                            let existing_li = cell_lists[list_base + k] as usize;
+                            let s = cell_light_priority(
+                                &lights[existing_li],
+                                reaches[existing_li],
+                                center,
+                            );
+                            if s < worst_score {
+                                worst_score = s;
+                                worst_idx = k;
+                            }
+                        }
+                        if new_score > worst_score {
+                            cell_lists[list_base + worst_idx] = li_u16;
+                        }
+                    }
                 }
             }
         }
@@ -249,16 +353,7 @@ fn write_spatial_grid(
     }
 
     for cell in 0..cell_total {
-        let raw_c = cell_counts[cell];
-        if raw_c == u16::MAX {
-            write_vec4_bytes(
-                bytes,
-                LIGHT_GRID_FIRST_ROW * MAX_LOCAL_LIGHTS + cell,
-                Vec4::new(LIGHT_GRID_OVERFLOW, 0.0, 0.0, 0.0),
-            );
-            continue;
-        }
-        let len = raw_c as usize;
+        let len = cell_counts[cell] as usize;
         let list = &cell_lists[cell * LIGHT_GRID_MAX_PER_CELL..][..LIGHT_GRID_MAX_PER_CELL];
         write_vec4_bytes(
             bytes,
@@ -270,21 +365,30 @@ fn write_spatial_grid(
                 pack_pair(list, len, 4),
             ),
         );
-        if len > 6 {
-            let extra_rows = (len - 6).div_ceil(8).min(LIGHT_GRID_ROWS - 1);
-            for r in 0..extra_rows {
-                let base = 6 + r * 8;
-                write_vec4_bytes(
-                    bytes,
-                    (LIGHT_GRID_FIRST_ROW + 1 + r) * MAX_LOCAL_LIGHTS + cell,
-                    Vec4::new(
-                        pack_pair(list, len, base),
-                        pack_pair(list, len, base + 2),
-                        pack_pair(list, len, base + 4),
-                        pack_pair(list, len, base + 6),
-                    ),
-                );
-            }
+        let extra_rows = if len > 6 {
+            (len - 6).div_ceil(8).min(LIGHT_GRID_ROWS - 1)
+        } else {
+            0
+        };
+        for r in 0..extra_rows {
+            let base = 6 + r * 8;
+            write_vec4_bytes(
+                bytes,
+                (LIGHT_GRID_FIRST_ROW + 1 + r) * MAX_LOCAL_LIGHTS + cell,
+                Vec4::new(
+                    pack_pair(list, len, base),
+                    pack_pair(list, len, base + 2),
+                    pack_pair(list, len, base + 4),
+                    pack_pair(list, len, base + 6),
+                ),
+            );
+        }
+        for r in extra_rows..(LIGHT_GRID_ROWS - 1) {
+            write_vec4_bytes(
+                bytes,
+                (LIGHT_GRID_FIRST_ROW + 1 + r) * MAX_LOCAL_LIGHTS + cell,
+                Vec4::ZERO,
+            );
         }
     }
 }
@@ -884,6 +988,145 @@ mod tests {
             assert_eq!(reuse_buf, fresh_buf, "mismatch for light count {count}");
             prev_count = count;
         }
-        assert!(scratch.cell_lists.capacity() >= LIGHT_GRID_DIM * LIGHT_GRID_DIM * LIGHT_GRID_MAX_PER_CELL);
+        assert!(scratch.cell_lists.capacity() >= LIGHT_GRID_CELLS * LIGHT_GRID_MAX_PER_CELL);
+    }
+
+    #[test]
+    fn spatial_grid_caps_dense_cells_by_priority_without_overflow() {
+        let mut lights = Vec::new();
+        for i in 0..80 {
+            let brightness = if i < 18 { 0.1 } else { 2.0 + (i as f32) * 0.05 };
+            lights.push(GpuSwtorLocalLight {
+                pos_range: Vec4::new(0.0, 0.0, 0.0, 6.0),
+                color_intensity: Vec4::splat(brightness),
+                extents_rear: Vec4::new(3.0, 3.0, 3.0, 1.0),
+                meta: UVec4::new(
+                    SWTOR_LIGHT_TYPE_OMNI,
+                    SWTOR_LIGHT_FLAG_DO_CHARACTERS,
+                    4,
+                    u32::MAX,
+                ),
+                ..default()
+            });
+        }
+
+        let mut bytes = Vec::new();
+        GpuSwtorLocalLights::write_into_bytes(&lights, 0, &mut bytes);
+
+        let read_vec4 = |x: usize, y: usize| -> Vec4 {
+            let off = (y * MAX_LOCAL_LIGHTS + x) * 16;
+            Vec4::new(
+                f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()),
+                f32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()),
+                f32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap()),
+                f32::from_le_bytes(bytes[off + 12..off + 16].try_into().unwrap()),
+            )
+        };
+
+        for cell in 0..LIGHT_GRID_CELLS {
+            let count_f = read_vec4(cell, LIGHT_GRID_FIRST_ROW).x;
+            assert!(
+                count_f <= LIGHT_GRID_MAX_PER_CELL as f32,
+                "cell {cell} overflowed with {count_f}"
+            );
+        }
+
+        let header = read_vec4(0, 9);
+        let y_header = read_vec4(1, 9);
+        let cx = ((0.0 - header.y) * header.w).floor() as usize;
+        let cz = ((0.0 - header.z) * header.w).floor() as usize;
+        let cy = ((0.0 - y_header.x) * y_header.y).floor() as usize;
+        let center_cell = (cy * LIGHT_GRID_XZ_DIM + cz) * LIGHT_GRID_XZ_DIM + cx;
+        let row0 = read_vec4(center_cell, LIGHT_GRID_FIRST_ROW);
+        assert_eq!(row0.x as usize, LIGHT_GRID_MAX_PER_CELL);
+
+        let mut kept = Vec::with_capacity(LIGHT_GRID_MAX_PER_CELL);
+        for slot in 0..LIGHT_GRID_MAX_PER_CELL {
+            let pair_f = if slot < 6 {
+                [row0.y, row0.z, row0.w][slot >> 1]
+            } else {
+                let rem = slot - 6;
+                let r = read_vec4(center_cell, LIGHT_GRID_FIRST_ROW + 1 + (rem >> 3));
+                [r.x, r.y, r.z, r.w][(rem >> 1) & 3]
+            };
+            let packed = pair_f as u32;
+            let idx = if (slot & 1) == 0 {
+                packed & 2047
+            } else {
+                (packed >> 11) & 2047
+            };
+            kept.push(idx);
+        }
+        assert!(
+            kept.iter().all(|&idx| idx >= 18),
+            "dimmest lights should have been evicted: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn spatial_grid_separates_vertical_floors_in_3d_cells_and_y_bands() {
+        let lights = vec![
+            GpuSwtorLocalLight {
+                pos_range: Vec4::new(0.0, 0.0, 0.0, 4.0),
+                color_intensity: Vec4::ONE,
+                extents_rear: Vec4::new(2.0, 2.0, 2.0, 1.0),
+                meta: UVec4::new(
+                    SWTOR_LIGHT_TYPE_OMNI,
+                    SWTOR_LIGHT_FLAG_DO_CHARACTERS,
+                    4,
+                    u32::MAX,
+                ),
+                ..default()
+            },
+            GpuSwtorLocalLight {
+                pos_range: Vec4::new(0.0, 40.0, 0.0, 4.0),
+                color_intensity: Vec4::ONE,
+                extents_rear: Vec4::new(2.0, 2.0, 2.0, 1.0),
+                meta: UVec4::new(
+                    SWTOR_LIGHT_TYPE_OMNI,
+                    SWTOR_LIGHT_FLAG_DO_CHARACTERS,
+                    4,
+                    u32::MAX,
+                ),
+                ..default()
+            },
+        ];
+
+        let mut bytes = Vec::new();
+        GpuSwtorLocalLights::write_into_bytes(&lights, 0, &mut bytes);
+
+        let read_vec4 = |x: usize, y: usize| -> Vec4 {
+            let off = (y * MAX_LOCAL_LIGHTS + x) * 16;
+            Vec4::new(
+                f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()),
+                f32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()),
+                f32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap()),
+                f32::from_le_bytes(bytes[off + 12..off + 16].try_into().unwrap()),
+            )
+        };
+
+        let header = read_vec4(0, 9);
+        let y_header = read_vec4(1, 9);
+        let cx = ((0.0 - header.y) * header.w).floor() as usize;
+        let cz = ((0.0 - header.z) * header.w).floor() as usize;
+        let cy_low = ((0.0 - y_header.x) * y_header.y).floor() as usize;
+        let cy_high = ((40.0 - y_header.x) * y_header.y).floor() as usize;
+        assert_ne!(cy_low, cy_high);
+
+        let cell_low = (cy_low * LIGHT_GRID_XZ_DIM + cz) * LIGHT_GRID_XZ_DIM + cx;
+        let cell_high = (cy_high * LIGHT_GRID_XZ_DIM + cz) * LIGHT_GRID_XZ_DIM + cx;
+        let row_low = read_vec4(cell_low, LIGHT_GRID_FIRST_ROW);
+        let row_high = read_vec4(cell_high, LIGHT_GRID_FIRST_ROW);
+        assert_eq!(row_low.x as usize, 1);
+        assert_eq!(row_high.x as usize, 1);
+        assert_eq!(row_low.y as u32 & 2047, 0);
+        assert_eq!(row_high.y as u32 & 2047, 1);
+
+        let band_texel = read_vec4(2, 9);
+        let mask_low = band_texel.x as u32;
+        let mask_high = band_texel.y as u32;
+        assert_ne!(mask_low, 0);
+        assert_ne!(mask_high, 0);
+        assert_eq!(mask_low & mask_high, 0);
     }
 }

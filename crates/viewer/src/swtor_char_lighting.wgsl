@@ -199,13 +199,14 @@ struct GpuSwtorLocalLight {
 
 // The lights in use come as a texture (`GpuSwtorLocalLights`), which
 // many materials can share in one bind group: a light a column, a field a
-// row (`0..8`), row `9` holds `(count, grid_origin_x, grid_origin_z, inv_cell_size)`,
-// and rows `10..17` hold a 32x32 XZ spatial light grid (`x = cz * 32 + cx`).
+// row (`0..8`), row `9` holds `(count, grid_origin_x, grid_origin_z, inv_xz_cell_size)`
+// at `(0, 9)`, `(grid_origin_y, inv_y_cell_size, inv_y_band_size, 0.0)` at `(1, 9)`,
+// and 24-bit Y-band bitmasks at `(2..258, 9)` (`4` lights per texel), and rows
+// `10..17` hold a 16x16x4 3D spatial light grid (`x = (cy * 16 + cz) * 16 + cx`).
 
 /// Spatial light grid lookup result for one fragment position.
-/// `cell_idx >= 0`: grid cell index (`0..1023`), `count` in `0..62`.
+/// `cell_idx >= 0`: 3D grid cell index (`0..1023`), `count` in `0..62`.
 /// `cell_idx == -1`: outside active light bounds (`count == 0`).
-/// `cell_idx == -2`: cell overflow fallback (`0..count` linear indices).
 struct SwtorLightCell {
     cell_idx: i32,
     count: u32,
@@ -216,28 +217,34 @@ fn swtor_light_count(lights: SwtorTexture) -> u32 {
     return u32(tex_load(lights, vec2<i32>(0, 9)).x);
 }
 
-/// Looks up the coarse 32x32 XZ spatial light cell covering `world_position`.
+/// Looks up the 16x16x4 3D spatial light cell covering `world_position`.
 fn swtor_light_cell(lights: SwtorTexture, world_position: vec3<f32>) -> SwtorLightCell {
     let header = tex_load(lights, vec2<i32>(0, 9));
     let total = u32(header.x);
     if total == 0u {
         return SwtorLightCell(-1, 0u);
     }
-    let inv_cell = header.w;
-    if inv_cell <= 0.0 {
-        return SwtorLightCell(-2, total);
-    }
-    let cx = i32(floor((world_position.x - header.y) * inv_cell));
-    let cz = i32(floor((world_position.z - header.z) * inv_cell));
-    if cx < 0 || cx >= 32 || cz < 0 || cz >= 32 {
+    let inv_xz = header.w;
+    if inv_xz <= 0.0 {
         return SwtorLightCell(-1, 0u);
     }
-    let cell_idx = cz * 32 + cx;
-    let cell_count_f = tex_load(lights, vec2<i32>(cell_idx, 10)).x;
-    if cell_count_f >= 65534.0 {
-        return SwtorLightCell(-2, total);
+    let cx = i32(floor((world_position.x - header.y) * inv_xz));
+    let cz = i32(floor((world_position.z - header.z) * inv_xz));
+    if cx < 0 || cx >= 16 || cz < 0 || cz >= 16 {
+        return SwtorLightCell(-1, 0u);
     }
-    return SwtorLightCell(cell_idx, u32(cell_count_f));
+    let y_header = tex_load(lights, vec2<i32>(1, 9));
+    let inv_y = y_header.y;
+    if inv_y <= 0.0 {
+        return SwtorLightCell(-1, 0u);
+    }
+    let cy = i32(floor((world_position.y - y_header.x) * inv_y));
+    if cy < 0 || cy >= 4 {
+        return SwtorLightCell(-1, 0u);
+    }
+    let cell_idx = (cy * 16 + cz) * 16 + cx;
+    let cell_count_f = tex_load(lights, vec2<i32>(cell_idx, 10)).x;
+    return SwtorLightCell(cell_idx, min(u32(cell_count_f), 62u));
 }
 
 /// Returns the `slot`-th light index in `cell` (`0 <= slot < cell.count`).
@@ -287,8 +294,9 @@ struct SwtorListedLightNear {
     flags: vec4<f32>,
 }
 
-/// Fast pre-check combining the per-surface flag bit (row 8) with the
-/// bounding-sphere reach test (rows 0 and 7) before loading the other rows.
+/// Fast pre-check combining the 24-bit Y-band bitmask (row 9), the per-surface
+/// flag bit (row 8), and the bounding-sphere reach test (rows 0 and 7) before
+/// loading the remaining light rows.
 fn swtor_listed_light_near(
     lights: SwtorTexture,
     index: u32,
@@ -297,6 +305,18 @@ fn swtor_listed_light_near(
 ) -> SwtorListedLightNear {
     var near: SwtorListedLightNear;
     near.index = i32(index);
+    let y_header = tex_load(lights, vec2<i32>(1, 9));
+    if y_header.z > 0.0 {
+        let by = i32(floor((world_position.y - y_header.x) * y_header.z));
+        if by < 0 || by >= 24 {
+            return near;
+        }
+        let mask_tex = tex_load(lights, vec2<i32>(2 + (near.index >> 2), 9));
+        let mask_u = u32(mask_tex[u32(near.index) & 3u]);
+        if (mask_u & (1u << u32(by))) == 0u {
+            return near;
+        }
+    }
     near.flags = tex_load(lights, vec2<i32>(near.index, 8));
     if (u32(near.flags.y) & surface_bit) == 0u {
         return near;
