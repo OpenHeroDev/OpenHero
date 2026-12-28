@@ -598,6 +598,11 @@ fn maps_of<'a>(made: impl Iterator<Item = &'a Option<Arc<Resolved>>>) -> Vec<(Ar
     out
 }
 
+/// The decoded maps `made` is drawn with, as [`Library::maps`] lists them.
+pub fn drawn_maps(made: &Arc<Resolved>) -> Vec<(Arc<Decoded>, bool)> {
+    maps_of(std::iter::once(&Some(Arc::clone(made))))
+}
+
 /// Every map `resolved` holds, for drawing or for painting its skin from.
 fn held_by(resolved: &Option<Arc<Resolved>>) -> impl Iterator<Item = Arc<Decoded>> {
     let paint = resolved.iter().flat_map(|made| {
@@ -2511,19 +2516,16 @@ impl Library {
             }
         });
         self.materials.retain(|k, v| {
-            let hit =
-                path_changed(&k.path)
-                    || match v.as_ref() {
-                        None => true,
-                        Some(res) => {
-                            res.diffuse_gpu.as_ref().is_some_and(|arc| {
-                                evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
-                            }) || res.emissive_gpu.as_ref().is_some_and(|arc| {
-                                evicted_gpu.contains(&(Arc::as_ptr(arc) as usize))
-                            }) || held_by(v)
+            let hit = path_changed(&k.path)
+                || match v.as_ref() {
+                    None => true,
+                    Some(res) => {
+                        res.gpu_maps()
+                            .any(|(arc, _)| evicted_gpu.contains(&(Arc::as_ptr(arc) as usize)))
+                            || held_by(v)
                                 .any(|arc| evicted_decoded.contains(&(Arc::as_ptr(&arc) as usize)))
-                        }
-                    };
+                    }
+                };
             if hit {
                 removed += 1;
                 false
@@ -2609,6 +2611,11 @@ impl Library {
                 self.textures.insert(key.clone(), made.clone());
             }
         }
+        for (key, made) in &other.gpu_textures {
+            if !self.gpu_textures.contains_key(key) {
+                self.gpu_textures.insert(key.clone(), made.clone());
+            }
+        }
         for (key, made) in &other.samplers {
             if !self.samplers.contains_key(key) {
                 self.samplers.insert(key.clone(), *made);
@@ -2623,9 +2630,12 @@ impl Library {
             return;
         }
         let mut used: HashSet<usize> = HashSet::new();
+        let mut used_gpu: HashSet<usize> = HashSet::new();
         for (key, made) in &other.materials {
             if paths.contains(&key.path) {
                 used.extend(held_by(made).map(|map| Arc::as_ptr(&map) as usize));
+                let gpu = made.iter().flat_map(|made| made.gpu_maps());
+                used_gpu.extend(gpu.map(|(map, _)| Arc::as_ptr(map) as usize));
                 self.materials
                     .entry(key.clone())
                     .or_insert_with(|| made.clone());
@@ -2637,6 +2647,16 @@ impl Library {
                 .is_some_and(|map| used.contains(&(Arc::as_ptr(map) as usize)))
             {
                 self.textures
+                    .entry(key.clone())
+                    .or_insert_with(|| made.clone());
+            }
+        }
+        for (key, made) in &other.gpu_textures {
+            if made
+                .as_ref()
+                .is_some_and(|map| used_gpu.contains(&(Arc::as_ptr(map) as usize)))
+            {
+                self.gpu_textures
                     .entry(key.clone())
                     .or_insert_with(|| made.clone());
             }
@@ -4508,6 +4528,155 @@ mod tests {
                     "{derived} (uncompressed_palette={uncompressed_palette}) fallback diffuse must match CPU reference"
                 );
             }
+        }
+    }
+    /// A 4 x 4 `DXT5` file of opaque pure red, which as a mask gives every
+    /// texel to the first palette.
+    fn red_bc3() -> Vec<u8> {
+        let mut bytes = vec![0u8; 128 + 16];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&0x0002_1007u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&16u32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
+        bytes[76..80].copy_from_slice(&32u32.to_le_bytes());
+        bytes[80..84].copy_from_slice(&4u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(b"DXT5");
+        bytes[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes[128] = 255;
+        bytes[129] = 255;
+        bytes[136..138].copy_from_slice(&0xF800u16.to_le_bytes());
+        bytes[138..140].copy_from_slice(&0xF800u16.to_le_bytes());
+        bytes
+    }
+
+    fn palette_material(derived: &str) -> String {
+        format!(
+            r#"<Material><Name>test_{derived}</Name><Derived>{derived}</Derived><AlphaMode>None</AlphaMode>
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\char_d</value></input>
+                <input><semantic>GlossMap</semantic><type>texture</type><value>\art\char_s</value></input>
+                <input><semantic>PaletteMap</semantic><type>texture</type><value>\art\char_h</value></input>
+                <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\art\char_m</value></input>
+                <input><semantic>palette1</semantic><type>vector4</type><value>0.35,0.6,0.2,1.0</value></input>
+            </Material>"#
+        )
+    }
+
+    #[test]
+    fn a_gpu_library_can_still_resolve_a_skin_for_cpu_painting() {
+        let path = "resources/art/test_mat.mat";
+        let files = Map::new()
+            .file(path, palette_material("SkinB").as_bytes())
+            .file("resources/art/char_d.dds", red_bc3())
+            .file("resources/art/char_s.dds", red_bc3())
+            .file("resources/art/char_h.dds", red_bc3())
+            .file("resources/art/char_m.dds", red_bc3());
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+        let all = Maps::All;
+        let gpu = library
+            .capped_maps_dyed_hair(&files, path, 512, all, None, None)
+            .unwrap();
+        assert!(gpu.has_gpu_maps() && gpu.skin_palette.is_none());
+
+        let cpu = library
+            .cpu_maps_dyed_hair(&files, path, 512, all, None, None)
+            .unwrap();
+        assert!(!cpu.has_gpu_maps());
+        assert!(cpu.skin_palette.is_some() && cpu.skin_raw_gloss.is_some());
+        let diffuse = cpu.diffuse.as_ref().unwrap();
+        assert_ne!(cpu.skin_painted(diffuse, [63, 106, 109]).rgba, diffuse.rgba);
+
+        // Neither form replaces the other, and the preference is kept.
+        let again = library
+            .capped_maps_dyed_hair(&files, path, 512, all, None, None)
+            .unwrap();
+        assert!(Arc::ptr_eq(&gpu, &again));
+        assert!(library.prefer_gpu_textures);
+    }
+
+    #[test]
+    fn shared_and_absorbed_gpu_maps_are_not_read_again() {
+        let path = "resources/art/test_mat.mat";
+        let files = Map::new()
+            .file(path, palette_material("SkinB").as_bytes())
+            .file("resources/art/char_d.dds", red_bc3())
+            .file("resources/art/char_s.dds", red_bc3())
+            .file("resources/art/char_h.dds", red_bc3())
+            .file("resources/art/char_m.dds", red_bc3());
+        let gone = Map::new();
+        let gpu_library = || {
+            let mut library = Library::default();
+            library.set_prefer_gpu_textures(true);
+            library
+        };
+        let mut worker = gpu_library();
+        let made = worker
+            .capped_maps_dyed_hair(&files, path, 512, Maps::All, None, None)
+            .unwrap();
+        assert_eq!(made.gpu_maps().count(), 4);
+
+        let mut all = gpu_library();
+        all.share(&worker);
+        let mut some = gpu_library();
+        some.share_materials(&worker, &HashSet::from([path.to_string()]));
+        let mut none = gpu_library();
+        none.share_materials(&worker, &HashSet::from(["resources/other.mat".to_string()]));
+        assert!(none.gpu_textures.is_empty());
+        let mut taken = gpu_library();
+        taken.absorb(&mut worker);
+
+        // Another material that names the same maps finds them too, so the
+        // textures are looked up by themselves and not only through the one
+        // that was shared.
+        let paths: Vec<String> = ["d", "s", "h", "m"]
+            .map(|map| format!("resources/art/char_{map}.dds"))
+            .to_vec();
+        for (name, library) in [
+            ("share", &mut all),
+            ("some", &mut some),
+            ("absorb", &mut taken),
+        ] {
+            let read = library.textures_read;
+            let again = library
+                .capped_maps_dyed_hair(&gone, path, 512, Maps::All, None, None)
+                .unwrap();
+            assert!(Arc::ptr_eq(&made, &again), "{name}");
+            for map in &paths {
+                assert!(
+                    library.raw_gpu(&gone, map, Some(512)).is_some(),
+                    "{name}: {map}"
+                );
+            }
+            assert_eq!(library.textures_read, read, "{name}");
+        }
+    }
+
+    #[test]
+    fn uncompressed_colour_and_gloss_maps_stay_raw_under_a_gpu_palette() {
+        for derived in ["Garment", "GarmentScrolling", "HairC", "SkinB"] {
+            let files = Map::new()
+                .file(
+                    "resources/art/test_mat.mat",
+                    palette_material(derived).as_bytes(),
+                )
+                .file("resources/art/char_d.dds", dds(4, 4, [200, 120, 60, 255]))
+                .file("resources/art/char_s.dds", dds(4, 4, [90, 80, 70, 60]))
+                .file("resources/art/char_h.dds", red_bc3())
+                .file("resources/art/char_m.dds", red_bc3());
+            let mut library = Library::default();
+            library.set_prefer_gpu_textures(true);
+            let got = library.named(&files, r"\art\test_mat").unwrap();
+            assert!(got.gpu_palettes.is_some(), "{derived}");
+            assert!(
+                got.diffuse_gpu.is_none() && got.gloss_gpu.is_none(),
+                "{derived}"
+            );
+            assert_eq!(got.diffuse.as_ref().unwrap().rgba[..4], [200, 120, 60, 255]);
+            assert_eq!(got.gloss.as_ref().unwrap().rgba[..4], [90, 80, 70, 60]);
+            assert!(got.roughness.is_none(), "{derived}");
         }
     }
 }
