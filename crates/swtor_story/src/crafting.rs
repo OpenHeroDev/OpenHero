@@ -633,7 +633,7 @@ impl SchematicCatalog {
             if node.kind() != "schem" {
                 continue;
             }
-            if let Some(entry) = scan_schematic_node(&node, items) {
+            if let Some(entry) = scan_schematic_with_override(install, &node, items) {
                 catalog.insert_entry(entry);
             }
         }
@@ -649,7 +649,7 @@ impl SchematicCatalog {
                 if node.kind() != "schem" {
                     continue;
                 }
-                if let Some(entry) = scan_schematic_node(&node, items) {
+                if let Some(entry) = scan_schematic_with_override(install, &node, items) {
                     catalog.insert_entry(entry);
                 }
             }
@@ -811,6 +811,34 @@ impl SchematicCatalog {
         }
         Ok(catalog)
     }
+}
+
+fn scan_schematic_with_override(
+    install: &Install,
+    node: &Node<'_>,
+    items: &ItemCatalog,
+) -> Option<SchematicCatalogEntry> {
+    if install.has_node_overrides()
+        && let Some(res) = install.read_node_override(node.name)
+    {
+        let ov_bytes = res.ok()?;
+        let ov_node = if ov_bytes.starts_with(prototype::MAGIC) {
+            let mut parsed = prototype::read(&ov_bytes).ok()?;
+            parsed.id = node.id;
+            parsed.name = node.name;
+            parsed
+        } else {
+            Node {
+                id: node.id,
+                name: node.name,
+                raw: &ov_bytes,
+                compressed: true,
+                layout: Some((0, 0)),
+            }
+        };
+        return scan_schematic_node(&ov_node, items);
+    }
+    scan_schematic_node(node, items)
 }
 
 /// Scans one `schem.*` GOM node using [`FieldCursor`] and links it against `items`.

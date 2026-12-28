@@ -229,6 +229,21 @@ impl BucketRecord {
     }
 }
 
+fn bucket_record_fields(
+    install: &tor_vfs::Install,
+    record: BucketRecord,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Fields, String> {
+    if install.has_node_overrides()
+        && let Some(res) = install.read_node_override(name)
+    {
+        let ov_bytes = res.map_err(|e| e.to_string())?;
+        return fmt_swtor::gom::decode_node_override(&ov_bytes).map_err(|e| e.to_string());
+    }
+    record.fields_in(bytes)
+}
+
 pub trait PrototypeSource {
     fn fields_by_name(&self, name: &str) -> Result<Fields, String>;
     fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String>;
@@ -613,6 +628,10 @@ impl PrototypeCatalog {
 
     /// A record by name, decoded.
     pub fn fields_by_name(&self, install: &tor_vfs::Install, name: &str) -> Result<Fields, String> {
+        if let Some(res) = install.read_node_override(name) {
+            let bytes = res.map_err(|e| e.to_string())?;
+            return fmt_swtor::gom::decode_node_override(&bytes).map_err(|e| e.to_string());
+        }
         if let Some(hash) = self.by_name.get(name) {
             let bytes = install
                 .read_hash(*hash)
@@ -637,6 +656,11 @@ impl PrototypeCatalog {
         name: &str,
         wanted: &[u64],
     ) -> Result<Vec<Field>, String> {
+        if let Some(res) = install.read_node_override(name) {
+            let bytes = res.map_err(|e| e.to_string())?;
+            return fmt_swtor::gom::find_fields_node_override(&bytes, wanted)
+                .map_err(|e| e.to_string());
+        }
         if let Some(hash) = self.by_name.get(name) {
             let bytes = install
                 .read_hash(*hash)
@@ -662,6 +686,17 @@ impl PrototypeCatalog {
         wanted: &[u64],
     ) -> Result<Vec<Field>, String> {
         if let Some(record) = self.objects_by_id.get(&id) {
+            if install.has_node_overrides() {
+                let bytes = record.bucket_bytes(install, &self.bucket_cache)?;
+                if let Ok(name) = record.name_in(&bytes)
+                    && let Some(res) = install.read_node_override(&name)
+                {
+                    let ov_bytes = res.map_err(|e| e.to_string())?;
+                    return fmt_swtor::gom::find_fields_node_override(&ov_bytes, wanted)
+                        .map_err(|e| e.to_string());
+                }
+                return record.find_fields_in(&bytes, wanted);
+            }
             return record.find_fields(install, &self.bucket_cache, wanted);
         }
         let path = format!("/resources/systemgenerated/prototypes/{id}.node");
@@ -669,10 +704,24 @@ impl PrototypeCatalog {
             .read(&path)
             .ok_or_else(|| format!("object {id:#018x} is not in the install"))?
             .map_err(|e| e.to_string())?;
-        prototype::read(&bytes)
-            .map_err(|e| e.to_string())?
-            .find_fields(wanted)
-            .map_err(|e| e.to_string())
+        let node = prototype::read(&bytes).map_err(|e| e.to_string())?;
+        if install.has_node_overrides()
+            && let Some(res) = install.read_node_override(node.name)
+        {
+            let ov_bytes = res.map_err(|e| e.to_string())?;
+            return fmt_swtor::gom::find_fields_node_override(&ov_bytes, wanted)
+                .map_err(|e| e.to_string());
+        }
+        node.find_fields(wanted).map_err(|e| e.to_string())
+    }
+
+    /// Clears cached decompressed `PBUK` buckets so subsequent lookups
+    /// re-read from `install` (for example after an addon reload).
+    pub fn clear_caches(&self) {
+        if let Ok(mut guard) = self.bucket_cache.lock() {
+            guard.entries.clear();
+            guard.order.clear();
+        }
     }
 
     /// Sorts ids so those in one bucket come together (ids outside the
@@ -693,6 +742,17 @@ impl PrototypeCatalog {
         id: u64,
     ) -> Result<(String, Fields), String> {
         if let Some(record) = self.objects_by_id.get(&id) {
+            if install.has_node_overrides() {
+                let bytes = record.bucket_bytes(install, &self.bucket_cache)?;
+                let name = record.name_in(&bytes)?;
+                if let Some(res) = install.read_node_override(&name) {
+                    let ov_bytes = res.map_err(|e| e.to_string())?;
+                    let fields = fmt_swtor::gom::decode_node_override(&ov_bytes)
+                        .map_err(|e| e.to_string())?;
+                    return Ok((name, fields));
+                }
+                return Ok((name, record.fields_in(&bytes)?));
+            }
             return record.object(install, &self.bucket_cache);
         }
         let path = format!("/resources/systemgenerated/prototypes/{id}.node");
@@ -702,6 +762,14 @@ impl PrototypeCatalog {
             .map_err(|e| e.to_string())?;
         let node = prototype::read(&bytes).map_err(|e| e.to_string())?;
         let name = node.name.to_string();
+        if install.has_node_overrides()
+            && let Some(res) = install.read_node_override(&name)
+        {
+            let ov_bytes = res.map_err(|e| e.to_string())?;
+            let fields =
+                fmt_swtor::gom::decode_node_override(&ov_bytes).map_err(|e| e.to_string())?;
+            return Ok((name, fields));
+        }
         let fields = node.decode().map_err(|e| e.to_string())?;
         Ok((name, fields))
     }
@@ -851,8 +919,21 @@ impl PrototypeCatalog {
                         continue;
                     };
                     let (id, name) = (node.id, node.name.to_string());
-                    let Ok(fields) = node.decode() else {
-                        continue;
+                    let fields = if install.has_node_overrides()
+                        && let Some(res) = install.read_node_override(&name)
+                    {
+                        let Ok(ov_bytes) = res else {
+                            continue;
+                        };
+                        let Ok(fields) = fmt_swtor::gom::decode_node_override(&ov_bytes) else {
+                            continue;
+                        };
+                        fields
+                    } else {
+                        let Ok(fields) = node.decode() else {
+                            continue;
+                        };
+                        fields
                     };
                     out.push((id, name, fields));
                 }
@@ -869,8 +950,10 @@ impl PrototypeCatalog {
                 continue;
             };
             for record in records {
-                let (Ok(name), Ok(fields)) = (record.name_in(&bytes), record.fields_in(&bytes))
-                else {
+                let Ok(name) = record.name_in(&bytes) else {
+                    continue;
+                };
+                let Ok(fields) = bucket_record_fields(install, *record, &name, &bytes) else {
                     continue;
                 };
                 out.push((record.id, name, fields));
@@ -991,7 +1074,9 @@ impl PrototypeCatalog {
                 continue;
             };
             for (id, record) in records {
-                if let (Ok(name), Ok(fields)) = (record.name_in(&bytes), record.fields_in(&bytes)) {
+                if let Ok(name) = record.name_in(&bytes)
+                    && let Ok(fields) = bucket_record_fields(install, record, &name, &bytes)
+                {
                     out.insert(id, read(&name, &fields));
                 }
             }
@@ -1021,7 +1106,7 @@ impl PrototypeCatalog {
                 continue;
             };
             if name.starts_with("qst.") {
-                let Ok(fields) = record.fields_in(bytes) else {
+                let Ok(fields) = bucket_record_fields(install, *record, &name, bytes) else {
                     continue;
                 };
                 if let Some(quest) = fmt_swtor::qst::read(&fields) {
@@ -1031,8 +1116,24 @@ impl PrototypeCatalog {
                     out.display.insert(*id, display);
                 }
             } else {
-                let Ok(fields) = record.find_fields_in(bytes, &[fmt_swtor::cnv::LINE]) else {
-                    continue;
+                let fields = if install.has_node_overrides()
+                    && let Some(res) = install.read_node_override(&name)
+                {
+                    let Ok(ov_bytes) = res else {
+                        continue;
+                    };
+                    let Ok(fields) = fmt_swtor::gom::find_fields_node_override(
+                        &ov_bytes,
+                        &[fmt_swtor::cnv::LINE],
+                    ) else {
+                        continue;
+                    };
+                    fields
+                } else {
+                    let Ok(fields) = record.find_fields_in(bytes, &[fmt_swtor::cnv::LINE]) else {
+                        continue;
+                    };
+                    fields
                 };
                 if let Some(display) = fmt_swtor::cnv::string_ref(&fields) {
                     out.display.insert(*id, display);
@@ -1831,5 +1932,157 @@ mod tests {
         );
         let meta = spawner_visibility_meta_from(&source, &spawner).unwrap();
         assert_eq!(meta, SpawnerVisibilityMeta::default());
+    }
+
+    fn build_test_pbuk(id: u64, name: &str, payload: &[u8]) -> Vec<u8> {
+        let mut rec = vec![0u8; 38];
+        let name_bytes = name.as_bytes();
+        rec.extend_from_slice(name_bytes);
+        rec.push(0);
+        while rec.len() % 8 != 0 {
+            rec.push(0);
+        }
+        let data_off = rec.len() as u16;
+        rec.extend_from_slice(payload);
+        let rec_len = rec.len() as u32;
+        rec[0..4].copy_from_slice(&rec_len.to_le_bytes());
+        rec[8..16].copy_from_slice(&id.to_le_bytes());
+        rec[16..18].copy_from_slice(&0u16.to_le_bytes());
+        rec[18..20].copy_from_slice(&data_off.to_le_bytes());
+        rec[20..22].copy_from_slice(&38u16.to_le_bytes());
+        rec[36..38].copy_from_slice(&0u16.to_le_bytes());
+
+        let total_len = (12 + rec.len() + 4) as u32;
+        let mut out = Vec::with_capacity(36 + rec.len() + 4);
+        out.extend_from_slice(b"PBUK");
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&5u16.to_le_bytes());
+        out.extend_from_slice(&12u32.to_le_bytes());
+        out.extend_from_slice(b"DBLB");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&total_len.to_le_bytes());
+        out.extend_from_slice(b"DBLB");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&rec);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out
+    }
+
+    fn write_test_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+        let mut data = Vec::new();
+        let mut central = Vec::new();
+        for (name, body) in entries {
+            let offset = data.len() as u32;
+            let name_b = name.as_bytes();
+            let size = body.len() as u32;
+            data.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            data.extend_from_slice(&20u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u32.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            data.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(name_b);
+            data.extend_from_slice(body);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_b);
+        }
+        let cd_offset = data.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        data.extend_from_slice(&central);
+        data.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&count.to_le_bytes());
+        data.extend_from_slice(&count.to_le_bytes());
+        data.extend_from_slice(&cd_size.to_le_bytes());
+        data.extend_from_slice(&cd_offset.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn replacenode_overrides_pbuk_lookup_by_name_and_id() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("oh_catalog_node_ov_{nanos}"));
+        let assets = root.join("Assets");
+        let ov_dir = root.join("override");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&ov_dir).unwrap();
+
+        let rec_id = 0x1614_0000_0000_0042_u64;
+        let rec_name = "npp.test.guard";
+        let orig_payload = [0x01u8, 0x01, 0x0a, 0x02, 42];
+        let mod_payload = [0x01u8, 0x01, 0x0a, 0x02, 99];
+        let pbuk = build_test_pbuk(rec_id, rec_name, &orig_payload);
+        let tor = tor_vfs::myp::build(&[(
+            tor_vfs::hash::file_hash("/resources/systemgenerated/buckets/test_0.bkt"),
+            &pbuk,
+            false,
+        )]);
+        std::fs::write(assets.join("swtor_main_global_1.tor"), tor).unwrap();
+
+        let install = tor_vfs::Install::open(&root).unwrap();
+        install.set_profile_path(None);
+        install.set_override_dir(Some(ov_dir.clone()));
+        let catalog = PrototypeCatalog::new(&install);
+
+        let base = catalog.fields_by_name(&install, rec_name).unwrap();
+        assert_eq!(base.fields[0].value, Value::Int(42));
+        let (_, base_by_id) = catalog.fields_and_name_by_id(&install, rec_id).unwrap();
+        assert_eq!(base_by_id.fields[0].value, Value::Int(42));
+
+        write_test_zip(
+            &ov_dir.join("guard_mod.zip"),
+            &[
+                (
+                    "settings.txt",
+                    b"replacenode npp.test.guard files/npp.test.guard.node\n",
+                ),
+                ("files/npp.test.guard.node", &mod_payload),
+            ],
+        );
+        install.rescan_overrides();
+        catalog.clear_caches();
+
+        let ov_by_name = catalog.fields_by_name(&install, rec_name).unwrap();
+        assert_eq!(ov_by_name.fields[0].value, Value::Int(99));
+        let ov_find_name = catalog
+            .find_fields_by_name(&install, rec_name, &[10])
+            .unwrap();
+        assert_eq!(ov_find_name[0].value, Value::Int(99));
+        let (got_name, ov_by_id) = catalog.fields_and_name_by_id(&install, rec_id).unwrap();
+        assert_eq!(got_name, rec_name);
+        assert_eq!(ov_by_id.fields[0].value, Value::Int(99));
+        let ov_find_id = catalog.find_fields_by_id(&install, rec_id, &[10]).unwrap();
+        assert_eq!(ov_find_id[0].value, Value::Int(99));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -191,11 +191,32 @@ impl AbilitySounds {
         let core = &self.core_files;
         self.files.retain(|k, _| core.contains(k));
     }
+
+    /// Clears all cached ability, FX, and core sound handles so updated `.wem`
+    /// overrides are decoded fresh on next use.
+    pub fn clear_all(&mut self) {
+        self.layers.clear();
+        self.fx_layers.clear();
+        self.switched_fx_layers.clear();
+        self.switched_by_event.clear();
+        self.by_event.clear();
+        self.files.clear();
+        self.core_files.clear();
+        self.file_lru.clear();
+        self.failed = 0;
+    }
 }
 
 /// The sound banks, kept so an enemy placed later gets its sounds too.
 #[derive(Resource)]
 pub struct SfxBanks(pub std::sync::Arc<swtor_world::sfx::SoundBanks>);
+
+impl SfxBanks {
+    /// Clears cached decoded media banks so updated `.wem` overrides take effect.
+    pub fn clear_media_cache(&self) {
+        self.0.clear_media_cache();
+    }
+}
 
 /// Marks a playing ability sound.
 #[derive(Component)]

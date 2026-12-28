@@ -206,7 +206,8 @@ pub fn appearance_for_record(
     let record = catalog.fields_by_name(install, name)?;
     if name.starts_with("npp.") {
         let lookup = CatalogLookup { install, catalog };
-        return Appearance::read(&record, &lookup);
+        let base = Appearance::read(&record, &lookup)?;
+        return Ok(apply_npp_looks(install, name, base));
     }
     appearance_of(install, catalog, &record)
 }
@@ -1561,6 +1562,48 @@ pub fn chosen_material<'a>(
 /// which a record on its own does not carry, so the sibling is the closest
 /// look the viewer can draw without an inventory. A sibling of another body
 /// type, or one that does not read, leaves the base in place.
+fn apply_npp_looks(install: &tor_vfs::Install, name: &str, base: Appearance) -> Appearance {
+    let layers = install.overlays();
+    let matching: Vec<&tor_vfs::overlay::Layer> = layers
+        .iter()
+        .filter(|l| l.record.eq_ignore_ascii_case(name) && !l.looks.is_empty())
+        .collect();
+    if matching.is_empty() {
+        return base;
+    }
+    struct NoFields;
+    impl tor_vfs::overlay::Record for NoFields {
+        fn get(&self, _: &tor_vfs::overlay::FieldPath) -> Option<tor_vfs::overlay::Value> {
+            None
+        }
+        fn set(
+            &mut self,
+            _: &tor_vfs::overlay::FieldPath,
+            _: &tor_vfs::overlay::Value,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn add(
+            &mut self,
+            _: &tor_vfs::overlay::FieldPath,
+            _: &tor_vfs::overlay::Value,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn remove(
+            &mut self,
+            _: &tor_vfs::overlay::FieldPath,
+            _: &tor_vfs::overlay::Value,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let (plan, _) = tor_vfs::overlay::Plan::build(name, &matching, &NoFields);
+    let packages = install.looks();
+    let (applied, _) = crate::looks::apply(&base, &plan, &packages);
+    applied
+}
+
 fn appearance_of(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
@@ -1574,9 +1617,9 @@ fn appearance_of(
         && let Ok(appearance) = Appearance::read(&fields, &lookup)
         && appearance.body_type == base.body_type
     {
-        return Ok(appearance);
+        return Ok(apply_npp_looks(install, &dressed, appearance));
     }
-    Ok(base)
+    Ok(apply_npp_looks(install, &name, base))
 }
 
 /// The default dressed look that stands in for a gear-less companion base:

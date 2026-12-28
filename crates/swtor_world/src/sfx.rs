@@ -206,6 +206,8 @@ pub struct SoundBanks {
         std::collections::VecDeque<u32>,
         HashMap<u32, std::sync::Arc<[u8]>>,
     )>,
+    /// Cached `wem_id -> media_bank_id` lookup for cross-bank `SwapWemId` resolution.
+    wem_bank_lookup: std::sync::Mutex<HashMap<u32, Option<u32>>>,
 }
 
 const MAX_CACHED_MEDIA_BANKS: usize = 16;
@@ -248,12 +250,24 @@ impl SoundBanks {
         filtered.sort_unstable_by_key(|&(archive, offset, hash, _, _)| (archive, offset, hash));
         let mut logic_hashes = Vec::new();
         let mut media_hashes = Vec::new();
+        let mut seen_bnk = std::collections::HashSet::with_capacity(filtered.len());
         for (_, _, hash, is_logic, is_media) in filtered {
+            seen_bnk.insert(hash);
             if is_logic {
                 logic_hashes.push(hash);
             }
             if is_media {
                 media_hashes.push(hash);
+            }
+        }
+        let mut overridden_media_hashes = Vec::new();
+        for hash in install.overridden_hashes() {
+            if !seen_bnk.insert(hash) {
+                continue;
+            }
+            if install.read_hash_magic(hash) == Some(*b"BKHD") {
+                logic_hashes.push(hash);
+                overridden_media_hashes.push(hash);
             }
         }
         let workers = std::thread::available_parallelism()
@@ -318,7 +332,31 @@ impl SoundBanks {
                 }
             }
         }
+        for hash in overridden_media_hashes {
+            if let Some(Ok(head)) = install.read_hash_prefix(hash, 16)
+                && head.len() >= 16
+                && &head[0..4] == b"BKHD"
+            {
+                let id = u32::from_le_bytes(head[12..16].try_into().unwrap());
+                out.media_hashes.insert(id, hash);
+            }
+        }
         Ok(out)
+    }
+
+    /// Clears cached decompressed media banks, parsed `DIDX` tables, and
+    /// `wem_id -> bank_id` lookup entries (for example after an addon reload).
+    pub fn clear_media_cache(&self) {
+        if let Ok(mut guard) = self.media_bytes.lock() {
+            guard.0.clear();
+            guard.1.clear();
+        }
+        if let Ok(mut guard) = self.media_index.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.wem_bank_lookup.lock() {
+            guard.clear();
+        }
     }
 
     fn merge_logic(&mut self, part: SoundBanks) {
@@ -760,6 +798,36 @@ impl SoundBanks {
 
     /// A sound's bytes as Ogg Vorbis.
     pub fn ogg(&self, install: &tor_vfs::Install, s: SoundRef) -> Result<Vec<u8>, String> {
+        if let Some(ov) = install.resolve_wem_override(s.source) {
+            match ov {
+                tor_vfs::overrides::WemOverride::Loose(loose) => {
+                    let wem = loose
+                        .read()
+                        .map_err(|e| format!("wem override {}: {e}", s.source))?;
+                    return wwise::to_ogg(&wem);
+                }
+                tor_vfs::overrides::WemOverride::SwapWemId(target_id) => {
+                    let path = format!("/resources/bnk2/streamed/{target_id}.wem");
+                    if let Some(res) = install.read(&path) {
+                        let wem = res.map_err(|e| format!("{path}: {e}"))?;
+                        return wwise::to_ogg(&wem);
+                    }
+                    if let Some(wem) = self.media_wem(SoundRef {
+                        source: target_id,
+                        ..s
+                    })? {
+                        return wwise::to_ogg(&wem);
+                    }
+                    if let Some(wem) = self.find_embedded_wem(target_id)? {
+                        return wwise::to_ogg(&wem);
+                    }
+                    return Err(format!(
+                        "swapped sound {} -> {target_id} is in no media bank and not streamed",
+                        s.source
+                    ));
+                }
+            }
+        }
         if let Some(wem) = self.media_wem(s)? {
             return wwise::to_ogg(&wem);
         }
@@ -772,6 +840,42 @@ impl SoundBanks {
                 s.source
             )),
         }
+    }
+
+    fn find_embedded_wem(&self, target_id: u32) -> Result<Option<Vec<u8>>, String> {
+        if let Ok(guard) = self.wem_bank_lookup.lock()
+            && let Some(&cached_bank) = guard.get(&target_id)
+        {
+            return match cached_bank {
+                Some(bank_id) => self.media_wem(SoundRef {
+                    source: target_id,
+                    media_bank: bank_id,
+                    stream_type: 0,
+                }),
+                None => Ok(None),
+            };
+        }
+        let bank_ids: Vec<u32> = if self.install.is_some() {
+            self.media_hashes.keys().copied().collect()
+        } else {
+            self.media_entries.keys().copied().collect()
+        };
+        for bank_id in bank_ids {
+            if let Some(wem) = self.media_wem(SoundRef {
+                source: target_id,
+                media_bank: bank_id,
+                stream_type: 0,
+            })? {
+                if let Ok(mut guard) = self.wem_bank_lookup.lock() {
+                    guard.insert(target_id, Some(bank_id));
+                }
+                return Ok(Some(wem));
+            }
+        }
+        if let Ok(mut guard) = self.wem_bank_lookup.lock() {
+            guard.insert(target_id, None);
+        }
+        Ok(None)
     }
 
     fn media_bank_bytes(&self, bank_id: u32) -> Result<Option<std::sync::Arc<[u8]>>, String> {
@@ -1673,5 +1777,167 @@ mod tests {
             "expected >=3 distinct blaster fire WEM sets, got {}",
             blaster_fire_sets.len()
         );
+    }
+
+    fn build_media_bnk(bank_id: u32, wems: &[(u32, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BKHD");
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&62u32.to_le_bytes());
+        out.extend_from_slice(&bank_id.to_le_bytes());
+
+        let mut didx = Vec::new();
+        let mut data = Vec::new();
+        for (id, bytes) in wems {
+            let off = data.len() as u32;
+            let len = bytes.len() as u32;
+            didx.extend_from_slice(&id.to_le_bytes());
+            didx.extend_from_slice(&off.to_le_bytes());
+            didx.extend_from_slice(&len.to_le_bytes());
+            data.extend_from_slice(bytes);
+        }
+        out.extend_from_slice(b"DIDX");
+        out.extend_from_slice(&(didx.len() as u32).to_le_bytes());
+        out.extend_from_slice(&didx);
+        out.extend_from_slice(b"DATA");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    fn write_test_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+        let mut data = Vec::new();
+        let mut central = Vec::new();
+        for (name, body) in entries {
+            let offset = data.len() as u32;
+            let name_b = name.as_bytes();
+            let size = body.len() as u32;
+            data.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            data.extend_from_slice(&20u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(&0u32.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            data.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data.extend_from_slice(name_b);
+            data.extend_from_slice(body);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_b);
+        }
+        let cd_offset = data.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        data.extend_from_slice(&central);
+        data.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&count.to_le_bytes());
+        data.extend_from_slice(&count.to_le_bytes());
+        data.extend_from_slice(&cd_size.to_le_bytes());
+        data.extend_from_slice(&cd_offset.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn sound_banks_replacewem_loose_and_cross_bank_swap() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("oh_sfx_wem_ov_{nanos}"));
+        let assets = root.join("Assets");
+        let ov_dir = root.join("override");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&ov_dir).unwrap();
+
+        let bank1 = build_media_bnk(10, &[(1001, b"ORIG_WEM_1001")]);
+        let bank2 = build_media_bnk(20, &[(2002, b"SWAP_WEM_2002")]);
+        let tor = tor_vfs::myp::build(&[
+            (
+                tor_vfs::hash::file_hash("/resources/bnk2/bank1.bnk"),
+                &bank1,
+                false,
+            ),
+            (
+                tor_vfs::hash::file_hash("/resources/bnk2/bank2.bnk"),
+                &bank2,
+                false,
+            ),
+        ]);
+        std::fs::write(assets.join("swtor_main_bnk_audio_1.tor"), tor).unwrap();
+
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).unwrap());
+        install.set_profile_path(None);
+        install.set_override_dir(Some(ov_dir.clone()));
+        let banks = SoundBanks::load_from_install(install.clone()).unwrap();
+
+        assert_eq!(
+            banks.find_embedded_wem(2002).unwrap().as_deref(),
+            Some(b"SWAP_WEM_2002".as_slice())
+        );
+
+        // 1. Cross-bank SwapWemId: 1001 (bank 10) -> 2002 (bank 20).
+        write_test_zip(
+            &ov_dir.join("swap.zip"),
+            &[("settings.txt", b"replacewem 1001 2002\n")],
+        );
+        install.rescan_overrides();
+        assert_eq!(
+            install.resolve_wem_override(1001),
+            Some(tor_vfs::overrides::WemOverride::SwapWemId(2002))
+        );
+        let err = banks
+            .ogg(
+                &install,
+                SoundRef {
+                    source: 1001,
+                    media_bank: 10,
+                    stream_type: 0,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            !err.contains("is in no media bank"),
+            "SwapWemId should resolve bank 20's WEM before to_ogg: {err}"
+        );
+
+        // 2. Loose .wem override + clear_media_cache.
+        write_test_zip(
+            &ov_dir.join("swap.zip"),
+            &[
+                ("settings.txt", b"replacewem 1001 files/1001.wem\n"),
+                ("files/1001.wem", b"LOOSE_WEM_1001"),
+            ],
+        );
+        install.rescan_overrides();
+        banks.clear_media_cache();
+        assert!(matches!(
+            install.resolve_wem_override(1001),
+            Some(tor_vfs::overrides::WemOverride::Loose(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

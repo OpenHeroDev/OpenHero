@@ -1517,6 +1517,12 @@ impl GameData {
 
     /// The colour table object's fields: bucket 699 first, then every bucket.
     fn colour_object(&self) -> Option<fmt_swtor::gom::fields::Fields> {
+        if self.install.has_node_overrides()
+            && let Some(Ok(bytes)) = self.install.read_node_override(COLOUR_TABLE)
+            && let Ok(fields) = fmt_swtor::gom::decode_node_override(&bytes)
+        {
+            return Some(fields);
+        }
         let find = |bytes: &[u8]| {
             let nodes = fmt_swtor::gom::bucket::read(bytes).ok()?;
             nodes.iter().find(|n| n.name == COLOUR_TABLE)?.decode().ok()

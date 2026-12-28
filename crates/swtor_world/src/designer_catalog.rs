@@ -260,6 +260,16 @@ impl Names for ProtoNames<'_> {
     }
 }
 
+fn decode_node(install: &Install, node: &Node<'_>) -> Result<Fields, String> {
+    if install.has_node_overrides()
+        && let Some(res) = install.read_node_override(node.name)
+    {
+        let bytes = res.map_err(|e| e.to_string())?;
+        return fmt_swtor::gom::decode_node_override(&bytes).map_err(|e| e.to_string());
+    }
+    node.decode().map_err(|e| e.to_string())
+}
+
 impl DesignerCatalog {
     /// Load the complete offline designer catalog from `install` using a
     /// sequential single-pass prototype + bucket scan.
@@ -338,7 +348,7 @@ impl DesignerCatalog {
             if !is_singleton_or_dynamic(node.name) {
                 continue;
             }
-            let Ok(fields) = node.decode() else {
+            let Ok(fields) = decode_node(install, &node) else {
                 continue;
             };
             ingest_singleton_or_dynamic(
@@ -368,7 +378,7 @@ impl DesignerCatalog {
             };
             for node in nodes {
                 if is_singleton_or_dynamic(node.name) {
-                    if let Ok(fields) = node.decode() {
+                    if let Ok(fields) = decode_node(install, &node) {
                         ingest_singleton_or_dynamic(
                             &mut catalog,
                             &mut temp_dynamic_protos,
@@ -381,7 +391,7 @@ impl DesignerCatalog {
                 }
                 match node.kind() {
                     "itm" => {
-                        let Ok(fields) = node.decode() else {
+                        let Ok(fields) = decode_node(install, &node) else {
                             continue;
                         };
                         let item = extract_catalog_item(&node, &fields, &item_strings);
@@ -398,7 +408,7 @@ impl DesignerCatalog {
                         catalog.items.insert(item.id, item);
                     }
                     "ipp" => {
-                        let Ok(fields) = node.decode() else {
+                        let Ok(fields) = decode_node(install, &node) else {
                             continue;
                         };
                         let app_rec = ItemAppearanceRecord::from_fields(&fields);
@@ -424,17 +434,17 @@ impl DesignerCatalog {
                         catalog.class_ids.insert(node.name.to_string(), node.id);
                     }
                     "pcs" => {
-                        if let Ok(fields) = node.decode() {
+                        if let Ok(fields) = decode_node(install, &node) {
                             catalog.pcs_sliders.insert(node.id, Sliders::read(&fields));
                         }
                     }
                     "npp" => {
-                        if let Ok(fields) = node.decode() {
+                        if let Ok(fields) = decode_node(install, &node) {
                             raw_npps.push((node.id, node.name.to_string(), fields));
                         }
                     }
                     "npc" => {
-                        if let Ok(fields) = node.decode() {
+                        if let Ok(fields) = decode_node(install, &node) {
                             let npp_candidates = extract_npc_npp_candidates(&fields);
                             let equipment = extract_npc_equipment(&fields);
                             let fqn = node.name.to_string();

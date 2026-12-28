@@ -27,6 +27,8 @@ pub struct AddonView {
     pub requires_restart: bool,
     pub restart_required_pending: bool,
     pub file_count: usize,
+    pub node_override_count: usize,
+    pub wem_override_count: usize,
     pub notices: Vec<String>,
 }
 
@@ -120,6 +122,7 @@ struct AddonRuntimeState {
     queued_rescan: bool,
     pending_task: Option<Task<AddonTaskResult>>,
     pending_npc_reload: Option<PendingNpcReload>,
+    pending_area_reload: bool,
 }
 
 /// Registers the addon catalog resource, toggle/rescan messages, and runtime
@@ -169,6 +172,8 @@ fn build_addon_view(
         requires_restart: pkg.requires_restart,
         restart_required_pending,
         file_count: pkg.file_count,
+        node_override_count: pkg.node_override_count,
+        wem_override_count: pkg.wem_override_count,
         notices,
     }
 }
@@ -269,14 +274,31 @@ fn process_addon_requests(world: &mut World) {
             .get_resource::<crate::area_switch::AreaGeneration>()
             .map_or(0, |g| g.0)
             == area_gen;
-        let in_cutscene = world
-            .get_resource::<viewer::CutsceneState>()
-            .is_some_and(|c| c.active);
-        let loading = world.contains_resource::<crate::area_stream::AreaLoad>()
-            || world.contains_resource::<crate::area_stream::PendingAreaBuild>()
-            || world.contains_resource::<crate::area_stream::RevealArea>();
-        if same_area && same_gen && !in_cutscene && !loading {
+        if same_area && same_gen && !is_cutscene_or_loading(world) {
             finish_requeue_live_area_npcs(world, &install, all_spawners, changed_hashes.as_ref());
+        }
+    }
+
+    // 1b. Flush any area reload that was deferred while in a cutscene or loading screen.
+    if !is_cutscene_or_loading(world)
+        && world
+            .get_resource::<AddonRuntimeState>()
+            .is_some_and(|st| st.pending_area_reload)
+    {
+        if let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>() {
+            st.pending_area_reload = false;
+        }
+        if let Some(area_id) = world
+            .get_resource::<viewer::AreaPlay>()
+            .map(|a| a.id.clone())
+        {
+            let spawn = current_player_spawn(world);
+            crate::area_switch::switch_area(
+                world,
+                crate::area_stream::AreaChoice { id: area_id, spawn },
+                None,
+            );
+            return;
         }
     }
 
@@ -372,7 +394,14 @@ fn process_addon_requests(world: &mut World) {
             let mut banner: Option<AddonBanner> = None;
 
             for job in jobs {
-                match install_bg.set_addon_on(&job.id, job.enabled) {
+                let res = if job.requires_restart {
+                    install_bg
+                        .set_addon_on_restart(&job.id, job.enabled)
+                        .map(|()| tor_vfs::ReloadDiff::default())
+                } else {
+                    install_bg.set_addon_on(&job.id, job.enabled)
+                };
+                match res {
                     Ok(diff) => {
                         if job.requires_restart || !job.live_reloadable {
                             let pending = job.enabled != job.boot_on;
@@ -405,7 +434,7 @@ fn process_addon_requests(world: &mut World) {
                                 error: None,
                             });
                         } else {
-                            let will_reload_area = diff.affects_world_models;
+                            let will_reload_area = diff.affects_world_models || diff.affects_world_area;
                             merge_diff(&mut combined_diff, &diff);
                             let text = match (job.enabled, will_reload_area) {
                                 (true, true) => format!(
@@ -495,10 +524,24 @@ fn merge_diff(target: &mut tor_vfs::ReloadDiff, other: &tor_vfs::ReloadDiff) {
             target.changed_hashes.push(h);
         }
     }
+    for node in &other.changed_nodes {
+        if !target.changed_nodes.contains(node) {
+            target.changed_nodes.push(node.clone());
+        }
+    }
+    for &wem in &other.changed_wems {
+        if !target.changed_wems.contains(&wem) {
+            target.changed_wems.push(wem);
+        }
+    }
     target.affects_characters |= other.affects_characters;
     target.affects_world_textures |= other.affects_world_textures;
     target.affects_world_models |= other.affects_world_models;
     target.affects_fx |= other.affects_fx;
+    target.affects_audio |= other.affects_audio;
+    target.affects_nodes |= other.affects_nodes;
+    target.affects_world_area |= other.affects_world_area;
+    target.affects_ui |= other.affects_ui;
 }
 
 /// Executes the full runtime cache invalidation and live rebuild chain for a
@@ -509,12 +552,18 @@ fn apply_reload_diff(
     diff: &tor_vfs::ReloadDiff,
 ) {
     info!(
-        "addon hot-reload: {} changed hash(es) (characters={}, world_textures={}, world_models={}, fx={})",
+        "addon hot-reload: {} changed hash(es), {} node(s), {} wem(s) (characters={}, world_textures={}, world_models={}, fx={}, audio={}, nodes={}, world_area={}, ui={})",
         diff.changed_hashes.len(),
+        diff.changed_nodes.len(),
+        diff.changed_wems.len(),
         diff.affects_characters,
         diff.affects_world_textures,
         diff.affects_world_models,
         diff.affects_fx,
+        diff.affects_audio,
+        diff.affects_nodes,
+        diff.affects_world_area,
+        diff.affects_ui,
     );
 
     let affects_world = diff.affects_world_textures || diff.affects_world_models;
@@ -542,6 +591,11 @@ fn apply_reload_diff(
     }
 
     // 2. Gate each subsystem's cache clear on its matching diff.affects_* flag.
+    if diff.affects_nodes
+        && let Some(catalog) = world.get_resource::<viewer::SharedCatalog>()
+    {
+        catalog.0.clear_caches();
+    }
     if affects_world
         && let Some(mut area_mats) = world.get_resource_mut::<viewer::AreaMaterials>()
     {
@@ -573,17 +627,34 @@ fn apply_reload_diff(
         fx_cache.clear_for_reload();
     }
 
-    let in_cutscene = world
-        .get_resource::<viewer::CutsceneState>()
-        .is_some_and(|c| c.active);
-    let loading = world.contains_resource::<crate::area_stream::AreaLoad>()
-        || world.contains_resource::<crate::area_stream::PendingAreaBuild>()
-        || world.contains_resource::<crate::area_stream::RevealArea>();
+    // 3b. Audio banks and decoded WEM caches.
+    if diff.affects_audio {
+        if let Some(sfx_banks) = world.get_resource::<viewer_music::sfx::SfxBanks>() {
+            sfx_banks.clear_media_cache();
+        }
+        if let Some(mut ability_sounds) =
+            world.get_resource_mut::<viewer_music::sfx::AbilitySounds>()
+        {
+            ability_sounds.clear_all();
+        }
+        if let Some(mut music_player) = world.get_resource_mut::<viewer_music::MusicPlayer>() {
+            music_player.clear_cache();
+        }
+        swtor_world::music::clear_music_media_cache();
+    }
 
-    // 4. World `.gr2` model changes: reload the current area preserving the
-    //    player's world position and facing. Trigger player redress first if
+    if diff.affects_ui {
+        info!(
+            "addon hot-reload: UI and string-table (.swf/.gfx/.stb) changes take effect after restarting the game"
+        );
+    }
+
+    let busy = is_cutscene_or_loading(world);
+
+    // 4. World `.gr2` model or area changes: reload the current area preserving
+    //    the player's world position and facing. Trigger player redress first if
     //    character assets also changed.
-    if diff.affects_world_models {
+    if diff.affects_world_models || diff.affects_world_area {
         if diff.affects_characters {
             #[cfg(feature = "flash_hud")]
             crate::flash::worn_look::request_redress();
@@ -591,16 +662,22 @@ fn apply_reload_diff(
         if let Some(area_id) = world
             .get_resource::<viewer::AreaPlay>()
             .map(|a| a.id.clone())
-            && !in_cutscene
-            && !loading
         {
-            let spawn = current_player_spawn(world);
-            crate::area_switch::switch_area(
-                world,
-                crate::area_stream::AreaChoice { id: area_id, spawn },
-                None,
-            );
-            return;
+            if !busy {
+                if let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>() {
+                    st.pending_area_reload = false;
+                }
+                let spawn = current_player_spawn(world);
+                crate::area_switch::switch_area(
+                    world,
+                    crate::area_stream::AreaChoice { id: area_id, spawn },
+                    None,
+                );
+                return;
+            }
+            if let Some(mut st) = world.get_resource_mut::<AddonRuntimeState>() {
+                st.pending_area_reload = true;
+            }
         }
     }
 
@@ -610,9 +687,11 @@ fn apply_reload_diff(
         // When every changed hash is a direct non-skeleton `.gr2`, we can evict
         // only matching outfit meshes and respawn only NPCs whose look
         // references a changed hash. `.mat` / `.dds` / shader / skeleton /
-        // unnamed changes fall back to respawning all live NPCs because
-        // GR2-embedded material paths are not tracked in NpcAssetHashes.
-        let direct_only = !changed_set.is_empty()
+        // unnamed / GOM node changes fall back to respawning all live NPCs
+        // because GR2-embedded material paths and node overrides are not
+        // tracked in NpcAssetHashes.
+        let direct_only = !diff.affects_nodes
+            && !changed_set.is_empty()
             && changed_set.iter().all(|&h| {
                 install.name(h).is_some_and(|name| {
                     let lower = name.to_ascii_lowercase();
@@ -646,7 +725,7 @@ fn apply_reload_diff(
         #[cfg(feature = "flash_hud")]
         crate::flash::worn_look::request_redress();
 
-        if !in_cutscene && !loading {
+        if !busy {
             queue_live_area_npcs_reload(
                 world,
                 install,
@@ -671,8 +750,7 @@ fn apply_reload_diff(
                 pending.reveals.extend(to_reveal);
             }
         } else if !has_chunks
-            && !in_cutscene
-            && !loading
+            && !busy
             && let Some(area_id) = world
                 .get_resource::<viewer::AreaPlay>()
                 .map(|a| a.id.clone())
@@ -687,6 +765,16 @@ fn apply_reload_diff(
             );
         }
     }
+}
+
+fn is_cutscene_or_loading(world: &World) -> bool {
+    let in_cutscene = world
+        .get_resource::<viewer::CutsceneState>()
+        .is_some_and(|c| c.active);
+    let loading = world.contains_resource::<crate::area_stream::AreaLoad>()
+        || world.contains_resource::<crate::area_stream::PendingAreaBuild>()
+        || world.contains_resource::<crate::area_stream::RevealArea>();
+    in_cutscene || loading
 }
 
 fn current_player_spawn(world: &World) -> Option<swtor_world::areas::TaxiPoint> {

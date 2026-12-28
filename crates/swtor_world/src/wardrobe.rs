@@ -125,6 +125,19 @@ fn armour_key(slot: &Slot) -> String {
     )
 }
 
+fn decode_node(
+    install: &Install,
+    node: &Node<'_>,
+) -> Result<fmt_swtor::gom::fields::Fields, String> {
+    if install.has_node_overrides()
+        && let Some(res) = install.read_node_override(node.name)
+    {
+        let bytes = res.map_err(|e| e.to_string())?;
+        return fmt_swtor::gom::decode_node_override(&bytes).map_err(|e| e.to_string());
+    }
+    node.decode().map_err(|e| e.to_string())
+}
+
 impl Wardrobe {
     /// Reads every wearable item in `install`.
     pub fn scan(install: &Install) -> Self {
@@ -138,7 +151,9 @@ impl Wardrobe {
         let mut left_out = 0;
         let mut take = |node: &Node| match node.kind() {
             "itm" => {
-                let Ok(fields) = node.decode() else { return };
+                let Ok(fields) = decode_node(install, node) else {
+                    return;
+                };
                 let rec = ItemRecord::from_fields(&fields);
                 let slots = rec
                     .slot_types
@@ -176,7 +191,7 @@ impl Wardrobe {
                 });
             }
             "ipp" => {
-                if let Ok(fields) = node.decode()
+                if let Ok(fields) = decode_node(install, node)
                     && let Some(slot) = crate::appearance::item_appearance_slot(install, &fields)
                 {
                     looks.insert(node.id, slot);

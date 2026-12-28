@@ -98,12 +98,33 @@ fn format_metadata_line(entry: &AddonView) -> String {
         parts.push(format!("Author {author}"));
     }
     parts.push(format!("ID {}", entry.id));
-    let file_word = if entry.file_count == 1 {
-        "file"
-    } else {
-        "files"
-    };
-    parts.push(format!("{} {file_word}", entry.file_count));
+    if entry.file_count > 0 {
+        let file_word = if entry.file_count == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        parts.push(format!("{} {file_word}", entry.file_count));
+    }
+    if entry.node_override_count > 0 {
+        let node_word = if entry.node_override_count == 1 {
+            "node"
+        } else {
+            "nodes"
+        };
+        parts.push(format!("{} {node_word}", entry.node_override_count));
+    }
+    if entry.wem_override_count > 0 {
+        let sound_word = if entry.wem_override_count == 1 {
+            "sound"
+        } else {
+            "sounds"
+        };
+        parts.push(format!("{} {sound_word}", entry.wem_override_count));
+    }
+    if entry.file_count == 0 && entry.node_override_count == 0 && entry.wem_override_count == 0 {
+        parts.push("0 files".to_string());
+    }
     parts.join(" • ")
 }
 

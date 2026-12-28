@@ -5,7 +5,7 @@
 //! `miniz_oxide` when `read_hash` or `read_hash_prefix` is called.
 
 use crate::myp::Error;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -49,12 +49,26 @@ pub struct ZipAssetOverride {
     pub entry: ZipEntryMeta,
 }
 
-/// One `replacenode` entry from `settings.txt` (requires restart).
+/// One `replacenode` entry from `settings.txt` (requires restart unless `npp.*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZipNodeOverride {
     pub gom_fqn: String,
     pub member_path: String,
     pub entry: Option<ZipEntryMeta>,
+}
+
+/// Target of a `replacewem` directive in `settings.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZipWemTarget {
+    ZipEntry(ZipEntryMeta),
+    SwapWemId(u32),
+}
+
+/// One `replacewem` entry from `settings.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZipWemOverride {
+    pub wem_id: u32,
+    pub target: ZipWemTarget,
 }
 
 /// Result of scanning a `.zip` file in `override/`.
@@ -66,6 +80,7 @@ pub struct ScannedZip {
     pub has_settings: bool,
     pub assets: Vec<ZipAssetOverride>,
     pub node_overrides: Vec<ZipNodeOverride>,
+    pub wem_overrides: Vec<ZipWemOverride>,
     /// All member extensions seen (lowercase, without leading dot), for classification.
     pub extensions: Vec<String>,
 }
@@ -462,6 +477,44 @@ fn hash_stem(path: &str) -> Option<u64> {
         .flatten()
 }
 
+/// Parses a 64-bit MYP hash in `PH_SH` (`5F423E71_A8ECAF73`), `0x...` hex,
+/// 16-char hex, or decimal `u64` format.
+pub fn parse_myp_hash(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((ph_str, sh_str)) = s.split_once('_') {
+        if ph_str.is_empty()
+            || sh_str.is_empty()
+            || ph_str.len() > 8
+            || sh_str.len() > 8
+            || !ph_str.bytes().all(|b| b.is_ascii_hexdigit())
+            || !sh_str.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let ph = u32::from_str_radix(ph_str, 16).ok()?;
+        let sh = u32::from_str_radix(sh_str, 16).ok()?;
+        // SMM's PH_SH is primary (c, low 32 bits at MYP +20) followed by
+        // secondary (b, high 32 bits at MYP +24), matching ((b << 32) | c).
+        return Some((u64::from(sh) << 32) | u64::from(ph));
+    }
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        if hex.is_empty() || hex.len() > 16 {
+            return None;
+        }
+        return u64::from_str_radix(hex, 16).ok();
+    }
+    if s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return u64::from_str_radix(s, 16).ok();
+    }
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.parse::<u64>().ok();
+    }
+    None
+}
+
 /// Scans a `.zip` archive in `override/` and translates all 3 SMM variants.
 pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
     let entries = read_central_directory(zip_path)?;
@@ -482,7 +535,11 @@ pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
         let mut found_header = false;
         let mut assets = Vec::new();
         let mut node_overrides = Vec::new();
+        let mut wem_overrides = Vec::new();
         let mut extensions = Vec::new();
+        let mut seen_assets: HashSet<u64> = HashSet::new();
+        let mut seen_nodes: HashSet<String> = HashSet::new();
+        let mut seen_wems: HashSet<u32> = HashSet::new();
 
         // Build case-insensitive lookup maps for member resolution.
         let mut by_exact: HashMap<String, &ZipEntryMeta> = HashMap::with_capacity(entries.len());
@@ -511,7 +568,7 @@ pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
 
         for raw_line in text.lines() {
             let trimmed = raw_line.trim();
-            if trimmed.is_empty() {
+            if trimmed.is_empty() || trimmed.starts_with(';') {
                 continue;
             }
             if let Some(comment) = trimmed.strip_prefix('#') {
@@ -544,6 +601,10 @@ pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
                 let Some(entry) = resolve_member(&member_raw)? else {
                     continue;
                 };
+                let target_hash = crate::hash::file_hash(&game_path);
+                if !seen_assets.insert(target_hash) {
+                    continue;
+                }
                 if let Some(ext) = ext_lower(&game_path).or_else(|| ext_lower(&entry.member)) {
                     extensions.push(ext);
                 }
@@ -551,16 +612,63 @@ pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
                     target: ZipAssetTarget::GamePath(game_path),
                     entry: entry.clone(),
                 });
-            } else if args[0].eq_ignore_ascii_case("replacenode") && args.len() >= 3 {
-                let gom_fqn = args[1].clone();
+            } else if args[0].eq_ignore_ascii_case("replacehash") && args.len() >= 3 {
+                let Some(target_hash) = parse_myp_hash(&args[1]) else {
+                    continue;
+                };
                 let member_raw = args[2..].join(" ");
-                let entry = resolve_member(&member_raw)?.cloned();
+                let Some(entry) = resolve_member(&member_raw)? else {
+                    continue;
+                };
+                if !seen_assets.insert(target_hash) {
+                    continue;
+                }
+                if let Some(ext) = ext_lower(&entry.member) {
+                    extensions.push(ext);
+                }
+                assets.push(ZipAssetOverride {
+                    target: ZipAssetTarget::Hash(target_hash),
+                    entry: entry.clone(),
+                });
+            } else if args[0].eq_ignore_ascii_case("replacenode") && args.len() >= 3 {
+                let fqn_lower = args[1].trim().to_ascii_lowercase();
+                let gom_fqn = fqn_lower
+                    .strip_suffix(".node")
+                    .unwrap_or(&fqn_lower)
+                    .to_string();
+                let member_raw = args[2..].join(" ");
+                let Some(entry) = resolve_member(&member_raw)? else {
+                    continue;
+                };
+                if !seen_nodes.insert(gom_fqn.clone()) {
+                    continue;
+                }
                 extensions.push("node".to_string());
                 node_overrides.push(ZipNodeOverride {
                     gom_fqn,
                     member_path: member_raw,
-                    entry,
+                    entry: Some(entry.clone()),
                 });
+            } else if args[0].eq_ignore_ascii_case("replacewem") && args.len() >= 3 {
+                let Ok(wem_id) = args[1].trim().parse::<u32>() else {
+                    continue;
+                };
+                let target = if args.len() == 3
+                    && let Ok(other_id) = args[2].trim().parse::<u32>()
+                {
+                    ZipWemTarget::SwapWemId(other_id)
+                } else {
+                    let member_raw = args[2..].join(" ");
+                    let Some(entry) = resolve_member(&member_raw)? else {
+                        continue;
+                    };
+                    ZipWemTarget::ZipEntry(entry.clone())
+                };
+                if !seen_wems.insert(wem_id) {
+                    continue;
+                }
+                extensions.push("wem".to_string());
+                wem_overrides.push(ZipWemOverride { wem_id, target });
             }
         }
 
@@ -571,6 +679,7 @@ pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
             has_settings: true,
             assets,
             node_overrides,
+            wem_overrides,
             extensions,
         });
     }
@@ -611,6 +720,7 @@ pub fn scan_zip(zip_path: &Path) -> Result<ScannedZip, String> {
         has_settings: false,
         assets,
         node_overrides: vec![],
+        wem_overrides: vec![],
         extensions,
     })
 }
@@ -695,6 +805,86 @@ mod tests {
         assert_eq!(
             scanned.assets[0].target,
             ZipAssetTarget::GamePath("/Resources/Art/Dynamic/Test/foo.dds".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_myp_hash_supports_ph_sh_hex_and_decimal() {
+        assert_eq!(
+            parse_myp_hash("88289B86_F883F02B"),
+            Some(crate::hash::file_hash("/resources/systemgenerated/buckets/0.bkt"))
+        );
+        assert_eq!(parse_myp_hash("5F423E71_A8ECAF73"), Some(0xA8EC_AF73_5F42_3E71));
+        assert_eq!(parse_myp_hash("0x5f423e71a8ecaf73"), Some(0x5F42_3E71_A8EC_AF73));
+        assert_eq!(parse_myp_hash("5f423e71a8ecaf73"), Some(0x5F42_3E71_A8EC_AF73));
+        assert_eq!(parse_myp_hash("6864117439952367475"), Some(0x5F42_3E71_A8EC_AF73));
+        assert_eq!(parse_myp_hash("not_a_hash"), None);
+        assert_eq!(parse_myp_hash(""), None);
+    }
+
+    #[test]
+    fn settings_supports_all_directives_comments_and_first_enabled_wins() {
+        let settings = "\u{feff}\
+#-----AUDIO & ASSETS-----\r\n\
+;replace \\resources\\art\\a.dds files/disabled.dds\r\n\
+#My Mod : Does things.\r\n\
+replace \\resources\\art\\a.dds files\\first.dds\r\n\
+replace /resources/art/a.dds files/second.dds\r\n\
+replacehash 5F423E71_A8ECAF73 files/hashed.dds\r\n\
+;replacenode npp.disabled nodes/disabled.node\r\n\
+replacenode NPP.Test.Npc.node nodes/first.node\r\n\
+replacenode npp.test.npc nodes/second.node\r\n\
+replacewem 111222333 audio/custom.wem\r\n\
+replacewem 111222333 audio/ignored.wem\r\n\
+replacewem 444555666 777888999\r\n";
+        let zip_bytes = build_stored_zip(&[
+            ("SETTINGS.txt", settings.as_bytes()),
+            ("files/disabled.dds", b"disabled"),
+            ("files/first.dds", b"first"),
+            ("files/second.dds", b"second"),
+            ("files/hashed.dds", b"hashed"),
+            ("nodes/disabled.node", b"ndis"),
+            ("nodes/first.node", b"nfirst"),
+            ("nodes/second.node", b"nsecond"),
+            ("audio/custom.wem", b"RIFF"),
+            ("audio/ignored.wem", b"NOPE"),
+        ]);
+        let path = std::env::temp_dir().join("tor_vfs_all_directives_test.zip");
+        std::fs::write(&path, zip_bytes).expect("write temp zip");
+        let scanned = scan_zip(&path).expect("scan_zip");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(scanned.has_settings);
+        assert_eq!(scanned.name, "My Mod");
+        assert_eq!(scanned.description, "Does things.");
+        assert_eq!(scanned.assets.len(), 2);
+        assert_eq!(
+            scanned.assets[0].target,
+            ZipAssetTarget::GamePath("/resources/art/a.dds".to_string())
+        );
+        assert_eq!(scanned.assets[0].entry.member, "files/first.dds");
+        assert_eq!(
+            scanned.assets[1].target,
+            ZipAssetTarget::Hash(0xA8EC_AF73_5F42_3E71)
+        );
+        assert_eq!(scanned.node_overrides.len(), 1);
+        assert_eq!(scanned.node_overrides[0].gom_fqn, "npp.test.npc");
+        assert_eq!(
+            scanned.node_overrides[0].entry.as_ref().unwrap().member,
+            "nodes/first.node"
+        );
+        assert_eq!(scanned.wem_overrides.len(), 2);
+        assert_eq!(scanned.wem_overrides[0].wem_id, 111222333);
+        assert!(matches!(
+            &scanned.wem_overrides[0].target,
+            ZipWemTarget::ZipEntry(e) if e.member == "audio/custom.wem"
+        ));
+        assert_eq!(
+            scanned.wem_overrides[1],
+            ZipWemOverride {
+                wem_id: 444555666,
+                target: ZipWemTarget::SwapWemId(777888999),
+            }
         );
     }
 }

@@ -203,5 +203,98 @@ impl Node<'_> {
     }
 }
 
+/// Decodes a standalone `.node` override payload (uncompressed GOM field
+/// stream, zstd/zlib-compressed stream, or a standalone `PROT` prototype file).
+pub fn decode_node_override(bytes: &[u8]) -> Result<fields::Fields, Error> {
+    if bytes.starts_with(prototype::MAGIC) {
+        return prototype::read(bytes)?.decode();
+    }
+    Node {
+        id: 0,
+        name: "",
+        raw: bytes,
+        compressed: true,
+        layout: Some((0, 0)),
+    }
+    .decode()
+}
+
+/// Decodes only the requested top-level field IDs from a standalone `.node`
+/// override payload (uncompressed, zstd/zlib-compressed, or `PROT`).
+pub fn find_fields_node_override(bytes: &[u8], wanted: &[u64]) -> Result<Vec<fields::Field>, Error> {
+    if bytes.starts_with(prototype::MAGIC) {
+        return prototype::read(bytes)?.find_fields(wanted);
+    }
+    Node {
+        id: 0,
+        name: "",
+        raw: bytes,
+        compressed: true,
+        layout: Some((0, 0)),
+    }
+    .find_fields(wanted)
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+
+    /// Minimal valid GOM field stream at `data_at = 0, ids = 0`:
+    /// class = 5, count = 2, field 10 = Int(42), field 15 = Str("hello").
+    const SAMPLE_FIELDS: &[u8] = &[
+        0x05, 0x02, 0x0a, 0x02, 0x2a, 0x05, 0x06, 0x05, b'h', b'e', b'l', b'l', b'o',
+    ];
+
+    fn assert_decoded(f: &fields::Fields) {
+        assert!(f.header_ids.is_empty());
+        assert_eq!(f.class, 5);
+        assert_eq!(f.fields.len(), 2);
+        assert_eq!(f.fields[0].id, 10);
+        assert_eq!(f.fields[0].value, fields::Value::Int(42));
+        assert_eq!(f.fields[1].id, 15);
+        assert_eq!(f.fields[1].value, fields::Value::Str("hello".to_string()));
+    }
+
+    #[test]
+    fn decodes_uncompressed_node_override() {
+        let f = decode_node_override(SAMPLE_FIELDS).unwrap();
+        assert_decoded(&f);
+        let found = find_fields_node_override(SAMPLE_FIELDS, &[15]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, 15);
+        assert_eq!(found[0].value, fields::Value::Str("hello".to_string()));
+    }
+
+    #[test]
+    fn decodes_zstd_node_override() {
+        let compressed = zstd::bulk::compress(SAMPLE_FIELDS, 1).unwrap();
+        let f = decode_node_override(&compressed).unwrap();
+        assert_decoded(&f);
+        let found = find_fields_node_override(&compressed, &[10]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, 10);
+        assert_eq!(found[0].value, fields::Value::Int(42));
+    }
+
+    #[test]
+    fn decodes_prot_node_override() {
+        let mut prot = b"PROT".to_vec();
+        prot.extend(2u16.to_le_bytes());
+        prot.extend(5u16.to_le_bytes());
+        prot.extend(0xE000_0000_0000_0001u64.to_le_bytes());
+        let name = b"cnv.test.override\0";
+        prot.extend((name.len() as u32).to_le_bytes());
+        prot.extend(name);
+        prot.extend(vec![0u8; prototype::FIELDS_AFTER_NAME]);
+        prot.extend(SAMPLE_FIELDS);
+
+        let f = decode_node_override(&prot).unwrap();
+        assert_decoded(&f);
+        let found = find_fields_node_override(&prot, &[15]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].value, fields::Value::Str("hello".to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests;

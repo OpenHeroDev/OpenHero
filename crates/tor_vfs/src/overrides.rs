@@ -58,7 +58,29 @@ pub struct Loose {
     pub checksum: u32,
 }
 
+/// One WEM sound override: either a replacement `.wem` file or a swap to another in-game WEM ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WemOverride {
+    Loose(Loose),
+    SwapWemId(u32),
+}
+
 impl Loose {
+    pub(crate) fn from_zip_entry(e: &ZipEntryMeta) -> Self {
+        Self {
+            source: OverrideSource::ZipEntry {
+                zip_path: e.zip_path.clone(),
+                member: e.member.clone(),
+                local_header_offset: e.local_header_offset,
+                compressed_size: e.compressed_size,
+                uncompressed_size: e.uncompressed_size,
+                crc32: e.crc32,
+                method: e.method,
+            },
+            size: e.uncompressed_size as u32,
+            checksum: e.crc32,
+        }
+    }
     pub fn display_path(&self) -> String {
         match &self.source {
             OverrideSource::File(p) => p.display().to_string(),
@@ -519,24 +541,7 @@ pub fn scan<S: std::hash::BuildHasher>(
                     }
                 };
                 let Some(h) = target else { continue };
-                let e = &asset.entry;
-                (
-                    h,
-                    flat,
-                    Loose {
-                        source: OverrideSource::ZipEntry {
-                            zip_path: e.zip_path.clone(),
-                            member: e.member.clone(),
-                            local_header_offset: e.local_header_offset,
-                            compressed_size: e.compressed_size,
-                            uncompressed_size: e.uncompressed_size,
-                            crc32: e.crc32,
-                            method: e.method,
-                        },
-                        size: e.uncompressed_size as u32,
-                        checksum: e.crc32,
-                    },
-                )
+                (h, flat, Loose::from_zip_entry(&asset.entry))
             }
         };
         // Of one package's own files (or the loose ones), an exact (nested

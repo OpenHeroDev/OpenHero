@@ -344,15 +344,23 @@ pub struct Archive {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReloadDiff {
     pub changed_hashes: Vec<u64>,
+    pub changed_nodes: Vec<String>,
+    pub changed_wems: Vec<u32>,
     pub affects_characters: bool,
     pub affects_world_textures: bool,
     pub affects_world_models: bool,
     pub affects_fx: bool,
+    pub affects_audio: bool,
+    pub affects_nodes: bool,
+    pub affects_world_area: bool,
+    pub affects_ui: bool,
 }
 
 impl ReloadDiff {
     pub fn is_empty(&self) -> bool {
         self.changed_hashes.is_empty()
+            && self.changed_nodes.is_empty()
+            && self.changed_wems.is_empty()
     }
 }
 
@@ -360,6 +368,8 @@ impl ReloadDiff {
 struct OverrideState {
     override_dir: Option<PathBuf>,
     overrides: HashMap<u64, overrides::Loose>,
+    node_overrides: HashMap<String, overrides::Loose>,
+    wem_overrides: HashMap<u32, overrides::WemOverride>,
     override_notices: Vec<Notice>,
     profile_path: Option<PathBuf>,
     profile: profile::Profile,
@@ -378,6 +388,9 @@ pub struct Install {
     names: hash::U64Map<Box<str>>,
     /// Mutable override/addon state behind an `RwLock` so `Arc<Install>` can reload live.
     state: std::sync::RwLock<OverrideState>,
+    /// Fast-path flags so unmodded node/WEM lookups take zero locks.
+    has_node_overrides: std::sync::atomic::AtomicBool,
+    has_wem_overrides: std::sync::atomic::AtomicBool,
     /// Serializes concurrent override rescans and addon toggles so disk I/O runs
     /// without holding `state`'s write lock while preventing out-of-order swaps.
     rescan_lock: std::sync::Mutex<()>,
@@ -553,6 +566,8 @@ impl Install {
                 profile_path: profile::default_path(),
                 ..Default::default()
             }),
+            has_node_overrides: std::sync::atomic::AtomicBool::new(false),
+            has_wem_overrides: std::sync::atomic::AtomicBool::new(false),
             rescan_lock: std::sync::Mutex::new(()),
             kinds: std::sync::Mutex::new(cache::Kinds::lazy(root)),
         };
@@ -644,7 +659,13 @@ impl Install {
     /// and scans the folder with it.
     pub fn set_profile_path(&self, path: Option<PathBuf>) {
         let _guard = self.rescan_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.state.write().unwrap().profile_path = path;
+        {
+            let mut st = self.state.write().unwrap();
+            if path.is_none() {
+                st.profile = profile::Profile::default();
+            }
+            st.profile_path = path;
+        }
         self.rescan_overrides_serialized();
     }
 
@@ -667,6 +688,33 @@ impl Install {
         Ok(self.rescan_with_inputs(override_dir, profile_path, Some(chosen)))
     }
 
+    /// Turns a restart-only addon `id` on or off in `profile.txt` and in the
+    /// package lists without rescanning or swapping live `overrides`,
+    /// `node_overrides`, or `wem_overrides`.
+    pub fn set_addon_on_restart(&self, id: &str, on: bool) -> Result<(), std::io::Error> {
+        let _guard = self.rescan_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut chosen, profile_path) = {
+            let st = self.state.read().unwrap();
+            (st.profile.clone(), st.profile_path.clone())
+        };
+        chosen.set(id, on);
+        if let Some(path) = &profile_path {
+            chosen.save(path)?;
+        }
+        let mut st = self.state.write().unwrap();
+        st.profile = chosen;
+        if on {
+            if let Some(pos) = st.packages_off.iter().position(|p| p.id() == id) {
+                let pkg = st.packages_off.remove(pos);
+                st.packages.push(pkg);
+            }
+        } else if let Some(pos) = st.packages.iter().position(|p| p.id() == id) {
+            let pkg = st.packages.remove(pos);
+            st.packages_off.push(pkg);
+        }
+        Ok(())
+    }
+
     /// Reads the addon folder again: after a player adds or removes addons, or
     /// after loading names (flat files are matched by name). Cheap enough
     /// to call whenever the folder changes.
@@ -686,13 +734,24 @@ impl Install {
     fn classify_diff(
         &self,
         changed: &[u64],
+        changed_nodes: Vec<String>,
+        changed_wems: Vec<u32>,
         old_map: &HashMap<u64, overrides::Loose>,
         new_map: &HashMap<u64, overrides::Loose>,
     ) -> ReloadDiff {
         let mut diff = ReloadDiff {
             changed_hashes: changed.to_vec(),
+            affects_nodes: !changed_nodes.is_empty(),
+            affects_audio: !changed_wems.is_empty(),
+            changed_nodes,
+            changed_wems,
             ..Default::default()
         };
+        if diff.changed_nodes.iter().any(|fqn| {
+            fqn.starts_with("npp.") || fqn.starts_with("npc.") || fqn.starts_with("ipp.")
+        }) {
+            diff.affects_characters = true;
+        }
         for &h in changed {
             let name = self.names.get(&h).map(|s| s.to_ascii_lowercase());
             let ext = name
@@ -705,6 +764,18 @@ impl Install {
                         .and_then(|l| l.extension_lower())
                 });
             let ext_s = ext.as_deref().unwrap_or("");
+            if matches!(ext_s, "wem" | "bnk" | "acb") {
+                diff.affects_audio = true;
+                continue;
+            }
+            if matches!(ext_s, "dat" | "are" | "rom" | "prp" | "hms") {
+                diff.affects_world_area = true;
+                continue;
+            }
+            if matches!(ext_s, "swf" | "gfx" | "stb") {
+                diff.affects_ui = true;
+                continue;
+            }
             let is_fx = matches!(ext_s, "fxspec" | "prt" | "clo" | "rul")
                 || name
                     .as_deref()
@@ -785,18 +856,26 @@ impl Install {
             notices: package_notices,
         } = found;
         let overrides::Scan {
-            files,
+            mut files,
             local,
             mut notices,
             packages: file_rows,
         } = scanned;
         notices.extend(profile_notices);
         notices.extend(package_notices);
-        // Each package read once: its `files/` rows and its `records/*.txt`
-        // fold into the number co-op compares, and its overlays are what
-        // `tor check` reports. An overlay-only addon is an addon like any other.
+        // Each package read once: its `files/` rows, `replacenode` / `replacewem`
+        // overrides, and `records/*.txt` fold into the number co-op compares,
+        // and its overlays are what `tor check` reports.
         let mut overlays = vec![];
         let mut look_files = vec![];
+        let mut new_node_overrides: HashMap<String, overrides::Loose> = HashMap::new();
+        let mut new_wem_overrides: HashMap<u32, overrides::WemOverride> = HashMap::new();
+        let mut node_winner: HashMap<String, String> = HashMap::new();
+        let mut node_beaten: Vec<(String, String)> = Vec::new();
+        let mut wem_winner: HashMap<u32, String> = HashMap::new();
+        let mut wem_beaten: Vec<(u32, String)> = Vec::new();
+        let mut wem_mirrored: std::collections::HashSet<u64> = std::collections::HashSet::new();
+
         for p in &mut packages {
             let found = overlay::scan(&p.dir.join("records"));
             let looks = overlay::looks(&p.dir.join("looks"));
@@ -843,6 +922,73 @@ impl Install {
                 .iter()
                 .find(|(dir, _)| dir == &p.dir)
                 .map_or_else(Vec::new, |(_, rows)| rows.clone());
+
+            if p.format == package::AddonFormat::SwtorModManagerZip {
+                let pkg_id = p.id().to_string();
+                for node_ov in &p.zip_node_overrides {
+                    let Some(entry) = &node_ov.entry else {
+                        continue;
+                    };
+                    let fqn = node_ov.gom_fqn.to_ascii_lowercase();
+                    let loose = overrides::Loose::from_zip_entry(entry);
+                    rows.push((
+                        hash::file_hash(&format!("/nodes/{fqn}")),
+                        loose.size,
+                        loose.checksum,
+                    ));
+                    new_node_overrides.insert(fqn.clone(), loose);
+                    if let Some(prev_id) = node_winner.insert(fqn.clone(), pkg_id.clone())
+                        && prev_id != pkg_id
+                    {
+                        node_beaten.push((fqn, prev_id));
+                    }
+                }
+                for wem_ov in &p.zip_wem_overrides {
+                    let ov = match &wem_ov.target {
+                        smm_zip::ZipWemTarget::ZipEntry(entry) => {
+                            let loose = overrides::Loose::from_zip_entry(entry);
+                            rows.push((
+                                hash::file_hash(&format!("/wem/{}", wem_ov.wem_id)),
+                                loose.size,
+                                loose.checksum,
+                            ));
+                            let streamed_hash = hash::game_path_hash(&format!(
+                                "/resources/bnk2/streamed/{}.wem",
+                                wem_ov.wem_id
+                            ));
+                            if !files.contains_key(&streamed_hash)
+                                || wem_mirrored.contains(&streamed_hash)
+                            {
+                                files.insert(streamed_hash, loose.clone());
+                                wem_mirrored.insert(streamed_hash);
+                            }
+                            overrides::WemOverride::Loose(loose)
+                        }
+                        smm_zip::ZipWemTarget::SwapWemId(target_id) => {
+                            rows.push((
+                                hash::file_hash(&format!("/wem/{}", wem_ov.wem_id)),
+                                0,
+                                *target_id,
+                            ));
+                            let streamed_hash = hash::game_path_hash(&format!(
+                                "/resources/bnk2/streamed/{}.wem",
+                                wem_ov.wem_id
+                            ));
+                            if wem_mirrored.remove(&streamed_hash) {
+                                files.remove(&streamed_hash);
+                            }
+                            overrides::WemOverride::SwapWemId(*target_id)
+                        }
+                    };
+                    new_wem_overrides.insert(wem_ov.wem_id, ov);
+                    if let Some(prev_id) = wem_winner.insert(wem_ov.wem_id, pkg_id.clone())
+                        && prev_id != pkg_id
+                    {
+                        wem_beaten.push((wem_ov.wem_id, prev_id));
+                    }
+                }
+            }
+
             rows.extend(found.rows);
             rows.extend(looks.rows);
             if !rows.is_empty() {
@@ -858,6 +1004,18 @@ impl Install {
         notices.extend(overrides::conflicts(
             overlay::overlaps(&overlays).into_iter(),
         ));
+        notices.extend(overrides::conflicts(node_beaten.into_iter().map(
+            |(fqn, loser)| {
+                let winner = node_winner.get(&fqn).cloned().unwrap_or_default();
+                (fqn, winner, loser)
+            },
+        )));
+        notices.extend(overrides::conflicts(wem_beaten.into_iter().map(
+            |(id, loser)| {
+                let winner = wem_winner.get(&id).cloned().unwrap_or_default();
+                (format!("wem {id}"), winner, loser)
+            },
+        )));
         let overlays = overlays.into_iter().map(|(_, layer)| layer).collect();
 
         let mut st = self.state.write().unwrap();
@@ -873,10 +1031,54 @@ impl Install {
             }
         }
         changed.sort_unstable();
-        let diff = self.classify_diff(&changed, &st.overrides, &files);
+
+        let mut changed_nodes: Vec<String> = Vec::new();
+        for (fqn, new_l) in &new_node_overrides {
+            if st.node_overrides.get(fqn) != Some(new_l) {
+                changed_nodes.push(fqn.clone());
+            }
+        }
+        for fqn in st.node_overrides.keys() {
+            if !new_node_overrides.contains_key(fqn) {
+                changed_nodes.push(fqn.clone());
+            }
+        }
+        changed_nodes.sort();
+
+        let mut changed_wems: Vec<u32> = Vec::new();
+        for (id, new_w) in &new_wem_overrides {
+            if st.wem_overrides.get(id) != Some(new_w) {
+                changed_wems.push(*id);
+            }
+        }
+        for id in st.wem_overrides.keys() {
+            if !new_wem_overrides.contains_key(id) {
+                changed_wems.push(*id);
+            }
+        }
+        changed_wems.sort_unstable();
+
+        let diff = self.classify_diff(
+            &changed,
+            changed_nodes,
+            changed_wems,
+            &st.overrides,
+            &files,
+        );
+
+        self.has_node_overrides.store(
+            !new_node_overrides.is_empty(),
+            std::sync::atomic::Ordering::Release,
+        );
+        self.has_wem_overrides.store(
+            !new_wem_overrides.is_empty(),
+            std::sync::atomic::Ordering::Release,
+        );
 
         st.profile = profile;
         st.overrides = files;
+        st.node_overrides = new_node_overrides;
+        st.wem_overrides = new_wem_overrides;
         st.local_overrides = local;
         st.packages = packages;
         st.packages_off = off;
@@ -895,6 +1097,101 @@ impl Install {
             .iter()
             .map(|(h, l)| (*h, l.clone()))
             .collect()
+    }
+
+    /// All currently overridden asset hashes (for discovering newly-added overrides
+    /// such as `.bnk` sound banks not present in the base archive index).
+    pub fn overridden_hashes(&self) -> Vec<u64> {
+        self.state.read().unwrap().overrides.keys().copied().collect()
+    }
+
+    /// Returns `true` if any `replacenode` overrides are currently active.
+    pub fn has_node_overrides(&self) -> bool {
+        self.has_node_overrides
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Returns the active `replacenode` override for `fqn` (case-insensitive), if any.
+    pub fn node_override(&self, fqn: &str) -> Option<overrides::Loose> {
+        if !self.has_node_overrides() {
+            return None;
+        }
+        let key = fqn.to_ascii_lowercase();
+        let key = key.strip_suffix(".node").unwrap_or(&key);
+        self.state
+            .read()
+            .unwrap()
+            .node_overrides
+            .get(key)
+            .cloned()
+    }
+
+    /// Reads the raw `.node` payload bytes for an overridden GOM `fqn`, if any.
+    pub fn read_node_override(&self, fqn: &str) -> Option<Result<Vec<u8>, myp::Error>> {
+        let loose = self.node_override(fqn)?;
+        Some(loose.read())
+    }
+
+    /// Returns all active `replacenode` FQNs (lowercased).
+    pub fn node_override_fqns(&self) -> Vec<String> {
+        if !self.has_node_overrides() {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = self
+            .state
+            .read()
+            .unwrap()
+            .node_overrides
+            .keys()
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Returns `true` if any `replacewem` overrides are currently active.
+    pub fn has_wem_overrides(&self) -> bool {
+        self.has_wem_overrides
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Returns the direct `replacewem` override for `wem_id`, if any.
+    pub fn wem_override(&self, wem_id: u32) -> Option<overrides::WemOverride> {
+        if !self.has_wem_overrides() {
+            return None;
+        }
+        self.state
+            .read()
+            .unwrap()
+            .wem_overrides
+            .get(&wem_id)
+            .cloned()
+    }
+
+    /// Resolves `wem_id` through chained `SwapWemId` overrides (up to depth 8 to guard cycles).
+    pub fn resolve_wem_override(&self, wem_id: u32) -> Option<overrides::WemOverride> {
+        if !self.has_wem_overrides() {
+            return None;
+        }
+        let st = self.state.read().unwrap();
+        let mut cur_id = wem_id;
+        for _ in 0..8 {
+            match st.wem_overrides.get(&cur_id)? {
+                overrides::WemOverride::Loose(l) => {
+                    return Some(overrides::WemOverride::Loose(l.clone()));
+                }
+                overrides::WemOverride::SwapWemId(next_id) => {
+                    if *next_id == cur_id {
+                        return None;
+                    }
+                    if !st.wem_overrides.contains_key(next_id) {
+                        return Some(overrides::WemOverride::SwapWemId(*next_id));
+                    }
+                    cur_id = *next_id;
+                }
+            }
+        }
+        None
     }
 
     /// The addon folder's packages that are on, in load order
@@ -2320,6 +2617,7 @@ replace /resources/art/fx/textures/bolt.dds textures/bolt.dds\n";
         )]);
         std::fs::write(ov.join("Lana Classic Head.zip"), raw_zip).unwrap();
 
+        i.set_profile_path(None);
         i.set_override_dir(Some(ov));
         let pkgs = i.packages();
         assert_eq!(pkgs.len(), 2);
@@ -2388,6 +2686,256 @@ replace /resources/art/fx/textures/bolt.dds textures/bolt.dds\n";
             .unwrap();
         assert!(!p_audio.live_reloadable);
         assert!(p_audio.requires_restart);
+    }
+
+    #[test]
+    fn smm_zip_replacehash_replacewem_and_cross_package_precedence() {
+        let target_path = "/resources/art/dynamic/chest/test_chest.dds";
+        let target_hash = hash::file_hash(target_path);
+        let ph = target_hash as u32;
+        let sh = (target_hash >> 32) as u32;
+        let ph_sh = format!("{ph:08X}_{sh:08X}");
+
+        let (d, i) = install(&[(target_path, b"vanilla_dds", false)]);
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+
+        // Package A (loads first because "aaa-base" < "zzz-patch")
+        let settings_a = format!(
+            "replacehash {ph_sh} a.dds\n\
+             replacenode npp.companion.lana nodes/lana_a.node\n\
+             replacewem 1001 audio/1001_a.wem\n\
+             replacewem 2001 2002\n\
+             replacewem 2002 audio/2002.wem\n\
+             replacewem 3001 3002\n\
+             replacewem 3002 3001\n\
+             replacewem 4001 9999\n"
+        );
+        std::fs::write(
+            ov.join("aaa-base.zip"),
+            build_test_zip(&[
+                ("settings.txt", settings_a.as_bytes(), false),
+                ("a.dds", b"dds_from_a", false),
+                ("nodes/lana_a.node", b"node_a", false),
+                ("audio/1001_a.wem", b"RIFF_a", false),
+                ("audio/2002.wem", b"RIFF_2002", false),
+            ]),
+        )
+        .unwrap();
+
+        // Package B (loads second -> wins for shared node/wem, both npp.* + wem -> live_reloadable)
+        let settings_b = "\
+replacenode npp.companion.lana nodes/lana_b.node\n\
+replacewem 1001 audio/1001_b.wem\n";
+        std::fs::write(
+            ov.join("zzz-patch.zip"),
+            build_test_zip(&[
+                ("settings.txt", settings_b.as_bytes(), false),
+                ("nodes/lana_b.node", b"node_b", false),
+                ("audio/1001_b.wem", b"RIFF_b", false),
+            ]),
+        )
+        .unwrap();
+
+        i.set_profile_path(None);
+        i.set_override_dir(Some(ov));
+        assert!(i.has_node_overrides());
+        assert!(i.has_wem_overrides());
+        assert_eq!(i.node_override_fqns(), vec!["npp.companion.lana"]);
+        assert_eq!(&*i.read_hash(target_hash).unwrap().unwrap(), b"dds_from_a");
+        assert!(i.overridden_hashes().contains(&target_hash));
+
+        // Later-package-wins across zips
+        assert_eq!(
+            i.read_node_override("NPP.Companion.Lana").unwrap().unwrap(),
+            b"node_b"
+        );
+        assert!(matches!(
+            i.wem_override(1001),
+            Some(overrides::WemOverride::Loose(ref l)) if l.read().unwrap() == b"RIFF_b"
+        ));
+        // Mirrored into /resources/bnk2/streamed/{id}.wem
+        assert_eq!(
+            &*i.read("/resources/bnk2/streamed/1001.wem").unwrap().unwrap(),
+            b"RIFF_b"
+        );
+
+        // Chained SwapWemId (2001 -> 2002 -> RIFF_2002)
+        assert!(matches!(
+            i.resolve_wem_override(2001),
+            Some(overrides::WemOverride::Loose(ref l)) if l.read().unwrap() == b"RIFF_2002"
+        ));
+        // Direct SwapWemId to unoverridden target (4001 -> 9999)
+        assert_eq!(
+            i.resolve_wem_override(4001),
+            Some(overrides::WemOverride::SwapWemId(9999))
+        );
+        // Cycle guard (3001 <-> 3002)
+        assert_eq!(i.resolve_wem_override(3001), None);
+
+        // Live-reloadable classification: npp.* + wem => live_reloadable = true
+        let pkgs = i.packages();
+        assert_eq!(pkgs.len(), 2);
+        assert!(pkgs[0].live_reloadable);
+        assert_eq!(pkgs[0].wem_override_count, 6);
+        assert!(pkgs[1].live_reloadable);
+        assert_eq!(pkgs[1].node_override_count, 1);
+        assert_eq!(pkgs[1].wem_override_count, 1);
+
+        // Conflict notices emitted for shared node and shared wem
+        let desc: Vec<String> = i.all_notices().iter().map(Notice::describe).collect();
+        assert!(
+            desc.iter()
+                .any(|d| d.contains("zzz-patch wins over aaa-base") && d.contains("npp.companion.lana")),
+            "{desc:?}"
+        );
+        assert!(
+            desc.iter()
+                .any(|d| d.contains("zzz-patch wins over aaa-base") && d.contains("wem 1001")),
+            "{desc:?}"
+        );
+
+        // Toggling off zzz-patch produces ReloadDiff with affects_nodes, affects_characters, affects_audio
+        let diff = i.set_addon_on("zzz-patch", false).unwrap();
+        assert!(!diff.is_empty());
+        assert!(diff.affects_nodes);
+        assert!(diff.affects_characters);
+        assert!(diff.affects_audio);
+        assert_eq!(diff.changed_nodes, vec!["npp.companion.lana"]);
+        assert_eq!(diff.changed_wems, vec![1001]);
+    }
+
+    #[test]
+    fn reload_diff_classifies_world_area_and_ui_extensions() {
+        let (d, mut i) = install(&[
+            ("/resources/world/areas/test/area.dat", b"dat", false),
+            ("/resources/gfx/hud.swf", b"swf", false),
+        ]);
+        i.load_names("/resources/world/areas/test/area.dat\n/resources/gfx/hud.swf\n");
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+        std::fs::write(
+            ov.join("area-and-ui.zip"),
+            build_test_zip(&[
+                (
+                    "settings.txt",
+                    b"replace /resources/world/areas/test/area.dat a.dat\nreplace /resources/gfx/hud.swf h.swf\n",
+                    false,
+                ),
+                ("a.dat", b"new_dat", false),
+                ("h.swf", b"new_swf", false),
+            ]),
+        )
+        .unwrap();
+        i.set_profile_path(None);
+        i.set_override_dir(Some(ov));
+        let pkg = &i.packages()[0];
+        assert!(!pkg.live_reloadable);
+        assert!(pkg.requires_restart);
+
+        let diff = i.set_addon_on("area-and-ui", false).unwrap();
+        assert!(diff.affects_world_area);
+        assert!(diff.affects_ui);
+        assert!(!diff.affects_nodes);
+        assert!(!diff.affects_audio);
+        assert!(!diff.is_empty());
+
+        let empty_diff = ReloadDiff::default();
+        assert!(empty_diff.is_empty());
+    }
+
+    #[test]
+    fn swap_wem_id_clears_lower_precedence_mirrored_streamed_wem() {
+        let streamed_path = "/resources/bnk2/streamed/1001.wem";
+        let (d, i) = install(&[(streamed_path, b"vanilla_1001", false)]);
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+
+        std::fs::write(
+            ov.join("aaa-base.zip"),
+            build_test_zip(&[
+                ("settings.txt", b"replacewem 1001 audio/1001_a.wem\n", false),
+                ("audio/1001_a.wem", b"RIFF_a", false),
+            ]),
+        )
+        .unwrap();
+
+        std::fs::write(
+            ov.join("zzz-swap.zip"),
+            build_test_zip(&[("settings.txt", b"replacewem 1001 2002\n", false)]),
+        )
+        .unwrap();
+
+        i.set_profile_path(None);
+        i.set_override_dir(Some(ov));
+
+        assert_eq!(
+            i.wem_override(1001),
+            Some(overrides::WemOverride::SwapWemId(2002))
+        );
+        assert_eq!(&*i.read(streamed_path).unwrap().unwrap(), b"vanilla_1001");
+    }
+
+    #[test]
+    fn raw_replace_node_zip_is_not_live_reloadable() {
+        let d = tempdir::Dir::new();
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+        std::fs::write(
+            ov.join("raw-node.zip"),
+            build_test_zip(&[
+                (
+                    "settings.txt",
+                    b"replace /resources/systemgenerated/prototypes/12345.node custom.node\n",
+                    false,
+                ),
+                ("custom.node", b"node_bytes", false),
+            ]),
+        )
+        .unwrap();
+
+        let found = package::scan(&ov, &profile::Profile::default());
+        let pkg = found.packages.iter().find(|p| p.id() == "raw-node").unwrap();
+        assert!(!pkg.live_reloadable);
+        assert!(pkg.requires_restart);
+    }
+
+    #[test]
+    fn set_addon_on_restart_persists_profile_without_mutating_live_overrides() {
+        let target_path = "/resources/gfx/hud.swf";
+        let (d, i) = install(&[(target_path, b"vanilla_swf", false)]);
+        let ov = d.0.join("override");
+        std::fs::create_dir_all(&ov).unwrap();
+        let profile_path = d.0.join("profile.txt");
+        std::fs::write(
+            ov.join("hud-mod.zip"),
+            build_test_zip(&[
+                (
+                    "settings.txt",
+                    b"replace /resources/gfx/hud.swf hud.swf\n",
+                    false,
+                ),
+                ("hud.swf", b"modded_swf", false),
+            ]),
+        )
+        .unwrap();
+
+        i.set_profile_path(Some(profile_path.clone()));
+        i.set_override_dir(Some(ov));
+        assert_eq!(&*i.read(target_path).unwrap().unwrap(), b"modded_swf");
+        assert_eq!(i.packages().len(), 1);
+        assert_eq!(i.packages_off().len(), 0);
+
+        i.set_addon_on_restart("hud-mod", false).unwrap();
+
+        // Live overrides remain unchanged until restart.
+        assert_eq!(&*i.read(target_path).unwrap().unwrap(), b"modded_swf");
+        assert_eq!(i.packages().len(), 0);
+        assert_eq!(i.packages_off().len(), 1);
+
+        let (saved, problems) = profile::Profile::load(&profile_path);
+        assert!(problems.is_empty());
+        assert!(!saved.is_on("hud-mod"));
     }
 
     /// A temporary folder without a dependency.

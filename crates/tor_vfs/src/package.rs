@@ -289,6 +289,25 @@ pub fn is_hot_reloadable_ext(ext: &str) -> bool {
     )
 }
 
+fn zip_asset_ext(asset: &crate::smm_zip::ZipAssetOverride) -> Option<&str> {
+    fn from_path(p: &str) -> Option<&str> {
+        p.rsplit('/')
+            .next()
+            .unwrap_or(p)
+            .rsplit_once('.')
+            .map(|(_, e)| e)
+    }
+    match &asset.target {
+        crate::smm_zip::ZipAssetTarget::GamePath(p) => {
+            from_path(p).or_else(|| from_path(&asset.entry.member))
+        }
+        crate::smm_zip::ZipAssetTarget::Hash(_) => from_path(&asset.entry.member),
+        crate::smm_zip::ZipAssetTarget::Basename(b) => {
+            from_path(b).or_else(|| from_path(&asset.entry.member))
+        }
+    }
+}
+
 fn count_and_check_files(dir: &Path, count: &mut usize, all_hot_reloadable: &mut bool) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -350,8 +369,10 @@ pub struct Package {
     pub version: String,
     pub file_count: usize,
     pub node_override_count: usize,
+    pub wem_override_count: usize,
     pub zip_assets: Vec<crate::smm_zip::ZipAssetOverride>,
     pub zip_node_overrides: Vec<crate::smm_zip::ZipNodeOverride>,
+    pub zip_wem_overrides: Vec<crate::smm_zip::ZipWemOverride>,
 }
 
 impl Package {
@@ -426,8 +447,16 @@ pub fn scan(dir: &Path, profile: &Profile) -> Scan {
             };
             let file_count = scanned.assets.len();
             let node_override_count = scanned.node_overrides.len();
-            let live_reloadable = scanned.node_overrides.is_empty()
-                && scanned.extensions.iter().all(|e| is_hot_reloadable_ext(e));
+            let wem_override_count = scanned.wem_overrides.len();
+            let all_assets_hot = scanned
+                .assets
+                .iter()
+                .all(|a| zip_asset_ext(a).is_some_and(is_hot_reloadable_ext));
+            let all_nodes_npp = scanned
+                .node_overrides
+                .iter()
+                .all(|n| n.gom_fqn.to_ascii_lowercase().starts_with("npp."));
+            let live_reloadable = all_assets_hot && all_nodes_npp;
             let requires_restart = !live_reloadable;
             let manifest = Manifest {
                 id: scanned.id,
@@ -456,8 +485,10 @@ pub fn scan(dir: &Path, profile: &Profile) -> Scan {
                 version: String::new(),
                 file_count,
                 node_override_count,
+                wem_override_count,
                 zip_assets: scanned.assets,
                 zip_node_overrides: scanned.node_overrides,
+                zip_wem_overrides: scanned.wem_overrides,
             };
             if !profile.is_on(pkg.id()) {
                 off.push(pkg);
@@ -515,8 +546,10 @@ pub fn scan(dir: &Path, profile: &Profile) -> Scan {
             version,
             file_count,
             node_override_count: 0,
+            wem_override_count: 0,
             zip_assets: vec![],
             zip_node_overrides: vec![],
+            zip_wem_overrides: vec![],
         };
         if !profile.is_on(pkg.id()) {
             off.push(pkg);

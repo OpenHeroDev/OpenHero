@@ -201,7 +201,7 @@ impl ItemCatalog {
             if node.kind() != "itm" {
                 continue;
             }
-            if let Some(entry) = scan_item_node(&node, &mut slot_buf) {
+            if let Some(entry) = scan_item_with_override(install, &node, &mut slot_buf) {
                 catalog.insert_entry(entry);
             }
         }
@@ -217,7 +217,7 @@ impl ItemCatalog {
                 if node.kind() != "itm" {
                     continue;
                 }
-                if let Some(entry) = scan_item_node(&node, &mut slot_buf) {
+                if let Some(entry) = scan_item_with_override(install, &node, &mut slot_buf) {
                     catalog.insert_entry(entry);
                 }
             }
@@ -394,6 +394,34 @@ impl ItemCatalog {
         }
         Ok(catalog)
     }
+}
+
+fn scan_item_with_override(
+    install: &Install,
+    node: &Node<'_>,
+    slot_buf: &mut Vec<i64>,
+) -> Option<ItemCatalogEntry> {
+    if install.has_node_overrides()
+        && let Some(res) = install.read_node_override(node.name)
+    {
+        let ov_bytes = res.ok()?;
+        let ov_node = if ov_bytes.starts_with(prototype::MAGIC) {
+            let mut parsed = prototype::read(&ov_bytes).ok()?;
+            parsed.id = node.id;
+            parsed.name = node.name;
+            parsed
+        } else {
+            Node {
+                id: node.id,
+                name: node.name,
+                raw: &ov_bytes,
+                compressed: true,
+                layout: Some((0, 0)),
+            }
+        };
+        return scan_item_node(&ov_node, slot_buf);
+    }
+    scan_item_node(node, slot_buf)
 }
 
 /// Scans one `itm.*` GOM node using [`FieldCursor`], reading only the fields

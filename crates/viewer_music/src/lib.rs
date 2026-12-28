@@ -120,6 +120,12 @@ pub struct MusicPlayer {
 }
 
 impl MusicPlayer {
+    /// Clears cached decoded music track handles so `.wem` overrides take effect.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.cache_order.clear();
+    }
+
     fn insert_cache(&mut self, source_id: u32, handle: Handle<AudioSource>) {
         if let std::collections::hash_map::Entry::Occupied(mut e) = self.cache.entry(source_id) {
             e.insert(handle);

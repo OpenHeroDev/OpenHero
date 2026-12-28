@@ -165,27 +165,39 @@ pub fn read_loadout_from_install(
     let (wanted, mut problems) = loadout_lines(text);
     let names: HashSet<String> = wanted.iter().map(|(_, item)| item.clone()).collect();
     let mut found: HashMap<String, Vec<fmt_swtor::gom::fields::Field>> = HashMap::new();
-    for hash in install.sweep_order() {
-        let Some(Ok(head)) = install.read_hash_prefix(hash, 4) else {
-            continue;
-        };
-        // Items live in buckets; reading anything else would be 800,000
-        // files for nothing.
-        if &head[..] != fmt_swtor::gom::bucket::MAGIC {
-            continue;
+    if install.has_node_overrides() {
+        for name in &names {
+            if let Some(Ok(ov_bytes)) = install.read_node_override(name)
+                && let Ok(fields) =
+                    fmt_swtor::gom::find_fields_node_override(&ov_bytes, &[known::ITEM_STATS])
+            {
+                found.insert(name.clone(), fields);
+            }
         }
-        let Some(Ok(bytes)) = install.read_hash(hash) else {
-            continue;
-        };
-        let Ok(nodes) = fmt_swtor::gom::bucket::read(&bytes) else {
-            continue;
-        };
-        for node in nodes {
-            if !names.contains(node.name) || found.contains_key(node.name) {
+    }
+    if found.len() < names.len() {
+        for hash in install.sweep_order() {
+            let Some(Ok(head)) = install.read_hash_prefix(hash, 4) else {
+                continue;
+            };
+            // Items live in buckets; reading anything else would be 800,000
+            // files for nothing.
+            if &head[..] != fmt_swtor::gom::bucket::MAGIC {
                 continue;
             }
-            if let Ok(fields) = node.find_fields(&[known::ITEM_STATS]) {
-                found.insert(node.name.to_string(), fields);
+            let Some(Ok(bytes)) = install.read_hash(hash) else {
+                continue;
+            };
+            let Ok(nodes) = fmt_swtor::gom::bucket::read(&bytes) else {
+                continue;
+            };
+            for node in nodes {
+                if !names.contains(node.name) || found.contains_key(node.name) {
+                    continue;
+                }
+                if let Ok(fields) = node.find_fields(&[known::ITEM_STATS]) {
+                    found.insert(node.name.to_string(), fields);
+                }
             }
         }
     }

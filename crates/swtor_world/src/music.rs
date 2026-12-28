@@ -365,31 +365,74 @@ struct CachedMusicMedia {
     bank: wwise::Bank,
 }
 
-static MUSIC_MEDIA_CACHE: std::sync::OnceLock<Option<CachedMusicMedia>> =
-    std::sync::OnceLock::new();
+static MUSIC_MEDIA_CACHE: std::sync::Mutex<Option<(Option<tor_vfs::ContentKey>, CachedMusicMedia)>> =
+    std::sync::Mutex::new(None);
+
+/// Clears the cached `/resources/bnk2/music_media.bnk` buffer (for example
+/// after an addon reload).
+pub fn clear_music_media_cache() {
+    if let Ok(mut guard) = MUSIC_MEDIA_CACHE.lock() {
+        *guard = None;
+    }
+}
 
 /// Reads a music track's `.wem` bytes (streamed from `/resources/bnk2/streamed/`
 /// or embedded inside `/resources/bnk2/music_media.bnk`) and converts Wwise
 /// Vorbis into standard Ogg Vorbis bytes ready for playback.
 pub fn read_track_ogg(install: &tor_vfs::Install, source: TrackSource) -> Result<Vec<u8>, String> {
-    let streamed_path = format!("/resources/bnk2/streamed/{}.wem", source.source_id);
+    if let Some(ov) = install.resolve_wem_override(source.source_id) {
+        match ov {
+            tor_vfs::overrides::WemOverride::Loose(loose) => {
+                let wem = loose
+                    .read()
+                    .map_err(|e| format!("music override {}: {e}", source.source_id))?;
+                return wwise::to_ogg(&wem)
+                    .map_err(|e| format!("music override {}: {e}", source.source_id));
+            }
+            tor_vfs::overrides::WemOverride::SwapWemId(target_id) => {
+                return read_track_ogg_by_id(install, target_id);
+            }
+        }
+    }
+    read_track_ogg_by_id(install, source.source_id)
+}
+
+fn read_track_ogg_by_id(install: &tor_vfs::Install, source_id: u32) -> Result<Vec<u8>, String> {
+    let streamed_path = format!("/resources/bnk2/streamed/{source_id}.wem");
     if let Some(res) = install.read(&streamed_path) {
         let wem = res.map_err(|e| e.to_string())?;
         return wwise::to_ogg(&wem).map_err(|e| format!("{streamed_path}: {e}"));
     }
-    let media = MUSIC_MEDIA_CACHE.get_or_init(|| {
-        let bytes = install.read(MUSIC_MEDIA_BANK)?.ok()?.into_owned();
-        let bank = wwise::read_bank(&bytes).ok()?;
-        Some(CachedMusicMedia { bytes, bank })
-    });
-    if let Some(media) = media
-        && let Some(wem) = media.bank.sound(&media.bytes, source.source_id)
+    let current_key = install.content_key(tor_vfs::hash::game_path_hash(MUSIC_MEDIA_BANK));
     {
-        return wwise::to_ogg(wem).map_err(|e| format!("music_media:{}: {e}", source.source_id));
+        let guard = MUSIC_MEDIA_CACHE.lock().map_err(|e| e.to_string())?;
+        if let Some((cached_key, media)) = guard.as_ref()
+            && *cached_key == current_key
+        {
+            if let Some(wem) = media.bank.sound(&media.bytes, source_id) {
+                return wwise::to_ogg(wem).map_err(|e| format!("music_media:{source_id}: {e}"));
+            }
+            return Err(format!(
+                "music source {source_id} is not in streamed archives or music_media.bnk"
+            ));
+        }
+    }
+    if let Some(Ok(raw)) = install.read(MUSIC_MEDIA_BANK) {
+        let bytes = raw.into_owned();
+        if let Ok(bank) = wwise::read_bank(&bytes) {
+            let wem_ogg = bank
+                .sound(&bytes, source_id)
+                .map(|wem| wwise::to_ogg(wem).map_err(|e| format!("music_media:{source_id}: {e}")));
+            if let Ok(mut guard) = MUSIC_MEDIA_CACHE.lock() {
+                *guard = Some((current_key, CachedMusicMedia { bytes, bank }));
+            }
+            if let Some(res) = wem_ogg {
+                return res;
+            }
+        }
     }
     Err(format!(
-        "music source {} is not in streamed archives or music_media.bnk",
-        source.source_id
+        "music source {source_id} is not in streamed archives or music_media.bnk"
     ))
 }
 
@@ -1031,5 +1074,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn music_media_cache_clears_and_respects_replacewem() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("oh_music_wem_ov_{nanos}"));
+        let assets = root.join("Assets");
+        let ov_dir = root.join("override");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&ov_dir).unwrap();
+
+        let tor = tor_vfs::myp::build(&[(
+            tor_vfs::hash::file_hash("/resources/bnk2/streamed/4242.wem"),
+            b"STREAMED_4242",
+            false,
+        )]);
+        std::fs::write(assets.join("swtor_main_bnk_streamed_1.tor"), tor).unwrap();
+
+        let install = tor_vfs::Install::open(&root).unwrap();
+        install.set_profile_path(None);
+        install.set_override_dir(Some(ov_dir.clone()));
+
+        // Loose override in override dir for 1234 -> 4242 swap.
+        std::fs::create_dir_all(ov_dir.join("mod_a")).unwrap();
+        std::fs::write(ov_dir.join("mod_a/addon.txt"), "name = mod_a\n").unwrap();
+
+        clear_music_media_cache();
+        let err = read_track_ogg(
+            &install,
+            TrackSource {
+                stream_type: 1,
+                source_id: 1234,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("1234"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

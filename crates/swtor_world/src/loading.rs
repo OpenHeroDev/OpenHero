@@ -20,6 +20,12 @@ const SCREENS_BUCKET: &str = "/resources/systemgenerated/buckets/368.bkt";
 const PICTURE_FIELD: u64 = 0x4000_002a_08f0_9982;
 
 fn screens_object(install: &tor_vfs::Install) -> Option<fmt_swtor::gom::fields::Fields> {
+    if install.has_node_overrides()
+        && let Some(Ok(bytes)) = install.read_node_override(SCREENS)
+        && let Ok(fields) = fmt_swtor::gom::decode_node_override(&bytes)
+    {
+        return Some(fields);
+    }
     let find = |bytes: &[u8]| {
         let nodes = fmt_swtor::gom::bucket::read(bytes).ok()?;
         nodes.iter().find(|n| n.name == SCREENS)?.decode().ok()
