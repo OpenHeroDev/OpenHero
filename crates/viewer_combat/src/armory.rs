@@ -181,6 +181,15 @@ pub fn active_lang() -> String {
         .unwrap_or_else(|| "en-us".to_string())
 }
 
+/// What a player's kit is read for: the advanced class, the discipline, the
+/// character's own level and the one they fight at, the utilities picked and
+/// the main hand weapon's record.
+pub type KitKey = (&'static str, String, (u8, u8), [u8; 8], Option<String>);
+
+/// The player's kits read so far.
+pub type PlayerKits =
+    std::collections::HashMap<KitKey, std::sync::Arc<swtor_combat_data::arsenal::Kit>>;
+
 /// The abilities read from the install for this fight: the player's kit for
 /// each class and discipline, keyed by the class's settings name and the
 /// discipline's, and the kit, rank and pull radius of each record the
@@ -190,18 +199,13 @@ pub struct Armory {
     /// The player's kits, built the first time a loadout asks for one.
     /// Reading every class and discipline took 1.8 s of the launch, and a
     /// player only ever has one bar.
-    pub player: std::sync::Mutex<
-        std::collections::HashMap<
-            (&'static str, String, (u8, u8), [u8; 8], Option<String>),
-            std::sync::Arc<swtor_combat_data::arsenal::Kit>,
-        >,
-    >,
+    pub player: std::sync::Arc<std::sync::Mutex<PlayerKits>>,
     pub foes: std::collections::HashMap<String, (swtor_combat_data::arsenal::NpcFight, i32)>,
-    pub practice: swtor_combat_data::arsenal::Practice,
+    pub practice: std::sync::Arc<swtor_combat_data::arsenal::Practice>,
     /// What an enemy placed later needs for its kit and clips.
-    pub tables: swtor_combat_data::combat::Tables,
-    pub keys: swtor_combat_data::combat::Keys,
-    pub actions: Option<fmt_swtor::aam::ActionTable>,
+    pub tables: std::sync::Arc<swtor_combat_data::combat::Tables>,
+    pub keys: std::sync::Arc<swtor_combat_data::combat::Keys>,
+    pub actions: Option<std::sync::Arc<fmt_swtor::aam::ActionTable>>,
     /// The catalog with the ability names indexed, which the generic NPC
     /// attacks are looked up by.
     pub catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
@@ -209,7 +213,7 @@ pub struct Armory {
     pub factions: fmt_swtor::gom::known::FactionTable,
     /// Cached combat specs for live area enemies, keyed by
     /// `(npc_fqn, empire_player, story_mode_flashpoint)`.
-    /// `None` means the record is friendly/non-hostile or has no playable combat kit.
+    /// `None` means the record could not be read.
     pub area_enemies: std::sync::Mutex<
         std::collections::HashMap<(String, bool, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
     >,
@@ -293,19 +297,50 @@ impl Armory {
         combat_level: u8,
         utilities: Option<[u8; 8]>,
     ) -> Option<std::sync::Arc<swtor_combat_data::arsenal::Kit>> {
-        // `255` in every tier marks the callers that keep every utility, so
-        // they share one cache entry rather than colliding with a picked set.
-        let equipped_mainhand = EQUIPPED_MAINHAND_RECORD
-            .lock()
-            .ok()
-            .and_then(|rec| rec.clone());
-        let key = (
-            class.advanced,
-            discipline.to_string(),
-            (level, combat_level),
-            utilities.unwrap_or([255; 8]),
-            equipped_mainhand.clone(),
-        );
+        self.kit_reader()
+            .player_kit(install, class, discipline, level, combat_level, utilities)
+    }
+
+    /// What reads the player's kits, for a thread of its own.
+    pub fn kit_reader(&self) -> KitReader {
+        KitReader {
+            player: self.player.clone(),
+            tables: self.tables.clone(),
+            keys: self.keys.clone(),
+            actions: self.actions.clone(),
+            catalog: self.catalog.clone(),
+        }
+    }
+}
+
+/// The part of the [`Armory`] that reads the player's kits. A kit read by a
+/// clone of it is there for the armory too.
+#[derive(Clone)]
+pub struct KitReader {
+    player: std::sync::Arc<std::sync::Mutex<PlayerKits>>,
+    tables: std::sync::Arc<swtor_combat_data::combat::Tables>,
+    keys: std::sync::Arc<swtor_combat_data::combat::Keys>,
+    actions: Option<std::sync::Arc<fmt_swtor::aam::ActionTable>>,
+    catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
+}
+
+impl KitReader {
+    /// Whether the kit was read already, so that asking for it is free.
+    pub fn has(&self, key: &KitKey) -> bool {
+        self.player.lock().is_ok_and(|kits| kits.contains_key(key))
+    }
+
+    pub fn player_kit(
+        &self,
+        install: &tor_vfs::Install,
+        class: swtor_combat_data::arsenal::ClassKit,
+        discipline: &str,
+        level: u8,
+        combat_level: u8,
+        utilities: Option<[u8; 8]>,
+    ) -> Option<std::sync::Arc<swtor_combat_data::arsenal::Kit>> {
+        let key = kit_key(class, discipline, level, combat_level, utilities);
+        let equipped_mainhand = key.4.clone();
         if let Ok(kits) = self.player.lock()
             && let Some(kit) = kits.get(&key)
         {
@@ -333,15 +368,15 @@ impl Armory {
         register_aura_texts(install, &kit.aura_texts);
         let refs: Vec<_> = kit.name_refs.to_vec();
         let lang = active_lang();
-        if let Ok(mut names) = GAME_NAMES.lock() {
-            names.get_or_insert_with(Default::default).extend(
-                swtor_combat_data::abilities::localized_names(install, &lang, &refs),
-            );
+        // Read before the locks are taken: this can run on a background
+        // thread while the HUD looks names up.
+        let names = swtor_combat_data::abilities::localized_names(install, &lang, &refs);
+        let descs = swtor_combat_data::abilities::localized_descriptions(install, &lang, &refs);
+        if let Ok(mut known) = GAME_NAMES.lock() {
+            known.get_or_insert_with(Default::default).extend(names);
         }
-        if let Ok(mut descs) = GAME_DESCRIPTIONS.lock() {
-            descs.get_or_insert_with(Default::default).extend(
-                swtor_combat_data::abilities::localized_descriptions(install, &lang, &refs),
-            );
+        if let Ok(mut known) = GAME_DESCRIPTIONS.lock() {
+            known.get_or_insert_with(Default::default).extend(descs);
         }
         ABILITY_META_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
         if let Some(table) = &self.actions {
@@ -359,6 +394,29 @@ impl Armory {
         }
         Some(kit)
     }
+}
+
+/// The key of the kit a character would fight with now.
+fn kit_key(
+    class: swtor_combat_data::arsenal::ClassKit,
+    discipline: &str,
+    level: u8,
+    combat_level: u8,
+    utilities: Option<[u8; 8]>,
+) -> KitKey {
+    let mainhand = EQUIPPED_MAINHAND_RECORD
+        .lock()
+        .ok()
+        .and_then(|rec| rec.clone());
+    (
+        class.advanced,
+        discipline.to_string(),
+        (level, combat_level),
+        // `255` in every tier marks the callers that keep every utility, so
+        // they share one cache entry rather than colliding with a picked set.
+        utilities.unwrap_or([255; 8]),
+        mainhand,
+    )
 }
 
 /// The action table's weapon value for a class's kit (`Saber`, `DualSaber`,
@@ -871,12 +929,12 @@ pub fn prepare_arm(
         }
     };
     let armory = Armory {
-        player: std::sync::Mutex::new(std::collections::HashMap::new()),
+        player: Default::default(),
         foes,
-        practice,
-        tables,
-        keys,
-        actions: action_table,
+        practice: std::sync::Arc::new(practice),
+        tables: std::sync::Arc::new(tables),
+        keys: std::sync::Arc::new(keys),
+        actions: action_table.map(std::sync::Arc::new),
         catalog,
         factions,
         area_enemies: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -3907,6 +3965,7 @@ pub fn arm_area_enemies(
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut spawner_factions_cache: Local<std::collections::HashMap<String, Option<i64>>>,
     mut combat_hydra_cache: Local<std::collections::HashMap<String, bool>>,
+    mut reading: Local<std::collections::HashMap<(String, bool, bool), EnemySpecTask>>,
 ) {
     let Some(pending) = pending.as_deref_mut() else {
         return;
@@ -3937,48 +3996,52 @@ pub fn arm_area_enemies(
     const BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
     let started = std::time::Instant::now();
     let mut processed = 0usize;
+    // One turn for each: those whose fight is still being read go back in.
+    let mut turns = pending.queue.len();
 
-    while let Some((entity, spawner)) = pending.queue.pop() {
+    while turns > 0
+        && processed < MAX_PER_FRAME
+        && started.elapsed() < BUDGET
+        && let Some((entity, spawner)) = pending.queue.pop()
+    {
+        turns -= 1;
         processed += 1;
         if let Ok(record) = swtor_combat_data::encounter::posted_record(&source, &spawner) {
             // Every placed NPC's nameplate colour, fighter or not.
             let attitude = record_attitude(&armory, install, &record, empire_player);
             game.npc_attitudes.insert(spawner.fqn.clone(), attitude);
             let cache_key = area_enemy_cache_key(&record, empire_player, area_id);
-            let cached = armory
+            let mut known = armory
                 .area_enemies
                 .lock()
                 .ok()
                 .and_then(|map| map.get(&cache_key).cloned());
-            let mut spec = match cached {
-                Some(entry) => entry,
-                None => {
-                    let built = build_area_enemy_spec(
-                        install,
-                        &source,
-                        &armory,
-                        &record,
-                        empire_player,
-                        false,
-                        false,
-                        None,
-                        solo_flashpoint,
-                        banks.as_deref(),
-                        &mut sounds,
-                        &mut commands,
-                    );
-                    if let Ok(mut map) = armory.area_enemies.lock() {
-                        map.insert(cache_key, built.clone());
-                    }
-                    built
-                }
-            };
+            if known.is_none()
+                && let Some(task) = reading.get_mut(&cache_key)
+            {
+                let Some(spec) = bevy::tasks::futures::check_ready(task) else {
+                    pending.queue.insert(0, (entity, spawner));
+                    continue;
+                };
+                reading.remove(&cache_key);
+                keep_enemy_spec(
+                    &armory,
+                    cache_key.clone(),
+                    &spec,
+                    install,
+                    &source,
+                    banks.as_deref(),
+                    &mut sounds,
+                    &mut commands,
+                );
+                known = Some(spec);
+            }
             // An NPC a mission's task has the player defeat is a foe, even
             // one whose faction is friendly: Dark Temptations' pilgrims
             // turn on the player once their step shows the ambush. Phasing
             // keeps it out of the fight until then.
-            let forced = pending.forced.remove(&entity);
-            let faction_override = pending.faction_overrides.remove(&entity);
+            let forced = pending.forced.contains(&entity);
+            let faction_override = pending.faction_overrides.get(&entity).copied();
             let is_mission_foe =
                 mission_foe(&mut index, &game.world.quests, &spawner, Some(&record));
             let npc_fields = armory.catalog.fields_by_name(install, &record).ok();
@@ -4011,7 +4074,42 @@ pub fn arm_area_enemies(
                     &record,
                     &mut combat_hydra_cache,
                 );
-            if spec.is_none() && !forced && !is_mission_foe && !has_combat_reason {
+            let fights = attitude.0 || forced || is_mission_foe || has_combat_reason;
+            if fights && known.is_none() {
+                let reader = armory.enemy_reader(install.clone());
+                let (record, key) = (record.clone(), cache_key.clone());
+                if tor_vfs::priority::playing() {
+                    // Reading a new kind of enemy takes 50 to 150 ms, so it
+                    // is done beside the frame, two kinds at a time.
+                    // A finished one may stay unclaimed after the player
+                    // left its area, and must not hold the others up.
+                    if reading.values().filter(|t| !t.is_finished()).count() < 2 {
+                        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                            tor_vfs::priority::background();
+                            reader.read(&record, solo_flashpoint)
+                        });
+                        reading.insert(key, task);
+                    }
+                    pending.queue.insert(0, (entity, spawner));
+                    continue;
+                }
+                let spec = reader.read(&record, solo_flashpoint);
+                keep_enemy_spec(
+                    &armory,
+                    key,
+                    &spec,
+                    install,
+                    &source,
+                    banks.as_deref(),
+                    &mut sounds,
+                    &mut commands,
+                );
+                known = Some(spec);
+            }
+            pending.forced.remove(&entity);
+            pending.faction_overrides.remove(&entity);
+            let spec = known.flatten().filter(|_| fights);
+            if !fights {
                 // A target only by its NPC record, or one whose task hasn't
                 // come up: peaceful (talkable) until it does.
                 let names = [
@@ -4030,24 +4128,8 @@ pub fn arm_area_enemies(
                     pending.dormant.push((entity, spawner.clone(), names));
                 }
             }
-            if spec.is_none() && (forced || is_mission_foe || has_combat_reason) {
-                spec = build_area_enemy_spec(
-                    install,
-                    &source,
-                    &armory,
-                    &record,
-                    empire_player,
-                    forced || is_mission_foe,
-                    has_combat_reason,
-                    faction_override,
-                    solo_flashpoint,
-                    banks.as_deref(),
-                    &mut sounds,
-                    &mut commands,
-                );
-                if spec.is_some() {
-                    info!("foes: {} fights as a combatant", spawner.fqn);
-                }
+            if spec.is_some() && !attitude.0 {
+                info!("foes: {} fights as a combatant", spawner.fqn);
             }
             if let Some(spec) = spec {
                 let is_hostile = effective_faction
@@ -4281,9 +4363,6 @@ pub fn arm_area_enemies(
                 }
                 pending.armed_count += 1;
             }
-        }
-        if processed >= MAX_PER_FRAME || started.elapsed() >= BUDGET {
-            break;
         }
     }
     if pending.queue.is_empty() && pending.armed_count > 0 && !pending.logged_summary {
@@ -4565,88 +4644,117 @@ fn spawner_has_combat_hydra(
     result
 }
 
+/// An enemy kind's fight data being read beside the frame.
+type EnemySpecTask = bevy::tasks::Task<Option<std::sync::Arc<AreaEnemySpec>>>;
+
+/// Keeps an enemy kind's fight data for the next one of its kind, and has its
+/// abilities' sounds read.
 #[allow(clippy::too_many_arguments)]
-fn build_area_enemy_spec(
+fn keep_enemy_spec(
+    armory: &Armory,
+    key: (String, bool, bool),
+    spec: &Option<std::sync::Arc<AreaEnemySpec>>,
     install: &std::sync::Arc<tor_vfs::Install>,
     source: &swtor_world::catalog::InstallSource,
-    armory: &Armory,
-    record: &str,
-    empire_player: bool,
-    mission_target: bool,
-    has_combat_reason: bool,
-    faction_override: Option<i64>,
-    solo_flashpoint: bool,
     banks: Option<&viewer_music::sfx::SfxBanks>,
     sounds: &mut viewer_music::sfx::AbilitySounds,
     commands: &mut Commands,
-) -> Option<std::sync::Arc<AreaEnemySpec>> {
-    let fields = armory.catalog.fields_by_name(install, record).ok()?;
-    let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
-    if !mission_target && !has_combat_reason {
-        let faction_id = faction_override.or(npc.faction)?;
-        if !armory.factions.is_hostile_to(faction_id, empire_player) {
-            return None;
+) {
+    if let (Some(banks), Some(spec)) = (banks, spec) {
+        load_kit_sounds(commands, install, source, &banks.0, sounds, &spec.fight.kit);
+    }
+    if let Ok(mut map) = armory.area_enemies.lock() {
+        map.insert(key, spec.clone());
+    }
+}
+
+impl Armory {
+    /// What reads an enemy kind's fight data, for a thread of its own.
+    fn enemy_reader(&self, install: std::sync::Arc<tor_vfs::Install>) -> EnemyReader {
+        EnemyReader {
+            install,
+            catalog: self.catalog.clone(),
+            tables: self.tables.clone(),
+            keys: self.keys.clone(),
+            actions: self.actions.clone(),
+            practice: self.practice.clone(),
         }
     }
-    debug!(
-        "foes: {record} is hostile to the {}",
-        if empire_player { "Empire" } else { "Republic" }
-    );
-    let mut fight = swtor_combat_data::arsenal::npc_fight_scaled(
-        source,
-        &armory.tables,
-        &armory.keys,
-        &fields,
-        &armory.practice,
-        solo_flashpoint,
-    );
-    let weapons =
-        viewer::appearance::weapon_meshes_for_record(install, &armory.catalog, &fields, "bmf");
-    if fight.kit.bar.is_empty() {
-        let is_ranged = weapons.melee.is_none() && weapons.ranged.is_some();
-        let (abl_name, reach) = if is_ranged {
-            ("abl.fallback.blaster_shot", 3_000)
-        } else {
-            ("abl.fallback.melee", 400)
+}
+
+/// The part of the [`Armory`] that reads an enemy kind's fight data.
+struct EnemyReader {
+    install: std::sync::Arc<tor_vfs::Install>,
+    catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
+    tables: std::sync::Arc<swtor_combat_data::combat::Tables>,
+    keys: std::sync::Arc<swtor_combat_data::combat::Keys>,
+    actions: Option<std::sync::Arc<fmt_swtor::aam::ActionTable>>,
+    practice: std::sync::Arc<swtor_combat_data::arsenal::Practice>,
+}
+
+impl EnemyReader {
+    fn read(&self, record: &str, solo_flashpoint: bool) -> Option<std::sync::Arc<AreaEnemySpec>> {
+        let (install, armory) = (&self.install, self);
+        let source = &swtor_world::catalog::InstallSource {
+            catalog: &self.catalog,
+            install,
         };
-        let abl_id = play::rotation::ability(abl_name);
-        let dmg = (fight.max_hp / 10).max(100);
-        let mut def = sim::AbilityDef::instant(abl_id, dmg, reach);
-        def.cooldown = 1_500;
-        fight.kit.bar.push(abl_id);
-        fight.kit.abilities.push((def, abl_name.to_string()));
+        let fields = armory.catalog.fields_by_name(install, record).ok()?;
+        let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
+        debug!("foes: {record} fights");
+        let mut fight = swtor_combat_data::arsenal::npc_fight_scaled(
+            source,
+            &armory.tables,
+            &armory.keys,
+            &fields,
+            &armory.practice,
+            solo_flashpoint,
+        );
+        let weapons =
+            viewer::appearance::weapon_meshes_for_record(install, &armory.catalog, &fields, "bmf");
+        if fight.kit.bar.is_empty() {
+            let is_ranged = weapons.melee.is_none() && weapons.ranged.is_some();
+            let (abl_name, reach) = if is_ranged {
+                ("abl.fallback.blaster_shot", 3_000)
+            } else {
+                ("abl.fallback.melee", 400)
+            };
+            let abl_id = play::rotation::ability(abl_name);
+            let dmg = (fight.max_hp / 10).max(100);
+            let mut def = sim::AbilityDef::instant(abl_id, dmg, reach);
+            def.cooldown = 1_500;
+            fight.kit.bar.push(abl_id);
+            fight.kit.abilities.push((def, abl_name.to_string()));
+        }
+        register_aura_texts(install, &fight.kit.aura_texts);
+        let english = swtor_combat_data::abilities::english_names(install, &fight.kit.name_refs);
+        for (def, name) in &fight.kit.abilities {
+            let label = english
+                .get(&def.id)
+                .cloned()
+                .unwrap_or_else(|| swtor_combat_data::arsenal::display_name(name));
+            remember_name(def.id, label);
+        }
+        let weapon = match (&weapons.melee, &weapons.ranged) {
+            (Some(_), _) => "Saber",
+            (None, Some(path)) if path.contains("rifle") => "Rifle",
+            (None, Some(_)) => "Pistol",
+            (None, None) => "Saber",
+        };
+        if let Some(table) = &armory.actions {
+            register_kit_clips(install, &armory.catalog, source, table, &fight.kit, weapon);
+        }
+        let (aggro_cm, friend_aggro_cm) = area_enemy_aggro_and_friend_cm(&npc);
+        let reach_cm = swtor_combat_data::arsenal::reach(&fight.kit);
+        Some(std::sync::Arc::new(AreaEnemySpec {
+            fight,
+            aggro_cm,
+            friend_aggro_cm,
+            reach_cm,
+            dual_wielding: weapons.dual_wielding(),
+            blade: blade_of_meshes(&weapons),
+        }))
     }
-    register_aura_texts(install, &fight.kit.aura_texts);
-    let english = swtor_combat_data::abilities::english_names(install, &fight.kit.name_refs);
-    for (def, name) in &fight.kit.abilities {
-        let label = english
-            .get(&def.id)
-            .cloned()
-            .unwrap_or_else(|| swtor_combat_data::arsenal::display_name(name));
-        remember_name(def.id, label);
-    }
-    let weapon = match (&weapons.melee, &weapons.ranged) {
-        (Some(_), _) => "Saber",
-        (None, Some(path)) if path.contains("rifle") => "Rifle",
-        (None, Some(_)) => "Pistol",
-        (None, None) => "Saber",
-    };
-    if let Some(table) = &armory.actions {
-        register_kit_clips(install, &armory.catalog, source, table, &fight.kit, weapon);
-    }
-    if let Some(banks) = banks {
-        load_kit_sounds(commands, install, source, &banks.0, sounds, &fight.kit);
-    }
-    let (aggro_cm, friend_aggro_cm) = area_enemy_aggro_and_friend_cm(&npc);
-    let reach_cm = swtor_combat_data::arsenal::reach(&fight.kit);
-    Some(std::sync::Arc::new(AreaEnemySpec {
-        fight,
-        aggro_cm,
-        friend_aggro_cm,
-        reach_cm,
-        dual_wielding: weapons.dual_wielding(),
-        blade: blade_of_meshes(&weapons),
-    }))
 }
 
 /// An NPC record's attitude to the player's side, as its nameplate shows
@@ -5189,8 +5297,10 @@ pub fn arm_player(
 /// character's level, or at the area's limit when they are over it
 /// (`Game::combat_level`): once the area is in play, and again at each level
 /// gained, the kit and health are set for the new level. A level gained
-/// heals fully, as in SWTOR.
+/// heals fully, as in SWTOR. The new kit is read on a background thread and
+/// put on when it is there, because reading it takes about half a second.
 pub fn follow_player_level(
+    mut reading: Local<Option<bevy::tasks::Task<()>>>,
     mut game: ResMut<Game>,
     armory: Option<Res<Armory>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -5205,6 +5315,30 @@ pub fn follow_player_level(
         return;
     };
     let loadout = game.menu.gameplay.loadout;
+    let discipline = game.menu.gameplay.discipline_key().to_string();
+    if let Some(task) = reading.as_mut() {
+        if !task.is_finished() {
+            return;
+        }
+        *reading = None;
+    } else {
+        let loadouts = input::options::loadouts();
+        let class = kit_of(
+            loadouts[loadout.min(loadouts.len().saturating_sub(1))].0,
+            &discipline,
+        );
+        let combat_level = game.synced_level(level);
+        let utilities = Some(game.menu.gameplay.utilities);
+        let reader = armory.kit_reader();
+        if !reader.has(&kit_key(class, &discipline, level, combat_level, utilities)) {
+            let (install, discipline) = (install.0.clone(), discipline.clone());
+            *reading = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                tor_vfs::priority::background();
+                reader.player_kit(&install, class, &discipline, level, combat_level, utilities);
+            }));
+            return;
+        }
+    }
     let discipline = game.menu.gameplay.discipline_key().to_string();
     arm_player(
         &mut game,

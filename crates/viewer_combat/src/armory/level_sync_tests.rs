@@ -113,10 +113,10 @@ impl Run {
             })
             .collect();
         let armory = Armory {
-            player: std::sync::Mutex::new(kits),
+            player: Arc::new(std::sync::Mutex::new(kits)),
             foes: Default::default(),
             practice: Default::default(),
-            tables: tables(),
+            tables: Arc::new(tables()),
             keys: Default::default(),
             actions: None,
             catalog: Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install)),
