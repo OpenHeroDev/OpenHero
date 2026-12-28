@@ -31,31 +31,163 @@ pub(crate) fn frame_log_path_set() -> bool {
     frame_log_path().is_some()
 }
 
+/// Number of steady-state frames to skip after shaders finish compiling so
+/// initial pipeline warmup does not skew p50, p95, and p99 summaries.
+const FRAME_LOG_WARMUP_FRAMES: u32 = 60;
+
+/// Percentile and range summary over steady-state frame times in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FramePercentiles {
+    pub(crate) count: usize,
+    pub(crate) min_ms: f64,
+    pub(crate) p50_ms: f64,
+    pub(crate) p95_ms: f64,
+    pub(crate) p99_ms: f64,
+    pub(crate) max_ms: f64,
+    pub(crate) mean_ms: f64,
+}
+
+/// Computes min, p50, p95, p99, max, and mean frame times using nearest-rank
+/// indexing over finite samples. Returns `None` when `samples` has no finite values.
+pub(crate) fn compute_percentiles(samples: &[f64]) -> Option<FramePercentiles> {
+    let mut sorted: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return None;
+    }
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    let rank = |p: f64| -> f64 {
+        let idx = ((p * n as f64).ceil() as usize)
+            .saturating_sub(1)
+            .min(n - 1);
+        sorted[idx]
+    };
+    let sum: f64 = sorted.iter().sum();
+    Some(FramePercentiles {
+        count: n,
+        min_ms: sorted[0],
+        p50_ms: rank(0.50),
+        p95_ms: rank(0.95),
+        p99_ms: rank(0.99),
+        max_ms: sorted[n - 1],
+        mean_ms: sum / n as f64,
+    })
+}
+
+/// Formats the `# summary` line emitted at the end of an `OPENHERO_FRAME_LOG` file.
+pub(crate) fn format_frame_summary(
+    percentiles: &FramePercentiles,
+    warmup_skipped: u32,
+    draw_calls: u32,
+    meshes: usize,
+    textures: usize,
+) -> String {
+    format!(
+        "# summary samples={} warmup_skipped={} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} mean_ms={:.2} min_ms={:.2} max_ms={:.2} draw_calls={} meshes={} textures={}",
+        percentiles.count,
+        warmup_skipped,
+        percentiles.p50_ms,
+        percentiles.p95_ms,
+        percentiles.p99_ms,
+        percentiles.mean_ms,
+        percentiles.min_ms,
+        percentiles.max_ms,
+        draw_calls,
+        meshes,
+        textures,
+    )
+}
+
+pub(crate) struct FrameLogState {
+    writer: std::io::BufWriter<std::fs::File>,
+    last_flush: f64,
+    steady_frames_seen: u32,
+    warmup_skipped: u32,
+    samples_ms: Vec<f64>,
+    last_draw_calls: u32,
+    last_meshes: usize,
+    last_textures: usize,
+}
+
+impl FrameLogState {
+    fn new(file: std::fs::File) -> Self {
+        Self {
+            writer: std::io::BufWriter::new(file),
+            last_flush: 0.0,
+            steady_frames_seen: 0,
+            warmup_skipped: 0,
+            samples_ms: Vec::with_capacity(4096),
+            last_draw_calls: 0,
+            last_meshes: 0,
+            last_textures: 0,
+        }
+    }
+
+    fn record_sample(&mut self, now_secs: f64, frame_ms: f64, shaders_ready: bool) {
+        use std::io::Write;
+        let _ = writeln!(self.writer, "{now_secs:.3} {frame_ms:.2}");
+        if !shaders_ready || self.steady_frames_seen < FRAME_LOG_WARMUP_FRAMES {
+            self.warmup_skipped += 1;
+            if shaders_ready {
+                self.steady_frames_seen += 1;
+            }
+        } else {
+            self.samples_ms.push(frame_ms);
+        }
+        if now_secs - self.last_flush >= 1.0 {
+            let _ = self.writer.flush();
+            self.last_flush = now_secs;
+        }
+    }
+}
+
+impl Drop for FrameLogState {
+    fn drop(&mut self) {
+        use std::io::Write;
+        if let Some(percentiles) = compute_percentiles(&self.samples_ms) {
+            let line = format_frame_summary(
+                &percentiles,
+                self.warmup_skipped,
+                self.last_draw_calls,
+                self.last_meshes,
+                self.last_textures,
+            );
+            let _ = writeln!(self.writer, "{line}");
+        }
+        let _ = self.writer.flush();
+    }
+}
+
 /// Writes `seconds_since_start frame_ms` for every frame to the
-/// `OPENHERO_FRAME_LOG` file, flushed once a second.
+/// `OPENHERO_FRAME_LOG` file, flushed once a second, and appends a `# summary`
+/// line with p50/p95/p99 frame times, draw calls, and mesh/texture counts on exit.
 pub(crate) fn record_frame_times(
     time: Res<Time<Real>>,
-    mut out: Local<Option<std::io::BufWriter<std::fs::File>>>,
-    mut last_flush: Local<f64>,
+    drawn: Option<Res<viewer::drawn::DrawnFrames>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    images: Option<Res<Assets<Image>>>,
+    mut state: Local<Option<FrameLogState>>,
 ) {
-    use std::io::Write;
     let Some(path) = frame_log_path() else {
         return;
     };
-    if out.is_none() {
-        *out = std::fs::File::create(path)
-            .ok()
-            .map(std::io::BufWriter::new);
+    if state.is_none() {
+        *state = std::fs::File::create(path).ok().map(FrameLogState::new);
     }
-    let Some(file) = out.as_mut() else {
+    let Some(log) = state.as_mut() else {
         return;
     };
-    let now = time.elapsed_secs_f64();
-    let _ = writeln!(file, "{now:.3} {:.2}", time.delta_secs_f64() * 1000.0);
-    if now - *last_flush >= 1.0 {
-        let _ = file.flush();
-        *last_flush = now;
+    let dt = time.delta_secs_f64();
+    if dt <= 0.0 {
+        return;
     }
+    let now = time.elapsed_secs_f64();
+    let frame_ms = dt * 1000.0;
+    let shaders_ready = drawn.as_deref().is_none_or(|d| d.count() >= 1);
+    log.last_draw_calls = drawn.as_deref().map_or(0, |d| d.last_draw_calls());
+    log.last_meshes = meshes.as_deref().map_or(0, Assets::len);
+    log.last_textures = images.as_deref().map_or(0, Assets::len);
+    log.record_sample(now, frame_ms, shaders_ready);
 }
 
 /// Every five seconds with `OPENHERO_FPS_LOG`: how many lights of each kind
@@ -832,5 +964,47 @@ pub(crate) fn log_fps(
             "fps: {fps:.1} (avg {avg_ms:.1} ms, max {max_ms:.1} ms){stage_str} | props {props_vis}/{props_tot} (streamed {streamed}) | terrain {terr_vis}/{terr_tot} (coarse {terr_coarse}) | lamps {lamps_vis}/{lamps_tot}"
         );
         *accum = (0.0, 0, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_percentiles_handles_empty_and_non_finite() {
+        assert_eq!(compute_percentiles(&[]), None);
+        assert_eq!(compute_percentiles(&[f64::NAN, f64::INFINITY]), None);
+    }
+
+    #[test]
+    fn compute_percentiles_exact_on_hundred_samples() {
+        let samples: Vec<f64> = (1..=100).rev().map(f64::from).collect();
+        let stats = compute_percentiles(&samples).expect("non-empty finite samples");
+        assert_eq!(stats.count, 100);
+        assert_eq!(stats.min_ms, 1.0);
+        assert_eq!(stats.p50_ms, 50.0);
+        assert_eq!(stats.p95_ms, 95.0);
+        assert_eq!(stats.p99_ms, 99.0);
+        assert_eq!(stats.max_ms, 100.0);
+        assert!((stats.mean_ms - 50.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn format_frame_summary_includes_percentiles_and_counts() {
+        let stats = FramePercentiles {
+            count: 240,
+            min_ms: 4.2,
+            p50_ms: 8.5,
+            p95_ms: 12.75,
+            p99_ms: 16.4,
+            max_ms: 21.0,
+            mean_ms: 9.1,
+        };
+        let line = format_frame_summary(&stats, 60, 412, 185, 320);
+        assert_eq!(
+            line,
+            "# summary samples=240 warmup_skipped=60 p50_ms=8.50 p95_ms=12.75 p99_ms=16.40 mean_ms=9.10 min_ms=4.20 max_ms=21.00 draw_calls=412 meshes=185 textures=320"
+        );
     }
 }
