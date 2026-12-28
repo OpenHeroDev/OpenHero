@@ -856,71 +856,56 @@ fn main() {
             .in_set(Stage::World),
     )
     .add_systems(Last, log_hitches.run_if(viewer_bodies::hitch_log))
-    .add_systems(Last, perf::record_frame_times.run_if(perf::frame_log_path_set))
-    .add_systems(Last, perf::log_shadow_casters.run_if(fps_log_enabled))
-    .add_systems(First, stage_mark_start.run_if(fps_log_enabled))
-    .add_systems(
-        Update,
-        stage_mark_pre
-            .before(Stage::Window)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        Update,
-        stage_mark_world
-            .after(Stage::World)
-            .before(Stage::Lighting)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        Update,
-        stage_mark_light
-            .after(Stage::Lighting)
-            .before(Stage::Hud)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        Update,
-        stage_mark_hud
-            .after(Stage::Hud)
-            .before(Stage::Animation)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        Update,
-        stage_mark_anim
-            .after(Stage::Animation)
-            .before(Stage::Audio)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        Update,
-        stage_mark_audio
-            .after(Stage::Audio)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        PostUpdate,
-        stage_mark_post_xform
-            .after(bevy::transform::TransformSystems::Propagate)
-            .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        PostUpdate,
-        stage_mark_post_vis
-            .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
-            .before(bevy::light::SimulationLightSystems::CheckLightVisibility)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(
-        PostUpdate,
-        stage_mark_post_light
-            .after(bevy::light::SimulationLightSystems::CheckLightVisibility)
-            .run_if(fps_log_enabled),
-    )
-    .add_systems(Last, log_fps.run_if(fps_log_enabled))
-    .add_systems(
+    .add_systems(Last, perf::record_frame_times.run_if(perf::frame_log_path_set));
+
+    if fps_log_enabled() {
+        app.add_systems(Last, perf::log_shadow_casters)
+            .add_systems(First, stage_mark_start)
+            .add_systems(Update, stage_mark_pre.before(Stage::Window))
+            .add_systems(
+                Update,
+                stage_mark_world
+                    .after(Stage::World)
+                    .before(Stage::Lighting),
+            )
+            .add_systems(
+                Update,
+                stage_mark_light
+                    .after(Stage::Lighting)
+                    .before(Stage::Hud),
+            )
+            .add_systems(
+                Update,
+                stage_mark_hud.after(Stage::Hud).before(Stage::Animation),
+            )
+            .add_systems(
+                Update,
+                stage_mark_anim
+                    .after(Stage::Animation)
+                    .before(Stage::Audio),
+            )
+            .add_systems(Update, stage_mark_audio.after(Stage::Audio))
+            .add_systems(
+                PostUpdate,
+                stage_mark_post_xform
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            )
+            .add_systems(
+                PostUpdate,
+                stage_mark_post_vis
+                    .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                    .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
+            )
+            .add_systems(
+                PostUpdate,
+                stage_mark_post_light
+                    .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
+            )
+            .add_systems(Last, log_fps);
+    }
+
+    app.add_systems(
         Update,
         (
             perf_overlay::toggle_perf_overlay,
