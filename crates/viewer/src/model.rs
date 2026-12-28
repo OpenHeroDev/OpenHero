@@ -18,6 +18,26 @@ pub use swtor_world::spawners::{
     EncounterSlot, GR2_TO_METRES, Spawner, SpawnerKind, area_spawners,
 };
 
+/// A model's own tangents, ready for Bevy, or `None` when a vertex has no
+/// usable one: the file stores none, or one that is nowhere near unit length.
+///
+/// The game builds the bitangent as `cross(normal, tangent) * w`, and it
+/// points down the texture. The normal maps' green is flipped when they are
+/// unpacked, so here it has to point up the texture, and `w` changes sign.
+fn authored_tangents(stored: impl ExactSizeIterator<Item = [f32; 4]>) -> Option<Vec<[f32; 4]>> {
+    let mut out = Vec::with_capacity(stored.len());
+    for [x, y, z, w] in stored {
+        let tangent = Vec3::new(x, y, z);
+        if !(0.5..=1.5).contains(&tangent.length_squared()) {
+            return None;
+        }
+        let tangent = tangent.normalize();
+        let w = if w > 0.0 { -1.0 } else { 1.0 };
+        out.push([tangent.x, tangent.y, tangent.z, w]);
+    }
+    Some(out)
+}
+
 /// One Bevy mesh of a `.gr2` mesh's faces, in metres and wound for Bevy,
 /// compacted to only the vertices referenced by `indices`.
 fn bevy_submesh(
@@ -149,14 +169,19 @@ fn bevy_submesh(
         // Bevy computes flat normals only on unshared vertices.
         mesh.duplicate_vertices();
         mesh.compute_flat_normals();
-    } else if needs_tangents
-        && used_vertices
+    } else if needs_tangents {
+        // Only a piece with a material can sample a normal map. MikkTSpace
+        // tangents are made only where the file has none, and need UVs.
+        if let Some(tangents) =
+            authored_tangents(used_vertices.iter().map(|&i| m.vertices[i].tangent))
+        {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        } else if used_vertices
             .iter()
             .any(|&i| m.vertices[i].uv[0] != [0.0, 0.0])
-    {
-        // Generate MikkTSpace tangents only when the piece has UVs and a
-        // material that can sample normal maps.
-        let _ = mesh.generate_tangents();
+        {
+            let _ = mesh.generate_tangents();
+        }
     }
     (mesh, used_bones)
 }
@@ -529,12 +554,17 @@ fn bevy_submesh_static(
     if m.vertex_size < 24 {
         mesh.duplicate_vertices();
         mesh.compute_flat_normals();
-    } else if needs_tangents
-        && used_vertices
+    } else if needs_tangents {
+        if let Some(tangents) =
+            authored_tangents(used_vertices.iter().map(|&i| m.vertices[i].tangent))
+        {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        } else if used_vertices
             .iter()
             .any(|&i| m.vertices[i].uv != [0.0, 0.0])
-    {
-        let _ = mesh.generate_tangents();
+        {
+            let _ = mesh.generate_tangents();
+        }
     }
     mesh
 }
@@ -3019,6 +3049,105 @@ mod tests {
                 .attribute(crate::animated_uv::ATTRIBUTE_UV_2)
                 .is_none()
         );
+    }
+
+    /// One face with its texture's u along +x and v along -y, so the texture
+    /// is upright seen from +z, and the tangent the game stores for it.
+    fn upright_face(tangent: [f32; 4]) -> gr2::Mesh {
+        let vertex = |x: f32, y: f32| gr2::Vertex {
+            position: [x, y, 0.0],
+            uv: [[x, 1.0 - y], [0.0; 2], [0.0; 2]],
+            normal: [0.0, 0.0, 1.0],
+            tangent,
+            ..Default::default()
+        };
+        gr2::Mesh {
+            name: "face".into(),
+            vertex_size: 24,
+            vertices: vec![vertex(0.0, 0.0), vertex(1.0, 0.0), vertex(0.0, 1.0)],
+            indices: vec![0, 1, 2],
+            pieces: vec![],
+            bones: vec![],
+        }
+    }
+
+    fn tangents_of(mesh: &Mesh) -> Vec<[f32; 4]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
+            Some(VertexAttributeValues::Float32x4(t)) => t.clone(),
+            other => panic!("no tangents: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn authored_tangents_are_used_and_only_missing_ones_are_made() {
+        let build = |m: &gr2::Mesh| bevy_submesh(m, &m.indices, true, None, None, true).0;
+        // Down the texture is -y here, and cross(+z, +x) is +y, so the file
+        // stores w = -1. Up the texture is what Bevy wants.
+        let stored = tangents_of(&build(&upright_face([1.0, 0.0, 0.0, -1.0])));
+        assert_eq!(stored, vec![[1.0, 0.0, 0.0, 1.0]; 3]);
+        // Bevy's own tangents for the same face agree.
+        for missing in [[0.0; 4], [-1.0; 4]] {
+            for t in tangents_of(&build(&upright_face(missing))) {
+                assert!((Vec3::new(t[0], t[1], t[2]) - Vec3::X).length() < 1e-3);
+                assert_eq!(t[3], 1.0);
+            }
+        }
+        // A tangent the texture coordinates do not give shows the file's own
+        // is used, and a mirrored one keeps its other sign.
+        let turned = upright_face([0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(tangents_of(&build(&turned)), vec![[0.0, 1.0, 0.0, -1.0]; 3]);
+        let compact = gr2::StaticMesh::from_mesh(&turned);
+        let compact = bevy_submesh_static(&compact, &compact.indices, true, true);
+        assert_eq!(tangents_of(&compact), vec![[0.0, 1.0, 0.0, -1.0]; 3]);
+    }
+
+    /// On a real model the bitangent points up the texture, against v.
+    #[test]
+    fn a_real_models_bitangents_point_up_the_texture() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let path = "/art/static/area/oss_ossus/env/oss_env_cliff_spire_04.gr2";
+        let model = swtor_world::areas::read_model(&install, path).unwrap();
+        let (mut up, mut all) = (0, 0);
+        for part in submeshes(&model) {
+            let mesh = &part.mesh;
+            let (
+                Some(VertexAttributeValues::Float32x3(at)),
+                Some(VertexAttributeValues::Float32x3(normal)),
+                Some(VertexAttributeValues::Float32x2(uv)),
+                Some(Indices::U16(indices)),
+            ) = (
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+                mesh.indices(),
+            )
+            else {
+                panic!("{path}: a part without normals or UVs");
+            };
+            let tangents = tangents_of(mesh);
+            for t in indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(usize::from);
+                let [pa, pb, pc] = [a, b, c].map(|i| Vec3::from(at[i]));
+                let (e1, e2) = (pb - pa, pc - pa);
+                let (u1, v1) = (uv[b][0] - uv[a][0], uv[b][1] - uv[a][1]);
+                let (u2, v2) = (uv[c][0] - uv[a][0], uv[c][1] - uv[a][1]);
+                let det = u1 * v2 - u2 * v1;
+                if det.abs() < 1e-9 {
+                    continue;
+                }
+                let along_v = (e2 * u1 - e1 * u2) / det;
+                let [x, y, z, w] = tangents[a];
+                let bitangent = Vec3::from(normal[a]).cross(Vec3::new(x, y, z)) * w;
+                all += 1;
+                up += usize::from(bitangent.dot(along_v) < 0.0);
+            }
+        }
+        assert!(all > 100, "{all} faces");
+        assert!(up * 100 > all * 95, "{up} of {all}");
     }
 
     #[test]
