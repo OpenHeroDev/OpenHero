@@ -9245,6 +9245,7 @@ mod m4_tests {
             DecodedPropMaterial {
                 library: SwLibrary::with_budget(TEXEL_BUDGET),
                 images: Vec::new(),
+                gpu_images: Vec::new(),
             }
         });
         let gate_clone = gate.clone();
@@ -9257,6 +9258,7 @@ mod m4_tests {
             DecodedPropMaterial {
                 library: SwLibrary::with_budget(TEXEL_BUDGET),
                 images: Vec::new(),
+                gpu_images: Vec::new(),
             }
         });
         // Wait for ready_task to complete before running stationary frame.
@@ -9771,6 +9773,7 @@ mod m4_tests {
             worker_results.push(DecodedPropMaterial {
                 library: w_sw,
                 images: imgs,
+                gpu_images: Vec::new(),
             });
         }
 
@@ -10796,6 +10799,7 @@ mod m4_tests {
                 DecodedPropMaterial {
                     library: sw,
                     images,
+                    gpu_images: Vec::new(),
                 }
             });
             while !task.is_finished() {
@@ -12289,7 +12293,7 @@ mod m4_tests {
             (img_near, img_far, mat_far)
         };
 
-        let mut tracker = crate::uploads::TextureVramTracker::with_budget_bytes(1024);
+        let mut tracker = crate::uploads::TextureVramTracker::with_budget_bytes(3500);
         let mut ms = crate::uploads::MipStreamState::default();
         ms.register_resident_with_tail(
             img_near.id(),

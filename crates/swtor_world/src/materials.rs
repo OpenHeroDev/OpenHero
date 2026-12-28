@@ -4297,6 +4297,11 @@ mod tests {
             bytes[80..84].copy_from_slice(&4u32.to_le_bytes());
             bytes[84..88].copy_from_slice(b"DXT5");
             bytes[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+            // DXT5 block: opaque alpha (255) and RGB565 pure red (0xF800) so mask.r == 255.
+            bytes[128] = 255;
+            bytes[129] = 255;
+            bytes[136..138].copy_from_slice(&0xF800u16.to_le_bytes());
+            bytes[138..140].copy_from_slice(&0xF800u16.to_le_bytes());
             bytes
         };
         let garment_mat = r#"<Material><Name>test_garment</Name><Derived>Garment</Derived><AlphaMode>None</AlphaMode>
@@ -4360,6 +4365,11 @@ mod tests {
             bytes[80..84].copy_from_slice(&4u32.to_le_bytes());
             bytes[84..88].copy_from_slice(b"DXT5");
             bytes[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+            // DXT5 block: opaque alpha (255) and RGB565 pure red (0xF800) so mask.r == 255.
+            bytes[128] = 255;
+            bytes[129] = 255;
+            bytes[136..138].copy_from_slice(&0xF800u16.to_le_bytes());
+            bytes[138..140].copy_from_slice(&0xF800u16.to_le_bytes());
             bytes
         };
 

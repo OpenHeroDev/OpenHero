@@ -1979,122 +1979,47 @@ impl<'w> RebindMaterials<'w> {
     /// Marks `mat_ref` changed in its [`Assets<M>`] store so Bevy re-extracts
     /// it and rebinds any resized [`GpuImage`] handles.
     pub fn mark_changed(&mut self, mat_ref: MaterialAssetRef) -> bool {
+        fn touch<A: Asset>(assets: Option<&mut Assets<A>>, id: AssetId<A>) -> bool {
+            let Some(assets) = assets else {
+                return false;
+            };
+            if let Some(mut mat) = assets.get_mut(id) {
+                let _ = &mut *mat;
+                true
+            } else {
+                false
+            }
+        }
         match mat_ref {
-            MaterialAssetRef::Standard(id) => self
-                .world
-                .standard
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Uber(id) => self
-                .world
-                .uber
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::UberHueable(id) => self
-                .world
-                .uber_hueable
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Vegetation(id) => self
-                .world
-                .vegetation
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Glass(id) => self
-                .world
-                .glass
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Ice(id) => self
-                .world
-                .ice
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Skydome(id) => self
-                .world
-                .skydome
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::OpacityFade(id) => self
-                .world
-                .opacity_fade
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Water(id) => self
-                .world
-                .water
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::TerrainSplat(id) => self
-                .world
-                .terrain_splat
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::HmsTerrain(id) => self
-                .world
-                .hms_terrain
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::AnimatedUv(id) => self
-                .world
-                .animated_uv
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::AnimatedFlipbook(id) => self
-                .world
-                .animated_flipbook
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::AnimatedVfx(id) => self
-                .world
-                .animated_vfx
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Skin(id) => self
-                .chars
-                .skin
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Hair(id) => self
-                .chars
-                .hair
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Eye(id) => self
-                .chars
-                .eye
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Garment(id) => self
-                .chars
-                .garment
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::GarmentScrolling(id) => self
-                .chars
-                .garment_scrolling
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Creature(id) => self
-                .chars
-                .creature
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::AtlasChar(id) => self
-                .chars
-                .atlas_char
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::Hologram(id) => self
-                .chars
-                .hologram
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
-            MaterialAssetRef::ForceGhost(id) => self
-                .chars
-                .force_ghost
-                .as_deref_mut()
-                .is_some_and(|a| a.get_mut(id).is_some()),
+            MaterialAssetRef::Standard(id) => touch(self.world.standard.as_deref_mut(), id),
+            MaterialAssetRef::Uber(id) => touch(self.world.uber.as_deref_mut(), id),
+            MaterialAssetRef::UberHueable(id) => touch(self.world.uber_hueable.as_deref_mut(), id),
+            MaterialAssetRef::Vegetation(id) => touch(self.world.vegetation.as_deref_mut(), id),
+            MaterialAssetRef::Glass(id) => touch(self.world.glass.as_deref_mut(), id),
+            MaterialAssetRef::Ice(id) => touch(self.world.ice.as_deref_mut(), id),
+            MaterialAssetRef::Skydome(id) => touch(self.world.skydome.as_deref_mut(), id),
+            MaterialAssetRef::OpacityFade(id) => touch(self.world.opacity_fade.as_deref_mut(), id),
+            MaterialAssetRef::Water(id) => touch(self.world.water.as_deref_mut(), id),
+            MaterialAssetRef::TerrainSplat(id) => {
+                touch(self.world.terrain_splat.as_deref_mut(), id)
+            }
+            MaterialAssetRef::HmsTerrain(id) => touch(self.world.hms_terrain.as_deref_mut(), id),
+            MaterialAssetRef::AnimatedUv(id) => touch(self.world.animated_uv.as_deref_mut(), id),
+            MaterialAssetRef::AnimatedFlipbook(id) => {
+                touch(self.world.animated_flipbook.as_deref_mut(), id)
+            }
+            MaterialAssetRef::AnimatedVfx(id) => touch(self.world.animated_vfx.as_deref_mut(), id),
+            MaterialAssetRef::Skin(id) => touch(self.chars.skin.as_deref_mut(), id),
+            MaterialAssetRef::Hair(id) => touch(self.chars.hair.as_deref_mut(), id),
+            MaterialAssetRef::Eye(id) => touch(self.chars.eye.as_deref_mut(), id),
+            MaterialAssetRef::Garment(id) => touch(self.chars.garment.as_deref_mut(), id),
+            MaterialAssetRef::GarmentScrolling(id) => {
+                touch(self.chars.garment_scrolling.as_deref_mut(), id)
+            }
+            MaterialAssetRef::Creature(id) => touch(self.chars.creature.as_deref_mut(), id),
+            MaterialAssetRef::AtlasChar(id) => touch(self.chars.atlas_char.as_deref_mut(), id),
+            MaterialAssetRef::Hologram(id) => touch(self.chars.hologram.as_deref_mut(), id),
+            MaterialAssetRef::ForceGhost(id) => touch(self.chars.force_ghost.as_deref_mut(), id),
         }
     }
 }

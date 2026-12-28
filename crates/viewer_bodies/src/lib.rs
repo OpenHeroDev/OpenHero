@@ -12427,7 +12427,7 @@ mod m1_tests {
         let chest_idx = set.compiled.index_of("Chest").unwrap() as u16;
         let collar_idx = set.compiled.index_of("RightCollar").unwrap() as u16;
         let head_piece_handle = world_prep
-            .get::<Mesh3d>(body_prep.pieces[3])
+            .get::<Mesh3d>(body_prep.head_pieces[0])
             .unwrap()
             .0
             .id();
@@ -15048,9 +15048,9 @@ mod m1_tests {
 
     #[test]
     fn merge_compatible_pieces_shares_cached_mesh_across_twenty_npcs_and_frees_when_dropped() {
-        let mut meshes = Assets::<Mesh>::default();
-        let mut materials = Assets::<StandardMaterial>::default();
-        let mat = materials.add(StandardMaterial::default());
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+        app.init_asset::<Mesh>().init_asset::<StandardMaterial>();
 
         let make_skinned = |x: f32, bone: u16| {
             let mut m = Mesh::new(
@@ -15075,9 +15075,16 @@ mod m1_tests {
             m
         };
 
-        let src_a = meshes.add(make_skinned(0.0, 1));
-        let src_b = meshes.add(make_skinned(2.0, 3));
-        let base_count = meshes.len();
+        let (src_a, src_b, mat, base_count) = {
+            let world = app.world_mut();
+            let src_a = world.resource_mut::<Assets<Mesh>>().add(make_skinned(0.0, 1));
+            let src_b = world.resource_mut::<Assets<Mesh>>().add(make_skinned(2.0, 3));
+            let mat = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default());
+            let base_count = world.resource::<Assets<Mesh>>().len();
+            (src_a, src_b, mat, base_count)
+        };
         let mut cache = OutfitMeshCache::default();
 
         let make_parts = || {
@@ -15129,40 +15136,52 @@ mod m1_tests {
 
         let mut merged_ids = Vec::new();
         let mut live_handles = Vec::new();
-        for _ in 0..20 {
-            let mut parts = make_parts();
-            merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
-            let merged = parts[0].pieces[0].mesh.clone().expect("merged mesh");
-            assert!(parts[1].pieces[0].mesh.is_none());
-            assert_eq!(parts[0].pieces[0].used_bones, vec![1, 3]);
-            merged_ids.push(merged.id());
-            live_handles.push(merged);
+        {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            for _ in 0..20 {
+                let mut parts = make_parts();
+                merge_compatible_pieces(
+                    &mut parts,
+                    0x1234,
+                    16,
+                    &mut meshes,
+                    Some(&mut cache.merged),
+                );
+                let merged = parts[0].pieces[0].mesh.clone().expect("merged mesh");
+                assert!(parts[1].pieces[0].mesh.is_none());
+                assert_eq!(parts[0].pieces[0].used_bones, vec![1, 3]);
+                merged_ids.push(merged.id());
+                live_handles.push(merged);
+            }
+            // All 20 NPCs share the single merged mesh.
+            assert_eq!(meshes.len(), base_count + 1);
         }
-
-        // All 20 NPCs share the single merged mesh.
-        assert_eq!(meshes.len(), base_count + 1);
         assert!(merged_ids.iter().all(|&id| id == merged_ids[0]));
 
         // Dropping all strong handles frees the merged mesh (weak cache does not leak it).
         let first_id = merged_ids[0];
         drop(live_handles);
-        meshes.track_assets();
-        assert!(!meshes.contains(first_id));
+        app.update();
+        assert!(!app.world().resource::<Assets<Mesh>>().contains(first_id));
 
         // A subsequent NPC re-merges cleanly.
         let mut parts = make_parts();
-        merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
-        assert!(parts[0].pieces[0].mesh.is_some());
-        assert_eq!(meshes.len(), base_count + 1);
+        {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
+            assert!(parts[0].pieces[0].mesh.is_some());
+            assert_eq!(meshes.len(), base_count + 1);
+        }
     }
 
     #[test]
     fn update_character_lods_uses_nearest_finer_level_and_main_camera_distance() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
-        app.init_resource::<Game>();
+        app.insert_resource(make_test_game());
         app.add_systems(Update, update_character_lods);
 
+        let set = make_test_animation_set(make_test_skeleton());
         let (lod0, lod2, cam_entity) = {
             let world = app.world_mut();
             let lod0 = world.spawn(Visibility::Inherited).id();
@@ -15176,7 +15195,7 @@ mod m1_tests {
                 .id();
             world.spawn((
                 SkinnedBody {
-                    set: std::sync::Arc::new(AnimationSet::default()),
+                    set: set.clone(),
                     joints: vec![],
                     active_joints: vec![],
                     helper_joint: None,
@@ -15185,22 +15204,40 @@ mod m1_tests {
                     body_type: "bmn".into(),
                     spawner: None,
                     weights: idle_weights(),
-                    look_at: None,
+                    phase: 0.0,
+                    aim: 0.0,
+                    cutscene_anim: Default::default(),
                     weapon: None,
-                    ranged: None,
+                    weapon_color: None,
+                    muzzle: None,
+                    next_offhand_muzzle: false,
+                    weapon_attachments: vec![],
+                    weapon_homes: vec![],
+                    stowed: false,
+                    stow_wait: 0.0,
                     melee_pieces: vec![],
                     ranged_pieces: vec![],
+                    weapon_drawn: false,
+                    melee_sound_type: None,
+                    melee_offhand_sound_type: None,
+                    ranged_sound_type: None,
+                    ranged_offhand_sound_type: None,
+                    placement: Transform::IDENTITY,
                     head_pieces: vec![],
                     helmet_pieces: vec![],
                     helmet_hidden: false,
-                    melee_in_hand: false,
-                    stowed_on_back: false,
-                    hand_stow_in: None,
+                    look_at_target: None,
+                    look_at_yaw: 0.0,
+                    look_at_pitch: 0.0,
+                    inverse_bind: set.base_inverse_binds.clone(),
                     cloth: vec![],
-                    cloth_inverse_binds: vec![],
-                    cloth_was_culled: false,
-                    last_aabb: None,
+                    snap_cloth_only: false,
+                    cloth_skipped_secs: 0.0,
+                    scratch: Default::default(),
+                    posed_once: false,
                     shadow_culled: false,
+                    last_reported_weapon: None,
+                    last_aabb: None,
                 },
                 SkinnedBodyLods {
                     pieces: vec![(lod0, 0, 2), (lod2, 2, 2)],

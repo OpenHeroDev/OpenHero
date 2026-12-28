@@ -4495,14 +4495,33 @@ mod defeat_ragdoll_tests {
             meshes: Vec::new(),
             attachments: Vec::new(),
         };
-        let compiled = viewer::model::CompiledSkeleton::from_gr2(&skeleton);
+        let compiled = Arc::new(viewer::model::CompiledSkeleton::new(&skeleton));
+        let empty_jba = Arc::new(Jba {
+            length: 1.0,
+            fps: 30.0,
+            frames: 0,
+            bones: Vec::new(),
+            root_motion: fmt_swtor::jba::RootMotion::default(),
+        });
         let base = Arc::new(AnimationSet {
             folder: "bfnnew".to_string(),
-            skeleton: skeleton.clone(),
-            compiled,
-            clips: HashMap::new(),
-            actions: None,
+            rig: "bfnnew_skeleton".to_string(),
             anim_path: None,
+            actions: None,
+            skeleton: Arc::new(skeleton.clone()),
+            compiled,
+            idle: empty_jba.clone(),
+            walk: empty_jba.clone(),
+            run: empty_jba.clone(),
+            walk_back: empty_jba.clone(),
+            run_back: empty_jba,
+            idle_bone: Vec::new(),
+            walk_bone: Vec::new(),
+            run_bone: Vec::new(),
+            walk_back_bone: Vec::new(),
+            run_back_bone: Vec::new(),
+            rest_joint_transforms: Vec::new(),
+            base_inverse_binds: Vec::new(),
         });
         let tmp = std::env::temp_dir().join("openhero_driven_late_clip");
         let _ = std::fs::create_dir_all(tmp.join("Assets"));
@@ -4514,7 +4533,7 @@ mod defeat_ragdoll_tests {
             .or_default()
             .insert("late_slash".to_string(), Some(1.0));
 
-        let mut driven = Driven::new_for_test(&base, Weapon::Lightsaber, 1);
+        let mut driven = Driven::new_for_test(&base, Weapon::Saber, 1);
         driven.ability_clip = Some("late_slash".to_string());
         driven.ability_clip_pending = true;
         driven.prewarmed_weapon_stance = Some((driven.driver.stance(), driven.driver.weapon));

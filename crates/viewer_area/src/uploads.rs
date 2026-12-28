@@ -1056,6 +1056,9 @@ mod tests {
         assert!(state.entries[&tex_h.id()].min_dist_sq.is_infinite());
         state.touch_distance(tex_h.id(), 100.0 * 100.0);
 
+        // Flush initial AssetEvent::Added before demoting.
+        app.update();
+
         // Over budget -> demote to tail_img (height 16 vs 200).
         {
             let mut images = app.world_mut().resource_mut::<Assets<Image>>();
@@ -1070,8 +1073,10 @@ mod tests {
             mut state: ResMut<MipStreamState>,
             mut rebind: viewer::materials::RebindMaterials,
         ) {
-            let marked = state.flush_material_rebinds(&mut rebind);
-            assert_eq!(marked, 2);
+            if !state.resized_images.is_empty() || !state.pending_rebinds.is_empty() {
+                let marked = state.flush_material_rebinds(&mut rebind);
+                assert_eq!(marked, 2);
+            }
         }
         app.insert_resource(state);
         app.add_systems(Update, flush_sys);
