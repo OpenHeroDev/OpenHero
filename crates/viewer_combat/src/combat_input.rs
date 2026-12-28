@@ -1538,7 +1538,11 @@ pub fn click_target(
         );
     }
     for (i, item) in g.interactables.iter().enumerate() {
-        if item.phased_out || item.restricted || g.destroyed_objects.contains(&item.id) {
+        if item.bounds.is_some()
+            || item.phased_out
+            || g.destroyed_objects.contains(&item.id)
+            || (item.restricted && item.kind != play::interact::InteractableKind::Door)
+        {
             continue;
         }
         let base = Vec3::from(item.position);
@@ -1548,6 +1552,24 @@ pub fn click_target(
             0.65,
             Pick::Interactable(i),
         );
+    }
+    for (i, item) in g.interactables.iter().enumerate() {
+        let Some(bounds) = item.bounds else {
+            continue;
+        };
+        if item.phased_out
+            || g.destroyed_objects.contains(&item.id)
+            || (item.restricted && item.kind != play::interact::InteractableKind::Door)
+        {
+            continue;
+        }
+        let pick = Pick::Interactable(i);
+        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array())
+            && best.as_ref().is_none_or(|(_, d, _)| along < *d)
+            && in_sight(along, &pick)
+        {
+            best = Some((0.0, along, pick));
+        }
     }
 
     // Update contextual mouseover cursor hover state every frame.
@@ -7572,6 +7594,7 @@ mod respawn_tests {
             record: "plc.location.flashpoint.republic.act_one.capital.kolto_station".into(),
             kind: play::interact::InteractableKind::Terminal,
             position: [0.0, 0.0, 0.0],
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 1_500,
             restricted: false,
@@ -7587,6 +7610,7 @@ mod respawn_tests {
             record: "plc.location.flashpoint.republic.act_one.capital.navigation_terminal".into(),
             kind: play::interact::InteractableKind::Terminal,
             position: [1.0, 0.0, 0.0],
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 1_500,
             restricted: false,
@@ -7643,6 +7667,7 @@ mod respawn_tests {
                 record: "plc.generic.door.repship_airlock".into(),
                 kind: play::interact::InteractableKind::Door,
                 position: [1.0, 0.0, 0.0],
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 restricted: false,
@@ -7658,6 +7683,7 @@ mod respawn_tests {
                 record: "plc.generic.door.repship_smalldoor_basic".into(),
                 kind: play::interact::InteractableKind::Door,
                 position: [10.0, 0.0, 0.0],
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 restricted: false,
@@ -7708,6 +7734,7 @@ mod respawn_tests {
                     .into(),
             kind: play::interact::InteractableKind::Door,
             position: [0.0, 0.0, 0.0],
+            bounds: None,
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             closed: true,
@@ -7784,6 +7811,7 @@ mod respawn_tests {
                 ),
                 record,
                 position: [0.0; 3],
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 restricted: false,
@@ -7849,6 +7877,7 @@ mod respawn_tests {
             record: "plc.esseles.security_chest".into(),
             kind: play::interact::InteractableKind::LootChest,
             position: [1.5, 0.0, 0.0],
+            bounds: None,
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
@@ -8127,6 +8156,7 @@ mod respawn_tests {
             record: "plc.gathering.scavenging.desh".into(),
             kind: play::interact::InteractableKind::MissionObject,
             position: spot,
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 2_000,
             restricted: false,

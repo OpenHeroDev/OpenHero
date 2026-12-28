@@ -2267,6 +2267,7 @@ mod r4_tests {
             record: "plc.area_a.console".into(),
             kind: play::interact::InteractableKind::Terminal,
             position: [0.0, 0.0, 0.0],
+            bounds: None,
             reach_m: 3.0,
             channel_ms: 0,
             destroys: false,
