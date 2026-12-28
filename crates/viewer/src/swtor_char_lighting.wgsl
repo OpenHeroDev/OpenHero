@@ -858,6 +858,12 @@ fn swtor_sample_cascade_by_tier(
     shadow_id: u32,
     quality_tier: u32,
 ) -> f32 {
+#ifdef MINSPEC
+    return swtor_sample_cascade_pcf1(
+        light_id, cascade_index, world_position, world_normal,
+        disable_self_shadowing, shadow_id,
+    );
+#else
     if cascade_index == 0u || (cascade_index == 1u && quality_tier >= 2u) {
         return swtor_sample_cascade_pcf7(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
@@ -874,6 +880,7 @@ fn swtor_sample_cascade_by_tier(
         light_id, cascade_index, world_position, world_normal,
         disable_self_shadowing, shadow_id,
     );
+#endif
 }
 
 /// Fetches directional shadow visibility across the primary light's cascades
@@ -949,6 +956,7 @@ fn swtor_contact_shadow(
 ) -> f32 {
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
+#ifndef MINSPEC
     let quality_tier = u32(clamp(round(lighting.fog_sky.w), 0.0, 2.0));
     let depth = -view_z;
     if quality_tier == 0u || swtor_preview_view() || ndotl <= 0.0 || shadow <= 0.05 || depth > 20.0 {
@@ -980,6 +988,7 @@ fn swtor_contact_shadow(
             return mix(0.35, 1.0, fade);
         }
     }
+#endif
 #endif
 #endif
     return 1.0;
@@ -1134,6 +1143,7 @@ fn swtor_uber_directional(
 
     var lit = diffuse_srgb * eff_light + spec;
 
+#ifndef MINSPEC
     let ndotv = dot(N, V);
     let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.15;
     let rim_up = clamp(1.1 - N.y * N.y, 0.0, 1.0);
@@ -1152,6 +1162,7 @@ fn swtor_uber_directional(
     let gloss_att = 1.0 - dot(gloss_sat, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
     // The sky reflection uses the room's light without the cutscene key.
     lit = lit + ramp_light * gloss_att * gloss_sat * pow(abs(sky_y), sky_power) * sky_refl_scale;
+#endif
 
     // The game adds its cutscene ambient to the diffuse here, scaled by
     // `0.25 + 0.75 * ao`. OpenHero also adds Bevy's ambient light when the

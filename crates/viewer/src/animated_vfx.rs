@@ -64,12 +64,22 @@ pub struct AnimatedVfxUniform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AnimatedVfxKey {
     pub is_alpha_blend: bool,
+    pub has_layer2: bool,
+    pub has_layer3: bool,
+    pub has_distortion: bool,
+    pub has_fresnel: bool,
+    pub has_hue: bool,
 }
 
 impl From<&AnimatedVfxExt> for AnimatedVfxKey {
     fn from(ext: &AnimatedVfxExt) -> Self {
         Self {
             is_alpha_blend: ext.uniform.flags1.w > 0.5,
+            has_layer2: ext.uniform.flags0.x > 0.5,
+            has_layer3: ext.uniform.flags0.y > 0.5,
+            has_distortion: ext.uniform.flags0.z > 0.5,
+            has_fresnel: ext.uniform.flags0.w > 0.5,
+            has_hue: ext.uniform.flags2.w > 0.5,
         }
     }
 }
@@ -261,6 +271,24 @@ impl AnimatedVfxExt {
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push(def.into());
+            }
+        }
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            let vfx_key = key.bind_group_data;
+            if vfx_key.has_layer2 {
+                fragment.shader_defs.push("AVFX_LAYER2".into());
+            }
+            if vfx_key.has_layer3 {
+                fragment.shader_defs.push("AVFX_LAYER3".into());
+            }
+            if vfx_key.has_distortion {
+                fragment.shader_defs.push("AVFX_DISTORTION".into());
+            }
+            if vfx_key.has_fresnel {
+                fragment.shader_defs.push("AVFX_FRESNEL".into());
+            }
+            if vfx_key.has_hue {
+                fragment.shader_defs.push("AVFX_HUE".into());
             }
         }
         Ok(())

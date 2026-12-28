@@ -267,68 +267,68 @@ fn fragment(
         let texel = textureSample(base_color_texture, base_color_sampler, uv);
 #endif
         has_sampled_texel = true;
-        if soft_ext.use_hue_ramp != 0u {
-            var ramped = eval_particle_hue(texel.rgb, soft_ext) * material.base_color.rgb;
+#ifdef PARTICLE_HUE
+        var ramped = eval_particle_hue(texel.rgb, soft_ext) * material.base_color.rgb;
 #ifdef VERTEX_COLORS
-            ramped = ramped * vertex_output.color.rgb;
+        ramped = ramped * vertex_output.color.rgb;
 #endif
-            out.color = vec4<f32>(ramped, base_color.a * texel.a);
-        } else {
-            out.color = base_color * texel;
-        }
+        out.color = vec4<f32>(ramped, base_color.a * texel.a);
+#else
+        out.color = base_color * texel;
+#endif
     }
 #endif
     if !has_sampled_texel {
-        if soft_ext.use_hue_ramp != 0u {
-            out.color = vec4<f32>(eval_particle_hue(base_color.rgb, soft_ext), base_color.a);
-        } else {
-            out.color = base_color;
-        }
+#ifdef PARTICLE_HUE
+        out.color = vec4<f32>(eval_particle_hue(base_color.rgb, soft_ext), base_color.a);
+#else
+        out.color = base_color;
+#endif
     }
 
+#ifdef PARTICLE_MASK
     // GPU second mask texture sampling (multiply mask or alpha-erosion dissolve).
-    if soft_ext.has_mask != 0u {
-        let is_atlassed = (soft_ext.tex2_atlassed & 1u) != 0u;
-        let is_anim_blend = (soft_ext.tex2_atlassed & 2u) != 0u;
-        let mask_uv = select(
-            vertex_output.uv,
-            vertex_output.uv * soft_ext.mask_uv_scale + soft_ext.mask_uv_offset,
-            is_atlassed,
-        );
+    let is_atlassed = (soft_ext.tex2_atlassed & 1u) != 0u;
+    let is_anim_blend = (soft_ext.tex2_atlassed & 2u) != 0u;
+    let mask_uv = select(
+        vertex_output.uv,
+        vertex_output.uv * soft_ext.mask_uv_scale + soft_ext.mask_uv_offset,
+        is_atlassed,
+    );
 #ifdef BINDLESS
-        var m = textureSample(bindless_textures_2d[soft_idx.mask_texture], bindless_samplers_filtering[soft_idx.mask_sampler], mask_uv);
-        if is_atlassed && is_anim_blend {
-            let next_uv = vec2<f32>(
-                fract(mask_uv.x + soft_ext.mask_uv_scale.x),
-                mask_uv.y,
-            );
-            let m_next = textureSample(bindless_textures_2d[soft_idx.mask_texture], bindless_samplers_filtering[soft_idx.mask_sampler], next_uv);
-            m = mix(m, m_next, 0.5);
-        }
+    var m = textureSample(bindless_textures_2d[soft_idx.mask_texture], bindless_samplers_filtering[soft_idx.mask_sampler], mask_uv);
+    if is_atlassed && is_anim_blend {
+        let next_uv = vec2<f32>(
+            fract(mask_uv.x + soft_ext.mask_uv_scale.x),
+            mask_uv.y,
+        );
+        let m_next = textureSample(bindless_textures_2d[soft_idx.mask_texture], bindless_samplers_filtering[soft_idx.mask_sampler], next_uv);
+        m = mix(m, m_next, 0.5);
+    }
 #else
-        var m = textureSample(mask_texture, mask_sampler, mask_uv);
-        if is_atlassed && is_anim_blend {
-            let next_uv = vec2<f32>(
-                fract(mask_uv.x + soft_ext.mask_uv_scale.x),
-                mask_uv.y,
-            );
-            let m_next = textureSample(mask_texture, mask_sampler, next_uv);
-            m = mix(m, m_next, 0.5);
-        }
+    var m = textureSample(mask_texture, mask_sampler, mask_uv);
+    if is_atlassed && is_anim_blend {
+        let next_uv = vec2<f32>(
+            fract(mask_uv.x + soft_ext.mask_uv_scale.x),
+            mask_uv.y,
+        );
+        let m_next = textureSample(mask_texture, mask_sampler, next_uv);
+        m = mix(m, m_next, 0.5);
+    }
 #endif
-        if soft_ext.has_mask == 2u {
-            if m.r < soft_ext.erode_threshold {
-                discard;
-            }
+    if soft_ext.has_mask == 2u {
+        if m.r < soft_ext.erode_threshold {
+            discard;
+        }
+    } else {
+        let mask_val = clamp(max(m.a, max(m.r, max(m.g, m.b))), 0.0, 1.0);
+        if soft_ext.is_additive == 1u {
+            out.color = vec4<f32>(out.color.rgb * mask_val, out.color.a * mask_val);
         } else {
-            let mask_val = clamp(max(m.a, max(m.r, max(m.g, m.b))), 0.0, 1.0);
-            if soft_ext.is_additive == 1u {
-                out.color = vec4<f32>(out.color.rgb * mask_val, out.color.a * mask_val);
-            } else {
-                out.color.a *= mask_val;
-            }
+            out.color.a *= mask_val;
         }
     }
+#endif
 
     // Standard Particle alpha and luminance discard (1/128 = 0.0078125).
     if out.color.a < 0.0078125 {
@@ -339,24 +339,24 @@ fn fragment(
         discard;
     }
 
+#ifdef PARTICLE_LIT
     // Lit-particle normal bending and ramp shading (`ParticleLit` / `ParticleLitHue`).
-    if soft_ext.lit_intensity > 0.001 || soft_ext.normal_curvature > 0.001 {
-        let base_n = normalize(vertex_output.world_normal);
-        let centered = (vertex_output.uv - vec2<f32>(0.5, 0.5)) * 2.0;
-        let radial_dist = clamp(length(centered), 0.0, 1.0);
-        let radial_dir = normalize(vec3<f32>(centered.x, -centered.y, 0.35));
-        let bent_n = normalize(mix(base_n, radial_dir, clamp(radial_dist * soft_ext.normal_curvature, 0.0, 1.0)));
-        let key_dir = normalize(vec3<f32>(0.35, 0.85, 0.40));
-        // Verified ParticleLit ramp coordinate: u = NdotL * 0.484375 + 0.5 (31/64 * NdotL + 0.5).
-        let ndl = dot(bent_n, key_dir);
-        let ramp_u = clamp(ndl * 0.484375 + 0.5, 0.0, 1.0);
-        let light_mult = select(1.0, soft_ext.lit_intensity, soft_ext.lit_intensity > 0.001);
-        let lit_rgb = out.color.rgb * (0.25 + 0.75 * ramp_u) * light_mult;
-        if (lit_rgb.r + lit_rgb.g + lit_rgb.b) < 0.0078125 {
-            discard;
-        }
-        out.color = vec4<f32>(lit_rgb, out.color.a);
+    let base_n = normalize(vertex_output.world_normal);
+    let centered = (vertex_output.uv - vec2<f32>(0.5, 0.5)) * 2.0;
+    let radial_dist = clamp(length(centered), 0.0, 1.0);
+    let radial_dir = normalize(vec3<f32>(centered.x, -centered.y, 0.35));
+    let bent_n = normalize(mix(base_n, radial_dir, clamp(radial_dist * soft_ext.normal_curvature, 0.0, 1.0)));
+    let key_dir = normalize(vec3<f32>(0.35, 0.85, 0.40));
+    // Verified ParticleLit ramp coordinate: u = NdotL * 0.484375 + 0.5 (31/64 * NdotL + 0.5).
+    let ndl = dot(bent_n, key_dir);
+    let ramp_u = clamp(ndl * 0.484375 + 0.5, 0.0, 1.0);
+    let light_mult = select(1.0, soft_ext.lit_intensity, soft_ext.lit_intensity > 0.001);
+    let lit_rgb = out.color.rgb * (0.25 + 0.75 * ramp_u) * light_mult;
+    if (lit_rgb.r + lit_rgb.g + lit_rgb.b) < 0.0078125 {
+        discard;
     }
+    out.color = vec4<f32>(lit_rgb, out.color.a);
+#endif
 
     // Subtle Fresnel sky reflection sheen when `.Reflect=true`.
     if soft_ext.reflect_strength > 0.001 {

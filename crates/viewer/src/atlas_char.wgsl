@@ -289,7 +289,6 @@ fn fragment(
     let has_mask = (atlas_ext.flags & 8u) != 0u;
     let has_wrinkles = (atlas_ext.flags & 16u) != 0u;
     let has_anim = (atlas_ext.flags & 32u) != 0u;
-    let uses_fur = (atlas_ext.flags & 64u) != 0u;
 
 #ifdef VERTEX_UVS
     if has_gloss {
@@ -305,29 +304,8 @@ fn fragment(
     }
 
     let tbn = cotangent_frame(geom_N, pbr_input.world_position.xyz, in.uv);
-    if atlas_ext.mode == 0u || atlas_ext.mode == 1u {
-        // `AtlasBody` and `AtlasHead` pack tangent normal X in `rotationMap1.a`
-        // and tangent normal Y in `diffuseMap.a`, with opacity in `rotationMap1.r`.
-        if has_rot {
-            let opacity = clamp((1.0 - rot_sample.r) * 2.0, 0.0, 1.0);
-            if opacity < 0.5 {
-                discard;
-            }
-            let nx = rot_sample.a * 2.0 - 1.0;
-            let ny = diffuse_a * 2.0 - 1.0;
-            let nz = sqrt(max(1.0 - nx * nx - ny * ny, 0.0));
-            let smooth_k = select(
-                1.0,
-                clamp(1.0 - atlas_ext.skin_detail_smoothing, 0.0, 1.0),
-                atlas_ext.mode == 1u,
-            );
-            let n_ts = normalize(vec3<f32>(nx * smooth_k, -ny * smooth_k, nz));
-            N = normalize(tbn * n_ts);
-            let n_ts_inv = normalize(vec3<f32>(-nx, ny, nz));
-            N_eye_inv = normalize(tbn * n_ts_inv);
-            eye_iris_mask = clamp((abs(nx) + abs(ny)) * 10.0, 0.0, 1.0);
-        }
-    } else if has_rot {
+#ifdef HQ_CHAR
+    if has_rot {
         // `HighQualityCharacter`: unpacks `rotationMap1.ag` and adds animated wrinkles.
         let opacity = 1.0 - rot_sample.r;
         if opacity < atlas_ext.wrinkle_params.z {
@@ -357,12 +335,35 @@ fn fragment(
         N = normalize(tbn * normalize(vec3<f32>(nx, -ny, nz)));
     }
 #else
+    // `AtlasBody` and `AtlasHead` pack tangent normal X in `rotationMap1.a`
+    // and tangent normal Y in `diffuseMap.a`, with opacity in `rotationMap1.r`.
+    if has_rot {
+        let opacity = clamp((1.0 - rot_sample.r) * 2.0, 0.0, 1.0);
+        if opacity < 0.5 {
+            discard;
+        }
+        let nx = rot_sample.a * 2.0 - 1.0;
+        let ny = diffuse_a * 2.0 - 1.0;
+        let nz = sqrt(max(1.0 - nx * nx - ny * ny, 0.0));
+#ifdef ATLAS_HEAD
+        let smooth_k = clamp(1.0 - atlas_ext.skin_detail_smoothing, 0.0, 1.0);
+#else
+        let smooth_k = 1.0;
+#endif
+        let n_ts = normalize(vec3<f32>(nx * smooth_k, -ny * smooth_k, nz));
+        N = normalize(tbn * n_ts);
+        let n_ts_inv = normalize(vec3<f32>(-nx, ny, nz));
+        N_eye_inv = normalize(tbn * n_ts_inv);
+        eye_iris_mask = clamp((abs(nx) + abs(ny)) * 10.0, 0.0, 1.0);
+    }
+#endif
+#else
     gloss = swtor_extract_gloss(pbr_input);
 #endif
 
-    if uses_fur {
-        gloss.a = gloss.a * 0.5;
-    }
+#ifdef USES_FUR
+    gloss.a = gloss.a * 0.5;
+#endif
 
     let flush_tone = atlas_ext.flush_tone.rgb;
     let flesh_brightness = atlas_ext.flush_tone.w;
@@ -396,33 +397,35 @@ fn fragment(
     var rim_suppress: f32 = 1.0;
     var emissive_mask: f32 = 0.0;
 
-    if atlas_ext.mode == 0u {
-        // `AtlasBody`: `rot.b` routes hair, skin, garment, and emissive regions.
-        let is_garment = clamp(floor(atlas_ext.region_param + 0.5), 0.0, 1.0);
-        let hair_hi = clamp((rot_sample.b - 0.517742) * 2.07358, 0.0, 1.0);
-        let hair_lo = clamp((0.451613 - rot_sample.b) * 2.21429, 0.0, 1.0);
-        let non_skin_band = clamp(hair_hi + hair_lo, 0.0, 1.0);
-        garment_w = is_garment;
-        hair_w = clamp(non_skin_band * (1.0 - garment_w), 0.0, 1.0);
-        skin_w = max((1.0 - non_skin_band) * (1.0 - garment_w), 0.0);
-        emissive_mask = select(0.0, non_skin_band, rot_sample.b > 0.483871 && garment_w > 0.5);
-    } else if atlas_ext.mode == 1u {
-        // `AtlasHead`: `region_param > 0.75` = eye, `> 0.25` or `rot.b < 0.451613` = hair, else skin.
-        if atlas_ext.region_param > 0.75 {
-            eye_w = 1.0;
-        } else {
-            let hair_region = select(0.0, 1.0, atlas_ext.region_param > 0.25);
-            let hair_band = clamp((0.451613 - rot_sample.b) * 2.21429, 0.0, 1.0);
-            hair_w = clamp(hair_region + hair_band * (1.0 - hair_region), 0.0, 1.0);
-            skin_w = max(1.0 - hair_w, 0.0);
-        }
+#ifdef HQ_CHAR
+    // `HighQualityCharacter`: `paletteMask.r` suppresses rim, `.g` = skin, `.b` = hair.
+    rim_suppress = clamp(1.0 - mask_sample.r, 0.0, 1.0);
+    skin_w = clamp(mask_sample.g, 0.0, 1.0);
+    hair_w = clamp(mask_sample.b, 0.0, 1.0);
+    garment_w = max(1.0 - clamp(skin_w + hair_w, 0.0, 1.0), 0.0);
+#else
+#ifdef ATLAS_HEAD
+    // `AtlasHead`: `region_param > 0.75` = eye, `> 0.25` or `rot.b < 0.451613` = hair, else skin.
+    if atlas_ext.region_param > 0.75 {
+        eye_w = 1.0;
     } else {
-        // `HighQualityCharacter`: `paletteMask.r` suppresses rim, `.g` = skin, `.b` = hair.
-        rim_suppress = clamp(1.0 - mask_sample.r, 0.0, 1.0);
-        skin_w = clamp(mask_sample.g, 0.0, 1.0);
-        hair_w = clamp(mask_sample.b, 0.0, 1.0);
-        garment_w = max(1.0 - clamp(skin_w + hair_w, 0.0, 1.0), 0.0);
+        let hair_region = select(0.0, 1.0, atlas_ext.region_param > 0.25);
+        let hair_band = clamp((0.451613 - rot_sample.b) * 2.21429, 0.0, 1.0);
+        hair_w = clamp(hair_region + hair_band * (1.0 - hair_region), 0.0, 1.0);
+        skin_w = max(1.0 - hair_w, 0.0);
     }
+#else
+    // `AtlasBody`: `rot.b` routes hair, skin, garment, and emissive regions.
+    let is_garment = clamp(floor(atlas_ext.region_param + 0.5), 0.0, 1.0);
+    let hair_hi = clamp((rot_sample.b - 0.517742) * 2.07358, 0.0, 1.0);
+    let hair_lo = clamp((0.451613 - rot_sample.b) * 2.21429, 0.0, 1.0);
+    let non_skin_band = clamp(hair_hi + hair_lo, 0.0, 1.0);
+    garment_w = is_garment;
+    hair_w = clamp(non_skin_band * (1.0 - garment_w), 0.0, 1.0);
+    skin_w = max((1.0 - non_skin_band) * (1.0 - garment_w), 0.0);
+    emissive_mask = select(0.0, non_skin_band, rot_sample.b > 0.483871 && garment_w > 0.5);
+#endif
+#endif
 
     var lit_srgb = vec3<f32>(0.0);
     var spec_bloom: f32 = 0.0;
@@ -477,7 +480,11 @@ fn fragment(
             let diff_light = eff_eye_light + vec3<f32>(0.3) + eff_ambient;
             let spec_light = eff_eye_light + vec3<f32>(0.2);
 
+#ifdef USE_ENVMAP
             let env_sample = swtor_sample_envmap_reflection(N, V, gloss, diffuse_a, atlas_ext.reflection_params);
+#else
+            let env_sample = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+#endif
             let r_iris = reflect(-N, N_eye_inv);
             let iris_spec = pow(clamp(dot(r_iris, V), 0.0, 1.0), 9.0)
                 * diffuse_srgb * (gloss.rgb * ao) * 1.2 * (eye_iris_mask * 2.5 + 0.5)
@@ -511,8 +518,9 @@ fn fragment(
             let light_boost = shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + 0.925;
             var base_ramp = ramp_col * light_boost;
 
+#ifdef HQ_CHAR
             // `HighQualityCharacter` 3-tap RGB subsurface scatter on skin regions.
-            if atlas_ext.mode == 2u && skin_w > 0.01 {
+            if skin_w > 0.01 {
                 let geom_s = clamp((geom_ndotl * 0.75 + 0.25) * 0.865 + 0.135, 0.0, 1.0);
                 let ndotl_s = clamp((ndotl_raw * 0.75 + 0.25) * 0.9477 + 0.0523, 0.0, 1.0);
                 let sc_r = mix(ndotl_s, geom_s, 0.54);
@@ -527,7 +535,9 @@ fn fragment(
                     * swtor_char_ao_brightness(u_gb, ao, shadow_raw)
                     * (shadow_term * 0.15 * clamp(u_gb, 0.0, 1.0) + 0.925);
                 base_ramp = mix(base_ramp, vec3<f32>(r_r, r_gb.x, r_gb.y), skin_w);
-            } else if skin_w > 0.01 {
+            }
+#else
+            if skin_w > 0.01 {
                 // `AtlasBody` / `AtlasHead` back-facing ambient subsurface wrap ramp.
                 let wrap_u = ndotl_raw + (0.5 - 0.5 * ndotl_raw) * 0.35;
                 // With occlusion this is `0.925` times the tap's brightness
@@ -536,6 +546,7 @@ fn fragment(
                     * (swtor_char_ao_brightness(wrap_u, ao, 0.0) * 0.925);
                 base_ramp = mix(base_ramp, wrap_col, skin_w * clamp(-0.25 * ndotl_raw, 0.0, 1.0));
             }
+#endif
 
             // Garment forward + backward `pow(7)` metallic sheen modulation.
             var sheen_mod: f32 = 1.0;
@@ -553,10 +564,14 @@ fn fragment(
                 sheen_mod = mix(1.0, mix(dark_m, lit_m, clamp(ndotl * 2.0, 0.0, 1.0)), garment_w);
             }
 
+#ifdef USE_ENVMAP
             // `#envmap` cubemap reflection across hair and garment regions (only when `UsesReflection` is set).
             let garment_env_mask = mix(diffuse_a, 0.1, clamp((metallic - 0.666) * 6.0, 0.0, 1.0));
             let env_mask = mix(diffuse_a * hair_w, garment_env_mask, garment_w);
             let env_sample = swtor_sample_envmap_reflection(N, V, gloss, env_mask, atlas_ext.reflection_params);
+#else
+            let env_sample = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+#endif
             let shaded_diffuse = diffuse_srgb * env_sample.w;
 
             let base_light = base_ramp * sheen_mod * key_col;
@@ -600,10 +615,11 @@ fn fragment(
                 vec3<f32>(1.0),
             );
 
-            if uses_fur {
-                lit_srgb = clamp(lit_srgb + swtor_fur_sheen(N, V, ndotl, shaded_diffuse) * eff_light, vec3<f32>(0.0), vec3<f32>(1.0));
-            }
+#ifdef USES_FUR
+            lit_srgb = clamp(lit_srgb + swtor_fur_sheen(N, V, ndotl, shaded_diffuse) * eff_light, vec3<f32>(0.0), vec3<f32>(1.0));
+#endif
 
+#ifndef MINSPEC
             // Character rim light (`lerp(0.2, 0.4, clamp(gloss_sum, 0, 0.35))` = `0.2 + 0.2 * gloss_sum`
             // at `rimLightFade = 0`), selecting hair / garment / skin Fresnel curves per region.
             let gloss_sum = clamp(dot(gloss.rgb, vec3<f32>(1.0)), 0.0, 0.35);
@@ -618,10 +634,14 @@ fn fragment(
             let rim_factor = clamp(rim_base_w * rim_up * rim_fresnel * rim_suppress * ao_sq, 0.0, 1.0) * rim_back;
             let rim_col = mix(eff_light_no_lift, eff_light_no_lift * (vec3<f32>(0.75) + 0.5 * hair_tint), hair_w) * rim_scale;
             lit_srgb = mix(lit_srgb, rim_col, rim_factor);
+#endif
 
+#ifdef USE_ENVMAP
             // Cubemap `#envmap` reflection blend.
             lit_srgb = lit_srgb + swtor_blend_envmap(env_sample.rgb, eff_light_no_lift, shadow_raw);
+#endif
 
+#ifndef MINSPEC
             // Hemisphere sky reflection (`gloss^2 * 0.25` on hair), modulated by `ao * ao`.
             let sky_gloss = clamp(mix(spec_gloss, gloss.rgb * gloss.rgb * 0.25, hair_w), vec3<f32>(0.0), vec3<f32>(1.0)) * ao_sq;
             let VR = reflect(-V, N);
@@ -629,6 +649,7 @@ fn fragment(
             let sky_power = gloss.a * 16.0 + 3.0;
             let gloss_att = 1.0 - dot(sky_gloss, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
             lit_srgb = lit_srgb + base_light * gloss_att * sky_gloss * pow(abs(sky_y), sky_power) * sky_refl_scale;
+#endif
         }
     } else {
         lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25)) * ao;

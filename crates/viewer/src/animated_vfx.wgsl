@@ -277,20 +277,22 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let view_vec = calculate_view(in.world_position, is_ortho);
 
     var dist_normal = vec3<f32>(0.0, 0.0, 0.0);
-    if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
+#ifdef AVFX_DISTORTION
+    if vfx.flags3.w > 0.5 {
         let base_duv = project_uv(vfx.projection_modes.w, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
         let duv = animate_uv(base_duv, vfx.dist_pan, vfx.dist_rot, vfx.layer3_tile.zw, t);
         let d_sample = tex_sample(rotation_map1_texture, rotation_map1_sampler, duv);
         dist_normal = vec3<f32>(d_sample.wy * 2.0 - 1.0, d_sample.z);
     }
     let dist = dist_normal.xy;
+#endif
 
     // Layer 1 (DiffuseMap: sRGB texture converted back to gamma; Layers 2/3 are linear Rgba8Unorm in gamma space)
     let base_uv1 = project_uv(vfx.projection_modes.x, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
     var uv1 = animate_uv(base_uv1, vfx.layer1_pan, vfx.layer1_rot, vfx.layer1_tile.xy, t);
-    if vfx.flags0.z > 0.5 {
-        uv1 += dist * vfx.layer1_tint_dist.w;
-    }
+#ifdef AVFX_DISTORTION
+    uv1 += dist * vfx.layer1_tint_dist.w;
+#endif
 #ifdef BINDLESS
     let s1 = textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv1);
 #else
@@ -301,60 +303,62 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let a1_raw = mix(s1_gamma.a, 1.0, vfx.flags1.z);
     var acc = apply_hsla(rgb1_raw, a1_raw, vfx.layer1_hsla, vfx.flags1.y);
 
+#ifdef AVFX_LAYER2
     // Layer 2 (AnimatedTexture1)
-    if vfx.flags0.x > 0.5 {
-        let base_uv2 = project_uv(vfx.projection_modes.y, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
-        var uv2 = animate_uv(base_uv2, vfx.layer2_pan, vfx.layer2_rot, vfx.layer1_tile.zw, t);
-        if vfx.flags0.z > 0.5 {
-            uv2 += dist * vfx.layer2_tint_dist.w;
-        }
-        let s2 = tex_sample(layer2_texture, layer2_sampler, uv2);
-        let rgb2_raw = mix(s2.rgb * vfx.layer2_tint_dist.rgb, vfx.layer2_tint_dist.rgb, vfx.flags2.x);
-        let a2_raw = mix(s2.a, 1.0, vfx.flags2.z);
-        let l2 = apply_hsla(rgb2_raw, a2_raw, vfx.layer2_hsla, vfx.flags2.y);
-        acc = blend_layer(acc, l2, vfx.layer_blend_modes.x, vfx.layer_blend_modes.y);
-    }
+    let base_uv2 = project_uv(vfx.projection_modes.y, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
+    var uv2 = animate_uv(base_uv2, vfx.layer2_pan, vfx.layer2_rot, vfx.layer1_tile.zw, t);
+#ifdef AVFX_DISTORTION
+    uv2 += dist * vfx.layer2_tint_dist.w;
+#endif
+    let s2 = tex_sample(layer2_texture, layer2_sampler, uv2);
+    let rgb2_raw = mix(s2.rgb * vfx.layer2_tint_dist.rgb, vfx.layer2_tint_dist.rgb, vfx.flags2.x);
+    let a2_raw = mix(s2.a, 1.0, vfx.flags2.z);
+    let l2 = apply_hsla(rgb2_raw, a2_raw, vfx.layer2_hsla, vfx.flags2.y);
+    acc = blend_layer(acc, l2, vfx.layer_blend_modes.x, vfx.layer_blend_modes.y);
+#endif
 
+#ifdef AVFX_LAYER3
     // Layer 3 (AnimatedTexture2)
-    if vfx.flags0.y > 0.5 {
-        let base_uv3 = project_uv(vfx.projection_modes.z, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
-        var uv3 = animate_uv(base_uv3, vfx.layer3_pan, vfx.layer3_rot, vfx.layer3_tile.xy, t);
-        if vfx.flags0.z > 0.5 {
-            uv3 += dist * vfx.layer3_tint_dist.w;
-        }
-        let s3 = tex_sample(layer3_texture, layer3_sampler, uv3);
-        let rgb3_raw = mix(s3.rgb * vfx.layer3_tint_dist.rgb, vfx.layer3_tint_dist.rgb, vfx.flags3.x);
-        let a3_raw = mix(s3.a, 1.0, vfx.flags3.z);
-        let l3 = apply_hsla(rgb3_raw, a3_raw, vfx.layer3_hsla, vfx.flags3.y);
-        acc = blend_layer(acc, l3, vfx.layer_blend_modes.z, vfx.layer_blend_modes.w);
-    }
+    let base_uv3 = project_uv(vfx.projection_modes.z, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
+    var uv3 = animate_uv(base_uv3, vfx.layer3_pan, vfx.layer3_rot, vfx.layer3_tile.xy, t);
+#ifdef AVFX_DISTORTION
+    uv3 += dist * vfx.layer3_tint_dist.w;
+#endif
+    let s3 = tex_sample(layer3_texture, layer3_sampler, uv3);
+    let rgb3_raw = mix(s3.rgb * vfx.layer3_tint_dist.rgb, vfx.layer3_tint_dist.rgb, vfx.flags3.x);
+    let a3_raw = mix(s3.a, 1.0, vfx.flags3.z);
+    let l3 = apply_hsla(rgb3_raw, a3_raw, vfx.layer3_hsla, vfx.flags3.y);
+    acc = blend_layer(acc, l3, vfx.layer_blend_modes.z, vfx.layer_blend_modes.w);
+#endif
 
     if acc.a < vfx.bloom.w {
         discard;
     }
 
     var base_rgb = acc.rgb;
-    if vfx.flags2.w > 0.5 {
-        base_rgb = eval_particle_hue(base_rgb, vfx.hue0, vfx.hue1, vfx.hue2, vfx.hue3);
-    }
+#ifdef AVFX_HUE
+    base_rgb = eval_particle_hue(base_rgb, vfx.hue0, vfx.hue1, vfx.hue2, vfx.hue3);
+#endif
 
     var colour = base_rgb * vfx.flat_colour.rgb * material.base_color.rgb;
     var alpha = acc.a;
 
-    if vfx.flags0.w > 0.5 {
-        var fresnel_v = normalize(view_vec);
-        if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
-            fresnel_v = fresnel_v + vfx.fresnel_params.w * dist_normal;
-        }
-        let raw_span = vfx.fresnel_params.z - vfx.fresnel_params.x;
-        let span = select(min(raw_span, -1e-4), max(raw_span, 1e-4), raw_span >= 0.0);
-        let f_term = clamp((1.0 + vfx.fresnel_params.x - abs(dot(n, fresnel_v))) / span, 0.0, 1.0);
-        let f = pow(f_term, max(vfx.fresnel_params.y, 1e-4));
-        let fresnel_tint = mix(vfx.fresnel_hue0, vfx.fresnel_hue1, f);
-        let blended = blend_layer(vec4<f32>(colour, alpha), fresnel_tint, vfx.fresnel_blend_modes.x, vfx.fresnel_blend_modes.y);
-        colour = blended.rgb;
-        alpha = blended.a;
+#ifdef AVFX_FRESNEL
+    var fresnel_v = normalize(view_vec);
+#ifdef AVFX_DISTORTION
+    if vfx.flags3.w > 0.5 {
+        fresnel_v = fresnel_v + vfx.fresnel_params.w * dist_normal;
     }
+#endif
+    let raw_span = vfx.fresnel_params.z - vfx.fresnel_params.x;
+    let span = select(min(raw_span, -1e-4), max(raw_span, 1e-4), raw_span >= 0.0);
+    let f_term = clamp((1.0 + vfx.fresnel_params.x - abs(dot(n, fresnel_v))) / span, 0.0, 1.0);
+    let f = pow(f_term, max(vfx.fresnel_params.y, 1e-4));
+    let fresnel_tint = mix(vfx.fresnel_hue0, vfx.fresnel_hue1, f);
+    let blended = blend_layer(vec4<f32>(colour, alpha), fresnel_tint, vfx.fresnel_blend_modes.x, vfx.fresnel_blend_modes.y);
+    colour = blended.rgb;
+    alpha = blended.a;
+#endif
 
     alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a * material.base_color.a, 0.0, 1.0);
 #ifdef DEPTH_PREPASS

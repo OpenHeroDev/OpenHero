@@ -955,7 +955,36 @@ pub fn world_gloss(
     Some(handle)
 }
 
+static MINSPEC_SHADER_TIER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Enables or disables the reduced-cost `MINSPEC` shader tier permutation.
+pub fn set_minspec_shader_tier(enabled: bool) {
+    MINSPEC_SHADER_TIER.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns whether the reduced-cost `MINSPEC` shader tier is active.
+pub fn is_minspec_shader_tier() -> bool {
+    MINSPEC_SHADER_TIER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UberMaterialKey {
+    pub env_blend: bool,
+    pub minspec: bool,
+}
+
+impl From<&UberMaterialExt> for UberMaterialKey {
+    fn from(ext: &UberMaterialExt) -> Self {
+        Self {
+            env_blend: ext.env_extra.x > 0.5,
+            minspec: is_minspec_shader_tier(),
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(UberMaterialKey)]
 #[data(100, UberMaterialUniform, binding_array(111))]
 #[bindless(index_table(range(100..110), binding(110)))]
 pub struct UberMaterialExt {
@@ -1006,9 +1035,17 @@ impl MaterialExtension for UberMaterialExt {
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: bevy::pbr::MaterialExtensionKey<Self>,
+        key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.env_blend {
+                fragment.shader_defs.push("UBER_ENV_BLEND".into());
+            }
+            if key.bind_group_data.minspec {
+                fragment.shader_defs.push("MINSPEC".into());
+            }
+        }
         Ok(())
     }
 

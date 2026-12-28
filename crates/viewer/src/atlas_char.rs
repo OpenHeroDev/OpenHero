@@ -62,13 +62,21 @@ pub struct AtlasCharUniform {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AtlasCharMaterialKey {
+    pub mode: AtlasCharMode,
     pub dissolve_active: bool,
+    pub uses_fur: bool,
+    pub use_envmap: bool,
+    pub minspec: bool,
 }
 
 impl From<&AtlasCharMaterialExt> for AtlasCharMaterialKey {
     fn from(ext: &AtlasCharMaterialExt) -> Self {
         Self {
+            mode: ext.mode,
             dissolve_active: ext.wrinkle_params.w > 0.001,
+            uses_fur: (ext.flags & ATLAS_FLAG_USES_FUR) != 0,
+            use_envmap: ext.reflection_params.x > 0.001,
+            minspec: crate::uber::is_minspec_shader_tier(),
         }
     }
 }
@@ -154,10 +162,26 @@ impl MaterialExtension for AtlasCharMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
-        if key.bind_group_data.dissolve_active
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            match key.bind_group_data.mode {
+                AtlasCharMode::AtlasBody => fragment.shader_defs.push("ATLAS_BODY".into()),
+                AtlasCharMode::AtlasHead => fragment.shader_defs.push("ATLAS_HEAD".into()),
+                AtlasCharMode::HighQualityCharacter => {
+                    fragment.shader_defs.push("HQ_CHAR".into());
+                }
+            }
+            if key.bind_group_data.dissolve_active {
+                fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+            }
+            if key.bind_group_data.uses_fur {
+                fragment.shader_defs.push("USES_FUR".into());
+            }
+            if key.bind_group_data.use_envmap {
+                fragment.shader_defs.push("USE_ENVMAP".into());
+            }
+            if key.bind_group_data.minspec {
+                fragment.shader_defs.push("MINSPEC".into());
+            }
         }
         Ok(())
     }

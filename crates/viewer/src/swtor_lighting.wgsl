@@ -195,6 +195,7 @@ fn swtor_uber_directional(
 
     var lit = diffuse_srgb * base_light + spec;
 
+#ifndef MINSPEC
     // Stylized rim light (`Uber#firstPass`).
     let ndotv = dot(N, V);
     let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.06;
@@ -210,6 +211,7 @@ fn swtor_uber_directional(
     let gloss_sat = clamp(gloss.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let gloss_att = 1.0 - dot(gloss_sat, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
     lit = lit + base_light * gloss_att * gloss_sat * pow(abs(sky_y), sky_power) * sky_refl_scale;
+#endif
 
     // Ambient fill.
     lit = lit + diffuse_srgb * ambient_srgb;
@@ -596,6 +598,9 @@ fn swtor_sample_cascade_by_tier(
     frag_coord_xy: vec2<f32>,
     quality_tier: u32,
 ) -> f32 {
+#ifdef MINSPEC
+    return swtor_sample_cascade_pcf1(light_id, cascade_index, world_position, world_normal);
+#else
     if cascade_index == 0u || (cascade_index == 1u && quality_tier >= 2u) {
         return swtor_sample_cascade_pcf7(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
@@ -607,6 +612,7 @@ fn swtor_sample_cascade_by_tier(
         );
     }
     return swtor_sample_cascade_pcf1(light_id, cascade_index, world_position, world_normal);
+#endif
 }
 
 /// Fetches directional shadow visibility using tiered IGN-rotated Vogel-disk PCF
@@ -691,6 +697,9 @@ fn swtor_fetch_directional_shadow(
         }
     }
     if c_idx < n_cascades {
+#ifdef MINSPEC
+        shadow = swtor_sample_cascade_pcf1(light_id, c_idx, world_position, world_normal);
+#else
         if c_idx == 0u {
             shadow = swtor_sample_cascade_pcf7(
                 light_id, c_idx, world_position, world_normal, frag_coord_xy,
@@ -714,6 +723,7 @@ fn swtor_fetch_directional_shadow(
                 shadow = mix(shadow, next_s, blend_t);
             }
         }
+#endif
     }
     let fade_start = max_dist * 0.78;
     let fade_t = smoothstep(fade_start, max_dist, depth);
@@ -732,6 +742,7 @@ fn swtor_contact_shadow(
 ) -> f32 {
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
+#ifndef MINSPEC
     let depth = -view_z;
     if quality_tier == 0u || ndotl <= 0.0 || shadow <= 0.05 || depth > 20.0 {
         return 1.0;
@@ -762,6 +773,7 @@ fn swtor_contact_shadow(
             return mix(0.35, 1.0, fade);
         }
     }
+#endif
 #endif
 #endif
     return 1.0;

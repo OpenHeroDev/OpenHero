@@ -146,7 +146,11 @@ fn fragment(
 #else
     let uber_ext = uber_material;
 #endif
+#ifdef UBER_ENV_BLEND
     if (material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u && uber_ext.env_extra.x <= 0.5 {
+#else
+    if (material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
+#endif
         var base_color = material.base_color;
 #ifdef VERTEX_COLORS
         base_color = base_color * vertex_output.color;
@@ -178,6 +182,7 @@ fn fragment(
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 #endif
     var diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
+#ifdef UBER_ENV_BLEND
 #ifdef VERTEX_UVS_A
     if uber_ext.env_extra.x > 0.5 {
         let p1 = uber_ext.env_params1;
@@ -219,6 +224,7 @@ fn fragment(
         pbr_input.N = normalize(mix(mapped, env_normal, normal_mix));
 #endif
     }
+#endif
 #endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4<f32>(swtor_srgb_to_linear(diffuse_srgb), pbr_input.material.base_color.a);

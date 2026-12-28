@@ -869,6 +869,9 @@ pub struct SoftParticleUniform {
 pub struct SoftParticleKey {
     pub source_blend: u32,
     pub dest_blend: u32,
+    pub use_hue_ramp: bool,
+    pub has_mask: bool,
+    pub is_lit: bool,
 }
 
 impl From<&SoftParticleExt> for SoftParticleKey {
@@ -876,6 +879,9 @@ impl From<&SoftParticleExt> for SoftParticleKey {
         Self {
             source_blend: ext.source_blend,
             dest_blend: ext.dest_blend,
+            use_hue_ramp: ext.use_hue_ramp != 0,
+            has_mask: ext.has_mask != 0,
+            is_lit: ext.lit_intensity > 0.001 || ext.normal_curvature > 0.001,
         }
     }
 }
@@ -1037,10 +1043,19 @@ impl MaterialExtension for SoftParticleExt {
         if let Some(ds) = descriptor.depth_stencil.as_mut() {
             ds.depth_write_enabled = Some(depth_write);
         }
-        if let Some(fragment) = descriptor.fragment.as_mut()
-            && let Some(Some(target)) = fragment.targets.first_mut()
-        {
-            target.blend = blend_state;
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if let Some(Some(target)) = fragment.targets.first_mut() {
+                target.blend = blend_state;
+            }
+            if key.bind_group_data.use_hue_ramp {
+                fragment.shader_defs.push("PARTICLE_HUE".into());
+            }
+            if key.bind_group_data.has_mask {
+                fragment.shader_defs.push("PARTICLE_MASK".into());
+            }
+            if key.bind_group_data.is_lit {
+                fragment.shader_defs.push("PARTICLE_LIT".into());
+            }
         }
         Ok(())
     }

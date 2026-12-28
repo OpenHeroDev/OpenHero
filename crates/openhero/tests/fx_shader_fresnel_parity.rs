@@ -859,6 +859,11 @@ fn prepass_pipeline_preserves_skinned_vertex_layout() {
             mesh_key: MeshPipelineKey::BLEND_ALPHA,
             bind_group_data: AnimatedVfxKey {
                 is_alpha_blend: true,
+                has_layer2: false,
+                has_layer3: false,
+                has_distortion: false,
+                has_fresnel: false,
+                has_hue: false,
             },
         },
     )
@@ -909,4 +914,109 @@ fn prepass_pipeline_preserves_skinned_vertex_layout() {
             "{name} added forward shader defs to prepass pipeline"
         );
     }
+}
+
+#[test]
+fn specialized_shader_permutations_validate() {
+    use bevy::render::settings::WgpuFeatures;
+    use bevy::shader::{ShaderCache, ShaderDefVal};
+
+    let mut cache = ShaderCache::new((), WgpuFeatures::empty(), DownlevelFlags::empty(), load_stub);
+    register_pbr_stubs(&mut cache);
+    let swtor_tex_id = test_asset_id(200);
+    let vfx_id = test_asset_id(201);
+    let soft_id = test_asset_id(202);
+    cache.set_shader(
+        swtor_tex_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_tex.wgsl"),
+            "viewer/swtor_tex.wgsl",
+        ),
+    );
+    cache.set_shader(
+        vfx_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/animated_vfx.wgsl"),
+            "viewer/animated_vfx.wgsl",
+        ),
+    );
+    cache.set_shader(
+        soft_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer_fx/src/soft_particle.wgsl"),
+            "viewer_fx/soft_particle.wgsl",
+        ),
+    );
+
+    let vfx_full_defs = [
+        ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+        ShaderDefVal::Bool("AVFX_ALPHA_BLEND".into(), true),
+        ShaderDefVal::Bool("AVFX_LAYER2".into(), true),
+        ShaderDefVal::Bool("AVFX_LAYER3".into(), true),
+        ShaderDefVal::Bool("AVFX_DISTORTION".into(), true),
+        ShaderDefVal::Bool("AVFX_FRESNEL".into(), true),
+        ShaderDefVal::Bool("AVFX_HUE".into(), true),
+    ];
+    cache
+        .get(0, vfx_id, &vfx_full_defs)
+        .expect("validate animated_vfx.wgsl specialized full");
+
+    let soft_full_defs = [
+        ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+        ShaderDefVal::Bool("VERTEX_UVS_A".into(), true),
+        ShaderDefVal::Bool("VERTEX_COLORS".into(), true),
+        ShaderDefVal::Bool("PARTICLE_HUE".into(), true),
+        ShaderDefVal::Bool("PARTICLE_MASK".into(), true),
+        ShaderDefVal::Bool("PARTICLE_LIT".into(), true),
+    ];
+    cache
+        .get(0, soft_id, &soft_full_defs)
+        .expect("validate soft_particle.wgsl specialized full");
+
+    let mut bindless_cache = ShaderCache::new(
+        (),
+        WgpuFeatures::TEXTURE_BINDING_ARRAY
+            | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+        DownlevelFlags::empty(),
+        load_stub,
+    );
+    register_pbr_stubs(&mut bindless_cache);
+    bindless_cache.set_shader(
+        swtor_tex_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_tex.wgsl"),
+            "viewer/swtor_tex.wgsl",
+        ),
+    );
+    bindless_cache.set_shader(
+        vfx_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/animated_vfx.wgsl"),
+            "viewer/animated_vfx.wgsl",
+        ),
+    );
+    bindless_cache.set_shader(
+        soft_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer_fx/src/soft_particle.wgsl"),
+            "viewer_fx/soft_particle.wgsl",
+        ),
+    );
+
+    let mut vfx_bindless = vfx_full_defs.to_vec();
+    vfx_bindless.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+    bindless_cache
+        .get(0, vfx_id, &vfx_bindless)
+        .expect("validate animated_vfx.wgsl specialized full (BINDLESS)");
+
+    let mut soft_bindless = soft_full_defs.to_vec();
+    soft_bindless.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+    bindless_cache
+        .get(0, soft_id, &soft_bindless)
+        .expect("validate soft_particle.wgsl specialized full (BINDLESS)");
+
+    let prev = viewer::uber::is_minspec_shader_tier();
+    viewer::uber::set_minspec_shader_tier(true);
+    assert!(viewer::uber::is_minspec_shader_tier());
+    viewer::uber::set_minspec_shader_tier(prev);
 }
