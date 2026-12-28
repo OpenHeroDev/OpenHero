@@ -117,6 +117,10 @@ impl MaterialExtension for VegetationMaterialExt {
         "embedded://viewer/vegetation_vertex.wgsl".into()
     }
 
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://viewer/vegetation_vertex.wgsl".into()
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/vegetation.wgsl".into()
     }
@@ -125,9 +129,9 @@ impl MaterialExtension for VegetationMaterialExt {
         "embedded://viewer/vegetation.wgsl".into()
     }
 
-    /// Feeds the sway weights to the main pass's vertex shader, for a mesh
-    /// that has them. The shadow pass keeps Bevy's own vertex shader, so a
-    /// tree's shadow does not sway.
+    /// Feeds the sway weights and grass billboard foot positions to both the
+    /// main pass and prepass/shadow vertex shaders, and lays out attributes at
+    /// the locations expected by `vegetation_vertex.wgsl`.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -139,9 +143,6 @@ impl MaterialExtension for VegetationMaterialExt {
             .shader_defs
             .iter()
             .any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
-        if prepass {
-            return Ok(());
-        }
         // Grass chunks carry `ATTRIBUTE_FOOT` and render across thousands of
         // alpha-tested chunks (for example 2,644 chunks in The Gnarls). Skip the
         // local-light grid and gobo/falloff evaluation in their fragment shader
@@ -152,11 +153,12 @@ impl MaterialExtension for VegetationMaterialExt {
         {
             fragment.shader_defs.push("VEGETATION_GRASS".into());
         }
-        if !layout.0.contains(ATTRIBUTE_SWAY) {
+        let has_sway = layout.0.contains(ATTRIBUTE_SWAY);
+        if !prepass && !has_sway {
             return Ok(());
         }
-        // The attributes Bevy's mesh pipeline asks for, at its locations,
-        // and the sway weight after them.
+        // The attributes Bevy's mesh pipeline asks for, at the locations
+        // `vegetation_vertex.wgsl` declares, followed by sway and foot.
         let mut attributes = Vec::new();
         for (attribute, location) in [
             (Mesh::ATTRIBUTE_POSITION, 0),
@@ -172,13 +174,15 @@ impl MaterialExtension for VegetationMaterialExt {
                 attributes.push(attribute.at_shader_location(location));
             }
         }
-        attributes.push(ATTRIBUTE_SWAY.at_shader_location(8));
+        if has_sway {
+            attributes.push(ATTRIBUTE_SWAY.at_shader_location(8));
+            descriptor.vertex.shader_defs.push("VEGETATION_SWAY".into());
+        }
         if layout.0.contains(ATTRIBUTE_FOOT) {
             attributes.push(ATTRIBUTE_FOOT.at_shader_location(9));
             descriptor.vertex.shader_defs.push("VEGETATION_FOOT".into());
         }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
-        descriptor.vertex.shader_defs.push("VEGETATION_SWAY".into());
         Ok(())
     }
 }

@@ -15,11 +15,23 @@
 //   p += w * 0.001
 //   normal = normalize(normal + (w.x, w.y, w.y) * 0.0065)
 //
-// A grass card (`VEGETATION_FOOT`) that stands wholly past its fade distance,
-// where the fragment shader would discard all of it, is clipped here.
+// A grass card (`VEGETATION_FOOT`) is oriented around its foot in XZ to face
+// `view.world_position` without tilting on X or Z, and a card that stands
+// wholly past its fade distance, where the fragment shader would discard all
+// of it, is clipped here.
 //
-// The shadow pass does not run this shader, so shadows stay still.
+// Also runs on prepass and shadow passes (`PREPASS_PIPELINE`) so swaying
+// trees and grass cast matching shadows.
 
+#ifdef PREPASS_PIPELINE
+#import bevy_pbr::{
+    mesh_functions,
+    skinning,
+    prepass_io::VertexOutput,
+    mesh_view_bindings::{globals, view},
+    view_transformations::position_world_to_clip,
+}
+#else
 #import bevy_pbr::{
     mesh_functions,
     skinning,
@@ -27,6 +39,7 @@
     mesh_view_bindings::{globals, view},
     view_transformations::position_world_to_clip,
 }
+#endif
 
 struct VegetationMaterialUniform {
     translucency: f32,
@@ -127,6 +140,20 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     var vertex = vertex_in;
 
+#ifdef VEGETATION_FOOT
+#ifdef VERTEX_POSITIONS
+    // Rotate the grass quad around its foot in XZ only so it faces the camera
+    // without tilting off terrain slopes.
+    let to_cam_xz = view.world_position.xz - vertex_in.foot;
+    let len_sq = dot(to_cam_xz, to_cam_xz);
+    let forward_xz = select(vec2<f32>(0.0, 1.0), to_cam_xz * inverseSqrt(len_sq), len_sq > 1e-6);
+    let right_xz = vec2<f32>(forward_xz.y, -forward_xz.x);
+    let half_offset = vertex_in.position.x - vertex_in.foot.x;
+    vertex.position.x = vertex_in.foot.x + right_xz.x * half_offset;
+    vertex.position.z = vertex_in.foot.y + right_xz.y * half_offset;
+#endif
+#endif
+
 #ifdef VEGETATION_SWAY
 #ifdef VERTEX_POSITIONS
     let w = wind_offset(vertex.position, vertex.sway, vertex_in.instance_index);
@@ -149,6 +176,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var world_from_local = mesh_world_from_local;
 #endif
 
+#ifdef PREPASS_PIPELINE
+#ifdef NORMAL_PREPASS_OR_DEFERRED_PREPASS
 #ifdef VERTEX_NORMALS
 #ifdef SKINNED
     out.world_normal = skinning::skin_normals(world_from_local, vertex.normal);
@@ -159,15 +188,60 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     );
 #endif
 #endif
+#ifdef VERTEX_TANGENTS
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex.tangent,
+        vertex_in.instance_index
+    );
+#endif
+#endif
+#else
+#ifdef VERTEX_NORMALS
+#ifdef SKINNED
+    out.world_normal = skinning::skin_normals(world_from_local, vertex.normal);
+#else
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(
+        vertex.normal,
+        vertex_in.instance_index
+    );
+#endif
+#endif
+#ifdef VERTEX_TANGENTS
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex.tangent,
+        vertex_in.instance_index
+    );
+#endif
+#endif
 
 #ifdef VERTEX_POSITIONS
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+#ifdef PREPASS_PIPELINE
+#ifdef UNCLIPPED_DEPTH_ORTHO_EMULATION
+    out.unclipped_depth = out.position.z;
+    out.position.z = min(out.position.z, 1.0);
+#endif
+#ifdef MOTION_VECTOR_PREPASS
+    out.previous_world_position = out.world_position;
+#endif
+#endif
 #ifdef VEGETATION_FOOT
+#ifndef PREPASS_PIPELINE
     if card_has_faded(vertex_in.position, vertex_in.foot, vertex_in.instance_index) {
         // Outside the view on every axis, so the whole card is clipped.
         out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     }
+#else
+#ifdef DEPTH_PREPASS
+    if card_has_faded(vertex_in.position, vertex_in.foot, vertex_in.instance_index) {
+        // Outside the view on every axis, so the whole card is clipped.
+        out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+#endif
+#endif
 #endif
 #endif
 
@@ -176,14 +250,6 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 #endif
 #ifdef VERTEX_UVS_B
     out.uv_b = vertex.uv_b;
-#endif
-
-#ifdef VERTEX_TANGENTS
-    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
-        world_from_local,
-        vertex.tangent,
-        vertex_in.instance_index
-    );
 #endif
 
 #ifdef VERTEX_COLORS

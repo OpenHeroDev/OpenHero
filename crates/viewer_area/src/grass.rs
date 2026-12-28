@@ -2,10 +2,10 @@
 //! (`swtor_world::detail`), built in chunks around the camera on worker
 //! threads and dropped again behind it.
 //!
-//! Each blade is drawn as three crossed cards (a star seen from above) cut
-//! from its kind's sprite sheet, with an upward normal so it shades like the
-//! ground it stands on. The game draws camera-facing billboards; crossed
-//! cards need no shader of their own and read the same from the side.
+//! Each blade is drawn as a single 2-triangle billboard quad cut from its
+//! kind's sprite sheet, with an upward normal so it shades like the ground it
+//! stands on, and oriented around its foot toward the camera in XZ by
+//! `vegetation_vertex.wgsl`.
 //!
 //! The Graphics page sets the blade count (Ground Clutter and Grass Quality)
 //! and the reach (Grass Render Distance), live. `OPENHERO_GRASS_DENSITY`
@@ -26,6 +26,9 @@ const CHUNK_CELLS: usize = 16;
 /// Chunks started a frame, and at most in flight at once.
 const STARTS_PER_FRAME: usize = 3;
 const IN_FLIGHT: usize = 6;
+/// Maximum distance in metres at which near grass casts shadows when
+/// `DYDShadowCastEnabled` is active.
+const GRASS_SHADOW_DISTANCE: f32 = 30.0;
 
 /// `OPENHERO_GRASS_DENSITY`, when set.
 fn density_override() -> Option<f32> {
@@ -51,6 +54,26 @@ fn reach_override() -> Option<f32> {
     })
 }
 
+/// `OPENHERO_GRASS_SHADOWS`, when set (`0`/`false` or `1`/`true`).
+fn shadow_cast_override() -> Option<bool> {
+    static VAL: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| {
+        std::env::var("OPENHERO_GRASS_SHADOWS")
+            .ok()
+            .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Some(true),
+                "0" | "false" | "no" | "off" => Some(false),
+                _ => None,
+            })
+    })
+}
+
+/// Whether near grass chunks cast shadows (`DYDShadowCastEnabled`): the
+/// override, or enabled when shadows are on and grass quality is High.
+fn grass_shadows_enabled(graphics: &input::options::Graphics) -> bool {
+    shadow_cast_override().unwrap_or(graphics.shadows && graphics.grass_quality >= 2)
+}
+
 /// The share of painted blades drawn: the override, or the Graphics page's.
 fn density(graphics: &input::options::Graphics) -> f32 {
     density_override().unwrap_or_else(|| graphics.grass_density())
@@ -73,10 +96,8 @@ struct Kind {
 /// A chunk: tile index and chunk column and row.
 type ChunkKey = (usize, usize, usize);
 
-/// The built geometry of one chunk, its card LOD count, and one mesh +
-/// precomputed AABB per kind.
+/// The built geometry of one chunk: one mesh + precomputed AABB per kind.
 struct ChunkMeshes {
-    cards: u8,
     meshes: Vec<(usize, Mesh, Option<bevy::camera::primitives::Aabb>)>,
 }
 
@@ -87,8 +108,7 @@ pub struct StreamScratch {
     last_reach: f32,
     done: Vec<(ChunkKey, ChunkMeshes)>,
     gone: Vec<ChunkKey>,
-    wanted: Vec<(f32, ChunkKey, u8)>,
-    replacements: Vec<(f32, ChunkKey, u8)>,
+    wanted: Vec<(f32, ChunkKey)>,
 }
 
 /// The area's grass, and which chunks are drawn.
@@ -100,8 +120,8 @@ pub struct GrassField {
     centres: Vec<(ChunkKey, Vec2)>,
     /// Persistent lookup table for chunk centres (avoids per-frame rebuild).
     centres_map: HashMap<ChunkKey, Vec2>,
-    /// Loaded chunks: `(cards_lod, spawned_entities)`.
-    loaded: HashMap<ChunkKey, (u8, Vec<Entity>)>,
+    /// Loaded chunks and their spawned entities.
+    loaded: HashMap<ChunkKey, Vec<Entity>>,
     pending: HashMap<ChunkKey, Task<ChunkMeshes>>,
     /// Outdoor room lighting bound to every spawned grass chunk.
     ramp: viewer::uber::SwtorRoomHandle,
@@ -235,7 +255,7 @@ pub fn stream(
     // is drawn and what is being built.
     if (wanted_density - field.built_density).abs() > 0.001 {
         let field = &mut *field;
-        for (_, (_, entities)) in field.loaded.drain() {
+        for (_, entities) in field.loaded.drain() {
             for e in entities {
                 commands.entity(e).despawn();
             }
@@ -284,6 +304,8 @@ pub fn stream(
         end: fade_end,
     };
     let mut finished_any = false;
+    let shadow_dist_sq = GRASS_SHADOW_DISTANCE * GRASS_SHADOW_DISTANCE;
+    let cast_shadows = grass_shadows_enabled(&graphics);
     for (key, built) in scratch.done.drain(..) {
         finished_any = true;
         field.pending.remove(&key);
@@ -301,11 +323,14 @@ pub fn stream(
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
-                bevy::light::NotShadowCaster,
+                Visibility::Inherited,
                 viewer::vegetation::VegetationMesh,
                 grass_fade,
                 viewer::uber::RoomLighting(field.ramp.clone()),
             ));
+            if !cast_shadows || dist_sq > shadow_dist_sq {
+                ent.insert(bevy::light::NotShadowCaster);
+            }
             if let Some(aabb) = aabb {
                 ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
             }
@@ -313,12 +338,12 @@ pub fn stream(
         }
         if entities.is_empty() {
             field.empty.insert(key);
-            if let Some((_, old_entities)) = field.loaded.remove(&key) {
+            if let Some(old_entities) = field.loaded.remove(&key) {
                 for e in old_entities {
                     commands.entity(e).despawn();
                 }
             }
-        } else if let Some((_, old_entities)) = field.loaded.insert(key, (built.cards, entities)) {
+        } else if let Some(old_entities) = field.loaded.insert(key, entities) {
             for e in old_entities {
                 commands.entity(e).despawn();
             }
@@ -343,55 +368,38 @@ pub fn stream(
         }
     }
     for key in scratch.gone.drain(..) {
-        if let Some((_, entities)) = field.loaded.remove(&key) {
+        if let Some(entities) = field.loaded.remove(&key) {
             for e in entities {
                 commands.entity(e).despawn();
             }
         }
     }
 
-    // Chunks to start, nearest missing chunks first, then LOD replacements.
+    // Chunks to start, nearest missing chunks first.
     if field.pending.len() >= IN_FLIGHT {
         return;
     }
-    let lod_sq = (reach * 0.5) * (reach * 0.5);
-    let upgrade_sq = (reach * 0.45) * (reach * 0.45);
-    let downgrade_sq = (reach * 0.55) * (reach * 0.55);
     scratch.wanted.clear();
-    scratch.replacements.clear();
     for (k, c) in &field.centres {
-        if field.pending.contains_key(k) || field.empty.contains(k) {
+        if field.pending.contains_key(k)
+            || field.empty.contains(k)
+            || field.loaded.contains_key(k)
+        {
             continue;
         }
         let d = c.distance_squared(eye);
-        if let Some((cards, _)) = field.loaded.get(k) {
-            if *cards < 3 && d < upgrade_sq {
-                scratch.replacements.push((d, *k, 3));
-            } else if *cards == 3 && d > downgrade_sq && d <= far_sq {
-                scratch.replacements.push((d, *k, 2));
-            }
-        } else if d <= near_sq {
-            // Distant grass card LOD: past 50% of reach, use 2 crossed cards
-            // instead of 3 to reduce alpha-test overdraw.
-            let cards: u8 = if d > lod_sq { 2 } else { 3 };
-            scratch.wanted.push((d, *k, cards));
+        if d <= near_sq {
+            scratch.wanted.push((d, *k));
         }
     }
     scratch.wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    scratch.replacements.sort_by(|a, b| a.0.total_cmp(&b.0));
     let room = (IN_FLIGHT - field.pending.len()).min(STARTS_PER_FRAME);
     let pool = AsyncComputeTaskPool::get();
-    let StreamScratch {
-        wanted,
-        replacements,
-        ..
-    } = &mut *scratch;
-    for (_, key, cards) in wanted.drain(..).chain(replacements.drain(..)).take(room) {
+    for (_, key) in scratch.wanted.drain(..).take(room) {
         let tiles = field.tiles.clone();
         let kinds = field.kinds.clone();
-        let task = pool.spawn(async move {
-            build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density, cards)
-        });
+        let task =
+            pool.spawn(async move { build_chunk(&tiles[key.0], &kinds, key.1, key.2, wanted_density) });
         field.pending.insert(key, task);
     }
 }
@@ -399,32 +407,46 @@ pub fn stream(
 /// Hides each grass chunk that is all past its fade distance: every blade of it
 /// is invisible there, and chunks stay loaded a while behind the camera. Runs
 /// after the camera has moved and before Bevy works out what is visible.
+/// Also toggles `NotShadowCaster` on near grass chunks according to
+/// `DYDShadowCastEnabled` (`grass_shadows_enabled`).
 pub fn hide_faded(
+    mut commands: Commands,
     camera: Query<&Transform, With<viewer::MainCamera>>,
+    game: Option<Res<crate::Game>>,
     mut chunks: Query<
         (
+            Entity,
             &bevy::camera::primitives::Aabb,
             &viewer::vegetation::VegetationDistanceFade,
             &mut Visibility,
+            Has<bevy::light::NotShadowCaster>,
         ),
         With<viewer::vegetation::VegetationMesh>,
     >,
 ) {
     let Ok(cam) = camera.single() else { return };
-    for (aabb, fade, mut visibility) in &mut chunks {
-        visibility.set_if_neq(if chunk_has_faded(aabb, cam.translation, fade.end) {
+    let cast_shadows = game
+        .as_ref()
+        .is_some_and(|g| grass_shadows_enabled(&g.menu.gameplay.graphics));
+    for (entity, aabb, fade, mut visibility, has_no_shadow) in &mut chunks {
+        let gap = (Vec3::from(aabb.center) - cam.translation).abs() - Vec3::from(aabb.half_extents);
+        let dist = gap.max(Vec3::ZERO).length();
+        visibility.set_if_neq(if dist > fade.end + 1.0 {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
+        if game.is_some() {
+            let should_not_cast = !cast_shadows || dist > GRASS_SHADOW_DISTANCE;
+            if should_not_cast && !has_no_shadow {
+                commands.entity(entity).insert(bevy::light::NotShadowCaster);
+            } else if !should_not_cast && has_no_shadow {
+                commands
+                    .entity(entity)
+                    .remove::<bevy::light::NotShadowCaster>();
+            }
+        }
     }
-}
-
-/// Whether the nearest point of a chunk's box (world space, as its mesh) is
-/// past `fade_end`, with a metre to spare for the sway.
-fn chunk_has_faded(aabb: &bevy::camera::primitives::Aabb, eye: Vec3, fade_end: f32) -> bool {
-    let gap = (Vec3::from(aabb.center) - eye).abs() - Vec3::from(aabb.half_extents);
-    gap.max(Vec3::ZERO).length() > fade_end + 1.0
 }
 
 /// Scatters and meshes every kind in one chunk of one tile.
@@ -434,7 +456,6 @@ fn build_chunk(
     cx: usize,
     cy: usize,
     density: f32,
-    cards: u8,
 ) -> ChunkMeshes {
     let xs = cx * CHUNK_CELLS..(cx + 1) * CHUNK_CELLS;
     let ys = cy * CHUNK_CELLS..(cy + 1) * CHUNK_CELLS;
@@ -444,10 +465,10 @@ fn build_chunk(
         if blades.is_empty() {
             continue;
         }
-        let (mesh, aabb) = blade_mesh(&blades, kind, cards as usize);
+        let (mesh, aabb) = blade_mesh(&blades, kind);
         out.push((k, mesh, aabb));
     }
-    ChunkMeshes { cards, meshes: out }
+    ChunkMeshes { meshes: out }
 }
 
 /// Converts a display-space (sRGB) shade scalar to linear so Bevy's linear
@@ -462,22 +483,19 @@ fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
-/// Crossed cards (`cards` = 3 near, 2 distant) per blade, standing on its foot,
-/// with `ATTRIBUTE_SWAY` (0.0 at roots, 1.0 at tips) for wind sway.
-fn blade_mesh(
-    blades: &[Blade],
-    kind: &Kind,
-    cards: usize,
-) -> (Mesh, Option<bevy::camera::primitives::Aabb>) {
-    let cards = cards.clamp(1, 3);
-    let n = blades.len() * cards * 4;
+/// Single 2-triangle billboard quad per blade, standing on its foot, with
+/// `ATTRIBUTE_SWAY` (0.0 at roots, 1.0 at tips) for wind sway and
+/// `ATTRIBUTE_FOOT` for camera-facing XZ rotation and distance culling in
+/// `vegetation_vertex.wgsl`.
+fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::primitives::Aabb>) {
+    let n = blades.len() * 4;
     let mut positions = Vec::with_capacity(n);
     let mut normals = Vec::with_capacity(n);
     let mut uvs = Vec::with_capacity(n);
     let mut colours = Vec::with_capacity(n);
     let mut sways = Vec::with_capacity(n);
     let mut feet = Vec::with_capacity(n);
-    let mut indices = Vec::with_capacity(blades.len() * cards * 6);
+    let mut indices = Vec::with_capacity(blades.len() * 6);
     let mut min_pt = Vec3::splat(f32::INFINITY);
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
     let (cols, rows) = (kind.detail.cells.0.max(1), kind.detail.cells.1.max(1));
@@ -499,29 +517,28 @@ fn blade_mesh(
         // lighting sees the exact 0.75 root darkening factor.
         let shade = srgb_to_linear(shade_srgb);
         let root = srgb_to_linear(shade_srgb * 0.75);
-        for c in 0..cards {
-            let yaw = b.yaw + c as f32 * std::f32::consts::PI / cards as f32;
-            let side = Vec3::new(yaw.cos(), 0.0, yaw.sin()) * half;
-            let up = Vec3::Y * b.height;
-            let base = positions.len() as u32;
-            let corners = [foot - side, foot + side, foot + side + up, foot - side + up];
-            for p in corners {
-                min_pt = min_pt.min(p);
-                max_pt = max_pt.max(p);
-                positions.push(p.to_array());
-            }
-            normals.extend([normal, normal, normal, normal]);
-            uvs.extend([[u0, v_bottom], [u1, v_bottom], [u1, v_top], [u0, v_top]]);
-            colours.extend([
-                [root, root, root, 1.0],
-                [root, root, root, 1.0],
-                [shade, shade, shade, 1.0],
-                [shade, shade, shade, 1.0],
-            ]);
-            sways.extend([0.0f32, 0.0, 1.0, 1.0]);
-            feet.extend([[foot.x, foot.z]; 4]);
-            indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        let side = Vec3::X * half;
+        let up = Vec3::Y * b.height;
+        let base = positions.len() as u32;
+        let corners = [foot - side, foot + side, foot + side + up, foot - side + up];
+        for p in corners {
+            positions.push(p.to_array());
         }
+        // Pad AABB in both X and Z so rotating the billboard around Y never
+        // exceeds the chunk bounds.
+        min_pt = min_pt.min(foot - Vec3::new(half, 0.0, half));
+        max_pt = max_pt.max(foot + Vec3::new(half, b.height, half));
+        normals.extend([normal, normal, normal, normal]);
+        uvs.extend([[u0, v_bottom], [u1, v_bottom], [u1, v_top], [u0, v_top]]);
+        colours.extend([
+            [root, root, root, 1.0],
+            [root, root, root, 1.0],
+            [shade, shade, shade, 1.0],
+            [shade, shade, shade, 1.0],
+        ]);
+        sways.extend([0.0f32, 0.0, 1.0, 1.0]);
+        feet.extend([[foot.x, foot.z]; 4]);
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     let aabb = if positions.is_empty() {
         None
@@ -695,7 +712,7 @@ mod tests {
     #[test]
     fn every_corner_of_a_card_is_as_far_from_its_foot() {
         let (field, _) = test_field();
-        let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0, 3);
+        let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0);
         let (_, mesh, _) = &built.meshes[0];
         let floats = |a| mesh.attribute(a).unwrap();
         let (
@@ -709,6 +726,8 @@ mod tests {
             panic!("grass attributes have other formats");
         };
         assert!(!feet.is_empty() && feet.len() == positions.len());
+        assert_eq!(feet.len() % 4, 0);
+        assert_eq!(mesh.indices().unwrap().len(), (feet.len() / 4) * 6);
         let reach =
             |i: usize| Vec2::new(positions[i][0], positions[i][2]).distance(Vec2::from(feet[i]));
         for i in (0..feet.len()).step_by(4) {
@@ -722,23 +741,21 @@ mod tests {
     }
 
     #[test]
-    fn crossing_upgrade_distance_keeps_entities_loaded() {
+    fn moving_within_reach_keeps_chunk_loaded_without_rebuild() {
         let (field, key) = test_field();
-        // Start at 60 m from chunk centre (past 50% of 100 m reach -> 2 cards).
         let mut app = test_app(field, 68.0);
         step_until_idle(&mut app);
 
-        let (cards, ents) = app
+        let old_ents = app
             .world()
             .resource::<GrassField>()
             .loaded
             .get(&key)
-            .expect("chunk loaded at 60 m");
-        assert_eq!(*cards, 2);
-        let old_ents = ents.clone();
+            .expect("chunk loaded at 60 m")
+            .clone();
         assert!(!old_ents.is_empty());
 
-        // Move inside the 45% upgrade threshold (30 m from chunk centre).
+        // Move closer without leaving the reach radius: entities stay intact.
         {
             let mut q = app
                 .world_mut()
@@ -746,45 +763,40 @@ mod tests {
             let mut t = q.single_mut(app.world_mut()).unwrap();
             t.translation.x = 38.0;
         }
-        // Check every frame while the replacement builds: entities must never vanish.
-        for _ in 0..200 {
-            app.update();
-            let field = app.world().resource::<GrassField>();
-            let (cur_cards, cur_ents) = field
-                .loaded
-                .get(&key)
-                .expect("chunk must stay loaded while upgrading");
-            assert!(!cur_ents.is_empty());
-            for &e in cur_ents {
-                assert!(app.world().get_entity(e).is_ok());
-            }
-            if *cur_cards == 3 && field.pending.is_empty() {
-                for &old_e in &old_ents {
-                    assert!(app.world().get_entity(old_e).is_err());
-                }
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        panic!("chunk did not upgrade to 3 cards");
+        app.update();
+        let field = app.world().resource::<GrassField>();
+        let cur_ents = field
+            .loaded
+            .get(&key)
+            .expect("chunk must stay loaded while moving within reach");
+        assert_eq!(cur_ents, &old_ents);
+        assert!(field.pending.is_empty());
     }
 
     #[test]
-    fn moving_away_returns_chunk_to_two_cards() {
+    fn near_grass_casts_shadows_only_when_enabled_and_within_range() {
         let (field, key) = test_field();
-        // Start close (10 m from chunk centre -> 3 cards).
+        // Start close (10 m from chunk centre) with High grass quality + shadows on.
         let mut app = test_app(field, 18.0);
+        app.add_systems(Update, hide_faded.after(stream));
         step_until_idle(&mut app);
 
-        let (cards, _) = app
+        let ents = app
             .world()
             .resource::<GrassField>()
             .loaded
             .get(&key)
-            .expect("chunk loaded at 10 m");
-        assert_eq!(*cards, 3);
+            .expect("chunk loaded at 10 m")
+            .clone();
+        for &e in &ents {
+            assert!(
+                app.world().get::<bevy::light::NotShadowCaster>(e).is_none(),
+                "near grass should cast shadows on High when shadows are enabled"
+            );
+        }
 
-        // Move past 55% of 100 m reach (70 m from chunk centre).
+        // Move beyond GRASS_SHADOW_DISTANCE (30 m from the chunk's nearest edge):
+        // NotShadowCaster is added.
         {
             let mut q = app
                 .world_mut()
@@ -792,15 +804,34 @@ mod tests {
             let mut t = q.single_mut(app.world_mut()).unwrap();
             t.translation.x = 78.0;
         }
-        step_until_idle(&mut app);
+        app.update();
+        for &e in &ents {
+            assert!(
+                app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
+                "distant grass should not cast shadows"
+            );
+        }
 
-        let (cards, ents) = app
-            .world()
-            .resource::<GrassField>()
-            .loaded
-            .get(&key)
-            .expect("chunk still loaded at 70 m");
-        assert_eq!(*cards, 2);
-        assert!(!ents.is_empty());
+        // Move back close, then disable shadows in graphics: NotShadowCaster is added.
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
+            let mut t = q.single_mut(app.world_mut()).unwrap();
+            t.translation.x = 18.0;
+        }
+        app.world_mut()
+            .resource_mut::<crate::Game>()
+            .menu
+            .gameplay
+            .graphics
+            .shadows = false;
+        app.update();
+        for &e in &ents {
+            assert!(
+                app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
+                "grass should not cast shadows when shadows are disabled"
+            );
+        }
     }
 }
