@@ -1,8 +1,9 @@
 // SWTOR `Skydome#firstPass` shader for OpenHero.
 //
-// Outputs the skydome texture unlit and applies SWTOR's skybox bloom boost
-// (`saturate(dot(rgb, 0.33333) - bloomSkyboxParams.x) * bloomSkyboxParams.y`)
-// so bright stars and suns glow into Bevy's HDR bloom pass.
+// Outputs the skydome texture unlit and unchanged. The game never brightens the
+// picture itself. It writes how strongly each pixel blooms into the target's
+// alpha: `saturate(average(rgb) - cutoff) * intensity`, on the stored (sRGB)
+// colour. The bloom pass reads that alpha as its mask.
 
 #ifdef PREPASS_PIPELINE
 #import bevy_pbr::{
@@ -68,6 +69,7 @@ fn fragment(
     let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     var base_color = pbr_input.material.base_color;
     let emissive_rgb = pbr_input.material.emissive.rgb;
+    let material_flags = pbr_input.material.flags;
 #else
     // The same base colour Bevy's `pbr_input_from_standard_material` builds:
     // vertex colour, times the material colour, times the texture sampled
@@ -86,18 +88,26 @@ fn fragment(
     base_color = alpha_discard(material, base_color);
 #endif
     let emissive_rgb = material.emissive.rgb;
+    let material_flags = material.flags;
 #endif
     var out: FragmentOutput;
     let rgb_srgb = swtor_linear_to_srgb(base_color.rgb);
-    let luma = dot(vec3<f32>(0.33333), rgb_srgb);
-    let bloom_boost = clamp(luma - sky_ext.bloom_threshold, 0.0, 1.0) * sky_ext.bloom_scale;
-    var linear_col =
-        swtor_srgb_to_linear(rgb_srgb) * (1.0 + bloom_boost * 1.5) + emissive_rgb;
+    let average = dot(vec3<f32>(0.33333), rgb_srgb);
+    let bloom_mask = clamp(
+        clamp(average - sky_ext.bloom_threshold, 0.0, 1.0) * sky_ext.bloom_scale,
+        0.0,
+        1.0,
+    );
+    var linear_col = base_color.rgb + emissive_rgb;
     if sky_ext.fog_tint.a > 0.0 {
         let fogged = mix(swtor_linear_to_srgb(linear_col), sky_ext.fog_tint.rgb, sky_ext.fog_tint.a);
         linear_col = swtor_srgb_to_linear(fogged);
     }
-    out.color = vec4<f32>(linear_col, base_color.a);
+    // The top three flag bits hold the alpha mode: 0 is opaque, 1 is masked, and
+    // the rest are blended. A blended part's alpha is its opacity, so only a
+    // solid part can carry the bloom mask there.
+    let blended = (material_flags >> 29u) >= 2u;
+    out.color = vec4<f32>(linear_col, select(bloom_mask, base_color.a, blended));
     return out;
 #endif
 }

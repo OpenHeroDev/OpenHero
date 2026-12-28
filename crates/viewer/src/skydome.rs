@@ -1,7 +1,8 @@
 //! SWTOR `Skydome` material plugin (`Skydome#firstPass`).
 //!
-//! Renders skydome meshes unlit and applies SWTOR's skybox bloom lift on
-//! bright stars and suns (`saturate(luma - threshold) * scale`).
+//! Renders skydome meshes unlit, with the texture's own colours. How strongly
+//! a bright pixel blooms (`saturate(average - threshold) * scale`) goes into
+//! the alpha of the target, which the bloom pass reads as its mask.
 
 use std::collections::HashMap;
 

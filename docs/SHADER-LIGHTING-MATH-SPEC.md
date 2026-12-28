@@ -153,7 +153,7 @@ Point, spot, and projected lights execute as additive forward passes over affect
 ## 5. Environment Shaders (`Water`, `Skydome`, `Glass`, `Ice`)
 
 - **Water (`Water`):** Samples a domain-warped base normal map (`n * 0.2` UV warp) into two counter-scrolling normal map layers, sums `(n1.xy + n2.xy - 1.0) * normal_scale`, perspective-stabilizes by `V.y * V.y + 0.1`, evaluates Fresnel `(1.0 - min(max(dot(N, V), 0.0), 0.4))^4 + (1.0 - N.y) * 10.0`, blends `waterShallowColor` to deep water color, and combines ramp lighting with reflection and sun specular.
-- **Skydome (`Skydome`):** Outputs the unlit skydome diffuse color and boosts bright stars and suns by `saturate(dot(rgb, vec3(0.33333)) - bloom_threshold) * bloom_scale`.
+- **Skydome (`Skydome`):** Outputs the unlit skydome diffuse color unchanged. The alpha output is the bloom mask, `saturate(dot(rgb, vec3(0.33333)) - bloom_threshold) * bloom_scale`. The color itself is never brightened.
 - **Glass (`Glass`):** Combines ramp lighting, Phong specular (`gloss.a * 63 + 1`), hemisphere sky reflection, Fresnel grazing reflection, and dynamic glass alpha `min(saturate(opacity * glass_scale + saturate(spec) + dot(refl, vec3(0.3, 0.6, 0.1))), 1.0)`.
 - **Ice (`Ice`):** Samples the diffuse texture at mip LOD `3.0` with tangent-space parallax offset `(-V_ts.xy / abs(V_ts.z + 2.0)) * 25.0 * saturate(V_ts.z * 2.0) * 0.00195312`, then evaluates ramp lighting, Phong specular (`gloss.a * 63 + 1`), stylized rim, and hemisphere sky reflection without the contrast gamma curve.
 

@@ -974,6 +974,10 @@ fn world_shaders_take_the_scrolling_light_mask() {
     assert!(include_str!("../../viewer/src/water.wgsl").contains("min(sun_mask * 0.4 + 0.6, L.y)"));
     // The water in a waterfall is lit without shadows, so it has no mask.
     assert!(!include_str!("../../viewer/src/waterfall.wgsl").contains("sun_mask"));
+    // The sky's bloom is a mask in the alpha. It never brightens the colour.
+    let skydome = include_str!("../../viewer/src/skydome.wgsl");
+    assert!(skydome.contains("var linear_col = base_color.rgb + emissive_rgb;"));
+    assert!(skydome.contains("select(bloom_mask, base_color.a, blended)"));
 
     let lighting = include_str!("../../viewer/src/swtor_lighting.wgsl");
     assert_eq!(
