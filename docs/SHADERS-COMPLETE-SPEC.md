@@ -43,7 +43,7 @@ The bundle uses 111 technique names. The most common are listed here with their 
 | `nobones_opaque_ssao`, `bones_opaque_ssao`, `nobones_opaque_noselfshadow_ssao` | Opaque geometry with the screen-space occlusion texture. |
 | `nobones_opaque_bloom`, `bones_opaque_bloom` | Opaque geometry that writes the bloom mask to the second colour output. |
 | `nobones_opaque_noselfshadow_instanced` | Instanced static geometry. |
-| `heightmap`, `heightmap_ssao` | Terrain. |
+| `heightmap`, `heightmap_ssao` | Terrain. The second one does not read the occlusion texture (section 12.4). |
 | `AtlasBody`, `AtlasHead`, `AtlasBody_fade`, `AtlasHead_fade` | Atlas character skinning. |
 | `frond`, `leaf`, `leafMesh`, `branch` | Vegetation and tree parts. |
 | `grass` | Grass blades. |
@@ -1132,6 +1132,14 @@ angle = r * 6.28319 - 3.14159
 It then evaluates a rotated kernel that makes 33 depth samples in the base pass. The kernel vectors are fixed constants in the shader and the rotation comes from the pixel hash above. The result is `1 - occlusion`. The effect has only the depth texture bound as `diffuseMap`, so the sampler name is generic.
 
 `SSAOBlurMaterial` is a separable blur with a horizontal and a vertical pass. Each pass takes 14 taps and writes the blurred occlusion.
+
+Not every surface receives the occlusion.
+
+- `Uber`, `Rock`, `UberEnvBlend`, `UberHueable`, `UberScrolling` and the character effects except `Eye` read the blurred texture in their `_ssao` techniques.
+- Terrain does not receive it. The `heightmap_ssao` techniques of `Uber` and `TerrainAntiTile` bind no occlusion texture. They differ from `heightmap` in one way, which is that the scrolling cloud mask never goes below 0.1.
+- `Ice`, `Vegetation`, `VegetationHighQuality` and `Grass` do not receive it. They have no `_ssao` technique, and none of their pixel shaders reads the occlusion texture.
+
+Terrain still darkens the objects that stand on it, because the depth pass has a `heightmap` technique.
 
 ### 12.5 GaussianBlur and GaussianEdgeBlur
 

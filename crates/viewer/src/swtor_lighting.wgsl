@@ -170,8 +170,9 @@ fn swtor_set_reflection(reflection: vec3<f32>) {
 }
 
 /// The curved ambient occlusion of this pixel. It stays 1 unless the
-/// material's shader calls [`swtor_set_occlusion`], because terrain, ice and
-/// vegetation take none.
+/// material's shader calls [`swtor_set_occlusion`]. Terrain, ice, plants and
+/// grass must not call it, because the game's own shaders for them never read
+/// the occlusion picture.
 var<private> swtor_occlusion: f32 = 1.0;
 
 fn swtor_set_occlusion(ao: f32) {

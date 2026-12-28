@@ -1192,6 +1192,36 @@ fn world_surfaces_take_the_ambient_occlusion() {
     }
 }
 
+/// The game's shaders for terrain, ice, plants and grass never read the
+/// ambient occlusion picture, so these shaders must not read it either.
+#[test]
+fn terrain_ice_and_plants_take_no_ambient_occlusion() {
+    for (name, src) in [
+        (
+            "terrain_hms",
+            include_str!("../../viewer/src/terrain_hms.wgsl"),
+        ),
+        (
+            "terrain_splat",
+            include_str!("../../viewer/src/terrain_splat.wgsl"),
+        ),
+        ("ice", include_str!("../../viewer/src/ice.wgsl")),
+        (
+            "vegetation",
+            include_str!("../../viewer/src/vegetation.wgsl"),
+        ),
+    ] {
+        for term in ["swtor_set_occlusion", "swtor_sample_ssao"] {
+            assert!(!src.contains(term), "{name} must not use {term}");
+        }
+    }
+    let light = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    assert!(
+        light.contains("var<private> swtor_occlusion: f32 = 1.0;"),
+        "a surface that sets no occlusion must be lit without any"
+    );
+}
+
 /// A lamp of another room is turned away before it lights a surface, in the
 /// one function every surface takes its lamps from.
 #[test]
