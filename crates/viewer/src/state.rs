@@ -630,6 +630,9 @@ pub struct Talk {
     pub framed: Option<i64>,
     /// The spawner the player talked to, whose body speaks its lines.
     pub npc: Option<String>,
+    /// World position (in sim centimetres) of the spawner the player talked to,
+    /// used to disambiguate multi-slot encounters whose members share `npc`.
+    pub npc_position: Option<[i32; 3]>,
     /// The node whose face was last started, so each line starts once.
     pub faced: Option<i64>,
 }

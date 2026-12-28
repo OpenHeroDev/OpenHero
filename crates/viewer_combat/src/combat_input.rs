@@ -1162,14 +1162,37 @@ pub fn sync_hydra_placeable_states(
     walk: &mut Walk,
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
     unlock_scripts: Option<&viewer_area::area_stream::AreaDoorUnlockScripts>,
+    phase_state: Option<&openhero_state::phases::PhaseState>,
 ) {
     for item in &mut g.interactables {
-        let state = viewer_area::hydra_runner::placeable_state(&item.record).or_else(|| {
-            item.record
-                .rsplit('.')
-                .next()
-                .and_then(viewer_area::hydra_runner::placeable_state)
-        });
+        let state = phase_state
+            .and_then(|ps| {
+                ps.0.placeable_states
+                    .get(&item.record)
+                    .or_else(|| {
+                        item.record
+                            .rsplit('.')
+                            .next()
+                            .and_then(|tail| ps.0.placeable_states.get(tail))
+                    })
+                    .or_else(|| {
+                        ps.0.placeable_states.iter().find_map(|(k, v)| {
+                            (viewer_area::hydra_runner::actors::target_matches(&item.record, k)
+                                || viewer_area::hydra_runner::actors::target_matches(
+                                    &item.name, k,
+                                ))
+                            .then_some(v)
+                        })
+                    })
+                    .cloned()
+            })
+            .or_else(|| viewer_area::hydra_runner::placeable_state(&item.record))
+            .or_else(|| {
+                item.record
+                    .rsplit('.')
+                    .next()
+                    .and_then(viewer_area::hydra_runner::placeable_state)
+            });
         let Some(state) = state else {
             continue;
         };
@@ -2535,6 +2558,9 @@ pub fn interact(
         shared_install.as_deref().map(|s| &*s.0),
         shared_catalog.as_deref().map(|c| &*c.0),
     );
+    if let Some(talk) = &mut game.talk {
+        talk.npc_position = Some(npc.position);
+    }
     if game.talk.is_none() {
         tick_missions(
             &mut game,
@@ -4368,6 +4394,7 @@ pub fn step(
             &mut walk,
             door_colliders.as_deref(),
             unlock_scripts.as_deref(),
+            phase_state.as_deref(),
         );
     }
     if g.talk.is_some() {
@@ -8256,5 +8283,91 @@ mod respawn_tests {
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.messages[0].sender, "Master Orgus Din");
         assert_eq!(loaded.messages[0].credits, 250);
+    }
+
+    #[test]
+    fn sync_hydra_placeable_states_opens_esseles_lounge_door_from_phase_state() {
+        let mut g = crate::new_game(false);
+        let record =
+            "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge";
+        g.interactables.push(play::interact::Interactable {
+            id: 1,
+            name: "repship_smalldoor_lounge".into(),
+            record: record.into(),
+            kind: play::interact::InteractableKind::Door,
+            position: [-68.0, -49.8, 113.0],
+            bounds: None,
+            reach_m: 4.0,
+            channel_ms: 0,
+            restricted: true,
+            phased_out: false,
+            closed: true,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+        let mut walk = Walk::default();
+        let mut phase_state = openhero_state::phases::PhaseState::default();
+        phase_state.set_placeable_state(record, "Off");
+
+        sync_hydra_placeable_states(&mut g, &mut walk, None, None, Some(&phase_state));
+
+        assert!(!g.interactables[0].closed);
+        assert!(!g.interactables[0].restricted);
+    }
+
+    #[test]
+    fn enemy_combat_barks_emit_for_aggro_hit_and_death() {
+        let mut world = World::default();
+        let foe_id = EntityId(42);
+        let mut foe = sim::Unit::new(foe_id, 100, [100, 0, 200], false);
+        foe.in_combat = true;
+        world.units.push(foe);
+
+        world.events.push(Event::Hit {
+            by: PLAYER,
+            on: foe_id,
+            ability: play::AbilityId(1),
+            amount: 10,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        });
+        world.events.push(Event::Hit {
+            by: PLAYER,
+            on: foe_id,
+            ability: play::AbilityId(2),
+            amount: 25,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        });
+        world.events.push(Event::Hit {
+            by: PLAYER,
+            on: foe_id,
+            ability: play::AbilityId(3),
+            amount: 30,
+            critical: true,
+            shielded: false,
+            absorbed: 0,
+        });
+        world.events.push(Event::Died { who: foe_id });
+
+        let mut engaged = std::collections::HashSet::new();
+        let mut queue = viewer_bodies::fx::FxSoundQueue::default();
+        emit_enemy_combat_barks(&world, &mut engaged, &mut queue);
+
+        let events: Vec<&str> = queue.0.iter().map(|ev| ev.start_event.as_str()).collect();
+        assert_eq!(
+            events,
+            vec![
+                "Play_voc_AttackAggro",
+                "Play_voc_PainLight",
+                "Play_voc_PainNormal",
+                "Play_voc_PainCritical",
+                "Play_voc_DeathMedium",
+            ]
+        );
+        assert!(queue.0.iter().all(|ev| ev.source_entity == Some(foe_id)));
     }
 }
