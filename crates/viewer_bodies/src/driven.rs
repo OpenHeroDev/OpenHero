@@ -106,8 +106,10 @@ fn skeleton_key(skeleton: &fmt_swtor::gr2::Model) -> u64 {
 /// `None`, so it is not read again every frame.
 #[derive(Resource, Default)]
 pub struct ClipBank {
+    install: Option<Arc<tor_vfs::Install>>,
     folders: HashMap<String, Arc<BTreeSet<String>>>,
     clips: HashMap<String, HashMap<u64, HashMap<String, Option<Arc<Loaded>>>>>,
+    in_flight: HashMap<(String, u64, String), bevy::tasks::Task<Option<Arc<Loaded>>>>,
     paths: HashMap<String, HashMap<String, String>>,
     /// Shared movement animation sets per `(folder, skeleton_key, stance)` so
     /// NPCs sharing both skeleton and folder reuse the same `Arc<AnimationSet>`.
@@ -119,6 +121,51 @@ pub struct ClipBank {
 }
 
 impl ClipBank {
+    /// Stores the shared `Arc<tor_vfs::Install>` so uncached `.jba`/`.mph`
+    /// loads can be dispatched to `AsyncComputeTaskPool` without blocking `Update`.
+    pub fn set_install(&mut self, install: Arc<tor_vfs::Install>) {
+        self.install = Some(install);
+    }
+
+    /// Number of clip loads currently running on `AsyncComputeTaskPool`.
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    /// Polls in-flight async clip loads and drains up to `max_per_frame`
+    /// completed results into `self.clips` (including negative `None` results).
+    pub fn drain_async(&mut self, max_per_frame: usize) -> usize {
+        if self.in_flight.is_empty() || max_per_frame == 0 {
+            return 0;
+        }
+        let keys: Vec<(String, u64, String)> = self.in_flight.keys().cloned().collect();
+        let mut drained = 0;
+        for key in keys {
+            if drained >= max_per_frame {
+                break;
+            }
+            let Some(mut task) = self.in_flight.remove(&key) else {
+                continue;
+            };
+            if let Some(result) =
+                bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut task))
+            {
+                if result.is_none() {
+                    eprintln!("driver: clip {}/{} could not be loaded", key.0, key.2);
+                }
+                self.clips
+                    .entry(key.0)
+                    .or_default()
+                    .entry(key.1)
+                    .or_default()
+                    .insert(key.2, result);
+                drained += 1;
+            } else {
+                self.in_flight.insert(key, task);
+            }
+        }
+        drained
+    }
     /// The bare names of the clips in `folder` (`bfnnew`, `protocol`).
     pub fn folder_clips(
         &mut self,
@@ -196,6 +243,7 @@ impl ClipBank {
             return hit.clone();
         }
         let mut map = HashMap::new();
+        let mut any_pending = false;
         for role in [
             Role::Draw,
             Role::Sheathe,
@@ -209,12 +257,26 @@ impl ClipBank {
                 && !map.contains_key(n)
             {
                 let len = self.length(install, folder, skeleton, n);
+                if len.is_none()
+                    && self
+                        .in_flight
+                        .contains_key(&(folder.to_string(), skeleton_key(skeleton), n.to_string()))
+                {
+                    any_pending = true;
+                }
                 map.insert(n.to_string(), len);
             }
             if let Some(n) = sets.clip(Stance::Combat(weapon), role)
                 && !map.contains_key(n)
             {
                 let len = self.length(install, folder, skeleton, n);
+                if len.is_none()
+                    && self
+                        .in_flight
+                        .contains_key(&(folder.to_string(), skeleton_key(skeleton), n.to_string()))
+                {
+                    any_pending = true;
+                }
                 map.insert(n.to_string(), len);
             }
         }
@@ -226,14 +288,25 @@ impl ClipBank {
         {
             if !map.contains_key(name.as_str()) {
                 let len = self.length(install, folder, skeleton, name);
+                if len.is_none()
+                    && self.in_flight.contains_key(&(
+                        folder.to_string(),
+                        skeleton_key(skeleton),
+                        name.clone(),
+                    ))
+                {
+                    any_pending = true;
+                }
                 map.insert(name.clone(), len);
             }
         }
         let arc = Arc::new(map);
-        self.combat_lengths
-            .entry(folder.to_string())
-            .or_default()
-            .insert((cur_stance, weapon), arc.clone());
+        if !any_pending {
+            self.combat_lengths
+                .entry(folder.to_string())
+                .or_default()
+                .insert((cur_stance, weapon), arc.clone());
+        }
         arc
     }
 
@@ -270,57 +343,31 @@ impl ClipBank {
         {
             return hit.clone();
         }
-        let started = std::time::Instant::now();
+        let key = (folder.to_string(), skel_key, name.to_string());
+        if self.in_flight.contains_key(&key) {
+            return None;
+        }
         self.folder_clips(install, folder);
-        let path = self.paths.get(folder).and_then(|m| m.get(name)).cloned();
-        let loaded = path.and_then(|path| {
-            let bytes = match install.read(&path) {
-                Some(Ok(bytes)) => bytes,
-                _ => return None,
-            };
-            let mut clip = fmt_swtor::jba::read(&bytes).ok()?;
-            if !clip.bones.iter().all(|b| b.name.is_some()) {
-                let names = swtor_world::clips::network_names(install, &path)?;
-                let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                clip.name_bones(&refs);
-            }
-            let bones = viewer::model::match_bones(skeleton, &clip);
-            swtor_world::retarget::fit_to(&mut clip, skeleton, &bones);
-            let (strike, fires, events) = path
-                .rsplit_once('/')
-                .and_then(|(folder, file)| {
-                    let lib = swtor_world::clips::library(install, folder)?;
-                    let to_sec = |id: u32| {
-                        lib.event_start(file, id)
-                            .map(|at| at.clamp(0.0, 1.0) * clip.length)
-                    };
-                    let mut all_events: Vec<(u32, f32)> = lib
-                        .events_for(file)
-                        .unwrap_or(&[])
-                        .iter()
-                        .map(|e| (e.id, e.start.clamp(0.0, 1.0) * clip.length))
-                        .collect();
-                    all_events.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    let fires: Vec<f32> = all_events
-                        .iter()
-                        .filter(|(id, _)| *id == fmt_swtor::aam::RIGHT_WEAPON_FIRE)
-                        .map(|(_, t)| *t)
-                        .collect();
-                    Some((to_sec(fmt_swtor::aam::RIGHT_WEAPON_HIT), fires, all_events))
-                })
-                .unwrap_or((None, Vec::new(), Vec::new()));
-            let fire = fires.first().copied();
-            bones.iter().any(Option::is_some).then(|| {
-                Arc::new(Loaded {
-                    clip,
-                    bones,
-                    strike,
-                    fire,
-                    fires,
-                    events,
-                })
-            })
-        });
+        let Some(path) = self.paths.get(folder).and_then(|m| m.get(name)).cloned() else {
+            // Cache negative lookup immediately so missing clips never re-scan.
+            self.clips
+                .entry(folder.to_string())
+                .or_default()
+                .entry(skel_key)
+                .or_default()
+                .insert(name.to_string(), None);
+            return None;
+        };
+        if let Some(shared_install) = self.install.as_ref().cloned() {
+            let skel = skeleton.clone();
+            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                load_clip_from_install(&shared_install, &path, &skel)
+            });
+            self.in_flight.insert(key, task);
+            return None;
+        }
+        let started = std::time::Instant::now();
+        let loaded = load_clip_from_install(install, &path, skeleton);
         if loaded.is_none() {
             eprintln!("driver: clip {folder}/{name} could not be loaded");
         }
@@ -350,6 +397,59 @@ impl ClipBank {
         self.clip(install, folder, skeleton, name)
             .map(|l| l.clip.length.max(0.001))
     }
+}
+
+fn load_clip_from_install(
+    install: &tor_vfs::Install,
+    path: &str,
+    skeleton: &fmt_swtor::gr2::Model,
+) -> Option<Arc<Loaded>> {
+    let bytes = match install.read(path) {
+        Some(Ok(bytes)) => bytes,
+        _ => return None,
+    };
+    let mut clip = fmt_swtor::jba::read(&bytes).ok()?;
+    if !clip.bones.iter().all(|b| b.name.is_some()) {
+        let names = swtor_world::clips::network_names(install, path)?;
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        clip.name_bones(&refs);
+    }
+    let bones = viewer::model::match_bones(skeleton, &clip);
+    swtor_world::retarget::fit_to(&mut clip, skeleton, &bones);
+    let (strike, fires, events) = path
+        .rsplit_once('/')
+        .and_then(|(folder, file)| {
+            let lib = swtor_world::clips::library(install, folder)?;
+            let to_sec = |id: u32| {
+                lib.event_start(file, id)
+                    .map(|at| at.clamp(0.0, 1.0) * clip.length)
+            };
+            let mut all_events: Vec<(u32, f32)> = lib
+                .events_for(file)
+                .unwrap_or(&[])
+                .iter()
+                .map(|e| (e.id, e.start.clamp(0.0, 1.0) * clip.length))
+                .collect();
+            all_events.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let fires: Vec<f32> = all_events
+                .iter()
+                .filter(|(id, _)| *id == fmt_swtor::aam::RIGHT_WEAPON_FIRE)
+                .map(|(_, t)| *t)
+                .collect();
+            Some((to_sec(fmt_swtor::aam::RIGHT_WEAPON_HIT), fires, all_events))
+        })
+        .unwrap_or((None, Vec::new(), Vec::new()));
+    let fire = fires.first().copied();
+    bones.iter().any(Option::is_some).then(|| {
+        Arc::new(Loaded {
+            clip,
+            bones,
+            strike,
+            fire,
+            fires,
+            events,
+        })
+    })
 }
 
 /// Identifies a looping combat sound owned by one entity.
@@ -3952,5 +4052,76 @@ mod defeat_ragdoll_tests {
         ragdolls.remove(who);
         assert!(!ragdolls.is_active(who));
         assert_eq!(ragdolls.count(), 0);
+    }
+
+    #[test]
+    fn clip_bank_deduplicates_in_flight_requests_and_drains_cleanly() {
+        let _pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let skeleton = fmt_swtor::gr2::Model {
+            kind: fmt_swtor::gr2::Kind::Skeleton,
+            bounds: fmt_swtor::gr2::Bounds::default(),
+            materials: Vec::new(),
+            skeleton: Vec::new(),
+            meshes: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let skel_key = skeleton_key(&skeleton);
+        let mut bank = ClipBank::default();
+        let key = ("bfnnew".to_string(), skel_key, "missing_clip".to_string());
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async { None });
+        bank.in_flight.insert(key, task);
+        assert_eq!(bank.in_flight_count(), 1);
+
+        // Concurrent request for the same key deduplicates and returns None without panicking.
+        let tmp = std::env::temp_dir().join("openhero_clip_bank_dedup");
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = tor_vfs::Install::open(&tmp).expect("open empty temp install");
+        assert!(bank.clip(&install, "bfnnew", &skeleton, "missing_clip").is_none());
+        assert_eq!(bank.in_flight_count(), 1);
+
+        for _ in 0..50 {
+            bank.drain_async(8);
+            if bank.in_flight_count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(bank.in_flight_count(), 0);
+        // Negative lookup is cached in `clips` so it won't retry.
+        assert!(
+            bank.clips
+                .get("bfnnew")
+                .and_then(|s| s.get(&skel_key))
+                .and_then(|m| m.get("missing_clip"))
+                .is_some_and(Option::is_none)
+        );
+    }
+
+    #[test]
+    fn clip_bank_caches_missing_path_immediately_without_spawning() {
+        let skeleton = fmt_swtor::gr2::Model {
+            kind: fmt_swtor::gr2::Kind::Skeleton,
+            bounds: fmt_swtor::gr2::Bounds::default(),
+            materials: Vec::new(),
+            skeleton: Vec::new(),
+            meshes: Vec::new(),
+            attachments: Vec::new(),
+        };
+        let skel_key = skeleton_key(&skeleton);
+        let mut bank = ClipBank::default();
+        bank.folders
+            .insert("bfnnew".to_string(), Arc::new(BTreeSet::new()));
+        let tmp = std::env::temp_dir().join("openhero_clip_bank_missing");
+        let _ = std::fs::create_dir_all(tmp.join("Assets"));
+        let install = tor_vfs::Install::open(&tmp).expect("open empty temp install");
+        assert!(bank.clip(&install, "bfnnew", &skeleton, "no_such_clip").is_none());
+        assert_eq!(bank.in_flight_count(), 0);
+        assert!(
+            bank.clips
+                .get("bfnnew")
+                .and_then(|s| s.get(&skel_key))
+                .and_then(|m| m.get("no_such_clip"))
+                .is_some_and(Option::is_none)
+        );
     }
 }

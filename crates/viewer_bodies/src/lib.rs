@@ -7211,6 +7211,8 @@ pub fn attach_drivers(
     let Some(area) = area else {
         return;
     };
+    bank.set_install(area.install.clone());
+    bank.drain_async(16);
     static DRIVER_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *DRIVER_OFF.get_or_init(|| std::env::var("OPENHERO_DRIVER").is_ok_and(|v| v == "0")) {
         return;
@@ -7479,6 +7481,10 @@ pub fn animate_skinned_bodies(
     let stats_on =
         *STATS_ON.get_or_init(|| std::env::var("OPENHERO_ANIM_STATS").is_ok_and(|v| v == "1"));
     let t_all = std::time::Instant::now();
+    if let Some(a) = area.as_deref() {
+        bank.set_install(a.install.clone());
+        bank.drain_async(16);
+    }
     // Asks that wait (a blow's reaction until the swing lands) count down
     // here, and the ones that are due go to their bodies this frame.
     let asked = pending.due(std::mem::take(&mut asks.0), time.delta_secs());
