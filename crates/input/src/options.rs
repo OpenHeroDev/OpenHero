@@ -924,6 +924,8 @@ impl Gameplay {
         g.ground_clutter = v.ground_clutter;
         g.grass_quality = v.grass_quality;
         g.grass_distance = v.grass_distance;
+        // Only the Low preset uses the reduced shaders.
+        g.minspec_shaders = index == 0;
         self.shadow_quality = v.shadow_quality.min(SHADOW_QUALITY.len() - 1);
         self.shadow_distance = v
             .shadow_distance
@@ -1299,6 +1301,11 @@ impl Gameplay {
             if preset != out {
                 out.graphics.preset = PRESET_CUSTOM;
             }
+        }
+        // The Low preset always draws with the reduced shaders, so the switch
+        // shows them on for a file saved before the preset set it.
+        if out.graphics.preset == 0 {
+            out.graphics.minspec_shaders = true;
         }
         if let Some(key) = discipline {
             let list = disciplines_for(out.loadout);
@@ -2794,6 +2801,25 @@ mod tests {
         let mut ultra = Gameplay::default();
         ultra.apply_graphics_preset(4);
         assert_eq!(Gameplay::from_text(&ultra.to_text()), ultra);
+    }
+
+    #[test]
+    fn only_the_low_preset_uses_the_reduced_shaders() {
+        let mut gp = Gameplay::default();
+        gp.graphics.minspec_shaders = true;
+        gp.graphics_customised();
+        for index in 0..PRESET_CUSTOM {
+            gp.apply_graphics_preset(index);
+            assert_eq!(gp.graphics.minspec_shaders, index == 0, "preset {index}");
+        }
+        // The cloth switches are not part of a preset.
+        gp.graphics.npc_cloth_simulation = false;
+        gp.apply_graphics_preset(2);
+        assert!(!gp.graphics.npc_cloth_simulation);
+
+        let low = Gameplay::from_text("graphics_preset low\nminspec_shaders 0\n");
+        assert_eq!(low.graphics.preset, 0);
+        assert!(low.graphics.minspec_shaders);
     }
 
     #[test]

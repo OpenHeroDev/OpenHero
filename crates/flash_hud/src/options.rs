@@ -243,6 +243,10 @@ pub struct GraphicsOptions {
     pub animated_deaths: bool,
     /// In percent of the killing blows.
     pub dismemberment_rate: f64,
+    /// Characters and the world draw with the reduced shaders.
+    pub minspec_shaders: bool,
+    pub npc_cloth_simulation: bool,
+    pub conversation_cloth_simulation: bool,
     pub colorblind: String,
     /// The upscaler's name, such as "FSR 1.0".
     pub upscaler: String,
@@ -279,6 +283,9 @@ impl Default for GraphicsOptions {
             decapitation: true,
             animated_deaths: true,
             dismemberment_rate: f64::from(input::options::DEFAULT_DISMEMBERMENT_RATE),
+            minspec_shaders: false,
+            npc_cloth_simulation: true,
+            conversation_cloth_simulation: true,
             colorblind: "Off".to_string(),
             upscaler: "Off".to_string(),
             upscale_quality: "Quality".to_string(),
@@ -602,6 +609,27 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "An enemy that loses its head or an arm to Dismemberment starts its own death animation, and goes limp as it drops. When this is off, it goes limp at once. An enemy that is cut through a leg or the waist always goes limp at once.",
             true,
             g.animated_deaths,
+        ),
+        record_bool(
+            "openhero_minspec_shaders",
+            "Simplified Shaders",
+            "Draws characters and the world with simpler shaders, which raises the frame rate and lowers the picture quality. The Low quality preset turns this on, and the other presets turn it off.",
+            false,
+            g.minspec_shaders,
+        ),
+        record_bool(
+            "openhero_npc_cloth_simulation",
+            "NPC Cloth Physics",
+            "Moves the hair and cloth of characters other than your own. It applies only while Hair & Cloth Physics is on.",
+            true,
+            g.npc_cloth_simulation,
+        ),
+        record_bool(
+            "openhero_conversation_cloth_simulation",
+            "Conversation Cloth Physics",
+            "Moves hair and cloth during conversations. It applies only while Hair & Cloth Physics is on.",
+            true,
+            g.conversation_cloth_simulation,
         ),
         record_enum(
             "openhero_colorblind",
@@ -1436,6 +1464,33 @@ pub(crate) fn serialize_profile_xml(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_page_includes_the_shader_and_cloth_switches() {
+        let mut opts = OpenHeroOptions::default();
+        opts.graphics.minspec_shaders = true;
+        opts.graphics.conversation_cloth_simulation = false;
+        let records = graphics_records(&opts);
+        for (id, default_val, current) in [
+            ("openhero_minspec_shaders", false, true),
+            ("openhero_npc_cloth_simulation", true, true),
+            ("openhero_conversation_cloth_simulation", true, false),
+        ] {
+            let record = records
+                .iter()
+                .find(|r| r.get(1) == Some(&Value::String(id.to_string())))
+                .unwrap_or_else(|| panic!("{id} must be on the Graphics page"));
+            assert_eq!(
+                &record[record.len() - 3..],
+                &[
+                    Value::Bool(default_val),
+                    Value::Bool(current),
+                    Value::Bool(current)
+                ],
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn graphics_page_includes_shadow_quality_enum_option() {

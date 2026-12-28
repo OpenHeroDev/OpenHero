@@ -311,6 +311,24 @@ mod tests {
     }
 
     #[test]
+    fn the_shader_switch_belongs_to_the_preset_and_the_cloth_switches_do_not() {
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_npc_cloth_simulation", "false");
+        apply_play(&mut gp, "openhero_conversation_cloth_simulation", "false");
+        assert!(!gp.graphics.npc_cloth_simulation);
+        assert!(!gp.graphics.conversation_cloth_simulation);
+        assert_eq!(gp.graphics.preset_name(), "High");
+        apply_play(&mut gp, "openhero_minspec_shaders", "true");
+        assert!(gp.graphics.minspec_shaders);
+        assert_eq!(gp.graphics.preset_name(), "Custom");
+        // Turning the switch off under Low must leave Low, which forces it on.
+        apply_play(&mut gp, "openhero_graphics_preset", "Low");
+        apply_play(&mut gp, "openhero_minspec_shaders", "false");
+        assert!(!gp.graphics.minspec_shaders);
+        assert_eq!(gp.graphics.preset_name(), "Custom");
+    }
+
+    #[test]
     fn shadow_quality_off_and_back_keeps_the_map_options() {
         let mut gp = Gameplay::default();
         apply_play(&mut gp, "openhero_shadow_map_size", "4096");

@@ -209,7 +209,10 @@ pub(super) enum BoolId {
     Dismemberment,
     Decapitation,
     AnimatedDeaths,
+    MinspecShaders,
     ClothPhysics,
+    NpcCloth,
+    ConversationCloth,
     ShowPerfOverlay,
     CnvSharpen,
     CharUpscale2x,
@@ -1152,7 +1155,10 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::Dismemberment => gr.dismemberment,
         BoolId::Decapitation => gr.decapitation,
         BoolId::AnimatedDeaths => gr.animated_deaths,
+        BoolId::MinspecShaders => gr.minspec_shaders,
         BoolId::ClothPhysics => gp.cloth_physics,
+        BoolId::NpcCloth => gr.npc_cloth_simulation,
+        BoolId::ConversationCloth => gr.conversation_cloth_simulation,
         BoolId::ShowPerfOverlay => gr.show_perf_overlay,
         BoolId::CnvSharpen => s.subtitle.conversation_sharpen,
         BoolId::CharUpscale2x => s.subtitle.character_upscale_2x,
@@ -1216,7 +1222,15 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::Dismemberment => s.gameplay.graphics.dismemberment = next,
         BoolId::Decapitation => s.gameplay.graphics.decapitation = next,
         BoolId::AnimatedDeaths => s.gameplay.graphics.animated_deaths = next,
+        BoolId::MinspecShaders => {
+            s.gameplay.graphics.minspec_shaders = next;
+            preset_owned = true;
+        }
         BoolId::ClothPhysics => s.gameplay.cloth_physics = next,
+        BoolId::NpcCloth => s.gameplay.graphics.npc_cloth_simulation = next,
+        BoolId::ConversationCloth => {
+            s.gameplay.graphics.conversation_cloth_simulation = next;
+        }
         BoolId::ShowPerfOverlay => s.gameplay.graphics.show_perf_overlay = next,
         BoolId::CnvSharpen => s.subtitle.conversation_sharpen = next,
         BoolId::CharUpscale2x => s.subtitle.character_upscale_2x = next,

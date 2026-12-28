@@ -942,6 +942,7 @@ fn build_graphics_page(
     let shadows_on = gr.shadows;
     let clutter_on = gr.ground_clutter;
     let dismember_on = gr.dismemberment;
+    let cloth_on = snap.gameplay.cloth_physics;
 
     section_card(parent, ctx, "DISPLAY", |card| {
         control_row(card, ctx, |r| {
@@ -1005,7 +1006,15 @@ fn build_graphics_page(
                 true,
             );
         });
-        checkbox_grid(card, ctx, snap, &[("Bloom", BoolId::Bloom, true)]);
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Bloom", BoolId::Bloom, true),
+                ("Simplified Shaders", BoolId::MinspecShaders, true),
+            ],
+        );
     });
 
     section_card(parent, ctx, "SHADOWS & WORLD", |card| {
@@ -1088,6 +1097,12 @@ fn build_graphics_page(
                 ("Decapitations", BoolId::Decapitation, dismember_on),
                 ("Animated Deaths", BoolId::AnimatedDeaths, dismember_on),
                 ("Hair & Cloth Physics", BoolId::ClothPhysics, true),
+                ("NPC Cloth Physics", BoolId::NpcCloth, cloth_on),
+                (
+                    "Conversation Cloth Physics",
+                    BoolId::ConversationCloth,
+                    cloth_on,
+                ),
                 ("Performance Overlay", BoolId::ShowPerfOverlay, true),
                 ("Conversation Sharpen", BoolId::CnvSharpen, true),
                 ("Character 2x Upscale", BoolId::CharUpscale2x, true),

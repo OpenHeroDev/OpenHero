@@ -1149,6 +1149,21 @@ mod tests {
         assert!(!draft.dirty);
         assert_eq!(draft.draft, draft.original);
 
+        // The cloth switches keep the quality preset, and the shader switch
+        // turns it to Custom.
+        use super::super::{BoolId, get_bool, toggle_bool};
+        let preset = draft.draft.gameplay.graphics.preset;
+        for id in [BoolId::NpcCloth, BoolId::ConversationCloth] {
+            let before = get_bool(&draft.draft, &id);
+            toggle_bool(&mut draft.draft, &id);
+            assert_eq!(get_bool(&draft.draft, &id), !before);
+            assert_eq!(draft.draft.gameplay.graphics.preset, preset);
+        }
+        let before = get_bool(&draft.draft, &BoolId::MinspecShaders);
+        toggle_bool(&mut draft.draft, &BoolId::MinspecShaders);
+        assert_eq!(get_bool(&draft.draft, &BoolId::MinspecShaders), !before);
+        assert_eq!(draft.draft.gameplay.graphics.preset_name(), "Custom");
+
         match prev {
             Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
             None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
