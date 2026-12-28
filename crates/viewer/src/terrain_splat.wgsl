@@ -1,7 +1,7 @@
 // SWTOR terrain painting: a tile's up to 16 layers, each one of its area's
 // terrain materials, blended by the weights the tile stores per point.
 
-#import viewer::swtor_tex::{tex_array_grad, tex_array_level}
+#import viewer::swtor_tex::{tex_array_grad, tex_array_level, tex_load}
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
@@ -57,13 +57,13 @@ struct MaterialIndices {
     gloss_sampler: u32,
     normal_texture: u32,
     normal_sampler: u32,
-    unused_111: u32,
-    unused_112: u32,
-    unused_113: u32,
-    unused_114: u32,
-    unused_115: u32,
-    unused_116: u32,
-    unused_117: u32,
+    clip_diffuse: u32,
+    clip_diffuse_sampler: u32,
+    clip_normal: u32,
+    clip_normal_sampler: u32,
+    clip_gloss: u32,
+    clip_gloss_sampler: u32,
+    clip_params: u32,
     unused_118: u32,
     unused_119: u32,
     unused_120: u32,
@@ -90,6 +90,13 @@ var<private> gloss_texture: u32;
 var<private> gloss_sampler: u32;
 var<private> normal_texture: u32;
 var<private> normal_sampler: u32;
+var<private> clip_diffuse: u32;
+var<private> clip_diffuse_sampler: u32;
+var<private> clip_normal: u32;
+var<private> clip_normal_sampler: u32;
+var<private> clip_gloss: u32;
+var<private> clip_gloss_sampler: u32;
+var<private> clip_params: u32;
 var<private> swtor_local_lights: u32;
 var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
@@ -109,6 +116,13 @@ fn bind_material(instance_index: u32) {
     gloss_sampler = bound.gloss_sampler;
     normal_texture = bound.normal_texture;
     normal_sampler = bound.normal_sampler;
+    clip_diffuse = bound.clip_diffuse;
+    clip_diffuse_sampler = bound.clip_diffuse_sampler;
+    clip_normal = bound.clip_normal;
+    clip_normal_sampler = bound.clip_normal_sampler;
+    clip_gloss = bound.clip_gloss;
+    clip_gloss_sampler = bound.clip_gloss_sampler;
+    clip_params = bound.clip_params;
     swtor_local_lights = bound.swtor_local_lights;
     swtor_gobo_atlas_texture = bound.swtor_gobo_atlas_texture;
     swtor_falloff_ramp_texture = bound.swtor_falloff_ramp_texture;
@@ -136,6 +150,20 @@ var gloss_sampler: sampler;
 var normal_texture: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(110)
 var normal_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var clip_diffuse: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(112)
+var clip_diffuse_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(113)
+var clip_normal: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(114)
+var clip_normal_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(115)
+var clip_gloss: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(116)
+var clip_gloss_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(117)
+var clip_params: texture_2d<f32>;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
 var swtor_local_lights: texture_2d<f32>;
@@ -190,8 +218,51 @@ fn fragment(
     var gloss_total = 0.0;
     var normal_xy_accum = vec2<f32>(0.0);
     var normal_total = 0.0;
+
+    // Sample pre-baked toroidal GPU ClipMap rings when active and covering this pixel.
+    var used_clipmap = false;
+    if !fully_fogged {
+        let cp0 = tex_load(clip_params, vec2<i32>(0, 0));
+        if cp0.z > 0.5 {
+            let cp1 = tex_load(clip_params, vec2<i32>(1, 0));
+            let dist_xz = max(abs(world_xz.x - cp0.x), abs(world_xz.y - cp0.y));
+            var ring: i32 = -1;
+            for (var r = 0; r < 4; r = r + 1) {
+                if dist_xz < cp1[r] * 0.45 {
+                    ring = r;
+                    break;
+                }
+            }
+            if ring >= 0 {
+                let ext = cp1[ring];
+                let cuv = fract(world_xz / ext);
+                let cdx = dpdx_xz / ext;
+                let cdy = dpdy_xz / ext;
+                let cd = tex_array_grad(clip_diffuse, clip_diffuse_sampler, cuv, ring, cdx, cdy);
+                if cd.a > 0.5 {
+                    albedo = cd.rgb;
+                    total = 1.0;
+                    used_clipmap = true;
+                    if near_detail {
+                        if has_gloss {
+                            gloss_accum = tex_array_grad(clip_gloss, clip_gloss_sampler, cuv, ring, cdx, cdy);
+                            gloss_total = 1.0;
+                        }
+                        if has_normal {
+                            let cn = tex_array_grad(clip_normal, clip_normal_sampler, cuv, ring, cdx, cdy);
+                            if cn.a > 0.5 {
+                                normal_xy_accum = cn.xy * 2.0 - 1.0;
+                                normal_total = 1.0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (var g = 0; g < 4; g = g + 1) {
-        if fully_fogged || g * 4 >= slots {
+        if used_clipmap || fully_fogged || g * 4 >= slots {
             break;
         }
         // The weights have one mip level. Naming it keeps this valid after the
