@@ -73,8 +73,6 @@ impl Plugin for BodiesPlugin {
                     (saber_blades, stow_weapons, holster_weapons)
                         .chain()
                         .after(animate_skinned_bodies),
-                    queue_pending_npc_atlases.before(drain_pending_character_atlases),
-                    drain_pending_character_atlases,
                 )
                     .in_set(Stage::Animation),
             )
@@ -356,6 +354,9 @@ pub struct OutfitMeshCache {
     /// Cloth models' meshes a worker built for the player, each good only
     /// for the joints it was built with ([`cloth_joints`]).
     cloth_pieces: std::collections::HashMap<(String, String), (ClothJoints, Vec<PieceMesh>)>,
+    /// Weakly-cached merged meshes keyed by ordered source mesh IDs and skeleton
+    /// pointer, so identical NPCs share merged draw calls without leaking freed meshes.
+    merged: std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>,
 }
 
 /// What [`cloth_joints`] answers.
@@ -402,6 +403,7 @@ impl OutfitMeshCache {
         self.pieces.clear();
         self.cloth.clear();
         self.cloth_pieces.clear();
+        self.merged.clear();
     }
 
     /// Evicts only cached outfit meshes and bound cloth definitions whose
@@ -420,7 +422,11 @@ impl OutfitMeshCache {
         self.cloth.retain(|(_, path), _| !matches(path));
         self.cloth_pieces.retain(|(_, path), _| !matches(path));
         let after = self.pieces.len() + self.cloth.len() + self.cloth_pieces.len();
-        before.saturating_sub(after)
+        let removed = before.saturating_sub(after);
+        if removed > 0 {
+            self.merged.clear();
+        }
+        removed
     }
 
     /// The meshes a worker built for the cloth model `key`, if they were
@@ -1891,8 +1897,11 @@ fn attach_outfit_with_optional_meshes(
         speaks,
         who,
         meshes,
+        None,
     );
 }
+
+type MergedMeshKey = (Vec<AssetId<Mesh>>, usize);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum MergeBucket {
@@ -1910,8 +1919,10 @@ type MergeKey = (
 );
 fn merge_compatible_pieces(
     parts: &mut [OutfitPart],
+    skeleton_key: usize,
     skeleton_joints: usize,
     meshes: &mut Assets<Mesh>,
+    mut merged_cache: Option<&mut std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>>,
 ) {
     let mut groups: std::collections::HashMap<MergeKey, Vec<(usize, usize)>> =
         std::collections::HashMap::new();
@@ -1971,338 +1982,50 @@ fn merge_compatible_pieces(
         if !all_present {
             continue;
         }
-        let merged = {
-            let refs: Vec<&Mesh> = handles.iter().filter_map(|h| meshes.get(h.id())).collect();
-            if refs.len() != handles.len() {
-                None
-            } else {
-                viewer::model::merge_skinned_meshes(&refs)
+        let cache_key: MergedMeshKey = (
+            handles.iter().map(|h| h.id()).collect(),
+            skeleton_key,
+        );
+        let cached = merged_cache
+            .as_deref()
+            .and_then(|cache| cache.get(&cache_key))
+            .and_then(|(id, bones)| {
+                meshes
+                    .get_strong_handle(*id)
+                    .map(|handle| (handle, bones.clone()))
+            });
+        let (merged_handle, union_bones) = if let Some(hit) = cached {
+            hit
+        } else {
+            let merged = {
+                let refs: Vec<&Mesh> = handles.iter().filter_map(|h| meshes.get(h.id())).collect();
+                if refs.len() != handles.len() {
+                    None
+                } else {
+                    viewer::model::merge_skinned_meshes(&refs)
+                }
+            };
+            let Some(merged_mesh) = merged else {
+                continue;
+            };
+            let merged_handle = meshes.add(merged_mesh);
+            let mut union_bones: Vec<u16> = Vec::new();
+            for &(part_idx, piece_idx) in &indices {
+                union_bones.extend_from_slice(&parts[part_idx].pieces[piece_idx].used_bones);
             }
+            union_bones.sort_unstable();
+            union_bones.dedup();
+            if let Some(cache) = merged_cache.as_deref_mut() {
+                cache.insert(cache_key, (merged_handle.id(), union_bones.clone()));
+            }
+            (merged_handle, union_bones)
         };
-        let Some(merged_mesh) = merged else {
-            continue;
-        };
-        let merged_handle = meshes.add(merged_mesh);
-        let mut union_bones: Vec<u16> = Vec::new();
-        for &(part_idx, piece_idx) in &indices {
-            union_bones.extend_from_slice(&parts[part_idx].pieces[piece_idx].used_bones);
-        }
-        union_bones.sort_unstable();
-        union_bones.dedup();
         let (first_part, first_piece) = indices[0];
         parts[first_part].pieces[first_piece].mesh = Some(merged_handle);
         parts[first_part].pieces[first_piece].used_bones = union_bones;
         for &(part_idx, piece_idx) in &indices[1..] {
             parts[part_idx].pieces[piece_idx].mesh = None;
         }
-    }
-}
-
-/// Remaps `ATTRIBUTE_UV_0` vertices of `mesh` into a packed character atlas
-/// sub-rectangle (`uv * scale + offset`).
-pub fn remap_mesh_uvs(mesh: &mut Mesh, rect: viewer::atlas_char::baker::AtlasUvRect) {
-    if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
-        mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
-    {
-        for uv in uvs.iter_mut() {
-            *uv = rect.remap_uv(*uv);
-        }
-    }
-}
-
-/// Marks a non-player NPC `Body` armor piece eligible for async `AtlasBody`
-/// texture compositing and draw-call merging.
-#[derive(Component)]
-struct AtlasBodyCandidate;
-
-/// Marks a newly spawned NPC body root to inspect for async `AtlasBody` baking.
-/// Holds a retry counter so the check waits if `SkinnedMesh` is attached in a
-/// later system on the spawn frame.
-#[derive(Component)]
-struct PendingNpcAtlasCheck(u8);
-
-/// Companion component on an async-baked `AtlasBody` merged mesh entity that
-/// keeps the original per-slot meshes visible until the bake finishes.
-#[derive(Component)]
-struct PendingAtlasSwap {
-    std_material: Handle<StandardMaterial>,
-    skinned: bevy::mesh::skinning::SkinnedMesh,
-    originals: Vec<Entity>,
-}
-
-/// Pending async `AtlasBody` / `AtlasHead` texture bake task attached to a
-/// character piece until `drain_pending_character_atlases` uploads its BC1/BC3
-/// atlas images and binds them to `material`.
-#[derive(Component)]
-pub struct PendingCharacterAtlas {
-    pub task: bevy::tasks::Task<viewer::atlas_char::baker::BakedCharacterAtlas>,
-    pub material: Handle<viewer::atlas_char::AtlasCharMaterial>,
-}
-
-/// Queues an asynchronous [`PendingCharacterAtlas`] `AtlasBody` bake job for
-/// newly spawned non-player NPCs that have at least two opaque `Body` armor
-/// slots with distinct diffuse textures. Original per-slot meshes remain
-/// visible until the bake completes in [`drain_pending_character_atlases`].
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn queue_pending_npc_atlases(
-    mut commands: Commands,
-    mut pending_roots: Query<(Entity, &Children, &mut PendingNpcAtlasCheck)>,
-    candidates: Query<
-        (
-            &Mesh3d,
-            &MeshMaterial3d<StandardMaterial>,
-            Option<&bevy::mesh::skinning::SkinnedMesh>,
-            Option<&viewer::garment::GarmentMesh>,
-        ),
-        With<AtlasBodyCandidate>,
-    >,
-    mut meshes: ResMut<Assets<Mesh>>,
-    images: Res<Assets<Image>>,
-    mut std_materials: ResMut<Assets<StandardMaterial>>,
-) {
-    const NPC_ATLAS_SIDE: u32 = 512;
-    const MAX_SKIN_WAIT_FRAMES: u8 = 8;
-    for (root, children, mut check) in &mut pending_roots {
-        struct SlotPiece {
-            entity: Entity,
-            mesh: Handle<Mesh>,
-            skinned: bevy::mesh::skinning::SkinnedMesh,
-            diff_id: AssetId<Image>,
-            diff_w: u32,
-            diff_h: u32,
-            diff_rgba: Vec<u8>,
-            rot_rgba: Option<Vec<u8>>,
-            gloss_rgba: Option<Vec<u8>>,
-        }
-
-        let mut waiting_for_skin = false;
-        let mut eligible: Vec<SlotPiece> = Vec::new();
-        let mut candidate_entities: Vec<Entity> = Vec::new();
-        for &child in children {
-            let Ok((mesh_h, mat_h, skinned, garment)) = candidates.get(child) else {
-                continue;
-            };
-            candidate_entities.push(child);
-            let Some(skinned) = skinned else {
-                waiting_for_skin = true;
-                continue;
-            };
-            let Some(std_mat) = std_materials.get(&mat_h.0) else {
-                continue;
-            };
-            if std_mat.alpha_mode != AlphaMode::Opaque {
-                continue;
-            }
-            let Some(diff_h) = std_mat.base_color_texture.as_ref() else {
-                continue;
-            };
-            let Some(diff_img) = images.get(diff_h) else {
-                continue;
-            };
-            let Some((diff_w, diff_h_px, diff_rgba)) =
-                viewer::atlas_char::baker::image_mip0_to_rgba8(diff_img)
-            else {
-                continue;
-            };
-            if !meshes.contains(mesh_h.0.id()) {
-                continue;
-            }
-            let rot_rgba = std_mat
-                .normal_map_texture
-                .as_ref()
-                .and_then(|h| images.get(h))
-                .and_then(viewer::atlas_char::baker::image_mip0_to_rgba8)
-                .and_then(|(rw, rh, px)| (rw == diff_w && rh == diff_h_px).then_some(px));
-            let gloss_rgba = garment
-                .and_then(|g| g.gloss_map.as_ref())
-                .and_then(|h| images.get(h))
-                .and_then(viewer::atlas_char::baker::image_mip0_to_rgba8)
-                .and_then(|(gw, gh, px)| (gw == diff_w && gh == diff_h_px).then_some(px));
-            eligible.push(SlotPiece {
-                entity: child,
-                mesh: mesh_h.0.clone(),
-                skinned: skinned.clone(),
-                diff_id: diff_h.id(),
-                diff_w,
-                diff_h: diff_h_px,
-                diff_rgba,
-                rot_rgba,
-                gloss_rgba,
-            });
-        }
-
-        if waiting_for_skin && check.0 < MAX_SKIN_WAIT_FRAMES {
-            check.0 += 1;
-            continue;
-        }
-        commands.entity(root).remove::<PendingNpcAtlasCheck>();
-
-        for e in candidate_entities {
-            commands.entity(e).remove::<AtlasBodyCandidate>();
-        }
-
-        // Only merge pieces that share the exact same SkinnedMesh (inverse bind
-        // poses and joint entity list) so `merged_entity` is guaranteed to bind
-        // `skinned_mesh_layout` cleanly.
-        let Some(first_skinned) = eligible.first().map(|p| p.skinned.clone()) else {
-            continue;
-        };
-        eligible.retain(|p| {
-            p.skinned.inverse_bindposes == first_skinned.inverse_bindposes
-                && p.skinned.joints == first_skinned.joints
-        });
-
-        if eligible.len() < 2 {
-            continue;
-        }
-        let mut distinct_diffuse = std::collections::HashSet::with_capacity(eligible.len());
-        for slot in &eligible {
-            distinct_diffuse.insert(slot.diff_id);
-        }
-        if distinct_diffuse.len() < 2 {
-            continue;
-        }
-
-        let count = eligible.len() as u32;
-        let cols = (count as f32).sqrt().ceil() as u32;
-        let rows = count.div_ceil(cols);
-        let grid_dim = cols.max(rows).max(1);
-        let cell_side = (NPC_ATLAS_SIDE / grid_dim).max(4);
-
-        let mut slots = Vec::with_capacity(eligible.len());
-        let mut remapped_meshes = Vec::with_capacity(eligible.len());
-        let mut originals = Vec::with_capacity(eligible.len());
-
-        for (idx, piece) in eligible.into_iter().enumerate() {
-            let col = (idx as u32) % cols;
-            let row = (idx as u32) / cols;
-            let rect = viewer::atlas_char::baker::AtlasRegionRect {
-                x: col * cell_side,
-                y: row * cell_side,
-                width: cell_side,
-                height: cell_side,
-            };
-            let uv_rect = viewer::atlas_char::baker::AtlasUvRect::from_pixels(
-                rect,
-                NPC_ATLAS_SIDE,
-                NPC_ATLAS_SIDE,
-            );
-            let Some(mut cloned_mesh) = meshes.get(&piece.mesh).cloned() else {
-                remapped_meshes.clear();
-                break;
-            };
-            remap_mesh_uvs(&mut cloned_mesh, uv_rect);
-            remapped_meshes.push(cloned_mesh);
-            originals.push(piece.entity);
-            slots.push(viewer::atlas_char::baker::AtlasSlotInput {
-                width: piece.diff_w,
-                height: piece.diff_h,
-                diffuse_rgba: piece.diff_rgba,
-                rotation_rgba: piece.rot_rgba,
-                gloss_rgba: piece.gloss_rgba,
-                rect,
-            });
-        }
-
-        if remapped_meshes.len() < 2 {
-            continue;
-        }
-        let mesh_refs: Vec<&Mesh> = remapped_meshes.iter().collect();
-        let Some(merged_mesh) = viewer::model::merge_skinned_meshes(&mesh_refs) else {
-            continue;
-        };
-        let merged_handle = meshes.add(merged_mesh);
-        let std_mat = std_materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            alpha_mode: AlphaMode::Opaque,
-            ..default()
-        });
-        let task = viewer::atlas_char::baker::spawn_atlas_bake_job(NPC_ATLAS_SIDE, slots, true);
-        commands.spawn((
-            Mesh3d(merged_handle),
-            MeshMaterial3d(std_mat.clone()),
-            first_skinned.clone(),
-            Transform::IDENTITY,
-            Visibility::Hidden,
-            ChildOf(root),
-            PendingCharacterAtlas {
-                task,
-                material: Handle::default(),
-            },
-            PendingAtlasSwap {
-                std_material: std_mat,
-                skinned: first_skinned,
-                originals,
-            },
-        ));
-    }
-}
-
-/// Polls completed [`PendingCharacterAtlas`] worker tasks, uploads their
-/// BC1/BC3 `RENDER_WORLD` images, and binds them to the target `AtlasCharMaterial`.
-#[allow(clippy::too_many_arguments)]
-pub fn drain_pending_character_atlases(
-    mut commands: Commands,
-    mut pending: Query<(
-        Entity,
-        &mut PendingCharacterAtlas,
-        Option<&PendingAtlasSwap>,
-        Option<&ChildOf>,
-    )>,
-    mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<viewer::atlas_char::AtlasCharMaterial>>,
-    mut std_materials: ResMut<Assets<StandardMaterial>>,
-    mut visibilities: Query<&mut Visibility>,
-    mut bodies: Query<&mut SkinnedBody>,
-) {
-    for (entity, mut job, swap, child_of) in &mut pending {
-        let Some(baked) =
-            bevy::tasks::futures_lite::future::block_on(bevy::tasks::poll_once(&mut job.task))
-        else {
-            continue;
-        };
-        let diff_h = images.add(baked.diffuse);
-        let rot_h = images.add(baked.rotation);
-        let gloss_h = images.add(baked.gloss);
-        if let Some(mut mat) = materials.get_mut(&job.material) {
-            mat.base.base_color_texture = Some(diff_h.clone());
-            mat.extension.rotation_map = Some(rot_h.clone());
-            mat.extension.gloss_map = Some(gloss_h.clone());
-            mat.extension.flags |= viewer::atlas_char::ATLAS_FLAG_ROTATION_MAP
-                | viewer::atlas_char::ATLAS_FLAG_GLOSS_MAP;
-        }
-        if let Some(swap) = swap {
-            if let Some(mut std_mat) = std_materials.get_mut(&swap.std_material) {
-                std_mat.base_color_texture = Some(diff_h);
-            }
-            commands.entity(entity).insert((
-                viewer::atlas_char::AtlasCharMesh {
-                    mode: viewer::atlas_char::AtlasCharMode::AtlasBody,
-                    rotation_map: Some(rot_h),
-                    gloss_map: Some(gloss_h),
-                    ..default()
-                },
-                swap.skinned.clone(),
-            ));
-            if let Ok(mut vis) = visibilities.get_mut(entity) {
-                *vis = Visibility::Inherited;
-            }
-            for &orig in &swap.originals {
-                if let Ok(mut vis) = visibilities.get_mut(orig) {
-                    *vis = Visibility::Hidden;
-                }
-            }
-            if let Some(parent) = child_of
-                && let Ok(mut body) = bodies.get_mut(parent.parent())
-            {
-                body.pieces.push(entity);
-                if let Some(aabb) = body.last_aabb {
-                    commands.entity(entity).try_insert(aabb);
-                }
-            }
-            commands.entity(entity).remove::<PendingAtlasSwap>();
-        }
-        commands.entity(entity).remove::<PendingCharacterAtlas>();
     }
 }
 
@@ -2317,10 +2040,12 @@ fn attach_outfit_inner(
     speaks: bool,
     who: (&str, Option<&str>),
     meshes: Option<&mut Assets<Mesh>>,
+    merged_cache: Option<&mut std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>>,
 ) {
     let skeleton_joints = set.skeleton.skeleton.len();
+    let skeleton_key = std::sync::Arc::as_ptr(set) as usize;
     if let Some(meshes) = meshes {
-        merge_compatible_pieces(&mut parts, skeleton_joints, meshes);
+        merge_compatible_pieces(&mut parts, skeleton_key, skeleton_joints, meshes, merged_cache);
     }
     let mut needed = vec![false; skeleton_joints];
     for (idx, &keep) in set.compiled.keep_joint_bones.iter().enumerate() {
@@ -2511,7 +2236,6 @@ fn attach_outfit_inner(
         // `head` slot is the face underneath.
         let is_helmet = part.slot == "face";
         let is_head = part.slot == "head";
-        let is_npc_for_atlas = who.1.is_some();
         for piece in part.pieces {
             if piece.mesh.is_none() && piece.weapon_fx.is_none() {
                 continue;
@@ -2520,18 +2244,6 @@ fn attach_outfit_inner(
                 .used_bones
                 .iter()
                 .any(|&b| (b as usize) >= skeleton_joints);
-            let is_atlas_body_candidate = is_npc_for_atlas
-                && !weapon
-                && !is_head
-                && !is_helmet
-                && piece.has_skin
-                && !piece.is_eye
-                && !uses_cloth
-                && piece.lod.is_none_or(|(l, _)| l == 0)
-                && matches!(
-                    piece.shader,
-                    None | Some(viewer::materials::CharacterShader::Garment { .. })
-                );
             let parent = if piece.has_skin {
                 root
             } else {
@@ -2558,9 +2270,6 @@ fn attach_outfit_inner(
                         && level != 0
                     {
                         spawned.insert(Visibility::Hidden);
-                    }
-                    if is_atlas_body_candidate {
-                        spawned.insert(AtlasBodyCandidate);
                     }
                     spawned
                 }
@@ -2824,9 +2533,6 @@ fn attach_outfit_inner(
             active_lod: Some(0),
             last_helmet_hidden: false,
         });
-    }
-    if who.1.is_some() {
-        commands.entity(root).insert(PendingNpcAtlasCheck(0));
     }
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
@@ -4030,6 +3736,7 @@ pub fn dress_area_npc_prepared(
         false,
         (outfit.body_type.as_str(), Some(spawner.name.as_str())),
         Some(meshes),
+        Some(&mut mesh_cache.merged),
     );
     apply_weapon_sound_types(commands, root, &read.weapons);
     let (offset, [pitch, yaw, roll]) = read.placement;
@@ -7848,7 +7555,7 @@ pub fn animate_skinned_bodies(
     >,
     (mut transforms, cameras): (
         Query<&mut Transform, Without<SkinnedBody>>,
-        Query<(&Camera, &GlobalTransform)>,
+        Query<(&Camera, &GlobalTransform, Has<viewer::MainCamera>)>,
     ),
     (area, area_play): (Option<Res<AreaMaterials>>, Option<Res<AreaPlay>>),
     mut bank: ResMut<driven::ClipBank>,
@@ -7965,8 +7672,10 @@ pub fn animate_skinned_bodies(
     let player_pos = player_entity.and_then(|e| actor_positions.get(&e).copied());
     let cam_pos = cameras
         .iter()
-        .find(|(cam, _)| cam.is_active)
-        .map(|(_, gt)| gt.translation())
+        .filter(|(cam, _, _)| cam.is_active)
+        .find(|(_, _, is_main)| *is_main)
+        .or_else(|| cameras.iter().find(|(cam, _, _)| cam.is_active))
+        .map(|(_, gt, _)| gt.translation())
         .or(player_pos);
     let npc_cloth_on = npc_cloth_simulation();
     let conv_cloth_on = conversation_cloth_simulation();
@@ -15298,159 +15007,112 @@ mod m1_tests {
     }
 
     #[test]
-    fn pending_npc_atlas_swap_preserves_matching_skinned_mesh() {
-        use bevy::asset::RenderAssetUsages;
-        use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
-        use bevy::mesh::{Indices, PrimitiveTopology};
-        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    fn merge_compatible_pieces_shares_cached_mesh_across_twenty_npcs_and_frees_when_dropped() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mat = materials.add(StandardMaterial::default());
 
-        let _pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
-        app.init_asset::<Mesh>()
-            .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
-            .init_asset::<SkinnedMeshInverseBindposes>()
-            .init_asset::<viewer::atlas_char::AtlasCharMaterial>()
-            .add_systems(
-                Update,
-                (
-                    queue_pending_npc_atlases.before(drain_pending_character_atlases),
-                    drain_pending_character_atlases,
-                ),
-            );
-
-        let mut make_skinned_quad = |meshes: &mut Assets<Mesh>| {
+        let make_skinned = |x: f32, bone: u16| {
             let mut m = Mesh::new(
-                PrimitiveTopology::TriangleList,
-                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+                bevy::mesh::PrimitiveTopology::TriangleList,
+                bevy::asset::RenderAssetUsages::default(),
             );
             m.insert_attribute(
                 Mesh::ATTRIBUTE_POSITION,
-                vec![
-                    [0.0, 0.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [1.0, 1.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                ],
+                vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
             );
-            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
-            m.insert_attribute(
-                Mesh::ATTRIBUTE_UV_0,
-                vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-            );
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]);
             m.insert_attribute(
                 Mesh::ATTRIBUTE_JOINT_INDEX,
-                bevy::mesh::VertexAttributeValues::Uint16x4(vec![[0, 0, 0, 0]; 4]),
+                bevy::mesh::VertexAttributeValues::Uint16x4(vec![[bone, 0, 0, 0]; 3]),
             );
             m.insert_attribute(
                 Mesh::ATTRIBUTE_JOINT_WEIGHT,
-                vec![[1.0, 0.0, 0.0, 0.0]; 4],
+                vec![[1.0, 0.0, 0.0, 0.0]; 3],
             );
-            m.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
-            meshes.add(m)
+            m.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2]));
+            m
         };
 
-        let make_rgba_image = |images: &mut Assets<Image>, r: u8| {
-            let mut data = vec![0u8; 4 * 4 * 4];
-            for px in data.chunks_exact_mut(4) {
-                px[0] = r;
-                px[1] = 128;
-                px[2] = 64;
-                px[3] = 255;
-            }
-            images.add(Image::new(
-                Extent3d {
-                    width: 4,
-                    height: 4,
-                    depth_or_array_layers: 1,
+        let src_a = meshes.add(make_skinned(0.0, 1));
+        let src_b = meshes.add(make_skinned(2.0, 3));
+        let base_count = meshes.len();
+        let mut cache = OutfitMeshCache::default();
+
+        let make_parts = || {
+            vec![
+                OutfitPart {
+                    slot: "chest".into(),
+                    pieces: vec![OutfitPiece {
+                        weapon_fx: None,
+                        mesh: Some(src_a.clone()),
+                        has_skin: true,
+                        used_bones: vec![1],
+                        lod: Some((0, 1)),
+                        material: mat.clone(),
+                        is_eye: false,
+                        shader: None,
+                        palette: None,
+                        transform: Transform::IDENTITY,
+                    }],
+                    weapon: None,
+                    on_back: false,
+                    stow: None,
+                    muzzle: None,
+                    weapon_attachments: vec![],
+                    weapon_color: None,
                 },
-                TextureDimension::D2,
-                data,
-                TextureFormat::Rgba8UnormSrgb,
-                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-            ))
+                OutfitPart {
+                    slot: "leg".into(),
+                    pieces: vec![OutfitPiece {
+                        weapon_fx: None,
+                        mesh: Some(src_b.clone()),
+                        has_skin: true,
+                        used_bones: vec![3],
+                        lod: Some((0, 1)),
+                        material: mat.clone(),
+                        is_eye: false,
+                        shader: None,
+                        palette: None,
+                        transform: Transform::IDENTITY,
+                    }],
+                    weapon: None,
+                    on_back: false,
+                    stow: None,
+                    muzzle: None,
+                    weapon_attachments: vec![],
+                    weapon_color: None,
+                },
+            ]
         };
 
-        let (root, piece_a, piece_b, expected_skinned) = {
-            let world = app.world_mut();
-            let joint = world.spawn(Transform::IDENTITY).id();
-            let inv = world
-                .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-                .add(vec![bevy::math::Mat4::IDENTITY]);
-            let skinned = SkinnedMesh {
-                inverse_bindposes: inv,
-                joints: vec![joint],
-            };
-            let mesh_a = make_skinned_quad(&mut world.resource_mut::<Assets<Mesh>>());
-            let mesh_b = make_skinned_quad(&mut world.resource_mut::<Assets<Mesh>>());
-            let img_a = make_rgba_image(&mut world.resource_mut::<Assets<Image>>(), 200);
-            let img_b = make_rgba_image(&mut world.resource_mut::<Assets<Image>>(), 80);
-            let mat_a = world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
-                    base_color_texture: Some(img_a),
-                    alpha_mode: AlphaMode::Opaque,
-                    ..default()
-                });
-            let mat_b = world
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
-                    base_color_texture: Some(img_b),
-                    alpha_mode: AlphaMode::Opaque,
-                    ..default()
-                });
-            let root = world.spawn((Transform::IDENTITY, PendingNpcAtlasCheck(0))).id();
-            let piece_a = world
-                .spawn((
-                    Mesh3d(mesh_a),
-                    MeshMaterial3d(mat_a),
-                    skinned.clone(),
-                    Transform::IDENTITY,
-                    Visibility::Inherited,
-                    ChildOf(root),
-                    AtlasBodyCandidate,
-                ))
-                .id();
-            let piece_b = world
-                .spawn((
-                    Mesh3d(mesh_b),
-                    MeshMaterial3d(mat_b),
-                    skinned.clone(),
-                    Transform::IDENTITY,
-                    Visibility::Inherited,
-                    ChildOf(root),
-                    AtlasBodyCandidate,
-                ))
-                .id();
-            (root, piece_a, piece_b, skinned)
-        };
-
-        // Run updates until the async bake finishes and swaps in AtlasCharMesh.
+        let mut merged_ids = Vec::new();
+        let mut live_handles = Vec::new();
         for _ in 0..20 {
-            app.update();
-            let mut q = app
-                .world_mut()
-                .query::<(Entity, &viewer::atlas_char::AtlasCharMesh, &SkinnedMesh, &Visibility)>();
-            if let Some((merged, _atlas, skinned, vis)) = q.iter(app.world()).next() {
-                assert_ne!(merged, piece_a);
-                assert_ne!(merged, piece_b);
-                assert_eq!(skinned.inverse_bindposes, expected_skinned.inverse_bindposes);
-                assert_eq!(skinned.joints, expected_skinned.joints);
-                assert_eq!(*vis, Visibility::Inherited);
-                assert_eq!(
-                    app.world().get::<Visibility>(piece_a),
-                    Some(&Visibility::Hidden)
-                );
-                assert_eq!(
-                    app.world().get::<Visibility>(piece_b),
-                    Some(&Visibility::Hidden)
-                );
-                assert!(app.world().get::<PendingNpcAtlasCheck>(root).is_none());
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut parts = make_parts();
+            merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
+            let merged = parts[0].pieces[0].mesh.clone().expect("merged mesh");
+            assert!(parts[1].pieces[0].mesh.is_none());
+            assert_eq!(parts[0].pieces[0].used_bones, vec![1, 3]);
+            merged_ids.push(merged.id());
+            live_handles.push(merged);
         }
-        panic!("async NPC atlas swap did not complete with SkinnedMesh");
+
+        // All 20 NPCs share the single merged mesh.
+        assert_eq!(meshes.len(), base_count + 1);
+        assert!(merged_ids.iter().all(|&id| id == merged_ids[0]));
+
+        // Dropping all strong handles frees the merged mesh (weak cache does not leak it).
+        let first_id = merged_ids[0];
+        drop(live_handles);
+        meshes.track_assets();
+        assert!(!meshes.contains(first_id));
+
+        // A subsequent NPC re-merges cleanly.
+        let mut parts = make_parts();
+        merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
+        assert!(parts[0].pieces[0].mesh.is_some());
+        assert_eq!(meshes.len(), base_count + 1);
     }
 }

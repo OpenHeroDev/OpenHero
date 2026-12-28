@@ -253,16 +253,6 @@ const FRICTION_DISP_SQ_EPS: f32 = 0.0001 * 0.0001;
 /// Minimum squared arm length for angle constraints.
 const ANGLE_ARM_LEN_SQ_EPS: f32 = 0.0001;
 
-/// Warm-start GJK simplex cache storing participating vertex indices on the
-/// cloth simplex (`idx_a`: triangle vertex `0..=2` or `0` for particle) and
-/// collider support simplex (`idx_b`: support vertex `0..=2`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct GjkSimplexCache {
-    count: u8,
-    idx_a: [u8; 4],
-    idx_b: [u8; 4],
-}
-
 #[derive(Debug, Clone, Copy)]
 struct RuntimeCollider {
     def: ClothColliderDef,
@@ -399,10 +389,6 @@ pub struct ClothSim {
     active_bones: Vec<usize>,
     /// Reusable write-back target direction per particle.
     scratch_writeback_dir: Vec<Option<(Vec3, Vec3)>>,
-    /// Per-(triangle, collider) GJK simplex warm-start cache.
-    tri_simplex_cache: Vec<GjkSimplexCache>,
-    /// Per-(collidable_particle, collider) GJK simplex warm-start cache.
-    cp_simplex_cache: Vec<GjkSimplexCache>,
 }
 
 impl ClothSim {
@@ -429,8 +415,6 @@ impl ClothSim {
         }
         active_bones.sort_unstable();
         active_bones.dedup();
-        let tri_cache_len = def.triangles.len().saturating_mul(colliders.len());
-        let cp_cache_len = def.collidable_particles.len().saturating_mul(colliders.len());
         Self {
             def,
             pos: vec![Vec3::ZERO; n],
@@ -448,8 +432,6 @@ impl ClothSim {
             scratch_pose: Vec::new(),
             active_bones,
             scratch_writeback_dir: vec![None; n],
-            tri_simplex_cache: vec![GjkSimplexCache::default(); tri_cache_len],
-            cp_simplex_cache: vec![GjkSimplexCache::default(); cp_cache_len],
         }
     }
 
@@ -523,8 +505,6 @@ impl ClothSim {
         for c in &mut self.colliders {
             c.initialized = false;
         }
-        self.tri_simplex_cache.fill(GjkSimplexCache::default());
-        self.cp_simplex_cache.fill(GjkSimplexCache::default());
         self.prev_world = world;
         self.prev_anim_pose.clear();
         self.prev_anim_pose.extend_from_slice(anim_pose);
@@ -560,8 +540,6 @@ impl ClothSim {
         for c in &mut self.colliders {
             c.initialized = false;
         }
-        self.tri_simplex_cache.fill(GjkSimplexCache::default());
-        self.cp_simplex_cache.fill(GjkSimplexCache::default());
         self.prev_world = world;
         self.prev_anim_pose.clear();
         self.prev_anim_pose.extend_from_slice(anim_pose);
@@ -804,8 +782,7 @@ impl ClothSim {
     }
 
     fn resolve_triangle_collisions(&mut self) {
-        let n_colls = self.colliders.len();
-        for (tri_i, tri) in self.def.triangles.iter().enumerate() {
+        for tri in &self.def.triangles {
             let mask = tri.collider_mask;
             if mask == 0 {
                 continue;
@@ -835,9 +812,7 @@ impl ClothSim {
                 if tri_max.cmplt(coll.aabb_min).any() || tri_min.cmpgt(coll.aabb_max).any() {
                     continue;
                 }
-                let cache = &mut self.tri_simplex_cache[tri_i * n_colls + ci];
-                if let Some((push, part_mask)) = triangle_vs_collider_gjk_push(a, b, c, coll, cache)
-                {
+                if let Some((push, part_mask)) = triangle_vs_collider_push(a, b, c, coll) {
                     let mut target_mask = 0u8;
                     for (slot, &u) in unpinned.iter().enumerate() {
                         if u && (part_mask & (1u8 << slot)) != 0 {
@@ -894,8 +869,7 @@ impl ClothSim {
     }
 
     fn resolve_collidable_particle_collisions(&mut self) {
-        let n_colls = self.colliders.len();
-        for (cp_i, cp) in self.def.collidable_particles.iter().enumerate() {
+        for cp in &self.def.collidable_particles {
             let idx = cp.particle_idx;
             if self.def.particles[idx].is_pinned || cp.collider_mask == 0 {
                 continue;
@@ -912,17 +886,6 @@ impl ClothSim {
                 }
                 let combined_r = cp.radius + coll.def.radius;
                 if let Some(push) = point_vs_collider_push(pos, coll, combined_r) {
-                    let cache = &mut self.cp_simplex_cache[cp_i * n_colls + ci];
-                    cache.count = 1;
-                    cache.idx_a[0] = 0;
-                    cache.idx_b[0] = match coll.def.collider_type {
-                        ColliderType::Capsule | ColliderType::DualCapsule => {
-                            let d0 = (pos - coll.p0).length_squared();
-                            let d1 = (pos - coll.p1).length_squared();
-                            u8::from(d1 < d0)
-                        }
-                        _ => 0,
-                    };
                     pos += push;
                     self.hit_mask_cur[idx] |= bit;
                 }
@@ -1063,17 +1026,15 @@ fn point_vs_collider_push(p: Vec3, coll: &RuntimeCollider, radius: f32) -> Optio
 }
 
 /// Closest-point push-out vector for triangle `(a, b, c)` against `coll`,
-/// updating `cache` with the participating simplex vertices and returning
-/// `(push, participating_tri_vertex_mask)`.
-fn triangle_vs_collider_gjk_push(
+/// returning `(push, participating_tri_vertex_mask)`.
+fn triangle_vs_collider_push(
     a: Vec3,
     b: Vec3,
     c: Vec3,
     coll: &RuntimeCollider,
-    cache: &mut GjkSimplexCache,
 ) -> Option<(Vec3, u8)> {
     let radius = coll.def.radius;
-    let (on_tri, on_coll, coll_idx) = match coll.def.collider_type {
+    let (on_tri, on_coll) = match coll.def.collider_type {
         ColliderType::Plane => {
             let da = (a - coll.p0).dot(coll.plane_normal);
             let db = (b - coll.p0).dot(coll.plane_normal);
@@ -1093,26 +1054,14 @@ fn triangle_vs_collider_gjk_push(
             if dc <= min_d + eps {
                 part_mask |= 1 << 2;
             }
-            cache.count = part_mask.count_ones() as u8;
-            let mut k = 0;
-            for v in 0..3u8 {
-                if (part_mask & (1 << v)) != 0 {
-                    cache.idx_a[k] = v;
-                    cache.idx_b[k] = 0;
-                    k += 1;
-                }
-            }
             return Some((coll.plane_normal * (radius - min_d), part_mask));
         }
         ColliderType::Sphere => {
             let on_tri = closest_point_on_triangle(coll.p0, a, b, c);
-            (on_tri, coll.p0, 0u8)
+            (on_tri, coll.p0)
         }
         ColliderType::Capsule | ColliderType::DualCapsule => {
-            let (on_tri, on_seg) = closest_triangle_segment(a, b, c, coll.p0, coll.p1);
-            let d0 = (on_seg - coll.p0).length_squared();
-            let d1 = (on_seg - coll.p1).length_squared();
-            (on_tri, on_seg, u8::from(d1 < d0))
+            closest_triangle_segment(a, b, c, coll.p0, coll.p1)
         }
     };
 
@@ -1155,15 +1104,6 @@ fn triangle_vs_collider_gjk_push(
     }
     if part_mask == 0 {
         part_mask = 0b111;
-    }
-    cache.count = part_mask.count_ones() as u8;
-    let mut k = 0;
-    for vert in 0..3u8 {
-        if (part_mask & (1 << vert)) != 0 {
-            cache.idx_a[k] = vert;
-            cache.idx_b[k] = coll_idx;
-            k += 1;
-        }
     }
     Some((push, part_mask))
 }
@@ -1722,7 +1662,7 @@ mod tests {
     }
 
     #[test]
-    fn triangle_gjk_push_only_moves_participating_vertices_and_warms_cache() {
+    fn triangle_push_only_moves_participating_vertices() {
         let (mut def, pose) = two_particle_strand();
         def.particles.push(ClothParticleDef {
             bone_idx: 2,
@@ -1757,8 +1697,9 @@ mod tests {
         let mut sim = ClothSim::new(def);
         sim.init(&pose3, PoseTransform::IDENTITY);
         sim.update(&pose3, PoseTransform::IDENTITY, 1.0 / 64.0, Some(0.0));
-        assert!(sim.tri_simplex_cache[0].count > 0);
-        // Vertex 2 is far away at x=0.5 and should not be pushed by the sphere at x=0.
+        // Vertex 0 and 1 are near the sphere and should be pushed up;
+        // vertex 2 is far away at x=0.5 and should not be pushed by the sphere at x=0.
+        assert!(sim.pos[0].y > 0.0 || sim.pos[1].y > 0.0);
         assert!((sim.pos[2].x - 0.5).abs() < 1e-4);
     }
 
