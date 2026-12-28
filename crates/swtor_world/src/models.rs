@@ -5,6 +5,7 @@
 
 use fmt_swtor::gr2;
 use fmt_swtor::jba::Jba;
+use fmt_swtor::lod_schema::{LEVELS, LodSchema, LodSchemas};
 
 use crate::occlusion::Box3;
 use crate::spawners::GR2_TO_METRES;
@@ -74,10 +75,91 @@ pub fn drawn_static(m: &gr2::StaticMesh) -> bool {
     !m.vertices.is_empty() && m.vertex_size >= 24
 }
 
-/// A mesh's level of detail when its model stores several as separate
-/// meshes: the number after a final `_l` or `_lod` in its name (`_l0` is
-/// the finest). SWTOR's SpeedTree trees carry `_l0`, `_l1` and `_l2`, each a
-/// whole tree; drawn together they cost 35% of Tython's vertices.
+/// The install's level of detail schemas. Without the file every model is
+/// drawn at its finest level, at any distance.
+pub fn lod_schemas(install: &tor_vfs::Install) -> LodSchemas {
+    install
+        .read("/resources/art/lodschemas3.lod")
+        .and_then(|bytes| LodSchemas::read(&bytes.ok()?).ok())
+        .unwrap_or_default()
+}
+
+/// What a model's file says about its levels of detail, by the model's path
+/// as an area writes it. Only the start of the file is unpacked, which is
+/// enough unless the model names a schema (495 of the game's 135,769 do).
+/// `None` when the install does not hold the file.
+pub fn read_detail(install: &tor_vfs::Install, path: &str) -> Option<gr2::Detail> {
+    const START: usize = 4096;
+    let file = format!(
+        "/resources/{}",
+        path.replace('\\', "/").trim_start_matches('/')
+    );
+    let start = install.read_prefix(&file, START)?.ok()?;
+    if let Ok(detail) = gr2::detail(&start) {
+        return Some(detail);
+    }
+    gr2::detail(&install.read(&file)?.ok()?).ok()
+}
+
+/// Which of a placed model's meshes are drawn at which size on screen, from
+/// the levels its file gives them and the schema it names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelLevels {
+    schema: LodSchema,
+    /// Each mesh's level, in the model's order.
+    levels: Vec<i16>,
+    /// The levels some drawn mesh has.
+    present: [bool; LEVELS],
+}
+
+impl ModelLevels {
+    /// `detail` is `None` for a model whose file could not be read again. Its
+    /// meshes are then all level 0, as in a model without levels.
+    pub fn new(
+        model: &gr2::Model,
+        detail: Option<&gr2::Detail>,
+        schemas: &LodSchemas,
+    ) -> ModelLevels {
+        let levels: Vec<i16> = (0..model.meshes.len())
+            .map(|at| detail.and_then(|d| d.levels.get(at)).copied().unwrap_or(0))
+            .collect();
+        let mut present = [false; LEVELS];
+        for (mesh, &level) in model.meshes.iter().zip(&levels) {
+            if drawn(mesh)
+                && !mesh.indices.is_empty()
+                && let Some(slot) = usize::try_from(level).ok().and_then(|l| present.get_mut(l))
+            {
+                *slot = true;
+            }
+        }
+        ModelLevels {
+            schema: schemas
+                .get(detail.and_then(|d| d.schema.as_deref()))
+                .clone(),
+            levels,
+            present,
+        }
+    }
+
+    /// The level of the model's mesh number `mesh`, and the two thresholds it
+    /// is drawn between (see [`LodSchema::span`]). `None` for a mesh that is
+    /// never drawn: a portal or an occluder, or a level the schema does not
+    /// reach.
+    pub fn span(&self, mesh: usize) -> Option<(usize, (f32, f32))> {
+        let level = usize::try_from(*self.levels.get(mesh)?).ok()?;
+        Some((level, self.schema.span(level, self.present)?))
+    }
+
+    /// The levels that are drawn at some distance.
+    pub fn reached(&self) -> [bool; LEVELS] {
+        std::array::from_fn(|level| self.schema.span(level, self.present).is_some())
+    }
+}
+
+/// A mesh's level of detail by its name: the number after a final `_l` or
+/// `_lod` (`_l0` is the finest). Only characters and the taxi's vehicle go by
+/// the name. Placed models go by [`ModelLevels`], because many of their names
+/// disagree with the level their file gives.
 pub fn lod_level(name: &str) -> Option<u32> {
     let lower = name.to_ascii_lowercase();
     for tag in ["_lod", "_l"] {
@@ -182,6 +264,96 @@ pub fn mannequin_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placed_models_take_their_levels_from_the_file_not_from_names() {
+        let named = |name: &str| GMesh {
+            name: name.into(),
+            ..quad(vec![0, 1, 2])
+        };
+        let model = gr2::Model {
+            kind: gr2::Kind::Model,
+            bounds: Default::default(),
+            // The finest mesh's name has no number, as in some real cliffs.
+            meshes: vec![
+                named("spire"),
+                named("spire_lod1"),
+                named("spire_l004"),
+                named("portal"),
+            ],
+            materials: vec![],
+            skeleton: vec![],
+            attachments: vec![],
+        };
+        let schemas = LodSchemas::read(
+            br#"<LODSchemaGroup>
+                <LODSchema name="cliff_rocks">
+                    <LOD threshold="0.0018"/><LOD threshold="0.0034"/><LOD threshold="0.05"/>
+                </LODSchema>
+                <LODSchema name="granny_legacy_default">
+                    <LOD threshold="0.06"/><LOD threshold="0.06"/><LOD threshold="0.06"/>
+                </LODSchema>
+            </LODSchemaGroup>"#,
+        )
+        .unwrap();
+        let detail = gr2::Detail {
+            schema: Some("cliff_rocksLastPose".into()),
+            levels: vec![0, 1, 2, -2],
+        };
+        let levels = ModelLevels::new(&model, Some(&detail), &schemas);
+        assert_eq!(levels.span(0), Some((0, (0.0, 0.0018))));
+        assert_eq!(levels.span(1), Some((1, (0.0018, 0.0034))));
+        assert_eq!(levels.span(2), Some((2, (0.0034, 0.05))));
+        assert_eq!(levels.span(3), None, "a portal is not drawn");
+        assert_eq!(levels.reached(), [true, true, true, false]);
+
+        let unread = ModelLevels::new(&model, None, &schemas);
+        assert_eq!(unread.span(1), Some((0, (0.0, 0.06))));
+    }
+
+    /// The real schema file, and a real tree and cliff whose levels the
+    /// research notes list.
+    #[test]
+    fn real_models_name_their_schema_and_levels() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let schemas = lod_schemas(&install);
+        assert_eq!(schemas.len(), 18);
+        assert_eq!(
+            schemas.get(Some("tree_medium")).thresholds(),
+            [0.0017, 0.0088, 0.05]
+        );
+        assert_eq!(schemas.get(None).thresholds(), [0.06; 3]);
+        for (path, schema, reached) in [
+            (
+                "\\art\\static\\area\\tyt_tython\\speedtree\\tyt_speedtree_main_pine02.gr2",
+                "tree_medium",
+                [true, true, true, false],
+            ),
+            (
+                "/art/static/area/zak_zakuul/env/zak_env_largetree_02.gr2",
+                "prop_huge",
+                [true; LEVELS],
+            ),
+            (
+                // It has a level 3 that its three thresholds never reach.
+                "/art/static/area/umb_umbara/env/umb_env_large_plants_large_pod.gr2",
+                "tree_medium",
+                [true, true, true, false],
+            ),
+        ] {
+            let detail = read_detail(&install, path).expect(path);
+            assert_eq!(detail.schema.as_deref(), Some(schema), "{path}");
+            let model = crate::areas::read_model(&install, path).unwrap();
+            assert_eq!(detail.levels.len(), model.meshes.len(), "{path}");
+            let levels = ModelLevels::new(&model, Some(&detail), &schemas);
+            assert_eq!(levels.reached(), reached, "{path}");
+        }
+        assert!(read_detail(&install, "/art/static/no_such_model.gr2").is_none());
+    }
 
     #[test]
     fn lod_names() {

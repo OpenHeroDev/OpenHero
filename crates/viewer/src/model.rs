@@ -172,9 +172,12 @@ pub struct ModelMesh {
     /// occlusion test and its box as an occluder are built from.
     pub bounds: Box3,
     pub mesh: Mesh,
-    /// (level, coarsest level) when the model stores levels of detail as
-    /// separate meshes (`swtor_world::models::lod_levels`).
+    /// (level, coarsest level) by the mesh's name
+    /// (`swtor_world::models::lod_levels`). Placed models go by `source`.
     pub lod: Option<(u32, u32)>,
+    /// Which of the model's meshes the part is from: the number
+    /// `swtor_world::models::ModelLevels::span` takes.
+    pub source: usize,
 }
 
 /// Every face of every mesh, split by the material its piece uses, in
@@ -216,6 +219,7 @@ pub fn submeshes(model: &gr2::Model) -> Vec<ModelMesh> {
                 bounds,
                 mesh,
                 lod: lods[mi],
+                source: mi,
             });
         }
     }
@@ -565,6 +569,7 @@ pub fn static_submeshes(model: &gr2::StaticModel) -> Vec<ModelMesh> {
                 bounds,
                 mesh,
                 lod: lods[mi],
+                source: mi,
             });
         }
     }

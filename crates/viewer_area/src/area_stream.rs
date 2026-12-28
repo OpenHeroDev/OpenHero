@@ -1,6 +1,8 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
 use super::*;
+use fmt_swtor::lod_schema::{LEVELS, distance_scale};
+use swtor_world::models::ModelLevels;
 
 /// The bounty hunter's ship interior, which the options screen uses as its
 /// test spawn.
@@ -18,31 +20,82 @@ pub const SHADOW_ONLY_RENDER_LAYER: usize = 14;
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct PropRoom(pub String);
 
-/// Multi-LOD mesh handles on a single static prop entity (`_l0`, `_l1`, `_l2`),
-/// swapped in place by [`occlude`] based on camera distance instead of spawning
-/// separate ECS entities per LOD.
+/// Where a placed model is drawn, by its size on screen: the ball around the
+/// whole model's box in the world, and the surface distances the part is
+/// drawn between. The distances are for a [`distance_scale`] of 1, so a new
+/// window height or field of view needs no new component. [`occlude`] applies
+/// it, with no crossfade, as the game does.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct PropDetail {
+    pub centre: Vec3,
+    pub radius: f32,
+    /// Drawn past this distance (0 for the finest level).
+    pub start: f32,
+    /// Drawn up to and including this distance.
+    pub end: f32,
+}
+
+impl PropDetail {
+    /// A part drawn between two thresholds of its model's schema, for a model
+    /// that fills `bounds` in the world.
+    pub fn new(bounds: &Box3, (start, end): (f32, f32)) -> PropDetail {
+        let radius = Vec3::from(bounds.half()).length();
+        PropDetail {
+            centre: Vec3::from(bounds.centre()),
+            radius,
+            start: start * radius,
+            end: end * radius,
+        }
+    }
+
+    /// The detail of props merged into one mesh. The batch is drawn while any
+    /// of its props would be drawn on its own.
+    pub fn batch(centre: Vec3, props: impl Iterator<Item = PropDetail>) -> PropDetail {
+        let mut out = PropDetail {
+            centre,
+            radius: 0.0,
+            start: 0.0,
+            end: 0.0,
+        };
+        for prop in props {
+            let reach = prop.centre.distance(centre) + prop.radius;
+            out.radius = out.radius.max(reach);
+            out.end = out.end.max(prop.end);
+        }
+        out
+    }
+
+    /// The distance from `eye` to the ball's surface.
+    fn distance(&self, eye: Vec3) -> f32 {
+        (self.centre.distance(eye) - self.radius).max(1e-4)
+    }
+
+    /// Whether the part is drawn for a camera at `eye`.
+    pub fn drawn(&self, eye: Vec3, scale: f32) -> bool {
+        let distance = self.distance(eye);
+        distance > self.start * scale && distance <= self.end * scale
+    }
+}
+
+/// The meshes of every level of detail of one prop, on one entity.
+/// [`occlude`] swaps them in place by the prop's [`PropDetail`], instead of
+/// one entity per level.
 #[derive(Component, Clone)]
 pub struct PropLod {
-    pub levels: [Option<Handle<Mesh>>; 3],
+    pub levels: [Option<Handle<Mesh>>; LEVELS],
+    /// The surface distance each level is drawn up to, as in
+    /// [`PropDetail::end`]. 0 for a level that is never drawn.
+    pub ends: [f32; LEVELS],
     pub active: u8,
 }
 
 impl PropLod {
-    /// Resolves `wanted` (0..=2) to the nearest populated LOD slot.
-    pub fn resolve(&self, wanted: u8) -> u8 {
-        let w = wanted.min(2) as usize;
-        if self.levels[w].is_some() {
-            return w as u8;
-        }
-        for d in 1..=2 {
-            if w >= d && self.levels[w - d].is_some() {
-                return (w - d) as u8;
-            }
-            if w + d < 3 && self.levels[w + d].is_some() {
-                return (w + d) as u8;
-            }
-        }
-        self.active
+    /// The level to draw at a surface distance. Past the last level's end the
+    /// prop is not drawn, and the level it has stays.
+    fn level_at(&self, distance: f32, scale: f32) -> u8 {
+        (0..LEVELS)
+            .find(|&level| self.levels[level].is_some() && distance <= self.ends[level] * scale)
+            .map_or(self.active, |level| level as u8)
     }
 }
 
@@ -957,10 +1010,10 @@ pub struct PropBlueprint {
     pub occluder: Option<Occluder>,
     pub material_name: Option<String>,
     pub no_shadow_caster: bool,
-    /// For one level of a model that stores several (`lod_range`).
-    pub lod_range: Option<bevy::camera::visibility::VisibilityRange>,
-    /// Combined multi-LOD handles (`[LOD0, LOD1, LOD2]`) when collapsed onto one entity.
-    pub lod_levels: Option<[Option<Handle<Mesh>>; 3]>,
+    /// At which distances it is drawn.
+    pub detail: PropDetail,
+    /// Every level of detail, when they share this one entity.
+    pub lod: Option<PropLod>,
     /// Per-room 64x4 lighting ramp + floating-point lighting buffer handle for this prop's room.
     pub room_ramp: viewer::uber::SwtorRoomHandle,
     /// Owning lowercase room name for portal/PVS culling.
@@ -969,19 +1022,50 @@ pub struct PropBlueprint {
     pub env_blend: Option<u32>,
 }
 
-/// The camera distances (metres) between which one level of detail of a
-/// model is drawn: the finest level up to 30 m, the next to 80 m, the
-/// coarsest beyond. SWTOR's own switch distances are not known; these are
-/// chosen by eye [verify]. Abrupt, because a crossfade draws both levels.
-pub fn lod_range(level: u32, coarsest: u32) -> bevy::camera::visibility::VisibilityRange {
-    const SWITCH: [f32; 3] = [0.0, 30.0, 80.0];
-    let start = SWITCH.get(level as usize).copied().unwrap_or(80.0);
-    let end = if level >= coarsest {
-        f32::MAX
-    } else {
-        SWITCH.get(level as usize + 1).copied().unwrap_or(f32::MAX)
+/// What each model's file says about its levels of detail, in the order of
+/// `models`, read on every core. Only the start of nearly every file is
+/// unpacked.
+fn read_model_levels(
+    install: &tor_vfs::Install,
+    models: &[(&fmt_swtor::gr2::Model, &str)],
+) -> Vec<ModelLevels> {
+    let schemas = swtor_world::models::lod_schemas(install);
+    if schemas.is_empty() {
+        info!("no level of detail schemas: props keep their finest level at any distance");
+    }
+    let read = |&(model, path): &(&fmt_swtor::gr2::Model, &str)| {
+        let detail = swtor_world::models::read_detail(install, path);
+        ModelLevels::new(model, detail.as_ref(), &schemas)
     };
-    bevy::camera::visibility::VisibilityRange::abrupt(start, end)
+    let workers = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(4);
+    if models.len() <= 32 || workers <= 1 {
+        return models.iter().map(read).collect();
+    }
+    let share = models.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = models
+            .chunks(share)
+            .map(|chunk| scope.spawn(move || chunk.iter().map(read).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("levels of detail"))
+            .collect()
+    })
+}
+
+/// Which merged batch a prop joins, by the distance it is drawn to, so a
+/// batch is not kept drawn by one far-reaching prop among small ones. With a
+/// 1080 pixel window and a 60 degree view the limits are at 42, 84 and 168 m.
+fn detail_bucket(end: f32) -> u8 {
+    match end {
+        e if e < 0.0225 => 0,
+        e if e < 0.045 => 1,
+        e if e < 0.09 => 2,
+        _ => 3,
+    }
 }
 
 /// One spatial XZ tier of static area props streamed around the camera.
@@ -3672,26 +3756,6 @@ fn partition_merge_candidates<T, F: Fn(&T) -> AssetId<Mesh>>(
     (to_merge, to_keep_instanced)
 }
 
-/// The draw range of a merged batch of small props. Bevy measures it from the
-/// batch's centre, so `reach`, the distance from there to the batch's farthest
-/// corner, is added. A prop at the edge of the batch then never disappears
-/// closer than it would if it were drawn on its own.
-fn merge_bucket_lod_range(
-    lod_bucket: u8,
-    reach: f32,
-) -> Option<bevy::camera::visibility::VisibilityRange> {
-    let end = match lod_bucket {
-        0 => 60.0,
-        1 => 110.0,
-        2 => 160.0,
-        _ => return None,
-    };
-    Some(bevy::camera::visibility::VisibilityRange::abrupt(
-        0.0,
-        end + reach,
-    ))
-}
-
 pub fn show_area(
     mut commands: Commands,
     shared_install: Option<Res<viewer::SharedInstall>>,
@@ -4424,6 +4488,7 @@ pub fn show_area(
             marks.mark("arrival and texture library");
             let mesh_started = std::time::Instant::now();
             let mut unique_models: Vec<&fmt_swtor::gr2::Model> = Vec::new();
+            let mut unique_paths: Vec<(&fmt_swtor::gr2::Model, &str)> = Vec::new();
             let mut model_index: std::collections::HashMap<*const fmt_swtor::gr2::Model, usize> =
                 Default::default();
             for part in &parts {
@@ -4432,9 +4497,11 @@ pub fn show_area(
                 model_index.entry(ptr).or_insert_with(|| {
                     let idx = unique_models.len();
                     unique_models.push(&**model);
+                    unique_paths.push((&**model, placed[part.placement].path.as_str()));
                     idx
                 });
             }
+            let model_levels = read_model_levels(&install, &unique_paths);
             let n_models = unique_models.len();
             let workers = std::thread::available_parallelism()
                 .map(|p| p.get())
@@ -4495,22 +4562,24 @@ pub fn show_area(
                 handle: Handle<Mesh>,
                 cpu: Option<std::sync::Arc<Mesh>>,
                 aabb: Option<bevy::camera::primitives::Aabb>,
-                lod: Option<(u32, u32)>,
-                lod_range: Option<bevy::camera::visibility::VisibilityRange>,
+                /// Its level of detail, and the thresholds it is drawn
+                /// between. `None` when it is never drawn.
+                span: Option<(usize, (f32, f32))>,
+                /// Whether its model draws more than one level.
+                several: bool,
                 attr_mask: u8,
             }
             let handles_by_model: Vec<Vec<BuiltPartMesh>> = built_submeshes
                 .into_iter()
-                .map(|sub| {
+                .zip(&model_levels)
+                .map(|(sub, levels)| {
+                    let several = levels.reached().iter().filter(|r| **r).count() > 1;
                     sub.into_iter()
                         .map(|mut drawn| {
                             let aabb =
                                 bevy::camera::primitives::MeshAabb::compute_aabb(&drawn.mesh);
-                            let range = drawn
-                                .lod
-                                .map(|(level, coarsest)| lod_range(level, coarsest));
                             let attr_mask = viewer::model::static_attr_mask(&drawn.mesh);
-                            let cpu = if drawn.lod.is_none() {
+                            let cpu = if !several {
                                 Some(std::sync::Arc::new(drawn.mesh.clone()))
                             } else {
                                 None
@@ -4523,8 +4592,8 @@ pub fn show_area(
                                 handle: meshes.add(drawn.mesh),
                                 cpu,
                                 aabb,
-                                lod: drawn.lod,
-                                lod_range: range,
+                                span: levels.span(drawn.source),
+                                several,
                                 attr_mask,
                             }
                         })
@@ -4547,7 +4616,7 @@ pub fn show_area(
                 material: Option<String>,
                 env_blend: Option<u32>,
                 no_shadow_caster: bool,
-                lod_bucket: u8,
+                detail_bucket: u8,
                 attr_mask: u8,
             }
             struct MergeCandidate {
@@ -4556,7 +4625,7 @@ pub fn show_area(
                 aabb: Option<bevy::camera::primitives::Aabb>,
                 transform: Transform,
                 bounds: Box3,
-                lod_range: Option<bevy::camera::visibility::VisibilityRange>,
+                detail: PropDetail,
                 room_ramp: viewer::uber::SwtorRoomHandle,
             }
             let mut merge_batches: std::collections::HashMap<MergeBatchKey, Vec<MergeCandidate>> =
@@ -4566,7 +4635,7 @@ pub fn show_area(
             for (part_idx, part) in parts.iter().enumerate() {
                 let placement = &placed[part.placement];
                 let hs = &handles_by_model[model_index[&std::sync::Arc::as_ptr(&placement.model)]];
-                if hs[part.index].lod.is_some() {
+                if hs[part.index].several {
                     parts_by_placement
                         .entry(part.placement)
                         .or_default()
@@ -4574,6 +4643,9 @@ pub fn show_area(
                 }
             }
             let mut consumed_lod_parts = vec![false; parts.len()];
+            // The box in the world of the last placement met: its parts
+            // follow each other.
+            let mut model_box: Option<(usize, Box3)> = None;
             // Each room's lower-case name, skybox anchor and lighting, found
             // once a room rather than once a part (36,486 at Tython).
             let mut rooms: std::collections::HashMap<
@@ -4672,6 +4744,13 @@ pub fn show_area(
                         (lower, anchor, room_ramps.for_room(&placement.room))
                     });
                 if let Some(anchor) = *sky_anchor {
+                    // The sky always shows its finest level.
+                    if !hs[part.index]
+                        .span
+                        .is_some_and(|(_, (start, _))| start == 0.0)
+                    {
+                        continue;
+                    }
                     let room_lower = room_lower.clone();
                     // Skip skybox parts whose material could not be loaded:
                     // falling back to an opaque grey material draws a giant
@@ -4738,11 +4817,36 @@ pub fn show_area(
                     }
                     continue;
                 }
-                solids += usize::from(part.occluder.is_some());
                 let built_part = &hs[part.index];
+                // A portal, an occluder, or a level its schema never reaches.
+                let Some((_, span)) = built_part.span else {
+                    continue;
+                };
+                solids += usize::from(part.occluder.is_some());
                 let mesh_handle = &built_part.handle;
                 let mesh_aabb = &built_part.aabb;
-                let lod_range = &built_part.lod_range;
+                let world_box = match model_box {
+                    Some((of, world_box)) if of == part.placement => world_box,
+                    _ => {
+                        let stored = &placement.model.bounds;
+                        let in_metres =
+                            |corner: [f32; 3]| corner.map(|x| x * viewer::model::GR2_TO_METRES);
+                        let world_box = Box3::placed(
+                            &Box3::new(in_metres(stored.min), in_metres(stored.max)),
+                            placement.position,
+                            swtor_world::spawners::placement_turn(placement.rotation),
+                            placement.scale,
+                        );
+                        model_box = Some((part.placement, world_box));
+                        world_box
+                    }
+                };
+                // A model whose file gives it no box goes by its part's.
+                let detail = if Vec3::from(world_box.half()).length() > 1e-3 {
+                    PropDetail::new(&world_box, span)
+                } else {
+                    PropDetail::new(&part.bounds, span)
+                };
                 let transform = Transform::from_translation(Vec3::from(placement.position))
                     .with_rotation(viewer::model::placement_rotation(placement.rotation))
                     .with_scale(Vec3::from(placement.scale));
@@ -4753,21 +4857,6 @@ pub fn show_area(
                 let diag_sq = dx * dx + dy * dy + dz * dz;
                 let no_shadow_caster = diag_sq < 2.5 * 2.5
                     || mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30);
-                let effective_lod_range = lod_range.clone().or_else(|| {
-                    if diag_sq < 1.5 * 1.5 {
-                        Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0))
-                    } else if diag_sq < 3.0 * 3.0 {
-                        Some(bevy::camera::visibility::VisibilityRange::abrupt(
-                            0.0, 110.0,
-                        ))
-                    } else if diag_sq < 6.0 * 6.0 {
-                        Some(bevy::camera::visibility::VisibilityRange::abrupt(
-                            0.0, 160.0,
-                        ))
-                    } else {
-                        None
-                    }
-                });
                 let platform_mover: Option<PlatformMover> = part
                     .placement
                     .checked_sub(first_placeable)
@@ -4777,6 +4866,13 @@ pub fn show_area(
                         local: platform.local,
                         scale: Vec3::from(placement.scale),
                     });
+                // `PropDetail` measures from a fixed place, so a placeable that
+                // moves always shows its finest level.
+                let path_loop = movers.get(&part.placement);
+                let moves = path_loop.is_some() || platform_mover.is_some();
+                if moves && detail.start > 0.0 {
+                    continue;
+                }
                 // A placeable the player can destroy is drawn on its own, so
                 // its use takes it out of the scene.
                 if part.placement >= first_placeable
@@ -4797,6 +4893,9 @@ pub fn show_area(
                     ));
                     if let Some(mover) = platform_mover {
                         ent.insert(mover);
+                    }
+                    if !moves {
+                        ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -4819,8 +4918,7 @@ pub fn show_area(
                 }
                 // A placeable that moves is drawn on its own, outside
                 // the prop budget and streaming, which assume a fixed place.
-                let path_loop = movers.get(&part.placement);
-                if path_loop.is_some() || platform_mover.is_some() {
+                if moves {
                     let material = part
                         .material
                         .as_deref()
@@ -4899,9 +4997,9 @@ pub fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if let Some(range) = &effective_lod_range {
-                        ent.insert(range.clone());
-                    }
+                    // Not one of the managed props: `occlude` moves it off
+                    // the camera's layer while it is not drawn.
+                    ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
                     if no_shadow_caster {
                         ent.insert(bevy::light::NotShadowCaster);
                     }
@@ -4933,9 +5031,9 @@ pub fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if let Some(range) = &effective_lod_range {
-                        ent.insert(range.clone());
-                    }
+                    // Not one of the managed props: `occlude` moves it off
+                    // the camera's layer while it is not drawn.
+                    ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
                     if no_shadow_caster {
                         ent.insert(bevy::light::NotShadowCaster);
                     }
@@ -4953,61 +5051,65 @@ pub fn show_area(
                     continue;
                 }
                 let prop_ramp = room_ramp.clone();
-                // Collapse multi-LOD static parts of the same placement + material
-                // into one entity with `PropLod` only when each LOD level has
-                // at most one submesh, and use the union AABB across all levels.
-                let mut collapsed_lod_levels: Option<[Option<Handle<Mesh>>; 3]> = None;
+                // All levels of one placement and material go on one entity
+                // when each has one mesh, with a box around all of them.
+                let mut collapsed: Option<PropLod> = None;
                 let mut effective_mesh_aabb = *mesh_aabb;
-                if let Some((0, _)) = built_part.lod
+                let mut detail = detail;
+                let mut shown = part_idx;
+                if built_part.several
                     && let Some(sibling_indices) = parts_by_placement.get(&part.placement)
-                    && let Some((levels, union_aabb)) = try_collapse_prop_lod(
+                    && let Some((levels, union_aabb, finest)) = try_collapse_prop_lod(
                         part_idx,
                         part.material.as_deref(),
                         sibling_indices,
                         &mut consumed_lod_parts,
+                        model_levels[model_index[&std::sync::Arc::as_ptr(&placement.model)]]
+                            .reached(),
                         |sib_idx| {
                             let sib = &parts[sib_idx];
                             let sib_built = &hs[sib.index];
                             (
                                 sib.material.as_deref(),
-                                sib_built.lod.map(|(lvl, _)| lvl),
+                                sib_built.span.map(|(level, _)| level),
                                 sib_built.handle.clone(),
                                 sib_built.aabb,
                             )
                         },
                     )
                 {
-                    collapsed_lod_levels = Some(levels);
+                    let mut ends = [0.0; LEVELS];
+                    for &sib_idx in sibling_indices {
+                        if let Some((level, (_, end))) = hs[parts[sib_idx].index].span {
+                            ends[level] = end * detail.radius;
+                        }
+                    }
+                    detail.start = 0.0;
+                    detail.end = ends.iter().copied().fold(0.0, f32::max);
+                    collapsed = Some(PropLod {
+                        levels,
+                        ends,
+                        active: hs[parts[finest].index].span.map_or(0, |(l, _)| l as u8),
+                    });
                     effective_mesh_aabb = union_aabb;
+                    shown = finest;
                 }
-                let final_lod_range = if collapsed_lod_levels.is_some() {
-                    None
-                } else {
-                    effective_lod_range
-                };
+                // The finest level's box and occluder stand for all of them.
+                let part = &parts[shown];
+                let mesh_handle = &hs[part.index].handle;
 
                 // Merge non-occluder, single-LOD static props per 80m chunk + material.
                 if part.occluder.is_none()
-                    && collapsed_lod_levels.is_none()
-                    && built_part.lod.is_none()
+                    && !built_part.several
                     && diag_sq < LARGE_PROP_DIAG * LARGE_PROP_DIAG
                 {
-                    let lod_bucket = if diag_sq < 1.5 * 1.5 {
-                        0
-                    } else if diag_sq < 3.0 * 3.0 {
-                        1
-                    } else if diag_sq < 6.0 * 6.0 {
-                        2
-                    } else {
-                        3
-                    };
                     let key = MergeBatchKey {
                         chunk: prop_chunk_key(&part.bounds, PROP_CHUNK_SIZE),
                         room: room_lower.clone(),
                         material: part.material.clone(),
                         env_blend: placement.env_blend,
                         no_shadow_caster,
-                        lod_bucket,
+                        detail_bucket: detail_bucket(detail.end),
                         attr_mask: built_part.attr_mask,
                     };
                     merge_batches.entry(key).or_default().push(MergeCandidate {
@@ -5016,7 +5118,7 @@ pub fn show_area(
                         aabb: *mesh_aabb,
                         transform,
                         bounds: part.bounds,
-                        lod_range: final_lod_range,
+                        detail,
                         room_ramp: prop_ramp,
                     });
                     continue;
@@ -5031,8 +5133,8 @@ pub fn show_area(
                         occluder: part.occluder,
                         material_name: part.material.clone(),
                         no_shadow_caster,
-                        lod_range: final_lod_range,
-                        lod_levels: collapsed_lod_levels,
+                        detail,
+                        lod: collapsed,
                         room_ramp: prop_ramp,
                         room: room_lower.clone(),
                         env_blend: placement.env_blend,
@@ -5067,18 +5169,16 @@ pub fn show_area(
                     PropRoom(room_lower.clone()),
                     bevy::camera::visibility::RenderLayers::layer(0),
                     viewer::uber::RoomLighting(prop_ramp),
+                    detail,
                 ));
-                if let Some(levels) = collapsed_lod_levels {
-                    spawned.insert(PropLod { levels, active: 0 });
+                if let Some(lod) = collapsed {
+                    spawned.insert(lod);
                 }
                 if let Some(aabb) = effective_mesh_aabb {
                     spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                 }
                 if let Some(layer) = placement.env_blend {
                     spawned.insert(viewer::uber::EnvBlendLayer(layer));
-                }
-                if let Some(range) = final_lod_range {
-                    spawned.insert(range);
                 }
                 if no_shadow_caster {
                     spawned.insert(bevy::light::NotShadowCaster);
@@ -5116,8 +5216,7 @@ pub fn show_area(
                         .collect();
                     let merged_meshes = viewer::model::merge_static_meshes(&parts_ref);
                     let room_ramp = to_merge[0].room_ramp.clone();
-                    let reach = (Vec3::from(max_b) - batch_center).length();
-                    let batch_lod_range = merge_bucket_lod_range(key.lod_bucket, reach);
+                    let detail = PropDetail::batch(batch_center, to_merge.iter().map(|c| c.detail));
                     let batch_transform = Transform::from_translation(batch_center);
                     for merged in merged_meshes {
                         let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&merged);
@@ -5139,8 +5238,8 @@ pub fn show_area(
                                     occluder: None,
                                     material_name: key.material.clone(),
                                     no_shadow_caster: key.no_shadow_caster,
-                                    lod_range: batch_lod_range.clone(),
-                                    lod_levels: None,
+                                    detail,
+                                    lod: None,
                                     room_ramp: room_ramp.clone(),
                                     room: key.room.clone(),
                                     env_blend: key.env_blend,
@@ -5169,12 +5268,10 @@ pub fn show_area(
                                 PropRoom(key.room.clone()),
                                 bevy::camera::visibility::RenderLayers::layer(0),
                                 viewer::uber::RoomLighting(room_ramp.clone()),
+                                detail,
                             ));
                             if let Some(aabb) = aabb {
                                 spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
-                            }
-                            if let Some(range) = &batch_lod_range {
-                                spawned.insert(range.clone());
                             }
                             if let Some(layer) = key.env_blend {
                                 spawned.insert(viewer::uber::EnvBlendLayer(layer));
@@ -5203,8 +5300,8 @@ pub fn show_area(
                                 occluder: None,
                                 material_name: key.material.clone(),
                                 no_shadow_caster: key.no_shadow_caster,
-                                lod_range: c.lod_range,
-                                lod_levels: None,
+                                detail: c.detail,
+                                lod: None,
                                 room_ramp: c.room_ramp,
                                 room: key.room.clone(),
                                 env_blend: key.env_blend,
@@ -5233,15 +5330,13 @@ pub fn show_area(
                             PropRoom(key.room.clone()),
                             bevy::camera::visibility::RenderLayers::layer(0),
                             viewer::uber::RoomLighting(c.room_ramp),
+                            c.detail,
                         ));
                         if let Some(aabb) = c.aabb {
                             spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                         }
                         if let Some(layer) = key.env_blend {
                             spawned.insert(viewer::uber::EnvBlendLayer(layer));
-                        }
-                        if let Some(range) = c.lod_range {
-                            spawned.insert(range);
                         }
                         if key.no_shadow_caster {
                             spawned.insert(bevy::light::NotShadowCaster);
@@ -6552,6 +6647,7 @@ pub fn stream_prop_tier(
                 PropRoom(bp.room.clone()),
                 bevy::camera::visibility::RenderLayers::layer(0),
                 viewer::uber::RoomLighting(bp.room_ramp.clone()),
+                bp.detail,
             ));
             if let Some(aabb) = bp.aabb {
                 spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -6559,14 +6655,8 @@ pub fn stream_prop_tier(
             if let Some(layer) = bp.env_blend {
                 spawned.insert(viewer::uber::EnvBlendLayer(layer));
             }
-            if let Some(levels) = &bp.lod_levels {
-                spawned.insert(PropLod {
-                    levels: levels.clone(),
-                    active: 0,
-                });
-            }
-            if let Some(range) = &bp.lod_range {
-                spawned.insert(range.clone());
+            if let Some(lod) = &bp.lod {
+                spawned.insert(lod.clone());
             }
             let tiny_clutter = bp
                 .aabb
@@ -6863,6 +6953,13 @@ pub struct PropOcclusionCache {
     pub entities: Vec<Entity>,
     pub bounds: Vec<Box3>,
     pub occluders: Vec<Option<Occluder>>,
+    /// At which distances each prop is drawn.
+    pub details: Vec<Option<PropDetail>>,
+    /// Props the last pass left out by their size on screen. They cast no
+    /// shadow either: another level does, or the game draws none.
+    pub detail_out: Vec<bool>,
+    /// The [`distance_scale`] of the last pass.
+    pub last_detail_scale: Option<f32>,
     pub has_reveal: Vec<bool>,
     pub is_shadow_caster: Vec<bool>,
     pub shadow_dist_suppressed: Vec<bool>,
@@ -6990,16 +7087,16 @@ pub fn occlude(
         Option<&Reveal>,
         Has<bevy::light::NotShadowCaster>,
         Has<ShadowDistanceSuppressed>,
+        Option<&PropDetail>,
     )>,
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
-    mut prop_lods: Query<(
-        &Transform,
-        Option<&ChildOf>,
-        &GlobalTransform,
-        &mut PropLod,
-        &mut Mesh3d,
-    )>,
+    mut prop_lods: Query<(&PropDetail, &mut PropLod, &mut Mesh3d)>,
+    // Doors and other parts drawn on their own, which nothing else here hides.
+    mut lone_parts: Query<
+        (&PropDetail, &mut bevy::camera::visibility::RenderLayers),
+        (Without<AreaProp>, Without<DirectionalLight>),
+    >,
     mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
     mut cache: Local<PropOcclusionCache>,
 ) {
@@ -7016,6 +7113,25 @@ pub fn occlude(
     else {
         return;
     };
+    let view_height = view_camera
+        .and_then(Camera::physical_viewport_size)
+        .map(|size| size.y as f32)
+        .filter(|height| *height > 0.0)
+        .unwrap_or(1080.0);
+    let detail_scale = match projection {
+        Projection::Perspective(p) => distance_scale(view_height, p.fov),
+        _ => f32::MAX,
+    };
+    for (detail, mut layers) in &mut lone_parts {
+        let wanted = if detail.drawn(transform.translation, detail_scale) {
+            bevy::camera::visibility::RenderLayers::layer(0)
+        } else {
+            bevy::camera::visibility::RenderLayers::none()
+        };
+        if *layers != wanted {
+            *layers = wanted;
+        }
+    }
     // Ensure shadow-casting directional lights see SHADOW_ONLY_RENDER_LAYER so
     // main-camera-occluded structures continue casting directional shadows.
     let mut has_dir_shadows = false;
@@ -7081,6 +7197,11 @@ pub fn occlude(
     let Projection::Perspective(perspective) = projection else {
         return;
     };
+    // The field of view is part of `view_key` below; the window's height is
+    // only in here.
+    if cache.last_detail_scale.replace(detail_scale) != Some(detail_scale) {
+        cache.last_view = None;
+    }
     let prop_count = props.iter().len();
     let prop_set_changed =
         cache.pending_rebuild || !added_props.is_empty() || cache.entities.len() != prop_count;
@@ -7123,24 +7244,8 @@ pub fn occlude(
     }
     if !camera_unchanged {
         cache.last_view = Some(view_key);
-        let eye_vec = Vec3::from_array(eye);
-        for (tf, parent, gtf, mut lod, mut mesh) in &mut prop_lods {
-            // Newly spawned root props have GlobalTransform::IDENTITY until
-            // PostUpdate propagation, so read Transform.translation directly.
-            let world_pos = if parent.is_none() {
-                tf.translation
-            } else {
-                gtf.translation()
-            };
-            let dist_sq = world_pos.distance_squared(eye_vec);
-            let wanted = if dist_sq < 30.0 * 30.0 {
-                0
-            } else if dist_sq < 80.0 * 80.0 {
-                1
-            } else {
-                2
-            };
-            let resolved = lod.resolve(wanted);
+        for (detail, mut lod, mut mesh) in &mut prop_lods {
+            let resolved = lod.level_at(detail.distance(transform.translation), detail_scale);
             if resolved != lod.active
                 && let Some(handle) = lod.levels[resolved as usize].clone()
             {
@@ -7159,9 +7264,6 @@ pub fn occlude(
         aspect: perspective.aspect_ratio,
     };
 
-    let view_height = view_camera
-        .and_then(Camera::physical_viewport_size)
-        .map_or(1080.0, |size| size.y as f32);
     let pixels_per_slope = 0.5 * view_height / (perspective.fov * 0.5).tan();
 
     cache.to_reveal.clear();
@@ -7226,6 +7328,7 @@ pub fn occlude(
             cache.entities.clear();
             cache.bounds.clear();
             cache.occluders.clear();
+            cache.details.clear();
             cache.has_reveal.clear();
             cache.is_shadow_caster.clear();
             cache.shadow_dist_suppressed.clear();
@@ -7236,17 +7339,28 @@ pub fn occlude(
             cache.entities.reserve(prop_count);
             cache.bounds.reserve(prop_count);
             cache.occluders.reserve(prop_count);
+            cache.details.reserve(prop_count);
             cache.has_reveal.reserve(prop_count);
             cache.is_shadow_caster.reserve(prop_count);
             cache.shadow_dist_suppressed.reserve(prop_count);
             cache.room_ids.reserve(prop_count);
             cache.vis_states.reserve(prop_count);
-            for (entity, prop, prop_room, visibility, layers, reveal, no_shadow, dist_suppressed) in
-                &props
+            for (
+                entity,
+                prop,
+                prop_room,
+                visibility,
+                layers,
+                reveal,
+                no_shadow,
+                dist_suppressed,
+                detail,
+            ) in &props
             {
                 cache.entities.push(entity);
                 cache.bounds.push(prop.bounds);
                 cache.occluders.push(prop.occluder);
+                cache.details.push(detail.copied());
                 cache.has_reveal.push(reveal.is_some());
                 cache.is_shadow_caster.push(!no_shadow || dist_suppressed);
                 cache.shadow_dist_suppressed.push(dist_suppressed);
@@ -7410,6 +7524,14 @@ pub fn occlude(
             &mut cache.keep,
             &mut cache.select_scratch,
         );
+        // The View Distance option above is one limit, the size on screen is
+        // the other. A prop left out here hides nothing behind it.
+        cache.detail_out.clear();
+        for (detail, keep) in cache.details.iter().zip(&mut cache.keep) {
+            let out = detail.is_some_and(|d| !d.drawn(transform.translation, detail_scale));
+            cache.detail_out.push(out);
+            *keep &= !out;
+        }
 
         let mut grid = if area.enabled {
             let g = match cache.grid_buf.as_mut() {
@@ -7505,6 +7627,7 @@ pub fn occlude(
                 hidden += 1;
                 let keep_shadow = has_dir_shadows
                     && cache.is_shadow_caster[idx]
+                    && !cache.detail_out[idx]
                     && prop_dist_sq <= max_shadow_dist_sq;
                 if keep_shadow {
                     PropVisState::ShadowOnly
@@ -7514,7 +7637,7 @@ pub fn occlude(
             };
             if cache.vis_states[idx] != wanted_state {
                 cache.vis_states[idx] = wanted_state;
-                if let Ok((_, _, _, mut visibility, layers, _, _, _)) = props.get_mut(entity) {
+                if let Ok((_, _, _, mut visibility, layers, _, _, _, _)) = props.get_mut(entity) {
                     match wanted_state {
                         PropVisState::Visible => {
                             if *visibility != Visibility::Inherited {
@@ -7572,7 +7695,7 @@ pub fn occlude(
     let sync = sync_materials();
     for idx in 0..cache.to_reveal.len() {
         let (entity, cache_idx, _) = cache.to_reveal[idx];
-        let Ok((_, _, _, _, _, Some(Reveal(name)), _, _)) = props.get(entity) else {
+        let Ok((_, _, _, _, _, Some(Reveal(name)), _, _, _)) = props.get(entity) else {
             cache.has_reveal[cache_idx] = false;
             continue;
         };
@@ -7619,81 +7742,78 @@ pub fn occlude(
     }
 }
 
-/// Collapses `[LOD0, LOD1, LOD2]` parts on one `(placement, material)` onto
-/// a single [`PropLod`] when each LOD level has at most one submesh, and
-/// returns the union `Aabb` across all collapsed levels so frustum culling
-/// remains valid after LOD swaps.
-#[allow(clippy::type_complexity)]
+/// The meshes of a prop's levels of detail, a box around all of them, and
+/// which part is the finest.
+type CollapsedLevels = (
+    [Option<Handle<Mesh>>; LEVELS],
+    Option<bevy::camera::primitives::Aabb>,
+    usize,
+);
+
+/// Puts the levels of detail of one placement and material on one entity (a
+/// [`PropLod`]), when each level has one part at most. The box is around every
+/// level, so frustum culling stays right after a swap.
+///
+/// `reached` marks the levels the model draws at some distance. The material
+/// must have a part at each of them: one that is missing from a level is not
+/// drawn there, and its parts stay entities of their own. `part_idx` is the
+/// first of the parts met, and the others are marked in `consumed_lod_parts`.
+/// `inspect` gives a part's material, its level if it is ever drawn, its mesh
+/// and its box.
 fn try_collapse_prop_lod<'a, F>(
     part_idx: usize,
     part_material: Option<&str>,
     sibling_indices: &[usize],
     consumed_lod_parts: &mut [bool],
+    reached: [bool; LEVELS],
     mut inspect: F,
-) -> Option<(
-    [Option<Handle<Mesh>>; 3],
-    Option<bevy::camera::primitives::Aabb>,
-)>
+) -> Option<CollapsedLevels>
 where
     F: FnMut(
         usize,
     ) -> (
         Option<&'a str>,
-        Option<u32>,
+        Option<usize>,
         Handle<Mesh>,
         Option<bevy::camera::primitives::Aabb>,
     ),
 {
-    let mut counts = [0u32; 3];
-    let mut slots: [Option<(usize, Handle<Mesh>, Option<bevy::camera::primitives::Aabb>)>; 3] =
-        [None, None, None];
-
+    let mut found: [Option<usize>; LEVELS] = [None; LEVELS];
+    let mut levels: [Option<Handle<Mesh>>; LEVELS] = Default::default();
+    let mut union_aabb: Option<bevy::camera::primitives::Aabb> = None;
     for &sib_idx in sibling_indices {
-        let (sib_mat, sib_lod, sib_handle, sib_aabb) = inspect(sib_idx);
+        let (sib_mat, sib_level, sib_handle, sib_aabb) = inspect(sib_idx);
         if sib_mat != part_material {
             continue;
         }
-        let Some(lvl) = sib_lod.filter(|&l| l <= 2) else {
+        let Some(level) = sib_level.filter(|&l| l < LEVELS) else {
             continue;
         };
-        let slot = lvl as usize;
-        counts[slot] += 1;
-        if counts[slot] > 1 {
+        if found[level].replace(sib_idx).is_some() {
             return None;
         }
-        slots[slot] = Some((sib_idx, sib_handle, sib_aabb));
+        levels[level] = Some(sib_handle);
+        union_aabb = match (union_aabb, sib_aabb) {
+            (Some(a), Some(b)) => Some(bevy::camera::primitives::Aabb::from_min_max(
+                Vec3::from(a.min()).min(Vec3::from(b.min())),
+                Vec3::from(a.max()).max(Vec3::from(b.max())),
+            )),
+            (a, b) => a.or(b),
+        };
     }
-
-    let (idx0, h0, aabb0) = slots[0].take()?;
-    if idx0 != part_idx || (counts[1] == 0 && counts[2] == 0) {
+    if (0..LEVELS).any(|level| reached[level] != found[level].is_some())
+        || found.iter().flatten().count() < 2
+        || !found.contains(&Some(part_idx))
+    {
         return None;
     }
-
-    let mut union_aabb = aabb0;
-    let mut merge_aabb = |other: Option<bevy::camera::primitives::Aabb>| {
-        if let Some(b) = other {
-            union_aabb = Some(match union_aabb {
-                Some(a) => bevy::camera::primitives::Aabb::from_min_max(
-                    Vec3::from(a.min()).min(Vec3::from(b.min())),
-                    Vec3::from(a.max()).max(Vec3::from(b.max())),
-                ),
-                None => b,
-            });
+    for &idx in found.iter().flatten() {
+        if idx != part_idx {
+            consumed_lod_parts[idx] = true;
         }
-    };
-
-    let h1 = slots[1].take().map(|(idx, h, aabb)| {
-        consumed_lod_parts[idx] = true;
-        merge_aabb(aabb);
-        h
-    });
-    let h2 = slots[2].take().map(|(idx, h, aabb)| {
-        consumed_lod_parts[idx] = true;
-        merge_aabb(aabb);
-        h
-    });
-
-    Some(([Some(h0), h1, h2], union_aabb))
+    }
+    let finest = found.iter().flatten().next().copied()?;
+    Some((levels, union_aabb, finest))
 }
 
 /// Hands the diffuse of a prop's material to the mip stream when a worker cut
@@ -11402,6 +11522,27 @@ mod m4_tests {
         let _ = std::fs::remove_dir_all(tmp);
     }
 
+    /// Levels of a prop 1.5 m around (0, 1, -100) that change 30 m and 80 m
+    /// from its surface, for the default camera in a 1080 pixel window.
+    fn three_levels(meshes: [&Handle<Mesh>; 3]) -> (PropDetail, PropLod) {
+        let scale = distance_scale(1080.0, PerspectiveProjection::default().fov);
+        let [a, b, c] = meshes.map(|m| Some(m.clone()));
+        let ends = [30.0 / scale, 80.0 / scale, 1.0, 0.0];
+        (
+            PropDetail {
+                centre: Vec3::new(0.0, 1.0, -100.0),
+                radius: 1.5,
+                start: 0.0,
+                end: 1.0,
+            },
+            PropLod {
+                levels: [a, b, c, None],
+                ends,
+                active: 0,
+            },
+        )
+    }
+
     #[test]
     fn prop_lod_swaps_mesh_handle_by_camera_distance() {
         let (tmp, install) = make_temp_install("prop-lod-swap");
@@ -11464,10 +11605,7 @@ mod m4_tests {
                 },
                 Transform::from_xyz(0.0, 1.0, -100.0),
                 GlobalTransform::from_xyz(0.0, 1.0, -100.0),
-                PropLod {
-                    levels: [Some(h0.clone()), Some(h1.clone()), Some(h2.clone())],
-                    active: 0,
-                },
+                three_levels([&h0, &h1, &h2]),
                 Mesh3d(h0.clone()),
                 Visibility::Inherited,
             ))
@@ -11486,6 +11624,29 @@ mod m4_tests {
         app.update();
         assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 1);
         assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h1.id());
+
+        // From the same place, a narrower view or a taller window makes the
+        // prop larger on screen, so it goes back to LOD 0.
+        let set_fov = |app: &mut App, fov: f32| {
+            *app.world_mut().get_mut::<Projection>(cam).unwrap() =
+                Projection::Perspective(PerspectiveProjection { fov, ..default() });
+            app.update();
+        };
+        set_fov(&mut app, 0.3);
+        assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 0);
+        set_fov(&mut app, PerspectiveProjection::default().fov);
+        assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 1);
+        for (height, level) in [(3240, 0), (1080, 1)] {
+            app.world_mut().entity_mut(cam).insert(Camera {
+                viewport: Some(bevy::camera::Viewport {
+                    physical_size: UVec2::new(1920, height),
+                    ..default()
+                }),
+                ..default()
+            });
+            app.update();
+            assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, level);
+        }
 
         // Move camera to z = -90 -> ~9 m -> LOD 0.
         app.world_mut()
@@ -11529,6 +11690,7 @@ mod m4_tests {
         );
 
         // Multi-submesh at LOD 0 with the same material must NOT collapse.
+        let two = [true, true, false, false];
         let multi = [
             (Some("wall"), Some(0), h_a0.clone(), Some(aabb0)),
             (Some("wall"), Some(0), h_b0.clone(), Some(aabb0)),
@@ -11536,29 +11698,128 @@ mod m4_tests {
         ];
         let mut consumed = vec![false; multi.len()];
         assert!(
-            try_collapse_prop_lod(0, Some("wall"), &[0, 1, 2], &mut consumed, |i| multi[i]
+            try_collapse_prop_lod(0, Some("wall"), &[0, 1, 2], &mut consumed, two, |i| multi
+                [i]
                 .clone())
             .is_none()
         );
         assert_eq!(consumed, vec![false, false, false]);
 
-        // Single submesh per LOD level collapses and computes the union AABB.
+        // Single submesh per LOD level collapses and computes the union AABB,
+        // in whatever order the file lists the levels.
+        let four = [true; LEVELS];
         let single = [
-            (Some("wall"), Some(0), h_a0.clone(), Some(aabb0)),
-            (Some("wall"), Some(1), h_1.clone(), Some(aabb1)),
             (Some("wall"), Some(2), h_2.clone(), None),
+            (Some("wall"), Some(0), h_a0.clone(), Some(aabb0)),
+            (Some("wall"), Some(3), h_b0.clone(), None),
+            (Some("wall"), Some(1), h_1.clone(), Some(aabb1)),
         ];
+        let all = [0, 1, 2, 3];
         let mut consumed = vec![false; single.len()];
-        let (levels, union_aabb) =
-            try_collapse_prop_lod(0, Some("wall"), &[0, 1, 2], &mut consumed, |i| {
+        let (levels, union_aabb, finest) =
+            try_collapse_prop_lod(0, Some("wall"), &all, &mut consumed, four, |i| {
                 single[i].clone()
             })
             .expect("unique per-LOD submeshes should collapse");
-        assert!(levels[0].is_some() && levels[1].is_some() && levels[2].is_some());
-        assert_eq!(consumed, vec![false, true, true]);
+        let ids = levels.map(|l| l.expect("every level has a mesh").id());
+        assert_eq!(ids, [h_a0.id(), h_1.id(), h_2.id(), h_b0.id()]);
+        assert_eq!(finest, 1);
+        assert_eq!(consumed, vec![false, true, true, true]);
         let union = union_aabb.expect("union AABB should be present");
         assert_eq!(Vec3::from(union.min()), Vec3::new(-5.0, 0.0, -2.0));
         assert_eq!(Vec3::from(union.max()), Vec3::new(4.0, 3.0, 2.0));
+
+        // A material that is missing from one of the model's levels must go
+        // away at that level, so its parts stay apart.
+        let mut consumed = vec![false; single.len()];
+        assert!(
+            try_collapse_prop_lod(0, Some("wall"), &all[..3], &mut consumed, four, |i| {
+                single[i].clone()
+            })
+            .is_none()
+        );
+        assert_eq!(consumed, vec![false; 4]);
+    }
+
+    #[test]
+    fn a_prop_too_small_on_screen_is_not_drawn_and_casts_no_shadow() {
+        let (tmp, install) = make_temp_install("occlude-detail-cull");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .add_systems(Update, occlude);
+        app.world_mut().spawn(DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        });
+        let cam = app
+            .world_mut()
+            .spawn((
+                MainCamera,
+                Transform::from_xyz(0.0, 0.0, 0.0),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ))
+            .id();
+        // 0.17 m around its centre, 60 m away: past 0.06 * 0.17 * 2607 = 27 m.
+        let bounds = Box3::new([-0.1, -0.1, -60.1], [0.1, 0.1, -59.9]);
+        let detail = PropDetail::new(&bounds, (0.0, 0.06));
+        let layer = bevy::camera::visibility::RenderLayers::layer;
+        let prop = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds,
+                    occluder: None,
+                },
+                detail,
+                Transform::from_xyz(0.0, 0.0, -60.0),
+                Visibility::Inherited,
+                layer(0),
+            ))
+            .id();
+        let door = app.world_mut().spawn((detail, layer(0))).id();
+        let state = |app: &App| {
+            let layers = |e| {
+                app.world()
+                    .get::<bevy::camera::visibility::RenderLayers>(e)
+                    .cloned()
+                    .unwrap()
+            };
+            (
+                *app.world().get::<Visibility>(prop).unwrap(),
+                layers(prop),
+                layers(door),
+            )
+        };
+        app.update();
+        let nowhere = bevy::camera::visibility::RenderLayers::none();
+        assert_eq!(state(&app), (Visibility::Hidden, layer(0), nowhere));
+
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::new(0.0, 0.0, -40.0);
+        app.update();
+        assert_eq!(state(&app), (Visibility::Inherited, layer(0), layer(0)));
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]
@@ -12202,10 +12463,7 @@ mod m4_tests {
                 },
                 Transform::from_xyz(0.0, 1.0, -100.0),
                 GlobalTransform::IDENTITY,
-                PropLod {
-                    levels: [Some(h0.clone()), Some(h1.clone()), Some(h2.clone())],
-                    active: 0,
-                },
+                three_levels([&h0, &h1, &h2]),
                 Mesh3d(h0.clone()),
                 Visibility::Inherited,
             ))
@@ -12222,7 +12480,7 @@ mod m4_tests {
     }
 
     #[test]
-    fn partition_merge_candidates_keeps_repeated_meshes_instanced_and_restores_bucket_ranges() {
+    fn merged_props_keep_repeated_meshes_apart_and_are_drawn_as_far_as_each_prop() {
         let mut meshes = Assets::<Mesh>::default();
         let repeated = meshes.add(Mesh::new(
             bevy::mesh::PrimitiveTopology::TriangleList,
@@ -12246,17 +12504,26 @@ mod m4_tests {
         assert_eq!(to_keep_instanced.len(), 5);
         assert!(to_keep_instanced.iter().all(|h| h.id() == repeated.id()));
 
-        let r0 = super::merge_bucket_lod_range(0, 56.0).expect("small clutter range");
-        assert_eq!(r0.end_margin.end, 116.0);
-        let r1 = super::merge_bucket_lod_range(1, 56.0).expect("medium clutter range");
-        assert_eq!(r1.end_margin.end, 166.0);
-        let r2 = super::merge_bucket_lod_range(2, 56.0).expect("large clutter range");
-        assert_eq!(r2.end_margin.end, 216.0);
-        assert!(super::merge_bucket_lod_range(3, 56.0).is_none());
+        // Small props do not share a batch with ones drawn much farther.
+        let buckets = [0.01, 0.03, 0.06, 0.2, f32::MAX].map(detail_bucket);
+        assert_eq!(buckets, [0, 1, 2, 3, 3]);
 
-        // A batch that fills an 80 m chunk has corner props 56 m from its
-        // centre. One of them must still draw for a camera 5 m past it.
-        assert!(r0.is_visible_at_all(61.0));
+        // Two props at opposite corners of an 80 m chunk. Wherever either one
+        // is drawn on its own, their batch is drawn too.
+        let scale = 1870.0;
+        let prop = |x: f32, half: f32| {
+            let bounds = Box3::new([x - half, 0.0, -half], [x + half, 2.0 * half, half]);
+            PropDetail::new(&bounds, (0.0, 0.06))
+        };
+        let props = [prop(-40.0, 0.2), prop(40.0, 0.3)];
+        let batch = PropDetail::batch(Vec3::ZERO, props.into_iter());
+        for x in -200..200 {
+            let eye = Vec3::new(x as f32, 1.5, 3.0);
+            if props.iter().any(|p| p.drawn(eye, scale)) {
+                assert!(batch.drawn(eye, scale), "at {eye}");
+            }
+        }
+        assert!(!batch.drawn(Vec3::new(400.0, 0.0, 0.0), scale));
     }
 
     #[test]
@@ -12386,8 +12653,8 @@ mod m4_tests {
             occluder: None,
             material_name: None,
             no_shadow_caster: false,
-            lod_range: None,
-            lod_levels: None,
+            detail: PropDetail::new(&Box3::new([0.0; 3], [1.0; 3]), (0.0, 1.0)),
+            lod: None,
             room_ramp: viewer::uber::SwtorRoomHandle {
                 ramp: Handle::default(),
                 lighting: Handle::default(),

@@ -26,6 +26,7 @@
 //! | `fxspec` | particle and FX specifications (`.prt`, `.fxspec`) | dotted properties, nested specs |
 //! | `animsettings` | animation export settings (`[SETTINGS]`) | skeleton and part macros |
 //! | `tex` | texture sampler state (`<TextureObject>`) | wrap/clamp, filters, LOD bias, alpha |
+//! | `lod_schema` | level of detail schemas (`<LODSchemaGroup>`) | thresholds on screen size, by name |
 //! | `palette` | dye and palette definitions (`<Palette>`) | hue, saturation, brightness, specular |
 //! | `envmat` | environment blend materials (`<EnvironmentMaterial>`) | blend maps, crevice flag, blend params |
 //! | `fxnode` | effect node definitions (`<nodeWClasses>`) | classes, resources, attach bones |
@@ -59,6 +60,7 @@ pub mod gom;
 pub mod gr2;
 pub mod hms;
 pub mod jba;
+pub mod lod_schema;
 pub mod mapnotes;
 pub mod mat;
 pub mod math;

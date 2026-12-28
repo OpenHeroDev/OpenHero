@@ -11,10 +11,13 @@
 //! 0x10 u32 cached offset count | u32 kind | u16 meshes | u16 materials
 //!      u16 bones | u16 attachments
 //! 0x20 bounding box minimum (4 floats) | 0x30 maximum (4 floats)
+//! 0x40 u64 offset of the name of the model's level of detail schema, or 0
 //! 0x50 u64 offsets: cached offsets | meshes | material names | bones | attachments
 //! ```
 //!
-//! - **Mesh** (64 bytes): u64 name offset, a float, u16 pieces at 0x0C,
+//! - **Mesh** (64 bytes): u64 name offset, i16 level of detail at 0x08 (0
+//!   to 3, or a negative number for a mesh that is never drawn: -1 for
+//!   collision, -2 for a portal, -3 for an occluder), u16 pieces at 0x0C,
 //!   u16 used bones, u16 flags, u16 unknown, u16 vertex size, u32
 //!   vertices at 0x18, u32 indices, then u64 offsets of its vertices,
 //!   pieces, indices and bone list from 0x20.
@@ -738,6 +741,46 @@ pub fn materials(file: &[u8]) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
+/// What a `.gr2` says about its levels of detail.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Detail {
+    /// The schema the model names (see [`crate::lod_schema`]), as stored.
+    pub schema: Option<String>,
+    /// Each mesh's level, in the order of [`Model::meshes`]: 0 to 3, or a
+    /// negative number for a mesh the game never draws.
+    pub levels: Vec<i16>,
+}
+
+/// Reads a `.gr2`'s levels of detail on their own, from the header and the
+/// mesh records. The start of the file is enough for nearly every model. When
+/// `file` stops before something this needs, it fails, and the caller can try
+/// again with more of the file. Version 4.3 files get level 0 for every mesh.
+pub fn detail(file: &[u8]) -> Result<Detail, Error> {
+    let r = R(file);
+    let header = header(&r)?;
+    if !header.wide || header.mesh_at == 0 {
+        return Ok(Detail {
+            schema: None,
+            levels: vec![0; header.meshes],
+        });
+    }
+    let schema = match r.offset(0x40, true)? {
+        0 => None,
+        at => {
+            let rest = file.get(at..).ok_or(Error::Short { at })?;
+            let end = rest
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or(Error::Name { at })?;
+            Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+        }
+    };
+    let levels = (0..header.meshes)
+        .map(|m| r.u16(header.mesh_at + m * 0x40 + 8).map(|l| l as i16))
+        .collect::<Result<Vec<i16>, Error>>()?;
+    Ok(Detail { schema, levels })
+}
+
 pub fn read(file: &[u8]) -> Result<Model, Error> {
     let r = R(file);
     let header = header(&r)?;
@@ -942,9 +985,9 @@ impl VertexLayout {
 
 fn read_mesh(r: &R, at: usize, wide: bool) -> Result<Mesh, Error> {
     // Version 4.3's mesh record is 40 bytes of four-byte offsets. Version
-    // 5.3's is 64 bytes: an eight-byte name offset, a float, the counts and
-    // flags from 0x0C, the vertex and index counts at 0x18, then four
-    // eight-byte offsets from 0x20.
+    // 5.3's is 64 bytes: an eight-byte name offset, the level of detail
+    // (which `detail` reads), the counts and flags from 0x0C, the vertex
+    // and index counts at 0x18, then four eight-byte offsets from 0x20.
     let (counts_at, sizes_at, offsets_at, step) = if wide {
         (0x0C, 0x18, 0x20, 8)
     } else {

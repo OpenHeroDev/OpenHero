@@ -665,3 +665,32 @@ fn read_static_matches_read_geometry_normals_tangents_and_uvs() {
     assert_eq!(round_tripped, full.meshes[1]);
     assert_eq!(StaticMesh::from_mesh(&full.meshes[1]), compact.meshes[1]);
 }
+
+#[test]
+fn detail_reads_the_schema_and_each_mesh_level_from_the_start_of_the_file() {
+    let mut file = version_5_file();
+    let plain = detail(&file).unwrap();
+    assert_eq!(plain.schema, None);
+    assert_eq!(plain.levels, [0, 0]);
+
+    let mesh_at = u64::from_le_bytes(file[0x58..0x60].try_into().unwrap()) as usize;
+    file[mesh_at + 8..mesh_at + 10].copy_from_slice(&2i16.to_le_bytes());
+    file[mesh_at + 64 + 8..mesh_at + 64 + 10].copy_from_slice(&(-1i16).to_le_bytes());
+    // The records alone are enough while the model names no schema.
+    let start = &file[..mesh_at + 2 * 64];
+    assert_eq!(detail(start).unwrap().levels, [2, -1]);
+
+    let name_at = file.len();
+    file[0x40..0x48].copy_from_slice(&(name_at as u64).to_le_bytes());
+    file.extend(b"tree_medium\0");
+    assert!(detail(&file[..name_at]).is_err(), "the name is cut off");
+    assert!(
+        detail(&file[..name_at + 4]).is_err(),
+        "the name is cut short"
+    );
+    let named = detail(&file).unwrap();
+    assert_eq!(named.schema.as_deref(), Some("tree_medium"));
+    assert_eq!(named.levels, [2, -1]);
+
+    assert_eq!(detail(&skinned_triangle()).unwrap().levels, [0]);
+}
