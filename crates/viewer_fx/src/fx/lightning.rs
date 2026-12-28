@@ -826,16 +826,23 @@ struct LightningBatchEntry {
 }
 
 /// Pooled dynamic meshes batching lightning hops that share the same
-/// [`super::particle_sim::BillboardBatchKey`] (material + blend mode).
+/// [`super::particle_sim::BatchSlotKey`].
 #[derive(Default)]
 pub struct FxLightningBatchPool {
-    batches: std::collections::HashMap<super::particle_sim::BillboardBatchKey, LightningBatchEntry>,
+    batches: std::collections::HashMap<super::particle_sim::BatchSlotKey, LightningBatchEntry>,
 }
 
 impl FxLightningBatchPool {
-    pub(super) fn begin_frame(&mut self, entities: &bevy::ecs::entity::Entities) {
-        self.batches.retain(|_, entry| {
-            if entities.contains(entry.entity) {
+    pub(super) fn begin_frame(
+        &mut self,
+        commands: &mut Commands,
+        entities: &bevy::ecs::entity::Entities,
+    ) {
+        self.batches.retain(|key, entry| {
+            if key.is_orphaned(entities) {
+                commands.entity(entry.entity).try_despawn();
+                false
+            } else if entities.contains(entry.entity) {
                 entry.ribbon.clear();
                 true
             } else {
@@ -846,7 +853,7 @@ impl FxLightningBatchPool {
 
     pub(super) fn append(
         &mut self,
-        key: super::particle_sim::BillboardBatchKey,
+        key: super::particle_sim::BatchSlotKey,
         material: &Handle<SoftParticleMaterial>,
         src: &Ribbon,
         commands: &mut Commands,
@@ -1102,7 +1109,7 @@ pub(super) fn step_beam(
     }
     beam.vert_count = count;
     batch_pool.append(
-        beam.batch_key,
+        beam.batch_key.slot_for(entity),
         &beam.material,
         scratch,
         commands,
@@ -1743,7 +1750,7 @@ mod tests {
              mut beams: Query<(Entity, &mut FxBeam)>,
              mut batch_pool: Local<FxLightningBatchPool>,
              mut scratch: Local<Ribbon>| {
-                batch_pool.begin_frame(entities);
+                batch_pool.begin_frame(&mut commands, entities);
                 for (entity, mut beam) in &mut beams {
                     step_beam(
                         &mut commands,

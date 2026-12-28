@@ -433,7 +433,7 @@ pub fn step_fx(
     }
 
     let clock = time.elapsed_secs_f64();
-    lightning_pool.begin_frame(entities);
+    lightning_pool.begin_frame(&mut commands, entities);
     for (entity, mut beam) in &mut beams {
         if let Some((light_ent, range_m)) = super::lightning::step_beam(
             &mut commands,

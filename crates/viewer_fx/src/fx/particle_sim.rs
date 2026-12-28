@@ -1509,7 +1509,98 @@ impl BillboardBatchKey {
     }
 }
 
+/// A pooled batch's place in its pool. Additive emitters that share a look
+/// share one batch, because the order they are added in does not change the
+/// picture. Opaque ones share too, because the depth buffer orders them. Every
+/// other blend depends on the order, and a batch has only one sort distance, so
+/// each of those emitters keeps a batch of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct BatchSlotKey {
+    look: BillboardBatchKey,
+    emitter: Option<Entity>,
+}
+
+impl BillboardBatchKey {
+    pub(super) fn slot_for(self, emitter: Entity) -> BatchSlotKey {
+        let opaque = (self.source_blend, self.dest_blend) == (2, 1);
+        BatchSlotKey {
+            look: self,
+            emitter: (self.blend_mode == 0 && !opaque).then_some(emitter),
+        }
+    }
+}
+
+impl BatchSlotKey {
+    /// Whether the batch belonged to one emitter and that emitter is gone.
+    pub(super) fn is_orphaned(&self, entities: &bevy::ecs::entity::Entities) -> bool {
+        self.emitter.is_some_and(|e| !entities.contains(e))
+    }
+}
+
+/// Rounds a particle's colour to the 8-bit steps the client draws with. Values
+/// outside the range from 0 to 1 are cut off.
+fn saturate_to_bytes(col: [f32; 4]) -> [f32; 4] {
+    col.map(|c| {
+        if c >= 1.0 {
+            1.0
+        } else if c <= 0.0 {
+            0.0
+        } else {
+            ((c * 255.0 + 0.5) as u32) as f32 / 255.0
+        }
+    })
+}
+
 const INSTANCE_TEX_WIDTH: u32 = 5;
+
+/// The middle of the box around every quad in `texels`, in world metres.
+/// `None` when there are no quads.
+fn instance_centre(texels: &[[f32; 4]]) -> Option<Vec3> {
+    let mut min = Vec3::INFINITY;
+    let mut max = Vec3::NEG_INFINITY;
+    for quad in texels.chunks_exact(INSTANCE_TEX_WIDTH as usize) {
+        let xyz = |i: usize| Vec3::new(quad[i][0], quad[i][1], quad[i][2]);
+        let (right, up) = (xyz(1), xyz(2));
+        let middle = xyz(0) - right * quad[0][3] - up * quad[1][3];
+        let half = right.abs() + up.abs();
+        min = min.min(middle - half);
+        max = max.max(middle + half);
+    }
+    let centre = (min + max) * 0.5;
+    centre.is_finite().then_some(centre)
+}
+
+/// The entities that draw instanced billboards.
+type BillboardDrawer = (
+    Or<(With<FxParticleSystem>, With<FxParticleTrail>)>,
+    Without<Camera3d>,
+);
+
+/// Moves an entity that draws instanced billboards to the middle of its quads.
+/// Transparent draws are sorted by the middle of the mesh in the world. The
+/// quads come from the instance texture and the mesh itself is a single point,
+/// so the entity's place is the only thing the sort can use. The shader takes
+/// the quads' positions from the texture and ignores the entity's place.
+fn place_for_sorting(
+    commands: &mut Commands,
+    places: &mut Query<(&mut Transform, &mut GlobalTransform), BillboardDrawer>,
+    entity: Entity,
+    texels: &[[f32; 4]],
+) {
+    let Some(centre) = instance_centre(texels) else {
+        return;
+    };
+    let place = Transform::from_translation(centre);
+    // Transforms have already been propagated this frame, so both are written.
+    if let Ok((mut local, mut global)) = places.get_mut(entity) {
+        *local = place;
+        *global = GlobalTransform::from(place);
+    } else {
+        commands
+            .entity(entity)
+            .try_insert((place, GlobalTransform::from(place)));
+    }
+}
 
 fn static_billboard_mesh(quad_capacity: usize) -> Mesh {
     let verts = quad_capacity * 4;
@@ -1594,11 +1685,11 @@ struct BillboardBatchEntry {
 
 const MAX_UNBATCHED_MATERIAL_POOL: usize = 256;
 
-/// Pooled GPU-instanced billboard batches sharing the same
-/// [`BillboardBatchKey`] (material + blend mode) in a single draw call.
+/// Pooled GPU-instanced billboard batches. Emitters with the same
+/// [`BatchSlotKey`] are drawn in a single draw call.
 #[derive(Resource, Default)]
 pub struct FxBillboardBatchPool {
-    batches: std::collections::HashMap<BillboardBatchKey, BillboardBatchEntry>,
+    batches: std::collections::HashMap<BatchSlotKey, BillboardBatchEntry>,
     static_meshes: std::collections::HashMap<usize, Handle<Mesh>>,
     unbatched_materials: Vec<Handle<super::SoftParticleMaterial>>,
 }
@@ -1613,7 +1704,7 @@ impl FxBillboardBatchPool {
 
     fn entry_or_spawn(
         &mut self,
-        key: BillboardBatchKey,
+        key: BatchSlotKey,
         template_mat: &Handle<super::SoftParticleMaterial>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
@@ -1688,13 +1779,16 @@ struct TrailBatchEntry {
 /// degenerate joins.
 #[derive(Default)]
 struct FxTrailBatchPool {
-    batches: std::collections::HashMap<BillboardBatchKey, TrailBatchEntry>,
+    batches: std::collections::HashMap<BatchSlotKey, TrailBatchEntry>,
 }
 
 impl FxTrailBatchPool {
-    fn begin_frame(&mut self, entities: &bevy::ecs::entity::Entities) {
-        self.batches.retain(|_, entry| {
-            if entities.contains(entry.entity) {
+    fn begin_frame(&mut self, commands: &mut Commands, entities: &bevy::ecs::entity::Entities) {
+        self.batches.retain(|key, entry| {
+            if key.is_orphaned(entities) {
+                commands.entity(entry.entity).try_despawn();
+                false
+            } else if entities.contains(entry.entity) {
                 entry.ribbon.clear();
                 true
             } else {
@@ -1705,7 +1799,7 @@ impl FxTrailBatchPool {
 
     fn entry_or_spawn(
         &mut self,
-        key: BillboardBatchKey,
+        key: BatchSlotKey,
         material: &Handle<super::SoftParticleMaterial>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
@@ -2737,6 +2831,7 @@ pub fn step_particle_systems(
                 Without<Camera3d>,
             ),
         >,
+        Query<(&mut Transform, &mut GlobalTransform), BillboardDrawer>,
     )>,
     mut systems: Query<(
         Entity,
@@ -2780,8 +2875,11 @@ pub fn step_particle_systems(
     let dt = time.delta_secs();
     let clock = time.elapsed_secs_f64();
     if let Some(pool) = batch_pool.as_deref_mut() {
-        pool.batches.retain(|_, entry| {
-            if entities.contains(entry.entity) {
+        pool.batches.retain(|key, entry| {
+            if key.is_orphaned(entities) {
+                commands.entity(entry.entity).try_despawn();
+                false
+            } else if entities.contains(entry.entity) {
                 entry.instances.clear();
                 true
             } else {
@@ -2789,7 +2887,7 @@ pub fn step_particle_systems(
             }
         });
     }
-    trail_pool.begin_frame(entities);
+    trail_pool.begin_frame(&mut commands, entities);
     let cam_entry = cameras
         .iter()
         .find(|(_, _, main)| *main)
@@ -3059,8 +3157,13 @@ pub fn step_particle_systems(
         let draw_culled = can_cull_draw && (beyond_range || off_screen);
         if let (Some(t_key), Some(t_mat)) = (sys.trail_batch_key, sys.trail_material.as_ref()) {
             if !draw_culled && !sys.sim.trails.is_empty() {
-                let entry =
-                    trail_pool.entry_or_spawn(t_key, t_mat, &mut commands, &mut meshes, entities);
+                let entry = trail_pool.entry_or_spawn(
+                    t_key.slot_for(entity),
+                    t_mat,
+                    &mut commands,
+                    &mut meshes,
+                    entities,
+                );
                 sys.sim
                     .draw_trails_strip(clock, &mut entry.ribbon, trail_pairs_scratch);
             }
@@ -3218,8 +3321,15 @@ pub fn step_particle_systems(
             }
             sys.vert_count = inst_count * 4;
             if inst_count > 0 {
-                let entry =
-                    pool.entry_or_spawn(key, mat, &mut commands, &mut meshes, sm, imgs, entities);
+                let entry = pool.entry_or_spawn(
+                    key.slot_for(entity),
+                    mat,
+                    &mut commands,
+                    &mut meshes,
+                    sm,
+                    imgs,
+                    entities,
+                );
                 entry.instances.extend_from_slice(&instance_scratch);
             }
         } else {
@@ -3265,9 +3375,12 @@ pub fn step_particle_systems(
                     {
                         write_instance_image(&mut img, &mut sys.instance_tex_cap, instance_scratch);
                     }
+                    // Writing to the material each frame also makes the
+                    // renderer read the entity's sort point again.
                     if let Some(mut mat) = sm.get_mut(bm) {
                         mat.extension.instance_count = inst_count as u32;
                     }
+                    place_for_sorting(&mut commands, &mut node_xfs.p2(), entity, instance_scratch);
                 }
                 if !sys.was_visible {
                     if let Some(vis) = sys_vis.as_deref_mut() {
@@ -3285,7 +3398,7 @@ pub fn step_particle_systems(
     if let Some(pool) = batch_pool.as_deref_mut() {
         let mut stale_keys = Vec::new();
         let mut updates: Vec<(
-            BillboardBatchKey,
+            BatchSlotKey,
             Entity,
             usize,
             Handle<super::SoftParticleMaterial>,
@@ -3341,11 +3454,14 @@ pub fn step_particle_systems(
                     {
                         write_instance_image(&mut img, &mut entry.tex_cap, &entry.instances);
                     }
+                    // Writing to the material each frame also makes the
+                    // renderer read the entity's sort point again.
                     if let Some(sm) = soft_materials.as_deref_mut()
                         && let Some(mut mat) = sm.get_mut(&b_mat)
                     {
                         mat.extension.instance_count = inst_count as u32;
                     }
+                    place_for_sorting(&mut commands, &mut node_xfs.p2(), b_ent, &entry.instances);
                     entry.idle_frames = 0;
                     if !entry.was_visible {
                         if let Ok(mut vis) = trail_vis.get_mut(b_ent) {
