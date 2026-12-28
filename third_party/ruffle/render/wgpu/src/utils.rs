@@ -225,6 +225,26 @@ pub fn run_copy_pipeline(
     sample_count: u32,
     encoder: &mut CommandEncoder,
 ) {
+    run_copy_pipeline_with_scissor(
+        descriptors,
+        format,
+        frame_view,
+        input,
+        sample_count,
+        encoder,
+        None,
+    );
+}
+
+pub fn run_copy_pipeline_with_scissor(
+    descriptors: &Descriptors,
+    format: wgpu::TextureFormat,
+    frame_view: &wgpu::TextureView,
+    input: &wgpu::TextureView,
+    sample_count: u32,
+    encoder: &mut CommandEncoder,
+    scissor: Option<[u32; 4]>,
+) {
     let copy_bind_group = descriptors
         .device
         .create_bind_group(&wgpu::BindGroupDescriptor {
@@ -246,9 +266,13 @@ pub fn run_copy_pipeline(
 
     let pipeline = descriptors.copy_pipeline(format, sample_count);
 
-    // We overwrite the pixels in the target texture (no blending at all),
-    // so this doesn't matter.
-    let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+    // When copying only a scissored damage rect, preserve the existing pixels
+    // outside the rect with `LoadOp::Load`.
+    let load = if scissor.is_some() {
+        wgpu::LoadOp::Load
+    } else {
+        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+    };
 
     let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: create_debug_label!("Copy back to render target").as_deref(),
@@ -266,6 +290,9 @@ pub fn run_copy_pipeline(
 
     render_pass.set_pipeline(&pipeline);
     render_pass.set_bind_group(2, &copy_bind_group, &[]);
+    if let Some([x, y, w, h]) = scissor {
+        render_pass.set_scissor_rect(x, y, w, h);
+    }
 
     render_pass.draw(0..3, 0..1);
     drop(render_pass);

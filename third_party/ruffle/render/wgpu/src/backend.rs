@@ -409,6 +409,12 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         scale: f32,
     ) -> Mesh {
         let shape_id = shape.id;
+        let bounds = [
+            shape.shape_bounds.x_min.to_pixels() as f32,
+            shape.shape_bounds.y_min.to_pixels() as f32,
+            shape.shape_bounds.x_max.to_pixels() as f32,
+            shape.shape_bounds.y_max.to_pixels() as f32,
+        ];
         let lyon_mesh =
             self.shape_tessellator
                 .tessellate_shape_with_scale(shape, bitmap_source, scale);
@@ -472,6 +478,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             draws,
             vertex_buffer,
             index_buffer,
+            bounds,
         }
     }
 
@@ -697,14 +704,36 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         // The target keeps its picture between frames, so a frame that would
         // draw the same one again is left out.
         if cache_entries.is_empty()
-            && self.damage_rect.is_none()
             && self.drawn_frame.as_ref().is_some_and(|(drawn, list)| {
                 *drawn == clear && list.draws_the_same(&commands)
             })
         {
+            self.damage_rect = None;
             self.frame_was_drawn = false;
             return;
         }
+        let target_w = self.target.width();
+        let target_h = self.target.height();
+        let explicit_damage = self.damage_rect.take();
+        let effective_damage = if T::KEEPS_PICTURE {
+            match (explicit_damage, self.drawn_frame.as_ref()) {
+                (Some(rect), Some(_)) => {
+                    let Some(clamped) = clamp_damage_rect(rect, target_w, target_h) else {
+                        self.frame_was_drawn = false;
+                        return;
+                    };
+                    Some(clamped)
+                }
+                (None, Some((prev_clear, prev_commands)))
+                    if cache_entries.is_empty() && *prev_clear == clear =>
+                {
+                    compute_damage_rect(prev_commands, &commands, target_w, target_h)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.frame_was_drawn = true;
 
         let Some(frame_output) = self.target.get_next_texture() else {
@@ -808,7 +837,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.trim_offscreen_pool();
         }
 
-        self.surface.set_damage_rect(self.damage_rect.take());
+        self.surface.set_damage_rect(effective_damage);
         self.surface.draw_commands_and_copy_to(
             frame_output.view(),
             RenderTargetMode::FreshWithColor(wgpu::Color {
@@ -1589,4 +1618,221 @@ mod offscreen_pool_tests {
         assert!(whole.iter().any(|&b| b != 0 && b != 255));
         assert!(whole == trimmed, "trimming changed the picture");
     }
+
+    #[test]
+    fn damage_rect_clamps_and_computes_diff() {
+        assert_eq!(clamp_damage_rect([10, 20, 500, 500], 100, 100), Some([10, 20, 90, 80]));
+        assert_eq!(clamp_damage_rect([200, 20, 50, 50], 100, 100), None);
+        assert_eq!(clamp_damage_rect([10, 20, 0, 50], 100, 100), None);
+
+        let mut prev = CommandList::new();
+        prev.draw_rect(
+            Color::RED,
+            Matrix::create_box(
+                10.0,
+                10.0,
+                0.0,
+                Twips::from_pixels(20.0),
+                Twips::from_pixels(30.0),
+            ),
+        );
+        prev.draw_rect(
+            Color::BLUE,
+            Matrix::create_box(
+                10.0,
+                10.0,
+                0.0,
+                Twips::from_pixels(400.0),
+                Twips::from_pixels(400.0),
+            ),
+        );
+
+        let mut curr = CommandList::new();
+        curr.draw_rect(
+            Color::RED,
+            Matrix::create_box(
+                10.0,
+                10.0,
+                0.0,
+                Twips::from_pixels(20.0),
+                Twips::from_pixels(30.0),
+            ),
+        );
+        curr.draw_rect(
+            Color::GREEN,
+            Matrix::create_box(
+                10.0,
+                10.0,
+                0.0,
+                Twips::from_pixels(400.0),
+                Twips::from_pixels(400.0),
+            ),
+        );
+
+        let rect = compute_damage_rect(&prev, &curr, 1920, 1080).expect("should compute damage rect");
+        assert!(rect[0] >= 390 && rect[0] <= 400);
+        assert!(rect[1] >= 390 && rect[1] <= 400);
+        assert!(rect[2] < 100 && rect[3] < 100);
+    }
+}
+
+fn clamp_damage_rect(rect: [u32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
+    let [x, y, w, h] = rect;
+    if x >= width || y >= height {
+        return None;
+    }
+    let w = w.min(width - x);
+    let h = h.min(height - y);
+    (w > 0 && h > 0).then_some([x, y, w, h])
+}
+
+fn compute_damage_rect(
+    prev: &CommandList,
+    curr: &CommandList,
+    width: u32,
+    height: u32,
+) -> Option<[u32; 4]> {
+    use ruffle_render::commands::Command;
+
+    let a = &prev.commands;
+    let b = &curr.commands;
+    let min_len = a.len().min(b.len());
+
+    let mut mask_depth: i32 = 0;
+    let mut prefix = 0;
+    while prefix < min_len && a[prefix].draws_the_same(&b[prefix]) {
+        match &a[prefix] {
+            Command::PushMask => mask_depth += 1,
+            Command::PopMask => mask_depth = (mask_depth - 1).max(0),
+            _ => {}
+        }
+        prefix += 1;
+    }
+    if mask_depth > 0 {
+        return None;
+    }
+
+    let mut suffix = 0;
+    while suffix < (min_len - prefix)
+        && a[a.len() - 1 - suffix].draws_the_same(&b[b.len() - 1 - suffix])
+    {
+        suffix += 1;
+    }
+
+    let mut union: Option<[f32; 4]> = None;
+    for cmd in a[prefix..a.len() - suffix]
+        .iter()
+        .chain(b[prefix..b.len() - suffix].iter())
+    {
+        if !accumulate_command_bounds(cmd, 4.0, &mut union) {
+            return None;
+        }
+    }
+
+    let [x_min, y_min, x_max, y_max] = union?;
+    let x0 = (x_min.floor().max(0.0) as u32).min(width);
+    let y0 = (y_min.floor().max(0.0) as u32).min(height);
+    let x1 = (x_max.ceil().max(0.0) as u32).min(width);
+    let y1 = (y_max.ceil().max(0.0) as u32).min(height);
+    let w = x1.saturating_sub(x0);
+    let h = y1.saturating_sub(y0);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    // Fall back to a full-stage redraw when most of the viewport is dirty.
+    let dirty_area = u64::from(w) * u64::from(h);
+    let total_area = u64::from(width) * u64::from(height);
+    if total_area > 0 && dirty_area * 4 >= total_area * 3 {
+        return None;
+    }
+    Some([x0, y0, w, h])
+}
+
+fn accumulate_command_bounds(
+    cmd: &ruffle_render::commands::Command,
+    pad: f32,
+    out: &mut Option<[f32; 4]>,
+) -> bool {
+    use ruffle_render::commands::Command;
+
+    match cmd {
+        Command::RenderShape { shape, transform } => {
+            let mesh = crate::mesh::as_mesh(shape);
+            merge_transformed_rect(transform.matrix, mesh.bounds, pad, out);
+            true
+        }
+        Command::RenderBitmap {
+            transform, region, ..
+        } => {
+            let rect = [0.0, 0.0, region.width() as f32, region.height() as f32];
+            merge_transformed_rect(transform.matrix, rect, pad, out);
+            true
+        }
+        Command::DrawRect { matrix, .. }
+        | Command::DrawLine { matrix, .. }
+        | Command::DrawLineRect { matrix, .. } => {
+            merge_transformed_rect(*matrix, [0.0, 0.0, 1.0, 1.0], pad, out);
+            true
+        }
+        Command::Blend(sub, _) => {
+            // Filters and blend layers can expand past geometry edges (glow/drop-shadow).
+            let inner_pad = pad.max(24.0);
+            sub.commands
+                .iter()
+                .all(|c| accumulate_command_bounds(c, inner_pad, out))
+        }
+        Command::RenderAlphaMask {
+            maskee_commands,
+            mask_commands,
+        } => {
+            let inner_pad = pad.max(24.0);
+            maskee_commands
+                .commands
+                .iter()
+                .chain(mask_commands.commands.iter())
+                .all(|c| accumulate_command_bounds(c, inner_pad, out))
+        }
+        Command::RenderStage3D { .. }
+        | Command::PushMask
+        | Command::ActivateMask
+        | Command::DeactivateMask
+        | Command::PopMask => false,
+    }
+}
+
+fn merge_transformed_rect(
+    matrix: ruffle_render::matrix::Matrix,
+    rect: [f32; 4],
+    pad: f32,
+    out: &mut Option<[f32; 4]>,
+) {
+    let [x0, y0, x1, y1] = rect;
+    let tx = matrix.tx.to_pixels() as f32;
+    let ty = matrix.ty.to_pixels() as f32;
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (cx, cy) in corners {
+        let px = matrix.a * cx + matrix.c * cy + tx;
+        let py = matrix.b * cx + matrix.d * cy + ty;
+        min_x = min_x.min(px);
+        min_y = min_y.min(py);
+        max_x = max_x.max(px);
+        max_y = max_y.max(py);
+    }
+    if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+        return;
+    }
+    let next = [min_x - pad, min_y - pad, max_x + pad, max_y + pad];
+    *out = Some(match *out {
+        Some([ox0, oy0, ox1, oy1]) => [
+            ox0.min(next[0]),
+            oy0.min(next[1]),
+            ox1.max(next[2]),
+            oy1.max(next[3]),
+        ],
+        None => next,
+    });
 }

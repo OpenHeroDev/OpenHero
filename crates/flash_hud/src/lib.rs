@@ -899,6 +899,11 @@ pub struct FlashHud {
     quality_overridden: bool,
     /// Lowers the quality while the picture keeps changing (RP-01).
     motion: MotionQuality,
+    /// Optional physical-pixel damage rect `[x, y, w, h]` for the next render.
+    pending_damage_rect: Option<[u32; 4]>,
+    /// Forces a full-stage redraw (`set_damage_rect(None)`) after resize,
+    /// quality changes, or explicit `request_render`.
+    force_full_redraw: bool,
     /// Tells `motion` whether that is needed; `None` when the GPU cannot.
     gpu_clock: Option<gpu_clock::GpuClock>,
     /// Whether `_root.openheroMenuHost` has preloaded `openhero_widget_manifest.swf`.
@@ -1310,11 +1315,23 @@ impl FlashHud {
             poison_error: None,
             quality_overridden,
             motion: MotionQuality::default(),
+            pending_damage_rect: None,
+            force_full_redraw: true,
             gpu_clock,
             custom_menu_host_preloaded: false,
             custom_menu_rects: HashMap::new(),
         })
     }
+}
+
+fn clamp_damage_rect(rect: [u32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
+    let [x, y, w, h] = rect;
+    if x >= width || y >= height {
+        return None;
+    }
+    let w = w.min(width - x);
+    let h = h.min(height - y);
+    (w > 0 && h > 0).then_some([x, y, w, h])
 }
 
 fn hud_renderer(player: &mut Player) -> Option<&mut WgpuRenderBackend<TextureTarget>> {
@@ -2880,6 +2897,8 @@ impl FlashHud {
         self.width = width;
         self.height = height;
         self.scale_factor = scale_factor;
+        self.force_full_redraw = true;
+        self.pending_damage_rect = None;
         self.bridge.borrow_mut().set_viewport_size(width, height);
         self.start_panel_fixup();
         if let Ok(mut player) = self.player.lock() {
@@ -2932,6 +2951,24 @@ impl FlashHud {
         Some((w, h, texture, view))
     }
 
+    /// Set an optional physical-pixel damage rect `[x, y, w, h]` for the next
+    /// render, clamped to the current stage pixel bounds.
+    pub fn set_damage_rect(&mut self, rect: Option<[u32; 4]>) {
+        self.pending_damage_rect = rect.and_then(|r| clamp_damage_rect(r, self.width, self.height));
+    }
+
+    fn next_damage_rect(&mut self) -> Option<[u32; 4]> {
+        if self.force_full_redraw {
+            self.force_full_redraw = false;
+            self.pending_damage_rect = None;
+            None
+        } else {
+            self.pending_damage_rect
+                .take()
+                .and_then(|r| clamp_damage_rect(r, self.width, self.height))
+        }
+    }
+
     /// As [`Self::render_to_gpu`], with a lease: the texture is not drawn
     /// over while the lease is held.
     pub fn render_to_gpu_leased(
@@ -2939,8 +2976,10 @@ impl FlashHud {
     ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView, Arc<()>)> {
         self.gpu_blitter.as_ref()?;
         let timed = self.wants_timing();
+        let rect = self.next_damage_rect();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         start_clock(&mut self.gpu_clock, &mut player, timed);
+        player.set_damage_rect(rect);
         if !player.needs_render() || !player.render() {
             return None;
         }
@@ -2966,9 +3005,11 @@ impl FlashHud {
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
         let timed = self.wants_timing();
+        let rect = self.next_damage_rect();
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         start_clock(&mut self.gpu_clock, &mut player, timed);
+        player.set_damage_rect(rect);
         let size = draw_into_target(&mut player, blitter, target, false)?;
         drop(player);
         blitter.release_outputs();
@@ -2982,8 +3023,10 @@ impl FlashHud {
     pub fn render_to_gpu_into(&mut self, target: &wgpu::TextureView) -> Option<(u32, u32)> {
         self.gpu_blitter.as_ref()?;
         let timed = self.wants_timing();
+        let rect = self.next_damage_rect();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
         start_clock(&mut self.gpu_clock, &mut player, timed);
+        player.set_damage_rect(rect);
         if !player.needs_render() || !player.render() {
             return None;
         }
@@ -3003,7 +3046,9 @@ impl FlashHud {
     /// Draw the HUD and read it back into `out`, returning `(width, height)`.
     /// Returns `None` when Ruffle's stage has not changed since the last draw.
     pub fn render_into(&mut self, out: &mut Vec<u8>, premultiplied: bool) -> Option<(u32, u32)> {
+        let rect = self.next_damage_rect();
         let mut player = lock_player_slot(&self.player, &mut self.poison_error)?;
+        player.set_damage_rect(rect);
         if !player.needs_render() || !player.render() {
             return None;
         }
@@ -3019,6 +3064,8 @@ impl FlashHud {
     /// Draws the next frame even if nothing on the stage changed: the host
     /// lost the picture it had.
     pub fn request_render(&mut self) {
+        self.force_full_redraw = true;
+        self.pending_damage_rect = None;
         if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
             player.request_render();
         }
@@ -3059,6 +3106,8 @@ impl FlashHud {
     }
 
     fn set_quality(&mut self, quality: ruffle_render::quality::StageQuality) {
+        self.force_full_redraw = true;
+        self.pending_damage_rect = None;
         if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
             player.set_quality(quality);
         }

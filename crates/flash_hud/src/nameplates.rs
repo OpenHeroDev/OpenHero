@@ -203,6 +203,7 @@ pub struct NameplateMovie {
     scratch_changed: Vec<(usize, f64, f64, f64, i32, bool, u8)>,
     loaded_signaled: bool,
     dirty: bool,
+    force_full_redraw: bool,
 }
 
 impl NameplateMovie {
@@ -298,6 +299,7 @@ impl NameplateMovie {
             scratch_changed: Vec::new(),
             loaded_signaled,
             dirty: true,
+            force_full_redraw: true,
         })
     }
 
@@ -565,6 +567,7 @@ impl NameplateMovie {
         self.icons_hidden.clear();
         self.cached.clear();
         self.dirty = true;
+        self.force_full_redraw = true;
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -576,6 +579,7 @@ impl NameplateMovie {
         // The host cleared its image for the new size, so it needs a picture
         // even when the size turns out to be the old one.
         self.dirty = true;
+        self.force_full_redraw = true;
         if let Ok(mut player) = self.host.player.lock() {
             player.request_render();
         }
@@ -599,6 +603,12 @@ impl NameplateMovie {
     // stepped but its picture stayed the same.
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
         let dirty = std::mem::take(&mut self.dirty);
+        if self.force_full_redraw || dirty {
+            self.force_full_redraw = false;
+            if let Ok(mut player) = self.host.player.lock() {
+                player.set_damage_rect(None);
+            }
+        }
         self.host.render_to_gpu_with_force(dirty)
     }
 
@@ -607,6 +617,12 @@ impl NameplateMovie {
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
         let dirty = std::mem::take(&mut self.dirty);
+        if self.force_full_redraw || dirty {
+            self.force_full_redraw = false;
+            if let Ok(mut player) = self.host.player.lock() {
+                player.set_damage_rect(None);
+            }
+        }
         self.host
             .render_to_gpu_into_target_with_force(target, dirty)
     }
@@ -614,6 +630,10 @@ impl NameplateMovie {
     pub fn render_to_gpu_into(&mut self, target_view: &wgpu::TextureView) -> Option<(u32, u32)> {
         let blitter = self.host.gpu_blitter.as_mut()?;
         let mut player = self.host.player.lock().ok()?;
+        if self.force_full_redraw || self.dirty {
+            self.force_full_redraw = false;
+            player.set_damage_rect(None);
+        }
         if !player.needs_render() || !player.render() {
             return None;
         }
@@ -631,6 +651,12 @@ impl NameplateMovie {
 
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
         let dirty = std::mem::take(&mut self.dirty);
+        if self.force_full_redraw || dirty {
+            self.force_full_redraw = false;
+            if let Ok(mut player) = self.host.player.lock() {
+                player.set_damage_rect(None);
+            }
+        }
         self.host.render_into_with_force(out, dirty)
     }
 }

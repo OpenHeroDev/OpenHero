@@ -257,7 +257,7 @@ impl Command {
     /// shapes are compared by handle, not by content. Stage3D draws into its
     /// texture without the 2D renderer seeing it, so it never counts as the
     /// same.
-    fn draws_the_same(&self, other: &Self) -> bool {
+    pub fn draws_the_same(&self, other: &Self) -> bool {
         use Command::*;
         match (self, other) {
             (

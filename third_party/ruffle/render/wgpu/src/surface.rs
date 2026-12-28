@@ -13,7 +13,6 @@ use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
 pub use crate::surface::commands::LayerRef;
 use crate::surface::commands::execute_blends;
-use crate::utils::run_copy_pipeline;
 use crate::utils::supported_sample_count;
 use crate::{Descriptors, Pipelines};
 use chunk::{Chunk, CommandRenderer};
@@ -105,13 +104,22 @@ impl Surface {
             texture_pool,
         );
 
-        run_copy_pipeline(
+        let scissor = self.damage_rect.and_then(|[x, y, w, h]| {
+            let x = x.min(self.size.width);
+            let y = y.min(self.size.height);
+            let w = w.min(self.size.width.saturating_sub(x));
+            let h = h.min(self.size.height.saturating_sub(y));
+            (w > 0 && h > 0).then_some([x, y, w, h])
+        });
+
+        crate::utils::run_copy_pipeline_with_scissor(
             descriptors,
             self.format,
             frame_view,
             target.color_view(),
             1,
             draw_encoder,
+            scissor,
         );
     }
 

@@ -19,6 +19,8 @@ pub struct Mesh {
     pub draws: Vec<Draw>,
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
+    /// Bounding box `[x_min, y_min, x_max, y_max]` in local pixels.
+    pub bounds: [f32; 4],
 }
 
 impl ShapeHandleImpl for Mesh {}
