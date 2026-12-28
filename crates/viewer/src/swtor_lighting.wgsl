@@ -62,24 +62,16 @@ const VOGEL_4: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
 
 fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let clamped = max(c, vec3<f32>(0.0));
-#ifdef MINSPEC
-    return sqrt(clamped);
-#else
     let lo = clamped * 12.92;
     let hi = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(hi, lo, clamped <= vec3<f32>(0.0031308));
-#endif
 }
 
 fn swtor_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let clamped = max(c, vec3<f32>(0.0));
-#ifdef MINSPEC
-    return clamped * clamped;
-#else
     let lo = clamped / 12.92;
     let hi = pow((clamped + 0.055) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, clamped <= vec3<f32>(0.04045));
-#endif
 }
 
 /// Recovers SWTOR gloss color (`rgb`) and gloss exponent channel (`a` in 0..1)

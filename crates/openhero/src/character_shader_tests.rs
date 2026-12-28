@@ -865,3 +865,152 @@ fn character_envmap_reflections_stay_in_gamma_range_and_opt_in() {
         bevy::prelude::Vec4::ZERO
     );
 }
+
+/// The lines of `src` that are compiled when `MINSPEC` is or is not defined.
+/// Every other condition counts as true, in both of its branches.
+fn lines_in_tier(src: &str, minspec: bool) -> String {
+    // One entry for each open condition: whether it tests `MINSPEC`, and
+    // whether its current branch is compiled.
+    let mut open: Vec<(bool, bool)> = Vec::new();
+    let mut out = String::new();
+    for line in src.lines() {
+        let word = line.trim();
+        if word.starts_with("#ifdef") || word.starts_with("#ifndef") || word.starts_with("#if ") {
+            let tests_tier = word.split_whitespace().nth(1) == Some("MINSPEC");
+            let taken = !tests_tier || word.starts_with("#ifdef") == minspec;
+            open.push((tests_tier, taken));
+        } else if word.starts_with("#else") {
+            if let Some((true, taken)) = open.last_mut() {
+                *taken = !*taken;
+            }
+        } else if word.starts_with("#endif") {
+            open.pop();
+        } else if open.iter().all(|(_, taken)| *taken) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(open.is_empty(), "unbalanced conditions");
+    out
+}
+
+#[test]
+fn the_reduced_character_shaders_drop_only_what_the_game_drops() {
+    // For each shader: the terms the reduced tier leaves out, and the terms
+    // both tiers keep.
+    let cases: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "skin",
+            include_str!("../../viewer/src/skin.wgsl"),
+            &[
+                "wrinkle_mult1)",
+                "scatter_r",
+                "wrap_ramp",
+                "(geom_s - 0.27)",
+            ],
+            &["rim_factor", "sky_power", "age_xy"],
+        ),
+        (
+            "hair",
+            include_str!("../../viewer/src/hair.wgsl"),
+            &["hair_tint_env", "dir_soft"],
+            &["rim_factor", "sky_power", "dir_lut"],
+        ),
+        (
+            "eye",
+            include_str!("../../viewer/src/eye.wgsl"),
+            &["R_cornea", "iris_mask * 2.5"],
+            &["R_iris"],
+        ),
+        (
+            "creature",
+            include_str!("../../viewer/src/creature.wgsl"),
+            &["dot(-V, L)", "rim_hair", "wrap_skin", "dir_soft"],
+            &["rim_body_f", "sky_power", "flush_velvet"],
+        ),
+        (
+            "atlas_char",
+            include_str!("../../viewer/src/atlas_char.wgsl"),
+            &["pos_mask", "sc_gb", "wrap_col", "r_cornea", "dir_soft"],
+            &["rim_factor", "sky_power", "sheen_mod"],
+        ),
+        (
+            "swtor_char_lighting",
+            include_str!("../../viewer/src/swtor_char_lighting.wgsl"),
+            &[
+                "cloud_rgba",
+                "screen_space_ambient_occlusion_texture",
+                "spec_lum",
+            ],
+            &["1.055 * pow(clamped"],
+        ),
+    ];
+    for (name, src, dropped, kept) in cases {
+        let full = lines_in_tier(src, false);
+        let reduced = lines_in_tier(src, true);
+        for term in *dropped {
+            assert!(full.contains(term), "{name}: the full tier needs {term}");
+            assert!(
+                !reduced.contains(term),
+                "{name}: the reduced tier has {term}"
+            );
+        }
+        for term in *kept {
+            assert!(full.contains(term), "{name}: the full tier needs {term}");
+            assert!(
+                reduced.contains(term),
+                "{name}: the reduced tier needs {term}"
+            );
+        }
+    }
+    for (name, src) in [
+        ("skin", include_str!("../../viewer/src/skin.rs")),
+        ("hair", include_str!("../../viewer/src/hair.rs")),
+        ("eye", include_str!("../../viewer/src/eye.rs")),
+        ("creature", include_str!("../../viewer/src/creature.rs")),
+        ("garment", include_str!("../../viewer/src/garment.rs")),
+        (
+            "garment_scrolling",
+            include_str!("../../viewer/src/garment_scrolling.rs"),
+        ),
+        ("atlas_char", include_str!("../../viewer/src/atlas_char.rs")),
+    ] {
+        assert!(
+            src.contains("key.bind_group_data.minspec"),
+            "{name} must select the reduced shader tier"
+        );
+    }
+}
+
+#[test]
+fn gpu_recolour_limits_the_colour_and_not_the_lightness() {
+    for (name, src, function) in [
+        (
+            "garment",
+            include_str!("../../viewer/src/garment.wgsl"),
+            "garment",
+        ),
+        (
+            "garment_scrolling",
+            include_str!("../../viewer/src/garment_scrolling.wgsl"),
+            "gs",
+        ),
+        ("hair", include_str!("../../viewer/src/hair.wgsl"), "hair"),
+        ("skin", include_str!("../../viewer/src/skin.wgsl"), "skin"),
+    ] {
+        let body = |which: &str| {
+            src.split(&format!("fn {function}_{which}("))
+                .nth(1)
+                .and_then(|rest| rest.split("\n}").next())
+                .unwrap_or_else(|| panic!("{name} has no {which}"))
+        };
+        assert!(
+            !body("hue_pixel").contains("let l = clamp("),
+            "{name} must leave the lightness unlimited, as the CPU path does"
+        );
+        assert!(
+            body("recolour_diffuse").contains("return clamp(mix"),
+            "{name} must limit the recoloured diffuse to 0..1"
+        );
+    }
+}

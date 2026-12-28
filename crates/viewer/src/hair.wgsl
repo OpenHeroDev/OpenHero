@@ -406,7 +406,15 @@ fn fragment(
         let env_mask = clamp(pbr_input.material.base_color.a, 0.0, 1.0);
         let env_sample = swtor_sample_envmap_reflection(N, V, gloss, env_mask, hair_ext.reflection_params);
         let env_diffuse = diffuse_srgb * env_sample.w;
+#ifdef MINSPEC
+        // The reduced shader does not tint the highlights by the hair colour.
+        let spec_tint = vec3<f32>(1.0);
+        let rim_tint = vec3<f32>(1.0);
+#else
         let hair_tint_env = normalize(env_diffuse + vec3<f32>(0.05));
+        let spec_tint = hair_tint_env;
+        let rim_tint = vec3<f32>(0.75) + hair_tint_env * 0.5;
+#endif
 
         // `HairC` anisotropic highlight from `directionMap` at `(sat(NdotL), dot(N, V))`.
         let has_dir_map = (hair_ext.has_direction_map & 1u) != 0u;
@@ -418,17 +426,21 @@ fn fragment(
                 vec2<f32>(clamp(ndotl, 0.0, 1.0), clamp(ndotv, 0.0, 1.0)),
                 0.0,
             ).rgb;
+#ifdef MINSPEC
+            aniso_spec = dir_lut * gloss.rgb;
+#else
             let dir_hi = clamp((clamp(dir_lut * dir_lut - vec3<f32>(0.025), vec3<f32>(0.0), vec3<f32>(1.0))) * 2.0, vec3<f32>(0.0), vec3<f32>(1.0));
             let dir_soft = clamp((hair_tint_env + gloss.rgb) * dir_lut * 0.3333, vec3<f32>(0.0), vec3<f32>(1.0));
             aniso_spec = dir_hi * gloss.rgb + dir_soft;
+#endif
         }
 
-        // Standard Phong specular (`gloss.a * 64 + 1`) tinted by `hair_tint_env`, modulated by SSAO.
+        // Standard Phong specular (`gloss.a * 64 + 1`) tinted by `spec_tint`, modulated by SSAO.
         let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0) * ao;
         let R = reflect(-L, N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_term = pow(rdotv, gloss.a * 64.0 + 1.0);
-        let phong_spec = (spec_shadow * gloss.rgb * hair_tint_env) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
+        let phong_spec = (spec_shadow * gloss.rgb * spec_tint) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
         spec_bloom = swtor_spec_bloom(eff_light, gloss.rgb, shadow_term, spec_term, swtor_lighting.bloom_params.zw);
 
         let aniso_weight = select(0.0, palette_mask_b, has_dir_map);
@@ -443,7 +455,7 @@ fn fragment(
 
         // `HairC#firstPass` rim light: `0.2 + 0.2 * clamp(dot(gloss.rgb * gloss.a, 1), 0, 0.35)`,
         // Fresnel curve `(1 - NdotV - 0.1) / 0.775`, `N.y + 1.0`, and `ao * ao` before `rim_back`.
-        let rim_color = eff_light * (vec3<f32>(0.75) + hair_tint_env * 0.5) * rim_scale;
+        let rim_color = eff_light * rim_tint * rim_scale;
         let gloss_sum = clamp(dot(gloss.rgb * gloss.a, vec3<f32>(1.0)), 0.0, 0.35);
         let rim_up = clamp(N.y + 1.0, 0.0, 1.0);
         let rim_fresnel = clamp((clamp(1.0 - ndotv, 0.0, 1.0) - 0.1) * 1.2903226, 0.0, 1.0);

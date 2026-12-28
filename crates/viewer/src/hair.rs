@@ -46,6 +46,8 @@ pub struct HairMaterialUniform {
 pub struct HairMaterialKey {
     pub dissolve_active: bool,
     pub use_palette: bool,
+    /// The reduced shader tier ([`crate::uber::is_minspec_shader_tier`]).
+    pub minspec: bool,
 }
 
 impl From<&HairMaterialExt> for HairMaterialKey {
@@ -53,6 +55,7 @@ impl From<&HairMaterialExt> for HairMaterialKey {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
             use_palette: ext.palette_flags != 0,
+            minspec: crate::uber::is_minspec_shader_tier(),
         }
     }
 }
@@ -145,6 +148,9 @@ impl MaterialExtension for HairMaterialExt {
             }
             if key.bind_group_data.use_palette {
                 fragment.shader_defs.push("USE_PALETTE".into());
+            }
+            if key.bind_group_data.minspec {
+                fragment.shader_defs.push("MINSPEC".into());
             }
         }
         Ok(())

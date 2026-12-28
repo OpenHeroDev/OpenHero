@@ -369,7 +369,8 @@ fn swtor_quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 
 /// Evaluates world-XZ scrolling cloud-shadow attenuation (`cloud_tex` blended
 /// by squared normalized weights from `cloud_mask_tex`). Returns `1.0` when
-/// scrolling cloud shadows are disabled for the room.
+/// scrolling cloud shadows are disabled for the room, and in the `MINSPEC`
+/// tier, whose shaders do not sample them.
 fn swtor_sample_cloud_shadow(
     lighting: SwtorLightingUniform,
     world_pos: vec3<f32>,
@@ -377,6 +378,9 @@ fn swtor_sample_cloud_shadow(
     cloud_samp: SwtorSampler,
     cloud_mask_tex: SwtorTexture,
 ) -> f32 {
+#ifdef MINSPEC
+    return 1.0;
+#else
     if lighting.cloud_flags.x < 0.5 || swtor_preview_view() {
         return 1.0;
     }
@@ -388,11 +392,16 @@ fn swtor_sample_cloud_shadow(
     mask_w = mask_w / max(dot(mask_w, vec4<f32>(1.0)), 1e-5);
     let blended = dot(cloud_rgba, mask_w);
     return clamp(lighting.cloud_params.z * blended + lighting.cloud_params.w, 0.0, 1.0);
+#endif
 }
 
 /// Samples Bevy's GPU screen-space ambient occlusion texture at `frag_coord_xy`,
-/// returning `1.0` when SSAO is inactive.
+/// returning `1.0` when SSAO is inactive. The `MINSPEC` tier has no
+/// ambient-occlusion variant, so it returns `1.0` as well.
 fn swtor_sample_ssao(frag_coord_xy: vec2<f32>) -> f32 {
+#ifdef MINSPEC
+    return 1.0;
+#else
 #ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
     return clamp(
         textureLoad(view_bindings::screen_space_ambient_occlusion_texture, vec2<i32>(frag_coord_xy), 0i).r,
@@ -401,6 +410,7 @@ fn swtor_sample_ssao(frag_coord_xy: vec2<f32>) -> f32 {
     );
 #else
     return 1.0;
+#endif
 #endif
 }
 
@@ -491,24 +501,16 @@ fn swtor_blend_envmap(env_refl: vec3<f32>, eff_light: vec3<f32>, shadow: f32) ->
 
 fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let clamped = max(c, vec3<f32>(0.0));
-#ifdef MINSPEC
-    return sqrt(clamped);
-#else
     let lo = clamped * 12.92;
     let hi = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(hi, lo, clamped <= vec3<f32>(0.0031308));
-#endif
 }
 
 fn swtor_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let clamped = max(c, vec3<f32>(0.0));
-#ifdef MINSPEC
-    return clamped * clamped;
-#else
     let lo = clamped / 12.92;
     let hi = pow((clamped + 0.055) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, clamped <= vec3<f32>(0.04045));
-#endif
 }
 
 /// Recovers SWTOR gloss color (`rgb`) and gloss exponent channel (`a` in 0..1)
@@ -2040,6 +2042,7 @@ fn swtor_eval_eye_local_light_one(
 
 /// Computes SWTOR's per-material specular bloom contribution:
 /// `max(0.0, dot(vec3(0.333333), eff_light * gloss_rgb) * (shadow * spec_term - bloomParams1.z) * bloomParams1.w)`.
+/// The `MINSPEC` tier writes no specular bloom.
 fn swtor_spec_bloom(
     eff_light: vec3<f32>,
     gloss_rgb: vec3<f32>,
@@ -2047,8 +2050,12 @@ fn swtor_spec_bloom(
     spec_term: f32,
     bloom_params_zw: vec2<f32>,
 ) -> f32 {
+#ifdef MINSPEC
+    return 0.0;
+#else
     let spec_lum = dot(vec3<f32>(0.333333, 0.333333, 0.333333), eff_light * gloss_rgb);
     return max(0.0, spec_lum * (shadow * spec_term - bloom_params_zw.x) * bloom_params_zw.y);
+#endif
 }
 
 /// Computes SWTOR's per-material render-target alpha bloom mask (`oC0.w`):

@@ -334,9 +334,15 @@ fn fragment(
 
     // Iris inner highlight (`pow(9.0)` via `reflect(-N_fwd, N_inv) * gloss.rgb`).
     let R_iris = reflect(-N_fwd, N_inv);
-    let iris_spec = diffuse_srgb * (gloss_rgb * ao) * 1.2 * (iris_mask * 2.5 + 0.5)
-        * pow(clamp(dot(R_iris, V), 0.0, 1.0), 9.0)
-        * clamp(ndotl_fwd * 6.0, 0.0, 1.0);
+    let iris_base = diffuse_srgb * (gloss_rgb * ao) * 1.2
+        * pow(clamp(dot(R_iris, V), 0.0, 1.0), 9.0);
+#ifdef MINSPEC
+    // The reduced shader does not shape the highlight by the iris or by the
+    // light's side, and it has no corneal glint.
+    let iris_spec = iris_base;
+    let cornea_glint = 0.0;
+#else
+    let iris_spec = iris_base * (iris_mask * 2.5 + 0.5) * clamp(ndotl_fwd * 6.0, 0.0, 1.0);
 
     // Corneal wet glint (`pow(25.0)` with `0.0` sclera floor).
     let L_cornea = normalize(V * 0.6 + L * vec3<f32>(0.4, 0.2, 0.4));
@@ -346,6 +352,7 @@ fn fragment(
         * (iris_mask * 1.1)
         * cornea_gate
         * ao;
+#endif
 
     // `Eye#firstPass#envmap` adds the clamped environment reflection directly.
     var lit_srgb = env_diffuse * diff_light

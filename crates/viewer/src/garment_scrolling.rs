@@ -52,6 +52,8 @@ pub struct GarmentScrollingUniform {
 pub struct GarmentScrollingMaterialKey {
     pub dissolve_active: bool,
     pub use_palette: bool,
+    /// The reduced shader tier ([`crate::uber::is_minspec_shader_tier`]).
+    pub minspec: bool,
 }
 
 impl From<&GarmentScrollingMaterialExt> for GarmentScrollingMaterialKey {
@@ -59,6 +61,7 @@ impl From<&GarmentScrollingMaterialExt> for GarmentScrollingMaterialKey {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
             use_palette: ext.palette_flags != 0,
+            minspec: crate::uber::is_minspec_shader_tier(),
         }
     }
 }
@@ -158,6 +161,9 @@ impl MaterialExtension for GarmentScrollingMaterialExt {
             }
             if key.bind_group_data.use_palette {
                 fragment.shader_defs.push("USE_PALETTE".into());
+            }
+            if key.bind_group_data.minspec {
+                fragment.shader_defs.push("MINSPEC".into());
             }
         }
         Ok(())

@@ -314,6 +314,8 @@ fn fragment(
         var nx = rot_sample.a * 2.0 - 1.0;
         var ny = rot_sample.g * 2.0 - 1.0;
         let nz = sqrt(max(1.0 - nx * nx - ny * ny, 0.0));
+#ifndef MINSPEC
+        // The reduced shader draws no animated wrinkles.
         if has_wrinkles && mask_sample.g > 0.0 {
 #ifdef VERTEX_UVS_B
             let w_uv = in.uv_b;
@@ -332,6 +334,7 @@ fn fragment(
             nx = nx + w_xy.x;
             ny = ny + w_xy.y;
         }
+#endif
         N = normalize(tbn * normalize(vec3<f32>(nx, -ny, nz)));
     }
 #else
@@ -486,15 +489,23 @@ fn fragment(
             let env_sample = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 #endif
             let r_iris = reflect(-N, N_eye_inv);
-            let iris_spec = pow(clamp(dot(r_iris, V), 0.0, 1.0), 9.0)
-                * diffuse_srgb * (gloss.rgb * ao) * 1.2 * (eye_iris_mask * 2.5 + 0.5)
-                * clamp(ndotl_eye * 6.0, 0.0, 1.0);
+#ifdef MINSPEC
+            // The reduced shader does not shape the highlight by the iris, and
+            // it has no corneal glint.
+            let iris_gain = 1.0;
+            let cornea_spec = vec3<f32>(0.0);
+#else
+            let iris_gain = eye_iris_mask * 2.5 + 0.5;
             let l_cornea = normalize(V * 0.6 + L * vec3<f32>(0.4, 0.2, 0.4));
             let r_cornea = reflect(-l_cornea, N);
             let cornea_spec = vec3<f32>(pow(clamp(dot(r_cornea, V), 0.0, 1.0), 25.0)
                 * (eye_iris_mask * 1.25)
                 * clamp(ndotl_fwd_w * 6.0, 0.0, 1.0)
                 * ao);
+#endif
+            let iris_spec = pow(clamp(dot(r_iris, V), 0.0, 1.0), 9.0)
+                * diffuse_srgb * (gloss.rgb * ao) * 1.2 * iris_gain
+                * clamp(ndotl_eye * 6.0, 0.0, 1.0);
             lit_srgb = (diffuse_srgb * env_sample.w) * diff_light
                 + spec_light * (iris_spec + cornea_spec)
                 + env_sample.rgb;
@@ -518,6 +529,8 @@ fn fragment(
             let light_boost = shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + 0.925;
             var base_ramp = ramp_col * light_boost;
 
+            // The reduced shader takes the one ramp tap above for skin too.
+#ifndef MINSPEC
 #ifdef HQ_CHAR
             // `HighQualityCharacter` 3-tap RGB subsurface scatter on skin regions.
             if skin_w > 0.01 {
@@ -546,6 +559,7 @@ fn fragment(
                     * (swtor_char_ao_brightness(wrap_u, ao, 0.0) * 0.925);
                 base_ramp = mix(base_ramp, wrap_col, skin_w * clamp(-0.25 * ndotl_raw, 0.0, 1.0));
             }
+#endif
 #endif
 
             // Garment forward + backward `pow(7)` metallic sheen modulation.
@@ -599,15 +613,25 @@ fn fragment(
             if has_dir && hair_w > 0.01 {
                 let dir_uv = vec2<f32>(clamp(ndotl_raw, 0.0, 1.0), clamp(ndotv, 0.0, 1.0));
                 let dir_s = tex_sample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
+#ifdef MINSPEC
+                hair_spec = dir_s * gloss.rgb * ao;
+#else
                 let dir_hi = clamp(clamp(dir_s * dir_s - vec3<f32>(0.025), vec3<f32>(0.0), vec3<f32>(1.0)) * 3.0, vec3<f32>(0.0), vec3<f32>(1.0));
                 let dir_soft = clamp((hair_tint + gloss.rgb) * dir_s * 0.3333, vec3<f32>(0.0), vec3<f32>(1.0));
                 hair_spec = (dir_hi * gloss.rgb + dir_soft) * ao;
+#endif
             }
             let spec = mix(phong_spec, hair_spec, hair_w);
 
             // Skin `fleshBrightness * flushTone` velvet flush.
-            let flush_velvet = clamp((geom_w - 0.27) * 3.0, 0.0, 1.0)
+            var flush_velvet = clamp((geom_w - 0.27) * 3.0, 0.0, 1.0)
                 * flesh_brightness * flush_tone * diffuse_srgb * skin_w;
+#ifdef MINSPEC
+#ifndef ATLAS_HEAD
+            // Of the reduced shaders only `AtlasHead` keeps this flush.
+            flush_velvet = vec3<f32>(0.0);
+#endif
+#endif
 
             lit_srgb = clamp(
                 (shaded_diffuse + flush_velvet + spec) * eff_light + shaded_diffuse * (eff_ambient + css.amb_rgb * css_ao),
@@ -619,7 +643,6 @@ fn fragment(
             lit_srgb = clamp(lit_srgb + swtor_fur_sheen(N, V, ndotl, shaded_diffuse) * eff_light, vec3<f32>(0.0), vec3<f32>(1.0));
 #endif
 
-#ifndef MINSPEC
             // Character rim light (`lerp(0.2, 0.4, clamp(gloss_sum, 0, 0.35))` = `0.2 + 0.2 * gloss_sum`
             // at `rimLightFade = 0`), selecting hair / garment / skin Fresnel curves per region.
             let gloss_sum = clamp(dot(gloss.rgb, vec3<f32>(1.0)), 0.0, 0.35);
@@ -632,16 +655,19 @@ fn fragment(
             let rim_back = clamp(clamp(-ndotl * 4.0, 0.0, 1.0) + 0.5, 0.0, 1.0);
             let rim_base_w = 0.2 + gloss_sum * (0.2 + 0.075 * rim_light_fade);
             let rim_factor = clamp(rim_base_w * rim_up * rim_fresnel * rim_suppress * ao_sq, 0.0, 1.0) * rim_back;
+#ifdef MINSPEC
+            // The reduced shader does not tint the rim by the hair colour.
+            let rim_col = eff_light_no_lift * rim_scale;
+#else
             let rim_col = mix(eff_light_no_lift, eff_light_no_lift * (vec3<f32>(0.75) + 0.5 * hair_tint), hair_w) * rim_scale;
-            lit_srgb = mix(lit_srgb, rim_col, rim_factor);
 #endif
+            lit_srgb = mix(lit_srgb, rim_col, rim_factor);
 
 #ifdef USE_ENVMAP
             // Cubemap `#envmap` reflection blend.
             lit_srgb = lit_srgb + swtor_blend_envmap(env_sample.rgb, eff_light_no_lift, shadow_raw);
 #endif
 
-#ifndef MINSPEC
             // Hemisphere sky reflection (`gloss^2 * 0.25` on hair), modulated by `ao * ao`.
             let sky_gloss = clamp(mix(spec_gloss, gloss.rgb * gloss.rgb * 0.25, hair_w), vec3<f32>(0.0), vec3<f32>(1.0)) * ao_sq;
             let VR = reflect(-V, N);
@@ -649,7 +675,6 @@ fn fragment(
             let sky_power = gloss.a * 16.0 + 3.0;
             let gloss_att = 1.0 - dot(sky_gloss, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
             lit_srgb = lit_srgb + base_light * gloss_att * sky_gloss * pow(abs(sky_y), sky_power) * sky_refl_scale;
-#endif
         }
     } else {
         lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25)) * ao;

@@ -247,7 +247,10 @@ fn fragment(
     let flesh_brightness = creature_ext.flush_tone.w;
 
     // `Creature` scales gloss RGB down by `1.0 - skin_w * 0.25` on skin regions.
+    // The reduced shader leaves the gloss as it is.
+#ifndef MINSPEC
     gloss = vec4<f32>(gloss.rgb * (1.0 - skin_w * 0.25), gloss.a);
+#endif
 
     let room_params = swtor_read_room_params(swtor_lighting);
     let rim_scale = select(1.0, room_params.x, room_params.w > 0.5);
@@ -278,11 +281,16 @@ fn fragment(
         let L = resolved.xyz;
         let ndotl_raw = dot(N, L);
         let ndotv = dot(N, V);
+#ifdef MINSPEC
+        // The reduced shader wraps the light around neither skin nor hair.
+        let ndotl = ndotl_raw;
+#else
         let neg_ndotl = clamp(-ndotl_raw, 0.0, 1.0);
         let half_inv = 0.5 - 0.5 * ndotl_raw;
         let wrap_skin = mix(ndotl_raw + half_inv * 0.25, ndotl_raw, neg_ndotl * 0.25);
         let wrap_hair = mix(ndotl_raw + half_inv * 0.65, ndotl_raw, neg_ndotl * 0.5);
         let ndotl = mix(mix(ndotl_raw, wrap_skin, skin_w), wrap_hair, hair_w);
+#endif
         let term = clamp((ndotl_raw + 0.25) * 6.0, 0.0, 1.0);
 
         var shadow_vis: f32 = 1.0;
@@ -312,7 +320,11 @@ fn fragment(
         let ramp_col = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl, shadow_term * ao)
             * swtor_char_ao_brightness(ndotl, ao, shadow_term);
         let light_boost = shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + 0.925;
+#ifdef MINSPEC
+        let flush_back = vec3<f32>(0.0);
+#else
         let flush_back = clamp(dot(-V, L), 0.0, 1.0) * flush_mask * flush_tone;
+#endif
         let base_light = (ramp_col * light_boost + flush_back) * key_col;
 
         let shadow_lift = clamp(0.35 - ndotl_raw, 0.0, 1.0) * 0.1125;
@@ -332,9 +344,13 @@ fn fragment(
         if has_dir && hair_w > 0.01 {
             let dir_uv = vec2<f32>(clamp(ndotl_raw, 0.0, 1.0), clamp(ndotv, 0.0, 1.0));
             let dir_s = tex_sample(direction_map_texture, direction_map_sampler, dir_uv).rgb;
+#ifdef MINSPEC
+            hair_spec = dir_s * gloss.rgb * eff_light_no_lift * ao;
+#else
             let dir_hi = clamp(clamp(dir_s * dir_s - vec3<f32>(0.025), vec3<f32>(0.0), vec3<f32>(1.0)) * 2.0, vec3<f32>(0.0), vec3<f32>(1.0));
             let dir_soft = clamp((hair_tint + gloss.rgb) * dir_s * 0.3333, vec3<f32>(0.0), vec3<f32>(1.0));
             hair_spec = (dir_hi * gloss.rgb + dir_soft) * eff_light_no_lift * ao;
+#endif
         }
 
         let flush_velvet = clamp((ndotl_raw - 0.27) * 3.0, 0.0, 1.0)
@@ -354,15 +370,22 @@ fn fragment(
         let rim_up = clamp(N.y + 1.0, 0.0, 1.0);
         let one_minus_ndotv = clamp(1.0 - ndotv, 0.0, 1.0);
         let rim_fresnel_body = clamp((one_minus_ndotv - 0.25) * 1.6, 0.0, 1.0);
-        let rim_fresnel_hair = clamp((one_minus_ndotv - 0.1) * 1.2903226, 0.0, 1.0);
         let rim_back = clamp(clamp(-ndotl_raw * 4.0, 0.0, 1.0) + 0.5, 0.0, 1.0);
         let rim_body_f = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel_body * ao_sq, 0.0, 1.0) * rim_back;
-        let rim_hair_f = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel_hair * ao_sq, 0.0, 1.0) * rim_back;
         let rim_skin = mix(lit_srgb, eff_light_no_lift * rim_scale, rim_body_f);
+#ifdef MINSPEC
+        // The reduced shader gives hair the body's rim light and sky
+        // reflection.
+        lit_srgb = rim_skin + hair_spec * hair_w;
+        let sky_gloss = clamp(gloss.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * ao_sq;
+#else
+        let rim_fresnel_hair = clamp((one_minus_ndotv - 0.1) * 1.2903226, 0.0, 1.0);
+        let rim_hair_f = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel_hair * ao_sq, 0.0, 1.0) * rim_back;
         let rim_hair = mix(lit_srgb, eff_light_no_lift * (vec3<f32>(0.75) + 0.5 * hair_tint) * rim_scale, rim_hair_f);
         lit_srgb = mix(rim_skin, rim_hair, hair_w) + hair_spec * hair_w;
 
         let sky_gloss = clamp(mix(gloss.rgb, gloss.rgb * gloss.rgb * 0.25, hair_w), vec3<f32>(0.0), vec3<f32>(1.0)) * ao_sq;
+#endif
         let VR = reflect(-V, N);
         let sky_y = normalize(VR).y * 0.5 + 0.5;
         let sky_power = gloss.a * 16.0 + 3.0;

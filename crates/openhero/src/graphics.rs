@@ -10,6 +10,7 @@ use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
 #[cfg(target_os = "linux")]
 use bevy::anti_alias::dlss::{Dlss, DlssPerfQualityMode};
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::camera::MipBias;
 use input::options::{Graphics, UPSCALER_DLSS, UPSCALER_FSR};
@@ -234,6 +235,50 @@ pub(crate) fn settings_camera_components(world: &World) -> Vec<bevy::ecs::compon
     ids.into_iter().flatten().collect()
 }
 
+/// Every material whose shader has a reduced `MINSPEC` variant.
+#[derive(SystemParam)]
+pub(crate) struct TieredMaterials<'w> {
+    uber: Option<ResMut<'w, Assets<viewer::uber::UberMaterial>>>,
+    atlas: Option<ResMut<'w, Assets<viewer::atlas_char::AtlasCharMaterial>>>,
+    skin: Option<ResMut<'w, Assets<viewer::skin::SkinMaterial>>>,
+    hair: Option<ResMut<'w, Assets<viewer::hair::HairMaterial>>>,
+    eye: Option<ResMut<'w, Assets<viewer::eye::EyeMaterial>>>,
+    creature: Option<ResMut<'w, Assets<viewer::creature::CreatureMaterial>>>,
+    garment: Option<ResMut<'w, Assets<viewer::garment::GarmentMaterial>>>,
+    garment_scrolling:
+        Option<ResMut<'w, Assets<viewer::garment_scrolling::GarmentScrollingMaterial>>>,
+}
+
+impl TieredMaterials<'_> {
+    /// Has Bevy prepare every live material again, so that each one picks up
+    /// the shader tier now in force.
+    fn refresh(&mut self) {
+        refresh_all(self.uber.as_deref_mut());
+        refresh_all(self.atlas.as_deref_mut());
+        refresh_all(self.skin.as_deref_mut());
+        refresh_all(self.hair.as_deref_mut());
+        refresh_all(self.eye.as_deref_mut());
+        refresh_all(self.creature.as_deref_mut());
+        refresh_all(self.garment.as_deref_mut());
+        refresh_all(self.garment_scrolling.as_deref_mut());
+    }
+}
+
+/// Marks every asset as modified. Bevy sends `AssetEvent::Modified` only when
+/// the guard `get_mut` returns is written through, so fetching it is not
+/// enough.
+fn refresh_all<A: Asset>(assets: Option<&mut Assets<A>>) {
+    let Some(assets) = assets else {
+        return;
+    };
+    let ids: Vec<_> = assets.ids().collect();
+    for id in ids {
+        if let Some(asset) = assets.get_mut(id) {
+            let _ = asset.into_inner();
+        }
+    }
+}
+
 /// Copies the settings into the resources, components and globals the
 /// renderer reads. Each value is written only when it differs, so Bevy's
 /// change detection stays quiet while nothing changes.
@@ -244,8 +289,7 @@ pub(crate) fn sync_graphics(
     mut colorblind: ResMut<ColorblindSettings>,
     added_cameras: Query<(), Added<MainCamera>>,
     cameras: Query<(Entity, Option<&Smaa>), With<MainCamera>>,
-    mut uber_mats: Option<ResMut<Assets<viewer::uber::UberMaterial>>>,
-    mut atlas_mats: Option<ResMut<Assets<viewer::atlas_char::AtlasCharMaterial>>>,
+    mut tiered: TieredMaterials,
     mut last: Local<Option<(Graphics, bool)>>,
 ) {
     if !game.is_changed() && added_cameras.is_empty() {
@@ -266,20 +310,7 @@ pub(crate) fn sync_graphics(
     let want_minspec = g.minspec_shaders || g.preset == 0;
     if viewer::uber::is_minspec_shader_tier() != want_minspec {
         viewer::uber::set_minspec_shader_tier(want_minspec);
-        // Touch live UberMaterial and AtlasCharMaterial assets so Bevy
-        // re-extracts their MaterialPipelineKey with the new `minspec` flag.
-        if let Some(mats) = uber_mats.as_deref_mut() {
-            let ids: Vec<_> = mats.ids().collect();
-            for id in ids {
-                let _ = mats.get_mut(id);
-            }
-        }
-        if let Some(mats) = atlas_mats.as_deref_mut() {
-            let ids: Vec<_> = mats.ids().collect();
-            for id in ids {
-                let _ = mats.get_mut(id);
-            }
-        }
+        tiered.refresh();
     }
 
     let wanted_post = PostProcessSettings {
@@ -375,6 +406,45 @@ pub(crate) fn force_shadows_off(
     for (e, mut light, marked) in &mut points {
         if (off && light.shadow_maps_enabled) || (!off && marked) {
             handle(&mut commands, e, &mut light.shadow_maps_enabled, marked);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refreshing_materials_sends_a_modified_event_for_each() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ));
+        app.init_asset::<Image>();
+        let handles: Vec<Handle<Image>> = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            (0..2).map(|_| images.add(Image::default())).collect()
+        };
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<AssetEvent<Image>>>()
+            .clear();
+
+        refresh_all(Some(&mut *app.world_mut().resource_mut::<Assets<Image>>()));
+        app.update();
+
+        let events = app.world().resource::<Messages<AssetEvent<Image>>>();
+        let mut cursor = events.get_cursor();
+        let modified: Vec<_> = cursor
+            .read(events)
+            .filter_map(|event| match event {
+                AssetEvent::Modified { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for handle in &handles {
+            assert!(modified.contains(&handle.id()));
         }
     }
 }

@@ -348,6 +348,8 @@ fn fragment(
             delta_xy = delta_xy + vec2<f32>(age_xy.x, -age_xy.y);
             age_b = age_sample.z;
         }
+#ifndef MINSPEC
+        // The reduced shader draws no animated wrinkles.
         if (skin_ext.flags & 2u) != 0u {
             // 4-channel masked expression wrinkle blending (green-down -> green-up).
             let w_tex = tex_sample(wrinkle_map_texture, wrinkle_map_sampler, in.uv) * 2.0 - vec4<f32>(1.0);
@@ -358,6 +360,7 @@ fn fragment(
             let w_xy = w_tex.xy * clamp(w_sum, 0.0, 1.0) + w_tex.zw * clamp(-w_sum, 0.0, 1.0);
             delta_xy = delta_xy + vec2<f32>(w_xy.x, -w_xy.y) * skin_ext.wrinkle_intensity;
         }
+#endif
 #ifdef VERTEX_TANGENTS
         let T = normalize(in.world_tangent.xyz);
         let B = cross(geom_N, T) * in.world_tangent.w;
@@ -467,17 +470,24 @@ fn fragment(
         // Lift shadow floor by +0.15 for softer facial shadows.
         let shadow_term = clamp(shadow_raw + 0.15, 0.0, 1.0);
 
+        let ramp_v = shadow_term * ao;
+        let lit_w = clamp(shadow_raw, 0.0, 1.0);
+        let ao_gain = 1.0 + 0.05 * ao;
+        let geom_s = clamp(geom_ndotl * 0.865 + 0.135, 0.0, 1.0);
+#ifdef MINSPEC
+        // The reduced shader takes one ramp tap, with no subsurface scatter
+        // and no back-facing wrap.
+        let ramp_rgb = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl, ramp_v)
+            * (mix(skin_ao_brightness(ndotl, ao), 1.0, lit_w) * ao_gain)
+            * (shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + 0.925);
+#else
         // 3-tap RGB-split subsurface ramp lookup across full [-1, 1] ramp U.
         let ndotl_s = clamp(ndotl * 0.9477 + 0.0523, 0.0, 1.0);
-        let geom_s = clamp(geom_ndotl * 0.865 + 0.135, 0.0, 1.0);
         let scatter_r = mix(ndotl_s, geom_s, 0.54);
         let scatter_gb = min(mix(ndotl_s, geom_s, 0.21), scatter_r + 0.03);
         let scatter_t = clamp(ndotl_raw + 0.85, 0.0, 1.0);
         let u_r = mix(ndotl, scatter_r, scatter_t);
         let u_gb = mix(ndotl, scatter_gb, scatter_t);
-        let ramp_v = shadow_term * ao;
-        let lit_w = clamp(shadow_raw, 0.0, 1.0);
-        let ao_gain = 1.0 + 0.05 * ao;
         let ramp_r = swtor_sample_ramp(ramp_texture, ramp_sampler, u_r, ramp_v).r
             * mix(skin_ao_brightness(u_r, ao), 1.0, lit_w) * ao_gain;
         let ramp_gb = swtor_sample_ramp(ramp_texture, ramp_sampler, u_gb, ramp_v).gb
@@ -492,6 +502,7 @@ fn fragment(
             * (skin_ao_brightness(wrap_u, ao) * ao_gain * 0.925);
         let wrap_weight = clamp(-0.25 * ndotl_raw, 0.0, 1.0);
         ramp_rgb = mix(ramp_rgb, wrap_ramp, wrap_weight);
+#endif
 
         let shadow_lift = clamp(0.35 - ndotl, 0.0, 1.0) * 0.1125;
         let base_light = ramp_rgb * key_col;
@@ -508,7 +519,11 @@ fn fragment(
 
         // Light-facing subsurface flush velvet sheen driven by `geom_s`.
         let ndotv = dot(N, V);
+#ifdef MINSPEC
+        let flesh_velvet = 0.0;
+#else
         let flesh_velvet = clamp((geom_s - 0.27) * 3.0, 0.0, 1.0) * skin_ext.flesh_brightness;
+#endif
         let surface_col = skin_diffuse + spec * flush_mod + diffuse_srgb * flush_srgb * flesh_velvet;
         let eff_ambient = select(ambient_srgb * ao, vec3<f32>(0.0), room_params.w > 0.5) + css.amb_rgb * css_ao;
         lit_srgb = clamp(surface_col * eff_light + skin_diffuse * eff_ambient, vec3<f32>(0.0), vec3<f32>(1.0));

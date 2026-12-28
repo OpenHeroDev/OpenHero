@@ -36,12 +36,15 @@ pub struct EyeMaterialUniform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EyeMaterialKey {
     pub dissolve_active: bool,
+    /// The reduced shader tier ([`crate::uber::is_minspec_shader_tier`]).
+    pub minspec: bool,
 }
 
 impl From<&EyeMaterialExt> for EyeMaterialKey {
     fn from(ext: &EyeMaterialExt) -> Self {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
+            minspec: crate::uber::is_minspec_shader_tier(),
         }
     }
 }
@@ -100,11 +103,14 @@ impl MaterialExtension for EyeMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
-        if key.bind_group_data.dissolve_active
-            && let Some(fragment) = descriptor.fragment.as_mut()
-        {
-            fragment.shader_defs.push("PLAYER_DISSOLVE".into());
-            fragment.shader_defs.push("SWTOR_DISSOLVE_EYE".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.dissolve_active {
+                fragment.shader_defs.push("PLAYER_DISSOLVE".into());
+                fragment.shader_defs.push("SWTOR_DISSOLVE_EYE".into());
+            }
+            if key.bind_group_data.minspec {
+                fragment.shader_defs.push("MINSPEC".into());
+            }
         }
         Ok(())
     }

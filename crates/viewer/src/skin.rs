@@ -60,6 +60,8 @@ impl Default for SkinNormalStrength {
 pub struct SkinMaterialKey {
     pub dissolve_active: bool,
     pub use_palette: bool,
+    /// The reduced shader tier ([`crate::uber::is_minspec_shader_tier`]).
+    pub minspec: bool,
 }
 
 impl From<&SkinMaterialExt> for SkinMaterialKey {
@@ -67,6 +69,7 @@ impl From<&SkinMaterialExt> for SkinMaterialKey {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
             use_palette: ext.palette_flags != 0,
+            minspec: crate::uber::is_minspec_shader_tier(),
         }
     }
 }
@@ -170,6 +173,9 @@ impl MaterialExtension for SkinMaterialExt {
             }
             if key.bind_group_data.use_palette {
                 fragment.shader_defs.push("USE_PALETTE".into());
+            }
+            if key.bind_group_data.minspec {
+                fragment.shader_defs.push("MINSPEC".into());
             }
         }
         Ok(())
@@ -434,5 +440,17 @@ mod tests {
 
         let on = SkinMaterialKey::from(&test_skin_ext(1));
         assert!(on.use_palette);
+    }
+
+    #[test]
+    fn skin_material_key_follows_the_shader_tier() {
+        let before = crate::uber::is_minspec_shader_tier();
+        crate::uber::set_minspec_shader_tier(true);
+        let reduced = SkinMaterialKey::from(&test_skin_ext(0));
+        crate::uber::set_minspec_shader_tier(false);
+        let full = SkinMaterialKey::from(&test_skin_ext(0));
+        crate::uber::set_minspec_shader_tier(before);
+        assert!(reduced.minspec);
+        assert!(!full.minspec);
     }
 }
