@@ -1916,7 +1916,54 @@ type MergeKey = (
     Option<(u32, u32)>,
     bool,
     Option<std::mem::Discriminant<viewer::materials::CharacterShader>>,
+    Option<u32>,
 );
+
+/// A number for the detail levels each piece's own model comes in, by part
+/// and piece, or `None` for a piece without levels. Within a part, a level
+/// lower than the one before it starts the next model. Models that come in
+/// the same levels get the same number, because at any distance they all
+/// show the same one. Two pieces may merge only when this number agrees:
+/// otherwise the merged mesh would follow one model's levels and leave a
+/// hole in the other.
+fn lod_level_sets(parts: &[OutfitPart]) -> Vec<Vec<Option<u32>>> {
+    let mut numbers: std::collections::HashMap<Vec<u32>, u32> = std::collections::HashMap::new();
+    parts
+        .iter()
+        .map(|part| {
+            let mut models: Vec<(Vec<usize>, Vec<u32>)> = Vec::new();
+            let mut before: Option<u32> = None;
+            for (at, piece) in part.pieces.iter().enumerate() {
+                let Some((level, _)) = piece.lod else {
+                    continue;
+                };
+                if piece.mesh.is_none() && piece.weapon_fx.is_none() {
+                    continue;
+                }
+                if before.is_none_or(|before| level < before) {
+                    models.push(Default::default());
+                }
+                before = Some(level);
+                if let Some((pieces, levels)) = models.last_mut() {
+                    pieces.push(at);
+                    if levels.last() != Some(&level) {
+                        levels.push(level);
+                    }
+                }
+            }
+            let mut out = vec![None; part.pieces.len()];
+            for (pieces, levels) in models {
+                let next = numbers.len() as u32;
+                let number = *numbers.entry(levels).or_insert(next);
+                for at in pieces {
+                    out[at] = Some(number);
+                }
+            }
+            out
+        })
+        .collect()
+}
+
 fn merge_compatible_pieces(
     parts: &mut [OutfitPart],
     skeleton_key: usize,
@@ -1926,6 +1973,7 @@ fn merge_compatible_pieces(
         &mut std::collections::HashMap<MergedMeshKey, (AssetId<Mesh>, Vec<u16>)>,
     >,
 ) {
+    let level_sets = lod_level_sets(parts);
     let mut groups: std::collections::HashMap<MergeKey, Vec<(usize, usize)>> =
         std::collections::HashMap::new();
     for (part_idx, part) in parts.iter().enumerate() {
@@ -1960,6 +2008,7 @@ fn merge_compatible_pieces(
                     piece.lod,
                     piece.is_eye,
                     piece.shader.as_ref().map(std::mem::discriminant),
+                    level_sets[part_idx][piece_idx],
                 ))
                 .or_default()
                 .push((part_idx, piece_idx));
@@ -2043,6 +2092,8 @@ fn attach_outfit_inner(
 ) {
     let skeleton_joints = set.skeleton.skeleton.len();
     let skeleton_key = std::sync::Arc::as_ptr(set) as usize;
+    // Merging empties pieces but never removes one, so these stay in step.
+    let level_sets = lod_level_sets(&parts);
     if let Some(meshes) = meshes {
         merge_compatible_pieces(
             &mut parts,
@@ -2137,17 +2188,13 @@ fn attach_outfit_inner(
     let mut helmet_pieces = Vec::new();
     let mut lod_pieces = Vec::new();
     let mut lod_groups = Vec::new();
-    let mut next_lod_group = 0u32;
     let mut weapon_homes: Vec<(Entity, Entity, Entity)> = Vec::new();
     let mut melee_kind = None;
     let mut ranged_kind = None;
     let mut muzzle = None;
     let mut weapon_attachments: Vec<(String, Entity)> = Vec::new();
     let mut body_weapon_color: Option<String> = None;
-    for part in parts {
-        let mut part_lod_group = next_lod_group;
-        next_lod_group += 1;
-        let mut prev_part_lod: Option<u32> = None;
+    for (part, level_sets) in parts.into_iter().zip(level_sets) {
         if body_weapon_color.is_none()
             && let Some(wc) = part.weapon_color.as_ref()
         {
@@ -2246,7 +2293,7 @@ fn attach_outfit_inner(
         // `head` slot is the face underneath.
         let is_helmet = part.slot == "face";
         let is_head = part.slot == "head";
-        for piece in part.pieces {
+        for (piece, level_set) in part.pieces.into_iter().zip(level_sets) {
             if piece.mesh.is_none() && piece.weapon_fx.is_none() {
                 continue;
             }
@@ -2492,13 +2539,8 @@ fn attach_outfit_inner(
                 head_pieces.push(drawn);
             }
             if let Some((level, coarsest)) = piece_lod {
-                if prev_part_lod.is_some_and(|prev| level < prev) {
-                    part_lod_group = next_lod_group;
-                    next_lod_group += 1;
-                }
-                prev_part_lod = Some(level);
                 lod_pieces.push((drawn, level, coarsest));
-                lod_groups.push(part_lod_group);
+                lod_groups.push(level_set.unwrap_or(0));
             }
             if piece.has_skin {
                 // A skinned piece's vertices are placed on the whole body,
@@ -6516,8 +6558,9 @@ impl SkinnedBody {
 pub struct SkinnedBodyLods {
     /// `(piece_entity, level, coarsest)` for skinned meshes that carry LODs.
     pub pieces: Vec<(Entity, u32, u32)>,
-    /// Model/slot group index parallel to `pieces` so missing intermediate LODs
-    /// fall back to the nearest finer level per model.
+    /// A group number parallel to `pieces`. The pieces of a group come from
+    /// models with the same levels, so a missing level falls back to the
+    /// nearest finer one for the whole group.
     pub piece_groups: Vec<u32>,
     /// Currently active base LOD tier for `pieces`.
     pub active_lod: Option<u32>,
