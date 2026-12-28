@@ -98,6 +98,7 @@ fn build_anim_vfx_ext(
         rotation_map1,
         layer2,
         layer3,
+        room_ramp: cache.room_ramp.clone(),
     }
 }
 
@@ -157,10 +158,13 @@ fn build_anim_uv_ext(
             particle_hue0: v(ph0),
             particle_hue1: v(ph1),
             particle_hue2: v(ph2),
-        },
+            ..Default::default()
+        }
+        .with_motion(layers),
         layer1,
         layer2,
         fresnel,
+        room_ramp: cache.room_ramp.clone(),
     }
 }
 
@@ -607,6 +611,13 @@ pub(super) fn spawn_model_node(
                 Transform::IDENTITY,
             )),
         };
+        if matches!(
+            child_mat,
+            BuiltSlotMaterial::AnimVfx(_) | BuiltSlotMaterial::AnimUv(_)
+        ) {
+            let clock = viewer::animated_uv::instance_clock_offset(child_cmd.id());
+            child_cmd.insert(clock);
+        }
         if !(m.cast_shadows && primary_opaque) {
             child_cmd.insert(NotShadowCaster);
         }

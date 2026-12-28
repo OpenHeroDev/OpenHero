@@ -9,6 +9,7 @@
     view_transformations::position_world_to_clip,
 }
 #import viewer::swtor_tex::tex_sample
+#import viewer::swtor_lighting::swtor_apply_fog
 #ifdef BINDLESS
 #import bevy_pbr::{
     mesh_bindings::mesh,
@@ -60,6 +61,7 @@ struct Varyings {
 #ifdef VERTEX_COLORS
     @location(5) color: vec4<f32>,
 #endif
+    @location(6) @interpolate(flat) clock_offset: f32,
 }
 
 @vertex
@@ -83,6 +85,7 @@ fn vertex(v: Vertex) -> Varyings {
 #ifdef VERTEX_COLORS
     out.color = v.color;
 #endif
+    out.clock_offset = bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     return out;
 }
 
@@ -125,8 +128,8 @@ struct AnimatedVfxUniform {
     hue2: vec4<f32>,
     hue3: vec4<f32>,
     clock_offset: f32,
-    _pad_clock0: f32,
-    _pad_clock1: f32,
+    fog_opaque: f32,
+    has_room_ramp: f32,
     _pad_clock2: f32,
 }
 
@@ -139,10 +142,11 @@ struct AnimatedVfxIndices {
     layer2_sampler: u32,
     layer3_texture: u32,
     layer3_sampler: u32,
+    room_ramp: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(107)
-var<storage> vfx_indices: array<AnimatedVfxIndices>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var<storage> vfx_indices: array<AnimatedVfxIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var<storage> vfx_materials: array<AnimatedVfxUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -159,6 +163,8 @@ var layer2_sampler: sampler;
 var layer3_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var layer3_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var room_ramp: texture_2d<f32>;
 #endif
 
 fn project_uv(
@@ -279,8 +285,9 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let layer2_sampler = vfx_idx.layer2_sampler;
     let layer3_texture = vfx_idx.layer3_texture;
     let layer3_sampler = vfx_idx.layer3_sampler;
+    let room_ramp = vfx_idx.room_ramp;
 #endif
-    let t = globals.time + vfx.clock_offset;
+    let t = globals.time + vfx.clock_offset + in.clock_offset;
     let n = normalize(in.world_normal);
     let is_ortho = view.clip_from_view[3].w == 1.0;
     let view_vec = calculate_view(in.world_position, is_ortho);
@@ -388,6 +395,17 @@ fn fragment(in: Varyings) -> FragmentOutput {
 #endif
 #endif
 #endif
+#ifdef AVFX_OPAQUE
+    let fogs = vfx.has_room_ramp * vfx.fog_opaque > 0.5;
+#else
+    let fogs = vfx.has_room_ramp > 0.5;
+#endif
+    if fogs {
+        // The effect's fog has no sky part, so it is read level with the eye.
+        let away = distance(in.world_position.xyz, view.world_position);
+        let level = view.world_position + vec3<f32>(away, 0.0, 0.0);
+        colour = swtor_apply_fog(max(colour, vec3<f32>(0.0)), level, room_ramp).rgb;
+    }
     let weight = vfx.bloom.x + vfx.bloom.y * BLOOM_SHARE;
     let linear_col = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;
 

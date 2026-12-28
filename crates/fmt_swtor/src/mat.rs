@@ -698,6 +698,7 @@ impl Material {
             fresnel_hue1: self.vector::<4>("animFresnelHue1", 1.0).unwrap_or([1.0; 4]),
             diffuse_alpha_max: self.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
             alpha_ref: self.float("AlphaRef").unwrap_or(0.0),
+            fog_enable: self.flag("FogEnable").unwrap_or(false),
             bloom,
             clock_random_offset: self
                 .vector::<4>("ClockRandomOffset", 0.0)
@@ -817,6 +818,17 @@ impl Material {
                     .unwrap_or([0.0, 0.0, 0.0, 1.0]),
             ],
             scrolls: [scroll(0), scroll(1), scroll(2)],
+            rotation_speeds: [0, 1, 2].map(|n| {
+                self.float(&format!("animTexRotationSpeed{n}"))
+                    .unwrap_or(0.0)
+            }),
+            rotation_pivots: [0, 1, 2].map(|n| {
+                self.uv_pair(&format!("animTexRotationPivot{n}"))
+                    .unwrap_or([0.5, 0.5])
+            }),
+            uses_uniform_clock: self.flag("UsesUniformClock").unwrap_or(false),
+            alpha_ref: self.float("AlphaRef").unwrap_or(0.0),
+            diffuse_alpha_max: self.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
             hues: [
                 self.vector::<4>("animFresnelHue0", 1.0).unwrap_or([1.0; 4]),
                 self.vector::<4>("animFresnelHue1", 1.0).unwrap_or([1.0; 4]),
@@ -1264,6 +1276,9 @@ pub struct AnimVfx {
     pub fresnel_hue1: [f32; 4],
     pub diffuse_alpha_max: f32,
     pub alpha_ref: f32,
+    /// Whether an opaque effect fades into the distance fog. A see-through one
+    /// always does.
+    pub fog_enable: bool,
     pub bloom: [f32; 2],
     pub clock_random_offset: [f32; 4],
 }
@@ -1307,6 +1322,16 @@ pub struct AnimLayers {
     pub tints: [[f32; 4]; 3],
     /// Each texture's scroll, in repeats a second.
     pub scrolls: [[f32; 2]; 3],
+    /// Each texture's turn, in radians a second.
+    pub rotation_speeds: [f32; 3],
+    /// The point each texture turns around, in its own UVs.
+    pub rotation_pivots: [[f32; 2]; 3],
+    /// Every copy moves in step. Otherwise each copy has its own clock offset.
+    pub uses_uniform_clock: bool,
+    /// A texel whose tinted opacity is under this is cut away.
+    pub alpha_ref: f32,
+    /// The most opaque the effect gets.
+    pub diffuse_alpha_max: f32,
     /// The colours the fresnel gradient runs between (`animFresnelHue0`, `animFresnelHue1`).
     pub hues: [[f32; 4]; 2],
     /// Optional 3-stop hue ramp (`ParticleHue0..2`) for `*Hueable` variants.
@@ -1495,6 +1520,36 @@ mod tests {
         assert_eq!(l.bloom, [1.0, 0.0]);
         // The diffuse stays the gradient.
         assert_eq!(m.diffuse(), Some(r"\art\fx\texture\gradient\edge"));
+    }
+
+    #[test]
+    fn an_effect_reads_its_motion_and_its_alpha_limits() {
+        let still = Material::read(FOG).unwrap().anim_layers().unwrap();
+        assert_eq!(still.rotation_speeds, [0.0; 3]);
+        assert_eq!(still.rotation_pivots, [[0.5, 0.5]; 3]);
+        assert!(!still.uses_uniform_clock);
+        assert_eq!((still.alpha_ref, still.diffuse_alpha_max), (0.0, 1.0));
+
+        let input = |name: &str, kind: &str, value: &str| {
+            format!(
+                "<input><semantic>{name}</semantic><type>{kind}</type><value>{value}</value></input>"
+            )
+        };
+        let fields = [
+            input("animTexRotationSpeed0", "float", "0.5"),
+            input("animTexRotationSpeed2", "float", "-2"),
+            input("animTexRotationPivot2", "uvscale", "0.25,0.75"),
+            input("UsesUniformClock", "bool", "true"),
+            input("AlphaRef", "float", "0.3"),
+            input("DiffuseTextureAlphaMax", "float", "0.8"),
+        ]
+        .concat();
+        let moving = FOG.replace("</Material>", &format!("{fields}</Material>"));
+        let l = Material::read(&moving).unwrap().anim_layers().unwrap();
+        assert_eq!(l.rotation_speeds, [0.5, 0.0, -2.0]);
+        assert_eq!(l.rotation_pivots, [[0.5, 0.5], [0.5, 0.5], [0.25, 0.75]]);
+        assert!(l.uses_uniform_clock);
+        assert_eq!((l.alpha_ref, l.diffuse_alpha_max), (0.3, 0.8));
     }
 
     /// A head material made here, in the shape the wiki shows.
@@ -1864,6 +1919,13 @@ mod tests {
         assert_eq!(vfx.fresnel_params, [0.0, 0.35, 0.9, 0.2]);
         assert!(vfx.layers[0].enable && vfx.layers[1].enable && !vfx.layers[2].enable);
         assert_eq!(vfx.clock_random_offset, [0.0; 4]);
+        assert!(!vfx.fog_enable);
+        let fogged = src.replace(
+            "</Material>",
+            "<input><semantic>FogEnable</semantic><type>bool</type><value>true</value></input></Material>",
+        );
+        let fogged = Material::read(&fogged).unwrap().anim_vfx().unwrap();
+        assert!(fogged.fog_enable);
     }
 
     #[test]

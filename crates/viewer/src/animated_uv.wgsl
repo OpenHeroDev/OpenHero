@@ -15,7 +15,9 @@
 // frame and the bloom: a light's fog (`0, 2`) shows only as bloom. Here both go to the frame, the bloom share weighted by
 // BLOOM_SHARE; the camera's bloom and depth of field soften it.
 //
-// Its distance fog and alpha test are left out.
+// Each texture also turns around a pivot. A copy runs on the clock plus its own
+// offset, unless the material asks for one clock. A texel under the alpha test's
+// level is cut away. The colour fades to the room's fog before the weights.
 
 #import bevy_pbr::{
     forward_io::FragmentOutput,
@@ -41,6 +43,7 @@
 #endif
 #endif
 #import viewer::swtor_tex::tex_sample
+#import viewer::swtor_lighting::swtor_apply_fog
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -69,6 +72,7 @@ struct Varyings {
 #ifdef BINDLESS
     @location(5) @interpolate(flat) instance_index: u32,
 #endif
+    @location(6) @interpolate(flat) clock_offset: f32,
 }
 
 // Each layer tiles on its own UV set, as the models are made: the diffuse
@@ -99,6 +103,7 @@ fn vertex(v: Vertex) -> Varyings {
 #ifdef BINDLESS
     out.instance_index = v.instance_index;
 #endif
+    out.clock_offset = bitcast<f32>(mesh_functions::get_tag(v.instance_index));
     return out;
 }
 
@@ -116,6 +121,11 @@ struct AnimatedUvUniform {
     particle_hue0: vec4<f32>,
     particle_hue1: vec4<f32>,
     particle_hue2: vec4<f32>,
+    // xyz = turn of each texture in radians a second, w = one clock for all
+    rotation: vec4<f32>,
+    pivot01: vec4<f32>,
+    // xy = pivot of layer 2, z = alpha test level, w = highest opacity
+    pivot2: vec4<f32>,
 }
 
 #ifdef BINDLESS
@@ -127,10 +137,11 @@ struct AnimatedUvIndices {
     layer2_sampler: u32,
     fresnel_texture: u32,
     fresnel_sampler: u32,
+    room_ramp: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(107)
-var<storage> auv_indices: array<AnimatedUvIndices>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var<storage> auv_indices: array<AnimatedUvIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var<storage> auv_materials: array<AnimatedUvUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -147,7 +158,20 @@ var layer2_sampler: sampler;
 var fresnel_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var fresnel_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var room_ramp: texture_2d<f32>;
 #endif
+
+const TAU: f32 = 6.28318530718;
+
+// Turns a texture around its pivot, then scrolls it.
+fn moved_uv(uv: vec2<f32>, pivot: vec2<f32>, turn: f32, scroll: vec2<f32>, t: f32) -> vec2<f32> {
+    let angle = (fract(t * turn / TAU + 0.5) - 0.5) * TAU;
+    let c = cos(angle);
+    let s = sin(angle);
+    let d = uv - pivot;
+    return vec2<f32>(c * d.x - s * d.y, s * d.x + c * d.y) + pivot + fract(scroll * t);
+}
 
 // How much the colour is weighted by its alpha when added.
 const ALPHA_WEIGHT: f32 = 1.0;
@@ -187,13 +211,14 @@ fn fragment(
     let layer2_sampler = bound.layer2_sampler;
     let fresnel_texture = bound.fresnel_texture;
     let fresnel_sampler = bound.fresnel_sampler;
+    let room_ramp = bound.room_ramp;
 #else
     let layers = layers_uniform;
 #endif
-    let t = globals.time;
+    let t = globals.time + select(in.clock_offset, 0.0, layers.rotation.w > 0.5);
     // The diffuse map is an sRGB image, decoded as it is sampled: back to
     // the stored values. Layer 1, layer 2, and fresnel upload linearly.
-    let d = tex_sample(base_color_texture, base_color_sampler, in.uv0 + fract(layers.scroll01.xy * t));
+    let d = tex_sample(base_color_texture, base_color_sampler, moved_uv(in.uv0, layers.pivot01.xy, layers.rotation.x, layers.scroll01.xy, t));
 
     var d_rgb = pow(max(d.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     if layers.flags.y > 0.5 {
@@ -202,12 +227,12 @@ fn fragment(
     let c = vec4<f32>(d_rgb, d.a) * layers.tint0;
     var rgb = c.rgb * layers.flat_colour.rgb * material.base_color.rgb;
     if abs(layers.tint1.x) > 0.0001 {
-        let one = tex_sample(layer1_texture, layer1_sampler, in.uv1 + fract(layers.scroll01.zw * t));
+        let one = tex_sample(layer1_texture, layer1_sampler, moved_uv(in.uv1, layers.pivot01.zw, layers.rotation.y, layers.scroll01.zw, t));
         rgb = rgb + (one.rgb - 0.5) * layers.tint1.x * 0.5;
     }
     var layer2_a = 1.0;
     if layers.flags.z > 0.5 {
-        let two = tex_sample(layer2_texture, layer2_sampler, in.uv2 + fract(layers.scroll2.xy * t));
+        let two = tex_sample(layer2_texture, layer2_sampler, moved_uv(in.uv2, layers.pivot2.xy, layers.rotation.z, layers.scroll2.xy, t));
         if layers.flags.x > 0.5 {
             let l2 = two * layers.tint2;
             rgb = rgb * l2.rgb;
@@ -227,8 +252,20 @@ fn fragment(
     }
     let hue = mix(layers.hue0, layers.hue1, ramp);
 
-    let colour = max(rgb * hue.rgb, vec3<f32>(0.0));
-    var alpha = clamp(c.a * hue.a * layer2_a * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);
+    // Cut only here, because the samples above need their neighbours.
+    if c.a < layers.pivot2.z {
+        discard;
+    }
+
+    var colour = max(rgb * hue.rgb, vec3<f32>(0.0));
+    if layers.flags.w > 0.5 {
+        // The effect's fog has no sky part, so it is read level with the eye.
+        let away = distance(in.world_position.xyz, view.world_position);
+        let level = view.world_position + vec3<f32>(away, 0.0, 0.0);
+        colour = swtor_apply_fog(colour, level, room_ramp).rgb;
+    }
+    var alpha = min(c.a * hue.a * layer2_a, layers.pivot2.w);
+    alpha = clamp(alpha * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #ifndef AUV_OPAQUE

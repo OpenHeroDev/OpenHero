@@ -81,6 +81,9 @@ fn mesh_position_local_to_world(world_from_local: mat4x4<f32>, vertex_position: 
 fn mesh_normal_local_to_world(vertex_normal: vec3<f32>, instance_index: u32) -> vec3<f32> {
     return vertex_normal;
 }
+fn get_tag(instance_index: u32) -> u32 {
+    return 0u;
+}
 "#,
         ),
         (
@@ -236,6 +239,25 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
     }
 }
 
+/// The room fog that the effect shaders import, without the rest of the scene
+/// lighting.
+fn register_fog_stub(cache: &mut ShaderCache<(), ()>) {
+    cache.set_shader(
+        test_asset_id(99),
+        Shader::from_wgsl(
+            r#"
+#define_import_path viewer::swtor_lighting
+#ifdef BINDLESS
+fn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: u32) -> vec4<f32> { return vec4<f32>(lit_srgb, 0.0); }
+#else
+fn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }
+#endif
+"#,
+            "viewer/swtor_lighting.wgsl",
+        ),
+    );
+}
+
 #[test]
 fn animated_vfx_uv_and_flipbook_uniforms_and_keys_pack_correctly() {
     let vfx_mat = Material::read(
@@ -267,6 +289,7 @@ fn animated_vfx_uv_and_flipbook_uniforms_and_keys_pack_correctly() {
         rotation_map1: None,
         layer2: None,
         layer3: None,
+        room_ramp: None,
     };
     assert!(AnimatedVfxKey::from(&vfx_ext).is_alpha_blend);
 
@@ -285,10 +308,12 @@ fn animated_vfx_uv_and_flipbook_uniforms_and_keys_pack_correctly() {
             particle_hue0: Vec4::new(0.1, 0.2, 0.3, 0.0),
             particle_hue1: Vec4::new(0.4, 0.5, 0.6, 0.5),
             particle_hue2: Vec4::new(0.7, 0.8, 0.9, 1.0),
+            ..Default::default()
         },
         layer1: None,
         layer2: None,
         fresnel: None,
+        room_ramp: None,
     };
     assert!(AnimatedUvKey::from(&uv_ext).is_alpha_blend);
     assert_eq!(uv_ext.uniform.flags, Vec4::new(1.0, 1.0, 1.0, 0.0));
@@ -412,6 +437,7 @@ fn animated_vfx_fresnel_signed_span_and_unnormalized_distortion_match_client() {
 fn viewer_fx_wgsl_shaders_compile_and_validate() {
     let mut cache = ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
     register_pbr_stubs(&mut cache);
+    register_fog_stub(&mut cache);
 
     let swtor_tex_id = test_asset_id(100);
     cache.set_shader(
@@ -589,6 +615,7 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
         load_stub,
     );
     register_pbr_stubs(&mut bindless_cache);
+    register_fog_stub(&mut bindless_cache);
     bindless_cache.set_shader(
         swtor_tex_id,
         Shader::from_wgsl(
@@ -922,6 +949,7 @@ fn specialized_shader_permutations_validate() {
 
     let mut cache = ShaderCache::new((), WgpuFeatures::empty(), DownlevelFlags::empty(), load_stub);
     register_pbr_stubs(&mut cache);
+    register_fog_stub(&mut cache);
     let swtor_tex_id = test_asset_id(200);
     let vfx_id = test_asset_id(201);
     let soft_id = test_asset_id(202);
@@ -980,6 +1008,7 @@ fn specialized_shader_permutations_validate() {
         load_stub,
     );
     register_pbr_stubs(&mut bindless_cache);
+    register_fog_stub(&mut bindless_cache);
     bindless_cache.set_shader(
         swtor_tex_id,
         Shader::from_wgsl(

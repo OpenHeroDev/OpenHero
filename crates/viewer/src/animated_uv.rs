@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 use bevy::asset::embedded_asset;
-use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
+use bevy::mesh::{MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
     MeshPipelineKey,
@@ -32,6 +32,7 @@ use bevy::render::render_resource::{
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
 use crate::bindless::Bindless;
+use crate::uber::{RoomLighting, SwtorRampTexture, find_room_lighting};
 
 /// A model's third UV set, where it has its own: an effect's second layer
 /// tiles on it (a fog box's runs upside down to its first).
@@ -57,12 +58,46 @@ pub struct AnimatedUvUniform {
     pub scroll2: Vec4,
     /// `BloomMaterialParams`: on screen (`x`), into the bloom (`y`).
     pub bloom: Vec4,
-    /// `x = is_alpha_blend`, `y = is_hueable`, `z = has_layer2`, `w = unused`.
+    /// `x = is_alpha_blend`, `y = is_hueable`, `z = has_layer2`,
+    /// `w = has_room_ramp`, which the extension fills in.
     pub flags: Vec4,
     /// 3-stop hue ramp (`ParticleHue0..2`) for `*Hueable` variants.
     pub particle_hue0: Vec4,
     pub particle_hue1: Vec4,
     pub particle_hue2: Vec4,
+    /// Turn of the diffuse, layer 1 and layer 2 (`xyz`), radians a second, and
+    /// 1 when every copy uses the same clock (`w`).
+    pub rotation: Vec4,
+    /// Pivot of the diffuse (`xy`) and of layer 1 (`zw`).
+    pub pivot01: Vec4,
+    /// Pivot of layer 2 (`xy`), the alpha test's level (`z`) and the highest
+    /// opacity (`w`).
+    pub pivot2: Vec4,
+}
+
+impl AnimatedUvUniform {
+    /// Adds the turns, the clock and the alpha limits of `layers`.
+    pub fn with_motion(mut self, layers: &fmt_swtor::mat::AnimLayers) -> Self {
+        let [s0, s1, s2] = layers.rotation_speeds;
+        let [p0, p1, p2] = layers.rotation_pivots;
+        let one_clock = if layers.uses_uniform_clock { 1.0 } else { 0.0 };
+        self.rotation = Vec4::new(s0, s1, s2, one_clock);
+        self.pivot01 = Vec4::new(p0[0], p0[1], p1[0], p1[1]);
+        self.pivot2 = Vec4::new(p2[0], p2[1], layers.alpha_ref, layers.diffuse_alpha_max);
+        self
+    }
+}
+
+/// The clock offset of one drawn copy, from -5 to 5 seconds, so that copies of
+/// one effect do not move in step. The game draws it at random when it makes
+/// the copy. Here it comes from the entity, so it stays the same while the copy
+/// lives and moves. The shaders read it from the mesh tag.
+pub fn instance_clock_offset(entity: Entity) -> MeshTag {
+    let bits = entity.to_bits();
+    let mixed = ((bits >> 32) as u32 ^ bits as u32).wrapping_mul(0x9E37_79B9);
+    let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x85EB_CA6B);
+    let unit = (mixed >> 9) as f32 / (1u32 << 23) as f32;
+    MeshTag(((unit - 0.5) * 10.0).to_bits())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,8 +115,8 @@ impl From<&AnimatedUvExt> for AnimatedUvKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(AnimatedUvKey)]
-#[data(100, AnimatedUvUniform, binding_array(108))]
-#[bindless(index_table(range(100..107), binding(107)))]
+#[data(100, AnimatedUvUniform, binding_array(109))]
+#[bindless(index_table(range(100..108), binding(108)))]
 pub struct AnimatedUvExt {
     pub uniform: AnimatedUvUniform,
     #[texture(101)]
@@ -93,11 +128,16 @@ pub struct AnimatedUvExt {
     #[texture(105)]
     #[sampler(106)]
     pub fresnel: Option<Handle<Image>>,
+    /// The room's ramp, whose last row holds the fog. No fog without one.
+    #[texture(107)]
+    pub room_ramp: Option<Handle<Image>>,
 }
 
 impl From<&AnimatedUvExt> for AnimatedUvUniform {
     fn from(ext: &AnimatedUvExt) -> Self {
-        ext.uniform
+        let mut uniform = ext.uniform;
+        uniform.flags.w = if ext.room_ramp.is_some() { 1.0 } else { 0.0 };
+        uniform
     }
 }
 
@@ -250,11 +290,13 @@ pub fn layered(material: AssetId<StandardMaterial>) -> Option<Layered> {
 }
 
 #[derive(Resource, Default)]
-struct Upgraded(HashMap<AssetId<StandardMaterial>, Handle<AnimatedUvMaterial>>);
+struct Upgraded(
+    HashMap<(AssetId<StandardMaterial>, Option<AssetId<Image>>), Handle<AnimatedUvMaterial>>,
+);
 
 impl crate::upgrades::ForgetMaterials for Upgraded {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
-        self.0.retain(|id, _| !gone.contains(id));
+        self.0.retain(|(id, _), _| !gone.contains(id));
         if let Ok(mut layered) = LAYERED.lock() {
             layered.retain(|id, _| !gone.contains(id));
         }
@@ -286,15 +328,23 @@ fn upgrade_animated_uv(
     standard: Res<Assets<StandardMaterial>>,
     mut layered_materials: ResMut<Assets<AnimatedUvMaterial>>,
     mut cache: ResMut<Upgraded>,
+    room_lights: Query<&RoomLighting>,
+    parents: Query<&ChildOf>,
+    ramp: Option<Res<SwtorRampTexture>>,
 ) {
     for (entity, mat) in &query {
         let id = mat.0.id();
-        let handle = if let Some(cached) = cache.0.get(&id) {
+        let room_ramp = find_room_lighting(entity, &room_lights, &parents)
+            .map(|room| &room.0.ramp)
+            .or(ramp.as_deref().map(|ramp| &ramp.handle));
+        let key = (id, room_ramp.map(Handle::id));
+        let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else {
-            let Some(layers) = layered(id) else {
+            let Some(mut layers) = layered(id) else {
                 continue;
             };
+            layers.ext.room_ramp = room_ramp.cloned();
             let Some(base) = standard.get(id) else {
                 continue;
             };
@@ -302,13 +352,13 @@ fn upgrade_animated_uv(
                 base: base.clone(),
                 extension: Bindless(layers.ext),
             });
-            cache.0.insert(id, handle.clone());
+            cache.0.insert(key, handle.clone());
             handle
         };
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(handle));
+            .insert((MeshMaterial3d(handle), instance_clock_offset(entity)));
     }
 }
 
@@ -350,10 +400,53 @@ mod tests {
             layer1: None,
             layer2: None,
             fresnel: None,
+            room_ramp: None,
         };
         assert!(AnimatedUvKey::from(&ext).is_alpha_blend);
         ext.uniform.flags.x = 0.0;
         assert!(!AnimatedUvKey::from(&ext).is_alpha_blend);
+    }
+
+    #[test]
+    fn a_materials_turns_reach_the_shader() {
+        let layers = fmt_swtor::mat::Material::read(
+            r#"<Material>
+                <Derived>AnimatedUV</Derived>
+                <input><semantic>AnimatedTexture1</semantic><type>texture</type><value>art\fx\a</value></input>
+                <input><semantic>animTexRotationSpeed0</semantic><type>float</type><value>0.5</value></input>
+                <input><semantic>animTexRotationSpeed1</semantic><type>float</type><value>-1</value></input>
+                <input><semantic>animTexRotationSpeed2</semantic><type>float</type><value>2</value></input>
+                <input><semantic>animTexRotationPivot1</semantic><type>uvscale</type><value>0.25,0.75</value></input>
+                <input><semantic>UsesUniformClock</semantic><type>bool</type><value>true</value></input>
+                <input><semantic>AlphaRef</semantic><type>float</type><value>0.25</value></input>
+            </Material>"#,
+        )
+        .unwrap()
+        .anim_layers()
+        .unwrap();
+        let uniform = AnimatedUvUniform::default().with_motion(&layers);
+        assert_eq!(uniform.rotation, Vec4::new(0.5, -1.0, 2.0, 1.0));
+        assert_eq!(uniform.pivot01, Vec4::new(0.5, 0.5, 0.25, 0.75));
+        assert_eq!(uniform.pivot2, Vec4::new(0.5, 0.5, 0.25, 1.0));
+    }
+
+    #[test]
+    fn copies_of_an_effect_have_their_own_steady_clock() {
+        let mut world = World::new();
+        let offsets: Vec<f32> = (0..64)
+            .map(|_| {
+                let entity = world.spawn_empty().id();
+                let tag = instance_clock_offset(entity);
+                assert_eq!(tag, instance_clock_offset(entity));
+                f32::from_bits(tag.0)
+            })
+            .collect();
+        assert!(offsets.iter().all(|o| (-5.0..=5.0).contains(o)));
+        let mut spread = offsets.clone();
+        spread.sort_by(f32::total_cmp);
+        spread.dedup();
+        assert_eq!(spread.len(), offsets.len(), "every copy differs");
+        assert!(spread[0] < -2.0 && spread[63] > 2.0, "{spread:?}");
     }
 
     #[test]
@@ -371,7 +464,7 @@ mod tests {
             ),
             (
                 "bevy_pbr::mesh_functions",
-                "#define_import_path bevy_pbr::mesh_functions\nfn get_world_from_local(instance_index: u32) -> mat4x4<f32> { return mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0), vec4<f32>(0.0,1.0,0.0,0.0), vec4<f32>(0.0,0.0,1.0,0.0), vec4<f32>(0.0,0.0,0.0,1.0)); }\nfn mesh_position_local_to_world(world_from_local: mat4x4<f32>, vertex_position: vec4<f32>) -> vec4<f32> { return world_from_local * vertex_position; }\nfn mesh_normal_local_to_world(vertex_normal: vec3<f32>, instance_index: u32) -> vec3<f32> { return vertex_normal; }\n",
+                "#define_import_path bevy_pbr::mesh_functions\nfn get_world_from_local(instance_index: u32) -> mat4x4<f32> { return mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0), vec4<f32>(0.0,1.0,0.0,0.0), vec4<f32>(0.0,0.0,1.0,0.0), vec4<f32>(0.0,0.0,0.0,1.0)); }\nfn mesh_position_local_to_world(world_from_local: mat4x4<f32>, vertex_position: vec4<f32>) -> vec4<f32> { return world_from_local * vertex_position; }\nfn mesh_normal_local_to_world(vertex_normal: vec3<f32>, instance_index: u32) -> vec3<f32> { return vertex_normal; }\nfn get_tag(instance_index: u32) -> u32 { return 0u; }\n",
             ),
             (
                 "bevy_pbr::view_transformations",
@@ -404,6 +497,10 @@ mod tests {
             (
                 "viewer::swtor_tex",
                 "#define_import_path viewer::swtor_tex\nfn tex_sample(tex: texture_2d<f32>, samp: sampler, uv: vec2<f32>) -> vec4<f32> { return textureSample(tex, samp, uv); }\n",
+            ),
+            (
+                "viewer::swtor_lighting",
+                "#define_import_path viewer::swtor_lighting\nfn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }\n",
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {

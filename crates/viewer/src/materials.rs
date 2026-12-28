@@ -604,7 +604,10 @@ impl Library {
                 particle_hue0: v(ph0),
                 particle_hue1: v(ph1),
                 particle_hue2: v(ph2),
-            },
+                ..Default::default()
+            }
+            .with_motion(p),
+            room_ramp: None,
             layer1: layers
                 .layer1
                 .as_ref()
@@ -1133,6 +1136,7 @@ impl Library {
                     rotation_map1,
                     layer2,
                     layer3,
+                    room_ramp: None,
                 };
                 crate::animated_vfx::register(
                     handle.id(),

@@ -819,8 +819,9 @@ pub(crate) fn light_focus(
     // Drive SWTOR conversation Depth-of-Field from active camera focus state
 }
 
-/// Scrolls and rotates `uv_transform` on active, un-upgraded `AnimatedUV`
-/// `StandardMaterial`s.
+/// Scrolls `uv_transform` on active, un-upgraded `AnimatedUV`
+/// `StandardMaterial`s. The `AnimatedUV` shader turns the materials that
+/// rotate, which all have a second texture and are upgraded to it.
 pub(crate) fn animate_materials(
     time: Res<Time>,
     area: Option<Res<AreaMaterials>>,
@@ -841,7 +842,7 @@ pub(crate) fn animate_materials(
     }
     let elapsed = time.elapsed_secs();
     for anim in &area.library.animated {
-        if anim.scroll.length_squared() <= 1e-10 && anim.rotation_speed.abs() <= 1e-5 {
+        if anim.scroll.length_squared() <= 1e-10 {
             continue;
         }
         if !active_ids.contains(&anim.handle.id()) {
@@ -853,14 +854,7 @@ pub(crate) fn animate_materials(
         );
         let scale = bevy::math::Affine2::from_scale(anim.scale);
         let translate = bevy::math::Affine2::from_translation(offset);
-        let next_transform = if anim.rotation_speed.abs() > 1e-5 {
-            let to_origin = bevy::math::Affine2::from_translation(-anim.pivot);
-            let rot = bevy::math::Affine2::from_angle(anim.rotation_speed * elapsed);
-            let from_origin = bevy::math::Affine2::from_translation(anim.pivot);
-            translate * from_origin * rot * to_origin * scale
-        } else {
-            translate * scale
-        };
+        let next_transform = translate * scale;
         if let Some(existing) = materials.get(&anim.handle)
             && existing.uv_transform == next_transform
         {

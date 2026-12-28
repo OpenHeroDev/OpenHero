@@ -148,29 +148,28 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let range_end = select(n_total - 1.0, clamp(floor(fb.range.z + 0.5), range_begin, n_total - 1.0), fb.flags.z > 0.5);
     let span = max(range_end - range_begin + 1.0, 1.0);
 
-    let start_off = select(
+    // The first frame counts from 1. A random start picks any frame of the range.
+    let start = select(
         fb.range.x,
-        floor(fract(abs(fb.hue_flags.z)) * span),
+        range_begin + floor(fract(abs(fb.hue_flags.z)) * span),
         fb.hue_flags.y > 0.5,
     );
-    let t_rel = max(globals.time - fb.range.w, 0.0);
     let fps = max(fb.params.w, 0.0);
-    let raw_frame = t_rel * fps + start_off;
-
-    var f0 = 0.0;
-    var f1 = 0.0;
-    var blend_t = 0.0;
-    if fb.flags.y > 0.5 {
-        let base_f = floor(raw_frame);
-        f0 = ((base_f % span) + span) % span;
-        f1 = (f0 + 1.0) % span;
-        blend_t = fract(raw_frame);
-    } else {
-        let clamped = clamp(raw_frame, 0.0, span - 1.0);
-        f0 = floor(clamped);
-        f1 = min(f0 + 1.0, span - 1.0);
-        blend_t = fract(clamped);
+    var played = max(globals.time - fb.range.w, 0.0) * fps + start - 1.0;
+    if fb.flags.y < 0.5 {
+        // Without looping the last frame stays.
+        played = min(played, span - 1.0);
     }
+    if floor(abs(fb.params.z)) == 3.0 {
+        // Plays forward and then backward.
+        let last = span - 1.0;
+        let turn = max(2.0 * last, 1.0);
+        played = last - abs(played % turn - last) + 0.5;
+    }
+    let whole = floor(played);
+    let blend_t = played - whole;
+    let f0 = ((whole % span) + span) % span;
+    let f1 = (f0 + 1.0) % span;
 
     let uv_local = fract(in.uv0);
     let tile_scale = vec2<f32>(1.0 / cols, 1.0 / rows);

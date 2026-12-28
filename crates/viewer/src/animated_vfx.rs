@@ -17,7 +17,9 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
+use crate::animated_uv::instance_clock_offset;
 use crate::bindless::Bindless;
+use crate::uber::{RoomLighting, SwtorRampTexture, find_room_lighting};
 
 pub type AnimatedVfxMaterial = ExtendedMaterial<StandardMaterial, Bindless<AnimatedVfxExt>>;
 
@@ -56,8 +58,11 @@ pub struct AnimatedVfxUniform {
     pub hue2: Vec4,
     pub hue3: Vec4,
     pub clock_offset: f32,
-    pub _pad_clock0: f32,
-    pub _pad_clock1: f32,
+    /// 1 when the effect fades into the fog even while it is opaque.
+    pub fog_opaque: f32,
+    /// 1 when there is a room ramp to read the fog from, which the extension
+    /// fills in.
+    pub has_room_ramp: f32,
     pub _pad_clock2: f32,
 }
 
@@ -86,8 +91,8 @@ impl From<&AnimatedVfxExt> for AnimatedVfxKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(AnimatedVfxKey)]
-#[data(100, AnimatedVfxUniform, binding_array(108))]
-#[bindless(index_table(range(100..107), binding(107)))]
+#[data(100, AnimatedVfxUniform, binding_array(109))]
+#[bindless(index_table(range(100..108), binding(108)))]
 pub struct AnimatedVfxExt {
     pub uniform: AnimatedVfxUniform,
     #[texture(101)]
@@ -99,11 +104,16 @@ pub struct AnimatedVfxExt {
     #[texture(105)]
     #[sampler(106)]
     pub layer3: Option<Handle<Image>>,
+    /// The room's ramp, whose last row holds the fog. No fog without one.
+    #[texture(107)]
+    pub room_ramp: Option<Handle<Image>>,
 }
 
 impl From<&AnimatedVfxExt> for AnimatedVfxUniform {
     fn from(ext: &AnimatedVfxExt) -> Self {
-        ext.uniform
+        let mut uniform = ext.uniform;
+        uniform.has_room_ramp = if ext.room_ramp.is_some() { 1.0 } else { 0.0 };
+        uniform
     }
 }
 
@@ -176,8 +186,8 @@ impl AnimatedVfxUniform {
             hue2: v4(h2),
             hue3: v4(h3),
             clock_offset: v.clock_random_offset[0],
-            _pad_clock0: 0.0,
-            _pad_clock1: 0.0,
+            fog_opaque: f(v.fog_enable),
+            has_room_ramp: 0.0,
             _pad_clock2: 0.0,
         }
     }
@@ -342,11 +352,13 @@ pub fn layered(material: AssetId<StandardMaterial>) -> Option<LayeredVfx> {
 }
 
 #[derive(Resource, Default)]
-struct Upgraded(HashMap<AssetId<StandardMaterial>, Handle<AnimatedVfxMaterial>>);
+struct Upgraded(
+    HashMap<(AssetId<StandardMaterial>, Option<AssetId<Image>>), Handle<AnimatedVfxMaterial>>,
+);
 
 impl crate::upgrades::ForgetMaterials for Upgraded {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
-        self.0.retain(|id, _| !gone.contains(id));
+        self.0.retain(|(id, _), _| !gone.contains(id));
         if let Ok(mut layered) = LAYERED_VFX.lock() {
             layered.retain(|id, _| !gone.contains(id));
         }
@@ -378,15 +390,23 @@ fn upgrade_animated_vfx(
     standard: Res<Assets<StandardMaterial>>,
     mut vfx_materials: ResMut<Assets<AnimatedVfxMaterial>>,
     mut cache: ResMut<Upgraded>,
+    room_lights: Query<&RoomLighting>,
+    parents: Query<&ChildOf>,
+    ramp: Option<Res<SwtorRampTexture>>,
 ) {
     for (entity, mat) in &query {
         let id = mat.0.id();
-        let handle = if let Some(cached) = cache.0.get(&id) {
+        let room_ramp = find_room_lighting(entity, &room_lights, &parents)
+            .map(|room| &room.0.ramp)
+            .or(ramp.as_deref().map(|ramp| &ramp.handle));
+        let key = (id, room_ramp.map(Handle::id));
+        let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else {
-            let Some(layers) = layered(id) else {
+            let Some(mut layers) = layered(id) else {
                 continue;
             };
+            layers.ext.room_ramp = room_ramp.cloned();
             let Some(base) = standard.get(id) else {
                 continue;
             };
@@ -394,13 +414,13 @@ fn upgrade_animated_vfx(
                 base: base.clone(),
                 extension: Bindless(layers.ext),
             });
-            cache.0.insert(id, handle.clone());
+            cache.0.insert(key, handle.clone());
             handle
         };
         commands
             .entity(entity)
             .remove::<MeshMaterial3d<StandardMaterial>>()
-            .insert(MeshMaterial3d(handle));
+            .insert((MeshMaterial3d(handle), instance_clock_offset(entity)));
     }
 }
 
@@ -475,6 +495,9 @@ fn mesh_position_local_to_world(world_from_local: mat4x4<f32>, vertex_position: 
 }
 fn mesh_normal_local_to_world(vertex_normal: vec3<f32>, instance_index: u32) -> vec3<f32> {
     return vertex_normal;
+}
+fn get_tag(instance_index: u32) -> u32 {
+    return 0u;
 }
 "#,
             ),
@@ -665,6 +688,7 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
             rotation_map1: None,
             layer2: None,
             layer3: None,
+            room_ramp: None,
         };
         assert!(AnimatedVfxKey::from(&ext).is_alpha_blend);
     }
@@ -682,6 +706,20 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
         cache.set_shader(
             test_asset_id(98),
             Shader::from_wgsl(include_str!("swtor_tex.wgsl"), "viewer/swtor_tex.wgsl"),
+        );
+        cache.set_shader(
+            test_asset_id(99),
+            Shader::from_wgsl(
+                r#"
+#define_import_path viewer::swtor_lighting
+#ifdef BINDLESS
+fn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: u32) -> vec4<f32> { return vec4<f32>(lit_srgb, 0.0); }
+#else
+fn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }
+#endif
+"#,
+                "viewer/swtor_lighting.wgsl",
+            ),
         );
 
         let vfx_id = test_asset_id(201);
