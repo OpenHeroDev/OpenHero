@@ -335,6 +335,10 @@ pub struct Material {
     /// `Visibility` is `Hidden`: the surface is never drawn (portal cards,
     /// collision shells).
     pub hidden: bool,
+    /// `GeometryType` is `Decal`: the surface is a stain, a stripe or a sheet
+    /// of paper that lies on another surface, and the game draws it with a
+    /// small depth bias toward the camera.
+    pub decal: bool,
     pub inputs: Vec<Input>,
 }
 
@@ -441,6 +445,9 @@ impl Material {
             hidden: root
                 .child_text("Visibility")
                 .is_some_and(|v| v.eq_ignore_ascii_case("hidden")),
+            decal: root
+                .child_text("GeometryType")
+                .is_some_and(|v| v.eq_ignore_ascii_case("decal")),
             inputs,
         })
     }
@@ -1433,6 +1440,20 @@ mod tests {
   <input><semantic>animTexUVScrollSpeed1</semantic><type>uvscale</type><value>0.15,-0.65</value></input>
   <input><semantic>animFresnelHue1</semantic><type>vector4</type><value>0,0,0,1</value></input>
 </Material>"#;
+
+    #[test]
+    fn a_decal_is_named_by_its_geometry_type() {
+        let read = |tag: &str| {
+            Material::read(&format!(
+                "<Material><Derived>Uber</Derived><AlphaMode>Test</AlphaMode>{tag}</Material>"
+            ))
+            .unwrap()
+            .decal
+        };
+        assert!(read("<GeometryType>Decal</GeometryType>"));
+        assert!(!read("<GeometryType>Default</GeometryType>"));
+        assert!(!read(""));
+    }
 
     #[test]
     fn an_effect_reads_its_layers() {

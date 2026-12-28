@@ -4756,6 +4756,7 @@ pub fn show_area(
                     viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, fx_id);
                 }
             }
+            let mut decals: std::collections::HashMap<&str, bool> = Default::default();
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -4880,8 +4881,15 @@ pub fn show_area(
                 let dy = (b.max[1] - b.min[1]).max(0.0);
                 let dz = (b.max[2] - b.min[2]).max(0.0);
                 let diag_sq = dx * dx + dy * dy + dz * dz;
+                // A stain or a stripe lies on a surface that casts already.
                 let no_shadow_caster = diag_sq < 2.5 * 2.5
-                    || mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30);
+                    || mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30)
+                    || part.material.as_deref().is_some_and(|name| {
+                        *decals.entry(name).or_insert_with(|| {
+                            let (name, _) = swtor_world::areas::split_tint(name);
+                            swtor_world::materials::flags(&*install, name).is_some_and(|f| f.decal)
+                        })
+                    });
                 let platform_mover: Option<PlatformMover> = part
                     .placement
                     .checked_sub(first_placeable)

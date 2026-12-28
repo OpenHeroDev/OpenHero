@@ -26,6 +26,71 @@ pub use swtor_world::appearance::FaceLayers;
 pub use swtor_world::materials::{Dye, HEAD_MAX_SIDE, PROP_MAX_SIDE, TEXEL_BUDGET, surface};
 use swtor_world::sampler::{Address, Filter, Mip, SamplerSpec};
 
+/// How far a decal's depth is moved toward the eye, in steps of the depth
+/// buffer, so that it wins against the surface it lies on.
+///
+/// The buffer holds 32-bit floats and is larger near the eye, so one step is
+/// between 2^-24 and 2^-23 of the distance. These 6,000 steps are 3.6 to 7 mm
+/// at 10 metres and 3.6 to 7 cm at 100 metres. The game adds a constant 5e-6
+/// of its own depth range and a tenth of the slope. Its constant grows with
+/// the square of the distance, and with a near plane of 0.1 metres it is 5 mm
+/// at 10 metres. That near plane is an assumption. A `StandardMaterial` has
+/// no slope term, so the constant alone has to do here.
+///
+/// No other material uses this number, because [`DecalPlugin`] knows decals
+/// by it.
+pub const DECAL_DEPTH_BIAS: f32 = 6000.0;
+
+/// Keeps the depth bias of decals out of the draw order.
+///
+/// Bevy adds a material's depth bias to the distance it sorts see-through
+/// surfaces by. A decal would then be drawn as if it stood 6 kilometres
+/// nearer, over every other see-through surface.
+pub struct DecalPlugin;
+
+impl Plugin for DecalPlugin {
+    fn build(&self, app: &mut App) {
+        use bevy::core_pipeline::core_3d::Transparent3d;
+        use bevy::render::{Render, RenderApp, RenderSystems, render_phase::sort_phase_system};
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app.add_systems(
+            Render,
+            sort_decals_by_distance
+                .in_set(RenderSystems::PhaseSort)
+                .before(sort_phase_system::<Transparent3d>),
+        );
+    }
+}
+
+fn sort_decals_by_distance(
+    phases: Option<
+        ResMut<
+            bevy::render::render_phase::ViewSortedRenderPhases<
+                bevy::core_pipeline::core_3d::Transparent3d,
+            >,
+        >,
+    >,
+) {
+    let Some(mut phases) = phases else {
+        return;
+    };
+    for phase in phases.values_mut() {
+        for item in phase.items.values_mut() {
+            drop_decal_bias(&mut item.sorting_info);
+        }
+    }
+}
+
+fn drop_decal_bias(info: &mut bevy::core_pipeline::core_3d::TransparentSortingInfo3d) {
+    if let bevy::core_pipeline::core_3d::TransparentSortingInfo3d::Sorted { depth_bias, .. } = info
+        && *depth_bias == DECAL_DEPTH_BIAS
+    {
+        *depth_bias = 0.0;
+    }
+}
+
 /// Character shader parameters recorded per `StandardMaterial` so the
 /// viewer's material plugins can upgrade `SkinB`, `HairC`, `Eye`, and
 /// `Garment` meshes.
@@ -871,6 +936,11 @@ impl Library {
                 double_sided: resolved.two_sided,
                 unlit: resolved.unlit,
                 fog_enabled: resolved.fogged,
+                depth_bias: if resolved.decal {
+                    DECAL_DEPTH_BIAS
+                } else {
+                    0.0
+                },
                 ..default()
             };
             let is_hair = resolved.shader == swtor_world::materials::ShaderKind::Hair;
@@ -2933,6 +3003,64 @@ mod tests {
         let made = library.named(&files, r"\art\t").expect("the material");
         assert!(made.gpu_palettes.is_some());
         made
+    }
+
+    #[test]
+    fn a_decal_is_sorted_by_its_distance_alone() {
+        use bevy::core_pipeline::core_3d::TransparentSortingInfo3d;
+        let after = |bias| {
+            let mut info = TransparentSortingInfo3d::Sorted {
+                mesh_center: Vec3::ZERO,
+                depth_bias: bias,
+            };
+            drop_decal_bias(&mut info);
+            match info {
+                TransparentSortingInfo3d::Sorted { depth_bias, .. } => depth_bias,
+                TransparentSortingInfo3d::AlwaysOnTop => f32::NAN,
+            }
+        };
+        assert_eq!(after(DECAL_DEPTH_BIAS), 0.0);
+        // Target rings and particles keep the order they ask for.
+        assert_eq!(after(40.0), 40.0);
+        assert_eq!(after(-1.0), -1.0);
+    }
+
+    /// Installed materials reach the renderer with the decal's bias and the
+    /// small shader that draws them.
+    #[test]
+    fn installed_decals_and_flat_materials_reach_the_renderer() {
+        use crate::world_surface::flat_kind;
+        use swtor_world::materials::FlatKind;
+        let Some(root) = Install::find() else {
+            return;
+        };
+        let install = Install::open(&root).expect("open the install");
+        let mut library = Library::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        for (name, bias, kind) in [
+            (
+                "all_item_city_corner_stain",
+                DECAL_DEPTH_BIAS,
+                Some(FlatKind::Fogged),
+            ),
+            ("all_item_factory_decal_orange", DECAL_DEPTH_BIAS, None),
+            ("nar_item_signage_trims", 0.0, Some(FlatKind::Emissive)),
+            ("ond_arch_fake_interior_01", 0.0, Some(FlatKind::Parallax)),
+            (
+                "air_compressor_screen_ticker",
+                0.0,
+                Some(FlatKind::Transition),
+            ),
+            ("cloud_plane_01", 0.0, Some(FlatKind::Cloud)),
+        ] {
+            let made = library
+                .named(&install, name, &mut materials, &mut images)
+                .expect(name);
+            assert_eq!(flat_kind(made.id()), kind, "{name}");
+            let made = materials.get(&made).expect(name);
+            assert_eq!(made.depth_bias, bias, "{name}");
+        }
     }
 
     #[test]

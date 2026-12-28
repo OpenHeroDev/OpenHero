@@ -743,15 +743,18 @@ pub struct Surface {
     pub two_sided: bool,
     /// An `EmissiveOnly` material: holograms, signs, glass.
     pub glows: bool,
+    /// `GeometryType` is `Decal`: it lies on another surface.
+    pub decal: bool,
 }
 
 impl Surface {
     /// Whether a prop drawn this way hides what stands behind it. A
     /// hologram or a pane of glass does not, and a tested or blended
     /// material may have holes, so neither counts: occlusion only ever
-    /// hides a prop behind something the frame cannot see through.
+    /// hides a prop behind something the frame cannot see through. A decal
+    /// does not count either, because the surface under it already does.
     pub fn solid(&self) -> bool {
-        self.alpha == Alpha::Opaque && !self.glows
+        self.alpha == Alpha::Opaque && !self.glows && !self.decal
     }
 }
 
@@ -1064,6 +1067,9 @@ pub struct Resolved {
     pub hdr_gain: f32,
     pub alpha: Alpha,
     pub two_sided: bool,
+    /// `GeometryType` is `Decal`: a stain, a stripe or a sheet of paper that
+    /// lies on another surface and is drawn a little toward the camera.
+    pub decal: bool,
     /// An `EmissiveOnly`, `Skydome`, or `AnimatedUV` material: drawn unlit.
     pub unlit: bool,
     /// A `Skydome` material: exempt from room distance fog so space starfields
@@ -2145,6 +2151,7 @@ impl Library {
             hdr_gain,
             alpha: alpha_mode,
             two_sided: look.two_sided,
+            decal: material.decal,
             // A multiply decal's texture is the darkening itself: lighting
             // it would darken the floor twice.
             unlit: look.glows || alpha_mode == Alpha::Multiply || flat_unlit || no_shade,
@@ -3070,6 +3077,8 @@ pub struct Flags {
     /// shows the game walks through those.) A material the file does not
     /// name, or that cannot be read, collides.
     pub collides: bool,
+    /// `GeometryType` is `Decal`: it lies on another surface.
+    pub decal: bool,
 }
 
 /// The material's [`Flags`], or `None` when its file cannot be read.
@@ -3080,6 +3089,7 @@ pub fn flags(files: &dyn Files, name: &str) -> Option<Flags> {
     Some(Flags {
         hidden: material.hidden,
         collides: !material.poly_type.eq_ignore_ascii_case("ignore"),
+        decal: material.decal,
     })
 }
 
@@ -3103,6 +3113,7 @@ pub fn surface_at(files: &dyn Files, path: &str) -> Option<Surface> {
         },
         two_sided: look.two_sided,
         glows: look.glows,
+        decal: material.decal,
     })
 }
 
@@ -3413,6 +3424,44 @@ pub fn upscale_2x_deposterize(map: &Decoded) -> Decoded {
 
 #[cfg(test)]
 mod tests {
+
+    /// The game's own stains and stripes say they are decals, a floor does
+    /// not, and the flag reaches the resolved material. A decal hides nothing
+    /// that stands behind it.
+    #[test]
+    fn real_decal_materials_are_decals() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        for (name, alpha) in [
+            ("all_item_city_corner_stain", Alpha::Multiply),
+            ("all_item_city_edge_dirt_16m", Alpha::Multiply),
+            ("all_item_factory_decal_orange", Alpha::Mask(0.5)),
+        ] {
+            let surface = surface(&install, name).expect(name);
+            assert!(surface.decal, "{name}");
+            assert_eq!(surface.alpha, alpha, "{name}");
+            assert!(!surface.solid(), "{name}");
+            assert!(flags(&install, name).expect(name).decal, "{name}");
+            let made = Library::default().named(&install, name).expect(name);
+            assert!(made.decal, "{name}");
+        }
+        let plain = Surface {
+            alpha: Alpha::Opaque,
+            two_sided: false,
+            glows: false,
+            decal: false,
+        };
+        assert!(plain.solid());
+        assert!(
+            !Surface {
+                decal: true,
+                ..plain
+            }
+            .solid()
+        );
+    }
 
     #[test]
     fn an_empty_rotation_red_keeps_the_diffuse_alpha() {
@@ -4764,6 +4813,7 @@ mod tests {
             hdr_gain: 1.0,
             alpha: Alpha::Opaque,
             two_sided: false,
+            decal: false,
             unlit: false,
             skydome: false,
             fogged: true,
