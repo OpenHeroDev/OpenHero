@@ -27,10 +27,23 @@ pub struct GarmentMaterialUniform {
     pub dissolve_factor: f32,
     /// Bit 0 = has `gloss_map`, bit 1 = `#usesFur`.
     pub has_gloss_map: u32,
-    pub _pad0: f32,
+    /// Bit 0 = GPU `HuePixel` diffuse recolouring, bit 1 = GPU palette gloss
+    /// tinting, bit 2 = GPU `garment_metallic` evaluation.
+    pub palette_flags: u32,
     pub _pad1: f32,
     /// Clamped `[0, 1]` `(intensity, blur, contrast, spec_influence)` for `#envmap`.
     pub reflection_params: Vec4,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+    pub palette1_metal_adj: Vec4,
+    pub palette2_metal_adj: Vec4,
+    pub palette_env_adjust: Vec4,
+    pub palette1_car_paint: Vec4,
+    pub palette2_car_paint: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,13 +66,31 @@ impl From<&GarmentMaterialExt> for GarmentMaterialKey {
 pub struct GarmentMaterialExt {
     pub dissolve_factor: f32,
     pub has_gloss_map: u32,
+    pub palette_flags: u32,
     pub reflection_params: Vec4,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+    pub palette1_metal_adj: Vec4,
+    pub palette2_metal_adj: Vec4,
+    pub palette_env_adjust: Vec4,
+    pub palette1_car_paint: Vec4,
+    pub palette2_car_paint: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
     #[texture(103)]
     #[sampler(104)]
     pub gloss_map: Option<Handle<Image>>,
+    #[texture(105)]
+    #[sampler(106)]
+    pub palette_map: Option<Handle<Image>>,
+    #[texture(107)]
+    #[sampler(108)]
+    pub palette_mask: Option<Handle<Image>>,
     #[texture(120, filterable = false)]
     pub lighting: Handle<Image>,
     #[texture(121)]
@@ -80,9 +111,20 @@ impl From<&GarmentMaterialExt> for GarmentMaterialUniform {
         Self {
             dissolve_factor: ext.dissolve_factor,
             has_gloss_map: ext.has_gloss_map,
-            _pad0: 0.0,
+            palette_flags: ext.palette_flags,
             _pad1: 0.0,
             reflection_params: ext.reflection_params,
+            palette1_hsbc: ext.palette1_hsbc,
+            palette2_hsbc: ext.palette2_hsbc,
+            palette1_spec: ext.palette1_spec,
+            palette2_spec: ext.palette2_spec,
+            palette1_metal_spec: ext.palette1_metal_spec,
+            palette2_metal_spec: ext.palette2_metal_spec,
+            palette1_metal_adj: ext.palette1_metal_adj,
+            palette2_metal_adj: ext.palette2_metal_adj,
+            palette_env_adjust: ext.palette_env_adjust,
+            palette1_car_paint: ext.palette1_car_paint,
+            palette2_car_paint: ext.palette2_car_paint,
         }
     }
 }
@@ -128,6 +170,25 @@ pub struct GarmentMesh {
     pub reflection_params: Vec4,
 }
 
+/// Optional GPU `HuePixel` palette parameters attached alongside [`GarmentMesh`].
+#[derive(Component, Clone, Default)]
+pub struct GarmentPalette {
+    pub palette_map: Option<Handle<Image>>,
+    pub palette_mask: Option<Handle<Image>>,
+    pub palette_flags: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+    pub palette1_metal_adj: Vec4,
+    pub palette2_metal_adj: Vec4,
+    pub palette_env_adjust: Vec4,
+    pub palette1_car_paint: Vec4,
+    pub palette2_car_paint: Vec4,
+}
+
 #[derive(Resource, Default)]
 struct UpgradedGarments(
     HashMap<
@@ -164,7 +225,12 @@ impl Plugin for GarmentPlugin {
 fn upgrade_garment_materials(
     mut commands: Commands,
     query: Query<
-        (Entity, &MeshMaterial3d<StandardMaterial>, &GarmentMesh),
+        (
+            Entity,
+            &MeshMaterial3d<StandardMaterial>,
+            &GarmentMesh,
+            Option<&GarmentPalette>,
+        ),
         crate::upgrades::Rebuild<GarmentMesh>,
     >,
     room_lights: Query<&RoomLighting>,
@@ -176,7 +242,7 @@ fn upgrade_garment_materials(
     mut cache: ResMut<UpgradedGarments>,
     ramp: Res<SwtorRampTexture>,
 ) {
-    for (entity, mat, garment) in &query {
+    for (entity, mat, garment, palette) in &query {
         let id = mat.0.id();
         let (ramp_handle, lighting_handle, cloud_texture, cloud_mask_texture) =
             find_room_lighting(entity, &room_lights, &parents)
@@ -211,14 +277,29 @@ fn upgrade_garment_materials(
                 flags |= 1 << 16;
             }
             flags |= (shadow_id & 0x7fff) << 17;
+            let pal = palette.cloned().unwrap_or_default();
             let handle = garments.add(GarmentMaterial {
                 base: base.clone(),
                 extension: Bindless(GarmentMaterialExt {
                     dissolve_factor: 0.0,
                     has_gloss_map: flags,
+                    palette_flags: pal.palette_flags,
                     reflection_params: garment.reflection_params,
+                    palette1_hsbc: pal.palette1_hsbc,
+                    palette2_hsbc: pal.palette2_hsbc,
+                    palette1_spec: pal.palette1_spec,
+                    palette2_spec: pal.palette2_spec,
+                    palette1_metal_spec: pal.palette1_metal_spec,
+                    palette2_metal_spec: pal.palette2_metal_spec,
+                    palette1_metal_adj: pal.palette1_metal_adj,
+                    palette2_metal_adj: pal.palette2_metal_adj,
+                    palette_env_adjust: pal.palette_env_adjust,
+                    palette1_car_paint: pal.palette1_car_paint,
+                    palette2_car_paint: pal.palette2_car_paint,
                     ramp_texture: ramp_handle,
                     gloss_map: garment.gloss_map.clone(),
+                    palette_map: pal.palette_map,
+                    palette_mask: pal.palette_mask,
                     lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,

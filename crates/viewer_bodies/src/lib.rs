@@ -524,6 +524,7 @@ pub struct OutfitPiece {
     pub material: Handle<StandardMaterial>,
     pub is_eye: bool,
     pub shader: Option<viewer::materials::CharacterShader>,
+    pub palette: Option<viewer::materials::CharacterPalette>,
     /// Where the piece sits under its joint. A weapon turns onto the body's
     /// barrel axis; a blade sits at the hilt's emitter.
     pub transform: Transform,
@@ -1113,6 +1114,7 @@ fn dress_part_shapes(
             });
         *material_ms += material_at.elapsed().as_secs_f64() * 1000.0;
         let shader = library.character_shader(&material);
+        let palette = library.character_palette(&material);
         pieces.push(OutfitPiece {
             weapon_fx: None,
             mesh: Some(shape.mesh),
@@ -1122,6 +1124,7 @@ fn dress_part_shapes(
             material,
             is_eye,
             shader,
+            palette,
             transform: Transform::default(),
         });
     }
@@ -1317,6 +1320,7 @@ fn weapon_assets_with_model(
     // in that order) give melee and ranged weapons a turn, for checking a
     // grip against the game.
     let shader = library.character_shader(&material);
+    let palette = library.character_palette(&material);
     let turn = weapon_turn_for_slot(slot);
     let mut pieces: Vec<OutfitPiece> = viewer::model::meshes(model)
         .into_iter()
@@ -1329,6 +1333,7 @@ fn weapon_assets_with_model(
             material: material.clone(),
             is_eye: false,
             shader: shader.clone(),
+            palette: palette.clone(),
             transform: Transform::from_rotation(turn),
         })
         .collect();
@@ -1372,6 +1377,7 @@ fn weapon_assets_with_model(
                 material: material.clone(),
                 is_eye: false,
                 shader: None,
+                palette: None,
                 transform: Transform {
                     translation: at,
                     rotation: Quat::from_rotation_arc(Vec3::Y, axis),
@@ -2276,6 +2282,9 @@ fn attach_outfit_inner(
                     wrinkle_mult2,
                     uses_fur,
                 });
+                if let Some(viewer::materials::CharacterPalette::Skin(pal)) = piece.palette {
+                    entity.insert(pal);
+                }
             } else if let Some(viewer::materials::CharacterShader::Hair {
                 rim_width,
                 rim_strength,
@@ -2295,6 +2304,9 @@ fn attach_outfit_inner(
                     uses_fur,
                     reflection_params,
                 });
+                if let Some(viewer::materials::CharacterPalette::Hair(pal)) = piece.palette {
+                    entity.insert(pal);
+                }
             } else if let Some(viewer::materials::CharacterShader::Garment {
                 gloss_map,
                 palette_mask: _,
@@ -2307,6 +2319,9 @@ fn attach_outfit_inner(
                     uses_fur,
                     reflection_params,
                 });
+                if let Some(viewer::materials::CharacterPalette::Garment(pal)) = piece.palette {
+                    entity.insert(pal);
+                }
             } else if let Some(viewer::materials::CharacterShader::GarmentScrolling {
                 gloss_map,
                 animated_tex,
@@ -2322,6 +2337,11 @@ fn attach_outfit_inner(
                     uses_fur,
                     reflection_params,
                 });
+                if let Some(viewer::materials::CharacterPalette::GarmentScrolling(pal)) =
+                    piece.palette
+                {
+                    entity.insert(pal);
+                }
             } else if let Some(viewer::materials::CharacterShader::Creature {
                 flush_tone,
                 flesh_brightness,
@@ -3573,6 +3593,7 @@ pub fn dress_area_npc_prepared(
                         .clone()
                 });
             let shader = library.character_shader(&material);
+            let palette = library.character_palette(&material);
             let mut pieces = Vec::with_capacity(prep_part.pieces.len());
             for piece in prep_part.pieces {
                 if let PreparedPiece::Weapon {
@@ -3590,6 +3611,7 @@ pub fn dress_area_npc_prepared(
                         material: material.clone(),
                         is_eye: false,
                         shader: shader.clone(),
+                        palette: palette.clone(),
                         transform,
                     });
                 }
@@ -10824,6 +10846,7 @@ mod m3_tests {
                     material: mat,
                     is_eye: false,
                     shader: None,
+                    palette: None,
                     transform: Transform::IDENTITY,
                 }],
                 weapon: None,

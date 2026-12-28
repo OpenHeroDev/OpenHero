@@ -822,6 +822,9 @@ pub struct Resolved {
     /// specular colours, retained for character shaders (`SkinB`, `HairC`,
     /// `Eye`, `Garment`).
     pub gloss: Option<Arc<Decoded>>,
+    /// GPU-compressed (`BC1`/`BC3`) raw `_s.dds` gloss map when `prefer_gpu_textures`
+    /// is enabled and CPU gloss tinting is not required.
+    pub gloss_gpu: Option<Arc<dds::GpuTexture>>,
     /// Un-tinted raw `_s.dds` gloss map retained for `SkinB` materials so a
     /// character's authored `skincolor` palette can tint specular without
     /// double-multiplying the `.mat`'s default palette specular.
@@ -831,9 +834,24 @@ pub struct Resolved {
     /// Raw packed `_n.dds` rotation map retained for `Eye` dual-normal and
     /// iris-mask evaluation.
     pub raw_rotation: Option<Arc<Decoded>>,
+    /// GPU-compressed (`BC1`/`BC3`) raw packed `_n.dds` rotation map for
+    /// character shaders (`Eye`) when `prefer_gpu_textures` is enabled.
+    pub raw_rotation_gpu: Option<Arc<dds::GpuTexture>>,
     /// Raw `_m.dds` palette mask map (`r` = palette 1, `g` = palette 2,
     /// `b` = metallic / anisotropic channel) retained for character shaders.
     pub palette_mask: Option<Arc<Decoded>>,
+    /// GPU-compressed (`BC1`/`BC3`) `_h.dds` palette map for GPU `HuePixel`
+    /// evaluation on `Garment`, `GarmentScrolling`, `HairC`, and `SkinB`.
+    pub palette_map_gpu: Option<Arc<dds::GpuTexture>>,
+    /// GPU-compressed (`BC1`/`BC3`) `_m.dds` palette mask map for GPU `HuePixel`
+    /// evaluation on `Garment`, `GarmentScrolling`, `HairC`, and `SkinB`.
+    pub palette_mask_gpu: Option<Arc<dds::GpuTexture>>,
+    /// Effective `[palette1, palette2]` (with any dye applied) for GPU
+    /// `HuePixel` evaluation in character shaders.
+    pub gpu_palettes: Option<[mat::SurfacePalette; 2]>,
+    /// Full install path of the diffuse map, retained so CPU face-layer
+    /// compositing can decode on demand when `diffuse_gpu` bypassed CPU decode.
+    pub diffuse_path: Option<String>,
     /// Self-illuminating colour map (from `EmissiveMap` or `DiffuseMap` masked
     /// by `RotationMap1.b` when `UsesEmissive` is set).
     pub emissive: Option<Arc<Decoded>>,
@@ -1359,7 +1377,14 @@ impl Library {
         } else {
             ShaderKind::Other
         };
+        let use_gpu_rotation = self.prefer_gpu_textures && shader == ShaderKind::Eye;
+        let raw_rotation_gpu = if all && use_gpu_rotation {
+            rotation.and_then(|packed| self.raw_gpu(files, &mat::full_path(packed), Some(max_side)))
+        } else {
+            None
+        };
         let raw_rotation = (all
+            && raw_rotation_gpu.is_none()
             && matches!(
                 shader,
                 ShaderKind::Eye
@@ -1376,15 +1401,31 @@ impl Library {
             && material.emissive_map().is_none()
             && material.uses_emissive()
             && rotation.is_some();
-        let needs_cpu_diffuse = max_side >= HEAD_MAX_SIDE
-            || recolour.is_some()
-            || opacity_path.is_some()
-            || needs_emissive_mask
-            || shader.is_character();
+        let gpu_hue_shader = matches!(
+            shader,
+            ShaderKind::Garment
+                | ShaderKind::GarmentScrolling
+                | ShaderKind::Hair
+                | ShaderKind::Skin
+        );
+        let gpu_char_passthrough = self.prefer_gpu_textures
+            && opacity_path.is_none()
+            && !needs_emissive_mask
+            && (gpu_hue_shader || (shader == ShaderKind::Eye && recolour.is_none()));
+        let needs_cpu_diffuse = if gpu_char_passthrough {
+            false
+        } else {
+            max_side >= HEAD_MAX_SIDE
+                || recolour.is_some()
+                || opacity_path.is_some()
+                || needs_emissive_mask
+                || shader.is_character()
+        };
+        let diffuse_path = material.diffuse().map(mat::full_path);
         let diffuse_gpu = if self.prefer_gpu_textures && !needs_cpu_diffuse {
-            material
-                .diffuse()
-                .and_then(|d| self.raw_gpu(files, &mat::full_path(d), Some(max_side)))
+            diffuse_path
+                .as_deref()
+                .and_then(|p| self.raw_gpu(files, p, Some(max_side)))
         } else {
             None
         };
@@ -1398,9 +1439,9 @@ impl Library {
         };
         // The sampler comes from the `.tex` beside the diffuse, and the maps
         // beside it share its sampler in the install.
-        let sampler = material
-            .diffuse()
-            .and_then(|diffuse| self.sampler(files, &mat::full_path(diffuse)));
+        let sampler = diffuse_path
+            .as_deref()
+            .and_then(|p| self.sampler(files, p));
         let uses_reflection = material.uses_reflection();
         let reflection_intensity = material.reflection_intensity();
         let reflection_blur = material.reflection_blur_intensity();
@@ -1414,8 +1455,15 @@ impl Library {
             .unwrap_or([1.0; 4]);
         let effective_reflection =
             reflection_intensity * (1.0 - reflection_contrast.clamp(0.0, 1.0) * 0.5);
-        let mut roughness = all
-            .then(|| {
+        let gloss_gpu = if all && gpu_char_passthrough {
+            material
+                .texture("GlossMap")
+                .and_then(|g| self.raw_gpu(files, &mat::full_path(g), Some(max_side)))
+        } else {
+            None
+        };
+        let mut roughness = if gloss_gpu.is_none() {
+            all.then(|| {
                 material.texture("GlossMap").and_then(|gloss| {
                     self.roughness(
                         files,
@@ -1426,39 +1474,69 @@ impl Library {
                     )
                 })
             })
-            .flatten();
-        let mut gloss = all
-            .then(|| {
+            .flatten()
+        } else {
+            None
+        };
+        let mut gloss = if gloss_gpu.is_none() {
+            all.then(|| {
                 material
                     .texture("GlossMap")
                     .and_then(|g| self.raw(files, &mat::full_path(g), max_side))
             })
-            .flatten();
+            .flatten()
+        } else {
+            None
+        };
         let mut recoloured = false;
         let mut palette_mask: Option<Arc<Decoded>> = None;
+        let mut palette_map_gpu: Option<Arc<dds::GpuTexture>> = None;
+        let mut palette_mask_gpu: Option<Arc<dds::GpuTexture>> = None;
+        let mut gpu_palettes: Option<[mat::SurfacePalette; 2]> = None;
         let effective_dye = if shader == ShaderKind::Hair {
             dye.or(hair_dye)
         } else {
             dye
         };
-        // Read the palette against the diffuse before it is replaced, so a
-        // material whose maps are missing keeps the texture's own colours.
-        let palette = match (&diffuse, recolour.as_ref(), material.diffuse()) {
-            (Some(diffuse), Some(settings), Some(name)) => {
-                let diffuse = Arc::clone(diffuse);
-                let diffuse_path = mat::full_path(name);
-                self.recoloured(
-                    files,
-                    &RecolourRequest {
-                        diffuse: &diffuse,
-                        settings,
-                        diffuse_path: &diffuse_path,
-                        max_side,
-                        dye: effective_dye,
-                    },
-                )
+        if gpu_char_passthrough && gpu_hue_shader {
+            if let (Some(settings), Some(diff_path)) = (recolour.as_ref(), diffuse_path.as_deref()) {
+                if let Some((palettes, map_gpu, mask_gpu)) =
+                    self.recolour_gpu_inputs(files, settings, diff_path, max_side, effective_dye)
+                {
+                    gpu_palettes = Some(palettes);
+                    palette_map_gpu = Some(map_gpu);
+                    palette_mask_gpu = Some(mask_gpu);
+                    recoloured = true;
+                }
             }
-            _ => None,
+        }
+        // Fallback to CPU recolouring when GPU HuePixel inputs were not used
+        // (e.g. non-BCn palette/mask maps or non-GPU-hueable shaders).
+        let palette = if !recoloured {
+            if diffuse.is_none() && recolour.is_some() {
+                diffuse = material.diffuse().and_then(|d| {
+                    let garment = matches!(shader, ShaderKind::Garment | ShaderKind::GarmentScrolling);
+                    self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
+                });
+            }
+            match (&diffuse, recolour.as_ref(), diffuse_path.as_deref()) {
+                (Some(diffuse), Some(settings), Some(diff_path)) => {
+                    let diffuse = Arc::clone(diffuse);
+                    self.recoloured(
+                        files,
+                        &RecolourRequest {
+                            diffuse: &diffuse,
+                            settings,
+                            diffuse_path: diff_path,
+                            max_side,
+                            dye: effective_dye,
+                        },
+                    )
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
         let mut garment_metallic_active = false;
         if let Some(recoloured_out) = palette {
@@ -1675,15 +1753,32 @@ impl Library {
             let mask = mask.to_ascii_lowercase().replace('\\', "/");
             !(mask.contains("defaultassets/") && mask.contains("black"))
         });
-        let skin_palette = match (skin_recolour, material.diffuse()) {
-            (Some(settings), Some(name)) => {
-                let skin = self.skin_palette(files, &settings, &mat::full_path(name), max_side);
-                if skin.is_none() {
-                    self.skin_kept += 1;
+        if gpu_char_passthrough && shader == ShaderKind::Skin {
+            if let (Some(settings), Some(diff_path)) =
+                (skin_recolour.as_ref(), diffuse_path.as_deref())
+            {
+                if let Some((palettes, map_gpu, mask_gpu)) =
+                    self.recolour_gpu_inputs(files, settings, diff_path, max_side, None)
+                {
+                    gpu_palettes = Some(palettes);
+                    palette_map_gpu = Some(map_gpu);
+                    palette_mask_gpu = Some(mask_gpu);
                 }
-                skin
             }
-            _ => None,
+        }
+        let skin_palette = if gpu_palettes.is_none() {
+            match (skin_recolour, diffuse_path.as_deref()) {
+                (Some(settings), Some(diff_path)) => {
+                    let skin = self.skin_palette(files, &settings, diff_path, max_side);
+                    if skin.is_none() {
+                        self.skin_kept += 1;
+                    }
+                    skin
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
         let mut skin_raw_gloss = None;
         if let Some(skin_pal) = skin_palette.as_ref() {
@@ -1705,10 +1800,16 @@ impl Library {
             diffuse_gpu,
             roughness,
             gloss,
+            gloss_gpu,
             skin_raw_gloss,
             normal,
             raw_rotation,
+            raw_rotation_gpu,
             palette_mask,
+            palette_map_gpu,
+            palette_mask_gpu,
+            gpu_palettes,
+            diffuse_path,
             emissive,
             emissive_gpu,
             direction,
@@ -1884,6 +1985,55 @@ impl Library {
     /// The diffuse with its material's palette applied, or `None` when one
     /// of the palette's maps is not in the install: a recolouring that
     /// cannot be done is named, never approximated from a missing map.
+    /// Resolves GPU-compressed `_h.dds` and `_m.dds` textures along with the
+    /// effective `[palette1, palette2]` for GPU `HuePixel` evaluation without
+    /// running CPU pixel recolouring.
+    fn recolour_gpu_inputs(
+        &mut self,
+        files: &dyn Files,
+        settings: &SurfaceRecolour,
+        diffuse_path: &str,
+        max_side: u32,
+        dye: Option<Dye>,
+    ) -> Option<(
+        [mat::SurfacePalette; 2],
+        Arc<dds::GpuTexture>,
+        Arc<dds::GpuTexture>,
+    )> {
+        let mut found = [None, None];
+        for (slot, name) in found
+            .iter_mut()
+            .zip([&settings.palette_map, &settings.mask_map])
+        {
+            let candidates = recolour_candidates(diffuse_path, name);
+            match candidates.iter().find(|path| files.exists(path)) {
+                Some(path) => *slot = Some(path.clone()),
+                None => {
+                    for path in candidates {
+                        self.palette_missing.insert(path);
+                    }
+                }
+            }
+        }
+        let [palette_map_path, mask_path] = found;
+        let (Some(palette_map_path), Some(mask_path)) = (palette_map_path, mask_path) else {
+            return None;
+        };
+        let palette_map_gpu = self.raw_gpu(files, &palette_map_path, Some(max_side))?;
+        let mask_gpu = self.raw_gpu(files, &mask_path, Some(max_side))?;
+        let palettes = if let Some(dye) = dye {
+            let map = self.raw_mip(files, &palette_map_path, 1, max_side);
+            let mask = self.raw(files, &mask_path, max_side);
+            match (map.as_deref(), mask.as_deref()) {
+                (Some(map), Some(mask)) => Self::dyed_palettes(&settings.palettes, map, mask, dye),
+                _ => settings.palettes,
+            }
+        } else {
+            settings.palettes
+        };
+        Some((palettes, palette_map_gpu, mask_gpu))
+    }
+
     fn recoloured(
         &mut self,
         files: &dyn Files,
@@ -3893,10 +4043,16 @@ mod tests {
             diffuse_gpu: None,
             roughness: None,
             gloss: None,
+            gloss_gpu: None,
             skin_raw_gloss: None,
             normal: None,
             raw_rotation: None,
+            raw_rotation_gpu: None,
             palette_mask: None,
+            palette_map_gpu: None,
+            palette_mask_gpu: None,
+            gpu_palettes: None,
+            diffuse_path: None,
             emissive: Some(one(10)),
             emissive_gpu: None,
             direction: None,
@@ -4078,5 +4234,68 @@ mod tests {
         assert!(vfx.params.is_alpha_blend);
         assert!(vfx.params.is_hueable);
         assert!((vfx.params.clock_random_offset[0] - 0.42).abs() < 1e-4);
+    }
+
+    #[test]
+    fn garment_and_eye_prefer_gpu_textures_skip_cpu_decode() {
+        let bc3_dds = || -> Vec<u8> {
+            let mut bytes = vec![0u8; 128 + 16];
+            bytes[0..4].copy_from_slice(b"DDS ");
+            bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+            bytes[8..12].copy_from_slice(&0x0002_1007u32.to_le_bytes());
+            bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
+            bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
+            bytes[20..24].copy_from_slice(&16u32.to_le_bytes());
+            bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
+            bytes[76..80].copy_from_slice(&32u32.to_le_bytes());
+            bytes[80..84].copy_from_slice(&4u32.to_le_bytes());
+            bytes[84..88].copy_from_slice(b"DXT5");
+            bytes[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
+            bytes
+        };
+        let garment_mat = r#"<Material><Name>test_garment</Name><Derived>Garment</Derived><AlphaMode>None</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\garment_d</value></input>
+            <input><semantic>GlossMap</semantic><type>texture</type><value>\art\garment_s</value></input>
+            <input><semantic>PaletteMap</semantic><type>texture</type><value>\art\garment_h</value></input>
+            <input><semantic>PaletteMaskMap</semantic><type>texture</type><value>\art\garment_m</value></input>
+            <input><semantic>palette1</semantic><type>vector4</type><value>0.2,0.5,0.1,1.0</value></input>
+        </Material>"#;
+        let eye_mat = r#"<Material><Name>test_eye</Name><Derived>Eye</Derived><AlphaMode>None</AlphaMode>
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\eye_d</value></input>
+            <input><semantic>GlossMap</semantic><type>texture</type><value>\art\eye_s</value></input>
+            <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\eye_n</value></input>
+        </Material>"#;
+        let files = Map::new()
+            .file("resources/art/test_garment.mat", garment_mat)
+            .file("resources/art/test_eye.mat", eye_mat)
+            .file("resources/art/garment_d.dds", bc3_dds())
+            .file("resources/art/garment_s.dds", bc3_dds())
+            .file("resources/art/garment_h.dds", bc3_dds())
+            .file("resources/art/garment_m.dds", bc3_dds())
+            .file("resources/art/eye_d.dds", bc3_dds())
+            .file("resources/art/eye_s.dds", bc3_dds())
+            .file("resources/art/eye_n.dds", bc3_dds());
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+
+        let g = library.named(&files, r"\art\test_garment").unwrap();
+        assert_eq!(g.shader, ShaderKind::Garment);
+        assert!(g.diffuse_gpu.is_some());
+        assert!(g.diffuse.is_none());
+        assert!(g.gloss_gpu.is_some());
+        assert!(g.gloss.is_none());
+        assert!(g.palette_map_gpu.is_some());
+        assert!(g.palette_mask_gpu.is_some());
+        assert!(g.gpu_palettes.is_some());
+        assert!((g.gpu_palettes.unwrap()[0].hue - 0.2).abs() < 1e-4);
+
+        let e = library.named(&files, r"\art\test_eye").unwrap();
+        assert_eq!(e.shader, ShaderKind::Eye);
+        assert!(e.diffuse_gpu.is_some());
+        assert!(e.diffuse.is_none());
+        assert!(e.gloss_gpu.is_some());
+        assert!(e.gloss.is_none());
+        assert!(e.raw_rotation_gpu.is_some());
+        assert!(e.raw_rotation.is_none());
     }
 }

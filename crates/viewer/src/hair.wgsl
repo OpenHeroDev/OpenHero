@@ -68,6 +68,16 @@ struct HairMaterialUniform {
     dissolve_factor: f32,
     has_direction_map: u32,
     reflection_params: vec4<f32>,
+    palette_flags: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
 }
 
 #ifndef PREPASS_PIPELINE
@@ -89,8 +99,8 @@ struct MaterialIndices {
     gloss_map_sampler: u32,
     palette_mask_texture: u32,
     palette_mask_sampler: u32,
-    unused_109: u32,
-    unused_110: u32,
+    palette_map_texture: u32,
+    palette_map_sampler: u32,
     unused_111: u32,
     unused_112: u32,
     unused_113: u32,
@@ -122,6 +132,8 @@ var<private> gloss_map_texture: u32;
 var<private> gloss_map_sampler: u32;
 var<private> palette_mask_texture: u32;
 var<private> palette_mask_sampler: u32;
+var<private> palette_map_texture: u32;
+var<private> palette_map_sampler: u32;
 var<private> swtor_lighting_texels: u32;
 var<private> swtor_cloud_texture: u32;
 var<private> swtor_cloud_sampler: u32;
@@ -143,6 +155,8 @@ fn bind_material(instance_index: u32) {
     gloss_map_sampler = bound.gloss_map_sampler;
     palette_mask_texture = bound.palette_mask_texture;
     palette_mask_sampler = bound.palette_mask_sampler;
+    palette_map_texture = bound.palette_map_texture;
+    palette_map_sampler = bound.palette_map_sampler;
     swtor_lighting_texels = bound.swtor_lighting_texels;
     swtor_cloud_texture = bound.swtor_cloud_texture;
     swtor_cloud_sampler = bound.swtor_cloud_sampler;
@@ -170,6 +184,10 @@ var gloss_map_sampler: sampler;
 var palette_mask_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(108)
 var palette_mask_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
+var palette_map_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var palette_map_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(120)
 var swtor_lighting_texels: texture_2d<f32>;
@@ -189,6 +207,56 @@ var swtor_falloff_ramp_texture: texture_2d<f32>;
 
 /// A material with a bind group of its own has nothing to pick.
 fn bind_material(instance_index: u32) {}
+#endif
+
+#ifndef PREPASS_PIPELINE
+fn hair_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
+    let h = fract(h_in);
+    let q = select(l + s - l * s, l * (1.0 + s), l < 0.5);
+    let p = 2.0 * l - q;
+    let rgb_t = fract(vec3<f32>(h + 1.0 / 3.0, h, h - 1.0 / 3.0));
+    var out = vec3<f32>(p);
+    out = select(out, p + (q - p) * (2.0 / 3.0 - rgb_t) * 6.0, rgb_t < vec3<f32>(2.0 / 3.0));
+    out = select(out, vec3<f32>(q), rgb_t < vec3<f32>(0.5));
+    out = select(out, p + (q - p) * 6.0 * rgb_t, rgb_t < vec3<f32>(1.0 / 6.0));
+    return select(out, vec3<f32>(l), s <= 0.0);
+}
+
+fn hair_hue_pixel(h_tex: vec4<f32>, pal: vec4<f32>) -> vec3<f32> {
+    let h = fract(h_tex.g * 0.3923 - 0.09806 + pal.x);
+    let s = clamp((1.0 - pal.y) * pow(max(h_tex.b * 0.5882, 0.0001), pal.y), 0.0, 1.0);
+    let l_base = mix(pal.z, 1.0, pal.w * pow(max(h_tex.a * 0.70588, 0.0001), pal.w));
+    let occ = clamp(mix(h_tex.r, 1.0, h_tex.r * pal.z), 0.0, 1.0);
+    let l = clamp(l_base * occ, 0.0, 1.0);
+    return hair_hsl_to_rgb(h, s, l);
+}
+
+fn hair_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -> vec3<f32> {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return base_rgb;
+    }
+    let use_p1 = mask.r >= mask.g;
+    let pal = select(hair_ext.palette2_hsbc, hair_ext.palette1_hsbc, use_p1);
+    return mix(base_rgb, hair_hue_pixel(h_tex, pal), amount);
+}
+
+fn hair_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return orig;
+    }
+    let t = mask.g / (sum + 0.0001);
+    let spec = mix(hair_ext.palette1_spec.rgb, hair_ext.palette2_spec.rgb, t);
+    let metal_spec = mix(hair_ext.palette1_metal_spec.rgb, hair_ext.palette2_metal_spec.rgb, t);
+    let s1 = clamp(mask.b * 2.0, 0.0, 1.0);
+    let s2 = clamp((mask.b - 0.5) * 2.0, 0.0, 1.0);
+    let final_tint = mix(mix(vec3<f32>(1.0), spec, s1), metal_spec, s2);
+    let tinted = final_tint * orig.r;
+    return vec4<f32>(mix(orig.rgb, tinted, amount), orig.a);
+}
 #endif
 
 @fragment
@@ -225,9 +293,9 @@ fn fragment(
 
     let N = normalize(pbr_input.N);
     let V = normalize(pbr_input.V);
-    // Character diffuse maps upload as `Rgba8Unorm`, so GPU bilinear filtering
-    // runs directly in gamma space without sRGB-to-linear round-tripping.
-    let diffuse_srgb = pbr_input.material.base_color.rgb;
+    // Character diffuse maps upload as `Rgba8Unorm` (or linear `Bc1/Bc3Unorm`),
+    // so GPU bilinear filtering runs directly in gamma space without sRGB-to-linear round-tripping.
+    var diffuse_srgb = pbr_input.material.base_color.rgb;
     var gloss: vec4<f32>;
     var palette_mask_b: f32 = 0.0;
 #ifdef VERTEX_UVS
@@ -236,8 +304,21 @@ fn fragment(
     } else {
         gloss = swtor_extract_gloss(pbr_input);
     }
+    var has_mask = false;
+    var mask_sample = vec4<f32>(0.0);
+    if (hair_ext.has_direction_map & 4u) != 0u || (hair_ext.palette_flags & 3u) != 0u {
+        mask_sample = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
+        has_mask = true;
+    }
     if (hair_ext.has_direction_map & 4u) != 0u {
-        palette_mask_b = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv).b;
+        palette_mask_b = mask_sample.b;
+    }
+    if (hair_ext.palette_flags & 1u) != 0u && has_mask {
+        let h_tex = textureSampleBias(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        diffuse_srgb = hair_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
+    }
+    if (hair_ext.palette_flags & 2u) != 0u && has_mask {
+        gloss = hair_recolour_gloss(gloss, mask_sample);
     }
 #else
     gloss = swtor_extract_gloss(pbr_input);

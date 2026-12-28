@@ -33,6 +33,17 @@ pub struct SkinMaterialUniform {
     pub wrinkle_mult1: Vec4,
     pub wrinkle_mult2: Vec4,
     pub normal_strength: f32,
+    /// Bit 0 = GPU `HuePixel` skin diffuse recolouring, bit 1 = GPU palette
+    /// gloss tinting.
+    pub palette_flags: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
 }
 
 /// Global multiplier for skin base normal map strength (`1.0`, `2.0`, or `4.0`).
@@ -73,6 +84,13 @@ pub struct SkinMaterialExt {
     pub wrinkle_mult1: Vec4,
     pub wrinkle_mult2: Vec4,
     pub normal_strength: f32,
+    pub palette_flags: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -88,6 +106,12 @@ pub struct SkinMaterialExt {
     #[texture(109)]
     #[sampler(110)]
     pub gloss_map: Option<Handle<Image>>,
+    #[texture(111)]
+    #[sampler(112)]
+    pub palette_map: Option<Handle<Image>>,
+    #[texture(113)]
+    #[sampler(114)]
+    pub palette_mask: Option<Handle<Image>>,
     #[texture(120, filterable = false)]
     pub lighting: Handle<Image>,
     #[texture(121)]
@@ -114,6 +138,15 @@ impl From<&SkinMaterialExt> for SkinMaterialUniform {
             wrinkle_mult1: ext.wrinkle_mult1,
             wrinkle_mult2: ext.wrinkle_mult2,
             normal_strength: ext.normal_strength,
+            palette_flags: ext.palette_flags,
+            _pad0: 0,
+            _pad1: 0,
+            palette1_hsbc: ext.palette1_hsbc,
+            palette2_hsbc: ext.palette2_hsbc,
+            palette1_spec: ext.palette1_spec,
+            palette2_spec: ext.palette2_spec,
+            palette1_metal_spec: ext.palette1_metal_spec,
+            palette2_metal_spec: ext.palette2_metal_spec,
         }
     }
 }
@@ -166,6 +199,20 @@ pub struct SkinMesh {
     pub uses_fur: bool,
 }
 
+/// Optional GPU `HuePixel` palette parameters attached alongside [`SkinMesh`].
+#[derive(Component, Clone, Default)]
+pub struct SkinPalette {
+    pub palette_map: Option<Handle<Image>>,
+    pub palette_mask: Option<Handle<Image>>,
+    pub palette_flags: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+}
+
 #[derive(Resource, Default)]
 struct UpgradedSkins(
     HashMap<
@@ -206,7 +253,12 @@ impl Plugin for SkinPlugin {
 fn upgrade_skin_materials(
     mut commands: Commands,
     query: Query<
-        (Entity, &MeshMaterial3d<StandardMaterial>, &SkinMesh),
+        (
+            Entity,
+            &MeshMaterial3d<StandardMaterial>,
+            &SkinMesh,
+            Option<&SkinPalette>,
+        ),
         crate::upgrades::Rebuild<SkinMesh>,
     >,
     room_lights: Query<&RoomLighting>,
@@ -219,7 +271,7 @@ fn upgrade_skin_materials(
     ramp: Res<SwtorRampTexture>,
     normal_strength: Res<SkinNormalStrength>,
 ) {
-    for (entity, mat, skin) in &query {
+    for (entity, mat, skin, palette) in &query {
         let id = mat.0.id();
         let (ramp_handle, lighting_handle, cloud_texture, cloud_mask_texture) =
             find_room_lighting(entity, &room_lights, &parents)
@@ -273,6 +325,7 @@ fn upgrade_skin_materials(
                 flags |= 1 << 16;
             }
             flags |= (shadow_id & 0x7fff) << 17;
+            let pal = palette.cloned().unwrap_or_default();
             let handle = skins.add(SkinMaterial {
                 base: base.clone(),
                 extension: Bindless(SkinMaterialExt {
@@ -284,11 +337,20 @@ fn upgrade_skin_materials(
                     wrinkle_mult1: Vec4::from_array(skin.wrinkle_mult1),
                     wrinkle_mult2: Vec4::from_array(skin.wrinkle_mult2),
                     normal_strength: normal_strength.0,
+                    palette_flags: pal.palette_flags,
+                    palette1_hsbc: pal.palette1_hsbc,
+                    palette2_hsbc: pal.palette2_hsbc,
+                    palette1_spec: pal.palette1_spec,
+                    palette2_spec: pal.palette2_spec,
+                    palette1_metal_spec: pal.palette1_metal_spec,
+                    palette2_metal_spec: pal.palette2_metal_spec,
                     ramp_texture: ramp_handle,
                     age_map: skin.age_map.clone(),
                     wrinkle_map: skin.wrinkle_map.clone(),
                     wrinkle_mask: skin.wrinkle_mask.clone(),
                     gloss_map: skin.gloss_map.clone(),
+                    palette_map: pal.palette_map,
+                    palette_mask: pal.palette_mask,
                     lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,

@@ -28,6 +28,18 @@ pub struct HairMaterialUniform {
     pub has_direction_map: u32,
     /// Clamped `[0, 1]` `(intensity, blur, contrast, spec_influence)` for `#envmap`.
     pub reflection_params: Vec4,
+    /// Bit 0 = GPU `HuePixel` diffuse recolouring, bit 1 = GPU palette gloss
+    /// tinting.
+    pub palette_flags: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+    pub _pad2: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -55,6 +67,13 @@ pub struct HairMaterialExt {
     /// bit 3 = `#usesFur`.
     pub has_direction_map: u32,
     pub reflection_params: Vec4,
+    pub palette_flags: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub direction_map: Option<Handle<Image>>,
@@ -67,6 +86,9 @@ pub struct HairMaterialExt {
     #[texture(107)]
     #[sampler(108)]
     pub palette_mask: Option<Handle<Image>>,
+    #[texture(109)]
+    #[sampler(110)]
+    pub palette_map: Option<Handle<Image>>,
     #[texture(120, filterable = false)]
     pub lighting: Handle<Image>,
     #[texture(121)]
@@ -90,6 +112,16 @@ impl From<&HairMaterialExt> for HairMaterialUniform {
             dissolve_factor: ext.dissolve_factor,
             has_direction_map: ext.has_direction_map,
             reflection_params: ext.reflection_params,
+            palette_flags: ext.palette_flags,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+            palette1_hsbc: ext.palette1_hsbc,
+            palette2_hsbc: ext.palette2_hsbc,
+            palette1_spec: ext.palette1_spec,
+            palette2_spec: ext.palette2_spec,
+            palette1_metal_spec: ext.palette1_metal_spec,
+            palette2_metal_spec: ext.palette2_metal_spec,
         }
     }
 }
@@ -139,6 +171,19 @@ pub struct HairMesh {
     pub reflection_params: Vec4,
 }
 
+/// Optional GPU `HuePixel` palette parameters attached alongside [`HairMesh`].
+#[derive(Component, Clone, Default)]
+pub struct HairPalette {
+    pub palette_map: Option<Handle<Image>>,
+    pub palette_flags: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+}
+
 #[derive(Resource, Default)]
 struct UpgradedHair(
     HashMap<
@@ -175,7 +220,12 @@ impl Plugin for HairPlugin {
 fn upgrade_hair_materials(
     mut commands: Commands,
     query: Query<
-        (Entity, &MeshMaterial3d<StandardMaterial>, &HairMesh),
+        (
+            Entity,
+            &MeshMaterial3d<StandardMaterial>,
+            &HairMesh,
+            Option<&HairPalette>,
+        ),
         crate::upgrades::Rebuild<HairMesh>,
     >,
     room_lights: Query<&RoomLighting>,
@@ -187,7 +237,7 @@ fn upgrade_hair_materials(
     mut cache: ResMut<UpgradedHair>,
     ramp: Res<SwtorRampTexture>,
 ) {
-    for (entity, mat, hair) in &query {
+    for (entity, mat, hair, palette) in &query {
         let id = mat.0.id();
         let (ramp_handle, lighting_handle, cloud_texture, cloud_mask_texture) =
             find_room_lighting(entity, &room_lights, &parents)
@@ -239,6 +289,7 @@ fn upgrade_hair_materials(
                 flags |= 1 << 16;
             }
             flags |= (shadow_id & 0x7fff) << 17;
+            let pal = palette.cloned().unwrap_or_default();
             let handle = hairs.add(HairMaterial {
                 base: base.clone(),
                 extension: Bindless(HairMaterialExt {
@@ -247,10 +298,18 @@ fn upgrade_hair_materials(
                     dissolve_factor: 0.0,
                     has_direction_map: flags,
                     reflection_params: hair.reflection_params,
+                    palette_flags: pal.palette_flags,
+                    palette1_hsbc: pal.palette1_hsbc,
+                    palette2_hsbc: pal.palette2_hsbc,
+                    palette1_spec: pal.palette1_spec,
+                    palette2_spec: pal.palette2_spec,
+                    palette1_metal_spec: pal.palette1_metal_spec,
+                    palette2_metal_spec: pal.palette2_metal_spec,
                     direction_map: hair.direction_map.clone(),
                     ramp_texture: ramp_handle,
                     gloss_map: hair.gloss_map.clone(),
                     palette_mask: hair.palette_mask.clone(),
+                    palette_map: pal.palette_map,
                     lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,

@@ -64,9 +64,20 @@
 struct GarmentMaterialUniform {
     dissolve_factor: f32,
     has_gloss_map: u32,
-    _pad0: f32,
+    palette_flags: u32,
     _pad1: f32,
     reflection_params: vec4<f32>,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
+    palette1_metal_adj: vec4<f32>,
+    palette2_metal_adj: vec4<f32>,
+    palette_env_adjust: vec4<f32>,
+    palette1_car_paint: vec4<f32>,
+    palette2_car_paint: vec4<f32>,
 }
 
 #ifndef PREPASS_PIPELINE
@@ -84,10 +95,10 @@ struct MaterialIndices {
     ramp_sampler: u32,
     gloss_map_texture: u32,
     gloss_map_sampler: u32,
-    unused_105: u32,
-    unused_106: u32,
-    unused_107: u32,
-    unused_108: u32,
+    palette_map_texture: u32,
+    palette_map_sampler: u32,
+    palette_mask_texture: u32,
+    palette_mask_sampler: u32,
     unused_109: u32,
     unused_110: u32,
     unused_111: u32,
@@ -117,6 +128,10 @@ var<private> ramp_texture: u32;
 var<private> ramp_sampler: u32;
 var<private> gloss_map_texture: u32;
 var<private> gloss_map_sampler: u32;
+var<private> palette_map_texture: u32;
+var<private> palette_map_sampler: u32;
+var<private> palette_mask_texture: u32;
+var<private> palette_mask_sampler: u32;
 var<private> swtor_lighting_texels: u32;
 var<private> swtor_cloud_texture: u32;
 var<private> swtor_cloud_sampler: u32;
@@ -134,6 +149,10 @@ fn bind_material(instance_index: u32) {
     ramp_sampler = bound.ramp_sampler;
     gloss_map_texture = bound.gloss_map_texture;
     gloss_map_sampler = bound.gloss_map_sampler;
+    palette_map_texture = bound.palette_map_texture;
+    palette_map_sampler = bound.palette_map_sampler;
+    palette_mask_texture = bound.palette_mask_texture;
+    palette_mask_sampler = bound.palette_mask_sampler;
     swtor_lighting_texels = bound.swtor_lighting_texels;
     swtor_cloud_texture = bound.swtor_cloud_texture;
     swtor_cloud_sampler = bound.swtor_cloud_sampler;
@@ -153,6 +172,14 @@ var ramp_sampler: sampler;
 var gloss_map_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(104)
 var gloss_map_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var palette_map_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var palette_map_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var palette_mask_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var palette_mask_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(120)
 var swtor_lighting_texels: texture_2d<f32>;
@@ -172,6 +199,90 @@ var swtor_falloff_ramp_texture: texture_2d<f32>;
 
 /// A material with a bind group of its own has nothing to pick.
 fn bind_material(instance_index: u32) {}
+#endif
+
+#ifndef PREPASS_PIPELINE
+fn garment_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
+    let h = fract(h_in);
+    let q = select(l + s - l * s, l * (1.0 + s), l < 0.5);
+    let p = 2.0 * l - q;
+    let rgb_t = fract(vec3<f32>(h + 1.0 / 3.0, h, h - 1.0 / 3.0));
+    var out = vec3<f32>(p);
+    out = select(out, p + (q - p) * (2.0 / 3.0 - rgb_t) * 6.0, rgb_t < vec3<f32>(2.0 / 3.0));
+    out = select(out, vec3<f32>(q), rgb_t < vec3<f32>(0.5));
+    out = select(out, p + (q - p) * 6.0 * rgb_t, rgb_t < vec3<f32>(1.0 / 6.0));
+    return select(out, vec3<f32>(l), s <= 0.0);
+}
+
+fn garment_hue_pixel(h_tex: vec4<f32>, pal: vec4<f32>) -> vec3<f32> {
+    let h = fract(h_tex.g * 0.3923 - 0.09806 + pal.x);
+    let s = clamp((1.0 - pal.y) * pow(max(h_tex.b * 0.5882, 0.0001), pal.y), 0.0, 1.0);
+    let l_base = mix(pal.z, 1.0, pal.w * pow(max(h_tex.a * 0.70588, 0.0001), pal.w));
+    let occ = clamp(mix(h_tex.r, 1.0, h_tex.r * pal.z), 0.0, 1.0);
+    let l = clamp(l_base * occ, 0.0, 1.0);
+    return garment_hsl_to_rgb(h, s, l);
+}
+
+fn garment_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -> vec3<f32> {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return base_rgb;
+    }
+    let use_p1 = mask.r >= mask.g;
+    let pal = select(garment_ext.palette2_hsbc, garment_ext.palette1_hsbc, use_p1);
+    var target = garment_hue_pixel(h_tex, pal);
+    if garment_ext.palette1_car_paint.a > 0.0 || garment_ext.palette2_car_paint.a > 0.0 {
+        let t = mask.g / (sum + 0.0001);
+        let env_z = mix(garment_ext.palette_env_adjust.x, garment_ext.palette_env_adjust.z, t);
+        let env_w = mix(garment_ext.palette_env_adjust.y, garment_ext.palette_env_adjust.w, t);
+        let m_raw = clamp(env_w * mask.b + env_z, 0.0, 1.0);
+        let cp = mix(garment_ext.palette1_car_paint, garment_ext.palette2_car_paint, t);
+        let cp_w = clamp((m_raw - 0.833) * 24.0, 0.0, 1.0) * cp.a;
+        target = mix(target, cp.rgb, cp_w);
+    }
+    return mix(base_rgb, target, amount);
+}
+
+fn garment_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return orig;
+    }
+    let t = mask.g / (sum + 0.0001);
+    let spec = mix(garment_ext.palette1_spec.rgb, garment_ext.palette2_spec.rgb, t);
+    let metal_spec = mix(garment_ext.palette1_metal_spec.rgb, garment_ext.palette2_metal_spec.rgb, t);
+    let metal_adj = mix(garment_ext.palette1_metal_adj, garment_ext.palette2_metal_adj, t);
+    let env_z = mix(garment_ext.palette_env_adjust.x, garment_ext.palette_env_adjust.z, t);
+    let env_w = mix(garment_ext.palette_env_adjust.y, garment_ext.palette_env_adjust.w, t);
+    let m_raw = clamp(env_w * mask.b + env_z, 0.0, 1.0);
+    let b1 = clamp(m_raw * 3.0, 0.0, 1.0);
+    let b2 = clamp((m_raw - 0.33333) * 3.0, 0.0, 1.0);
+    let b3 = clamp((m_raw - 0.66666) * 3.0, 0.0, 1.0);
+    let s1 = clamp(b1 * 2.0, 0.0, 1.0);
+    let s2 = max((b1 - 0.5) * 2.0, 0.0);
+    let final_tint = mix(mix(vec3<f32>(1.0), spec, s1), metal_spec, s2);
+    let tinted = final_tint * orig.r;
+    let adj = mix(vec4<f32>(0.0, 1.0, 0.0, 1.0), metal_adj, b2);
+    let g_rgb = mix(tinted, clamp(adj.y * tinted + adj.x, vec3<f32>(0.0), vec3<f32>(2.0)), b2);
+    let g_a = clamp(adj.w * orig.a + adj.z, 0.0, 1.0);
+    let b3_rgb = mix(g_rgb, vec3<f32>(2.0), b3);
+    let b3_a = mix(g_a, 2.0, b3);
+    return vec4<f32>(mix(orig.rgb, b3_rgb, amount), mix(orig.a, b3_a, amount));
+}
+
+fn garment_metallic_factor(mask: vec4<f32>) -> f32 {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return 0.0;
+    }
+    let t = mask.g / (sum + 0.0001);
+    let env_z = mix(garment_ext.palette_env_adjust.x, garment_ext.palette_env_adjust.z, t);
+    let env_w = mix(garment_ext.palette_env_adjust.y, garment_ext.palette_env_adjust.w, t);
+    return amount * clamp(env_w * mask.b + env_z, 0.0, 1.0);
+}
 #endif
 
 @fragment
@@ -208,9 +319,9 @@ fn fragment(
 
     let N = normalize(pbr_input.N);
     let V = normalize(pbr_input.V);
-    // Character diffuse maps upload as `Rgba8Unorm`, so GPU bilinear filtering
-    // runs directly in gamma space without sRGB-to-linear round-tripping.
-    let diffuse_srgb = pbr_input.material.base_color.rgb;
+    // Character diffuse maps upload as `Rgba8Unorm` (or linear `Bc1/Bc3Unorm`),
+    // so GPU bilinear filtering runs directly in gamma space without sRGB-to-linear round-tripping.
+    var diffuse_srgb = pbr_input.material.base_color.rgb;
     var gloss: vec4<f32>;
 #ifdef VERTEX_UVS
     if (garment_ext.has_gloss_map & 1u) != 0u {
@@ -218,14 +329,32 @@ fn fragment(
     } else {
         gloss = swtor_extract_gloss(pbr_input);
     }
+    var has_mask = false;
+    var mask_sample = vec4<f32>(0.0);
+    if (garment_ext.palette_flags & 7u) != 0u {
+        mask_sample = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
+        has_mask = true;
+    }
+    if (garment_ext.palette_flags & 1u) != 0u && has_mask {
+        let h_tex = textureSampleBias(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        diffuse_srgb = garment_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
+    }
+    if (garment_ext.palette_flags & 2u) != 0u && has_mask {
+        gloss = garment_recolour_gloss(gloss, mask_sample);
+    }
 #else
     gloss = swtor_extract_gloss(pbr_input);
+    let has_mask = false;
+    let mask_sample = vec4<f32>(0.0);
 #endif
     let uses_fur = (garment_ext.has_gloss_map & 2u) != 0u;
     if uses_fur {
         gloss.a = gloss.a * 0.5;
     }
-    let metallic = clamp(pbr_input.material.metallic, 0.0, 1.0);
+    var metallic = clamp(pbr_input.material.metallic, 0.0, 1.0);
+    if (garment_ext.palette_flags & 4u) != 0u && has_mask {
+        metallic = max(metallic, clamp(garment_metallic_factor(mask_sample), 0.0, 1.0));
+    }
     // The game's character ambient-occlusion curve. The cutscene key and
     // ambient are scaled by `0.25 + 0.75 * ao`.
     let ao = swtor_char_ao(swtor_sample_ssao(pbr_input.frag_coord.xy));

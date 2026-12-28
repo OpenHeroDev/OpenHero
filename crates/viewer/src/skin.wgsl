@@ -68,6 +68,15 @@ struct SkinMaterialUniform {
     wrinkle_mult1: vec4<f32>,
     wrinkle_mult2: vec4<f32>,
     normal_strength: f32,
+    palette_flags: u32,
+    _pad0: u32,
+    _pad1: u32,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
 }
 
 #ifndef PREPASS_PIPELINE
@@ -91,10 +100,10 @@ struct MaterialIndices {
     wrinkle_mask_sampler: u32,
     gloss_map_texture: u32,
     gloss_map_sampler: u32,
-    unused_111: u32,
-    unused_112: u32,
-    unused_113: u32,
-    unused_114: u32,
+    palette_map_texture: u32,
+    palette_map_sampler: u32,
+    palette_mask_texture: u32,
+    palette_mask_sampler: u32,
     unused_115: u32,
     unused_116: u32,
     unused_117: u32,
@@ -124,6 +133,10 @@ var<private> wrinkle_mask_texture: u32;
 var<private> wrinkle_mask_sampler: u32;
 var<private> gloss_map_texture: u32;
 var<private> gloss_map_sampler: u32;
+var<private> palette_map_texture: u32;
+var<private> palette_map_sampler: u32;
+var<private> palette_mask_texture: u32;
+var<private> palette_mask_sampler: u32;
 var<private> swtor_lighting_texels: u32;
 var<private> swtor_cloud_texture: u32;
 var<private> swtor_cloud_sampler: u32;
@@ -147,6 +160,10 @@ fn bind_material(instance_index: u32) {
     wrinkle_mask_sampler = bound.wrinkle_mask_sampler;
     gloss_map_texture = bound.gloss_map_texture;
     gloss_map_sampler = bound.gloss_map_sampler;
+    palette_map_texture = bound.palette_map_texture;
+    palette_map_sampler = bound.palette_map_sampler;
+    palette_mask_texture = bound.palette_mask_texture;
+    palette_mask_sampler = bound.palette_mask_sampler;
     swtor_lighting_texels = bound.swtor_lighting_texels;
     swtor_cloud_texture = bound.swtor_cloud_texture;
     swtor_cloud_sampler = bound.swtor_cloud_sampler;
@@ -178,6 +195,14 @@ var wrinkle_mask_sampler: sampler;
 var gloss_map_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(110)
 var gloss_map_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var palette_map_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(112)
+var palette_map_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(113)
+var palette_mask_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(114)
+var palette_mask_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(120)
 var swtor_lighting_texels: texture_2d<f32>;
@@ -197,6 +222,54 @@ var swtor_falloff_ramp_texture: texture_2d<f32>;
 
 /// A material with a bind group of its own has nothing to pick.
 fn bind_material(instance_index: u32) {}
+#endif
+
+#ifndef PREPASS_PIPELINE
+fn skin_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
+    let h = fract(h_in);
+    let q = select(l + s - l * s, l * (1.0 + s), l < 0.5);
+    let p = 2.0 * l - q;
+    let rgb_t = fract(vec3<f32>(h + 1.0 / 3.0, h, h - 1.0 / 3.0));
+    var out = vec3<f32>(p);
+    out = select(out, p + (q - p) * (2.0 / 3.0 - rgb_t) * 6.0, rgb_t < vec3<f32>(2.0 / 3.0));
+    out = select(out, vec3<f32>(q), rgb_t < vec3<f32>(0.5));
+    out = select(out, p + (q - p) * 6.0 * rgb_t, rgb_t < vec3<f32>(1.0 / 6.0));
+    return select(out, vec3<f32>(l), s <= 0.0);
+}
+
+fn skin_hue_pixel(h_tex: vec4<f32>, pal: vec4<f32>) -> vec3<f32> {
+    let h = fract(h_tex.g + pal.x - 0.5);
+    let s = clamp(h_tex.b - pal.y + 0.5, 0.0, 1.0);
+    let l = clamp(mix(pal.z, 1.0, pal.w * pow(max(h_tex.a, 0.0001), pal.w)), 0.0, 1.0);
+    return skin_hsl_to_rgb(h, s, l) * h_tex.r;
+}
+
+fn skin_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -> vec3<f32> {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return base_rgb;
+    }
+    let use_p1 = mask.r >= mask.g;
+    let pal = select(skin_ext.palette2_hsbc, skin_ext.palette1_hsbc, use_p1);
+    return mix(base_rgb, skin_hue_pixel(h_tex, pal), amount);
+}
+
+fn skin_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {
+    let sum = mask.r + mask.g;
+    let amount = clamp(sum, 0.0, 1.0);
+    if amount <= 0.0 {
+        return orig;
+    }
+    let t = mask.g / (sum + 0.0001);
+    let spec = mix(skin_ext.palette1_spec.rgb, skin_ext.palette2_spec.rgb, t);
+    let metal_spec = mix(skin_ext.palette1_metal_spec.rgb, skin_ext.palette2_metal_spec.rgb, t);
+    let s1 = clamp(mask.b * 2.0, 0.0, 1.0);
+    let s2 = clamp((mask.b - 0.5) * 2.0, 0.0, 1.0);
+    let final_tint = mix(mix(vec3<f32>(1.0), spec, s1), metal_spec, s2);
+    let tinted = final_tint * orig.r;
+    return vec4<f32>(mix(orig.rgb, tinted, amount), orig.a);
+}
 #endif
 
 fn cotangent_frame(N: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
@@ -291,15 +364,28 @@ fn fragment(
     }
 #endif
     let V = normalize(pbr_input.V);
-    // Character diffuse maps upload as `Rgba8Unorm`, so GPU bilinear filtering
-    // runs directly in gamma space without sRGB-to-linear round-tripping.
-    let diffuse_srgb = pbr_input.material.base_color.rgb;
+    // Character diffuse maps upload as `Rgba8Unorm` (or linear `Bc1/Bc3Unorm`),
+    // so GPU bilinear filtering runs directly in gamma space without sRGB-to-linear round-tripping.
+    var diffuse_srgb = pbr_input.material.base_color.rgb;
     var raw_gloss: vec4<f32>;
 #ifdef VERTEX_UVS
     if (skin_ext.flags & 4u) != 0u {
         raw_gloss = tex_sample(gloss_map_texture, gloss_map_sampler, in.uv);
     } else {
         raw_gloss = swtor_extract_gloss(pbr_input);
+    }
+    var has_mask = false;
+    var mask_sample = vec4<f32>(0.0);
+    if (skin_ext.palette_flags & 3u) != 0u {
+        mask_sample = tex_sample(palette_mask_texture, palette_mask_sampler, in.uv);
+        has_mask = true;
+    }
+    if (skin_ext.palette_flags & 1u) != 0u && has_mask {
+        let h_tex = textureSampleBias(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        diffuse_srgb = skin_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
+    }
+    if (skin_ext.palette_flags & 2u) != 0u && has_mask {
+        raw_gloss = skin_recolour_gloss(raw_gloss, mask_sample);
     }
 #else
     raw_gloss = swtor_extract_gloss(pbr_input);

@@ -29,10 +29,23 @@ pub struct GarmentScrollingUniform {
     pub flags: u32,
     pub dissolve_factor: f32,
     pub clock_offset: f32,
-    pub _pad0: f32,
+    /// Bit 0 = GPU `HuePixel` diffuse recolouring, bit 1 = GPU palette gloss
+    /// tinting, bit 2 = GPU `garment_metallic` evaluation.
+    pub palette_flags: u32,
     pub scroll_speed: Vec4,
     /// Clamped `[0, 1]` `(intensity, blur, contrast, spec_influence)` for `#envmap`.
     pub reflection_params: Vec4,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+    pub palette1_metal_adj: Vec4,
+    pub palette2_metal_adj: Vec4,
+    pub palette_env_adjust: Vec4,
+    pub palette1_car_paint: Vec4,
+    pub palette2_car_paint: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -56,8 +69,20 @@ pub struct GarmentScrollingMaterialExt {
     pub flags: u32,
     pub dissolve_factor: f32,
     pub clock_offset: f32,
+    pub palette_flags: u32,
     pub scroll_speed: Vec4,
     pub reflection_params: Vec4,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+    pub palette1_metal_adj: Vec4,
+    pub palette2_metal_adj: Vec4,
+    pub palette_env_adjust: Vec4,
+    pub palette1_car_paint: Vec4,
+    pub palette2_car_paint: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -67,6 +92,12 @@ pub struct GarmentScrollingMaterialExt {
     #[texture(105)]
     #[sampler(106)]
     pub animated_tex: Option<Handle<Image>>,
+    #[texture(107)]
+    #[sampler(108)]
+    pub palette_map: Option<Handle<Image>>,
+    #[texture(109)]
+    #[sampler(110)]
+    pub palette_mask: Option<Handle<Image>>,
     #[texture(120, filterable = false)]
     pub lighting: Handle<Image>,
     #[texture(121)]
@@ -88,9 +119,20 @@ impl From<&GarmentScrollingMaterialExt> for GarmentScrollingUniform {
             flags: ext.flags,
             dissolve_factor: ext.dissolve_factor,
             clock_offset: ext.clock_offset,
-            _pad0: 0.0,
+            palette_flags: ext.palette_flags,
             scroll_speed: ext.scroll_speed,
             reflection_params: ext.reflection_params,
+            palette1_hsbc: ext.palette1_hsbc,
+            palette2_hsbc: ext.palette2_hsbc,
+            palette1_spec: ext.palette1_spec,
+            palette2_spec: ext.palette2_spec,
+            palette1_metal_spec: ext.palette1_metal_spec,
+            palette2_metal_spec: ext.palette2_metal_spec,
+            palette1_metal_adj: ext.palette1_metal_adj,
+            palette2_metal_adj: ext.palette2_metal_adj,
+            palette_env_adjust: ext.palette_env_adjust,
+            palette1_car_paint: ext.palette1_car_paint,
+            palette2_car_paint: ext.palette2_car_paint,
         }
     }
 }
@@ -137,6 +179,25 @@ pub struct GarmentScrollingMesh {
     pub reflection_params: Vec4,
 }
 
+/// Optional GPU `HuePixel` palette parameters attached alongside [`GarmentScrollingMesh`].
+#[derive(Component, Clone, Default)]
+pub struct GarmentScrollingPalette {
+    pub palette_map: Option<Handle<Image>>,
+    pub palette_mask: Option<Handle<Image>>,
+    pub palette_flags: u32,
+    pub palette1_hsbc: Vec4,
+    pub palette2_hsbc: Vec4,
+    pub palette1_spec: Vec4,
+    pub palette2_spec: Vec4,
+    pub palette1_metal_spec: Vec4,
+    pub palette2_metal_spec: Vec4,
+    pub palette1_metal_adj: Vec4,
+    pub palette2_metal_adj: Vec4,
+    pub palette_env_adjust: Vec4,
+    pub palette1_car_paint: Vec4,
+    pub palette2_car_paint: Vec4,
+}
+
 #[derive(Resource, Default)]
 struct UpgradedGarmentScrolling(
     HashMap<
@@ -179,6 +240,7 @@ fn upgrade_garment_scrolling_materials(
             Entity,
             &MeshMaterial3d<StandardMaterial>,
             &GarmentScrollingMesh,
+            Option<&GarmentScrollingPalette>,
         ),
         crate::upgrades::Rebuild<GarmentScrollingMesh>,
     >,
@@ -191,7 +253,7 @@ fn upgrade_garment_scrolling_materials(
     mut cache: ResMut<UpgradedGarmentScrolling>,
     ramp: Res<SwtorRampTexture>,
 ) {
-    for (entity, mat, gs) in &query {
+    for (entity, mat, gs, palette) in &query {
         let id = mat.0.id();
         let (ramp_handle, lighting_handle, cloud_texture, cloud_mask_texture) =
             find_room_lighting(entity, &room_lights, &parents)
@@ -232,17 +294,32 @@ fn upgrade_garment_scrolling_materials(
                 flags |= 1 << 16;
             }
             flags |= (shadow_id & 0x7fff) << 17;
+            let pal = palette.cloned().unwrap_or_default();
             let handle = mats.add(GarmentScrollingMaterial {
                 base: base.clone(),
                 extension: Bindless(GarmentScrollingMaterialExt {
                     flags,
                     dissolve_factor: 0.0,
                     clock_offset: 0.0,
+                    palette_flags: pal.palette_flags,
                     scroll_speed: Vec4::new(gs.scroll_speed.x, gs.scroll_speed.y, 0.0, 0.0),
                     reflection_params: gs.reflection_params,
+                    palette1_hsbc: pal.palette1_hsbc,
+                    palette2_hsbc: pal.palette2_hsbc,
+                    palette1_spec: pal.palette1_spec,
+                    palette2_spec: pal.palette2_spec,
+                    palette1_metal_spec: pal.palette1_metal_spec,
+                    palette2_metal_spec: pal.palette2_metal_spec,
+                    palette1_metal_adj: pal.palette1_metal_adj,
+                    palette2_metal_adj: pal.palette2_metal_adj,
+                    palette_env_adjust: pal.palette_env_adjust,
+                    palette1_car_paint: pal.palette1_car_paint,
+                    palette2_car_paint: pal.palette2_car_paint,
                     ramp_texture: ramp_handle,
                     gloss_map: gs.gloss_map.clone(),
                     animated_tex: gs.animated_tex.clone(),
+                    palette_map: pal.palette_map,
+                    palette_mask: pal.palette_mask,
                     lighting: lighting_handle,
                     cloud_texture,
                     cloud_mask_texture,

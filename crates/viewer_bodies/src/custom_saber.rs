@@ -328,6 +328,7 @@ pub fn pieces(
                 material,
                 is_eye: false,
                 shader: Some(shader),
+                palette: None,
                 transform: *at * Transform::from_rotation(turn),
                 weapon_fx: None,
             }
@@ -546,6 +547,7 @@ mod tests {
             material: Handle::default(),
             is_eye: false,
             shader: None,
+            palette: None,
             transform,
             weapon_fx: fx.then(|| WeaponFxSpec {
                 fx_spec: "all_lightsaber_dynamic".into(),

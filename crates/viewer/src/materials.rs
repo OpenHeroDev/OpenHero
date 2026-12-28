@@ -109,6 +109,32 @@ pub enum CharacterShader {
     },
 }
 
+/// Optional GPU `HuePixel` palette parameters produced alongside a [`CharacterShader`].
+#[derive(Clone)]
+pub enum CharacterPalette {
+    Garment(crate::garment::GarmentPalette),
+    GarmentScrolling(crate::garment_scrolling::GarmentScrollingPalette),
+    Hair(crate::hair::HairPalette),
+    Skin(crate::skin::SkinPalette),
+}
+
+fn surface_palette_hsbc(p: &fmt_swtor::mat::SurfacePalette) -> Vec4 {
+    Vec4::new(p.hue, p.saturation, p.brightness, p.contrast)
+}
+
+fn surface_palette_spec(p: &fmt_swtor::mat::SurfacePalette) -> Vec4 {
+    Vec4::new(p.specular[0], p.specular[1], p.specular[2], 0.0)
+}
+
+fn surface_palette_metal_spec(p: &fmt_swtor::mat::SurfacePalette) -> Vec4 {
+    Vec4::new(
+        p.metallic_specular[0],
+        p.metallic_specular[1],
+        p.metallic_specular[2],
+        0.0,
+    )
+}
+
 /// Packs the four `#envmap` material scalars into a clamped `[0, 1]` `Vec4`,
 /// or `Vec4::ZERO` when `UsesReflection` is false.
 fn reflection_params(resolved: &swtor_world::materials::Resolved) -> Vec4 {
@@ -287,6 +313,7 @@ pub struct Library {
     inner: swtor_world::materials::Library,
     materials: HashMap<String, Option<Handle<StandardMaterial>>>,
     character_shaders: HashMap<AssetId<StandardMaterial>, CharacterShader>,
+    character_palettes: HashMap<AssetId<StandardMaterial>, CharacterPalette>,
     vegetation_materials: std::collections::HashSet<AssetId<StandardMaterial>>,
     glass_materials: std::collections::HashSet<AssetId<StandardMaterial>>,
     ice_materials: std::collections::HashSet<AssetId<StandardMaterial>>,
@@ -328,6 +355,7 @@ impl Default for Library {
             inner,
             materials: HashMap::new(),
             character_shaders: HashMap::new(),
+            character_palettes: HashMap::new(),
             vegetation_materials: std::collections::HashSet::new(),
             glass_materials: std::collections::HashSet::new(),
             ice_materials: std::collections::HashSet::new(),
@@ -568,6 +596,7 @@ impl Library {
         self.inner.clear_all();
         self.materials.clear();
         self.character_shaders.clear();
+        self.character_palettes.clear();
         self.vegetation_materials.clear();
         self.glass_materials.clear();
         self.ice_materials.clear();
@@ -711,11 +740,24 @@ impl Library {
                 base_2x: None,
             };
             let mut scar_baked = false;
-            if let Some(gpu) = &resolved.diffuse_gpu {
+            let mut cpu_diffuse_painted = false;
+            let needs_cpu_face = use_skin
+                && (prepared.as_ref().is_some_and(|p| p.base.is_some()) || face.is_some());
+            let cpu_diffuse_fallback = if needs_cpu_face && resolved.diffuse.is_none() {
+                resolved
+                    .diffuse_path
+                    .as_deref()
+                    .and_then(|p| self.inner.texture(install, p, resolved.cap))
+            } else {
+                None
+            };
+            let cpu_diffuse = resolved.diffuse.as_ref().or(cpu_diffuse_fallback.as_ref());
+            if let Some(gpu) = resolved.diffuse_gpu.as_ref().filter(|_| !needs_cpu_face) {
                 let handle = self.gpu_image(gpu, images, diffuse_linear, resolved.sampler);
                 out.base_color_texture = Some(handle);
-            } else if let Some(diffuse) = &resolved.diffuse {
+            } else if let Some(diffuse) = cpu_diffuse {
                 let handle = if use_skin && has_skin_choice {
+                    cpu_diffuse_painted = true;
                     // A head's colour map is painted in one neutral tone and
                     // the game paints the character's skin over it.
                     if prepared.as_ref().is_some_and(|p| p.base.is_some()) {
@@ -993,17 +1035,35 @@ impl Library {
             let refl_params = reflection_params(&resolved);
             if is_eye {
                 let gloss_map = resolved
-                    .gloss
+                    .gloss_gpu
                     .as_ref()
-                    .map(|g| self.image(g, images, true, None));
+                    .map(|g| self.gpu_image(g, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .gloss
+                            .as_ref()
+                            .map(|g| self.image(g, images, true, None))
+                    });
                 let rotation_map = resolved
-                    .raw_rotation
+                    .raw_rotation_gpu
                     .as_ref()
-                    .map(|r| self.image(r, images, true, None));
+                    .map(|r| self.gpu_image(r, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .raw_rotation
+                            .as_ref()
+                            .map(|r| self.image(r, images, true, None))
+                    });
                 let palette_mask = resolved
-                    .palette_mask
+                    .palette_mask_gpu
                     .as_ref()
-                    .map(|m| self.image(m, images, true, None));
+                    .map(|m| self.gpu_image(m, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .palette_mask
+                            .as_ref()
+                            .map(|m| self.image(m, images, true, None))
+                    });
                 self.character_shaders.insert(
                     handle.id(),
                     CharacterShader::Eye {
@@ -1019,13 +1079,55 @@ impl Library {
                     .as_ref()
                     .map(|dir| self.image(dir, images, true, None));
                 let gloss_map = resolved
-                    .gloss
+                    .gloss_gpu
                     .as_ref()
-                    .map(|g| self.image(g, images, true, None));
+                    .map(|g| self.gpu_image(g, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .gloss
+                            .as_ref()
+                            .map(|g| self.image(g, images, true, None))
+                    });
                 let palette_mask = resolved
-                    .palette_mask
+                    .palette_mask_gpu
                     .as_ref()
-                    .map(|m| self.image(m, images, true, None));
+                    .map(|m| self.gpu_image(m, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .palette_mask
+                            .as_ref()
+                            .map(|m| self.image(m, images, true, None))
+                    });
+                if let (Some(palettes), Some(map_gpu), Some(mask_handle)) = (
+                    resolved.gpu_palettes.as_ref(),
+                    resolved.palette_map_gpu.as_ref(),
+                    palette_mask.as_ref(),
+                ) {
+                    let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
+                    let mut palette_flags = 0u32;
+                    if resolved.diffuse_gpu.is_some() {
+                        palette_flags |= 1;
+                    }
+                    if resolved.gloss_gpu.is_some() {
+                        palette_flags |= 2;
+                    }
+                    if palette_flags != 0 {
+                        self.character_palettes.insert(
+                            handle.id(),
+                            CharacterPalette::Hair(crate::hair::HairPalette {
+                                palette_map,
+                                palette_flags,
+                                palette1_hsbc: surface_palette_hsbc(&palettes[0]),
+                                palette2_hsbc: surface_palette_hsbc(&palettes[1]),
+                                palette1_spec: surface_palette_spec(&palettes[0]),
+                                palette2_spec: surface_palette_spec(&palettes[1]),
+                                palette1_metal_spec: surface_palette_metal_spec(&palettes[0]),
+                                palette2_metal_spec: surface_palette_metal_spec(&palettes[1]),
+                            }),
+                        );
+                    }
+                    let _ = mask_handle;
+                }
                 self.character_shaders.insert(
                     handle.id(),
                     CharacterShader::Hair {
@@ -1057,9 +1159,13 @@ impl Library {
                     .wrinkle_mask
                     .as_ref()
                     .map(|m| self.image(m, images, true, None));
+                let mut gloss_is_gpu = false;
                 let gloss_map = if let Some(gloss) = prepared.as_mut().and_then(|p| p.gloss.take()) {
                     // Recoloured on the worker that painted the skin.
                     Some(add_image(gloss, images, None))
+                } else if let Some(gpu) = resolved.gloss_gpu.as_ref() {
+                    gloss_is_gpu = true;
+                    Some(self.gpu_image(gpu, images, true, None))
                 } else if let Some(pal) = skin_palette
                     && let Some(tinted_gloss) = resolved.skin_gloss_palette(pal)
                 {
@@ -1078,9 +1184,48 @@ impl Library {
                         .map(|g| self.image(g, images, true, None))
                 };
                 let palette_mask = resolved
-                    .palette_mask
+                    .palette_mask_gpu
                     .as_ref()
-                    .map(|m| self.image(m, images, true, None));
+                    .map(|m| self.gpu_image(m, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .palette_mask
+                            .as_ref()
+                            .map(|m| self.image(m, images, true, None))
+                    });
+                let effective_skin_palettes = skin_palette
+                    .map(|p| [p, p])
+                    .or(resolved.gpu_palettes);
+                if let (Some(palettes), Some(map_gpu), Some(mask_handle)) = (
+                    effective_skin_palettes.as_ref(),
+                    resolved.palette_map_gpu.as_ref(),
+                    palette_mask.as_ref(),
+                ) {
+                    let mut palette_flags = 0u32;
+                    if !cpu_diffuse_painted && resolved.diffuse_gpu.is_some() {
+                        palette_flags |= 1;
+                    }
+                    if gloss_is_gpu {
+                        palette_flags |= 2;
+                    }
+                    if palette_flags != 0 {
+                        let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
+                        self.character_palettes.insert(
+                            handle.id(),
+                            CharacterPalette::Skin(crate::skin::SkinPalette {
+                                palette_map,
+                                palette_mask: Some(mask_handle.clone()),
+                                palette_flags,
+                                palette1_hsbc: surface_palette_hsbc(&palettes[0]),
+                                palette2_hsbc: surface_palette_hsbc(&palettes[1]),
+                                palette1_spec: surface_palette_spec(&palettes[0]),
+                                palette2_spec: surface_palette_spec(&palettes[1]),
+                                palette1_metal_spec: surface_palette_metal_spec(&palettes[0]),
+                                palette2_metal_spec: surface_palette_metal_spec(&palettes[1]),
+                            }),
+                        );
+                    }
+                }
                 self.character_shaders.insert(
                     handle.id(),
                     CharacterShader::Skin {
@@ -1099,13 +1244,65 @@ impl Library {
                 );
             } else if resolved.shader == swtor_world::materials::ShaderKind::Garment {
                 let gloss_map = resolved
-                    .gloss
+                    .gloss_gpu
                     .as_ref()
-                    .map(|g| self.image(g, images, true, None));
+                    .map(|g| self.gpu_image(g, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .gloss
+                            .as_ref()
+                            .map(|g| self.image(g, images, true, None))
+                    });
                 let palette_mask = resolved
-                    .palette_mask
+                    .palette_mask_gpu
                     .as_ref()
-                    .map(|m| self.image(m, images, true, None));
+                    .map(|m| self.gpu_image(m, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .palette_mask
+                            .as_ref()
+                            .map(|m| self.image(m, images, true, None))
+                    });
+                if let (Some(palettes), Some(map_gpu), Some(mask_handle)) = (
+                    resolved.gpu_palettes.as_ref(),
+                    resolved.palette_map_gpu.as_ref(),
+                    palette_mask.as_ref(),
+                ) {
+                    let mut palette_flags = 0u32;
+                    if resolved.diffuse_gpu.is_some() {
+                        palette_flags |= 1;
+                    }
+                    if resolved.gloss_gpu.is_some() {
+                        palette_flags |= 6;
+                    }
+                    if palette_flags != 0 {
+                        let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
+                        self.character_palettes.insert(
+                            handle.id(),
+                            CharacterPalette::Garment(crate::garment::GarmentPalette {
+                                palette_map,
+                                palette_mask: Some(mask_handle.clone()),
+                                palette_flags,
+                                palette1_hsbc: surface_palette_hsbc(&palettes[0]),
+                                palette2_hsbc: surface_palette_hsbc(&palettes[1]),
+                                palette1_spec: surface_palette_spec(&palettes[0]),
+                                palette2_spec: surface_palette_spec(&palettes[1]),
+                                palette1_metal_spec: surface_palette_metal_spec(&palettes[0]),
+                                palette2_metal_spec: surface_palette_metal_spec(&palettes[1]),
+                                palette1_metal_adj: Vec4::from_array(palettes[0].metallic_adjust),
+                                palette2_metal_adj: Vec4::from_array(palettes[1].metallic_adjust),
+                                palette_env_adjust: Vec4::new(
+                                    palettes[0].env_map_adjust[2],
+                                    palettes[0].env_map_adjust[3],
+                                    palettes[1].env_map_adjust[2],
+                                    palettes[1].env_map_adjust[3],
+                                ),
+                                palette1_car_paint: Vec4::from_array(palettes[0].car_paint),
+                                palette2_car_paint: Vec4::from_array(palettes[1].car_paint),
+                            }),
+                        );
+                    }
+                }
                 self.character_shaders.insert(
                     handle.id(),
                     CharacterShader::Garment {
@@ -1117,13 +1314,75 @@ impl Library {
                 );
             } else if resolved.shader == swtor_world::materials::ShaderKind::GarmentScrolling {
                 let gloss_map = resolved
-                    .gloss
+                    .gloss_gpu
                     .as_ref()
-                    .map(|g| self.image(g, images, true, None));
+                    .map(|g| self.gpu_image(g, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .gloss
+                            .as_ref()
+                            .map(|g| self.image(g, images, true, None))
+                    });
                 let animated_tex = resolved
                     .animated_texture1
                     .as_ref()
                     .map(|a| self.image(a, images, true, None));
+                let palette_mask = resolved
+                    .palette_mask_gpu
+                    .as_ref()
+                    .map(|m| self.gpu_image(m, images, true, None))
+                    .or_else(|| {
+                        resolved
+                            .palette_mask
+                            .as_ref()
+                            .map(|m| self.image(m, images, true, None))
+                    });
+                if let (Some(palettes), Some(map_gpu), Some(mask_handle)) = (
+                    resolved.gpu_palettes.as_ref(),
+                    resolved.palette_map_gpu.as_ref(),
+                    palette_mask.as_ref(),
+                ) {
+                    let mut palette_flags = 0u32;
+                    if resolved.diffuse_gpu.is_some() {
+                        palette_flags |= 1;
+                    }
+                    if resolved.gloss_gpu.is_some() {
+                        palette_flags |= 6;
+                    }
+                    if palette_flags != 0 {
+                        let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
+                        self.character_palettes.insert(
+                            handle.id(),
+                            CharacterPalette::GarmentScrolling(
+                                crate::garment_scrolling::GarmentScrollingPalette {
+                                    palette_map,
+                                    palette_mask: Some(mask_handle.clone()),
+                                    palette_flags,
+                                    palette1_hsbc: surface_palette_hsbc(&palettes[0]),
+                                    palette2_hsbc: surface_palette_hsbc(&palettes[1]),
+                                    palette1_spec: surface_palette_spec(&palettes[0]),
+                                    palette2_spec: surface_palette_spec(&palettes[1]),
+                                    palette1_metal_spec: surface_palette_metal_spec(&palettes[0]),
+                                    palette2_metal_spec: surface_palette_metal_spec(&palettes[1]),
+                                    palette1_metal_adj: Vec4::from_array(
+                                        palettes[0].metallic_adjust,
+                                    ),
+                                    palette2_metal_adj: Vec4::from_array(
+                                        palettes[1].metallic_adjust,
+                                    ),
+                                    palette_env_adjust: Vec4::new(
+                                        palettes[0].env_map_adjust[2],
+                                        palettes[0].env_map_adjust[3],
+                                        palettes[1].env_map_adjust[2],
+                                        palettes[1].env_map_adjust[3],
+                                    ),
+                                    palette1_car_paint: Vec4::from_array(palettes[0].car_paint),
+                                    palette2_car_paint: Vec4::from_array(palettes[1].car_paint),
+                                },
+                            ),
+                        );
+                    }
+                }
                 self.character_shaders.insert(
                     handle.id(),
                     CharacterShader::GarmentScrolling {
@@ -1418,6 +1677,14 @@ impl Library {
     /// What character shader, if any, was built for `material`.
     pub fn character_shader(&self, material: &Handle<StandardMaterial>) -> Option<CharacterShader> {
         self.character_shaders.get(&material.id()).cloned()
+    }
+
+    /// Optional GPU `HuePixel` palette parameters built for `material`.
+    pub fn character_palette(
+        &self,
+        material: &Handle<StandardMaterial>,
+    ) -> Option<CharacterPalette> {
+        self.character_palettes.get(&material.id()).cloned()
     }
 
     /// Whether `material` was built from a `Vegetation` or `Grass` `.mat`.
