@@ -244,6 +244,9 @@ pub fn static_attr_mask(mesh: &Mesh) -> u8 {
     if mesh.attribute(crate::vegetation::ATTRIBUTE_SWAY).is_some() {
         mask |= 1 << 5;
     }
+    if mesh.attribute(crate::animated_uv::ATTRIBUTE_UV_2).is_some() {
+        mask |= 1 << 6;
+    }
     mask
 }
 
@@ -262,12 +265,14 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
     let has_tangent = mask & (1 << 3) != 0;
     let has_color = mask & (1 << 4) != 0;
     let has_sway = mask & (1 << 5) != 0;
+    let has_uv2 = mask & (1 << 6) != 0;
 
     let mut out = Vec::new();
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uv0s: Vec<[f32; 2]> = Vec::new();
     let mut uv1s: Vec<[f32; 2]> = Vec::new();
+    let mut uv2s: Vec<[f32; 2]> = Vec::new();
     let mut tangents: Vec<[f32; 4]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut sways: Vec<f32> = Vec::new();
@@ -277,6 +282,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
                  normals: &mut Vec<[f32; 3]>,
                  uv0s: &mut Vec<[f32; 2]>,
                  uv1s: &mut Vec<[f32; 2]>,
+                 uv2s: &mut Vec<[f32; 2]>,
                  tangents: &mut Vec<[f32; 4]>,
                  colors: &mut Vec<[f32; 4]>,
                  sways: &mut Vec<f32>,
@@ -287,6 +293,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
             normals.clear();
             uv0s.clear();
             uv1s.clear();
+            uv2s.clear();
             tangents.clear();
             colors.clear();
             sways.clear();
@@ -306,6 +313,9 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
         }
         if has_uv1 {
             mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, std::mem::take(uv1s));
+        }
+        if has_uv2 {
+            mesh.insert_attribute(crate::animated_uv::ATTRIBUTE_UV_2, std::mem::take(uv2s));
         }
         if has_tangent {
             mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, std::mem::take(tangents));
@@ -332,6 +342,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
                 &mut normals,
                 &mut uv0s,
                 &mut uv1s,
+                &mut uv2s,
                 &mut tangents,
                 &mut colors,
                 &mut sways,
@@ -370,6 +381,12 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
                 src.attribute(Mesh::ATTRIBUTE_UV_1)
         {
             uv1s.extend_from_slice(src_u);
+        }
+        if has_uv2
+            && let Some(VertexAttributeValues::Float32x2(src_u)) =
+                src.attribute(crate::animated_uv::ATTRIBUTE_UV_2)
+        {
+            uv2s.extend_from_slice(src_u);
         }
         if has_tangent
             && let Some(VertexAttributeValues::Float32x4(src_t)) =
@@ -416,6 +433,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
         &mut normals,
         &mut uv0s,
         &mut uv1s,
+        &mut uv2s,
         &mut tangents,
         &mut colors,
         &mut sways,
@@ -3133,5 +3151,32 @@ mod tests {
         assert_eq!(pos[0], [10.0, 0.0, 0.0]);
         assert_eq!(pos[3], [-5.0, 2.0, 3.0]);
         assert_eq!(merged[0].indices().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn merge_static_meshes_keeps_the_third_uv_set() {
+        let mut tri = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        tri.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        tri.insert_indices(Indices::U16(vec![0, 1, 2]));
+        let without = static_attr_mask(&tri);
+        let uvs = vec![[0.0, 0.0], [3.0, 0.0], [0.0, 4.0]];
+        tri.insert_attribute(crate::animated_uv::ATTRIBUTE_UV_2, uvs.clone());
+        // Meshes with and without the set must not share a batch.
+        assert_ne!(static_attr_mask(&tri), without);
+
+        let merged = merge_static_meshes(&[(&tri, Mat4::IDENTITY), (&tri, Mat4::IDENTITY)]);
+        let Some(VertexAttributeValues::Float32x2(got)) =
+            merged[0].attribute(crate::animated_uv::ATTRIBUTE_UV_2)
+        else {
+            panic!("merged mesh lost its third UV set");
+        };
+        assert_eq!(got.len(), 6);
+        assert_eq!(got[3..], uvs[..]);
     }
 }
