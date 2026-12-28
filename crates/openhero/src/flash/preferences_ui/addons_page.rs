@@ -87,7 +87,7 @@ fn matches_filter(entry: &AddonView, filter: AddonFilter, query: &str) -> bool {
         || entry.description.to_ascii_lowercase().contains(query)
 }
 
-fn format_metadata_line(entry: &AddonView) -> String {
+pub(crate) fn format_metadata_line(entry: &AddonView) -> String {
     let mut parts = Vec::new();
     let version = entry.version.trim();
     if !version.is_empty() {

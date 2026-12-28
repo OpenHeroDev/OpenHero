@@ -229,6 +229,7 @@ the preset, so a one-off change stays a prefix away.
 | Variable | What it sets |
 |---|---|
 | `OPENHERO_GAME_DIR` | The install to read. Without it, the usual Steam folder is used. |
+| `OPENHERO_BUILDS` | The folder for builds that the [launcher](PLAYER-GUIDE.md#launcher) downloads. The default is `builds` beside the settings folder. |
 | `OPENHERO_OVERRIDE` | The override folder ([Addons](PLAYER-GUIDE.md#addons)). |
 | `OPENHERO_SETTINGS` | OpenHero's settings folder: control schemes, `quests.txt`, a `motions.txt`. |
 | `OPENHERO_CACHE` | Where the archives' file tables are cached. Defaults to the platform's cache folder. |

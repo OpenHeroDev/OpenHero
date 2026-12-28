@@ -16,6 +16,10 @@
 //! milestones are one command. A variable the environment already sets wins
 //! over the file, and `--preset <path>` reads another one.
 //!
+//! `--launcher` opens a small window with SWTOR's window frame instead of the
+//! game. It starts the game, downloads the newest build from GitHub and turns
+//! addons on and off (`launcher`).
+//!
 //! `OPENHERO_SHOT=out.png` runs a short scripted fight (action camera if
 //! `OPENHERO_SHOT_ACTION=1`, the options screen open at the end if
 //! `OPENHERO_SHOT_MENU=1`), saves a screenshot and exits: for checking the
@@ -216,6 +220,8 @@ mod graphics;
 mod harness;
 mod hover_glow;
 mod hud_bridge;
+#[cfg(feature = "flash_hud")]
+mod launcher;
 mod map_givers;
 mod object_scripts;
 mod perf;
@@ -436,6 +442,13 @@ fn main() {
             let error = viewer::setup::restart();
             eprintln!("could not restart OpenHero: {error}");
         }
+        return;
+    }
+
+    // The launcher starts the game as a program of its own.
+    #[cfg(feature = "flash_hud")]
+    if std::env::args().any(|arg| arg == launcher::FLAG) {
+        launcher::run();
         return;
     }
 

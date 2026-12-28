@@ -75,6 +75,23 @@ Settings are saved as text files in:
 [Configuration](CONFIGURATION.md) covers demos, tuning files and every
 environment variable.
 
+## Launcher
+
+The launcher is a small window that starts the game, updates it and manages
+your addons. Run `openhero.exe --launcher` on Windows, or
+`./openhero --launcher` on Linux.
+
+- **Play** closes the launcher and starts the build named beside the button.
+- **Update** downloads the newest build from GitHub. The launcher checks for one
+  each time it opens. It keeps the build you used before, so you can pick that
+  one again if the new build has a problem. Older downloads are removed.
+- **Addons** lists your installed addons. The button on each row turns that
+  addon on or off. **Open folder** opens the folder that addons go in, and
+  **Refresh** reads it again after you change it.
+
+Downloaded builds are kept in a `builds` folder beside the settings folder. An
+update never changes the copy of OpenHero that you unzipped yourself.
+
 ## Addons
 
 Files in the override folder replace the game's own without changing your
@@ -90,8 +107,8 @@ install. Remove a file to bring the original back. The folder is:
 | Hash | `override/0123456789abcdef.dds` | The file's name is not known. |
 
 A folder with an `addon.txt` inside is an addon package. The Mod Manager in the
-Escape menu does not control these yet, so use the `tor` program that comes with
-OpenHero (`tor.exe` on Windows):
+Escape menu does not control these yet. Use the [launcher](#launcher), or the
+`tor` program that comes with OpenHero (`tor.exe` on Windows):
 
 ```bash
 ./tor addon
