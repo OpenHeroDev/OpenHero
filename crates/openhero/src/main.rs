@@ -533,6 +533,7 @@ fn main() {
                     resolution: window_resolution.into(),
                     mode: display_cfg.window_mode(),
                     present_mode: display_cfg.present_mode(),
+                    desired_maximum_frame_latency: display_cfg.desired_maximum_frame_latency(),
                     resize_constraints: viewer::display::window_limits(),
                     ..default()
                 }),

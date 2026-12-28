@@ -272,6 +272,7 @@ pub(crate) enum SliderId {
 pub(crate) enum DropdownId {
     WindowMode,
     Resolution,
+    VsyncMode,
     GraphicsPreset,
     AntiAliasing,
     Upscaler,
@@ -1183,7 +1184,13 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
     let next = !get_bool(s, id);
     let mut preset_owned = false;
     match id {
-        BoolId::Vsync => s.display.vsync = next,
+        BoolId::Vsync => s
+            .display
+            .set_vsync_mode(if next {
+                viewer::display::VsyncMode::On
+            } else {
+                viewer::display::VsyncMode::Off
+            }),
         BoolId::Bloom => {
             s.gameplay.graphics.bloom = next;
             preset_owned = true;
@@ -1457,6 +1464,17 @@ pub(super) fn dropdown_options(
             let idx = choices.iter().position(|x| *x == cur).unwrap_or(0);
             (idx, choices)
         }
+        DropdownId::VsyncMode => {
+            let idx = match s.display.vsync_mode() {
+                viewer::display::VsyncMode::Off => 0,
+                viewer::display::VsyncMode::Mailbox => 1,
+                viewer::display::VsyncMode::On => 2,
+            };
+            (
+                idx,
+                vec!["Off".to_string(), "Mailbox".to_string(), "On".to_string()],
+            )
+        }
         DropdownId::GraphicsPreset => (
             gr.preset.min(opts::GRAPHICS_PRESETS.len() - 1),
             opts::GRAPHICS_PRESETS
@@ -1678,6 +1696,14 @@ fn select_dropdown(
             {
                 s.display.size = Some(size);
             }
+        }
+        DropdownId::VsyncMode => {
+            let mode = match idx {
+                0 => viewer::display::VsyncMode::Off,
+                1 => viewer::display::VsyncMode::Mailbox,
+                _ => viewer::display::VsyncMode::On,
+            };
+            s.display.set_vsync_mode(mode);
         }
         DropdownId::GraphicsPreset => {
             s.gameplay.apply_graphics_preset(idx);

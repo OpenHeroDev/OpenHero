@@ -71,12 +71,45 @@ impl DisplayMode {
     }
 }
 
+/// Vertical synchronization mode for the primary window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VsyncMode {
+    Off,
+    Mailbox,
+    #[default]
+    On,
+}
+
+impl VsyncMode {
+    pub fn named(name: &str) -> VsyncMode {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" => VsyncMode::Off,
+            "mailbox" => VsyncMode::Mailbox,
+            _ => VsyncMode::On,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            VsyncMode::Off => "0",
+            VsyncMode::Mailbox => "mailbox",
+            VsyncMode::On => "1",
+        }
+    }
+}
+
+/// Default swapchain frame latency (`desired_maximum_frame_latency`) for smooth
+/// pipelining without excessive input lag.
+pub const DEFAULT_MAX_FRAME_LATENCY: u32 = 2;
+
 /// Saved and live window settings.
 #[derive(Resource, Debug, Clone, PartialEq, Eq)]
 pub struct Display {
     pub mode: DisplayMode,
     pub size: Option<UVec2>,
     pub vsync: bool,
+    pub mailbox: bool,
+    pub max_frame_latency: u32,
     pub frame_limit: Option<u32>,
 }
 
@@ -86,6 +119,8 @@ impl Default for Display {
             mode: DisplayMode::Window,
             size: None,
             vsync: true,
+            mailbox: false,
+            max_frame_latency: DEFAULT_MAX_FRAME_LATENCY,
             frame_limit: None,
         }
     }
@@ -143,7 +178,12 @@ impl Display {
             match key.trim() {
                 "mode" => display.mode = DisplayMode::named(value),
                 "size" => display.size = size_named(value),
-                "vsync" => display.vsync = value != "0" && value != "false",
+                "vsync" => display.set_vsync_mode(VsyncMode::named(value)),
+                "max_frame_latency" => {
+                    if let Ok(v) = value.parse::<u32>() {
+                        display.max_frame_latency = v.clamp(1, 4);
+                    }
+                }
                 "frame_limit" => {
                     display.frame_limit = value.parse::<u32>().ok().filter(|&v| v > 0);
                 }
@@ -156,9 +196,10 @@ impl Display {
     /// Formats `self` as key=value lines for `display.txt`.
     pub fn format(&self) -> String {
         let mut out = format!(
-            "mode={}\nvsync={}\n",
+            "mode={}\nvsync={}\nmax_frame_latency={}\n",
             self.mode.name(),
-            if self.vsync { 1 } else { 0 }
+            self.vsync_mode().name(),
+            self.max_frame_latency.clamp(1, 4),
         );
         if let Some(size) = self.size {
             out.push_str(&format!("size={}\n", size_name(size)));
@@ -209,13 +250,47 @@ impl Display {
         }
     }
 
-    /// Converts `self.vsync` into a Bevy `PresentMode`.
-    pub fn present_mode(&self) -> PresentMode {
-        if self.vsync {
-            PresentMode::AutoVsync
+    /// Returns the effective [`VsyncMode`] from `self.vsync` and `self.mailbox`.
+    pub fn vsync_mode(&self) -> VsyncMode {
+        if !self.vsync {
+            VsyncMode::Off
+        } else if self.mailbox {
+            VsyncMode::Mailbox
         } else {
-            PresentMode::AutoNoVsync
+            VsyncMode::On
         }
+    }
+
+    /// Updates `self.vsync` and `self.mailbox` together for `mode`.
+    pub fn set_vsync_mode(&mut self, mode: VsyncMode) {
+        match mode {
+            VsyncMode::Off => {
+                self.vsync = false;
+                self.mailbox = false;
+            }
+            VsyncMode::Mailbox => {
+                self.vsync = true;
+                self.mailbox = true;
+            }
+            VsyncMode::On => {
+                self.vsync = true;
+                self.mailbox = false;
+            }
+        }
+    }
+
+    /// Converts `self.vsync` and `self.mailbox` into a Bevy `PresentMode`.
+    pub fn present_mode(&self) -> PresentMode {
+        match self.vsync_mode() {
+            VsyncMode::Off => PresentMode::AutoNoVsync,
+            VsyncMode::Mailbox => PresentMode::Mailbox,
+            VsyncMode::On => PresentMode::AutoVsync,
+        }
+    }
+
+    /// Returns `desired_maximum_frame_latency` clamped to `1..=4`.
+    pub fn desired_maximum_frame_latency(&self) -> Option<std::num::NonZeroU32> {
+        std::num::NonZeroU32::new(self.max_frame_latency.clamp(1, 4))
     }
 }
 
@@ -327,6 +402,7 @@ fn apply_display(display: Res<Display>, mut windows: Query<&mut Window, With<Pri
     for mut window in &mut windows {
         window.mode = display.window_mode();
         window.present_mode = display.present_mode();
+        window.desired_maximum_frame_latency = display.desired_maximum_frame_latency();
         if display.mode == DisplayMode::Window
             && let Some(size) = display.size
         {
@@ -393,9 +469,19 @@ fn wait_before_input(next: Res<NextFrame>) {
 }
 
 fn sleep_until(due: Instant) {
-    let wait = due.saturating_duration_since(Instant::now());
-    if !wait.is_zero() {
-        std::thread::sleep(wait);
+    // Sleep coarsely until 500 us before `due`, then spin briefly so OS timer
+    // wake overshoot does not introduce frame-to-frame cadence jitter.
+    const SPIN_GUARD: Duration = Duration::from_micros(500);
+    let now = Instant::now();
+    if let Some(sleep_dur) = due
+        .checked_duration_since(now)
+        .and_then(|w| w.checked_sub(SPIN_GUARD))
+        && !sleep_dur.is_zero()
+    {
+        std::thread::sleep(sleep_dur);
+    }
+    while Instant::now() < due {
+        std::hint::spin_loop();
     }
 }
 
@@ -409,10 +495,48 @@ mod tests {
             mode: DisplayMode::Borderless,
             size: Some(UVec2::new(1920, 1080)),
             vsync: false,
+            mailbox: false,
+            max_frame_latency: 2,
             frame_limit: Some(120),
         };
         let parsed = Display::parse(&original.format());
         assert_eq!(parsed, original);
+
+        let mailbox = Display {
+            mode: DisplayMode::Window,
+            size: None,
+            vsync: true,
+            mailbox: true,
+            max_frame_latency: 3,
+            frame_limit: Some(144),
+        };
+        let parsed_mailbox = Display::parse(&mailbox.format());
+        assert_eq!(parsed_mailbox, mailbox);
+        assert_eq!(parsed_mailbox.vsync_mode(), VsyncMode::Mailbox);
+        assert_eq!(parsed_mailbox.present_mode(), PresentMode::Mailbox);
+        assert_eq!(
+            parsed_mailbox.desired_maximum_frame_latency(),
+            std::num::NonZeroU32::new(3)
+        );
+    }
+
+    #[test]
+    fn display_parse_clamps_frame_latency_and_maps_vsync_modes() {
+        let off = Display::parse("vsync=0\nmax_frame_latency=0\n");
+        assert_eq!(off.vsync_mode(), VsyncMode::Off);
+        assert_eq!(off.present_mode(), PresentMode::AutoNoVsync);
+        assert_eq!(
+            off.desired_maximum_frame_latency(),
+            std::num::NonZeroU32::new(1)
+        );
+
+        let on = Display::parse("vsync=1\nmax_frame_latency=9\n");
+        assert_eq!(on.vsync_mode(), VsyncMode::On);
+        assert_eq!(on.present_mode(), PresentMode::AutoVsync);
+        assert_eq!(
+            on.desired_maximum_frame_latency(),
+            std::num::NonZeroU32::new(4)
+        );
     }
 
     #[test]

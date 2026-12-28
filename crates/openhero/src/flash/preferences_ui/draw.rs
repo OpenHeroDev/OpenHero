@@ -947,10 +947,10 @@ fn build_graphics_page(
         control_row(card, ctx, |r| {
             draw_dropdown(r, ctx, snap, "Window Mode", DropdownId::WindowMode, true);
             draw_dropdown(r, ctx, snap, "Resolution", DropdownId::Resolution, true);
+            draw_dropdown(r, ctx, snap, "Vertical Sync", DropdownId::VsyncMode, true);
             draw_slider(r, ctx, snap, "Frame Rate Limit", SliderId::FrameLimit, true);
             draw_slider(r, ctx, snap, "Full Screen Gamma", SliderId::Gamma, true);
         });
-        checkbox_grid(card, ctx, snap, &[("Vertical Sync", BoolId::Vsync, true)]);
     });
 
     section_card(parent, ctx, "QUALITY & UPSCALING", |card| {
