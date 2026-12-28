@@ -648,6 +648,13 @@ impl SoundBanks {
         out
     }
 
+    /// Returns whether `name` has at least one play action in the loaded logic banks.
+    pub fn has_event(&self, name: &str) -> bool {
+        self.plays
+            .get(&fnv1_32(name))
+            .is_some_and(|actions| !actions.is_empty())
+    }
+
     /// Every layer an event plays, with how each repeats and the action's
     /// delay and fade-in.
     pub fn event_layers(&self, name: &str) -> Vec<EventLayer> {
@@ -942,6 +949,112 @@ pub const SWITCH_GROUP_WEAPONS_MELEE_LEFTHAND: &str = "weapons_melee_lefthand";
 pub const SWITCH_GROUP_WEAPONS_RANGED_RIGHTHAND: &str = "weapons_ranged_righthand";
 pub const SWITCH_GROUP_WEAPONS_RANGED_LEFTHAND: &str = "weapons_ranged_lefthand";
 pub const SWITCH_GROUP_ARMOR_TYPE: &str = "armor_type";
+
+/// Wwise switch group ID used by the 29 `Play_voc_*` combat bark events in
+/// `swtor_main_bnk_audiodata_1.tor` to select a character's vocal soundset.
+pub const VOCAL_SWITCH_GROUP_ID: u32 = 0x22d9_1cf8;
+
+/// Mapping from `nppSoundPackage` spec names (such as `"alien_fleshraider_high"`)
+/// to localized Wwise vocal soundset switch names (such as `"Fleshrdr_M_Alien_Low_Soundset"`),
+/// loaded from `sndSoundsetPackagePrototype`.
+#[derive(Debug, Clone, Default)]
+pub struct SoundsetPackages {
+    by_spec: HashMap<String, String>,
+}
+
+impl SoundsetPackages {
+    /// Loads `sndSoundsetPackagePrototype` from `catalog` in `install`.
+    pub fn load(install: &tor_vfs::Install, catalog: &crate::catalog::PrototypeCatalog) -> Self {
+        let Ok(fields) = catalog.fields_by_name(install, "sndSoundsetPackagePrototype") else {
+            return Self::default();
+        };
+        let Some(records) = fields
+            .fields
+            .iter()
+            .find(|f| f.id == fmt_swtor::gom::known::SND_SOUNDSET_PACKAGE_RECORDS)
+        else {
+            return Self::default();
+        };
+        let fmt_swtor::gom::fields::Value::Map(entries) = &records.value else {
+            return Self::default();
+        };
+        let mut by_spec = HashMap::with_capacity(entries.len());
+        for (_, row) in entries {
+            let fmt_swtor::gom::fields::Value::Object(obj_fields) = row else {
+                continue;
+            };
+            let mut spec: Option<&str> = None;
+            let mut soundset: Option<&str> = None;
+            for f in obj_fields {
+                match (f.id, &f.value) {
+                    (
+                        fmt_swtor::gom::known::SND_SOUNDSET_PACKAGE_SPEC,
+                        fmt_swtor::gom::fields::Value::Str(s),
+                    ) => spec = Some(s.trim()),
+                    (
+                        fmt_swtor::gom::known::SND_SOUNDSET_PACKAGE_SOUNDSETS,
+                        fmt_swtor::gom::fields::Value::Map(langs),
+                    ) => {
+                        let en_us = langs.iter().find_map(|(k, v)| match (k, v) {
+                            (
+                                fmt_swtor::gom::fields::Value::Str(lang),
+                                fmt_swtor::gom::fields::Value::Str(val),
+                            ) if lang.eq_ignore_ascii_case("en-us") && !val.trim().is_empty() => {
+                                Some(val.trim())
+                            }
+                            _ => None,
+                        });
+                        soundset = en_us.or_else(|| {
+                            langs.iter().find_map(|(_, v)| match v {
+                                fmt_swtor::gom::fields::Value::Str(val)
+                                    if !val.trim().is_empty() =>
+                                {
+                                    Some(val.trim())
+                                }
+                                _ => None,
+                            })
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if let (Some(sp), Some(ss)) = (spec, soundset)
+                && !sp.is_empty()
+                && !ss.is_empty()
+            {
+                by_spec.insert(sp.to_ascii_lowercase(), ss.to_string());
+            }
+        }
+        Self { by_spec }
+    }
+
+    /// Inserts a synthetic `sound_package -> vocal_soundset` mapping (for unit tests).
+    pub fn insert(&mut self, sound_package: &str, vocal_soundset: &str) {
+        self.by_spec.insert(
+            sound_package.trim().to_ascii_lowercase(),
+            vocal_soundset.trim().to_string(),
+        );
+    }
+
+    /// Returns the vocal soundset name for `sound_package` (case-insensitive).
+    pub fn vocal_soundset(&self, sound_package: &str) -> Option<&str> {
+        self.by_spec
+            .get(&sound_package.trim().to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    /// Returns `(VOCAL_SWITCH_GROUP_ID, fnv1_32(vocal_soundset))` for a resolved
+    /// vocal soundset name.
+    pub fn switch_for_vocal_soundset(vocal_soundset: &str) -> (u32, u32) {
+        (VOCAL_SWITCH_GROUP_ID, fnv1_32(vocal_soundset.trim()))
+    }
+
+    /// Returns `(VOCAL_SWITCH_GROUP_ID, fnv1_32(vocal_soundset))` for `sound_package`.
+    pub fn vocal_switch(&self, sound_package: &str) -> Option<(u32, u32)> {
+        self.vocal_soundset(sound_package)
+            .map(Self::switch_for_vocal_soundset)
+    }
+}
 
 /// GOM field ID on the `itmsoundtypes` prototype holding the table of item
 /// `sound_type` strings to Wwise switch names.
@@ -1939,5 +2052,20 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn soundset_packages_resolve_vocal_switches() {
+        let mut pkgs = SoundsetPackages::default();
+        pkgs.insert("alien_fleshraider_high", "Fleshrdr_M_Alien_Low_Soundset");
+        assert_eq!(
+            pkgs.vocal_soundset("ALIEN_FLESHRAIDER_HIGH"),
+            Some("Fleshrdr_M_Alien_Low_Soundset")
+        );
+        assert_eq!(
+            pkgs.vocal_switch("alien_fleshraider_high"),
+            Some((VOCAL_SWITCH_GROUP_ID, fnv1_32("Fleshrdr_M_Alien_Low_Soundset")))
+        );
+        assert_eq!(pkgs.vocal_switch("unknown_pkg"), None);
     }
 }

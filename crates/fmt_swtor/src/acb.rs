@@ -142,10 +142,10 @@ pub fn classify_bark_name(name: &str) -> Option<CombatBarkKind> {
         Some(CombatBarkKind::Defeat)
     } else if lower.contains("victory") || lower.contains("kill") || lower.contains("win") {
         Some(CombatBarkKind::Victory)
-    } else if lower.contains("crit") {
-        Some(CombatBarkKind::CriticalHit)
     } else if lower.contains("pain") || lower.contains("hurt") || lower.contains("hit") {
         Some(CombatBarkKind::Pain)
+    } else if lower.contains("crit") {
+        Some(CombatBarkKind::CriticalHit)
     } else if lower.contains("attack") || lower.contains("grunt") || lower.contains("effort") {
         Some(CombatBarkKind::Attack)
     } else {
@@ -346,6 +346,22 @@ mod tests {
         assert_eq!(
             owned.pick(CombatBarkKind::Taunt, 3).unwrap().0,
             "voc_sith_taunt_01.wem"
+        );
+        assert_eq!(
+            classify_bark_name("Play_voc_AttackAggro"),
+            Some(CombatBarkKind::Aggro)
+        );
+        assert_eq!(
+            classify_bark_name("Play_voc_PainCritical"),
+            Some(CombatBarkKind::Pain)
+        );
+        assert_eq!(
+            classify_bark_name("Play_voc_DeathMedium"),
+            Some(CombatBarkKind::Defeat)
+        );
+        assert_eq!(
+            classify_bark_name("Play_voc_AttackNormal"),
+            Some(CombatBarkKind::Attack)
         );
     }
 }

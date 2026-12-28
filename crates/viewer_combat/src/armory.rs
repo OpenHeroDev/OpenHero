@@ -488,6 +488,7 @@ pub fn finish_clips_build(mut commands: Commands, build: Option<ResMut<ClipsBuil
 pub struct SoundsRead {
     pub banks: std::sync::Arc<swtor_world::sfx::SoundBanks>,
     pub item_sound_types: swtor_world::sfx::ItemSoundTypes,
+    pub soundset_packages: swtor_world::sfx::SoundsetPackages,
     pub events: Vec<(String, Vec<swtor_world::sfx::EventLayer>)>,
     pub combat_events: Vec<(String, Vec<swtor_world::sfx::SoundRef>)>,
     pub files: Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>,
@@ -608,9 +609,11 @@ pub fn start_sounds_build(
             combat_events.push((layer.to_string(), refs));
         }
         let item_sound_types = swtor_world::sfx::ItemSoundTypes::load(&install, &catalog);
+        let soundset_packages = swtor_world::sfx::SoundsetPackages::load(&install, &catalog);
         Ok(SoundsRead {
             banks,
             item_sound_types,
+            soundset_packages,
             events,
             combat_events,
             files,
@@ -678,6 +681,7 @@ pub fn finish_sounds_build(
         sounds.fx_layers.insert(key, fx_layers);
     }
     sounds.item_sound_types = read.item_sound_types;
+    sounds.soundset_packages = read.soundset_packages;
     for (ev_key, refs) in read.combat_events {
         let mut handles = Vec::new();
         for s in refs {
@@ -2431,6 +2435,7 @@ pub fn play_fx_sounds(
         Option<Res<Game>>,
         Option<Res<viewer::Walk>>,
         Option<Res<viewer_music::sfx::CombatAudioRuntime>>,
+        Option<Res<viewer::SharedCatalog>>,
         Query<(&Body, &viewer_bodies::SkinnedBody)>,
     ),
     mut audio: ResMut<Assets<AudioSource>>,
@@ -2453,11 +2458,16 @@ pub fn play_fx_sounds(
         Query<(Entity, &mut PendingFxSound)>,
         Query<(Entity, &mut PendingKitSound)>,
     ),
-    mut acb_barks: Local<AcbBarkCache>,
+    bark_state: (
+        Local<AcbBarkCache>,
+        Local<std::collections::HashMap<String, fmt_swtor::gom::known::NppSoundsets>>,
+        Local<std::collections::HashMap<EntityId, f64>>,
+    ),
 ) {
     let _slow = SlowSystem::new("play_fx_sounds");
     let (mut delayed, mut pending, mut pending_kits) = pending_q;
-    let (game, walk, audio_rtpc, skinned_bodies) = world_ctx;
+    let (mut acb_barks, mut npc_soundset_cache, mut bark_cooldowns) = bark_state;
+    let (game, walk, audio_rtpc, catalog, skinned_bodies) = world_ctx;
     let dt = time.delta_secs();
     let app_now = time.elapsed_secs_f64();
     let cam_pos = cameras.iter().next().map(|xf| xf.translation());
@@ -2750,68 +2760,111 @@ pub fn play_fx_sounds(
             ) {
                 continue;
             }
-            // Live `.acb` combat bark resolution: when a vocal cue maps to a
-            // CombatBarkKind and the speaker has a matching `.acb` voice bundle,
-            // play the resolved `.acb` bark directly before falling back to `.epp` Wwise banks.
-            if let Some(bark_kind) = fmt_swtor::acb::classify_bark_name(&ev.start_event) {
-                let voice_set = ev.source_entity.and_then(|id| {
-                    game.as_deref().and_then(|g| {
-                        g.foe_records.get(&id).cloned().or_else(|| {
-                            (id == PLAYER)
-                                .then(|| g.menu.gameplay.discipline_key().to_ascii_lowercase())
+            // Combat bark resolution: resolve the speaker's vocal soundset from
+            // `npp.*` (`nppVocalSoundsetOverride` / `nppSoundPackage` ->
+            // `sndSoundsetPackagePrototype`), enforce per-speaker cooldowns, and
+            // prefer Wwise `.bnk` playback (`Play_voc_*` switched by
+            // `VOCAL_SWITCH_GROUP_ID`) when the event exists in `SoundBanks`.
+            let bark_kind = fmt_swtor::acb::classify_bark_name(&ev.start_event);
+            let mut vocal_switch: Option<(u32, u32)> = None;
+            if let Some(bark_kind) = bark_kind {
+                if let Some(id) = ev.source_entity
+                    && bark_kind != fmt_swtor::acb::CombatBarkKind::Defeat
+                    && let Some(&prev) = bark_cooldowns.get(&id)
+                    && app_now - prev < 2.2
+                {
+                    continue;
+                }
+                let vocal_soundset = ev.source_entity.and_then(|id| {
+                    let g = game.as_deref()?;
+                    if id == PLAYER {
+                        return Some(g.menu.gameplay.discipline_key().to_ascii_lowercase());
+                    }
+                    let npc_fqn = g.foe_records.get(&id)?;
+                    let npp_sets = if let Some(cached) = npc_soundset_cache.get(npc_fqn) {
+                        cached
+                    } else {
+                        let cat = catalog.as_deref()?;
+                        let npp = cat
+                            .0
+                            .npp_fields_for_npc(&install.0, npc_fqn)
+                            .map(|f| fmt_swtor::gom::known::NppSoundsets::from_fields(&f))
+                            .unwrap_or_default();
+                        npc_soundset_cache.entry(npc_fqn.clone()).or_insert(npp)
+                    };
+                    npp_sets.vocal_soundset_override.clone().or_else(|| {
+                        npp_sets.sound_package.as_deref().and_then(|pkg| {
+                            sounds
+                                .soundset_packages
+                                .vocal_soundset(pkg)
+                                .map(str::to_string)
                         })
                     })
                 });
-                if let Some(vs) = voice_set.as_deref() {
-                    match acb_barks.resolve_or_queue(
-                        &install.0,
-                        vs,
-                        bark_kind,
-                        &ev,
-                        is_player,
-                        incoming_gain,
-                        app_now,
-                    ) {
-                        BarkResolve::Ready(bark_handle) => {
-                            if let Some(ent) = spawn_fx_sound_entity_with_meta(
-                                &mut commands,
-                                bark_handle,
-                                &[],
-                                &ev,
-                                tune.effects_volume,
-                                0.0,
-                                false,
-                                cam_pos,
-                                &bodies,
-                                &audio,
-                                &mut scaled_audio,
-                                collision,
-                                fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
-                                app_now,
-                                is_player,
-                            ) {
-                                active_voices.push((
-                                    ent,
-                                    fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
-                                    incoming_gain,
-                                    app_now,
+                if let Some(vs) = vocal_soundset.as_deref() {
+                    vocal_switch =
+                        Some(swtor_world::sfx::SoundsetPackages::switch_for_vocal_soundset(vs));
+                    if !banks.0.has_event(&ev.start_event) {
+                        match acb_barks.resolve_or_queue(
+                            &install.0,
+                            vs,
+                            bark_kind,
+                            &ev,
+                            is_player,
+                            incoming_gain,
+                            app_now,
+                        ) {
+                            BarkResolve::Ready(bark_handle) => {
+                                if let Some(ent) = spawn_fx_sound_entity_with_meta(
+                                    &mut commands,
+                                    bark_handle,
+                                    &[],
+                                    &ev,
+                                    tune.effects_volume,
+                                    0.0,
                                     false,
-                                ));
-                                count += 1;
-                                continue;
+                                    cam_pos,
+                                    &bodies,
+                                    &audio,
+                                    &mut scaled_audio,
+                                    collision,
+                                    fmt_swtor::wwise::AudioPriorityClass::VocalBark.base_priority(),
+                                    app_now,
+                                    is_player,
+                                ) {
+                                    if let Some(id) = ev.source_entity {
+                                        bark_cooldowns.insert(id, app_now);
+                                    }
+                                    active_voices.push((
+                                        ent,
+                                        fmt_swtor::wwise::AudioPriorityClass::VocalBark
+                                            .base_priority(),
+                                        incoming_gain,
+                                        app_now,
+                                        false,
+                                    ));
+                                    count += 1;
+                                    continue;
+                                }
                             }
+                            BarkResolve::Pending => continue,
+                            BarkResolve::Missing => {}
                         }
-                        BarkResolve::Pending => continue,
-                        BarkResolve::Missing => {}
                     }
                 }
+                if let Some(id) = ev.source_entity {
+                    bark_cooldowns.insert(id, app_now);
+                }
             }
-            let switches = entity_audio_switches(
+            let mut switches = entity_audio_switches(
                 ev.source_entity,
                 &skinned_bodies,
                 &sounds.item_sound_types,
                 audio_rtpc.as_deref(),
             );
+            if let Some(vsw) = vocal_switch {
+                switches.push(vsw);
+            }
             if !switches.is_empty()
                 && let Some(layers) = sounds
                     .switched_fx_layers
@@ -4715,12 +4768,35 @@ fn cached_encounter(
 /// wait on a decode.
 fn grunt_event_name(grunt_event: Option<i64>) -> Option<&'static str> {
     match grunt_event {
-        Some(1) => Some("Play_voc_grunt_attack_normal"),
-        Some(2) => Some("Play_voc_grunt_attack_success"),
-        Some(9) => Some("Play_voc_grunt_pain_critical"),
-        Some(10) => Some("Play_voc_grunt_pain_light"),
-        Some(11) => Some("Play_voc_grunt_pain_normal"),
-        Some(14) => Some("Play_voc_grunt_attack_aggro"),
+        Some(1) => Some("Play_voc_AttackNormal"),
+        Some(2) => Some("Play_voc_AttackSuccess"),
+        Some(3) => Some("Play_voc_Blinded"),
+        Some(4) => Some("Play_voc_Burned"),
+        Some(5) => Some("Play_voc_DeathShort"),
+        Some(6) => Some("Play_voc_Electrocuted"),
+        Some(7) => Some("Play_voc_Fear"),
+        Some(8) => Some("Play_voc_ForceChoked"),
+        Some(9) => Some("Play_voc_PainCritical"),
+        Some(10) => Some("Play_voc_PainLight"),
+        Some(11) => Some("Play_voc_PainNormal"),
+        Some(12) => Some("Play_voc_Stun"),
+        Some(13) => Some("Play_voc_TauntReaction"),
+        Some(14) => Some("Play_voc_AttackAggro"),
+        Some(15) => Some("Play_voc_DeathMedium"),
+        Some(16) => Some("Play_voc_GroinKicked"),
+        Some(17) => Some("Play_voc_NoticeClose"),
+        Some(18) => Some("Play_voc_Bored"),
+        Some(19) => Some("Play_voc_Cheer"),
+        Some(20) => Some("Play_voc_Chuckle"),
+        Some(21) => Some("Play_voc_Cough"),
+        Some(22) => Some("Play_voc_Cry"),
+        Some(23) => Some("Play_voc_Exclamation"),
+        Some(24) => Some("Play_voc_Fidget"),
+        Some(25) => Some("Play_voc_Grumble"),
+        Some(26) => Some("Play_voc_LaughMedium"),
+        Some(27) => Some("Play_voc_LaughShort"),
+        Some(28) => Some("Play_voc_Murmur"),
+        Some(29) => Some("Play_voc_Sneeze"),
         _ => None,
     }
 }
@@ -7093,5 +7169,19 @@ mod cut_sound_tests {
             let mut heard = world.query_filtered::<&AudioPlayer<ScaledAudio>, With<AbilitySound>>();
             assert_eq!(heard.iter(world).count(), playing, "{}", cut.event);
         }
+    }
+
+    #[test]
+    fn grunt_event_names_match_live_wwise_events() {
+        assert_eq!(grunt_event_name(Some(1)), Some("Play_voc_AttackNormal"));
+        assert_eq!(grunt_event_name(Some(2)), Some("Play_voc_AttackSuccess"));
+        assert_eq!(grunt_event_name(Some(5)), Some("Play_voc_DeathShort"));
+        assert_eq!(grunt_event_name(Some(9)), Some("Play_voc_PainCritical"));
+        assert_eq!(grunt_event_name(Some(10)), Some("Play_voc_PainLight"));
+        assert_eq!(grunt_event_name(Some(11)), Some("Play_voc_PainNormal"));
+        assert_eq!(grunt_event_name(Some(13)), Some("Play_voc_TauntReaction"));
+        assert_eq!(grunt_event_name(Some(14)), Some("Play_voc_AttackAggro"));
+        assert_eq!(grunt_event_name(Some(15)), Some("Play_voc_DeathMedium"));
+        assert_eq!(grunt_event_name(Some(999)), None);
     }
 }

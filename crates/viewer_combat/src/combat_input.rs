@@ -4328,11 +4328,12 @@ pub fn step(
     ),
     mut asks: ResMut<driven::Asks>,
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
-    (mut fx_cues, mut fx_stops, mut fx_look_stops, action_fx): (
+    (mut fx_cues, mut fx_stops, mut fx_look_stops, action_fx, mut fx_sounds): (
         ResMut<viewer_bodies::fx::FxCues>,
         ResMut<viewer_bodies::fx::FxStops>,
         ResMut<viewer_bodies::fx::FxLookStops>,
         Option<ResMut<viewer_bodies::fx::ActionFxQueue>>,
+        Option<ResMut<viewer_bodies::fx::FxSoundQueue>>,
     ),
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     (locked, mut index, mut commands): (Res<driven::PlayerLocked>, ResMut<QuestIndex>, Commands),
@@ -4350,6 +4351,7 @@ pub fn step(
         mut guard_looks_seen,
         mut gathering,
         mut carried_buf,
+        mut engaged_barks,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -4364,6 +4366,7 @@ pub fn step(
         >,
         Local<GatheringRuntime>,
         Local<Vec<EntityId>>,
+        Local<std::collections::HashSet<EntityId>>,
     ),
 ) {
     if pending.is_some() {
@@ -5717,6 +5720,9 @@ pub fn step(
             g.queued.clear();
         }
     }
+    if let Some(q) = fx_sounds.as_deref_mut() {
+        emit_enemy_combat_barks(&g.world, &mut engaged_barks, q);
+    }
     // Dispatch Hydra spawn, idle, combat, damage, death, ability-hook, and encounter lifecycle hooks.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         // Fire `On Spawn` and initial `On Enter Idle` for newly spawned living units.
@@ -6173,6 +6179,80 @@ pub fn step(
 }
 
 /// Resolves an optional Hydra actor name to a combat [`EntityId`] and Bevy position.
+fn push_enemy_bark(
+    fx_sounds: &mut viewer_bodies::fx::FxSoundQueue,
+    who: EntityId,
+    pos: Vec3,
+    event: &str,
+) {
+    fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
+        start_event: event.to_string(),
+        stop_event: String::new(),
+        gain: 0.9,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        is_3d: true,
+        world_pos: Some(pos),
+        source_entity: Some(who),
+        min_distance: 8.0,
+        max_distance: 45.0,
+        cutoff_distance: 55.0,
+        volume_outside_cones: 1.0,
+        delay: 0.0,
+        always_play: false,
+        owner: None,
+    });
+}
+
+fn emit_enemy_combat_barks(
+    world: &sim::World,
+    engaged_barks: &mut std::collections::HashSet<EntityId>,
+    fx_sounds: &mut viewer_bodies::fx::FxSoundQueue,
+) {
+    for u in &world.units {
+        if u.id == PLAYER {
+            continue;
+        }
+        let engaged = u.alive() && (u.in_combat || u.target.is_some() || u.engaged_by_player);
+        if engaged {
+            if engaged_barks.insert(u.id) {
+                push_enemy_bark(fx_sounds, u.id, to_bevy(u.position), "Play_voc_AttackAggro");
+            }
+        } else {
+            engaged_barks.remove(&u.id);
+        }
+    }
+    for e in &world.events {
+        match *e {
+            Event::Hit {
+                on,
+                amount,
+                critical,
+                ..
+            } if on != PLAYER && amount > 0 => {
+                if let Some(u) = world.unit(on)
+                    && u.alive()
+                {
+                    let evt = if critical {
+                        "Play_voc_PainCritical"
+                    } else if amount * 5 >= u.max_hp {
+                        "Play_voc_PainNormal"
+                    } else {
+                        "Play_voc_PainLight"
+                    };
+                    push_enemy_bark(fx_sounds, on, to_bevy(u.position), evt);
+                }
+            }
+            Event::Died { who } if who != PLAYER => {
+                if let Some(u) = world.unit(who) {
+                    push_enemy_bark(fx_sounds, who, to_bevy(u.position), "Play_voc_DeathMedium");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
     let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
         return (

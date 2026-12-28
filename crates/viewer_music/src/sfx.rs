@@ -104,6 +104,8 @@ pub struct AbilitySounds {
     pub switched_by_event: std::collections::HashMap<(String, Vec<(u32, u32)>), Choices>,
     /// GOM `itmsoundtypes` mapping from `ItemRecord::sound_type` to Wwise switch IDs.
     pub item_sound_types: swtor_world::sfx::ItemSoundTypes,
+    /// GOM `sndSoundsetPackagePrototype` mapping from `nppSoundPackage` to Wwise vocal soundsets.
+    pub soundset_packages: swtor_world::sfx::SoundsetPackages,
     /// Each sound file already read, or `None` when it could not be.
     pub files: std::collections::HashMap<swtor_world::sfx::SoundRef, Option<Handle<AudioSource>>>,
     /// Built-in combat/footstep sound refs preserved across area transitions.
