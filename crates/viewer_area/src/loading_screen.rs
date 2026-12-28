@@ -497,6 +497,24 @@ static BOOT_ART: OnceLock<std::sync::Mutex<Option<BootArt>>> = OnceLock::new();
 /// picture.
 static BOOTING: AtomicBool = AtomicBool::new(false);
 
+/// The HUD is still to be filled for the first time.
+static HUD_WAIT: AtomicBool = AtomicBool::new(false);
+
+/// How long the loading screen waits at most for [`hud_waiting`].
+pub const HUD_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Says whether a HUD has started that is not filled yet. Its first filling
+/// reads the player's gear, disciplines and statistics in one frame of about
+/// 600 ms, which belongs behind the loading screen.
+pub fn set_hud_waiting(waiting: bool) {
+    HUD_WAIT.store(waiting, Ordering::Relaxed);
+}
+
+/// Whether the loading screen should stay for the HUD.
+pub fn hud_waiting() -> bool {
+    HUD_WAIT.load(Ordering::Relaxed)
+}
+
 pub fn booting() -> bool {
     BOOTING.load(Ordering::Relaxed)
 }

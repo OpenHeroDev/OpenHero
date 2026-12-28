@@ -545,6 +545,7 @@ pub(super) fn start(
         .unwrap_or_default();
     commands.insert_resource(SavedProfiles(saved.0));
     super::docks::setup_char_select_dock(&mut commands, None);
+    viewer_area::loading_screen::set_hud_waiting(true);
     commands.insert_resource(Overlay::fresh(
         thread,
         image,
@@ -758,6 +759,7 @@ pub(super) fn show(
         && !overlay.reported
     {
         warn!("SWTOR HUD did not start: {error}");
+        viewer_area::loading_screen::set_hud_waiting(false);
         overlay.reported = true;
     }
     // The HUD's cost, every 15 seconds, so a slow HUD shows in the log.

@@ -816,6 +816,7 @@ pub(super) fn sync_panels(
 ) {
     let _slow = crate::SlowSystem::new("flash::sync_panels");
     if crate::ccs::active() && !game.flash_prefs_open {
+        viewer_area::loading_screen::set_hud_waiting(false);
         return;
     }
     let Some(mut overlay) = overlay else { return };
@@ -2105,6 +2106,7 @@ pub(super) fn sync_panels(
     // already holds it.
     marks.0.mark("map markers");
     overlay.flush_panel_events();
+    viewer_area::loading_screen::set_hud_waiting(false);
 }
 
 /// `sync_panels`' section timings, said when a sync was slow.

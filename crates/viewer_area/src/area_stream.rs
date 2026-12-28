@@ -3266,7 +3266,8 @@ pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String
 pub const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Takes the loading screen and its camera away once every staged mesh and
-/// image is back, a class story's intro has opened, and the renderer has
+/// image is back, a class story's intro has opened, the HUD has been filled
+/// (or [`crate::loading_screen::HUD_LIMIT`] is over), and the renderer has
 /// drawn two complete frames since, or after ten seconds if it never
 /// reports one.
 #[allow(clippy::too_many_arguments)]
@@ -3305,6 +3306,11 @@ pub fn reveal_area(
             reveal.since = std::time::Instant::now();
             return;
         }
+    }
+    if crate::loading_screen::hud_waiting()
+        && reveal.since.elapsed() < crate::loading_screen::HUD_LIMIT
+    {
+        return;
     }
     let shown = drawn.count().saturating_sub(reveal.drawn) >= LOADING_SCREEN_FRAMES;
     if !shown && reveal.since.elapsed() < LOADING_SCREEN_LIMIT {
