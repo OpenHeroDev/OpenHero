@@ -1590,12 +1590,15 @@ struct BillboardBatchEntry {
     idle_frames: u32,
 }
 
+const MAX_UNBATCHED_MATERIAL_POOL: usize = 256;
+
 /// Pooled GPU-instanced billboard batches sharing the same
 /// [`BillboardBatchKey`] (material + blend mode) in a single draw call.
 #[derive(Resource, Default)]
 pub struct FxBillboardBatchPool {
     batches: std::collections::HashMap<BillboardBatchKey, BillboardBatchEntry>,
     static_meshes: std::collections::HashMap<usize, Handle<Mesh>>,
+    unbatched_materials: Vec<Handle<super::SoftParticleMaterial>>,
 }
 
 impl FxBillboardBatchPool {
@@ -1795,6 +1798,11 @@ fn remove_drawn_meshes(
     let Some(sys) = world.get::<FxParticleSystem>(ctx.entity) else {
         return;
     };
+    let recycled_mat = if sys.batch_key.is_none() {
+        sys.billboard_material.clone()
+    } else {
+        None
+    };
     let drawn: Vec<Entity> = sys
         .model
         .iter()
@@ -1807,6 +1815,21 @@ fn remove_drawn_meshes(
         .collect();
     for e in drawn {
         world.commands().entity(e).try_despawn();
+    }
+    if let Some(mat_h) = recycled_mat {
+        if let Some(mut sm) = world.get_resource_mut::<Assets<super::SoftParticleMaterial>>()
+            && let Some(mut mat) = sm.get_mut(&mat_h)
+        {
+            mat.extension.instance_data = None;
+            mat.extension.instance_count = 0;
+            mat.base.base_color_texture = None;
+            mat.extension.mask_texture = None;
+        }
+        if let Some(mut pool) = world.get_resource_mut::<FxBillboardBatchPool>()
+            && pool.unbatched_materials.len() < MAX_UNBATCHED_MATERIAL_POOL
+        {
+            pool.unbatched_materials.push(mat_h);
+        }
     }
 }
 
@@ -2053,6 +2076,33 @@ fn build_tree_template(
     })
 }
 
+fn acquire_unbatched_material(
+    tpl_mat: &Handle<super::SoftParticleMaterial>,
+    mut batch_pool: Option<&mut FxBillboardBatchPool>,
+    soft_materials: Option<&mut Assets<super::SoftParticleMaterial>>,
+) -> Handle<super::SoftParticleMaterial> {
+    let Some(sm) = soft_materials else {
+        return tpl_mat.clone();
+    };
+    let Some(src) = sm.get(tpl_mat).cloned() else {
+        return tpl_mat.clone();
+    };
+    if let Some(pool) = batch_pool.as_deref_mut()
+        && let Some(recycled) = pool.unbatched_materials.pop()
+        && let Some(mut dst) = sm.get_mut(&recycled)
+    {
+        *dst = src;
+        dst.extension.instance_data = None;
+        dst.extension.instance_count = 0;
+        return recycled;
+    }
+    let mut cloned = src;
+    cloned.extension.instance_data = None;
+    cloned.extension.instance_count = 0;
+    sm.add(cloned)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_from_template(
     commands: &mut Commands,
     tpl: &DeathBurstTemplate,
@@ -2061,6 +2111,8 @@ fn spawn_from_template(
     despawn_node_on_finish: bool,
     parent_system: Option<Entity>,
     meshes: &mut Assets<Mesh>,
+    batch_pool: Option<&mut FxBillboardBatchPool>,
+    soft_materials: Option<&mut Assets<super::SoftParticleMaterial>>,
 ) -> Entity {
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
     let trail = if tpl.trail_batch_key.is_none() {
@@ -2088,6 +2140,13 @@ fn spawn_from_template(
     } else {
         None
     };
+    let billboard_material = tpl.billboard_material.as_ref().map(|m| {
+        if tpl.batch_key.is_none() {
+            acquire_unbatched_material(m, batch_pool, soft_materials)
+        } else {
+            m.clone()
+        }
+    });
     let mut ent = commands.spawn((
         Mesh3d(mesh.clone()),
         Transform::IDENTITY,
@@ -2096,7 +2155,7 @@ fn spawn_from_template(
         bevy::camera::visibility::NoFrustumCulling,
         super::FxNode,
     ));
-    if let Some(m) = &tpl.billboard_material {
+    if let Some(m) = &billboard_material {
         ent.insert(MeshMaterial3d(m.clone()));
     }
     let seed = super::CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2110,7 +2169,7 @@ fn spawn_from_template(
         vert_count: 0,
         model: tpl.model.clone(),
         effect: tpl.effect.clone(),
-        billboard_material: tpl.billboard_material.clone(),
+        billboard_material,
         batch_key: tpl.batch_key,
         instance_tex: None,
         instance_tex_cap: 0,
@@ -2754,6 +2813,8 @@ pub fn step_particle_systems(
                     true,
                     Some(entity),
                     &mut meshes,
+                    batch_pool.as_deref_mut(),
+                    soft_materials.as_deref_mut(),
                 );
                 sys.child_emitters_live.insert(id, (cnode, csys));
             } else if let Some(fx) = &sys.effect {
@@ -3235,6 +3296,8 @@ pub fn step_particle_systems(
             one_shot,
             None,
             &mut meshes,
+            batch_pool.as_deref_mut(),
+            soft_materials.as_deref_mut(),
         );
     }
     for csys in stop_child_systems {
@@ -5346,6 +5409,257 @@ mod tests {
         assert!(
             world.get_entity(root).is_err(),
             "external despawn of FxParticleSystem must despawn orphaned FxModelParticleRoot"
+        );
+    }
+
+    #[test]
+    fn unbatched_template_emitters_keep_separate_instance_data_and_threshold() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(FxBillboardBatchPool::default());
+
+        let mut images = Assets::<Image>::default();
+        let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
+        let img = images.add(Image::default());
+        let mut cache = super::super::FxTextureCache::default();
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.2")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "1.0"),
+                ("AlphaTestReference", "[0.0:0.1:L][1.0:0.9:L]O"),
+            ],
+        );
+        let p = &t.child.as_ref().unwrap().spec;
+        let (tpl_mat, batch_key) = billboard_material_for(
+            p,
+            None,
+            false,
+            None,
+            [[1.0; 4]; 4],
+            0,
+            img,
+            None,
+            &mut cache,
+            &mut images,
+            &mut soft,
+        );
+        assert!(
+            batch_key.is_none(),
+            "alpha_test_reference emitters must take the unbatched path"
+        );
+        world.insert_resource(images);
+        world.insert_resource(soft);
+
+        let tpl = DeathBurstTemplate {
+            tree: t,
+            kind: ParticleKind::Billboard,
+            billboard_material: Some(tpl_mat.clone()),
+            batch_key,
+            trail_material: None,
+            trail_batch_key: None,
+            model: None,
+            effect: None,
+            life_mod: 1.0,
+            tint: [1.0; 4],
+            trail_decay_mod: 1.0,
+            facing: false,
+        };
+        let node_a = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let node_b = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+
+        // Spawn emitter A first so its particles are older and it emits twice before B starts.
+        let sys_a = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut pool: Mut<FxBillboardBatchPool>| {
+                world.resource_scope(
+                    |world, mut sm: Mut<Assets<super::super::SoftParticleMaterial>>| {
+                        let mut cmds = world.commands();
+                        spawn_from_template(
+                            &mut cmds,
+                            &tpl,
+                            node_a,
+                            false,
+                            false,
+                            None,
+                            &mut meshes,
+                            Some(&mut pool),
+                            Some(&mut sm),
+                        )
+                    },
+                )
+            })
+        });
+        world.flush();
+        for _ in 0..3 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.2));
+            schedule.run(&mut world);
+        }
+
+        // Spawn emitter B later so it has fewer particles and a different erode threshold.
+        let sys_b = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut pool: Mut<FxBillboardBatchPool>| {
+                world.resource_scope(
+                    |world, mut sm: Mut<Assets<super::super::SoftParticleMaterial>>| {
+                        let mut cmds = world.commands();
+                        spawn_from_template(
+                            &mut cmds,
+                            &tpl,
+                            node_b,
+                            false,
+                            false,
+                            None,
+                            &mut meshes,
+                            Some(&mut pool),
+                            Some(&mut sm),
+                        )
+                    },
+                )
+            })
+        });
+        world.flush();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        let sa = world.get::<FxParticleSystem>(sys_a).unwrap();
+        let sb = world.get::<FxParticleSystem>(sys_b).unwrap();
+        let mat_a_id = sa.billboard_material.as_ref().unwrap().id();
+        let mat_b_id = sb.billboard_material.as_ref().unwrap().id();
+        assert_ne!(
+            mat_a_id, mat_b_id,
+            "unbatched emitters from one template must have distinct material handles"
+        );
+        assert_ne!(mat_a_id, tpl_mat.id());
+        assert_ne!(mat_b_id, tpl_mat.id());
+
+        let sm = world.resource::<Assets<super::super::SoftParticleMaterial>>();
+        let mat_a = sm.get(mat_a_id).unwrap();
+        let mat_b = sm.get(mat_b_id).unwrap();
+        let mat_tpl = sm.get(&tpl_mat).unwrap();
+        assert!(mat_a.extension.instance_count > mat_b.extension.instance_count);
+        assert_ne!(
+            mat_a.extension.instance_data.as_ref().map(|h| h.id()),
+            mat_b.extension.instance_data.as_ref().map(|h| h.id())
+        );
+        assert!(
+            (mat_a.extension.erode_threshold - mat_b.extension.erode_threshold).abs() > 0.05,
+            "expected distinct erode thresholds, got a={} b={}",
+            mat_a.extension.erode_threshold,
+            mat_b.extension.erode_threshold
+        );
+        assert!(mat_tpl.extension.instance_data.is_none());
+        assert_eq!(mat_tpl.extension.instance_count, 0);
+    }
+
+    #[test]
+    fn unbatched_template_bursts_reuse_pooled_materials_without_growth() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(FxBillboardBatchPool::default());
+
+        let mut images = Assets::<Image>::default();
+        let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
+        let img = images.add(Image::default());
+        let mut cache = super::super::FxTextureCache::default();
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "0.05")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "0.02"),
+                ("Size2D", "1.0"),
+                ("AlphaTestReference", "0.5"),
+            ],
+        );
+        let p = &t.child.as_ref().unwrap().spec;
+        let (tpl_mat, batch_key) = billboard_material_for(
+            p,
+            None,
+            false,
+            None,
+            [[1.0; 4]; 4],
+            0,
+            img,
+            None,
+            &mut cache,
+            &mut images,
+            &mut soft,
+        );
+        assert!(batch_key.is_none());
+        world.insert_resource(images);
+        world.insert_resource(soft);
+
+        let tpl = DeathBurstTemplate {
+            tree: t,
+            kind: ParticleKind::Billboard,
+            billboard_material: Some(tpl_mat),
+            batch_key,
+            trail_material: None,
+            trail_batch_key: None,
+            model: None,
+            effect: None,
+            life_mod: 1.0,
+            tint: [1.0; 4],
+            trail_decay_mod: 1.0,
+            facing: false,
+        };
+        let node = world
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_particle_systems);
+
+        for _ in 0..1000 {
+            let sys = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut pool: Mut<FxBillboardBatchPool>| {
+                    world.resource_scope(
+                        |world, mut sm: Mut<Assets<super::super::SoftParticleMaterial>>| {
+                            let mut cmds = world.commands();
+                            spawn_from_template(
+                                &mut cmds,
+                                &tpl,
+                                node,
+                                true,
+                                false,
+                                None,
+                                &mut meshes,
+                                Some(&mut pool),
+                                Some(&mut sm),
+                            )
+                        },
+                    )
+                })
+            });
+            world.flush();
+            // Step past particle lifespan so the one-shot burst finishes and despawns.
+            for _ in 0..2 {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs_f32(0.05));
+                schedule.run(&mut world);
+            }
+            assert!(world.get_entity(sys).is_err());
+        }
+
+        let mat_count = world
+            .resource::<Assets<super::super::SoftParticleMaterial>>()
+            .len();
+        assert!(
+            mat_count <= 2,
+            "1,000 sequential unbatched bursts should reuse pooled materials, got {mat_count}"
         );
     }
 }

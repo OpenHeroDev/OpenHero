@@ -1064,8 +1064,6 @@ pub fn step_fx_instances(
         bodies,
         places,
         children,
-        active_emitters,
-        active_beams,
     ): (
         Query<
             (
@@ -1078,8 +1076,6 @@ pub fn step_fx_instances(
         Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
         Query<&GlobalTransform>,
         Query<&Children>,
-        Query<(), With<super::particle_sim::FxParticleSystem>>,
-        Query<(), With<FxBeam>>,
     ),
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
     mesh_mats: Query<(
@@ -1104,8 +1100,7 @@ pub fn step_fx_instances(
                 (Some(xf.translation()), fov)
             })
             .unwrap_or((None, std::f32::consts::FRAC_PI_3));
-    let active_fx_count =
-        instances.iter().len() + active_emitters.iter().len() + active_beams.iter().len();
+    let active_fx_count = instances.iter().len();
     if let Some(g) = game.as_ref()
         && g.is_changed()
     {
@@ -1334,20 +1329,6 @@ pub fn step_fx_instances(
         if let Some(anchor) = inst.target_entity
             && prev_age > 0.0
             && places.get(anchor).is_err()
-        {
-            destroy_now = true;
-        }
-        if !inst.spec.master_critical
-            && inst.owner_caster != viewer::PLAYER
-            && inst.caster != viewer::PLAYER
-            && budget.effective_limit() > 0
-            && budget.threshold > 0.0
-            && let Some(pos) = bodies
-                .iter()
-                .find(|(_, b, _, _)| b.0 == inst.caster)
-                .map(|(_, _, _, xf)| xf.translation())
-                .or(inst.ground_pos)
-            && !budget.passes(pos, 3.0)
         {
             destroy_now = true;
         }
@@ -2248,7 +2229,10 @@ pub fn step_fx_instances(
                         let model_pos =
                             super::place::rough_position(&inst, &m.place, &bodies, &places);
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        if spec.master_critical
+                        let is_player = inst.owner_caster == viewer::PLAYER
+                            || inst.caster == viewer::PLAYER;
+                        if is_player
+                            || spec.master_critical
                             || m.critical
                             || budget.passes(model_pos, est_radius)
                         {
@@ -2278,7 +2262,9 @@ pub fn step_fx_instances(
                         let emitter_pos =
                             super::place::rough_position(&inst, &e.place, &bodies, &places);
                         let est_radius = e.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        if budget.passes(emitter_pos, est_radius) {
+                        let is_player = inst.owner_caster == viewer::PLAYER
+                            || inst.caster == viewer::PLAYER;
+                        if is_player || spec.master_critical || budget.passes(emitter_pos, est_radius) {
                             let life_ovr = inst.overrides.emitter_lifespan(i);
                             spawn_emitter_node(
                                 &mut commands,
@@ -2306,7 +2292,9 @@ pub fn step_fx_instances(
                         let proj_pos =
                             super::place::rough_position(&inst, &p.place, &bodies, &places);
                         let est_radius = p.scale.iter().copied().fold(2.0f32, f32::max).max(2.0);
-                        if budget.passes(proj_pos, est_radius) {
+                        let is_player = inst.owner_caster == viewer::PLAYER
+                            || inst.caster == viewer::PLAYER;
+                        if is_player || spec.master_critical || budget.passes(proj_pos, est_radius) {
                             spawn_projector_node(
                                 &mut commands,
                                 &mut inst,
@@ -2329,7 +2317,12 @@ pub fn step_fx_instances(
                         let l = &spec.lights[i];
                         let light_pos =
                             super::place::rough_position(&inst, &l.place, &bodies, &places);
-                        if budget.passes(light_pos, (l.range_he * 10.0).max(3.0)) {
+                        let is_player = inst.owner_caster == viewer::PLAYER
+                            || inst.caster == viewer::PLAYER;
+                        if is_player
+                            || spec.master_critical
+                            || budget.passes(light_pos, (l.range_he * 10.0).max(3.0))
+                        {
                             spawn_light_node(&mut commands, &mut inst, l, &bodies, &places);
                         }
                     }
@@ -2341,7 +2334,9 @@ pub fn step_fx_instances(
                             .map(|(_, _, _, xf)| xf.translation())
                             .or(inst.ground_pos)
                             .unwrap_or(Vec3::ZERO);
-                        if budget.passes(ln_pos, 6.0) {
+                        let is_player = inst.owner_caster == viewer::PLAYER
+                            || inst.caster == viewer::PLAYER;
+                        if is_player || spec.master_critical || budget.passes(ln_pos, 6.0) {
                             spawn_lightning_node(
                                 &mut commands,
                                 &mut inst,
@@ -4288,6 +4283,169 @@ mod timer_tests {
         assert_eq!(
             fb,
             VoiceCueResolution::WwiseEvent("Play_ability_custom_boom".into())
+        );
+    }
+
+    #[test]
+    fn busy_fight_keeps_running_effects_and_always_plays_player_effects() {
+        use fmt_swtor::fxspec::{Curve, StartGate};
+        use swtor_combat_data::fx::{Placement, ResolvedFx, ResolvedLight};
+
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Assets::<Mesh>::default());
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(Assets::<StandardMaterial>::default());
+        world.insert_resource(Assets::<SoftParticleMaterial>::default());
+        world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+        world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+        world.insert_resource(FxTextureCache::default());
+        world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+        world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+        world.insert_resource(FxSoundQueue::default());
+        world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+        world.spawn((
+            Camera3d::default(),
+            viewer::MainCamera,
+            GlobalTransform::IDENTITY,
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let mut empty_spec = ResolvedFx::default();
+        empty_spec.name = "busy_ambient".into();
+        let empty_fx = Arc::new(empty_spec);
+
+        let npc_caster = play::EntityId(99);
+        let far_pos = Vec3::new(150.0, 0.0, 0.0);
+        let mut running = Vec::new();
+        for _ in 0..30 {
+            let e = spawn_fx_instance(
+                &mut world.commands(),
+                empty_fx.clone(),
+                npc_caster,
+                None,
+                play::AbilityId(1),
+                far_pos,
+                1000.0,
+            );
+            running.push(e);
+        }
+        world.flush();
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(step_fx_instances);
+
+        // Step until the PD controller raises threshold above 0.01 (limit is 10 vs 30 active).
+        for _ in 0..40 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(0.05));
+            schedule.run(&mut world);
+        }
+
+        let budget = world.resource::<crate::fx_budget::FxRelevanceBudget>();
+        assert_eq!(
+            budget.last_active_count, 30,
+            "budget must count FxInstance effects only"
+        );
+        assert!(
+            budget.threshold > 0.01,
+            "expected budget threshold > 0.01 in busy fight, got {}",
+            budget.threshold
+        );
+        for &e in &running {
+            assert!(
+                world.get::<FxInstance>(e).is_some(),
+                "running effect must not be destroyed mid-play when over budget"
+            );
+        }
+
+        // Now spawn a new distant NPC effect and a distant player effect with a light node.
+        let mut light_spec = ResolvedFx::default();
+        light_spec.name = "light_fx".into();
+        light_spec.lights.push(ResolvedLight {
+            place: Placement::default(),
+            name: "l".into(),
+            gate: StartGate::default(),
+            owner_name: String::new(),
+            attach_target: AttachTarget::Caster,
+            attach_bone: String::new(),
+            attach_to_node: None,
+            when_to_start: FxTrigger::OnFxStart,
+            start_fx_name: String::new(),
+            when_to_stop: FxTrigger::Never,
+            stop_fx_name: String::new(),
+            how_to_start: String::new(),
+            how_to_stop: String::new(),
+            start_delay: 0.0,
+            stop_delay: 0.0,
+            start_tick: 0,
+            stop_tick: 0,
+            duration: 2.0,
+            intensity: Curve::constant(1.0),
+            range_he: 0.1,
+            color: Curve::constant([1.0; 4]),
+            is_spot: false,
+            inner_angle: 0.0,
+            outer_angle: 0.0,
+            do_caster: false,
+            do_target: false,
+            do_characters: true,
+            do_specular: false,
+            do_bump: false,
+            do_granny: true,
+            do_heightmaps: true,
+            do_water: false,
+            do_speed_tree: false,
+            reflect: false,
+            falloff_map: None,
+            illum_map: None,
+            ramp_map: None,
+            fade_in: None,
+            fade_out: None,
+            use_hue: false,
+        });
+        let light_fx = Arc::new(light_spec);
+
+        let npc_new = spawn_fx_instance(
+            &mut world.commands(),
+            light_fx.clone(),
+            npc_caster,
+            None,
+            play::AbilityId(2),
+            far_pos,
+            2.0,
+        );
+        let player_new = spawn_fx_instance(
+            &mut world.commands(),
+            light_fx,
+            viewer::PLAYER,
+            None,
+            play::AbilityId(3),
+            far_pos,
+            2.0,
+        );
+        world.flush();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        assert!(
+            world
+                .get::<FxInstance>(npc_new)
+                .unwrap()
+                .owned
+                .is_empty(),
+            "new distant non-player effect node must be refused when over budget"
+        );
+        assert!(
+            !world
+                .get::<FxInstance>(player_new)
+                .unwrap()
+                .owned
+                .is_empty(),
+            "player effect must always play even when over budget"
         );
     }
 }
