@@ -34,7 +34,9 @@ fn mask_occupancy(sample_uv: vec2<f32>) -> f32 {
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let uv = uv_rect.xy + in.uv * uv_rect.zw;
-    let texel = 1.0 / vec2<f32>(textureDimensions(mask));
+    // Mask is rendered at half window resolution; scale texel step by 0.5 to
+    // preserve the full-resolution screen-space rim thickness.
+    let texel = 0.5 / vec2<f32>(textureDimensions(mask));
     let here = mask_occupancy(uv);
     if here >= 0.99 {
         discard;

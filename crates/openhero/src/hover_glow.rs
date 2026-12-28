@@ -1,11 +1,10 @@
 //! SWTOR's hover glow: a thin blue-purple rim around the character under the
 //! mouse, gone when the mouse leaves.
 //!
-//! The hovered body's meshes are put on [`GLOW_LAYER`] as well as their own
-//! layers. A second camera, kept on the main camera's place and lens, draws
-//! only that layer into a mask the size of the window, and a full-window UI
-//! node under the nameplates draws the rim where the mask's edge is
-//! (`hover_glow.wgsl`).
+//! The hovered body's meshes get lightweight unlit mask proxies on
+//! [`GLOW_LAYER`]. A second camera, kept on the main camera's place and lens,
+//! draws only that layer into a half-resolution mask, and a UI node under the
+//! nameplates draws the rim where the mask's edge is (`hover_glow.wgsl`).
 
 use bevy::asset::{RenderAssetUsages, embedded_asset};
 use bevy::camera::primitives::Aabb;
@@ -58,10 +57,12 @@ pub(crate) fn rim_color(kind: HoverKind) -> LinearRgba {
 struct Glow {
     mask: Handle<Image>,
     material: Handle<GlowMaterial>,
+    mask_material: Handle<StandardMaterial>,
     size: UVec2,
     node: Entity,
-    /// The glowing body's root, and its meshes with the layers they had.
-    on: Option<(Entity, Vec<(Entity, Option<RenderLayers>)>)>,
+    /// The glowing body's root, its source mesh entities, and the
+    /// `GLOW_LAYER`-only unlit mask proxy entities.
+    on: Option<(Entity, Vec<Entity>, Vec<Entity>)>,
 }
 
 #[derive(Component)]
@@ -123,6 +124,7 @@ fn setup(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
+    mut std_materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let size = UVec2::splat(16);
     let image = mask_image(size);
@@ -151,6 +153,11 @@ fn setup(
         color: rim_color(HoverKind::Interactable),
         uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
     });
+    let mask_material = std_materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        unlit: true,
+        ..default()
+    });
     let node = commands
         .spawn((
             Node {
@@ -168,13 +175,18 @@ fn setup(
     commands.insert_resource(Glow {
         mask,
         material,
+        mask_material,
         size,
         node,
         on: None,
     });
 }
 
-/// Keeps the mask at the window's full physical resolution for crisp outlines.
+fn half_res_mask_size(phys: UVec2) -> UVec2 {
+    UVec2::new((phys.x / 2).max(1), (phys.y / 2).max(1))
+}
+
+/// Keeps the mask at half the window's physical resolution to cut fill-rate by 4x.
 fn fit(
     mut glow: ResMut<Glow>,
     mut images: ResMut<Assets<Image>>,
@@ -185,7 +197,7 @@ fn fit(
     if phys.x == 0 || phys.y == 0 {
         return;
     }
-    let size = UVec2::new(phys.x.max(1), phys.y.max(1));
+    let size = half_res_mask_size(phys);
     if size == glow.size {
         return;
     }
@@ -205,7 +217,7 @@ fn mark(
     game: Res<Game>,
     bodies: Query<(Entity, Option<&Body>, &GlobalTransform), With<SkinnedBody>>,
     children: Query<&Children>,
-    meshes: Query<Option<&RenderLayers>, With<Mesh3d>>,
+    meshes: Query<(&Mesh3d, Option<&bevy::mesh::skinning::SkinnedMesh>)>,
     mut cameras: Query<&mut Camera, With<GlowCamera>>,
     mut shown: Query<&mut Visibility>,
     mut materials: ResMut<Assets<GlowMaterial>>,
@@ -290,36 +302,42 @@ fn mark(
             mat.color = want;
         }
     }
-    if glow.on.as_ref().map(|(e, _)| *e) == root {
+    if glow.on.as_ref().map(|(e, _, _)| *e) == root {
         return;
     }
-    // The last body gets its own layers back.
-    if let Some((_, pieces)) = glow.on.take() {
-        for (e, layers) in pieces {
-            if let Ok(mut entity) = commands.get_entity(e) {
-                match layers {
-                    Some(l) => entity.insert(l),
-                    None => entity.remove::<RenderLayers>(),
-                };
+    if let Some((_, _, proxies)) = glow.on.take() {
+        for proxy in proxies {
+            if let Ok(mut entity) = commands.get_entity(proxy) {
+                entity.despawn();
             }
         }
     }
     if let Some(root) = root {
         let mut pieces = Vec::new();
+        let mut proxies = Vec::new();
         let mut stack = vec![root];
         while let Some(e) = stack.pop() {
-            if let Ok(layers) = meshes.get(e) {
-                let had = layers.cloned();
-                let with = had.clone().unwrap_or_default().with(GLOW_LAYER);
-                commands.entity(e).insert(with);
-                pieces.push((e, had));
+            if let Ok((mesh, skinned)) = meshes.get(e) {
+                pieces.push(e);
+                let mut proxy = commands.spawn((
+                    ChildOf(e),
+                    Transform::IDENTITY,
+                    Mesh3d(mesh.0.clone()),
+                    MeshMaterial3d(glow.mask_material.clone()),
+                    RenderLayers::layer(GLOW_LAYER),
+                    bevy::light::NotShadowCaster,
+                ));
+                if let Some(skinned) = skinned {
+                    proxy.insert(skinned.clone());
+                }
+                proxies.push(proxy.id());
             }
             if let Ok(ch) = children.get(e) {
                 stack.extend(ch.iter());
             }
         }
         debug!("hover glow: on {root} ({} meshes)", pieces.len());
-        glow.on = Some((root, pieces));
+        glow.on = Some((root, pieces, proxies));
     }
     let on = glow.on.is_some();
     for mut camera in &mut cameras {
@@ -371,7 +389,7 @@ fn project_glow_rect(
     mut nodes: Query<(&mut Node, &MaterialNode<GlowMaterial>)>,
     mut materials: ResMut<Assets<GlowMaterial>>,
 ) {
-    let Some((root, pieces)) = &glow.on else {
+    let Some((root, pieces, _)) = &glow.on else {
         return;
     };
     let Ok((cam, cam_tf)) = main.single() else {
@@ -389,7 +407,7 @@ fn project_glow_rect(
     let mut min_w = Vec3::splat(f32::INFINITY);
     let mut max_w = Vec3::splat(f32::NEG_INFINITY);
     let mut has_bounds = false;
-    for &(piece, _) in pieces {
+    for &piece in pieces {
         if let Ok((gtf, Some(aabb))) = bounds.get(piece) {
             let center = Vec3::from(aabb.center);
             let half = Vec3::from(aabb.half_extents);
@@ -515,5 +533,11 @@ mod tests {
         assert!((t - 360.0).abs() < 1e-4);
         assert!((w - 80.0).abs() < 1e-4);
         assert!((h - 160.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn half_res_mask_size_halves_and_clamps_to_one() {
+        assert_eq!(half_res_mask_size(UVec2::new(1920, 1080)), UVec2::new(960, 540));
+        assert_eq!(half_res_mask_size(UVec2::new(1, 1)), UVec2::new(1, 1));
     }
 }
