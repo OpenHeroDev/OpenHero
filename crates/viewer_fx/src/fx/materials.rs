@@ -26,7 +26,6 @@ pub struct FxTextureCache {
     pub(super) by_key: HashMap<(String, u64), Option<Handle<Image>>>,
     #[allow(clippy::type_complexity)]
     pub(super) models: HashMap<String, Option<Vec<(String, Handle<Mesh>)>>>,
-    pub(super) quad: Option<Handle<Mesh>>,
     /// The six faces an attached `*CUBE*` projector draws its volume with.
     pub(super) volume: Option<Handle<Mesh>>,
     pub(super) install_attached: bool,
@@ -776,12 +775,6 @@ impl FxTextureCache {
                 }
             }
         }
-    }
-
-    pub(super) fn quad_mesh(&mut self, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
-        self.quad
-            .get_or_insert_with(|| meshes.add(Mesh::from(Rectangle::new(1.0, 1.0))))
-            .clone()
     }
 
     /// A unit box for an attached `*CUBE*` projector's volume, with half

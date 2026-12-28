@@ -39,6 +39,9 @@
 //   - `box_falloff == 1u`: 2D UV planar bounds
 //   - `box_falloff == 2u`: 3D inverse-projection box
 //   - `box_falloff == 3u`: 3D cylindrical volume
+//   - `box_falloff & 4u`: the mesh is the area's own surfaces, so the picture's
+//     place comes from the surface's position in the projector's box. A
+//     cylinder then stands along the box's Z axis, as in the effect data.
 // - Optional 4-stop GPU hue ramp
 // - Dual-layer compositing (`Projection_Dual_Planar_ADD`, `ALPHABLEND`, `MULT`)
 // - Luminance / alpha discard threshold (1/128)
@@ -154,13 +157,21 @@ fn fragment(
     let proj_idx = proj_indices[slot];
     let proj_ext = proj_materials[proj_idx.material];
 #endif
+    let box_shape = proj_ext.box_falloff & 3u;
+    let on_surfaces = (proj_ext.box_falloff & 4u) != 0u;
+    let in_box = (proj_ext.world_to_proj * vec4<f32>(vertex_output.world_position.xyz, 1.0)).xyz;
+    let picture_uv = select(
+        vertex_output.uv,
+        vec2<f32>(0.5 + in_box.x * 0.5, 0.5 - in_box.y * 0.5),
+        on_surfaces,
+    );
     var base_color = material.base_color;
 #ifdef VERTEX_COLORS
     base_color = base_color * vertex_output.color;
 #endif
 #ifdef VERTEX_UVS_A
     if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
-        let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        let uv = (material.uv_transform * vec3<f32>(picture_uv, 1.0)).xy;
 #ifdef BINDLESS
         base_color = base_color * textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv);
 #else
@@ -187,18 +198,20 @@ fn fragment(
 
     // Volume feather, and the planar form measured in sprite UVs.
     var box = 1.0;
-    if proj_ext.box_falloff == 1u {
+    if box_shape == 1u {
         let local_xy = vertex_output.uv * 2.0 - vec2<f32>(1.0, 1.0);
         let edge = clamp(abs(local_xy) * -4.0 + vec2<f32>(4.0), vec2<f32>(0.0), vec2<f32>(1.0));
         box = edge.x * edge.y;
-    } else if proj_ext.box_falloff == 2u {
-        let local = (proj_ext.world_to_proj * vec4<f32>(vertex_output.world_position.xyz, 1.0)).xyz;
-        box = box_term(local);
-    } else if proj_ext.box_falloff == 3u {
-        let local = (proj_ext.world_to_proj * vec4<f32>(vertex_output.world_position.xyz, 1.0)).xyz;
-        let radial = length(local.xz);
+    } else if box_shape == 2u {
+        box = box_term(in_box);
+    } else if box_shape == 3u && on_surfaces {
+        let around = clamp((1.0 - dot(in_box.xy, in_box.xy)) * 2.28571, 0.0, 1.0);
+        let along = clamp((1.0 - abs(in_box.z)) * 4.0, 0.0, 1.0);
+        box = around * along;
+    } else if box_shape == 3u {
+        let radial = length(in_box.xz);
         let edge_r = clamp((1.0 - radial) * 4.0, 0.0, 1.0);
-        let edge_y = clamp((1.0 - abs(local.y)) * 4.0, 0.0, 1.0);
+        let edge_y = clamp((1.0 - abs(in_box.y)) * 4.0, 0.0, 1.0);
         box = edge_r * edge_y;
     }
 
@@ -216,7 +229,7 @@ fn fragment(
     var layer1 = vec3<f32>(0.0);
     var layer1_alpha = 0.0;
     if proj_ext.has_layer1 != 0u {
-        let uv1 = vertex_output.uv * proj_ext.layer1_uv_scale_offset.xy
+        let uv1 = picture_uv * proj_ext.layer1_uv_scale_offset.xy
             + proj_ext.layer1_uv_scale_offset.zw;
 #ifdef BINDLESS
         var s1 = textureSample(bindless_textures_2d[proj_idx.layer1_tex], bindless_samplers_filtering[proj_idx.layer1_sampler], uv1);

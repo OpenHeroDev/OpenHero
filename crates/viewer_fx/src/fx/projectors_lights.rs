@@ -4,78 +4,86 @@ use fmt_swtor::fxspec::Curve;
 use swtor_combat_data::fx::{ResolvedLight, ResolvedProjector};
 use viewer::state::{SharedInstall, Walk};
 
+use super::projector_mesh::{Motion, Reach, Surfaces, level_mesh, surface_mesh};
 use super::*;
 use viewer_bodies::SkinnedBody;
 
-/// Builds an 8x8 subdivided ground projector mesh draped onto the live area
-/// collision/terrain surface so AoE telegraphs conform to hills, ramps, and stairs.
-pub(super) fn build_terrain_projector_mesh(
-    base_pos: Vec3,
-    base_rot: Quat,
-    base_scale: Vec3,
-    walk: Option<&Walk>,
-    quad: &Handle<Mesh>,
-    meshes: &mut Assets<Mesh>,
-) -> Handle<Mesh> {
-    let Some(walk) = walk.filter(|w| !w.collision.is_empty()) else {
-        return quad.clone();
+/// Drives a projector's box after it starts. It draws nothing: the material
+/// reads the entity's place, and the entity ends with the projector.
+fn box_driver(
+    p: &ResolvedProjector,
+    base: Transform,
+    motion: Motion,
+) -> (Transform, GlobalTransform, Visibility, FxNode, FxTimedMesh) {
+    let start = motion.start(base, p.duration);
+    let driver = FxTimedMesh {
+        age: 0.0,
+        delay: 0.0,
+        duration: p.duration,
+        base_pos: base.translation,
+        base_scale: base.scale,
+        animated_position: motion.position.cloned(),
+        animated_scale: motion.scale.cloned(),
+        animated_rotation: motion.rotation.cloned(),
+        animated_full_rotation_deg: motion.full_rotation_deg.cloned(),
+        base_rot: base.rotation,
+        fade_in: None,
+        fade_out: None,
+        fade_out_secs: p
+            .fade_out
+            .as_ref()
+            .and_then(|c| c.cycle_duration)
+            .unwrap_or(0.2),
+        fade_out_on_fx_stop: false,
+        how_to_stop: p.how_to_stop.clone(),
+        stopping: false,
+        stop_age: 0.0,
+        color: None,
+        tint: [1.0; 4],
+        u_scroll: 0.0,
+        v_scroll: 0.0,
+        u_tile: 1.0,
+        v_tile: 1.0,
+        is_opaque: true,
+        additive: false,
+        material: None,
+        anim_vfx_material: None,
+        anim_uv_material: None,
+        anim_flipbook_material: None,
+        decal_material: None,
     };
-    const N: usize = 8;
-    let tf = Transform::from_translation(base_pos)
-        .with_rotation(base_rot)
-        .with_scale(base_scale);
-    let inv_tf = tf.to_matrix().inverse();
-    let mut positions = Vec::with_capacity((N + 1) * (N + 1));
-    let mut normals = Vec::with_capacity((N + 1) * (N + 1));
-    let mut uvs = Vec::with_capacity((N + 1) * (N + 1));
-    let mut indices = Vec::with_capacity(N * N * 6);
-    for iy in 0..=N {
-        let v = iy as f32 / N as f32;
-        let ly = v - 0.5;
-        for ix in 0..=N {
-            let u = ix as f32 / N as f32;
-            let lx = u - 0.5;
-            let mut world_p = tf.transform_point(Vec3::new(lx, ly, 0.0));
-            let area_p = viewer::bevy_to_area(world_p);
-            if let Some(area_y) = walk.collision.floor_y_near(area_p, 2.5) {
-                let bevy_y =
-                    viewer::area_to_bevy(swtor_prep::math::V3::new(area_p.x, area_y, area_p.z)).y;
-                if (bevy_y - base_pos.y).abs() <= 2.5 {
-                    world_p.y = bevy_y + 0.04;
-                }
-            }
-            let local_p = inv_tf.transform_point3(world_p);
-            positions.push(local_p.to_array());
-            normals.push([0.0, 0.0, 1.0]);
-            uvs.push([u, 1.0 - v]);
-        }
-    }
-    for iy in 0..N {
-        for ix in 0..N {
-            let a = (iy * (N + 1) + ix) as u32;
-            let b = a + 1;
-            let c = a + (N + 1) as u32;
-            let d = c + 1;
-            indices.extend_from_slice(&[a, b, c, b, d, c]);
-        }
-    }
-    let mut mesh = Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-    meshes.add(mesh)
+    (
+        start,
+        GlobalTransform::from(start),
+        Visibility::Inherited,
+        FxNode,
+        driver,
+    )
 }
+
+/// The feather's shape in the decal shader: 2 is a box and 3 is a cylinder.
+/// Adding [`PLACED_BY_BOX`] places the picture from the surface's position in
+/// the box instead of the mesh's own texture coordinates.
+fn box_falloff(p: &ResolvedProjector, on_surfaces: bool) -> u32 {
+    let shape = if p.projection_shape.eq_ignore_ascii_case("CYLINDER") {
+        3
+    } else {
+        2
+    };
+    if on_surfaces {
+        shape | PLACED_BY_BOX
+    } else {
+        shape
+    }
+}
+
+const PLACED_BY_BOX: u32 = 4;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_projector_node(
     commands: &mut Commands,
     inst: &mut FxInstance,
     p: &ResolvedProjector,
-    quad: &Handle<Mesh>,
     volume: &Handle<Mesh>,
     install: Option<&SharedInstall>,
     walk: Option<&Walk>,
@@ -415,38 +423,10 @@ pub(super) fn spawn_projector_node(
     );
     let is_attached_volume =
         placed.attached && p.projection_shape.to_ascii_uppercase().contains("CUBE");
-    let base_pos = if is_attached_volume {
-        pos
-    } else {
-        // A ground projector paints the floor under its node.
-        let mut ground_y = pos.y;
-        if let Some(w) = walk
-            && let Some(fy) = w
-                .collision
-                .floor_y_near(viewer::bevy_to_area(Vec3::new(pos.x, pos.y, pos.z)), 2.5)
-        {
-            ground_y = fy;
-        }
-        Vec3::new(pos.x, ground_y + 0.04, pos.z)
-    };
-    // A ground projector lies flat on the floor. An attached CUBE projector
-    // fills its node's box instead, so its faces take the node's own rotation
-    // and all three of the box's extents.
-    let flush_rot = body_rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    let base_rot = if is_attached_volume {
-        body_rot
-    } else {
-        flush_rot
-    };
-    let base_scale = if is_attached_volume {
-        Vec3::new(
-            p.scale[0].abs().max(0.01),
-            p.scale[1].abs().max(0.01),
-            p.scale[2].abs().max(0.01),
-        )
-    } else {
-        Vec3::new(p.scale[0].max(0.01), p.scale[1].max(0.01), 1.0)
-    };
+    // The picture is thrown along the node's own Z axis. An effect that paints
+    // the floor turns its node by -90 degrees around X, which points Z up.
+    let (base_pos, base_rot) = (pos, body_rot);
+    let base_scale = Vec3::from_array(p.scale).abs().max(Vec3::splat(0.01));
     let parent_node_scale = if is_attached_volume
         && matches!(&p.place.attach, swtor_combat_data::fx::NodeRef::Node(_))
     {
@@ -470,22 +450,60 @@ pub(super) fn spawn_projector_node(
     } else {
         Vec3::ONE
     };
-    // The box's half extents. A ground drape keeps its old depth, which only
-    // the drape's own flat plane ever touches.
-    let proj_volume_scale = if is_attached_volume {
-        base_scale * 0.5
-    } else {
-        Vec3::new(
-            base_scale.x * 0.5,
-            base_scale.y * 0.5,
-            p.scale[2].abs().max(0.01),
-        )
-    };
-    let world_to_proj = Transform::from_translation(base_pos)
+    // The box's half extents.
+    let proj_volume_scale = base_scale * 0.5;
+    let base_box = Transform::from_translation(base_pos)
         .with_rotation(base_rot)
-        .with_scale(proj_volume_scale * parent_node_scale)
-        .to_matrix()
-        .inverse();
+        .with_scale(proj_volume_scale * parent_node_scale);
+    let motion = Motion {
+        position: p.animated_position.as_ref(),
+        scale: p.animated_scale.as_ref(),
+        rotation: p.animated_rotation.as_ref(),
+        full_rotation_deg: p.animated_full_rotation_deg.as_ref(),
+    };
+    // A layer takes the projector's own motion where it names none.
+    let motion1 = p.layer1.as_ref().map(|l| Motion {
+        position: l.animated_position.as_ref().or(motion.position),
+        scale: l.animated_scale.as_ref().or(motion.scale),
+        rotation: l.animated_rotation.as_ref().or(motion.rotation),
+        full_rotation_deg: l
+            .animated_full_rotation_deg
+            .as_ref()
+            .or(motion.full_rotation_deg),
+    });
+    let shown_mesh = if is_attached_volume {
+        volume.clone()
+    } else {
+        let mut reach = Reach::new(base_box, motion);
+        if let Some(motion1) = motion1 {
+            reach = reach.with(Reach::new(base_box, motion1));
+        }
+        // A cylinder paints the surfaces around its axis.
+        if p.projection_shape.eq_ignore_ascii_case("CYLINDER") {
+            reach = reach.from_every_side();
+        }
+        let surfaces = Surfaces {
+            terrain: p.project_on_heightmaps,
+            objects: p.project_on_objects,
+            both_sides: p.project_two_sided,
+        };
+        let cut = match walk.filter(|w| !w.collision.is_empty()) {
+            Some(walk) => surface_mesh(base_pos, reach, surfaces, &walk.collision),
+            None => level_mesh(base_pos, reach),
+        };
+        // With no surface in reach the projector has nothing to paint.
+        let Some(cut) = cut else {
+            return;
+        };
+        meshes.add(cut)
+    };
+    let world_to_proj = if is_attached_volume {
+        base_box
+    } else {
+        motion.start(base_box, p.duration)
+    }
+    .to_matrix()
+    .inverse();
     let mat = decal_materials.add(ProjectorDecalMaterial {
         base: StandardMaterial {
             base_color: Color::srgba(
@@ -502,7 +520,8 @@ pub(super) fn spawn_projector_node(
             } else {
                 AlphaMode::Blend
             },
-            cull_mode: if p.project_two_sided && !is_attached_volume {
+            cull_mode: if !is_attached_volume {
+                // The area's triangles do not all have the same corner order.
                 None
             } else {
                 // A closed box keeps only the faces nearest the camera, since
@@ -518,11 +537,7 @@ pub(super) fn spawn_projector_node(
             is_additive: u32::from(p.additive),
             intensity: ci0,
             project_two_sided: u32::from(p.project_two_sided),
-            box_falloff: if p.projection_shape.eq_ignore_ascii_case("CYLINDER") {
-                3
-            } else {
-                2
-            },
+            box_falloff: box_falloff(p, !is_attached_volume),
             use_hue_ramp: l0_use_hue,
             has_layer1: 0,
             hue0: l0_h0,
@@ -557,13 +572,8 @@ pub(super) fn spawn_projector_node(
             layer1_texture: None,
         }),
     });
-    let ground_mesh = if is_attached_volume {
-        volume.clone()
-    } else {
-        build_terrain_projector_mesh(base_pos, base_rot, base_scale, walk, quad, meshes)
-    };
     let attached_parent = is_attached_volume.then_some(placed.entity);
-    // A ground drape is a world-space sheet at its own size. An attached
+    // The area's surfaces stand in the world at their own size. An attached
     // volume is a child of the projector node, and that node's transform
     // already carries `_fxScale`, so the child divides `place.scale` (or full
     // `node_scale` for non-node attachments) back out so its own
@@ -594,23 +604,25 @@ pub(super) fn spawn_projector_node(
     let mesh_scale = if attached_parent.is_some() {
         proj_volume_scale * inv_scale
     } else {
-        base_scale
+        Vec3::ONE
     };
-    let (spawn_tf, tm_base_pos, tm_base_rot) = if attached_parent.is_some() {
-        (
-            Transform::from_scale(mesh_scale),
-            Vec3::ZERO,
-            Quat::IDENTITY,
-        )
+    let tm_base_pos = if attached_parent.is_some() {
+        Vec3::ZERO
     } else {
-        (
-            Transform::from_translation(base_pos)
-                .with_rotation(base_rot)
-                .with_scale(base_scale),
-            base_pos,
-            base_rot,
-        )
+        base_pos
     };
+    let spawn_tf = Transform::from_translation(tm_base_pos).with_scale(mesh_scale);
+    // The surfaces stay where they are, and a second entity moves the box.
+    let on_mesh = if is_attached_volume {
+        motion
+    } else {
+        Motion::default()
+    };
+    let driver = (!is_attached_volume && motion.moves()).then(|| {
+        let driver = commands.spawn(box_driver(p, base_box, motion)).id();
+        inst.owned.push(driver);
+        driver
+    });
     let mut surface_layers = vec![0usize];
     if p.project_on_water {
         surface_layers.push(3);
@@ -620,7 +632,7 @@ pub(super) fn spawn_projector_node(
     }
     let ent = commands
         .spawn((
-            Mesh3d(ground_mesh.clone()),
+            Mesh3d(shown_mesh.clone()),
             MeshMaterial3d(mat.clone()),
             spawn_tf,
             Visibility::Visible,
@@ -637,11 +649,11 @@ pub(super) fn spawn_projector_node(
                 duration: p.duration,
                 base_pos: tm_base_pos,
                 base_scale: mesh_scale,
-                animated_position: p.animated_position.clone(),
-                animated_scale: p.animated_scale.clone(),
-                animated_rotation: p.animated_rotation.clone(),
-                animated_full_rotation_deg: p.animated_full_rotation_deg.clone(),
-                base_rot: tm_base_rot,
+                animated_position: on_mesh.position.cloned(),
+                animated_scale: on_mesh.scale.cloned(),
+                animated_rotation: on_mesh.rotation.cloned(),
+                animated_full_rotation_deg: on_mesh.full_rotation_deg.cloned(),
+                base_rot: Quat::IDENTITY,
                 fade_in: p.fade_in.clone(),
                 fade_out: p.fade_out.clone(),
                 fade_out_secs: p
@@ -671,8 +683,6 @@ pub(super) fn spawn_projector_node(
         .id();
     if let Some(parent) = attached_parent {
         try_add_child(commands, parent, ent);
-    } else if p.place.attach != swtor_combat_data::fx::NodeRef::None || !p.name.is_empty() {
-        // Ground projectors stay world-aligned, so track `ent` separately in `owned`.
     }
     inst.owned.push(ent);
     commands.entity(ent).insert(FxProjectorFresnel {
@@ -697,63 +707,12 @@ pub(super) fn spawn_projector_node(
             .map(|l| l.falloff_angle_stop.clone())
             .unwrap_or_else(|| Curve::constant(180.0)),
         color1: p.layer1.as_ref().map(|l| l.color.clone()),
-        world_matrix: is_attached_volume.then_some((ent, Vec3::ONE)),
+        world_matrix: is_attached_volume
+            .then_some(ent)
+            .or(driver)
+            .map(|e| (e, Vec3::ONE)),
         material: mat.clone(),
     });
-    let shape_upper = p.projection_shape.to_ascii_uppercase();
-    if shape_upper == "DUAL_PLANAR" || shape_upper == "CYLINDER" {
-        let vert_pos = base_pos + Vec3::Y * (base_scale.y * 0.35);
-        let vert_rot = body_rot;
-        let vert_ent = commands
-            .spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(vert_pos)
-                    .with_rotation(vert_rot)
-                    .with_scale(base_scale),
-                Visibility::Inherited,
-                NotShadowCaster,
-                FxNode,
-                FxTimedMesh {
-                    age: 0.0,
-                    delay: 0.0,
-                    duration: p.duration,
-                    base_pos: vert_pos,
-                    base_scale,
-                    animated_position: p.animated_position.clone(),
-                    animated_scale: p.animated_scale.clone(),
-                    animated_rotation: p.animated_rotation.clone(),
-                    animated_full_rotation_deg: p.animated_full_rotation_deg.clone(),
-                    base_rot: vert_rot,
-                    fade_in: p.fade_in.clone(),
-                    fade_out: p.fade_out.clone(),
-                    fade_out_secs: p
-                        .fade_out
-                        .as_ref()
-                        .and_then(|c| c.cycle_duration)
-                        .unwrap_or(0.2),
-                    fade_out_on_fx_stop: false,
-                    how_to_stop: p.how_to_stop.clone(),
-                    stopping: false,
-                    stop_age: 0.0,
-                    color: Some(p.color.clone()),
-                    tint: external_tint,
-                    u_scroll: p.u_scroll,
-                    v_scroll: p.v_scroll,
-                    u_tile: p.u_tile,
-                    v_tile: p.v_tile,
-                    is_opaque: false,
-                    additive: p.additive,
-                    material: None,
-                    decal_material: None,
-                    anim_vfx_material: None,
-                    anim_uv_material: None,
-                    anim_flipbook_material: None,
-                },
-            ))
-            .id();
-        inst.owned.push(vert_ent);
-    }
     if let Some(l1) = &p.layer1
         && let Some(l1_res) = resolve_layer1(p, cache, install, images)
     {
@@ -818,11 +777,7 @@ pub(super) fn spawn_projector_node(
                 is_additive: u32::from(l1.additive),
                 intensity: l1_res.intensity0,
                 project_two_sided: u32::from(p.project_two_sided),
-                box_falloff: if p.projection_shape.eq_ignore_ascii_case("CYLINDER") {
-                    3
-                } else {
-                    2
-                },
+                box_falloff: box_falloff(p, !is_attached_volume),
                 use_hue_ramp: l1_res.use_hue,
                 has_layer1: 0,
                 hue0: l1_res.hues[0],
@@ -851,30 +806,29 @@ pub(super) fn spawn_projector_node(
                 layer1_texture: None,
             }),
         });
-        // The second layer's shell follows the first one: a world sheet just
-        // above the ground, or the same box under the projector node.
-        let (l1_tf, l1_pos, l1_scale, l1_rot) = if attached_parent.is_some() {
-            (
-                Transform::from_scale(mesh_scale),
-                Vec3::ZERO,
-                mesh_scale,
-                Quat::IDENTITY,
-            )
+        // The second layer is drawn on the same surfaces, or on the same box
+        // under the projector node, and has a motion of its own.
+        let motion1 = motion1.unwrap_or(motion);
+        let on_mesh1 = if is_attached_volume {
+            motion1
         } else {
-            (
-                Transform::from_translation(base_pos + Vec3::Y * 0.006)
-                    .with_rotation(base_rot)
-                    .with_scale(base_scale),
-                base_pos + Vec3::Y * 0.006,
-                base_scale,
-                base_rot,
-            )
+            Motion::default()
         };
+        let driver1 = (!is_attached_volume && motion1.moves()).then(|| {
+            let driver = commands.spawn(box_driver(p, base_box, motion1)).id();
+            inst.owned.push(driver);
+            driver
+        });
+        if driver1.is_some()
+            && let Some(mut m) = decal_materials.get_mut(&mat1)
+        {
+            m.extension.world_to_proj = motion1.start(base_box, p.duration).to_matrix().inverse();
+        }
         let ent1 = commands
             .spawn((
-                Mesh3d(ground_mesh),
+                Mesh3d(shown_mesh),
                 MeshMaterial3d(mat1.clone()),
-                l1_tf,
+                spawn_tf,
                 Visibility::Inherited,
                 NotShadowCaster,
                 FxNode,
@@ -882,25 +836,13 @@ pub(super) fn spawn_projector_node(
                     age: 0.0,
                     delay: 0.0,
                     duration: p.duration,
-                    base_pos: l1_pos,
-                    base_scale: l1_scale,
-                    animated_position: l1
-                        .animated_position
-                        .clone()
-                        .or_else(|| p.animated_position.clone()),
-                    animated_scale: l1
-                        .animated_scale
-                        .clone()
-                        .or_else(|| p.animated_scale.clone()),
-                    animated_rotation: l1
-                        .animated_rotation
-                        .clone()
-                        .or_else(|| p.animated_rotation.clone()),
-                    animated_full_rotation_deg: l1
-                        .animated_full_rotation_deg
-                        .clone()
-                        .or_else(|| p.animated_full_rotation_deg.clone()),
-                    base_rot: l1_rot,
+                    base_pos: tm_base_pos,
+                    base_scale: mesh_scale,
+                    animated_position: on_mesh1.position.cloned(),
+                    animated_scale: on_mesh1.scale.cloned(),
+                    animated_rotation: on_mesh1.rotation.cloned(),
+                    animated_full_rotation_deg: on_mesh1.full_rotation_deg.cloned(),
+                    base_rot: Quat::IDENTITY,
                     fade_in: p.fade_in.clone(),
                     fade_out: p.fade_out.clone(),
                     fade_out_secs: p
@@ -942,7 +884,10 @@ pub(super) fn spawn_projector_node(
             angle_start1: Curve::constant(180.0),
             angle_stop1: Curve::constant(180.0),
             color1: None,
-            world_matrix: is_attached_volume.then_some((ent1, Vec3::ONE)),
+            world_matrix: is_attached_volume
+                .then_some(ent1)
+                .or(driver1)
+                .map(|e| (e, Vec3::ONE)),
             material: mat1,
         });
         if let Some(parent) = attached_parent {

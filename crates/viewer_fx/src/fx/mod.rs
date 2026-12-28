@@ -14,6 +14,7 @@ mod particle_sim;
 mod particle_trail;
 mod particles;
 mod place;
+mod projector_mesh;
 mod projectors_lights;
 mod registry;
 mod script;
