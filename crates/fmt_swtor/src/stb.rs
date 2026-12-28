@@ -60,6 +60,13 @@ const HEADER: usize = 7;
 const ENTRY: usize = 26;
 
 pub fn read(file: &[u8]) -> Result<Vec<Entry<'_>>, Error> {
+    read_where(file, |_| true)
+}
+
+/// The entries of `file` whose id `wanted` accepts, in table order. The
+/// others are passed over unread: the ability table holds the texts of every
+/// ability in the game, and a kit asks for a few dozen of them.
+pub fn read_where(file: &[u8], wanted: impl Fn(u64) -> bool) -> Result<Vec<Entry<'_>>, Error> {
     if file.get(..3) != Some(&[1, 0, 0]) {
         return Err(Error::BadMagic);
     }
@@ -73,10 +80,15 @@ pub fn read(file: &[u8]) -> Result<Vec<Entry<'_>>, Error> {
     if file.len() < table_end {
         return Err(Error::Short { at: file.len() });
     }
+    let id_at = |index: usize| {
+        let at = HEADER + index * ENTRY;
+        u64::from_le_bytes(file[at..at + 8].try_into().unwrap())
+    };
     (0..count)
+        .filter(|&index| wanted(id_at(index)))
         .map(|index| {
             let at = HEADER + index * ENTRY;
-            let id = u64::from_le_bytes(file[at..at + 8].try_into().unwrap());
+            let id = id_at(index);
             let flags = [file[at + 8], file[at + 9]];
             let value = f32::from_le_bytes(file[at + 10..at + 14].try_into().unwrap());
             let (len, offset, again) = (u32_at(at + 14)?, u32_at(at + 18)?, u32_at(at + 22)?);
@@ -178,6 +190,14 @@ mod tests {
         assert_eq!(e[1].text, "");
         assert_eq!((e[2].id, e[2].text), (12, "Ünïcode ok"));
         assert_eq!((e[0].flags, e[0].value), ([0, 1], 1.5));
+    }
+
+    #[test]
+    fn reads_only_the_wanted_entries() {
+        let file = table(&[(7, "Hello"), (9, "skipped"), (12, "again")]);
+        let e = read_where(&file, |id| id != 9).unwrap();
+        let texts: Vec<_> = e.iter().map(|e| (e.id, e.text)).collect();
+        assert_eq!(texts, [(7, "Hello"), (12, "again")]);
     }
 
     #[test]

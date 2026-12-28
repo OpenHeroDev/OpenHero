@@ -933,7 +933,13 @@ fn localized_variant(
         let Some(Ok(bytes)) = install.read(&stb::path(lang, short)) else {
             continue;
         };
-        let Ok(entries) = stb::read(&bytes) else {
+        // An id's variants share its high half.
+        let wanted: std::collections::HashSet<u64> = refs
+            .iter()
+            .filter(|(_, (t, _))| t == table)
+            .map(|(_, (_, string))| string >> 32)
+            .collect();
+        let Ok(entries) = stb::read_where(&bytes, |id| wanted.contains(&(id >> 32))) else {
             continue;
         };
         for (id, (t, string)) in refs.iter().filter(|(_, (t, _))| t == table) {
