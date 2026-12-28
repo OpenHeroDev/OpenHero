@@ -187,6 +187,7 @@ struct CachedNameplate {
     hostility: u8,
     selected: bool,
     show_health_bar: bool,
+    clip_size: Option<(i32, i32)>,
 }
 
 /// Hosted `bwaui_nameplates.gfx` Scaleform movie.
@@ -221,15 +222,42 @@ pub fn nameplate_bounds_px(
     stage_w: u32,
     stage_h: u32,
 ) -> Option<[u32; 4]> {
+    nameplate_bounds_px_with_clip(
+        stage_x,
+        stage_y,
+        scale_pct,
+        scale_factor,
+        stage_w,
+        stage_h,
+        None,
+    )
+}
+
+/// Compute the physical-pixel bounding box `[x, y, w, h]` of a single
+/// nameplate, expanding beyond the fixed fallback width/height whenever the
+/// live Flash movie clip's `(width, height)` in stage pixels is larger.
+pub fn nameplate_bounds_px_with_clip(
+    stage_x: f64,
+    stage_y: f64,
+    scale_pct: f64,
+    scale_factor: f64,
+    stage_w: u32,
+    stage_h: u32,
+    clip_size: Option<(f64, f64)>,
+) -> Option<[u32; 4]> {
     if stage_w == 0 || stage_h == 0 {
         return None;
     }
-    let scale = (scale_pct / 100.0) * scale_factor.max(0.25);
-    let px = stage_x * scale_factor.max(0.25);
-    let py = stage_y * scale_factor.max(0.25);
-    let half_w = 160.0 * scale + NAMEPLATE_DAMAGE_PAD_PX;
-    let top_h = 80.0 * scale + NAMEPLATE_DAMAGE_PAD_PX;
-    let bot_h = 48.0 * scale + NAMEPLATE_DAMAGE_PAD_PX;
+    let sf = scale_factor.max(0.25);
+    let scale = (scale_pct / 100.0) * sf;
+    let px = stage_x * sf;
+    let py = stage_y * sf;
+    let (clip_w, clip_h) = clip_size
+        .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
+        .unwrap_or((0.0, 0.0));
+    let half_w = (160.0 * scale).max(clip_w * 0.5 * sf) + NAMEPLATE_DAMAGE_PAD_PX;
+    let top_h = (80.0 * scale).max(clip_h * 0.65 * sf) + NAMEPLATE_DAMAGE_PAD_PX;
+    let bot_h = (48.0 * scale).max(clip_h * 0.35 * sf) + NAMEPLATE_DAMAGE_PAD_PX;
     let x0 = (px - half_w).floor().clamp(0.0, stage_w as f64) as u32;
     let y0 = (py - top_h).floor().clamp(0.0, stage_h as f64) as u32;
     let x1 = (px + half_w).ceil().clamp(0.0, stage_w as f64) as u32;
@@ -480,13 +508,15 @@ impl NameplateMovie {
             if let Some(prev) = self.cached.get(id)
                 && prev.in_range
             {
-                let rect = nameplate_bounds_px(
+                let rect = nameplate_bounds_px_with_clip(
                     f64::from(prev.screen_x_half_px) * 0.5,
                     f64::from(prev.screen_y_half_px) * 0.5,
                     f64::from(prev.scale_tenths) * 0.1,
                     scale_factor,
                     stage_w,
                     stage_h,
+                    prev.clip_size
+                        .map(|(w, h)| (f64::from(w) * 0.5, f64::from(h) * 0.5)),
                 );
                 dirty_rect = union_damage_rect(dirty_rect, rect);
             }
@@ -531,29 +561,20 @@ impl NameplateMovie {
                     && prev.title == entry.title
             });
             if !unchanged {
+                let prev_clip = prev_entry.and_then(|p| p.clip_size);
                 if let Some(prev) = prev_entry
                     && prev.in_range
                 {
-                    let prev_rect = nameplate_bounds_px(
+                    let prev_rect = nameplate_bounds_px_with_clip(
                         f64::from(prev.screen_x_half_px) * 0.5,
                         f64::from(prev.screen_y_half_px) * 0.5,
                         f64::from(prev.scale_tenths) * 0.1,
                         scale_factor,
                         stage_w,
                         stage_h,
+                        prev_clip.map(|(w, h)| (f64::from(w) * 0.5, f64::from(h) * 0.5)),
                     );
                     dirty_rect = union_damage_rect(dirty_rect, prev_rect);
-                }
-                if in_range {
-                    let cur_rect = nameplate_bounds_px(
-                        f64::from(screen_x_half_px) * 0.5,
-                        f64::from(screen_y_half_px) * 0.5,
-                        scale_pct,
-                        scale_factor,
-                        stage_w,
-                        stage_h,
-                    );
-                    dirty_rect = union_damage_rect(dirty_rect, cur_rect);
                 }
                 self.cached.insert(
                     entry.id,
@@ -569,6 +590,7 @@ impl NameplateMovie {
                         hostility,
                         selected: entry.selected,
                         show_health_bar: entry.show_health_bar,
+                        clip_size: prev_clip,
                     },
                 );
                 self.scratch_changed.push((
@@ -590,6 +612,7 @@ impl NameplateMovie {
         std::mem::swap(&mut self.active_ids, &mut self.scratch_next_ids);
 
         let had_changes = !self.scratch_removed.is_empty() || !self.scratch_changed.is_empty();
+        let mut measured_clips: Vec<(u64, f64, f64, f64, bool, Option<(f64, f64)>)> = Vec::new();
         if let Ok(mut player) = self.host.player.lock() {
             if had_changes {
                 let removed = &self.scratch_removed;
@@ -629,8 +652,37 @@ impl NameplateMovie {
                             Value::Bool(entry.show_health_bar),
                         );
                         hide_unused_indicators(ctx, entry.id);
+                        let clip_size = if in_range {
+                            let w = ruffle_core::external::get_avm1_path(ctx, &plate_path, "_width")
+                                .and_then(|s| s.parse::<f64>().ok());
+                            let h = ruffle_core::external::get_avm1_path(ctx, &plate_path, "_height")
+                                .and_then(|s| s.parse::<f64>().ok());
+                            w.zip(h)
+                        } else {
+                            None
+                        };
+                        measured_clips.push((entry.id, qx, qy, scale_pct, in_range, clip_size));
                     }
                 });
+                for (id, qx, qy, scale_pct, in_range, clip_size) in measured_clips {
+                    if let Some((w, h)) = clip_size
+                        && let Some(cached) = self.cached.get_mut(&id)
+                    {
+                        cached.clip_size = Some(((w * 2.0).round() as i32, (h * 2.0).round() as i32));
+                    }
+                    if in_range {
+                        let cur_rect = nameplate_bounds_px_with_clip(
+                            qx,
+                            qy,
+                            scale_pct,
+                            scale_factor,
+                            stage_w,
+                            stage_h,
+                            clip_size,
+                        );
+                        dirty_rect = union_damage_rect(dirty_rect, cur_rect);
+                    }
+                }
                 self.dirty = true;
                 if let Some(rect) = dirty_rect {
                     self.pending_damage_rect = union_damage_rect(self.pending_damage_rect, Some(rect));
@@ -795,5 +847,35 @@ mod tests {
         let edge = nameplate_bounds_px(10.0, 10.0, 100.0, 1.0, 1920, 1080).unwrap();
         assert_eq!(edge[0], 0);
         assert_eq!(edge[1], 0);
+    }
+
+    #[test]
+    fn nameplate_bounds_expands_for_wider_movie_clip() {
+        let fallback = nameplate_bounds_px(500.0, 300.0, 100.0, 1.0, 1920, 1080).unwrap();
+        let wide = nameplate_bounds_px_with_clip(
+            500.0,
+            300.0,
+            100.0,
+            1.0,
+            1920,
+            1080,
+            Some((520.0, 140.0)),
+        )
+        .unwrap();
+        assert!(wide[2] > fallback[2]);
+        assert!(wide[3] > fallback[3]);
+        assert_eq!(wide[2], 520 + (NAMEPLATE_DAMAGE_PAD_PX as u32) * 2);
+
+        let narrow = nameplate_bounds_px_with_clip(
+            500.0,
+            300.0,
+            100.0,
+            1.0,
+            1920,
+            1080,
+            Some((120.0, 40.0)),
+        )
+        .unwrap();
+        assert_eq!(narrow, fallback);
     }
 }

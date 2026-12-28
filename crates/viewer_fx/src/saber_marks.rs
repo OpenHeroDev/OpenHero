@@ -73,8 +73,8 @@ const BURN_REDRAW_SECS: f32 = 0.1;
 /// The most pieces one strip is cut into.
 const MOST_PIECES: usize = 48;
 /// A swing is traced once for each this many metres the blade moved.
-const TRACE_STEP: f32 = 0.25;
-const MOST_TRACES: usize = 4;
+const TRACE_STEP: f32 = 0.20;
+const MOST_TRACES: usize = 16;
 /// A blade that moved further than this in a frame was put somewhere else,
 /// not swung.
 const JUMP: f32 = 4.0;
@@ -160,7 +160,7 @@ impl SaberMarks {
         blade: Entity,
         (hilt, tip): (Vec3, Vec3),
         now: f32,
-        dt: f32,
+        _dt: f32,
         area: &Collision,
     ) {
         let mut state = self.blades.remove(&blade).unwrap_or_default();
@@ -175,11 +175,10 @@ impl SaberMarks {
         if moved > JUMP {
             state.contact = None;
         }
-        let cap = if dt > 1.0 / 45.0 { 2 } else { MOST_TRACES };
         let (from, steps) = match from {
             Some(from) if moved <= JUMP => (
                 from,
-                ((moved / TRACE_STEP).ceil() as usize).clamp(1, cap),
+                ((moved / TRACE_STEP).ceil() as usize).clamp(1, MOST_TRACES),
             ),
             _ => ((hilt, tip), 1),
         };
@@ -997,5 +996,47 @@ mod tests {
         assert!(app.world().resource::<SaberMarks>().is_empty());
         sweep(&mut app);
         assert_eq!(shown(&mut app), 2, "marks come back in the next area");
+    }
+
+    #[test]
+    fn fast_swing_leaves_continuous_marks_at_30_45_and_144_fps() {
+        let area = wall();
+        let mut areas = Vec::new();
+        for fps in [30.0f32, 45.0, 144.0] {
+            let mut marks = SaberMarks::default();
+            let dt = 1.0 / fps;
+            let duration = 0.1f32;
+            let frames = (duration / dt).round() as usize;
+            for i in 0..=frames {
+                let t = i as f32 / frames as f32;
+                let z = (-1.5f32).lerp(1.5, t);
+                let hilt = Vec3::new(0.3, 1.0, z);
+                marks.swing(Entity::PLACEHOLDER, (hilt, hilt + Vec3::X), i as f32 * dt, dt, &area);
+            }
+            assert!(!marks.is_empty(), "fps={fps} produced no marks");
+            // Check that consecutive mark polygons have no gap wider than one mark step.
+            let mut z_ranges: Vec<(f32, f32)> = marks
+                .marks
+                .iter()
+                .map(|m| {
+                    let min_z = m.points.iter().map(|(p, _)| p.z).fold(f32::INFINITY, f32::min);
+                    let max_z = m.points.iter().map(|(p, _)| p.z).fold(f32::NEG_INFINITY, f32::max);
+                    (min_z, max_z)
+                })
+                .collect();
+            z_ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for w in z_ranges.windows(2) {
+                let gap = w[1].0 - w[0].1;
+                assert!(gap <= 0.02, "fps={fps} had gap {gap} between marks");
+            }
+            areas.push(area_of(&marks));
+        }
+        // 30 fps and 45 fps must cover the same area as 144 fps without dropped segments.
+        for &a in &areas[..2] {
+            assert!(
+                (a - areas[2]).abs() <= areas[2] * 0.1,
+                "fast swing area mismatch across frame rates: {areas:?}"
+            );
+        }
     }
 }
