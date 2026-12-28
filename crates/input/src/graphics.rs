@@ -149,6 +149,12 @@ pub struct Graphics {
     pub animated_deaths: bool,
     /// How many of a hundred killing blows cut a part off.
     pub dismemberment_rate: u32,
+    /// When true, uses the reduced-cost `MINSPEC` character/world shader tier.
+    pub minspec_shaders: bool,
+    /// When true, simulates cloth physics on non-player characters.
+    pub npc_cloth_simulation: bool,
+    /// When true, simulates cloth physics during conversations.
+    pub conversation_cloth_simulation: bool,
 }
 
 impl Default for Graphics {
@@ -177,6 +183,9 @@ impl Default for Graphics {
             decapitation: true,
             animated_deaths: true,
             dismemberment_rate: DEFAULT_DISMEMBERMENT_RATE,
+            minspec_shaders: false,
+            npc_cloth_simulation: true,
+            conversation_cloth_simulation: true,
         }
     }
 }
@@ -394,7 +403,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -418,6 +427,9 @@ impl Graphics {
             u8::from(self.decapitation),
             u8::from(self.animated_deaths),
             self.dismemberment_rate(),
+            u8::from(self.minspec_shaders),
+            u8::from(self.npc_cloth_simulation),
+            u8::from(self.conversation_cloth_simulation),
         )
     }
 
@@ -521,6 +533,9 @@ impl Graphics {
                         (v.round() as u32).clamp(DISMEMBERMENT_RATE_MIN, DISMEMBERMENT_RATE_MAX);
                 }
             }
+            "minspec_shaders" => self.minspec_shaders = on,
+            "npc_cloth_simulation" => self.npc_cloth_simulation = on,
+            "conversation_cloth_simulation" => self.conversation_cloth_simulation = on,
             _ => return false,
         }
         true
@@ -568,6 +583,9 @@ mod tests {
             decapitation: false,
             animated_deaths: false,
             dismemberment_rate: 80,
+            minspec_shaders: true,
+            npc_cloth_simulation: false,
+            conversation_cloth_simulation: false,
         };
         let mut back = Graphics::default();
         for line in g.to_text().lines() {

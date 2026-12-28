@@ -244,6 +244,8 @@ pub(crate) fn sync_graphics(
     mut colorblind: ResMut<ColorblindSettings>,
     added_cameras: Query<(), Added<MainCamera>>,
     cameras: Query<(Entity, Option<&Smaa>), With<MainCamera>>,
+    mut uber_mats: Option<ResMut<Assets<viewer::uber::UberMaterial>>>,
+    mut atlas_mats: Option<ResMut<Assets<viewer::atlas_char::AtlasCharMaterial>>>,
     mut last: Local<Option<(Graphics, bool)>>,
 ) {
     if !game.is_changed() && added_cameras.is_empty() {
@@ -258,6 +260,27 @@ pub(crate) fn sync_graphics(
 
     viewer::set_draw_distance_setting(g.view_distance_metres());
     viewer::set_anisotropy_cap(g.max_anisotropy());
+    viewer_bodies::set_npc_cloth_simulation(g.npc_cloth_simulation);
+    viewer_bodies::set_conversation_cloth_simulation(g.conversation_cloth_simulation);
+
+    let want_minspec = g.minspec_shaders || g.preset == 0;
+    if viewer::uber::is_minspec_shader_tier() != want_minspec {
+        viewer::uber::set_minspec_shader_tier(want_minspec);
+        // Touch live UberMaterial and AtlasCharMaterial assets so Bevy
+        // re-extracts their MaterialPipelineKey with the new `minspec` flag.
+        if let Some(mats) = uber_mats.as_deref_mut() {
+            let ids: Vec<_> = mats.ids().collect();
+            for id in ids {
+                let _ = mats.get_mut(id);
+            }
+        }
+        if let Some(mats) = atlas_mats.as_deref_mut() {
+            let ids: Vec<_> = mats.ids().collect();
+            for id in ids {
+                let _ = mats.get_mut(id);
+            }
+        }
+    }
 
     let wanted_post = PostProcessSettings {
         bloom: g.bloom,

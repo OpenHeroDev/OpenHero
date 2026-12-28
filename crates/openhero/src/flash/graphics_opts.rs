@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 28] = [
+const IDS: [&str; 31] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -42,6 +42,9 @@ const IDS: [&str; 28] = [
     "openhero_upscaler",
     "openhero_upscale_quality",
     "openhero_upscale_sharpness",
+    "openhero_minspec_shaders",
+    "openhero_npc_cloth_simulation",
+    "openhero_conversation_cloth_simulation",
 ];
 
 pub(super) fn is_graphics_option(id: &str) -> bool {
@@ -133,6 +136,8 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             | "openhero_upscaler"
             | "openhero_upscale_quality"
             | "openhero_upscale_sharpness"
+            | "openhero_npc_cloth_simulation"
+            | "openhero_conversation_cloth_simulation"
     );
     let g = &mut gp.graphics;
     match id {
@@ -239,6 +244,9 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
                     (v.round() as u32).clamp(o::GRASS_DISTANCE_MIN, o::GRASS_DISTANCE_MAX);
             }
         }
+        "openhero_minspec_shaders" => g.minspec_shaders = truthy(val),
+        "openhero_npc_cloth_simulation" => g.npc_cloth_simulation = truthy(val),
+        "openhero_conversation_cloth_simulation" => g.conversation_cloth_simulation = truthy(val),
         _ => {}
     }
     if preset_owned && *gp != original {
