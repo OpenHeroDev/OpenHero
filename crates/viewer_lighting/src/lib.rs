@@ -2295,6 +2295,7 @@ pub struct SwtorLocalLightsUploadState {
     gpu_lights: Vec<viewer::swtor_lights::GpuSwtorLocalLight>,
     gpu_entities: Vec<Entity>,
     shadow_slots: Vec<(u32, Entity, [f32; 3])>,
+    grid_scratch: viewer::swtor_lights::SpatialGridScratch,
     last_uploaded: Option<Vec<viewer::swtor_lights::GpuSwtorLocalLight>>,
     prev_count: usize,
     upload_generation: u64,
@@ -2604,6 +2605,7 @@ pub fn upload_swtor_local_lights(
     };
     let SwtorLocalLightsUploadState {
         gpu_lights,
+        grid_scratch,
         last_uploaded,
         prev_count,
         upload_generation,
@@ -2618,7 +2620,12 @@ pub fn upload_swtor_local_lights(
         None => *last_uploaded = Some(gpu_lights.clone()),
     }
     let data = image.data.get_or_insert_with(Vec::new);
-    viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes(gpu_lights, *prev_count, data);
+    viewer::swtor_lights::GpuSwtorLocalLights::write_into_bytes_with_scratch(
+        gpu_lights,
+        *prev_count,
+        data,
+        grid_scratch,
+    );
     *prev_count = gpu_lights.len();
     *upload_generation = upload_generation.wrapping_add(1);
     *pending_upload = false;

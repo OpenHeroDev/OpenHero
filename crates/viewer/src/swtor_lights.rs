@@ -148,7 +148,18 @@ fn light_rows(light: &GpuSwtorLocalLight) -> [Vec4; 9] {
     ]
 }
 
-fn write_spatial_grid(lights: &[GpuSwtorLocalLight], bytes: &mut [u8]) {
+/// Reusable scratch buffer for [`GpuSwtorLocalLights::write_into_bytes_with_scratch`],
+/// avoiding a 124 KiB heap allocation on every dirty local-light upload.
+#[derive(Default)]
+pub struct SpatialGridScratch {
+    cell_lists: Vec<u16>,
+}
+
+fn write_spatial_grid(
+    lights: &[GpuSwtorLocalLight],
+    bytes: &mut [u8],
+    scratch: &mut SpatialGridScratch,
+) {
     let count = lights.len().min(MAX_LOCAL_LIGHTS);
     let cell_total = LIGHT_GRID_DIM * LIGHT_GRID_DIM;
     if count == 0 {
@@ -194,7 +205,11 @@ fn write_spatial_grid(lights: &[GpuSwtorLocalLight], bytes: &mut [u8]) {
     );
 
     let mut cell_counts = [0u16; LIGHT_GRID_DIM * LIGHT_GRID_DIM];
-    let mut cell_lists = vec![0u16; cell_total * LIGHT_GRID_MAX_PER_CELL];
+    let needed = cell_total * LIGHT_GRID_MAX_PER_CELL;
+    if scratch.cell_lists.len() < needed {
+        scratch.cell_lists.resize(needed, 0);
+    }
+    let cell_lists = &mut scratch.cell_lists[..needed];
 
     for (li, l) in lights.iter().take(count).enumerate() {
         let r = reaches[li];
@@ -293,8 +308,13 @@ impl GpuSwtorLocalLights {
 
     /// Writes active light columns `0..lights.len()` (zeroing `lights.len()..prev_count`),
     /// row 9 metadata, and the 32x32 XZ spatial light grid directly into `bytes`
-    /// in-place, avoiding per-frame 160+ KB temporary allocations.
-    pub fn write_into_bytes(lights: &[GpuSwtorLocalLight], prev_count: usize, bytes: &mut Vec<u8>) {
+    /// in-place, reusing `scratch` to avoid per-upload 124 KiB heap allocations.
+    pub fn write_into_bytes_with_scratch(
+        lights: &[GpuSwtorLocalLight],
+        prev_count: usize,
+        bytes: &mut Vec<u8>,
+        scratch: &mut SpatialGridScratch,
+    ) {
         let total_bytes = MAX_LOCAL_LIGHTS * LIGHT_TEXEL_ROWS * 16;
         if bytes.len() != total_bytes {
             bytes.resize(total_bytes, 0);
@@ -312,7 +332,15 @@ impl GpuSwtorLocalLights {
                 write_vec4_bytes(bytes, y * MAX_LOCAL_LIGHTS + x, Vec4::ZERO);
             }
         }
-        write_spatial_grid(&lights[..count], bytes);
+        write_spatial_grid(&lights[..count], bytes, scratch);
+    }
+
+    /// Writes active light columns `0..lights.len()` (zeroing `lights.len()..prev_count`),
+    /// row 9 metadata, and the 32x32 XZ spatial light grid directly into `bytes`
+    /// in-place, avoiding per-frame 160+ KB temporary allocations.
+    pub fn write_into_bytes(lights: &[GpuSwtorLocalLight], prev_count: usize, bytes: &mut Vec<u8>) {
+        let mut scratch = SpatialGridScratch::default();
+        Self::write_into_bytes_with_scratch(lights, prev_count, bytes, &mut scratch);
     }
 
     /// New contents for the image [`Self::empty_image`] makes.
@@ -820,5 +848,42 @@ mod tests {
         let none_bytes = shadow_hint_texel_bytes([3.0, 257.0, 8.0], None);
         let none_hint = f32::from_le_bytes(none_bytes[12..16].try_into().unwrap());
         assert_eq!(none_hint, -1.0);
+    }
+
+    #[test]
+    fn spatial_grid_scratch_produces_identical_bytes_across_reuses() {
+        let make_lights = |n: usize| -> Vec<GpuSwtorLocalLight> {
+            (0..n)
+                .map(|i| {
+                    let f = i as f32;
+                    GpuSwtorLocalLight {
+                        pos_range: Vec4::new(f * 3.0 - 10.0, 1.0, (f * 5.0) % 20.0 - 10.0, 8.0),
+                        color_intensity: Vec4::new(1.0, 0.8, 0.6, 1.0),
+                        extents_rear: Vec4::new(4.0, 4.0, 4.0, 1.0),
+                        meta: UVec4::new(SWTOR_LIGHT_TYPE_OMNI, SWTOR_LIGHT_FLAG_DO_CHARACTERS, 4, u32::MAX),
+                        ..default()
+                    }
+                })
+                .collect()
+        };
+
+        let mut scratch = SpatialGridScratch::default();
+        let mut reuse_buf = Vec::new();
+        let mut prev_count = 0usize;
+
+        for count in [12usize, 0, 4, 12] {
+            let lights = make_lights(count);
+            GpuSwtorLocalLights::write_into_bytes_with_scratch(
+                &lights,
+                prev_count,
+                &mut reuse_buf,
+                &mut scratch,
+            );
+            let mut fresh_buf = vec![0u8; reuse_buf.len()];
+            GpuSwtorLocalLights::write_into_bytes(&lights, 0, &mut fresh_buf);
+            assert_eq!(reuse_buf, fresh_buf, "mismatch for light count {count}");
+            prev_count = count;
+        }
+        assert!(scratch.cell_lists.capacity() >= LIGHT_GRID_DIM * LIGHT_GRID_DIM * LIGHT_GRID_MAX_PER_CELL);
     }
 }
