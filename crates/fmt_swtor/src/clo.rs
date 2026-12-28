@@ -831,6 +831,11 @@ mod tests {
     }
 }
 
+/// Status: unverified against live install assets (sampled `.clo` files in the
+/// live SWTOR install use binary `OLCB` v3/v4). Bone attribute names
+/// `m_boneToParentRot`, `m_boneToParentTrans`, `m_rootToBoneRot`,
+/// `m_rootToBoneTrans`, `startParticle`, and `endParticle` match retail
+/// client disassembly; legacy unprefixed names are also accepted.
 fn read_xml(text: &str) -> Result<Cloth, Error> {
     let mut gravity = [0.0_f32, -0.98, 0.0];
     let mut flags = 0_u32;
@@ -914,16 +919,20 @@ fn read_xml(text: &str) -> Result<Cloth, Error> {
                 let bone_name_idx = intern_bone(name);
                 let parent_name_idx = intern_bone(parent);
                 cloth_bones.push(ClothBone {
-                    bone_to_parent_rot: xml_attr(attrs_str, "boneToParentRot")
+                    bone_to_parent_rot: xml_attr(attrs_str, "m_boneToParentRot")
+                        .or_else(|| xml_attr(attrs_str, "boneToParentRot"))
                         .and_then(parse_quat)
                         .unwrap_or([0.0, 0.0, 0.0, 1.0]),
-                    bone_to_parent_trans: xml_attr(attrs_str, "boneToParentTrans")
+                    bone_to_parent_trans: xml_attr(attrs_str, "m_boneToParentTrans")
+                        .or_else(|| xml_attr(attrs_str, "boneToParentTrans"))
                         .and_then(parse_vec3)
                         .unwrap_or([0.0, 0.0, 0.0]),
-                    root_to_bone_rot: xml_attr(attrs_str, "rootToBoneRot")
+                    root_to_bone_rot: xml_attr(attrs_str, "m_rootToBoneRot")
+                        .or_else(|| xml_attr(attrs_str, "rootToBoneRot"))
                         .and_then(parse_quat)
                         .unwrap_or([0.0, 0.0, 0.0, 1.0]),
-                    root_to_bone_trans: xml_attr(attrs_str, "rootToBoneTrans")
+                    root_to_bone_trans: xml_attr(attrs_str, "m_rootToBoneTrans")
+                        .or_else(|| xml_attr(attrs_str, "rootToBoneTrans"))
                         .and_then(parse_vec3)
                         .unwrap_or([0.0, 0.0, 0.0]),
                     rest_dir_local: xml_attr(attrs_str, "restDirLocal")

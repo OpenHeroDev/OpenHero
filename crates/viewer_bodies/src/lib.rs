@@ -2131,6 +2131,8 @@ fn attach_outfit_inner(
     let mut head_pieces = Vec::new();
     let mut helmet_pieces = Vec::new();
     let mut lod_pieces = Vec::new();
+    let mut lod_groups = Vec::new();
+    let mut next_lod_group = 0u32;
     let mut weapon_homes: Vec<(Entity, Entity, Entity)> = Vec::new();
     let mut melee_kind = None;
     let mut ranged_kind = None;
@@ -2138,6 +2140,9 @@ fn attach_outfit_inner(
     let mut weapon_attachments: Vec<(String, Entity)> = Vec::new();
     let mut body_weapon_color: Option<String> = None;
     for part in parts {
+        let mut part_lod_group = next_lod_group;
+        next_lod_group += 1;
+        let mut prev_part_lod: Option<u32> = None;
         if body_weapon_color.is_none()
             && let Some(wc) = part.weapon_color.as_ref()
         {
@@ -2482,7 +2487,13 @@ fn attach_outfit_inner(
                 head_pieces.push(drawn);
             }
             if let Some((level, coarsest)) = piece_lod {
+                if prev_part_lod.is_some_and(|prev| level < prev) {
+                    part_lod_group = next_lod_group;
+                    next_lod_group += 1;
+                }
+                prev_part_lod = Some(level);
                 lod_pieces.push((drawn, level, coarsest));
+                lod_groups.push(part_lod_group);
             }
             if piece.has_skin {
                 // A skinned piece's vertices are placed on the whole body,
@@ -2530,6 +2541,7 @@ fn attach_outfit_inner(
     if !lod_pieces.is_empty() {
         commands.entity(root).insert(SkinnedBodyLods {
             pieces: lod_pieces,
+            piece_groups: lod_groups,
             active_lod: Some(0),
             last_helmet_hidden: false,
         });
@@ -6375,18 +6387,24 @@ impl SkinnedBody {
 pub struct SkinnedBodyLods {
     /// `(piece_entity, level, coarsest)` for skinned meshes that carry LODs.
     pub pieces: Vec<(Entity, u32, u32)>,
+    /// Model/slot group index parallel to `pieces` so missing intermediate LODs
+    /// fall back to the nearest finer level per model.
+    pub piece_groups: Vec<u32>,
     /// Currently active base LOD tier for `pieces`.
     pub active_lod: Option<u32>,
     /// Tracks `SkinnedBody::helmet_hidden` so unhiding a helmet re-applies LOD visibility.
     pub last_helmet_hidden: bool,
 }
 
-/// Switches character mesh LODs based on distance to the player (or LOD0 in
-/// cutscenes) with hysteresis bands, respecting `SkinnedBody::helmet_hidden`.
+/// Switches character mesh LODs based on distance to the active main camera
+/// (falling back to the player position when no camera is active, or LOD0 in
+/// cutscenes) with hysteresis bands, respecting `SkinnedBody::helmet_hidden` and
+/// choosing the nearest finer LOD when an intermediate level is missing.
 pub fn update_character_lods(
     mut commands: Commands,
     game: Res<Game>,
     player_q: Query<(&Body, &Transform, &Visibility)>,
+    cameras: Query<(&Camera, &GlobalTransform, Has<viewer::MainCamera>)>,
     mut bodies: Query<(&SkinnedBody, &mut SkinnedBodyLods, &Visibility, &Transform)>,
 ) {
     let in_cutscene = game.talk.is_some();
@@ -6394,6 +6412,13 @@ pub fn update_character_lods(
         .iter()
         .find(|(b, _, vis)| b.0 == PLAYER && !matches!(**vis, Visibility::Hidden))
         .map(|(_, tf, _)| tf.translation);
+    let cam_pos = cameras
+        .iter()
+        .filter(|(cam, _, _)| cam.is_active)
+        .find(|(_, _, is_main)| *is_main)
+        .or_else(|| cameras.iter().find(|(cam, _, _)| cam.is_active))
+        .map(|(_, gt, _)| gt.translation())
+        .or(player_pos);
 
     for (body, mut lods, vis, transform) in &mut bodies {
         if matches!(*vis, Visibility::Hidden) || lods.pieces.is_empty() {
@@ -6401,7 +6426,7 @@ pub fn update_character_lods(
         }
         let desired_base = if in_cutscene {
             0
-        } else if let Some(origin) = player_pos {
+        } else if let Some(origin) = cam_pos {
             let d2 = transform.translation.distance_squared(origin);
             match lods.active_lod.unwrap_or(0) {
                 0 => {
@@ -6438,8 +6463,23 @@ pub fn update_character_lods(
         if lods.active_lod != Some(desired_base) || lods.last_helmet_hidden != body.helmet_hidden {
             lods.active_lod = Some(desired_base);
             lods.last_helmet_hidden = body.helmet_hidden;
-            for &(piece, level, coarsest) in &lods.pieces {
-                let wanted = desired_base.min(coarsest);
+            for (idx, &(piece, level, _coarsest)) in lods.pieces.iter().enumerate() {
+                let group = lods.piece_groups.get(idx).copied().unwrap_or(0);
+                // Pick the nearest finer available LOD (max level <= desired_base)
+                // for this group, falling back to the finest available level if
+                // all levels exceed desired_base.
+                let mut best_le: Option<u32> = None;
+                let mut min_any: Option<u32> = None;
+                for (j, &(_, lvl, _)) in lods.pieces.iter().enumerate() {
+                    if lods.piece_groups.get(j).copied().unwrap_or(0) != group {
+                        continue;
+                    }
+                    min_any = Some(min_any.map_or(lvl, |m| m.min(lvl)));
+                    if lvl <= desired_base {
+                        best_le = Some(best_le.map_or(lvl, |b| b.max(lvl)));
+                    }
+                }
+                let wanted = best_le.or(min_any).unwrap_or(0);
                 let show =
                     level == wanted && !(body.helmet_hidden && body.helmet_pieces.contains(&piece));
                 commands.entity(piece).insert(if show {
@@ -15114,5 +15154,76 @@ mod m1_tests {
         merge_compatible_pieces(&mut parts, 0x1234, 16, &mut meshes, Some(&mut cache.merged));
         assert!(parts[0].pieces[0].mesh.is_some());
         assert_eq!(meshes.len(), base_count + 1);
+    }
+
+    #[test]
+    fn update_character_lods_uses_nearest_finer_level_and_main_camera_distance() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Game>();
+        app.add_systems(Update, update_character_lods);
+
+        let (lod0, lod2, cam_entity) = {
+            let world = app.world_mut();
+            let lod0 = world.spawn(Visibility::Inherited).id();
+            let lod2 = world.spawn(Visibility::Hidden).id();
+            let cam_entity = world
+                .spawn((
+                    Camera::default(),
+                    GlobalTransform::from_xyz(0.0, 0.0, 25.0),
+                    viewer::MainCamera,
+                ))
+                .id();
+            world.spawn((
+                SkinnedBody {
+                    set: std::sync::Arc::new(AnimationSet::default()),
+                    joints: vec![],
+                    active_joints: vec![],
+                    helper_joint: None,
+                    pieces: vec![lod0, lod2],
+                    speaks: false,
+                    body_type: "bmn".into(),
+                    spawner: None,
+                    weights: idle_weights(),
+                    look_at: None,
+                    weapon: None,
+                    ranged: None,
+                    melee_pieces: vec![],
+                    ranged_pieces: vec![],
+                    head_pieces: vec![],
+                    helmet_pieces: vec![],
+                    helmet_hidden: false,
+                    melee_in_hand: false,
+                    stowed_on_back: false,
+                    hand_stow_in: None,
+                    cloth: vec![],
+                    cloth_inverse_binds: vec![],
+                    cloth_was_culled: false,
+                    last_aabb: None,
+                    shadow_culled: false,
+                },
+                SkinnedBodyLods {
+                    pieces: vec![(lod0, 0, 2), (lod2, 2, 2)],
+                    piece_groups: vec![0, 0],
+                    active_lod: Some(0),
+                    last_helmet_hidden: false,
+                },
+                Visibility::Inherited,
+                Transform::IDENTITY,
+            ));
+            (lod0, lod2, cam_entity)
+        };
+
+        // At 25 m (desired_base == 1), LOD 1 is missing so lod0 (nearest finer) stays visible.
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(lod0), Some(&Visibility::Inherited));
+        assert_eq!(app.world().get::<Visibility>(lod2), Some(&Visibility::Hidden));
+
+        // Move MainCamera to 45 m (desired_base == 2): lod2 becomes visible.
+        *app.world_mut().get_mut::<GlobalTransform>(cam_entity).unwrap() =
+            GlobalTransform::from_xyz(0.0, 0.0, 45.0);
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(lod0), Some(&Visibility::Hidden));
+        assert_eq!(app.world().get::<Visibility>(lod2), Some(&Visibility::Inherited));
     }
 }
