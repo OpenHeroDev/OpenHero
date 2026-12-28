@@ -2449,3 +2449,244 @@ fn trace_11_lightsaber_local_light_chain() {
         );
     }
 }
+
+/// A live effect file, named by the hash of its path in the archives.
+fn live_effect(env: &LiveEnv, name: &str, hash: u64) -> ResolvedFx {
+    swtor_combat_data::fx::resolve_with(name, |path| {
+        let read = if path.ends_with(&format!("{name}.fxspec")) {
+            env.install.read_hash(hash)
+        } else {
+            env.install.read(path)
+        };
+        read.and_then(Result::ok).map(|bytes| bytes.into_owned())
+    })
+    .unwrap_or_else(|| panic!("{name} resolves from the live archives"))
+}
+
+fn play_at(app: &mut App, fx: &ResolvedFx, at: Vec3) {
+    let mut commands = app.world_mut().commands();
+    viewer_fx::fx::spawn_world_fx(&mut commands, fx.clone(), at);
+    app.world_mut().flush();
+}
+
+/// The particles of every batch that drew, with their material, whose material
+/// passes `wanted`. Each particle is its five instance texels.
+fn batches_with(
+    world: &World,
+    wanted: impl Fn(&SoftParticleMaterial) -> bool,
+) -> Vec<Vec<[[f32; 4]; 5]>> {
+    let materials = world.resource::<Assets<SoftParticleMaterial>>();
+    world
+        .resource::<FxBillboardBatchPool>()
+        .drawn()
+        .filter(|(_, material, _)| materials.get(*material).is_some_and(&wanted))
+        .map(|(_, _, texels)| texels.as_chunks::<5>().0.to_vec())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Trace 12: The smoke of a ship explosion (lit by the room, alpha blended, sorted)
+// ---------------------------------------------------------------------------
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_12_explosion_smoke_is_lit_by_the_room_and_sorted() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let fx = live_effect(env, "trace_ship_explosion", 11_992_078_361_762_190_606);
+
+    let mut app = build_fx_app(env.install.clone());
+    app.add_systems(
+        PostUpdate,
+        viewer_fx::fx::follow_room_ramp.before(step_fx_instances),
+    );
+    let room = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    app.insert_resource(viewer::uber::SwtorRampTexture {
+        handle: room.clone(),
+        lighting: Handle::default(),
+        cloud_texture: Handle::default(),
+        cloud_mask_texture: Handle::default(),
+        local_lights: Handle::default(),
+        gobo_atlas: Handle::default(),
+        falloff_ramp_atlas: Handle::default(),
+    });
+    let camera = spawn_camera(&mut app, Vec3::new(0.0, 5.0, 60.0));
+    play_at(&mut app, &fx, Vec3::ZERO);
+
+    let lit = |material: &SoftParticleMaterial| material.extension.room_ramp.is_some();
+    let mut sides = [Vec3::new(0.0, 5.0, 60.0), Vec3::new(5.0, 5.0, -60.0)]
+        .into_iter()
+        .cycle();
+    let mut checked = 0;
+    for frame in 0..300 {
+        // The camera changes sides, so an order that is not renewed fails.
+        let eye = sides.next().unwrap();
+        *app.world_mut().get_mut::<Transform>(camera).unwrap() =
+            Transform::from_translation(eye).looking_at(Vec3::ZERO, Vec3::Y);
+        step_app(&mut app, 1.0 / 30.0);
+        for particles in batches_with(app.world(), lit) {
+            let far: Vec<f32> = particles
+                .iter()
+                .map(|p| Vec3::new(p[0][0], p[0][1], p[0][2]).distance(eye))
+                .collect();
+            assert!(
+                far.is_sorted_by(|a, b| *a >= *b - 1e-3),
+                "frame {frame}: the farthest smoke draws first: {far:?}"
+            );
+            checked += usize::from(particles.len() >= 5);
+        }
+    }
+    assert!(checked >= 10, "the lit smoke drew in {checked} frames");
+
+    let materials = app.world().resource::<Assets<SoftParticleMaterial>>();
+    let smoke = materials
+        .iter()
+        .map(|(_, m)| &m.extension)
+        .find(|e| e.room_ramp.as_ref() == Some(&room) && e.lit_intensity == 5.0)
+        .expect("the smoke reads the room's ramp with the file's light multiplier");
+    assert_eq!(smoke.normal_curvature, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Trace 13: A burning banner (each particle erodes by its own age)
+// ---------------------------------------------------------------------------
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_13_burning_banners_share_a_draw_and_erode_apart() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let fx = live_effect(env, "trace_banner_burn", 13_601_410_632_733_586_062);
+
+    let mut app = build_fx_app(env.install.clone());
+    spawn_camera(&mut app, Vec3::new(0.0, 2.0, 12.0));
+    play_at(&mut app, &fx, Vec3::new(-2.0, 0.0, 0.0));
+    let erodes = |material: &SoftParticleMaterial| material.extension.has_mask == 2;
+    let mut widest: Vec<f32> = Vec::new();
+    for frame in 0..95 {
+        if frame == 10 {
+            play_at(&mut app, &fx, Vec3::new(2.0, 0.0, 0.0));
+        }
+        step_app(&mut app, 0.1);
+        for particles in batches_with(app.world(), erodes) {
+            let cuts: Vec<f32> = particles.iter().map(|p| p[2][3]).collect();
+            let gap = |cuts: &[f32]| {
+                let most = cuts.iter().copied().fold(f32::MIN, f32::max);
+                let least = cuts.iter().copied().fold(f32::MAX, f32::min);
+                if cuts.is_empty() { 0.0 } else { most - least }
+            };
+            if gap(&cuts) > gap(&widest) {
+                widest = cuts;
+            }
+        }
+    }
+    assert!(widest.len() >= 2, "two banners in one batch: {widest:?}");
+    assert!(
+        widest.iter().any(|a| widest.iter().any(|b| a - b > 0.05)),
+        "the older banner is burned further: {widest:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Trace 14: The slowing area on the ground (a turning projector over a step)
+// ---------------------------------------------------------------------------
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_14_area_telegraph_lies_on_a_step_and_turns_in_place() {
+    use viewer::bevy_to_area;
+    use viewer::collision::{Collision, Triangle};
+
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let fx = live_effect(env, "trace_area_slow", 8_674_906_834_053_241_939);
+    let telegraph = fx
+        .projectors
+        .iter()
+        .find(|p| p.project_on_heightmaps && p.project_on_objects)
+        .expect("the effect paints the ground");
+    assert!(telegraph.animated_full_rotation_deg.is_some());
+
+    // A floor, and a step 0.4 m high that starts at x = 0.
+    let level = |y: f32, x: [f32; 2]| {
+        let [a, b, c, d] = [
+            Vec3::new(x[0], y, -50.0),
+            Vec3::new(x[0], y, 50.0),
+            Vec3::new(x[1], y, 50.0),
+            Vec3::new(x[1], y, -50.0),
+        ]
+        .map(bevy_to_area);
+        [Triangle::new(a, b, c), Triangle::new(a, c, d)]
+    };
+    let floor = [level(0.0, [-50.0, 0.0]), level(0.4, [0.0, 50.0])].concat();
+    let mut app = build_fx_app(env.install.clone());
+    app.insert_resource(viewer::state::Walk {
+        collision: Arc::new(Collision::from_triangles(floor)),
+        ..default()
+    });
+    spawn_camera(&mut app, Vec3::new(0.0, 6.0, 12.0));
+    play_at(&mut app, &fx, Vec3::ZERO);
+
+    let read = |app: &mut App| -> Vec<(Mat4, Vec<Vec3>)> {
+        let world = app.world_mut();
+        let mut q = world.query::<(
+            &Mesh3d,
+            &GlobalTransform,
+            &MeshMaterial3d<ProjectorDecalMaterial>,
+        )>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let materials = world.resource::<Assets<ProjectorDecalMaterial>>();
+        q.iter(world)
+            .map(|(mesh, place, material)| {
+                let points = meshes
+                    .get(&mesh.0)
+                    .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                    .and_then(VertexAttributeValues::as_float3)
+                    .expect("the decal has a mesh")
+                    .iter()
+                    .map(|p| place.transform_point(Vec3::from_array(*p)))
+                    .collect();
+                let material = materials.get(&material.0).expect("a live material");
+                (material.extension.world_to_proj, points)
+            })
+            .collect()
+    };
+    for _ in 0..5 {
+        step_app(&mut app, 0.1);
+    }
+    let early = read(&mut app);
+    assert!(!early.is_empty(), "the telegraph is drawn");
+    for (_, points) in &early {
+        assert!(points.iter().any(|p| (p.y - 0.04).abs() < 0.01));
+        assert!(points.iter().any(|p| (p.y - 0.44).abs() < 0.01));
+        assert!(
+            points.iter().all(
+                |p| (p.y - if p.x < -0.01 { 0.04 } else { 0.44 }).abs() < 0.01 || p.x.abs() <= 0.01
+            ),
+            "every point lies on its own floor"
+        );
+    }
+    // The box looks down on the floor and is as wide as the file says.
+    let (to_box, _) = &early[0];
+    let half = telegraph.scale[0] * 0.5;
+    let up = to_box.transform_vector3(Vec3::Y);
+    assert!(up.z > 0.0 && up.truncate().length() < 1e-3, "{up}");
+    let side = to_box.transform_vector3(Vec3::X * half).length();
+    assert!((side - 1.0).abs() < 1e-2, "{side}");
+
+    // A second later the picture has turned by 36 degrees and the floor has not.
+    for _ in 0..10 {
+        step_app(&mut app, 0.1);
+    }
+    let late = read(&mut app);
+    assert_eq!(early.len(), late.len());
+    let turned = early.iter().any(|(was, _)| {
+        let was = was.transform_vector3(Vec3::X).normalize();
+        late.iter().all(|(now, _)| {
+            let now = now.transform_vector3(Vec3::X).normalize();
+            (was.angle_between(now).to_degrees() - 36.0).abs() < 3.0
+        })
+    });
+    assert!(turned, "the picture turns with the file's own speed");
+    assert_eq!(early[0].1, late[0].1, "the surfaces stay in place");
+}
