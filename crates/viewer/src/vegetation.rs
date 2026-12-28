@@ -416,6 +416,20 @@ mod tests {
         );
     }
 
+    /// The shadow maps are drawn with the shader that sways the tree, so its
+    /// shadow moves with it.
+    #[test]
+    fn shadows_are_drawn_with_the_swaying_vertex_shader() {
+        let path = |shader: ShaderRef| match shader {
+            ShaderRef::Path(path) => path.to_string(),
+            _ => panic!("not a shader of our own"),
+        };
+        let shadow = path(VegetationMaterialExt::prepass_vertex_shader());
+        assert_eq!(shadow, path(VegetationMaterialExt::vertex_shader()));
+        assert!(shadow.ends_with("vegetation_vertex.wgsl"));
+        assert!(VegetationMaterialExt::enable_shadows());
+    }
+
     #[test]
     fn a_distant_tree_keeps_both_reasons_not_to_cast() {
         let mut app = App::new();
