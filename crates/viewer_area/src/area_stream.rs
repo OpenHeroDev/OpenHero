@@ -4739,8 +4739,18 @@ pub fn show_area(
                     sky_anchors
                         .iter()
                         .filter_map(|(room_lower, &anchor)| {
-                            let fxs =
+                            let mut fxs =
                                 swtor_world::lighting::placed_effects_from(&parsed.0, room_lower);
+                            // A sky can also be a placeable that shows an
+                            // effect, as the one over Ossus is.
+                            fxs.extend(swtor_story::placeables::placeable_effects_from(
+                                &parsed.0,
+                                &swtor_world::catalog::InstallSource {
+                                    catalog: &catalog,
+                                    install: &install,
+                                },
+                                room_lower,
+                            ));
                             if fxs.is_empty() {
                                 return None;
                             }

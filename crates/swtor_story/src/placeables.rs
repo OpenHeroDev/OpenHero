@@ -1398,6 +1398,85 @@ pub fn placeable_lamps_from(
     (lamps, problems)
 }
 
+/// The effects the placeables standing in `room` show in their starting
+/// state, placed in the area. A sky can be one placeable whose record holds
+/// nothing but an effect: the dome, the sun and the clouds of Ossus are made
+/// this way. A spawner whose record cannot be read gives no effect.
+pub fn placeable_effects_from(
+    parsed: &swtor_world::areas::ParsedArea,
+    source: &dyn PrototypeSource,
+    room: &str,
+) -> Vec<swtor_world::lighting::PlacedEffect> {
+    let Some(Ok(instances)) = parsed
+        .rooms
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(room))
+        .and_then(|(_, instances)| instances.as_ref())
+    else {
+        return vec![];
+    };
+    let assets = parsed.area.asset_map();
+    swtor_world::spawners::spawners_in_room_with_assets(&assets, instances)
+        .iter()
+        .filter(|spawner| spawner.kind == SpawnerKind::Placeable)
+        .flat_map(|spawner| spawner_effects(source, spawner))
+        .collect()
+}
+
+/// The effects one placeable spawner shows in its starting state.
+fn spawner_effects(
+    source: &dyn PrototypeSource,
+    spawner: &Spawner,
+) -> Vec<swtor_world::lighting::PlacedEffect> {
+    let Ok(records) = spawned_records_from(source, spawner) else {
+        return vec![];
+    };
+    // The first row stands for all of them, as for the models.
+    let Some((name, record)) = records.first() else {
+        return vec![];
+    };
+    let events = swtor_world::spawners::active_events_from_env();
+    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
+    if !swtor_world::spawners::event_content_active(name, &event_refs) {
+        return vec![];
+    }
+    let Some(dynamic) = field(record, PLC_MODEL)
+        .and_then(as_text)
+        .filter(|model| model.starts_with("dyn."))
+        .and_then(|model| source.fields_by_name(model).ok())
+    else {
+        return vec![];
+    };
+    let state = non_empty_text(field(record, PLC_START_STATE))
+        .or_else(|| non_empty_text(field(record, PLC_DISTURBED_STATE)))
+        .or_else(|| first_state(&dynamic));
+    let Some(list) = field(&dynamic, DYN_OBJECT_LIST) else {
+        return vec![];
+    };
+    let at = V3::from_array(spawner.position);
+    rows(list)
+        .into_iter()
+        .filter(|object| shows_in(object, state.as_deref()))
+        .filter_map(|object| {
+            let spec = object_field(object, DYN_VISUAL).and_then(as_text)?.trim();
+            spec.to_ascii_lowercase()
+                .ends_with(".fxspec")
+                .then_some(())?;
+            let offset = vec3(object, DYN_POSITION).unwrap_or([0.0; 3]);
+            let turn = vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]);
+            let offset = spawner
+                .rotation
+                .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
+            Some(swtor_world::lighting::PlacedEffect {
+                spec: spec.to_string(),
+                position: (at + offset).to_array(),
+                rotation: placement_angles(spawner.rotation * placement_turn(turn)),
+                scale: vec3(object, DYN_SCALE).unwrap_or([1.0; 3]),
+            })
+        })
+        .collect()
+}
+
 /// Whether one row of a `dyn.` record is a lamp: its kind is 5, or the
 /// visual it names is the engine's light asset.
 fn is_lamp_row(object: &Value) -> bool {
@@ -1694,6 +1773,61 @@ mod tests {
         assert!(
             placeable_loops(&source, &[lift_spawner([10.0, 0.0, 0.0], 0.0)], &paths).is_empty()
         );
+    }
+
+    #[test]
+    fn a_skys_placeable_gives_the_effect_of_its_starting_state() {
+        use swtor_world::catalog::SPAWNED_FQN;
+        let shown_in = |visual: &str, state: &str| {
+            let entry = |on: bool| {
+                object(if on {
+                    vec![(0x4000_0004_950f_6072, Value::Int(1))]
+                } else {
+                    vec![]
+                })
+            };
+            object(vec![
+                (DYN_VISUAL, Value::Str(visual.into())),
+                (
+                    DYN_OBJECT_STATES,
+                    Value::Map(
+                        ["Start", "Storm"]
+                            .map(|s| (Value::Str(s.into()), entry(s == state)))
+                            .to_vec(),
+                    ),
+                ),
+            ])
+        };
+        let row = object(vec![(SPAWNED_FQN, Value::Str("plc.sky".into()))]);
+        let source = Records(HashMap::from([
+            (
+                "spn.lift".to_string(),
+                record(vec![(SPAWNER_ROWS, Value::List(vec![row]))]),
+            ),
+            (
+                "plc.sky".to_string(),
+                record(vec![
+                    (PLC_MODEL, Value::Str("dyn.sky".into())),
+                    (PLC_START_STATE, Value::Str("Start".into())),
+                ]),
+            ),
+            (
+                "dyn.sky".to_string(),
+                record(vec![(
+                    DYN_OBJECT_LIST,
+                    Value::List(vec![
+                        shown_in("environments/sky_calm.fxspec", "Start"),
+                        shown_in("environments/sky_storm.fxspec", "Storm"),
+                        shown_in("/art/sky/ring.gr2", "Start"),
+                    ]),
+                )]),
+            ),
+        ]));
+        let effects = spawner_effects(&source, &lift_spawner([0.0, -1700.0, 0.0], 0.0));
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].spec, "environments/sky_calm.fxspec");
+        assert_eq!(effects[0].position, [0.0, -1700.0, 0.0]);
+        assert_eq!(effects[0].scale, [1.0; 3]);
     }
 
     #[test]
