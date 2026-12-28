@@ -298,7 +298,7 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
         shadow_quality: 2,
         shadow_map_size: 4096,
         shadow_cascades: 4,
-        shadow_distance: 260,
+        shadow_distance: 500,
         bloom: true,
         ambient_occlusion: true,
         view_distance: 3,

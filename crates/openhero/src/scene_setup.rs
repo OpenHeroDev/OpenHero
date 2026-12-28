@@ -101,7 +101,12 @@ pub(crate) fn directional_shadow_cascades_for(
         input::options::SHADOW_DISTANCE_MIN as f32,
         input::options::SHADOW_DISTANCE_MAX as f32,
     );
-    let first_far = (max_dist * 0.075).clamp(8.0, 16.0).min(max_dist * 0.4);
+    // Past 260 m the first cascade shrinks again, so that at 500 m four
+    // cascades end near 8, 32, 126 and 500 m, as the game's four do.
+    let long = ((max_dist - 260.0) / 240.0).clamp(0.0, 1.0);
+    let first_far = (max_dist * 0.075)
+        .clamp(8.0, 16.0 - 8.0 * long)
+        .min(max_dist * 0.4);
     // Bevy packs up to 4 cascades in `DirectionalLight.cascades`, so
     // `OPENHERO_SHADOW_CASCADES` is clamped to 1..=4 to avoid silent truncation.
     static ENV_CASCADES: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -1341,7 +1346,7 @@ mod tests {
         if std::env::var_os("OPENHERO_SHADOW_CASCADES").is_some() {
             return;
         }
-        for distance in [40.0f32, 80.0, 140.0, 200.0, 260.0] {
+        for distance in [40.0f32, 80.0, 140.0, 200.0, 260.0, 380.0, 500.0] {
             let config = directional_shadow_cascades(distance);
             assert_eq!(config.bounds.len(), 4);
             assert!((config.overlap_proportion - 0.1).abs() < 1e-6);
@@ -1351,6 +1356,11 @@ mod tests {
                 config.bounds[0]
             );
             assert!((*config.bounds.last().unwrap() - distance).abs() < 1e-4);
+        }
+        // The longest distance splits where the game's four cascades do.
+        let long = directional_shadow_cascades(500.0);
+        for (bound, game) in long.bounds.iter().zip([8.0f32, 32.0, 130.0, 500.0]) {
+            assert!((bound / game - 1.0).abs() < 0.04, "{bound} against {game}");
         }
         let low = directional_shadow_cascades_for(140.0, 3);
         assert_eq!(low.bounds.len(), 3);

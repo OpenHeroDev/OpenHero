@@ -662,7 +662,7 @@ pub const DEFAULT_SHADOW_QUALITY: usize = 1;
 /// physics.
 /// Minimum, maximum, and default directional shadow draw distance in metres.
 pub const SHADOW_DISTANCE_MIN: u32 = 40;
-pub const SHADOW_DISTANCE_MAX: u32 = 260;
+pub const SHADOW_DISTANCE_MAX: u32 = 500;
 pub const DEFAULT_SHADOW_DISTANCE: u32 = 140;
 
 /// The Ability Tree utility slot that keeps the game's default choice.
@@ -774,7 +774,7 @@ pub struct Gameplay {
     pub prop_detail: usize,
     /// Index into [`SHADOW_QUALITY`].
     pub shadow_quality: usize,
-    /// Maximum directional shadow draw distance in metres (`40` to `260`).
+    /// Maximum directional shadow draw distance in metres (`40` to `500`).
     pub shadow_distance: u32,
     /// Combat FX relevance tier (`0` = Unlimited, `1` = Very Low, `2` = Low, `3` = High, `4` = Very High).
     pub fx_quality: usize,

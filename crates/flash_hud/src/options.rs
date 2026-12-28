@@ -137,7 +137,7 @@ pub struct OpenHeroOptions {
     pub prop_detail: String,
     /// The shadow quality preset's name, such as "Medium".
     pub shadow_quality: String,
-    /// Directional shadow draw distance in metres (`40.0` to `260.0`).
+    /// Directional shadow draw distance in metres (`40.0` to `500.0`).
     pub shadow_distance: f64,
     /// The Graphics page's other values, by their names on screen.
     pub graphics: GraphicsOptions,
@@ -514,11 +514,11 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
         record_float(
             "openhero_shadow_distance",
             "Shadow Distance",
-            "Maximum directional shadow draw distance in metres (40 to 260). Shadows fade out smoothly near the edge.",
+            "Maximum directional shadow draw distance in metres (40 to 500). Shadows fade out smoothly near the edge.",
             140.0,
             opts.shadow_distance,
             40.0,
-            260.0,
+            500.0,
             10.0,
         ),
         record_bool(
