@@ -1165,6 +1165,8 @@ mod tests {
         ] {
             let (_, tiles, _) = area_tiles(&install, area).unwrap();
             let mut own = 0usize;
+            // The corners drawn at full detail and at each reduced level.
+            let (mut whole_area, mut drawn) = (0usize, [0usize; 3]);
             for t in &tiles {
                 let levels: Vec<_> = (1..=3).filter_map(|l| t.own_level_mesh(l)).collect();
                 if levels.len() < 3 {
@@ -1172,6 +1174,7 @@ mod tests {
                 }
                 own += 1;
                 let full = t.to_mesh_lod(0);
+                whole_area += full.indices.len();
                 let ground = covered(&full).abs();
                 // The game's reduced levels draw a hole a little smaller.
                 let field = t.tile.field.as_ref().expect("a heightfield");
@@ -1193,9 +1196,24 @@ mod tests {
                         t.instance,
                         k + 1
                     );
-                    assert!(mesh.indices.len() < full.indices.len());
+                    // The border walls count too, so a small tile may save
+                    // nothing.
+                    drawn[k] += mesh.indices.len();
+                    if mesh.indices.len() >= full.indices.len() {
+                        println!(
+                            "{name} tile {} level {}: {} by {} points, {} triangles against {}",
+                            t.instance,
+                            k + 1,
+                            field.width,
+                            field.depth,
+                            mesh.indices.len() / 3,
+                            full.indices.len() / 3
+                        );
+                    }
                 }
             }
+            println!("{name}: {whole_area} corners at full detail, {drawn:?} at the levels");
+            assert!(drawn[0] < whole_area && drawn[1] < drawn[0] && drawn[2] < drawn[1]);
             println!(
                 "{name}: {own} of {} tiles use their own levels",
                 tiles.len()
