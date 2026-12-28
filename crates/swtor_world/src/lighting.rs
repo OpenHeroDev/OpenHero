@@ -2315,17 +2315,19 @@ pub fn visible_rooms_through_portals(
     visible
 }
 
-/// Returns the set of lowercase room names visible from `eye` using
-/// [`visible_rooms_through_portals`] when `\engine\portal.p` quads exist for
-/// the active room, supplemented with `room_visible_pvs` (`RoomMeta::visible_rooms`)
-/// for rooms lacking portal quads and with outdoor connectivity. Returns
-/// `None` when neither portal quads nor `room_visible_pvs` exist for the area.
+/// Returns the set of lowercase room names visible from the active room using
+/// 1-hop `\engine\portal.p` neighbors and `room_visible_pvs`
+/// (`RoomMeta::visible_rooms`), without dropping rooms via frustum clipping.
+/// Returns `None` when the active room is outdoor or when neither portal quads
+/// nor `room_visible_pvs` exist for the area. If any reachable room is in
+/// `outdoor_rooms`, all `outdoor_rooms` are included so exterior cliffs and
+/// buildings never disappear from an indoor doorway or overhang.
 pub fn visible_rooms_with_pvs(
     active_room: &str,
     active_is_outdoor_fallback: bool,
     outdoor_rooms: &std::collections::HashSet<String>,
-    eye: [f32; 3],
-    view_proj: [[f32; 4]; 4],
+    _eye: [f32; 3],
+    _view_proj: [[f32; 4]; 4],
     portals: &[RoomPortal],
     room_visible_pvs: &std::collections::HashMap<String, Vec<String>>,
 ) -> Option<std::collections::HashSet<String>> {
@@ -2343,41 +2345,24 @@ pub fn visible_rooms_with_pvs(
     let active_has_portals = portal_rooms.contains(active_lower.as_str());
 
     if active_has_portals {
-        let mut visible = visible_rooms_through_portals(
-            &active_lower,
-            active_is_outdoor_fallback,
-            outdoor_rooms,
-            eye,
-            view_proj,
-            portals,
-        );
-        // Include 1-hop portal neighbors so protruding buildings/roofs never
-        // pop out when the ground-level doorway quad leaves the frustum.
+        let mut visible = std::collections::HashSet::from([active_lower.clone()]);
+        // Include all 1-hop portal neighbors conservatively without view-frustum
+        // portal clipping so protruding buildings and roofs never pop out.
         for p in portals {
             if let Some(other) = p.other_room(&active_lower) {
                 visible.insert(other.to_ascii_lowercase());
-            } else if active_is_outdoor
-                && (outdoor_rooms.contains(&p.from) || outdoor_rooms.contains(&p.to))
-            {
-                visible.insert(p.from.clone());
-                visible.insert(p.to.clone());
             }
         }
         // Include HeroEngine's baked RoomMeta::visible_rooms broad PVS for
-        // the active room (and outdoor rooms when outdoors).
+        // the active room.
         if let Some(pvs) = room_visible_pvs.get(&active_lower) {
             for r in pvs {
                 visible.insert(r.to_ascii_lowercase());
             }
         }
-        if active_is_outdoor {
+        if visible.iter().any(|r| outdoor_rooms.contains(r)) {
             for r in outdoor_rooms {
                 visible.insert(r.clone());
-                if let Some(pvs) = room_visible_pvs.get(r) {
-                    for n in pvs {
-                        visible.insert(n.to_ascii_lowercase());
-                    }
-                }
             }
         }
         return Some(visible);
@@ -2389,17 +2374,11 @@ pub fn visible_rooms_with_pvs(
         for r in pvs {
             visible.insert(r.to_ascii_lowercase());
         }
-        if active_is_outdoor {
+        if visible.iter().any(|r| outdoor_rooms.contains(r)) {
             for r in outdoor_rooms {
                 visible.insert(r.clone());
             }
         }
-        return Some(visible);
-    }
-
-    if active_is_outdoor {
-        let mut visible = outdoor_rooms.clone();
-        visible.insert(active_lower);
         return Some(visible);
     }
 
@@ -3717,6 +3696,57 @@ mod tests {
         assert!(vis.contains("out_b"));
         assert!(vis.contains("deep_int"));
         assert!(!vis.contains("int_1"));
+    }
+
+    #[test]
+    fn visible_rooms_with_pvs_includes_all_outdoor_rooms_from_entrance() {
+        let eye = [0.0, 1.0, 0.0];
+        let backward_proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
+        let outdoor = std::collections::HashSet::from([
+            "valley_gate".to_string(),
+            "sith_academy_ext".to_string(),
+            "distant_cliff".to_string(),
+        ]);
+        let portals = vec![
+            make_vertical_portal("entrance", "valley_gate", [0.0, 1.0, -2.0], 2.0, 2.0),
+            make_vertical_portal("entrance", "inner_hall", [0.0, 1.0, 4.0], 2.0, 2.0),
+        ];
+        let mut pvs = std::collections::HashMap::new();
+        pvs.insert("alcove".to_string(), vec!["valley_gate".to_string()]);
+
+        // Standing in an indoor entrance connected to one outdoor room keeps
+        // every outdoor room visible regardless of camera viewing direction.
+        let vis = visible_rooms_with_pvs(
+            "entrance",
+            false,
+            &outdoor,
+            eye,
+            backward_proj,
+            &portals,
+            &pvs,
+        )
+        .expect("entrance PVS should be active");
+        assert!(vis.contains("entrance"));
+        assert!(vis.contains("inner_hall"));
+        assert!(vis.contains("valley_gate"));
+        assert!(vis.contains("sith_academy_ext"));
+        assert!(vis.contains("distant_cliff"));
+
+        // Same when connected via RoomMeta::visible_rooms without portal quads.
+        let alcove_vis = visible_rooms_with_pvs(
+            "alcove",
+            false,
+            &outdoor,
+            eye,
+            backward_proj,
+            &portals,
+            &pvs,
+        )
+        .expect("alcove PVS should be active");
+        assert!(alcove_vis.contains("alcove"));
+        assert!(alcove_vis.contains("valley_gate"));
+        assert!(alcove_vis.contains("sith_academy_ext"));
+        assert!(alcove_vis.contains("distant_cliff"));
     }
 
     #[test]

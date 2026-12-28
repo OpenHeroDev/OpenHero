@@ -4910,32 +4910,31 @@ pub fn show_area(
                 }
                 let prop_ramp = room_ramp.clone();
                 // Collapse multi-LOD static parts of the same placement + material
-                // into one entity with `PropLod` instead of 2-3 separate entities.
+                // into one entity with `PropLod` only when each LOD level has
+                // at most one submesh, and use the union AABB across all levels.
                 let mut collapsed_lod_levels: Option<[Option<Handle<Mesh>>; 3]> = None;
+                let mut effective_mesh_aabb = *mesh_aabb;
                 if let Some((0, _)) = built_part.lod
                     && let Some(sibling_indices) = parts_by_placement.get(&part.placement)
+                    && let Some((levels, union_aabb)) = try_collapse_prop_lod(
+                        part_idx,
+                        part.material.as_deref(),
+                        sibling_indices,
+                        &mut consumed_lod_parts,
+                        |sib_idx| {
+                            let sib = &parts[sib_idx];
+                            let sib_built = &hs[sib.index];
+                            (
+                                sib.material.as_deref(),
+                                sib_built.lod.map(|(lvl, _)| lvl),
+                                sib_built.handle.clone(),
+                                sib_built.aabb,
+                            )
+                        },
+                    )
                 {
-                    let mut levels: [Option<Handle<Mesh>>; 3] =
-                        [Some(mesh_handle.clone()), None, None];
-                    for &sib_idx in sibling_indices {
-                        if sib_idx == part_idx || consumed_lod_parts[sib_idx] {
-                            continue;
-                        }
-                        let sib = &parts[sib_idx];
-                        if sib.material != part.material {
-                            continue;
-                        }
-                        if let Some((lvl, _)) = hs[sib.index].lod
-                            && (1..=2).contains(&lvl)
-                            && levels[lvl as usize].is_none()
-                        {
-                            levels[lvl as usize] = Some(hs[sib.index].handle.clone());
-                            consumed_lod_parts[sib_idx] = true;
-                        }
-                    }
-                    if levels[1].is_some() || levels[2].is_some() {
-                        collapsed_lod_levels = Some(levels);
-                    }
+                    collapsed_lod_levels = Some(levels);
+                    effective_mesh_aabb = union_aabb;
                 }
                 let final_lod_range = if collapsed_lod_levels.is_some() {
                     None
@@ -4982,7 +4981,7 @@ pub fn show_area(
                 if use_prop_chunks && diag_sq < LANDMARK_PROP_DIAG * LANDMARK_PROP_DIAG {
                     let bp = PropBlueprint {
                         mesh: mesh_handle.clone(),
-                        aabb: *mesh_aabb,
+                        aabb: effective_mesh_aabb,
                         transform,
                         bounds: part.bounds,
                         occluder: part.occluder,
@@ -5028,7 +5027,7 @@ pub fn show_area(
                 if let Some(levels) = collapsed_lod_levels {
                     spawned.insert(PropLod { levels, active: 0 });
                 }
-                if let Some(aabb) = *mesh_aabb {
+                if let Some(aabb) = effective_mesh_aabb {
                     spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                 }
                 if let Some(layer) = placement.env_blend {
@@ -7258,6 +7257,80 @@ pub fn occlude(
     }
 }
 
+/// Collapses `[LOD0, LOD1, LOD2]` parts on one `(placement, material)` onto
+/// a single [`PropLod`] when each LOD level has at most one submesh, and
+/// returns the union `Aabb` across all collapsed levels so frustum culling
+/// remains valid after LOD swaps.
+#[allow(clippy::type_complexity)]
+fn try_collapse_prop_lod<'a, F>(
+    part_idx: usize,
+    part_material: Option<&str>,
+    sibling_indices: &[usize],
+    consumed_lod_parts: &mut [bool],
+    mut inspect: F,
+) -> Option<([Option<Handle<Mesh>>; 3], Option<bevy::camera::primitives::Aabb>)>
+where
+    F: FnMut(
+        usize,
+    ) -> (
+        Option<&'a str>,
+        Option<u32>,
+        Handle<Mesh>,
+        Option<bevy::camera::primitives::Aabb>,
+    ),
+{
+    let mut counts = [0u32; 3];
+    let mut slots: [Option<(usize, Handle<Mesh>, Option<bevy::camera::primitives::Aabb>)>; 3] =
+        [None, None, None];
+
+    for &sib_idx in sibling_indices {
+        let (sib_mat, sib_lod, sib_handle, sib_aabb) = inspect(sib_idx);
+        if sib_mat != part_material {
+            continue;
+        }
+        let Some(lvl) = sib_lod.filter(|&l| l <= 2) else {
+            continue;
+        };
+        let slot = lvl as usize;
+        counts[slot] += 1;
+        if counts[slot] > 1 {
+            return None;
+        }
+        slots[slot] = Some((sib_idx, sib_handle, sib_aabb));
+    }
+
+    let (idx0, h0, aabb0) = slots[0].take()?;
+    if idx0 != part_idx || (counts[1] == 0 && counts[2] == 0) {
+        return None;
+    }
+
+    let mut union_aabb = aabb0;
+    let mut merge_aabb = |other: Option<bevy::camera::primitives::Aabb>| {
+        if let Some(b) = other {
+            union_aabb = Some(match union_aabb {
+                Some(a) => bevy::camera::primitives::Aabb::from_min_max(
+                    Vec3::from(a.min()).min(Vec3::from(b.min())),
+                    Vec3::from(a.max()).max(Vec3::from(b.max())),
+                ),
+                None => b,
+            });
+        }
+    };
+
+    let h1 = slots[1].take().map(|(idx, h, aabb)| {
+        consumed_lod_parts[idx] = true;
+        merge_aabb(aabb);
+        h
+    });
+    let h2 = slots[2].take().map(|(idx, h, aabb)| {
+        consumed_lod_parts[idx] = true;
+        merge_aabb(aabb);
+        h
+    });
+
+    Some(([Some(h0), h1, h2], union_aabb))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn register_prop_mip_stream(
     entity: Entity,
@@ -7267,25 +7340,26 @@ fn register_prop_mip_stream(
     images: &Assets<Image>,
     mip_stream: Option<&mut crate::uploads::MipStreamState>,
     vram_tracker: Option<&mut crate::uploads::TextureVramTracker>,
-) {
+    allow_new_registration: bool,
+) -> bool {
     let (Some(ms), Some(tracker)) = (mip_stream, vram_tracker) else {
-        return;
+        return false;
     };
     let Some(base_tex) = materials
         .get(mat_handle)
         .and_then(|m| m.base_color_texture.as_ref())
     else {
-        return;
+        return false;
     };
     ms.entity_images.insert(entity, base_tex.id());
-    if ms.entries.contains_key(&base_tex.id()) {
-        return;
+    if !allow_new_registration || ms.entries.contains_key(&base_tex.id()) {
+        return false;
     }
     let Some(dds_path) = ms.mat_diffuse_paths.get(mat_name).cloned() else {
-        return;
+        return false;
     };
     let Some(img) = images.get(base_tex) else {
-        return;
+        return false;
     };
     ms.register_resident_full(
         base_tex.id(),
@@ -7295,6 +7369,7 @@ fn register_prop_mip_stream(
         img,
         tracker,
     );
+    true
 }
 
 /// Applies queued prop materials, finishes background material/image decode
@@ -7313,7 +7388,9 @@ pub fn drain_pending_prop_materials(
 ) {
     let _slow = SlowSystem::new("drain_pending_prop_materials");
     const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(450);
+    const MAX_MIP_REGISTRATIONS_PER_FRAME: usize = 2;
     let mut decoding = std::time::Duration::ZERO;
+    let mut mip_registrations = 0usize;
     let mut decoded_maps = 0usize;
     let mut decoded = false;
 
@@ -7337,7 +7414,9 @@ pub fn drain_pending_prop_materials(
             }
             let step_started = std::time::Instant::now();
             if let Some(mat) = library.named(install, name, &mut materials, &mut images) {
-                register_prop_mip_stream(
+                let allow_reg = mip_registrations < MAX_MIP_REGISTRATIONS_PER_FRAME
+                    && decoding + step_started.elapsed() < FRAME_DECODE_BUDGET;
+                if register_prop_mip_stream(
                     *entity,
                     name,
                     &mat,
@@ -7345,7 +7424,10 @@ pub fn drain_pending_prop_materials(
                     &images,
                     mip_stream.as_deref_mut(),
                     vram_tracker.as_deref_mut(),
-                );
+                    allow_reg,
+                ) {
+                    mip_registrations += 1;
+                }
                 commands.entity(*entity).try_insert(MeshMaterial3d(mat));
             }
             decoding += step_started.elapsed();
@@ -7396,7 +7478,9 @@ pub fn drain_pending_prop_materials(
             let before = library.textures_read();
             let look = std::time::Instant::now();
             if let Some(material) = library.named(install, name, &mut materials, &mut images) {
-                register_prop_mip_stream(
+                let allow_reg = mip_registrations < MAX_MIP_REGISTRATIONS_PER_FRAME
+                    && decoding + look.elapsed() < FRAME_DECODE_BUDGET;
+                if register_prop_mip_stream(
                     *entity,
                     name,
                     &material,
@@ -7404,7 +7488,10 @@ pub fn drain_pending_prop_materials(
                     &images,
                     mip_stream.as_deref_mut(),
                     vram_tracker.as_deref_mut(),
-                );
+                    allow_reg,
+                ) {
+                    mip_registrations += 1;
+                }
                 commands
                     .entity(*entity)
                     .try_remove::<viewer::uber::PendingReveal>()
@@ -10850,6 +10937,71 @@ mod m4_tests {
         assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h0.id());
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn try_collapse_prop_lod_guards_multi_submesh_and_computes_union_aabb() {
+        let mut meshes = Assets::<Mesh>::default();
+        let h_a0 = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+        let h_b0 = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+        let h_1 = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+        let h_2 = meshes.add(Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        ));
+
+        let aabb0 = bevy::camera::primitives::Aabb::from_min_max(
+            Vec3::new(-1.0, 0.0, -1.0),
+            Vec3::new(1.0, 2.0, 1.0),
+        );
+        let aabb1 = bevy::camera::primitives::Aabb::from_min_max(
+            Vec3::new(-5.0, 0.0, -2.0),
+            Vec3::new(4.0, 3.0, 2.0),
+        );
+
+        // Multi-submesh at LOD 0 with the same material must NOT collapse.
+        let multi = [
+            (Some("wall"), Some(0), h_a0.clone(), Some(aabb0)),
+            (Some("wall"), Some(0), h_b0.clone(), Some(aabb0)),
+            (Some("wall"), Some(1), h_1.clone(), Some(aabb1)),
+        ];
+        let mut consumed = vec![false; multi.len()];
+        assert!(
+            try_collapse_prop_lod(0, Some("wall"), &[0, 1, 2], &mut consumed, |i| multi[i]
+                .clone())
+            .is_none()
+        );
+        assert_eq!(consumed, vec![false, false, false]);
+
+        // Single submesh per LOD level collapses and computes the union AABB.
+        let single = [
+            (Some("wall"), Some(0), h_a0.clone(), Some(aabb0)),
+            (Some("wall"), Some(1), h_1.clone(), Some(aabb1)),
+            (Some("wall"), Some(2), h_2.clone(), None),
+        ];
+        let mut consumed = vec![false; single.len()];
+        let (levels, union_aabb) = try_collapse_prop_lod(
+            0,
+            Some("wall"),
+            &[0, 1, 2],
+            &mut consumed,
+            |i| single[i].clone(),
+        )
+        .expect("unique per-LOD submeshes should collapse");
+        assert!(levels[0].is_some() && levels[1].is_some() && levels[2].is_some());
+        assert_eq!(consumed, vec![false, true, true]);
+        let union = union_aabb.expect("union AABB should be present");
+        assert_eq!(Vec3::from(union.min()), Vec3::new(-5.0, 0.0, -2.0));
+        assert_eq!(Vec3::from(union.max()), Vec3::new(4.0, 3.0, 2.0));
     }
 
     #[test]
