@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use bevy::math::Vec3A;
 use bevy::prelude::*;
 use fmt_swtor::fxparticle::{Collision, Orientation, ParticleSpec, Shape};
 use fmt_swtor::fxspec::lcg_next;
@@ -2060,6 +2061,72 @@ pub struct FxParticleSystem {
     /// Last visibility state pushed to the entity, so `Visibility` is only
     /// inserted on transitions.
     was_visible: bool,
+    /// The sky this emitter belongs to, looked up in its first step.
+    sky: SkyLink,
+}
+
+/// Whether an emitter is part of a sky scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SkyLink {
+    Unknown,
+    None,
+    /// The marker the sky's effect hangs from.
+    Root(Entity),
+}
+
+/// The marker of the sky scene that `node` hangs from, if it hangs from one.
+fn sky_link(node: Entity, parents: &Query<&ChildOf>, skies: &SkyRoots) -> SkyLink {
+    let mut at = node;
+    loop {
+        if skies.contains(at) {
+            return SkyLink::Root(at);
+        }
+        match parents.get(at) {
+            Ok(parent) => at = parent.parent(),
+            Err(_) => return SkyLink::None,
+        }
+    }
+}
+
+type SkyRoots<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static viewer::skydome::SkysceneFxRoot,
+        &'static InheritedVisibility,
+    ),
+>;
+
+impl Frame {
+    /// This frame as the sky's own camera sees it: relative to the camera, at
+    /// the size the sky was authored in. `cam` is in effect units.
+    fn in_sky(self, cam: Vec3, sky_scale: f32) -> Self {
+        Self {
+            pos: (self.pos - cam) / sky_scale,
+            rot: self.rot,
+            scale: self.scale / sky_scale,
+        }
+    }
+}
+
+/// Moves drawn particles from the sky's own size to the size it is drawn at,
+/// around the camera at `cam` metres.
+fn instances_from_sky(texels: &mut [[f32; 4]], cam: Vec3, sky_scale: f32) {
+    for quad in texels.chunks_exact_mut(INSTANCE_TEX_WIDTH as usize) {
+        for k in 0..3 {
+            quad[0][k] = cam[k] + quad[0][k] * sky_scale;
+            quad[1][k] *= sky_scale;
+            quad[2][k] *= sky_scale;
+        }
+    }
+}
+
+/// [`instances_from_sky`] for model particles.
+fn models_from_sky(draws: &mut [ModelDraw], cam: Vec3, sky_scale: f32) {
+    for draw in draws {
+        draw.transform.translation = cam + draw.transform.translation * sky_scale;
+        draw.transform.scale *= sky_scale;
+    }
 }
 
 impl FxParticleSystem {
@@ -2361,6 +2428,7 @@ fn spawn_from_template(
         stopped: false,
         sort_group,
         was_visible: false,
+        sky: SkyLink::Unknown,
     });
     ent.id()
 }
@@ -2525,6 +2593,7 @@ pub(super) fn spawn_particle_system(
         stopped: false,
         sort_group: Some(group),
         was_visible: false,
+        sky: SkyLink::Unknown,
     });
     let ent = ent.id();
     if log {
@@ -2953,6 +3022,7 @@ pub fn step_particle_systems(
     mut images: Option<ResMut<Assets<Image>>>,
     mut batch_pool: Option<ResMut<FxBillboardBatchPool>>,
     mut step_scratch: Local<ParticleStepScratch>,
+    (parents, skies): (Query<&ChildOf>, SkyRoots),
 ) {
     let ParticleStepScratch {
         trail_pool,
@@ -3048,20 +3118,57 @@ pub fn step_particle_systems(
                 .map(|xf| xf.translation() / FX_TO_METRES);
             (frame, chase)
         };
+        if sys.sky == SkyLink::Unknown {
+            sys.sky = sky_link(sys.node, &parents, &skies);
+        }
+        let sky = match sys.sky {
+            SkyLink::Root(root) => skies.get(root).ok(),
+            _ => None,
+        };
+        // The particles are drawn on entities of their own, which do not hang
+        // from the sky, so a hidden sky's particles are left out here.
+        let sky_hidden = sky.is_some_and(|(_, shown)| !shown.get());
+        // A sky is drawn many times its authored size, while a particle's
+        // distance limits are written for the authored one. Its particles
+        // therefore live in the sky's own space, around a camera at the
+        // origin, and are enlarged when they are drawn. An emitter that draws
+        // trails or starts other effects stays in the world's space, because
+        // those are placed there.
+        let sky_scale = sky
+            .filter(|_| {
+                sys.effect.is_none()
+                    && sys.child_emitter.is_none()
+                    && sys.emit_at_death.is_none()
+                    && sys.trail.is_none()
+                    && sys.trail_batch_key.is_none()
+            })
+            .map(|(root, _)| root.scale.max(1e-3));
+        let sim_cam = if sky_scale.is_some() {
+            Vec3::ZERO
+        } else {
+            cam_pos
+        };
+        if let Some(sky_scale) = sky_scale {
+            frame = frame.in_sky(cam_pos / FX_TO_METRES, sky_scale);
+        }
         if sys.sim.emitter().link_to_camera {
-            frame.pos = cam_pos / FX_TO_METRES;
+            frame.pos = sim_cam / FX_TO_METRES;
             frame.rot = cam_rot;
             frame.scale = Vec3::ONE;
         }
-        sys.sim.update_with_env(
-            dt,
-            clock,
-            frame,
-            cam_pos,
-            sys.stopped,
-            chase_pos_fx,
-            floor_query,
-        );
+        // A hidden sky is not moved with the camera, so its particles would
+        // find themselves out of range and die. They wait until it shows.
+        if !sky_hidden || sys.stopped {
+            sys.sim.update_with_env(
+                dt,
+                clock,
+                frame,
+                sim_cam,
+                sys.stopped,
+                chase_pos_fx,
+                floor_query,
+            );
+        }
         if sys.one_shot {
             sys.stopped = true;
         }
@@ -3204,7 +3311,7 @@ pub fn step_particle_systems(
         let authored_max = sys.sim.particle().max_distance_from_camera;
         let beyond_range = can_cull_draw && authored_max > 0.0 && {
             let max_dist_m = authored_max * FX_TO_METRES + 12.0;
-            pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m
+            pos_m.distance_squared(sim_cam) > max_dist_m * max_dist_m
         };
         let has_trail = sys.trail.is_some() || sys.trail_batch_key.is_some();
         let mut built_trails = false;
@@ -3221,10 +3328,15 @@ pub fn step_particle_systems(
                 } else {
                     None
                 };
-                culling_bounds(&sys.sim, frame, cam_pos, trail_pts)
-                    .is_none_or(|sphere| !f.intersects_sphere(&sphere, true))
+                culling_bounds(&sys.sim, frame, sim_cam, trail_pts).is_none_or(|mut sphere| {
+                    if let Some(sky_scale) = sky_scale {
+                        sphere.center = sphere.center * sky_scale + Vec3A::from(cam_pos);
+                        sphere.radius *= sky_scale;
+                    }
+                    !f.intersects_sphere(&sphere, true)
+                })
             });
-        let draw_culled = can_cull_draw && (beyond_range || off_screen);
+        let draw_culled = sky_hidden || (can_cull_draw && (beyond_range || off_screen));
         if let (Some(t_key), Some(t_mat)) = (sys.trail_batch_key, sys.trail_material.as_ref()) {
             if !draw_culled && !sys.sim.trails.is_empty() {
                 let entry = trail_pool.entry_or_spawn(
@@ -3282,7 +3394,10 @@ pub fn step_particle_systems(
                 }
                 continue;
             }
-            sys.sim.models(clock, frame, cam_pos, model_scratch);
+            sys.sim.models(clock, frame, sim_cam, model_scratch);
+            if let Some(sky_scale) = sky_scale {
+                models_from_sky(model_scratch, cam_pos, sky_scale);
+            }
             let needed = model_scratch.len();
             for slot in &mut model.slots {
                 if needed == 0 {
@@ -3370,7 +3485,10 @@ pub fn step_particle_systems(
         }
         instance_scratch.clear();
         sys.sim
-            .draw_instances(clock, frame, cam_pos, cam_rot, instance_scratch);
+            .draw_instances(clock, frame, sim_cam, cam_rot, instance_scratch);
+        if let Some(sky_scale) = sky_scale {
+            instances_from_sky(instance_scratch, cam_pos, sky_scale);
+        }
         let slow_z = sys.batch_key.is_some_and(|k| k.slow_z);
         let p = sys.sim.particle();
         if !slow_z && order_matters(p.source_blend, p.dest_blend) {
@@ -3406,7 +3524,8 @@ pub fn step_particle_systems(
                     entities,
                 );
                 entry.instances.extend_from_slice(&instance_scratch);
-                entry.slow_from = slow_z.then_some((sys.sort_group.unwrap_or(entity), pos_m));
+                let drawn_at = sky_scale.map_or(pos_m, |scale| cam_pos + pos_m * scale);
+                entry.slow_from = slow_z.then_some((sys.sort_group.unwrap_or(entity), drawn_at));
             }
         } else {
             sys.vert_count = inst_count * 4;
@@ -3819,6 +3938,136 @@ mod tests {
             rot: Quat::IDENTITY,
             scale: Vec3::ONE,
         }
+    }
+
+    /// A sun as the skies author it: 316 m from the sky's camera, seen up to
+    /// 1,000 m away. The sky it is in is drawn 10 times its own size.
+    #[test]
+    fn a_skys_sun_keeps_its_authored_distance_limits() {
+        let live = |in_sky: bool| {
+            let t = tree(
+                &[
+                    ("ParticleType", "BASIC_EMITTER"),
+                    ("EmitFrequency", "120"),
+                    ("NumberToEmit", "1"),
+                    ("LinkChildren", "true"),
+                    ("MaxDistanceFromCamera", "100"),
+                ],
+                &[
+                    ("ParticleType", "BILLBOARD_POINT"),
+                    ("LifeSpan", "120"),
+                    ("OrientationAxis", "XYZ"),
+                    ("Size2D", "9"),
+                    ("MaxDistanceFromCamera", "100"),
+                ],
+            );
+            let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
+            world.insert_resource(Assets::<Mesh>::default());
+            let at = Transform::from_xyz(3160.0, 0.0, 0.0).with_scale(Vec3::splat(10.0));
+            let marker = world.spawn((at, GlobalTransform::from(at))).id();
+            if in_sky {
+                world.entity_mut(marker).insert((
+                    viewer::skydome::SkysceneFxRoot { scale: 10.0 },
+                    InheritedVisibility::VISIBLE,
+                ));
+            }
+            let node = world
+                .spawn((
+                    Transform::IDENTITY,
+                    GlobalTransform::from(at),
+                    ChildOf(marker),
+                ))
+                .id();
+            let system = world
+                .spawn((
+                    Visibility::Hidden,
+                    FxParticleSystem {
+                        sim: EmitterSim::new(t, f64::NAN, 7, 1.0, [1.0; 4]),
+                        node,
+                        mesh: Handle::default(),
+                        vert_count: 0,
+                        model: None,
+                        effect: None,
+                        billboard_material: None,
+                        batch_key: None,
+                        instance_tex: None,
+                        instance_tex_cap: 0,
+                        mesh_cap: 0,
+                        chase_target: None,
+                        one_shot: false,
+                        despawn_node_on_finish: false,
+                        parent_system: None,
+                        emit_at_death: None,
+                        child_emitter: None,
+                        child_emitters_live: std::collections::HashMap::new(),
+                        live: std::collections::HashMap::new(),
+                        trail: None,
+                        trail_material: None,
+                        trail_batch_key: None,
+                        stopped: false,
+                        sort_group: None,
+                        was_visible: false,
+                        sky: SkyLink::Unknown,
+                    },
+                ))
+                .id();
+            let mut schedule = Schedule::default();
+            schedule.add_systems(step_particle_systems);
+            let mut run = |world: &mut World| {
+                for _ in 0..3 {
+                    world
+                        .resource_mut::<Time>()
+                        .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                    schedule.run(world);
+                }
+                let system = world.get::<FxParticleSystem>(system).unwrap();
+                (system.particle_count(), system.vert_count)
+            };
+            let shown = run(&mut world);
+            if in_sky {
+                // The player walks away under another sky and comes back.
+                let left_behind = GlobalTransform::from_xyz(90_000.0, 0.0, 0.0);
+                world.entity_mut(marker).insert(InheritedVisibility::HIDDEN);
+                world.entity_mut(node).insert(left_behind);
+                assert_eq!(run(&mut world).0, 1, "a hidden sky keeps its sun");
+                world
+                    .entity_mut(marker)
+                    .insert(InheritedVisibility::VISIBLE);
+                world.entity_mut(node).insert(GlobalTransform::from(at));
+                assert_eq!(run(&mut world).0, 1);
+            }
+            shown
+        };
+        assert_eq!(live(true), (1, 4), "the sun is alive and drawn");
+        assert_eq!(live(false).0, 0, "in the world it is out of range");
+    }
+
+    #[test]
+    fn a_skys_particles_are_drawn_around_the_camera_at_the_skys_size() {
+        let cam = Vec3::new(100.0, 5.0, -40.0);
+        let placed = Frame {
+            pos: (cam + Vec3::new(3000.0, 0.0, 0.0)) / FX_TO_METRES,
+            rot: Quat::IDENTITY,
+            scale: Vec3::splat(10.0),
+        };
+        let own = placed.in_sky(cam / FX_TO_METRES, 10.0);
+        assert!((own.pos * FX_TO_METRES - Vec3::new(300.0, 0.0, 0.0)).length() < 1e-2);
+        assert!((own.scale - Vec3::ONE).length() < 1e-5);
+
+        let mut texels = vec![
+            [300.0, 0.0, 0.0, 0.25],
+            [90.0, 0.0, 0.0, 0.5],
+            [0.0, 90.0, 0.0, 0.75],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0; 4],
+        ];
+        instances_from_sky(&mut texels, cam, 10.0);
+        assert_eq!(texels[0], [3100.0, 5.0, -40.0, 0.25]);
+        assert_eq!(texels[1], [900.0, 0.0, 0.0, 0.5]);
+        assert_eq!(texels[2], [0.0, 900.0, 0.0, 0.75]);
+        assert_eq!(texels[3], [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(texels[4], [1.0; 4]);
     }
 
     #[test]
@@ -4541,6 +4790,7 @@ mod tests {
                     stopped: false,
                     sort_group: None,
                     was_visible: false,
+                    sky: SkyLink::Unknown,
                 },
             ))
             .id();
@@ -4721,6 +4971,7 @@ mod tests {
                         stopped: false,
                         sort_group: None,
                         was_visible: false,
+                        sky: SkyLink::Unknown,
                     },
                 ))
                 .id();
@@ -4834,6 +5085,7 @@ mod tests {
                 stopped: false,
                 sort_group: None,
                 was_visible: false,
+                sky: SkyLink::Unknown,
             },
         ));
 
@@ -5328,6 +5580,7 @@ mod tests {
                     stopped: false,
                     sort_group: None,
                     was_visible: false,
+                    sky: SkyLink::Unknown,
                 },
             ))
             .id();
@@ -5463,6 +5716,7 @@ mod tests {
                     stopped: false,
                     sort_group: None,
                     was_visible: false,
+                    sky: SkyLink::Unknown,
                 },
             ))
             .id();
@@ -5590,6 +5844,7 @@ mod tests {
                     stopped: false,
                     sort_group: None,
                     was_visible: false,
+                    sky: SkyLink::Unknown,
                 },
             ))
             .id();
@@ -5921,6 +6176,7 @@ mod tests {
                         stopped: false,
                         sort_group: None,
                         was_visible: false,
+                        sky: SkyLink::Unknown,
                     },
                 ))
                 .id();

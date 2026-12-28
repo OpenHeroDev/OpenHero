@@ -4785,7 +4785,7 @@ pub fn show_area(
                                 room: room_lower.clone(),
                                 local_offset,
                             },
-                            viewer::skydome::SkysceneFxRoot,
+                            viewer::skydome::SkysceneFxRoot { scale: sky_scale },
                         ))
                         .id();
                     let fx_id = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);

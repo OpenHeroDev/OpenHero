@@ -83,8 +83,20 @@ pub struct SkydomeMesh;
 /// inherit its visibility (controlled by `sync_skyscene`) and render unlit
 /// without distance fog while keeping their live `StandardMaterial` intact
 /// for `FxTimedMesh` animation.
-#[derive(Component, Clone, Copy, Default)]
-pub struct SkysceneFxRoot;
+///
+/// `scale` is how many times larger than authored the whole sky is drawn. A
+/// particle effect needs it, because its distance limits are written for the
+/// sky's own size.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct SkysceneFxRoot {
+    pub scale: f32,
+}
+
+impl Default for SkysceneFxRoot {
+    fn default() -> Self {
+        Self { scale: 1.0 }
+    }
+}
 
 /// Marker placed on [`SkysceneFxRoot`] mesh children once their live
 /// `StandardMaterial` has been configured as unlit and fog-free.
@@ -312,7 +324,7 @@ mod tests {
             .id();
         let root = app
             .world_mut()
-            .spawn((SkysceneFxRoot, Visibility::Hidden))
+            .spawn((SkysceneFxRoot::default(), Visibility::Hidden))
             .add_child(child)
             .id();
 
