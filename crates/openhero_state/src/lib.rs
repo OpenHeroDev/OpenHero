@@ -181,6 +181,26 @@ impl Drop for SlowSystem {
     }
 }
 
+/// With `OPENHERO_HITCHES=1`, names each step of a system that took more than
+/// 12 ms, for a system whose [`SlowSystem`] line does not say enough.
+pub struct SlowSteps(&'static str, std::time::Instant);
+
+impl SlowSteps {
+    pub fn new(system: &'static str) -> Self {
+        SlowSteps(system, std::time::Instant::now())
+    }
+
+    /// Ends the step called `step` and starts the next one.
+    pub fn mark(&mut self, step: &str) {
+        let now = std::time::Instant::now();
+        let ms = now.duration_since(self.1).as_secs_f64() * 1000.0;
+        self.1 = now;
+        if hitch_log_enabled() && ms > 12.0 {
+            eprintln!("slow step: {}, {step}, took {ms:.0} ms", self.0);
+        }
+    }
+}
+
 /// Reuses the shared `tor_vfs::Install` resource or opens it once and inserts it.
 pub fn open_or_shared_install(
     commands: &mut Commands,

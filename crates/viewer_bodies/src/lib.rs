@@ -3682,6 +3682,7 @@ pub fn dress_area_npc_prepared(
     sets.entry(outfit.body_type.clone())
         .or_insert_with(|| Some(set.clone()));
 
+    let mut steps = DressSteps::new(&spawner.name);
     let mut untextured: Option<Handle<StandardMaterial>> = None;
     let mut default_weapon_mat: Option<Handle<StandardMaterial>> = None;
     let mut material_ms = 0.0f64;
@@ -3808,6 +3809,7 @@ pub fn dress_area_npc_prepared(
             if shapes.is_empty() {
                 continue;
             }
+            steps.mark("a part's meshes");
             outfit_parts.push(dress_part_shapes(
                 install,
                 part,
@@ -3822,6 +3824,7 @@ pub fn dress_area_npc_prepared(
                 &mut untextured,
                 &mut material_ms,
             ));
+            steps.mark(&format!("materials of {}", part.slot));
         } else {
             let material = prep_part
                 .weapon_material_path
@@ -3891,6 +3894,7 @@ pub fn dress_area_npc_prepared(
         return DressAreaOutcome::Failed;
     }
 
+    steps.mark("weapons");
     let asset_hashes = collect_outfit_hashes(outfit, Some(&read.weapons), &read.weapon_materials);
     placed.push((look, at, spawner.name.clone()));
     let root = commands
@@ -3932,6 +3936,7 @@ pub fn dress_area_npc_prepared(
         println!("{line}");
         game.log.push(line);
     }
+    steps.mark("spawning");
     let attach_at = std::time::Instant::now();
     attach_outfit_inner(
         commands,
@@ -3945,6 +3950,7 @@ pub fn dress_area_npc_prepared(
         Some(meshes),
         Some(&mut mesh_cache.merged),
     );
+    steps.mark("attaching");
     apply_weapon_sound_types(commands, root, &read.weapons);
     let (offset, [pitch, yaw, roll]) = read.placement;
     if offset != [0.0; 3] || [pitch, yaw, roll] != [0.0; 3] {

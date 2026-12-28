@@ -8410,6 +8410,7 @@ pub fn stream_area_npcs(
         arrival,
         ..
     } = pending;
+    let mut steps = openhero_state::SlowSteps::new("stream_area_npcs");
     // Finished reads: their materials and worker-built geometry join the area state.
     let done: Vec<String> = reading
         .iter_mut()
@@ -8443,6 +8444,7 @@ pub fn stream_area_npcs(
     for name in done {
         reading.remove(&name);
     }
+    steps.mark("taking finished reads");
     // The nearest NPCs whose look or geometry is not prepared yet: start their workers.
     if *looks_enabled && !sync_materials() {
         let cached_mesh_keys = mesh_cache.mesh_keys();
@@ -8589,6 +8591,7 @@ pub fn stream_area_npcs(
             );
         }
     }
+    steps.mark("starting reads");
     for (idx, _) in ready_indices.into_iter().take(8) {
         if to_remove.len() >= MAX_PER_FRAME {
             break;
@@ -8613,8 +8616,10 @@ pub fn stream_area_npcs(
             look_library.absorb_with_images(staged.libraries, staged.images);
             look_library.add_prepared(staged.skins);
         }
+        steps.mark("taking textures");
         let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
         let allow_dedup = spawner_allows_look_dedup(spawner, &game, missions_ref);
+        steps.mark("its missions");
         let outcome = if *looks_enabled {
             match (early, prep) {
                 (Some(look), Some(prep)) => viewer_bodies::dress_area_npc_prepared(
@@ -8656,6 +8661,7 @@ pub fn stream_area_npcs(
         } else {
             viewer_bodies::DressAreaOutcome::Failed
         };
+        steps.mark("dressing");
         let spawned_entity = match outcome {
             viewer_bodies::DressAreaOutcome::Spawned(entity) => Some(entity),
             viewer_bodies::DressAreaOutcome::Deduplicated => None,
@@ -8683,6 +8689,7 @@ pub fn stream_area_npcs(
                 Some(catalog),
                 phase_state.as_deref(),
             );
+            steps.mark("the player's phase");
             let quest_step_refs = pctx.quest_step_refs();
             if !eval_spawner_visibility_at_spawn(
                 install,
@@ -8702,6 +8709,7 @@ pub fn stream_area_npcs(
                     }
                 }
             }
+            steps.mark("whether it shows");
             if let Some(ramps) = room_ramps.as_deref() {
                 let handle = viewer_lighting::resolve_npc_room_handle(
                     None,
@@ -8730,6 +8738,7 @@ pub fn stream_area_npcs(
             break;
         }
     }
+    steps.mark("room, patrol and enemy");
     let dressed_any = !to_remove.is_empty();
     to_remove.sort_unstable_by(|a, b| b.cmp(a));
     for idx in to_remove {
@@ -8750,6 +8759,7 @@ pub fn stream_area_npcs(
             bytes as f64 / 1.0e6
         );
     }
+    steps.mark("releasing textures");
 }
 
 /// Frees the NPC look textures held in system memory once no NPC in range
