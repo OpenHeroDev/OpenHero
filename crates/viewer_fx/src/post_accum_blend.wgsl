@@ -7,6 +7,9 @@
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
 }
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
+#endif
 
 struct PostAccumBlendUniform {
     tint: vec4<f32>,
@@ -16,14 +19,28 @@ struct PostAccumBlendUniform {
     _pad0: u32,
 }
 
+#ifdef BINDLESS
+struct PostAccumBlendIndices {
+    material: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(101)
+var<storage> accum_indices: array<PostAccumBlendIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102)
+var<storage> accum_materials: array<PostAccumBlendUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> accum_ext: PostAccumBlendUniform;
+#endif
 
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
 ) -> FragmentOutput {
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let accum_ext = accum_materials[accum_indices[slot].material];
+#endif
     if accum_ext.enabled == 0u || accum_ext.blend_weight <= 0.004 {
         discard;
     }

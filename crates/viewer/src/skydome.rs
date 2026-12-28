@@ -12,7 +12,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
-pub type SkydomeMaterial = ExtendedMaterial<StandardMaterial, SkydomeMaterialExt>;
+use crate::bindless::Bindless;
+
+pub type SkydomeMaterial = ExtendedMaterial<StandardMaterial, Bindless<SkydomeMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct SkydomeMaterialUniform {
@@ -23,7 +25,8 @@ pub struct SkydomeMaterialUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, SkydomeMaterialUniform)]
+#[data(100, SkydomeMaterialUniform, binding_array(102))]
+#[bindless(index_table(range(100..101), binding(101)))]
 pub struct SkydomeMaterialExt {
     pub bloom_threshold: f32,
     pub bloom_scale: f32,
@@ -240,10 +243,10 @@ fn upgrade_skydome_materials(
             b.fog_enabled = false;
             let h = skydomes.add(SkydomeMaterial {
                 base: b,
-                extension: SkydomeMaterialExt {
+                extension: Bindless(SkydomeMaterialExt {
                     bloom_threshold: bloom_params.bloom_threshold,
                     bloom_scale: bloom_params.bloom_scale,
-                },
+                }),
             });
             cache.0.insert(id, h.clone());
             h

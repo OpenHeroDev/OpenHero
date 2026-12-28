@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::uber::{
     DisableSelfShadowing, RoomLighting, ShadowId, SwtorRampTexture, find_room_lighting,
     find_shadow_mask,
@@ -18,7 +19,7 @@ use crate::uber::{
 
 /// A `StandardMaterial` extended with `AtlasBody`, `AtlasHead`, or
 /// `HighQualityCharacter` character shading plus prepass/shadow alpha-test.
-pub type AtlasCharMaterial = ExtendedMaterial<StandardMaterial, AtlasCharMaterialExt>;
+pub type AtlasCharMaterial = ExtendedMaterial<StandardMaterial, Bindless<AtlasCharMaterialExt>>;
 
 /// Selects which character atlas shader path runs in `atlas_char.wgsl`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
@@ -74,7 +75,8 @@ impl From<&AtlasCharMaterialExt> for AtlasCharMaterialKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(AtlasCharMaterialKey)]
-#[uniform(100, AtlasCharUniform)]
+#[data(100, AtlasCharUniform, binding_array(131))]
+#[bindless(index_table(range(100..128), binding(130)))]
 pub struct AtlasCharMaterialExt {
     pub mode: AtlasCharMode,
     pub flags: u32,
@@ -532,7 +534,7 @@ fn upgrade_atlas_char_materials(
             flags |= (shadow_id & 0x7fff) << 17;
             let handle = atlas_mats.add(AtlasCharMaterial {
                 base: base.clone(),
-                extension: AtlasCharMaterialExt {
+                extension: Bindless(AtlasCharMaterialExt {
                     mode: atlas.mode,
                     flags,
                     region_param: atlas.region_param,
@@ -557,7 +559,7 @@ fn upgrade_atlas_char_materials(
                     local_lights: ramp.local_lights.clone(),
                     gobo_atlas_texture: ramp.gobo_atlas.clone(),
                     falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, handle.clone());
             handle

@@ -141,6 +141,9 @@ struct VertexOutput {
     @location(3) world_tangent: vec4<f32>,
     @location(4) uv_b: vec2<f32>,
     @location(5) color: vec4<f32>,
+#ifdef BINDLESS
+    @location(6) @interpolate(flat) instance_index: u32,
+#endif
 }
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
@@ -168,9 +171,19 @@ fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f
             r#"
 #define_import_path bevy_pbr::pbr_bindings
 #import bevy_pbr::pbr_types::StandardMaterial
+#ifdef BINDLESS
+struct MaterialIndices {
+    material: u32,
+    base_color_texture: u32,
+    base_color_sampler: u32,
+}
+@group(2) @binding(10) var<storage> material_indices: array<MaterialIndices>;
+@group(2) @binding(11) var<storage> material_array: array<StandardMaterial>;
+#else
 @group(2) @binding(0) var<uniform> material: StandardMaterial;
 @group(2) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(2) var base_color_sampler: sampler;
+#endif
 "#,
         ),
         (
@@ -568,6 +581,146 @@ fn viewer_fx_wgsl_shaders_compile_and_validate() {
             &[ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)],
         )
         .expect("validate blaster_bolt.wgsl");
+
+    // Validate all migrated FX and character overlay shaders in BINDLESS mode as well.
+    let mut bindless_cache = ShaderCache::new(
+        (),
+        bevy::render::settings::WgpuFeatures::TEXTURE_BINDING_ARRAY
+            | bevy::render::settings::WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+        DownlevelFlags::empty(),
+        load_stub,
+    );
+    register_pbr_stubs(&mut bindless_cache);
+    bindless_cache.set_shader(
+        swtor_tex_id,
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_tex.wgsl"),
+            "viewer/swtor_tex.wgsl",
+        ),
+    );
+    for (id, src, path) in [
+        (
+            vfx_id,
+            include_str!("../../viewer/src/animated_vfx.wgsl"),
+            "viewer/animated_vfx.wgsl",
+        ),
+        (
+            uv_id,
+            include_str!("../../viewer/src/animated_uv.wgsl"),
+            "viewer/animated_uv.wgsl",
+        ),
+        (
+            fb_id,
+            include_str!("../../viewer/src/animated_flipbook.wgsl"),
+            "viewer/animated_flipbook.wgsl",
+        ),
+        (
+            holo_id,
+            include_str!("../../viewer/src/hologram.wgsl"),
+            "viewer/hologram.wgsl",
+        ),
+        (
+            ghost_id,
+            include_str!("../../viewer/src/force_ghost.wgsl"),
+            "viewer/force_ghost.wgsl",
+        ),
+        (
+            proj_id,
+            include_str!("../../viewer_fx/src/projector_decal.wgsl"),
+            "viewer_fx/projector_decal.wgsl",
+        ),
+        (
+            soft_id,
+            include_str!("../../viewer_fx/src/soft_particle.wgsl"),
+            "viewer_fx/soft_particle.wgsl",
+        ),
+        (
+            bolt_id,
+            include_str!("../../viewer_fx/src/blaster_bolt.wgsl"),
+            "viewer_fx/blaster_bolt.wgsl",
+        ),
+    ] {
+        bindless_cache.set_shader(id, Shader::from_wgsl(src, path));
+    }
+    let bindless_def = ShaderDefVal::Bool("BINDLESS".into(), true);
+    for (id, label, base_defs) in [
+        (
+            vfx_id,
+            "animated_vfx.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("AVFX_NORMAL".into(), true),
+                ShaderDefVal::Bool("AVFX_UV0".into(), true),
+                ShaderDefVal::Bool("AVFX_ALPHA_BLEND".into(), true),
+            ][..],
+        ),
+        (
+            uv_id,
+            "animated_uv.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("AUV_NORMAL".into(), true),
+                ShaderDefVal::Bool("AUV_UV0".into(), true),
+                ShaderDefVal::Bool("AUV_ALPHA_BLEND".into(), true),
+            ][..],
+        ),
+        (
+            fb_id,
+            "animated_flipbook.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("AFB_NORMAL".into(), true),
+                ShaderDefVal::Bool("AFB_UV0".into(), true),
+                ShaderDefVal::Bool("AFB_ALPHA_BLEND".into(), true),
+            ][..],
+        ),
+        (
+            holo_id,
+            "hologram.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("VERTEX_UVS".into(), true),
+            ][..],
+        ),
+        (
+            ghost_id,
+            "force_ghost.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("VERTEX_UVS".into(), true),
+            ][..],
+        ),
+        (
+            proj_id,
+            "projector_decal.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("VERTEX_UVS_A".into(), true),
+            ][..],
+        ),
+        (
+            soft_id,
+            "soft_particle.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("VERTEX_UVS_A".into(), true),
+                ShaderDefVal::Bool("VERTEX_COLORS".into(), true),
+                ShaderDefVal::Bool("VERTEX_OUTPUT_INSTANCE_INDEX".into(), true),
+            ][..],
+        ),
+        (
+            bolt_id,
+            "blaster_bolt.wgsl (BINDLESS)",
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("VERTEX_UVS_A".into(), true),
+            ][..],
+        ),
+    ] {
+        let mut defs = base_defs.to_vec();
+        defs.push(bindless_def.clone());
+        bindless_cache.get(0, id, &defs).expect(label);
+    }
 }
 
 #[test]
@@ -593,7 +746,9 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
         bloom_gain: 1.0,
         erode_threshold: 0.0,
         lit_intensity: 0.0,
+        instance_count: 0,
         mask_texture: None,
+        instance_data: None,
     };
     let u_soft = SoftParticleUniform::from(&soft_add_one);
     assert_eq!(u_soft.is_additive, 1);

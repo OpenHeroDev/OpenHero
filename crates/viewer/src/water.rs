@@ -19,10 +19,11 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 use swtor_world::water::WaterShading;
 
+use crate::bindless::Bindless;
 use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
-pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterMaterialExt>;
+pub type WaterMaterial = ExtendedMaterial<StandardMaterial, Bindless<WaterMaterialExt>>;
 
 /// The game's water parameters, packed the way the game packs them.
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
@@ -89,7 +90,8 @@ impl WaterMaterialUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, WaterMaterialUniform)]
+#[data(100, WaterMaterialUniform, binding_array(111))]
+#[bindless(index_table(range(100..110), binding(110)))]
 pub struct WaterMaterialExt {
     pub uniform: WaterMaterialUniform,
     #[texture(101)]
@@ -316,14 +318,14 @@ fn upgrade_water_materials(
         } else if let Some(base) = standard.get(id) {
             let h = waters.add(WaterMaterial {
                 base: base.clone(),
-                extension: WaterMaterialExt {
+                extension: Bindless(WaterMaterialExt {
                     uniform,
                     ramp_texture: ramp_handle,
                     rotation_map_1: rot1,
                     rotation_map_2: rot2,
                     depth_map: depth,
                     local_lights: local_lights.lights.clone(),
-                },
+                }),
             });
             cache.0.insert(key, h.clone());
             h

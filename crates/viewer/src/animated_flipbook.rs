@@ -17,7 +17,9 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
-pub type AnimatedFlipbookMaterial = ExtendedMaterial<StandardMaterial, AnimatedFlipbookExt>;
+use crate::bindless::Bindless;
+
+pub type AnimatedFlipbookMaterial = ExtendedMaterial<StandardMaterial, Bindless<AnimatedFlipbookExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct AnimatedFlipbookUniform {
@@ -56,7 +58,8 @@ impl From<&AnimatedFlipbookExt> for AnimatedFlipbookKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(AnimatedFlipbookKey)]
-#[uniform(100, AnimatedFlipbookUniform)]
+#[data(100, AnimatedFlipbookUniform, binding_array(102))]
+#[bindless(index_table(range(100..101), binding(101)))]
 pub struct AnimatedFlipbookExt {
     pub uniform: AnimatedFlipbookUniform,
 }
@@ -303,7 +306,7 @@ fn upgrade_animated_flipbook(
             };
             let handle = flipbook_materials.add(AnimatedFlipbookMaterial {
                 base: base.clone(),
-                extension: fb.ext,
+                extension: Bindless(fb.ext),
             });
             cache.0.insert(id, handle.clone());
             handle

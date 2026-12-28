@@ -2,13 +2,25 @@
 // / `AnimatedVFXAlphaBlendHueable` shaders.
 
 #import bevy_pbr::{
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::FragmentOutput,
     pbr_functions::calculate_view,
     mesh_view_bindings::{globals, view},
     mesh_functions,
     view_transformations::position_world_to_clip,
 }
+#import viewer::swtor_tex::tex_sample
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #import bevy_pbr::{
@@ -39,6 +51,9 @@ struct Varyings {
     @location(1) world_normal: vec3<f32>,
     @location(2) uv0: vec2<f32>,
     @location(3) object_origin: vec3<f32>,
+#ifdef BINDLESS
+    @location(4) @interpolate(flat) instance_index: u32,
+#endif
 }
 
 @vertex
@@ -55,6 +70,9 @@ fn vertex(v: Vertex) -> Varyings {
     out.uv0 = vec2<f32>(0.5, 0.5);
 #ifdef AVFX_UV0
     out.uv0 = v.uv0;
+#endif
+#ifdef BINDLESS
+    out.instance_index = v.instance_index;
 #endif
     return out;
 }
@@ -103,6 +121,21 @@ struct AnimatedVfxUniform {
     _pad_clock2: f32,
 }
 
+#ifdef BINDLESS
+struct AnimatedVfxIndices {
+    material: u32,
+    rotation_map1_texture: u32,
+    rotation_map1_sampler: u32,
+    layer2_texture: u32,
+    layer2_sampler: u32,
+    layer3_texture: u32,
+    layer3_sampler: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var<storage> vfx_indices: array<AnimatedVfxIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var<storage> vfx_materials: array<AnimatedVfxUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> vfx: AnimatedVfxUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
@@ -117,6 +150,7 @@ var layer2_sampler: sampler;
 var layer3_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var layer3_sampler: sampler;
+#endif
 
 fn project_uv(
     mode_raw: f32,
@@ -200,24 +234,43 @@ fn blend_layer(dst: vec4<f32>, src: vec4<f32>, color_idx: f32, alpha_idx: f32) -
     return vec4<f32>(rgb, a);
 }
 
-fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
+fn eval_particle_hue(
+    rgb: vec3<f32>,
+    hue0: vec4<f32>,
+    hue1: vec4<f32>,
+    hue2: vec4<f32>,
+    hue3: vec4<f32>,
+) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
-    let span0 = max(vfx.hue1.w - vfx.hue0.w, 0.0001);
-    let span1 = max(vfx.hue2.w - vfx.hue1.w, 0.0001);
-    let span2 = max(vfx.hue3.w - vfx.hue2.w, 0.0001);
-    let t0 = clamp((lum - vfx.hue0.w) / span0, 0.0, 1.0);
-    let t1 = clamp((lum - vfx.hue1.w) / span1, 0.0, 1.0);
-    let t2 = clamp((lum - vfx.hue2.w) / span2, 0.0, 1.0);
-    let c01 = mix(vfx.hue0.rgb, vfx.hue1.rgb, t0);
-    let c02 = mix(c01, vfx.hue2.rgb, t1);
-    if vfx.hue3.w > vfx.hue2.w + 0.0001 {
-        return mix(c02, vfx.hue3.rgb, t2);
+    let span0 = max(hue1.w - hue0.w, 0.0001);
+    let span1 = max(hue2.w - hue1.w, 0.0001);
+    let span2 = max(hue3.w - hue2.w, 0.0001);
+    let t0 = clamp((lum - hue0.w) / span0, 0.0, 1.0);
+    let t1 = clamp((lum - hue1.w) / span1, 0.0, 1.0);
+    let t2 = clamp((lum - hue2.w) / span2, 0.0, 1.0);
+    let c01 = mix(hue0.rgb, hue1.rgb, t0);
+    let c02 = mix(c01, hue2.rgb, t1);
+    if hue3.w > hue2.w + 0.0001 {
+        return mix(c02, hue3.rgb, t2);
     }
     return c02;
 }
 
 @fragment
 fn fragment(in: Varyings) -> FragmentOutput {
+#ifdef BINDLESS
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let vfx_idx = vfx_indices[slot];
+    let vfx = vfx_materials[vfx_idx.material];
+    let rotation_map1_texture = vfx_idx.rotation_map1_texture;
+    let rotation_map1_sampler = vfx_idx.rotation_map1_sampler;
+    let layer2_texture = vfx_idx.layer2_texture;
+    let layer2_sampler = vfx_idx.layer2_sampler;
+    let layer3_texture = vfx_idx.layer3_texture;
+    let layer3_sampler = vfx_idx.layer3_sampler;
+#endif
     let t = globals.time + vfx.clock_offset;
     let n = normalize(in.world_normal);
     let is_ortho = view.clip_from_view[3].w == 1.0;
@@ -227,7 +280,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
     if vfx.flags0.z > 0.5 && vfx.flags3.w > 0.5 {
         let base_duv = project_uv(vfx.projection_modes.w, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
         let duv = animate_uv(base_duv, vfx.dist_pan, vfx.dist_rot, vfx.layer3_tile.zw, t);
-        let d_sample = textureSample(rotation_map1_texture, rotation_map1_sampler, duv);
+        let d_sample = tex_sample(rotation_map1_texture, rotation_map1_sampler, duv);
         dist_normal = vec3<f32>(d_sample.wy * 2.0 - 1.0, d_sample.z);
     }
     let dist = dist_normal.xy;
@@ -238,7 +291,11 @@ fn fragment(in: Varyings) -> FragmentOutput {
     if vfx.flags0.z > 0.5 {
         uv1 += dist * vfx.layer1_tint_dist.w;
     }
+#ifdef BINDLESS
+    let s1 = textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv1);
+#else
     let s1 = textureSample(base_color_texture, base_color_sampler, uv1);
+#endif
     let s1_gamma = vec4<f32>(pow(max(s1.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), s1.a);
     let rgb1_raw = mix(s1_gamma.rgb * vfx.layer1_tint_dist.rgb, vfx.layer1_tint_dist.rgb, vfx.flags1.x);
     let a1_raw = mix(s1_gamma.a, 1.0, vfx.flags1.z);
@@ -251,7 +308,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
         if vfx.flags0.z > 0.5 {
             uv2 += dist * vfx.layer2_tint_dist.w;
         }
-        let s2 = textureSample(layer2_texture, layer2_sampler, uv2);
+        let s2 = tex_sample(layer2_texture, layer2_sampler, uv2);
         let rgb2_raw = mix(s2.rgb * vfx.layer2_tint_dist.rgb, vfx.layer2_tint_dist.rgb, vfx.flags2.x);
         let a2_raw = mix(s2.a, 1.0, vfx.flags2.z);
         let l2 = apply_hsla(rgb2_raw, a2_raw, vfx.layer2_hsla, vfx.flags2.y);
@@ -265,7 +322,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
         if vfx.flags0.z > 0.5 {
             uv3 += dist * vfx.layer3_tint_dist.w;
         }
-        let s3 = textureSample(layer3_texture, layer3_sampler, uv3);
+        let s3 = tex_sample(layer3_texture, layer3_sampler, uv3);
         let rgb3_raw = mix(s3.rgb * vfx.layer3_tint_dist.rgb, vfx.layer3_tint_dist.rgb, vfx.flags3.x);
         let a3_raw = mix(s3.a, 1.0, vfx.flags3.z);
         let l3 = apply_hsla(rgb3_raw, a3_raw, vfx.layer3_hsla, vfx.flags3.y);
@@ -278,7 +335,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
 
     var base_rgb = acc.rgb;
     if vfx.flags2.w > 0.5 {
-        base_rgb = eval_particle_hue(base_rgb);
+        base_rgb = eval_particle_hue(base_rgb, vfx.hue0, vfx.hue1, vfx.hue2, vfx.hue3);
     }
 
     var colour = base_rgb * vfx.flat_colour.rgb * material.base_color.rgb;

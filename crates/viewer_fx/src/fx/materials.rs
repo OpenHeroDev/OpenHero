@@ -833,9 +833,11 @@ pub(super) fn curve_to_four_hue_stops(ramp: &Curve<[f32; 4]>) -> [Vec4; 4] {
     swtor_combat_data::fx_hue::gradient_to_particle_hues(ramp).map(Vec4::from_array)
 }
 
+use viewer::bindless::Bindless;
+
 /// A `StandardMaterial` extended with per-pixel depth-buffer soft particle fading,
 /// optional GPU three-stop hue ramp, bloom gain, and second-texture masking/erosion.
-pub type SoftParticleMaterial = ExtendedMaterial<StandardMaterial, SoftParticleExt>;
+pub type SoftParticleMaterial = ExtendedMaterial<StandardMaterial, Bindless<SoftParticleExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct SoftParticleUniform {
@@ -880,7 +882,8 @@ impl From<&SoftParticleExt> for SoftParticleKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(SoftParticleKey)]
-#[uniform(100, SoftParticleUniform)]
+#[data(100, SoftParticleUniform, binding_array(105))]
+#[bindless(index_table(range(100..104), binding(104)))]
 pub struct SoftParticleExt {
     pub max_depth: f32,
     /// `0` = alpha blend / opaque / multiply, `1` = `(One, One)` additive,
@@ -1044,7 +1047,7 @@ impl MaterialExtension for SoftParticleExt {
 }
 
 /// Fresnel-modulated character/UVSPACE, planar, and 3D volume projector decal material.
-pub type ProjectorDecalMaterial = ExtendedMaterial<StandardMaterial, ProjectorDecalExt>;
+pub type ProjectorDecalMaterial = ExtendedMaterial<StandardMaterial, Bindless<ProjectorDecalExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct ProjectorDecalUniform {
@@ -1080,7 +1083,8 @@ pub struct ProjectorDecalUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(101, ProjectorDecalUniform)]
+#[data(101, ProjectorDecalUniform, binding_array(105))]
+#[bindless(index_table(range(101..104), binding(104)))]
 pub struct ProjectorDecalExt {
     pub fresnel_edge: f32,
     pub fresnel_facing: f32,

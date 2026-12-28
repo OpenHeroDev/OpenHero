@@ -7,10 +7,21 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 
 struct BlasterBoltUniform {
     // RGB color in .xyz, luminance stop position in .w.
@@ -23,10 +34,20 @@ struct BlasterBoltUniform {
     _pad: u32,
 }
 
+#ifdef BINDLESS
+struct BlasterBoltIndices {
+    material: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(101)
+var<storage> bolt_indices: array<BlasterBoltIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102)
+var<storage> bolt_materials: array<BlasterBoltUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> bolt_ext: BlasterBoltUniform;
+#endif
 
-fn eval_hue_ramp(lum: f32) -> vec3<f32> {
+fn eval_hue_ramp(lum: f32, bolt_ext: BlasterBoltUniform) -> vec3<f32> {
     let span0 = max(bolt_ext.hue1.w - bolt_ext.hue0.w, 0.0001);
     let span1 = max(bolt_ext.hue2.w - bolt_ext.hue1.w, 0.0001);
     let t0 = clamp((lum - bolt_ext.hue0.w) / span0, 0.0, 1.0);
@@ -40,6 +61,12 @@ fn fragment(
     vertex_output: VertexOutput,
 ) -> FragmentOutput {
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let bolt_ext = bolt_materials[bolt_indices[slot].material];
+#endif
 
     var base = material.base_color;
 #ifdef VERTEX_COLORS
@@ -48,7 +75,11 @@ fn fragment(
 #ifdef VERTEX_UVS_A
     if bolt_ext.use_procedural == 0u && (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+#ifdef BINDLESS
+        base = base * textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv);
+#else
         base = base * textureSample(base_color_texture, base_color_sampler, uv);
+#endif
     }
 #endif
     if bolt_ext.use_procedural != 0u {
@@ -71,7 +102,7 @@ fn fragment(
     }
 
     let lum = base.r * 0.33 + base.g * 0.34 + base.b * 0.33;
-    let ramped = eval_hue_ramp(lum) * bolt_ext.bloom_gain;
+    let ramped = eval_hue_ramp(lum, bolt_ext) * bolt_ext.bloom_gain;
     let pre_fog = vec4<f32>(ramped * base.a, base.a);
     var pbr_input: PbrInput;
     pbr_input.material = material;

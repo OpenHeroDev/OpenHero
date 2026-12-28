@@ -21,6 +21,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 use play::{AbilityId, EntityId};
+use viewer::bindless::Bindless;
 
 use crate::projectile_oracle::{ProjectileOracle, ProjectileTransactionId};
 
@@ -35,7 +36,7 @@ pub const YELLOW_BLASTER_CONFIG_ID: u64 = 4;
 
 /// Extended material combining Bevy's unlit additive pipeline with the
 /// three-stop GPU hue-ramp blaster bolt shader.
-pub type BlasterBoltMaterial = ExtendedMaterial<StandardMaterial, BlasterBoltExt>;
+pub type BlasterBoltMaterial = ExtendedMaterial<StandardMaterial, Bindless<BlasterBoltExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct BlasterBoltUniform {
@@ -49,7 +50,8 @@ pub struct BlasterBoltUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, BlasterBoltUniform)]
+#[data(100, BlasterBoltUniform, binding_array(102))]
+#[bindless(index_table(range(100..101), binding(101)))]
 pub struct BlasterBoltExt {
     pub hue0: Vec4,
     pub hue1: Vec4,
@@ -592,7 +594,7 @@ impl BlasterBatchSystem {
                         cull_mode: None,
                         ..default()
                     },
-                    extension: BlasterBoltExt {
+                    extension: Bindless(BlasterBoltExt {
                         hue0: cfg.hue0,
                         hue1: cfg.hue1,
                         hue2: cfg.hue2,
@@ -602,7 +604,7 @@ impl BlasterBatchSystem {
                         },
                         alpha_cutoff: 0.0079,
                         use_procedural: u32::from(cfg.texture.is_none()),
-                    },
+                    }),
                 });
                 let entity = commands
                     .spawn((

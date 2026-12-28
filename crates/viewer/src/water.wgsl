@@ -48,6 +48,10 @@
     view_transformations::depth_ndc_to_view_z,
 }
 #endif
+#import viewer::swtor_tex::tex_sample
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
+#endif
 #endif
 
 struct WaterMaterialUniform {
@@ -63,6 +67,24 @@ struct WaterMaterialUniform {
     alpha2: vec4<f32>,
 }
 
+#ifdef BINDLESS
+struct WaterIndices {
+    material: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    rotation_map_1: u32,
+    rotation_map_1_sampler: u32,
+    rotation_map_2: u32,
+    rotation_map_2_sampler: u32,
+    depth_map: u32,
+    depth_map_sampler: u32,
+    local_lights: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var<storage> water_indices: array<WaterIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var<storage> water_materials: array<WaterMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> water_ext: WaterMaterialUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
@@ -84,6 +106,7 @@ var depth_map_sampler: sampler;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var swtor_local_lights: texture_2d<f32>;
+#endif
 #endif
 
 const GAME_UNITS_PER_METRE: f32 = 0.1;
@@ -160,7 +183,22 @@ fn fragment(
         return out;
     }
 
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let water_idx = water_indices[slot];
+    let w = water_materials[water_idx.material];
+    let ramp_texture = water_idx.ramp_texture;
+    let ramp_sampler = water_idx.ramp_sampler;
+    let rotation_map_1 = water_idx.rotation_map_1;
+    let rotation_map_1_sampler = water_idx.rotation_map_1_sampler;
+    let rotation_map_2 = water_idx.rotation_map_2;
+    let rotation_map_2_sampler = water_idx.rotation_map_2_sampler;
+    let depth_map = water_idx.depth_map;
+    let depth_map_sampler = water_idx.depth_map_sampler;
+    let swtor_local_lights = water_idx.local_lights;
+#else
     let w = water_ext;
+#endif
     // Game units, the same axes as the world: x and z across, y up.
     let pos_g = vertex_output.world_position.xyz * GAME_UNITS_PER_METRE;
     let to_eye = view_bindings::view.world_position - vertex_output.world_position.xyz;
@@ -182,10 +220,10 @@ fn fragment(
     ) + nm_offsets;
     // Domain warp: the first map, tiled by the surface map's scale, pushes
     // both lookups by up to a fifth of a repeat.
-    let warp = textureSample(rotation_map_1, rotation_map_1_sampler, w.params3.z * pos_g.xz).wy * 2.0 - vec2<f32>(1.0);
+    let warp = tex_sample(rotation_map_1, rotation_map_1_sampler, w.params3.z * pos_g.xz).wy * 2.0 - vec2<f32>(1.0);
     uv = uv + vec4<f32>(warp, warp) * 0.2;
-    let n1 = textureSample(rotation_map_1, rotation_map_1_sampler, uv.xy).wy;
-    let n2 = textureSample(rotation_map_2, rotation_map_2_sampler, uv.zw).wy;
+    let n1 = tex_sample(rotation_map_1, rotation_map_1_sampler, uv.xy).wy;
+    let n2 = tex_sample(rotation_map_2, rotation_map_2_sampler, uv.zw).wy;
     // The tangent-space normal: x and y across the surface, z up.
     let tn = normalize(vec3<f32>((n1 + n2 - vec2<f32>(1.0)) * (2.0 * w.params2.y), 1.0));
 
@@ -202,7 +240,7 @@ fn fragment(
 
     // The depth map's two curves: the opacity curve and the specular mask,
     // which is 0 up to the first bend and 1 past the second.
-    let depth = textureSample(depth_map, depth_map_sampler, vertex_output.uv).r;
+    let depth = tex_sample(depth_map, depth_map_sampler, vertex_output.uv).r;
     let depth_alpha = clamp(water_knee_curve(depth, w.alpha1.xyz, w.alpha2), 0.0, 1.0);
     let spec_mask = clamp((depth - w.alpha1.x) / max(w.alpha1.y - w.alpha1.x, 1e-6), 0.0, 1.0);
 

@@ -8,11 +8,22 @@
 
 #import bevy_pbr::{
     mesh_view_bindings::view,
-    pbr_bindings::{base_color_texture, base_color_sampler},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, calculate_view, prepare_world_normal},
     pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::material_indices,
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{base_color_texture, base_color_sampler}
+#endif
 
 #ifdef PREPASS_PIPELINE
 #import bevy_pbr::{
@@ -50,6 +61,20 @@ struct IceMaterialUniform {
     _pad1: f32,
 }
 
+#ifdef BINDLESS
+struct IceIndices {
+    material: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    local_lights: u32,
+    gobo_atlas_texture: u32,
+    falloff_ramp_texture: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var<storage> ice_indices: array<IceIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var<storage> ice_materials: array<IceMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> ice_ext: IceMaterialUniform;
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
@@ -63,6 +88,7 @@ var swtor_local_lights: texture_2d<f32>;
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+#endif
 #endif
 
 fn cotangent_frame(N: vec3<f32>, p: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
@@ -92,6 +118,16 @@ fn fragment(
     return deferred_output(vertex_output, pbr_input);
 #else
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let ice_idx = ice_indices[slot];
+    let ice_ext = ice_materials[ice_idx.material];
+    let ramp_texture = ice_idx.ramp_texture;
+    let ramp_sampler = ice_idx.ramp_sampler;
+    let swtor_local_lights = ice_idx.local_lights;
+    let swtor_gobo_atlas_texture = ice_idx.gobo_atlas_texture;
+    let swtor_falloff_ramp_texture = ice_idx.falloff_ramp_texture;
+#endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
@@ -109,12 +145,23 @@ fn fragment(
         let denom = max(abs(V_ts.z + 2.0), 0.25);
         let fade = clamp(V_ts.z * 2.0, 0.0, 1.0);
         let parallax_uv = vertex_output.uv + (-V_ts.xy / denom) * ice_ext.parallax_depth * fade;
+#ifdef BINDLESS
+        let base_tex = material_indices[slot].base_color_texture;
+        let base_samp = material_indices[slot].base_color_sampler;
+        let deep_ice = textureSampleLevel(
+            bindless_textures_2d[base_tex],
+            bindless_samplers_filtering[base_samp],
+            parallax_uv,
+            ice_ext.mip_lod,
+        );
+#else
         let deep_ice = textureSampleLevel(
             base_color_texture,
             base_color_sampler,
             parallax_uv,
             ice_ext.mip_lod,
         );
+#endif
         pbr_input.material.base_color = vec4<f32>(deep_ice.rgb, pbr_input.material.base_color.a);
     }
 #endif

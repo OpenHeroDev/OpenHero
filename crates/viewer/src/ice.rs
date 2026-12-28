@@ -12,10 +12,11 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
-pub type IceMaterial = ExtendedMaterial<StandardMaterial, IceMaterialExt>;
+pub type IceMaterial = ExtendedMaterial<StandardMaterial, Bindless<IceMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct IceMaterialUniform {
@@ -26,7 +27,8 @@ pub struct IceMaterialUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, IceMaterialUniform)]
+#[data(100, IceMaterialUniform, binding_array(107))]
+#[bindless(index_table(range(100..106), binding(106)))]
 pub struct IceMaterialExt {
     pub parallax_depth: f32,
     pub mip_lod: f32,
@@ -117,14 +119,14 @@ fn upgrade_ice_materials(
         } else if let Some(base) = standard.get(id) {
             let h = ices.add(IceMaterial {
                 base: base.clone(),
-                extension: IceMaterialExt {
+                extension: Bindless(IceMaterialExt {
                     parallax_depth: 25.0 * 0.00195312,
                     mip_lod: 3.0,
                     ramp_texture: ramp_handle,
                     local_lights: local_lights.lights.clone(),
                     gobo_atlas_texture: local_lights.gobo_atlas.clone(),
                     falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
-                },
+                }),
             });
             cache.0.insert(key, h.clone());
             h

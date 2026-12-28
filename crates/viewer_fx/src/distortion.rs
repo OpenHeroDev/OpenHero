@@ -4,9 +4,10 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
+use viewer::bindless::Bindless;
 
 /// Material implementing the `Distortion` (`DistortionPan`, `DistortionRot`) shader.
-pub type DistortionMaterial = ExtendedMaterial<StandardMaterial, DistortionExt>;
+pub type DistortionMaterial = ExtendedMaterial<StandardMaterial, Bindless<DistortionExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct DistortionUniform {
@@ -20,7 +21,8 @@ pub struct DistortionUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, DistortionUniform)]
+#[data(100, DistortionUniform, binding_array(104))]
+#[bindless(index_table(range(100..103), binding(103)))]
 pub struct DistortionExt {
     pub pan: Vec2,
     pub rot_speed: f32,

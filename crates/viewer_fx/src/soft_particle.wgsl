@@ -10,7 +10,6 @@
 // - Radial blur feathering, volumetric hemisphere normal curvature, and Fresnel reflection
 
 #import bevy_pbr::{
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
     mesh_functions,
     mesh_view_bindings::view,
@@ -18,6 +17,18 @@
     pbr_functions::main_pass_post_lighting_processing,
     view_transformations::{depth_ndc_to_view_z, position_world_to_clip},
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 
 #ifdef DEPTH_PREPASS
 #import bevy_pbr::prepass_utils::prepass_depth
@@ -50,6 +61,18 @@ struct SoftParticleUniform {
     _pad2: u32,
 }
 
+#ifdef BINDLESS
+struct SoftParticleIndices {
+    material: u32,
+    mask_texture: u32,
+    mask_sampler: u32,
+    instance_data: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var<storage> soft_indices: array<SoftParticleIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var<storage> soft_materials: array<SoftParticleUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> soft_ext: SoftParticleUniform;
 
@@ -61,6 +84,7 @@ var mask_sampler: sampler;
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(103)
 var instance_data: texture_2d<f32>;
+#endif
 
 struct Vertex {
     @builtin(vertex_index) vertex_index: u32,
@@ -88,6 +112,11 @@ struct Vertex {
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
+#ifdef BINDLESS
+    let v_slot = mesh[vertex_in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let v_soft_idx = soft_indices[v_slot];
+    let soft_ext = soft_materials[v_soft_idx.material];
+#endif
 
     if soft_ext.instance_count > 0u {
         let inst_id = vertex_in.vertex_index / 4u;
@@ -97,11 +126,20 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         }
         let corner_id = vertex_in.vertex_index % 4u;
         let row = i32(inst_id);
+#ifdef BINDLESS
+        let inst_tex = v_soft_idx.instance_data;
+        let t0 = textureLoad(bindless_textures_2d[inst_tex], vec2<i32>(0, row), 0);
+        let t1 = textureLoad(bindless_textures_2d[inst_tex], vec2<i32>(1, row), 0);
+        let t2 = textureLoad(bindless_textures_2d[inst_tex], vec2<i32>(2, row), 0);
+        let t3 = textureLoad(bindless_textures_2d[inst_tex], vec2<i32>(3, row), 0);
+        let t4 = textureLoad(bindless_textures_2d[inst_tex], vec2<i32>(4, row), 0);
+#else
         let t0 = textureLoad(instance_data, vec2<i32>(0, row), 0);
         let t1 = textureLoad(instance_data, vec2<i32>(1, row), 0);
         let t2 = textureLoad(instance_data, vec2<i32>(2, row), 0);
         let t3 = textureLoad(instance_data, vec2<i32>(3, row), 0);
         let t4 = textureLoad(instance_data, vec2<i32>(4, row), 0);
+#endif
 
         var cx = -1.0;
         var cy = -1.0;
@@ -176,7 +214,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     return out;
 }
 
-fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
+fn eval_particle_hue(rgb: vec3<f32>, soft_ext: SoftParticleUniform) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
     let span0 = max(soft_ext.hue1.w - soft_ext.hue0.w, 0.0001);
     let span1 = max(soft_ext.hue2.w - soft_ext.hue1.w, 0.0001);
@@ -196,6 +234,13 @@ fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
 fn fragment(
     vertex_output: VertexOutput,
 ) -> FragmentOutput {
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let soft_idx = soft_indices[slot];
+    let soft_ext = soft_materials[soft_idx.material];
+#endif
     var pbr_input: PbrInput;
     pbr_input.material = material;
     pbr_input.world_position = vertex_output.world_position;
@@ -216,10 +261,14 @@ fn fragment(
 #ifdef VERTEX_UVS_A
     if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+#ifdef BINDLESS
+        let texel = textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv);
+#else
         let texel = textureSample(base_color_texture, base_color_sampler, uv);
+#endif
         has_sampled_texel = true;
         if soft_ext.use_hue_ramp != 0u {
-            var ramped = eval_particle_hue(texel.rgb) * material.base_color.rgb;
+            var ramped = eval_particle_hue(texel.rgb, soft_ext) * material.base_color.rgb;
 #ifdef VERTEX_COLORS
             ramped = ramped * vertex_output.color.rgb;
 #endif
@@ -231,7 +280,7 @@ fn fragment(
 #endif
     if !has_sampled_texel {
         if soft_ext.use_hue_ramp != 0u {
-            out.color = vec4<f32>(eval_particle_hue(base_color.rgb), base_color.a);
+            out.color = vec4<f32>(eval_particle_hue(base_color.rgb, soft_ext), base_color.a);
         } else {
             out.color = base_color;
         }
@@ -246,6 +295,17 @@ fn fragment(
             vertex_output.uv * soft_ext.mask_uv_scale + soft_ext.mask_uv_offset,
             is_atlassed,
         );
+#ifdef BINDLESS
+        var m = textureSample(bindless_textures_2d[soft_idx.mask_texture], bindless_samplers_filtering[soft_idx.mask_sampler], mask_uv);
+        if is_atlassed && is_anim_blend {
+            let next_uv = vec2<f32>(
+                fract(mask_uv.x + soft_ext.mask_uv_scale.x),
+                mask_uv.y,
+            );
+            let m_next = textureSample(bindless_textures_2d[soft_idx.mask_texture], bindless_samplers_filtering[soft_idx.mask_sampler], next_uv);
+            m = mix(m, m_next, 0.5);
+        }
+#else
         var m = textureSample(mask_texture, mask_sampler, mask_uv);
         if is_atlassed && is_anim_blend {
             let next_uv = vec2<f32>(
@@ -255,6 +315,7 @@ fn fragment(
             let m_next = textureSample(mask_texture, mask_sampler, next_uv);
             m = mix(m, m_next, 0.5);
         }
+#endif
         if soft_ext.has_mask == 2u {
             if m.r < soft_ext.erode_threshold {
                 discard;

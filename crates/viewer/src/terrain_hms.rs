@@ -9,11 +9,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use crate::bindless::Bindless;
 use crate::swtor_lights::SwtorLocalLightsResource;
 use crate::uber::{RoomLighting, SwtorRampTexture};
 
 /// A `StandardMaterial` extended with multi-layer `.hms` terrain blending.
-pub type HmsTerrainMaterial = ExtendedMaterial<StandardMaterial, HmsTerrainExt>;
+pub type HmsTerrainMaterial = ExtendedMaterial<StandardMaterial, Bindless<HmsTerrainExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct HmsTerrainUniform {
@@ -28,7 +29,8 @@ pub struct HmsTerrainUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, HmsTerrainUniform)]
+#[data(100, HmsTerrainUniform, binding_array(111))]
+#[bindless(index_table(range(100..110), binding(110)))]
 pub struct HmsTerrainExt {
     pub slope_min: f32,
     pub slope_max: f32,
@@ -180,7 +182,7 @@ fn upgrade_hms_terrain_materials(
             };
             let handle = terrains.add(HmsTerrainMaterial {
                 base: base.clone(),
-                extension: ext,
+                extension: Bindless(ext),
             });
             cache.0.insert(key, handle.clone());
             handle

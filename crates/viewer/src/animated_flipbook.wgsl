@@ -2,12 +2,23 @@
 // `AnimatedFlipbookHueable` / `AnimatedFlipbookAlphaBlendHueable` shaders.
 
 #import bevy_pbr::{
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::FragmentOutput,
     mesh_view_bindings::globals,
     mesh_functions,
     view_transformations::position_world_to_clip,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #import bevy_pbr::{
@@ -35,6 +46,9 @@ struct Varyings {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv0: vec2<f32>,
+#ifdef BINDLESS
+    @location(3) @interpolate(flat) instance_index: u32,
+#endif
 }
 
 @vertex
@@ -50,6 +64,9 @@ fn vertex(v: Vertex) -> Varyings {
     out.uv0 = vec2<f32>(0.5, 0.5);
 #ifdef AFB_UV0
     out.uv0 = v.uv0;
+#endif
+#ifdef BINDLESS
+    out.instance_index = v.instance_index;
 #endif
     return out;
 }
@@ -73,21 +90,37 @@ struct AnimatedFlipbookUniform {
     hue3: vec4<f32>,
 }
 
+#ifdef BINDLESS
+struct AnimatedFlipbookIndices {
+    material: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(101)
+var<storage> fb_indices: array<AnimatedFlipbookIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102)
+var<storage> fb_materials: array<AnimatedFlipbookUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> fb: AnimatedFlipbookUniform;
+#endif
 
-fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
+fn eval_particle_hue(
+    rgb: vec3<f32>,
+    hue0: vec4<f32>,
+    hue1: vec4<f32>,
+    hue2: vec4<f32>,
+    hue3: vec4<f32>,
+) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;
-    let span0 = max(fb.hue1.w - fb.hue0.w, 0.0001);
-    let span1 = max(fb.hue2.w - fb.hue1.w, 0.0001);
-    let span2 = max(fb.hue3.w - fb.hue2.w, 0.0001);
-    let t0 = clamp((lum - fb.hue0.w) / span0, 0.0, 1.0);
-    let t1 = clamp((lum - fb.hue1.w) / span1, 0.0, 1.0);
-    let t2 = clamp((lum - fb.hue2.w) / span2, 0.0, 1.0);
-    let c01 = mix(fb.hue0.rgb, fb.hue1.rgb, t0);
-    let c02 = mix(c01, fb.hue2.rgb, t1);
-    if fb.hue3.w > fb.hue2.w + 0.0001 {
-        return mix(c02, fb.hue3.rgb, t2);
+    let span0 = max(hue1.w - hue0.w, 0.0001);
+    let span1 = max(hue2.w - hue1.w, 0.0001);
+    let span2 = max(hue3.w - hue2.w, 0.0001);
+    let t0 = clamp((lum - hue0.w) / span0, 0.0, 1.0);
+    let t1 = clamp((lum - hue1.w) / span1, 0.0, 1.0);
+    let t2 = clamp((lum - hue2.w) / span2, 0.0, 1.0);
+    let c01 = mix(hue0.rgb, hue1.rgb, t0);
+    let c02 = mix(c01, hue2.rgb, t1);
+    if hue3.w > hue2.w + 0.0001 {
+        return mix(c02, hue3.rgb, t2);
     }
     return c02;
 }
@@ -101,6 +134,12 @@ fn flipbook_tile_uv(uv_local: vec2<f32>, frame_abs: f32, cols: f32, rows: f32) -
 
 @fragment
 fn fragment(in: Varyings) -> FragmentOutput {
+#ifdef BINDLESS
+    let slot = mesh[in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let fb = fb_materials[fb_indices[slot].material];
+#endif
     let cols = max(floor(fb.params.x + 0.5), 1.0);
     let rows = max(floor(fb.params.y + 0.5), 1.0);
     let n_total = max(ceil(cols * rows), 1.0);
@@ -138,6 +177,25 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let uv_dx = dpdx(in.uv0) * tile_scale;
     let uv_dy = dpdy(in.uv0) * tile_scale;
 
+#ifdef BINDLESS
+    var sampled = textureSampleGrad(
+        bindless_textures_2d[mat_idx.base_color_texture],
+        bindless_samplers_filtering[mat_idx.base_color_sampler],
+        flipbook_tile_uv(uv_local, range_begin + f0, cols, rows),
+        uv_dx,
+        uv_dy,
+    );
+    if fb.flags.x > 0.5 {
+        let next_sample = textureSampleGrad(
+            bindless_textures_2d[mat_idx.base_color_texture],
+            bindless_samplers_filtering[mat_idx.base_color_sampler],
+            flipbook_tile_uv(uv_local, range_begin + f1, cols, rows),
+            uv_dx,
+            uv_dy,
+        );
+        sampled = mix(sampled, next_sample, blend_t);
+    }
+#else
     var sampled = textureSampleGrad(
         base_color_texture,
         base_color_sampler,
@@ -155,6 +213,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
         );
         sampled = mix(sampled, next_sample, blend_t);
     }
+#endif
 
     if sampled.a < fb.bloom.w {
         discard;
@@ -163,7 +222,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
     // DiffuseMap is sRGB; convert back to gamma before ParticleHue and tinting.
     var rgb = pow(max(sampled.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     if fb.hue_flags.x > 0.5 {
-        rgb = eval_particle_hue(rgb);
+        rgb = eval_particle_hue(rgb, fb.hue0, fb.hue1, fb.hue2, fb.hue3);
     }
 
     rgb = rgb * fb.flat_colour.rgb * fb.tint_color.rgb * material.base_color.rgb;

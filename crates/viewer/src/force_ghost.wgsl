@@ -12,6 +12,10 @@
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
 }
+#import viewer::swtor_tex::tex_sample
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
+#endif
 
 struct ForceGhostUniform {
     // Spectral tint RGB in .xyz, intensity in .w.
@@ -27,6 +31,17 @@ struct ForceGhostUniform {
     _pad2: u32,
 }
 
+#ifdef BINDLESS
+struct ForceGhostIndices {
+    material: u32,
+    gloss_map_tex: u32,
+    gloss_map_sampler: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var<storage> ghost_indices: array<ForceGhostIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var<storage> ghost_materials: array<ForceGhostUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> ghost_ext: ForceGhostUniform;
 
@@ -35,6 +50,7 @@ var gloss_map_tex: texture_2d<f32>;
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var gloss_map_sampler: sampler;
+#endif
 
 @fragment
 fn fragment(
@@ -44,12 +60,19 @@ fn fragment(
     let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     let base = alpha_discard(pbr_input.material, pbr_input.material.base_color);
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let ghost_idx = ghost_indices[slot];
+    let ghost_ext = ghost_materials[ghost_idx.material];
+    let gloss_map_tex = ghost_idx.gloss_map_tex;
+    let gloss_map_sampler = ghost_idx.gloss_map_sampler;
+#endif
 
     var gloss_alpha = ghost_ext.transparency * base.a;
     var has_gloss_alpha = true;
 #ifdef VERTEX_UVS
     if ghost_ext.has_gloss_map != 0u {
-        let g = textureSample(gloss_map_tex, gloss_map_sampler, vertex_output.uv);
+        let g = tex_sample(gloss_map_tex, gloss_map_sampler, vertex_output.uv);
         has_gloss_alpha = g.a > 0.0;
         gloss_alpha = min(ghost_ext.transparency, g.a) * base.a;
     }

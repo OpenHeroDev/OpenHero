@@ -9,6 +9,7 @@
 //! composite never reached the frame.
 
 use crate::atlas_char::AtlasCharMaterial;
+use crate::bindless::Bindless;
 use crate::creature::CreatureMaterial;
 use crate::eye::EyeMaterial;
 use crate::garment::GarmentMaterial;
@@ -27,7 +28,7 @@ use bevy::shader::ShaderRef;
 pub const HOLOGRAM_RENDER_LAYER: usize = 12;
 
 /// A `StandardMaterial` extended with the hologram offscreen capture shader.
-pub type HologramMaterial = ExtendedMaterial<StandardMaterial, HologramMaterialExt>;
+pub type HologramMaterial = ExtendedMaterial<StandardMaterial, Bindless<HologramMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct HologramMaterialUniform {
@@ -51,7 +52,8 @@ pub struct HologramMaterialUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, HologramMaterialUniform)]
+#[data(100, HologramMaterialUniform, binding_array(102))]
+#[bindless(index_table(range(100..101), binding(101)))]
 pub struct HologramMaterialExt {
     pub tint: Vec4,
     pub projector_hue0: Vec4,
@@ -451,7 +453,7 @@ fn apply_hologram_mode(
                     crate::materials::sync_double_sided_cull_mode(&mut base);
                     holograms.add(HologramMaterial {
                         base,
-                        extension: HologramMaterialExt {
+                        extension: Bindless(HologramMaterialExt {
                             tint: settings.tint,
                             projector_hue0: settings.projector_hue0,
                             projector_hue1: settings.projector_hue1,
@@ -464,7 +466,7 @@ fn apply_hologram_mode(
                             intensity: settings.intensity,
                             core_intensity: settings.core_intensity,
                             flicker_amount: settings.flicker_amount,
-                        },
+                        }),
                     })
                 })
                 .clone();

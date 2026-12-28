@@ -2446,7 +2446,7 @@ fn billboard_material_for(
             depth_bias: -(draw_order.clamp(-10, 10) as f32) * 0.05,
             ..default()
         },
-        extension: super::SoftParticleExt {
+        extension: viewer::bindless::Bindless(super::SoftParticleExt {
             max_depth: soft_depth,
             is_additive: blend_mode,
             source_blend,
@@ -2470,7 +2470,7 @@ fn billboard_material_for(
             instance_count: 0,
             mask_texture,
             instance_data: None,
-        },
+        }),
     });
     if let Some(key) = batch_key {
         cache.billboard_materials.insert(key, handle.clone());

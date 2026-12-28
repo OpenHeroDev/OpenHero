@@ -17,7 +17,9 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
-pub type AnimatedVfxMaterial = ExtendedMaterial<StandardMaterial, AnimatedVfxExt>;
+use crate::bindless::Bindless;
+
+pub type AnimatedVfxMaterial = ExtendedMaterial<StandardMaterial, Bindless<AnimatedVfxExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct AnimatedVfxUniform {
@@ -74,7 +76,8 @@ impl From<&AnimatedVfxExt> for AnimatedVfxKey {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(AnimatedVfxKey)]
-#[uniform(100, AnimatedVfxUniform)]
+#[data(100, AnimatedVfxUniform, binding_array(108))]
+#[bindless(index_table(range(100..107), binding(107)))]
 pub struct AnimatedVfxExt {
     pub uniform: AnimatedVfxUniform,
     #[texture(101)]
@@ -360,7 +363,7 @@ fn upgrade_animated_vfx(
             };
             let handle = vfx_materials.add(AnimatedVfxMaterial {
                 base: base.clone(),
-                extension: layers.ext,
+                extension: Bindless(layers.ext),
             });
             cache.0.insert(id, handle.clone());
             handle

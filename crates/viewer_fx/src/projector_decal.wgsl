@@ -45,11 +45,22 @@
 
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
     mesh_view_bindings::view,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 
 struct ProjectorDecalUniform {
     fresnel_edge: f32,
@@ -80,6 +91,17 @@ struct ProjectorDecalUniform {
     angle1: vec4<f32>,
 }
 
+#ifdef BINDLESS
+struct ProjectorDecalIndices {
+    material: u32,
+    layer1_tex: u32,
+    layer1_sampler: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var<storage> proj_indices: array<ProjectorDecalIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var<storage> proj_materials: array<ProjectorDecalUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(101)
 var<uniform> proj_ext: ProjectorDecalUniform;
 
@@ -88,6 +110,7 @@ var layer1_tex: texture_2d<f32>;
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(103)
 var layer1_sampler: sampler;
+#endif
 
 fn eval_hue_4stop(
     rgb: vec3<f32>,
@@ -124,6 +147,13 @@ fn fragment(
     vertex_output: VertexOutput,
 ) -> FragmentOutput {
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let proj_idx = proj_indices[slot];
+    let proj_ext = proj_materials[proj_idx.material];
+#endif
     var base_color = material.base_color;
 #ifdef VERTEX_COLORS
     base_color = base_color * vertex_output.color;
@@ -131,7 +161,11 @@ fn fragment(
 #ifdef VERTEX_UVS_A
     if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+#ifdef BINDLESS
+        base_color = base_color * textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv);
+#else
         base_color = base_color * textureSample(base_color_texture, base_color_sampler, uv);
+#endif
     }
 #endif
     out.color = base_color;
@@ -184,7 +218,11 @@ fn fragment(
     if proj_ext.has_layer1 != 0u {
         let uv1 = vertex_output.uv * proj_ext.layer1_uv_scale_offset.xy
             + proj_ext.layer1_uv_scale_offset.zw;
+#ifdef BINDLESS
+        var s1 = textureSample(bindless_textures_2d[proj_idx.layer1_tex], bindless_samplers_filtering[proj_idx.layer1_sampler], uv1);
+#else
         var s1 = textureSample(layer1_tex, layer1_sampler, uv1);
+#endif
         if proj_ext.layer1_use_hue_ramp != 0u {
             s1 = vec4<f32>(
                 eval_hue_4stop(

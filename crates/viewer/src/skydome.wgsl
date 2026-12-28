@@ -14,10 +14,17 @@
 #else
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_functions::alpha_discard,
     pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_fragment::pbr_input_from_standard_material,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 #import viewer::swtor_lighting::{swtor_linear_to_srgb, swtor_srgb_to_linear}
 #endif
 
@@ -28,8 +35,18 @@ struct SkydomeMaterialUniform {
     _pad1: f32,
 }
 
+#ifdef BINDLESS
+struct SkydomeIndices {
+    material: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(101)
+var<storage> skydome_indices: array<SkydomeIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102)
+var<storage> skydome_materials: array<SkydomeMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> sky_ext: SkydomeMaterialUniform;
+#endif
 
 @fragment
 fn fragment(
@@ -42,6 +59,13 @@ fn fragment(
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 #endif
     return deferred_output(vertex_output, pbr_input);
+#else
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let sky_ext = skydome_materials[skydome_indices[slot].material];
+    let pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+    var base_color = pbr_input.material.base_color;
+    let emissive_rgb = pbr_input.material.emissive.rgb;
 #else
     // The same base colour Bevy's `pbr_input_from_standard_material` builds:
     // vertex colour, times the material colour, times the texture sampled
@@ -59,12 +83,14 @@ fn fragment(
 #ifdef MAY_DISCARD
     base_color = alpha_discard(material, base_color);
 #endif
+    let emissive_rgb = material.emissive.rgb;
+#endif
     var out: FragmentOutput;
     let rgb_srgb = swtor_linear_to_srgb(base_color.rgb);
     let luma = dot(vec3<f32>(0.33333), rgb_srgb);
     let bloom_boost = clamp(luma - sky_ext.bloom_threshold, 0.0, 1.0) * sky_ext.bloom_scale;
     let linear_col =
-        swtor_srgb_to_linear(rgb_srgb) * (1.0 + bloom_boost * 1.5) + material.emissive.rgb;
+        swtor_srgb_to_linear(rgb_srgb) * (1.0 + bloom_boost * 1.5) + emissive_rgb;
     out.color = vec4<f32>(linear_col, base_color.a);
     return out;
 #endif

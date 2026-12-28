@@ -193,7 +193,7 @@ pub(super) fn spawn_projector_node(
                         depth_bias: 0.02,
                         ..default()
                     },
-                    extension: ProjectorDecalExt {
+                    extension: viewer::bindless::Bindless(ProjectorDecalExt {
                         fresnel_edge: f_edge0,
                         fresnel_facing: f_face0,
                         is_additive: u32::from(p.additive),
@@ -241,7 +241,7 @@ pub(super) fn spawn_projector_node(
                                 .unwrap_or(180.0),
                         ),
                         layer1_texture: l1_opt.as_ref().map(|l| l.tex.clone()),
-                    },
+                    }),
                 });
                 let shell_dur = p.duration;
                 let u_scroll = p.u_scroll;
@@ -512,7 +512,7 @@ pub(super) fn spawn_projector_node(
             },
             ..default()
         },
-        extension: ProjectorDecalExt {
+        extension: viewer::bindless::Bindless(ProjectorDecalExt {
             fresnel_edge: f_edge0,
             fresnel_facing: f_face0,
             is_additive: u32::from(p.additive),
@@ -555,7 +555,7 @@ pub(super) fn spawn_projector_node(
                     .unwrap_or(180.0),
             ),
             layer1_texture: None,
-        },
+        }),
     });
     let ground_mesh = if is_attached_volume {
         volume.clone()
@@ -812,7 +812,7 @@ pub(super) fn spawn_projector_node(
                 },
                 ..default()
             },
-            extension: ProjectorDecalExt {
+            extension: viewer::bindless::Bindless(ProjectorDecalExt {
                 fresnel_edge: l1_res.edge,
                 fresnel_facing: l1_res.facing,
                 is_additive: u32::from(l1.additive),
@@ -849,7 +849,7 @@ pub(super) fn spawn_projector_node(
                     l1.falloff_angle_stop.sample_at(0.0, p.duration),
                 ),
                 layer1_texture: None,
-            },
+            }),
         });
         // The second layer's shell follows the first one: a world sheet just
         // above the ground, or the same box under the projector node.
@@ -1227,7 +1227,7 @@ fn spawn_fx_model_projector(
             depth_bias: 0.02,
             ..default()
         },
-        extension: ProjectorDecalExt {
+        extension: viewer::bindless::Bindless(ProjectorDecalExt {
             fresnel_edge: f_edge0,
             fresnel_facing: f_face0,
             is_additive: u32::from(p.additive),
@@ -1279,7 +1279,7 @@ fn spawn_fx_model_projector(
                     .unwrap_or(180.0),
             ),
             layer1_texture: l1_opt.as_ref().map(|l| l.tex.clone()),
-        },
+        }),
     });
     commands.entity(controller).insert((
         FxDecalShell {

@@ -315,7 +315,7 @@ pub(super) fn spawn_model_node(
                     cull_mode: None,
                     ..default()
                 },
-                extension: crate::distortion::DistortionExt {
+                extension: viewer::bindless::Bindless(crate::distortion::DistortionExt {
                     pan: Vec2::new(m.uv_scroll[0], m.uv_scroll[1]),
                     rot_speed: 0.4,
                     uv_scale: 1.0,
@@ -330,7 +330,7 @@ pub(super) fn spawn_model_node(
                     ),
                     has_second_map: u32::from(second_tex.is_some()),
                     second_map: second_tex,
-                },
+                }),
             }),
         )
     } else {
@@ -383,7 +383,7 @@ pub(super) fn spawn_model_node(
                         build_anim_vfx_ext(vfx, [1.0; 4], slot.hue_stops, cache, install, images);
                     let handle = vfx_assets.add(viewer::animated_vfx::AnimatedVfxMaterial {
                         base: std_mat,
-                        extension: ext,
+                        extension: viewer::bindless::Bindless(ext),
                     });
                     return Some((BuiltSlotMaterial::AnimVfx(handle), is_opaque, additive));
                 }
@@ -405,7 +405,7 @@ pub(super) fn spawn_model_node(
                 let ext = build_anim_flipbook_ext(fb, slot.hue_stops, seed);
                 let handle = fb_assets.add(viewer::animated_flipbook::AnimatedFlipbookMaterial {
                     base: std_mat,
-                    extension: ext,
+                    extension: viewer::bindless::Bindless(ext),
                 });
                 return Some((BuiltSlotMaterial::AnimFlipbook(handle), is_opaque, additive));
             }

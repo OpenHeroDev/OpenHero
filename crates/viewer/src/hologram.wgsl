@@ -8,12 +8,23 @@
 // - Output alpha `tex.a * 0.6`.
 
 #import bevy_pbr::{
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::alpha_discard,
     pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
     mesh_view_bindings::globals,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 
 struct HologramMaterialUniform {
     tint: vec4<f32>,
@@ -32,8 +43,18 @@ struct HologramMaterialUniform {
     _pad1: f32,
 }
 
+#ifdef BINDLESS
+struct HologramIndices {
+    material: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(101)
+var<storage> holo_indices: array<HologramIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(102)
+var<storage> holo_materials: array<HologramMaterialUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> holo_ext: HologramMaterialUniform;
+#endif
 
 const TAU: f32 = 6.28318530718;
 const PI: f32 = 3.14159265359;
@@ -47,7 +68,7 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 
 // Four-stop projector ramp driven by `max(r, g, b)`:
 // `hue3` at 0, `hue2` at 1/3, `hue1` at 2/3, `hue0` at 1.
-fn hue_ramp(max_c: f32) -> vec3<f32> {
+fn hue_ramp(max_c: f32, holo_ext: HologramMaterialUniform) -> vec3<f32> {
     let t0 = clamp(max_c * 3.0, 0.0, 1.0);
     let t1 = clamp((max_c - 0.3333) * 3.0, 0.0, 1.0);
     let t2 = clamp((max_c - 0.6666) * 3.0, 0.0, 1.0);
@@ -61,6 +82,12 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) _is_front: bool,
 ) -> FragmentOutput {
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let holo_ext = holo_materials[holo_indices[slot].material];
+#endif
     let y_px = vertex_output.position.y;
     let time = globals.time;
 
@@ -77,7 +104,11 @@ fn fragment(
 #ifdef VERTEX_UVS
     if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv_glitched = vec2<f32>(vertex_output.uv.x + glitch_u, vertex_output.uv.y);
+#ifdef BINDLESS
+        tex_sample = textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv_glitched);
+#else
         tex_sample = textureSample(base_color_texture, base_color_sampler, uv_glitched);
+#endif
     }
 #endif
     let base = alpha_discard(material, tex_sample);
@@ -88,7 +119,7 @@ fn fragment(
     }
 
     let max_c = max(tex_rgb.r, max(tex_rgb.g, tex_rgb.b));
-    let ramp_col = hue_ramp(max_c) * holo_ext.tint.rgb;
+    let ramp_col = hue_ramp(max_c, holo_ext) * holo_ext.tint.rgb;
 
     // Screen-space `vPos.y` scanlines.
     let scan_phase = fract(y_px * 0.0795775 + 0.5) * TAU - PI;

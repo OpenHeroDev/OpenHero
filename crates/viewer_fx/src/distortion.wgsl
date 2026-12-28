@@ -7,9 +7,20 @@
 #import bevy_pbr::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{globals, view},
-    pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,
 }
+#ifdef BINDLESS
+#import bevy_pbr::{
+    mesh_bindings::mesh,
+    pbr_bindings::{material_indices, material_array},
+}
+#import bevy_render::bindless::{
+    bindless_samplers_filtering,
+    bindless_textures_2d,
+}
+#else
+#import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
+#endif
 
 #ifdef DEPTH_PREPASS
 #import bevy_pbr::prepass_utils::prepass_depth
@@ -25,6 +36,17 @@ struct DistortionUniform {
     _pad2: u32,
 }
 
+#ifdef BINDLESS
+struct DistortionIndices {
+    material: u32,
+    dist_map2_tex: u32,
+    dist_map2_sampler: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var<storage> dist_indices: array<DistortionIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var<storage> dist_materials: array<DistortionUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> dist_ext: DistortionUniform;
 
@@ -33,12 +55,20 @@ var dist_map2_tex: texture_2d<f32>;
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var dist_map2_sampler: sampler;
+#endif
 
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
 ) -> FragmentOutput {
     var out: FragmentOutput;
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let mat_idx = material_indices[slot];
+    let material = material_array[mat_idx.material];
+    let dist_idx = dist_indices[slot];
+    let dist_ext = dist_materials[dist_idx.material];
+#endif
     var base = material.base_color;
 #ifdef VERTEX_COLORS
     base = base * vertex_output.color;
@@ -46,7 +76,11 @@ fn fragment(
 #ifdef VERTEX_UVS_A
     if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let uv = (material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+#ifdef BINDLESS
+        base = base * textureSample(bindless_textures_2d[mat_idx.base_color_texture], bindless_samplers_filtering[mat_idx.base_color_sampler], uv);
+#else
         base = base * textureSample(base_color_texture, base_color_sampler, uv);
+#endif
     }
 #endif
     let t = globals.time;
@@ -62,7 +96,11 @@ fn fragment(
 
     var mask_val = 1.0;
     if dist_ext.has_second_map != 0u {
+#ifdef BINDLESS
+        mask_val = textureSample(bindless_textures_2d[dist_idx.dist_map2_tex], bindless_samplers_filtering[dist_idx.dist_map2_sampler], rot_uv).a;
+#else
         mask_val = textureSample(dist_map2_tex, dist_map2_sampler, rot_uv).a;
+#endif
     }
 
     var depth_fade = 1.0;

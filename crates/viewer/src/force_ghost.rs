@@ -39,6 +39,7 @@ use bevy::shader::{Shader, ShaderRef};
 
 use crate::MainCamera;
 use crate::atlas_char::AtlasCharMaterial;
+use crate::bindless::Bindless;
 use crate::creature::CreatureMaterial;
 use crate::eye::EyeMaterial;
 use crate::garment::GarmentMaterial;
@@ -51,7 +52,7 @@ use crate::uber_hueable::UberHueableMaterial;
 pub const FORCE_GHOST_RENDER_LAYER: usize = 13;
 
 /// A `StandardMaterial` extended with the Force Ghost / Stealth shader.
-pub type ForceGhostMaterial = ExtendedMaterial<StandardMaterial, ForceGhostMaterialExt>;
+pub type ForceGhostMaterial = ExtendedMaterial<StandardMaterial, Bindless<ForceGhostMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct ForceGhostUniform {
@@ -68,7 +69,8 @@ pub struct ForceGhostUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, ForceGhostUniform)]
+#[data(100, ForceGhostUniform, binding_array(104))]
+#[bindless(index_table(range(100..103), binding(103)))]
 pub struct ForceGhostMaterialExt {
     pub hue: Vec4,
     pub blend_control: f32,
@@ -627,7 +629,7 @@ fn apply_force_ghost(
                             cull_mode: None,
                             ..default()
                         },
-                        extension: ForceGhostMaterialExt {
+                        extension: Bindless(ForceGhostMaterialExt {
                             hue: settings.hue,
                             blend_control: settings.blend_control,
                             transparency: settings.transparency,
@@ -636,7 +638,7 @@ fn apply_force_ghost(
                             has_gloss_map: has_gloss,
                             render_mode: 0,
                             gloss_map: gloss_tex,
-                        },
+                        }),
                     })
                 })
                 .clone();
@@ -751,7 +753,7 @@ fn apply_stealth(
                             cull_mode: None,
                             ..default()
                         },
-                        extension: ForceGhostMaterialExt {
+                        extension: Bindless(ForceGhostMaterialExt {
                             hue: Vec4::new(0.68, 0.78, 0.94, 0.55),
                             blend_control: 0.45,
                             transparency: 0.26,
@@ -760,7 +762,7 @@ fn apply_stealth(
                             has_gloss_map: has_gloss,
                             render_mode: 1,
                             gloss_map: gloss_tex,
-                        },
+                        }),
                     })
                 })
                 .clone();

@@ -729,7 +729,7 @@ pub(super) fn spawn_lightning_node(
                 double_sided: true,
                 ..default()
             },
-            extension: SoftParticleExt {
+            extension: viewer::bindless::Bindless(SoftParticleExt {
                 max_depth: 0.0,
                 is_additive,
                 source_blend: src_blend,
@@ -753,7 +753,7 @@ pub(super) fn spawn_lightning_node(
                 instance_count: 0,
                 mask_texture: None,
                 instance_data: None,
-            },
+            }),
         });
         cache.billboard_materials.insert(batch_key, handle.clone());
         handle

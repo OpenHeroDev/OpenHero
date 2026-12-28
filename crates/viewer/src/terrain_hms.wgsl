@@ -37,6 +37,10 @@
     swtor_listed_light_near,
     swtor_set_local_specular_aa,
 }
+#import viewer::swtor_tex::tex_sample
+#ifdef BINDLESS
+#import bevy_pbr::mesh_bindings::mesh
+#endif
 #endif
 
 struct HmsTerrainUniform {
@@ -50,6 +54,24 @@ struct HmsTerrainUniform {
     _pad1: u32,
 }
 
+#ifdef BINDLESS
+struct HmsTerrainIndices {
+    material: u32,
+    cliff_texture: u32,
+    cliff_sampler: u32,
+    accent_texture: u32,
+    accent_sampler: u32,
+    ramp_texture: u32,
+    ramp_sampler: u32,
+    local_lights: u32,
+    gobo_atlas_texture: u32,
+    falloff_ramp_texture: u32,
+}
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var<storage> hms_indices: array<HmsTerrainIndices>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var<storage> hms_materials: array<HmsTerrainUniform>;
+#else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
 var<uniform> hms_ext: HmsTerrainUniform;
 
@@ -74,9 +96,10 @@ var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
 #endif
+#endif
 
-fn macro_blend(xz: vec2<f32>) -> f32 {
-    let p = xz * hms_ext.macro_scale;
+fn macro_blend(xz: vec2<f32>, macro_scale: f32) -> f32 {
+    let p = xz * macro_scale;
     let a = sin(p.x * 1.13 + sin(p.y * 0.71) * 1.6);
     let b = cos(p.y * 0.97 - cos(p.x * 0.63) * 1.4);
     return smoothstep(-0.35, 0.55, 0.5 * (a + b)) * 0.55;
@@ -95,18 +118,32 @@ fn fragment(
 #ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);
 #else
+#ifdef BINDLESS
+    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    let hms_idx = hms_indices[slot];
+    let hms_ext = hms_materials[hms_idx.material];
+    let cliff_texture = hms_idx.cliff_texture;
+    let cliff_sampler = hms_idx.cliff_sampler;
+    let accent_texture = hms_idx.accent_texture;
+    let accent_sampler = hms_idx.accent_sampler;
+    let ramp_texture = hms_idx.ramp_texture;
+    let ramp_sampler = hms_idx.ramp_sampler;
+    let swtor_local_lights = hms_idx.local_lights;
+    let swtor_gobo_atlas_texture = hms_idx.gobo_atlas_texture;
+    let swtor_falloff_ramp_texture = hms_idx.falloff_ramp_texture;
+#endif
     let world_xz = vertex_output.world_position.xz;
     let layer_uv = world_xz * hms_ext.detail_scale;
     var albedo = pbr_input.material.base_color.rgb;
 
     if hms_ext.has_accent != 0u {
-        let accent = textureSample(accent_texture, accent_sampler, layer_uv).rgb;
-        let w = macro_blend(world_xz);
+        let accent = tex_sample(accent_texture, accent_sampler, layer_uv).rgb;
+        let w = macro_blend(world_xz, hms_ext.macro_scale);
         albedo = mix(albedo, accent, w);
     }
 
     if hms_ext.has_cliff != 0u {
-        let cliff = textureSample(cliff_texture, cliff_sampler, layer_uv).rgb;
+        let cliff = tex_sample(cliff_texture, cliff_sampler, layer_uv).rgb;
         let up = clamp(normalize(vertex_output.world_normal).y, 0.0, 1.0);
         let slope = 1.0 - smoothstep(hms_ext.slope_min, hms_ext.slope_max, up);
         albedo = mix(albedo, cliff, slope);

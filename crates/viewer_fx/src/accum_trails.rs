@@ -6,11 +6,12 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
+use viewer::bindless::Bindless;
 
 use crate::fx_batches::FxAccumTrailState;
 
 /// Material implementing the `PostAccumBlend` screen-space accumulation blend.
-pub type PostAccumBlendMaterial = ExtendedMaterial<StandardMaterial, PostAccumBlendExt>;
+pub type PostAccumBlendMaterial = ExtendedMaterial<StandardMaterial, Bindless<PostAccumBlendExt>>;
 
 /// Marker component for the camera-attached full-screen `PostAccumBlend` overlay quad.
 #[derive(Component)]
@@ -26,7 +27,8 @@ pub struct PostAccumBlendUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[uniform(100, PostAccumBlendUniform)]
+#[data(100, PostAccumBlendUniform, binding_array(102))]
+#[bindless(index_table(range(100..101), binding(101)))]
 pub struct PostAccumBlendExt {
     pub tint: Vec4,
     pub decay_rate: f32,
@@ -97,12 +99,12 @@ pub fn sync_post_accum_blend(
                 depth_bias: -1.0,
                 ..default()
             },
-            extension: PostAccumBlendExt {
+            extension: Bindless(PostAccumBlendExt {
                 tint: Vec4::new(state.tint[0], state.tint[1], state.tint[2], 1.0),
                 decay_rate: state.decay_rate,
                 blend_weight: state.active_blend,
                 enabled: u32::from(live),
-            },
+            }),
         });
         let overlay = commands
             .spawn((
