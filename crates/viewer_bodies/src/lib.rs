@@ -2016,14 +2016,17 @@ pub fn remap_mesh_uvs(mesh: &mut Mesh, rect: viewer::atlas_char::baker::AtlasUvR
 struct AtlasBodyCandidate;
 
 /// Marks a newly spawned NPC body root to inspect for async `AtlasBody` baking.
+/// Holds a retry counter so the check waits if `SkinnedMesh` is attached in a
+/// later system on the spawn frame.
 #[derive(Component)]
-struct PendingNpcAtlasCheck;
+struct PendingNpcAtlasCheck(u8);
 
 /// Companion component on an async-baked `AtlasBody` merged mesh entity that
 /// keeps the original per-slot meshes visible until the bake finishes.
 #[derive(Component)]
 struct PendingAtlasSwap {
     std_material: Handle<StandardMaterial>,
+    skinned: bevy::mesh::skinning::SkinnedMesh,
     originals: Vec<Entity>,
 }
 
@@ -2043,7 +2046,7 @@ pub struct PendingCharacterAtlas {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn queue_pending_npc_atlases(
     mut commands: Commands,
-    pending_roots: Query<(Entity, &Children), With<PendingNpcAtlasCheck>>,
+    mut pending_roots: Query<(Entity, &Children, &mut PendingNpcAtlasCheck)>,
     candidates: Query<
         (
             &Mesh3d,
@@ -2058,13 +2061,12 @@ fn queue_pending_npc_atlases(
     mut std_materials: ResMut<Assets<StandardMaterial>>,
 ) {
     const NPC_ATLAS_SIDE: u32 = 512;
-    for (root, children) in &pending_roots {
-        commands.entity(root).remove::<PendingNpcAtlasCheck>();
-
+    const MAX_SKIN_WAIT_FRAMES: u8 = 8;
+    for (root, children, mut check) in &mut pending_roots {
         struct SlotPiece {
             entity: Entity,
             mesh: Handle<Mesh>,
-            skinned: Option<bevy::mesh::skinning::SkinnedMesh>,
+            skinned: bevy::mesh::skinning::SkinnedMesh,
             diff_id: AssetId<Image>,
             diff_w: u32,
             diff_h: u32,
@@ -2073,6 +2075,7 @@ fn queue_pending_npc_atlases(
             gloss_rgba: Option<Vec<u8>>,
         }
 
+        let mut waiting_for_skin = false;
         let mut eligible: Vec<SlotPiece> = Vec::new();
         let mut candidate_entities: Vec<Entity> = Vec::new();
         for &child in children {
@@ -2080,6 +2083,10 @@ fn queue_pending_npc_atlases(
                 continue;
             };
             candidate_entities.push(child);
+            let Some(skinned) = skinned else {
+                waiting_for_skin = true;
+                continue;
+            };
             let Some(std_mat) = std_materials.get(&mat_h.0) else {
                 continue;
             };
@@ -2114,7 +2121,7 @@ fn queue_pending_npc_atlases(
             eligible.push(SlotPiece {
                 entity: child,
                 mesh: mesh_h.0.clone(),
-                skinned: skinned.cloned(),
+                skinned: skinned.clone(),
                 diff_id: diff_h.id(),
                 diff_w,
                 diff_h: diff_h_px,
@@ -2124,9 +2131,26 @@ fn queue_pending_npc_atlases(
             });
         }
 
+        if waiting_for_skin && check.0 < MAX_SKIN_WAIT_FRAMES {
+            check.0 += 1;
+            continue;
+        }
+        commands.entity(root).remove::<PendingNpcAtlasCheck>();
+
         for e in candidate_entities {
             commands.entity(e).remove::<AtlasBodyCandidate>();
         }
+
+        // Only merge pieces that share the exact same SkinnedMesh (inverse bind
+        // poses and joint entity list) so `merged_entity` is guaranteed to bind
+        // `skinned_mesh_layout` cleanly.
+        let Some(first_skinned) = eligible.first().map(|p| p.skinned.clone()) else {
+            continue;
+        };
+        eligible.retain(|p| {
+            p.skinned.inverse_bindposes == first_skinned.inverse_bindposes
+                && p.skinned.joints == first_skinned.joints
+        });
 
         if eligible.len() < 2 {
             continue;
@@ -2148,7 +2172,6 @@ fn queue_pending_npc_atlases(
         let mut slots = Vec::with_capacity(eligible.len());
         let mut remapped_meshes = Vec::with_capacity(eligible.len());
         let mut originals = Vec::with_capacity(eligible.len());
-        let mut first_skinned: Option<bevy::mesh::skinning::SkinnedMesh> = None;
 
         for (idx, piece) in eligible.into_iter().enumerate() {
             let col = (idx as u32) % cols;
@@ -2170,9 +2193,6 @@ fn queue_pending_npc_atlases(
             };
             remap_mesh_uvs(&mut cloned_mesh, uv_rect);
             remapped_meshes.push(cloned_mesh);
-            if first_skinned.is_none() {
-                first_skinned = piece.skinned;
-            }
             originals.push(piece.entity);
             slots.push(viewer::atlas_char::baker::AtlasSlotInput {
                 width: piece.diff_w,
@@ -2198,9 +2218,10 @@ fn queue_pending_npc_atlases(
             ..default()
         });
         let task = viewer::atlas_char::baker::spawn_atlas_bake_job(NPC_ATLAS_SIDE, slots, true);
-        let mut merged_entity = commands.spawn((
+        commands.spawn((
             Mesh3d(merged_handle),
             MeshMaterial3d(std_mat.clone()),
+            first_skinned.clone(),
             Transform::IDENTITY,
             Visibility::Hidden,
             ChildOf(root),
@@ -2210,12 +2231,10 @@ fn queue_pending_npc_atlases(
             },
             PendingAtlasSwap {
                 std_material: std_mat,
+                skinned: first_skinned,
                 originals,
             },
         ));
-        if let Some(skinned) = first_skinned {
-            merged_entity.insert(skinned);
-        }
     }
 }
 
@@ -2256,14 +2275,15 @@ pub fn drain_pending_character_atlases(
             if let Some(mut std_mat) = std_materials.get_mut(&swap.std_material) {
                 std_mat.base_color_texture = Some(diff_h);
             }
-            commands
-                .entity(entity)
-                .insert(viewer::atlas_char::AtlasCharMesh {
+            commands.entity(entity).insert((
+                viewer::atlas_char::AtlasCharMesh {
                     mode: viewer::atlas_char::AtlasCharMode::AtlasBody,
                     rotation_map: Some(rot_h),
                     gloss_map: Some(gloss_h),
                     ..default()
-                });
+                },
+                swap.skinned.clone(),
+            ));
             if let Ok(mut vis) = visibilities.get_mut(entity) {
                 *vis = Visibility::Inherited;
             }
@@ -2276,6 +2296,9 @@ pub fn drain_pending_character_atlases(
                 && let Ok(mut body) = bodies.get_mut(parent.parent())
             {
                 body.pieces.push(entity);
+                if let Some(aabb) = body.last_aabb {
+                    commands.entity(entity).try_insert(aabb);
+                }
             }
             commands.entity(entity).remove::<PendingAtlasSwap>();
         }
@@ -2803,7 +2826,7 @@ fn attach_outfit_inner(
         });
     }
     if who.1.is_some() {
-        commands.entity(root).insert(PendingNpcAtlasCheck);
+        commands.entity(root).insert(PendingNpcAtlasCheck(0));
     }
     commands.entity(root).insert(SkinnedBody {
         set: set.clone(),
@@ -15273,5 +15296,162 @@ mod m1_tests {
         assert!(!should_step_cloth_this_frame(ClothLod::Lod2, dt_60fps));
         assert!(!should_step_cloth_this_frame(ClothLod::Lod2, dt_30fps));
         assert!(should_step_cloth_this_frame(ClothLod::Lod2, dt_15fps));
+    }
+
+    #[test]
+    fn pending_npc_atlas_swap_preserves_matching_skinned_mesh() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
+        use bevy::mesh::{Indices, PrimitiveTopology};
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+        let _pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+        app.init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .init_asset::<viewer::atlas_char::AtlasCharMaterial>()
+            .add_systems(
+                Update,
+                (
+                    queue_pending_npc_atlases.before(drain_pending_character_atlases),
+                    drain_pending_character_atlases,
+                ),
+            );
+
+        let mut make_skinned_quad = |meshes: &mut Assets<Mesh>| {
+            let mut m = Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+            );
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_UV_0,
+                vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                bevy::mesh::VertexAttributeValues::Uint16x4(vec![[0, 0, 0, 0]; 4]),
+            );
+            m.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_WEIGHT,
+                vec![[1.0, 0.0, 0.0, 0.0]; 4],
+            );
+            m.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+            meshes.add(m)
+        };
+
+        let make_rgba_image = |images: &mut Assets<Image>, r: u8| {
+            let mut data = vec![0u8; 4 * 4 * 4];
+            for px in data.chunks_exact_mut(4) {
+                px[0] = r;
+                px[1] = 128;
+                px[2] = 64;
+                px[3] = 255;
+            }
+            images.add(Image::new(
+                Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                data,
+                TextureFormat::Rgba8UnormSrgb,
+                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            ))
+        };
+
+        let (root, piece_a, piece_b, expected_skinned) = {
+            let world = app.world_mut();
+            let joint = world.spawn(Transform::IDENTITY).id();
+            let inv = world
+                .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+                .add(vec![bevy::math::Mat4::IDENTITY]);
+            let skinned = SkinnedMesh {
+                inverse_bindposes: inv,
+                joints: vec![joint],
+            };
+            let mesh_a = make_skinned_quad(&mut world.resource_mut::<Assets<Mesh>>());
+            let mesh_b = make_skinned_quad(&mut world.resource_mut::<Assets<Mesh>>());
+            let img_a = make_rgba_image(&mut world.resource_mut::<Assets<Image>>(), 200);
+            let img_b = make_rgba_image(&mut world.resource_mut::<Assets<Image>>(), 80);
+            let mat_a = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color_texture: Some(img_a),
+                    alpha_mode: AlphaMode::Opaque,
+                    ..default()
+                });
+            let mat_b = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color_texture: Some(img_b),
+                    alpha_mode: AlphaMode::Opaque,
+                    ..default()
+                });
+            let root = world.spawn((Transform::IDENTITY, PendingNpcAtlasCheck(0))).id();
+            let piece_a = world
+                .spawn((
+                    Mesh3d(mesh_a),
+                    MeshMaterial3d(mat_a),
+                    skinned.clone(),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    ChildOf(root),
+                    AtlasBodyCandidate,
+                ))
+                .id();
+            let piece_b = world
+                .spawn((
+                    Mesh3d(mesh_b),
+                    MeshMaterial3d(mat_b),
+                    skinned.clone(),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    ChildOf(root),
+                    AtlasBodyCandidate,
+                ))
+                .id();
+            (root, piece_a, piece_b, skinned)
+        };
+
+        // Run updates until the async bake finishes and swaps in AtlasCharMesh.
+        for _ in 0..20 {
+            app.update();
+            let mut q = app
+                .world_mut()
+                .query::<(Entity, &viewer::atlas_char::AtlasCharMesh, &SkinnedMesh, &Visibility)>();
+            if let Some((merged, _atlas, skinned, vis)) = q.iter(app.world()).next() {
+                assert_ne!(merged, piece_a);
+                assert_ne!(merged, piece_b);
+                assert_eq!(skinned.inverse_bindposes, expected_skinned.inverse_bindposes);
+                assert_eq!(skinned.joints, expected_skinned.joints);
+                assert_eq!(*vis, Visibility::Inherited);
+                assert_eq!(
+                    app.world().get::<Visibility>(piece_a),
+                    Some(&Visibility::Hidden)
+                );
+                assert_eq!(
+                    app.world().get::<Visibility>(piece_b),
+                    Some(&Visibility::Hidden)
+                );
+                assert!(app.world().get::<PendingNpcAtlasCheck>(root).is_none());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("async NPC atlas swap did not complete with SkinnedMesh");
     }
 }
