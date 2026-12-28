@@ -320,3 +320,20 @@ fn upgrade_garment_materials(
             .insert(MeshMaterial3d(garment_handle));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::render::render_resource::ShaderType;
+
+    #[test]
+    fn prepass_dissolve_uniform_sizes_match_rust_structs() {
+        assert_eq!(GarmentMaterialUniform::min_size().get(), 208);
+        assert_eq!(
+            crate::garment_scrolling::GarmentScrollingUniform::min_size().get(),
+            224
+        );
+        assert_eq!(crate::hair::HairMaterialUniform::min_size().get(), 144);
+        assert_eq!(crate::skin::SkinMaterialUniform::min_size().get(), 176);
+    }
+}

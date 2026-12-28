@@ -32,6 +32,15 @@ struct DissolveUniform {
     wrinkle_mult1: vec4<f32>,
     wrinkle_mult2: vec4<f32>,
     normal_strength: f32,
+    palette_flags: u32,
+    _pad0: u32,
+    _pad1: u32,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
 }
 #endif
 #ifdef SWTOR_DISSOLVE_HAIR
@@ -41,6 +50,16 @@ struct DissolveUniform {
     dissolve_factor: f32,
     has_direction_map: u32,
     reflection_params: vec4<f32>,
+    palette_flags: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
 }
 #endif
 #ifdef SWTOR_DISSOLVE_EYE
@@ -56,9 +75,20 @@ struct DissolveUniform {
 struct DissolveUniform {
     dissolve_factor: f32,
     has_gloss_map: u32,
-    _pad0: f32,
+    palette_flags: u32,
     _pad1: f32,
     reflection_params: vec4<f32>,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
+    palette1_metal_adj: vec4<f32>,
+    palette2_metal_adj: vec4<f32>,
+    palette_env_adjust: vec4<f32>,
+    palette1_car_paint: vec4<f32>,
+    palette2_car_paint: vec4<f32>,
 }
 #endif
 #ifdef SWTOR_DISSOLVE_GARMENT_SCROLLING
@@ -66,9 +96,20 @@ struct DissolveUniform {
     flags: u32,
     dissolve_factor: f32,
     clock_offset: f32,
-    _pad0: f32,
+    palette_flags: u32,
     scroll_speed: vec4<f32>,
     reflection_params: vec4<f32>,
+    palette1_hsbc: vec4<f32>,
+    palette2_hsbc: vec4<f32>,
+    palette1_spec: vec4<f32>,
+    palette2_spec: vec4<f32>,
+    palette1_metal_spec: vec4<f32>,
+    palette2_metal_spec: vec4<f32>,
+    palette1_metal_adj: vec4<f32>,
+    palette2_metal_adj: vec4<f32>,
+    palette_env_adjust: vec4<f32>,
+    palette1_car_paint: vec4<f32>,
+    palette2_car_paint: vec4<f32>,
 }
 #endif
 #ifdef SWTOR_DISSOLVE_CREATURE
