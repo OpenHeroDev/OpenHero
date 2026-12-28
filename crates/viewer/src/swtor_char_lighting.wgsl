@@ -1200,8 +1200,10 @@ fn swtor_fetch_spot_shadow_pcf4(
 
     let fwd = -spot_dir;
     let distance_to_light = dot(fwd, surface_to_light);
+    let to_light_len_sq = dot(surface_to_light, surface_to_light);
+    let to_light_norm = surface_to_light * inverseSqrt(max(to_light_len_sq, 1e-6));
     let offset_position = -surface_to_light
-        + ((*light).shadow_depth_bias * normalize(surface_to_light))
+        + ((*light).shadow_depth_bias * to_light_norm)
         + (world_normal * (*light).shadow_normal_bias) * distance_to_light;
 
     let light_inv_rot = orthonormalize(fwd);
@@ -1210,7 +1212,7 @@ fn swtor_fetch_spot_shadow_pcf4(
     if neg_z <= 1e-4 {
         return 1.0;
     }
-    let f_div_minus_z = 1.0 / ((*light).spot_light_tan_angle * neg_z);
+    let f_div_minus_z = 1.0 / max((*light).spot_light_tan_angle * neg_z, 1e-4);
     let shadow_xy_ndc = projected_position.xy * f_div_minus_z;
     let base_uv = shadow_xy_ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
     let depth = shadow_map_near_z / neg_z;

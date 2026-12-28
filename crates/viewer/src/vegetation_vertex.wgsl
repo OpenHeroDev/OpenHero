@@ -31,8 +31,15 @@
     mesh_view_bindings::view,
     view_transformations::position_world_to_clip,
 }
-#import bevy_render::globals::Globals
-@group(0) @binding(1) var<uniform> globals: Globals;
+struct PrepassGlobals {
+    time: f32,
+    delta_time: f32,
+    frame_count: u32,
+#ifdef SIXTEEN_BYTE_ALIGNMENT
+    _webgl2_padding: f32,
+#endif
+}
+@group(0) @binding(1) var<uniform> globals: PrepassGlobals;
 #else
 #import bevy_pbr::{
     mesh_functions,

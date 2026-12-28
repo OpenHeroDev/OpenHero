@@ -244,10 +244,15 @@ pub fn stream(
     camera: Query<&Transform, With<viewer::MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
     game: Res<crate::Game>,
+    mut fades: Query<
+        &mut viewer::vegetation::VegetationDistanceFade,
+        With<viewer::vegetation::VegetationMesh>,
+    >,
     mut scratch: Local<StreamScratch>,
 ) {
     let _slow = crate::SlowSystem::new("grass::stream");
     let Some(mut field) = field else { return };
+    let field_added = field.is_added();
     let graphics = game.menu.gameplay.graphics;
     let wanted_density = density(&graphics);
     let mut density_changed = false;
@@ -273,14 +278,14 @@ pub fn stream(
     let eye = Vec2::new(cam.translation.x, cam.translation.z);
     let reach = reach(&graphics);
 
-    // Gate the chunk scan on camera movement (>= 4 m / 16.0 sq dist), reach
-    // change, density change, or in-flight builds waiting to complete.
+    // Gate the chunk scan on area load, camera movement (>= 4 m / 16.0 sq dist),
+    // reach change, density change, or in-flight builds waiting to complete.
     let moved = scratch
         .last_eye
         .is_none_or(|prev| prev.distance_squared(eye) >= 16.0);
     let reach_changed = (reach - scratch.last_reach).abs() > 0.001;
     let has_pending = !field.pending.is_empty();
-    if !moved && !reach_changed && !density_changed && !has_pending {
+    if !field_added && !moved && !reach_changed && !density_changed && !has_pending {
         return;
     }
 
@@ -304,8 +309,13 @@ pub fn stream(
         end: fade_end,
     };
     let mut finished_any = false;
-    let shadow_dist_sq = GRASS_SHADOW_DISTANCE * GRASS_SHADOW_DISTANCE;
+    let shadow_dist_sq = (GRASS_SHADOW_DISTANCE + 23.0) * (GRASS_SHADOW_DISTANCE + 23.0);
     let cast_shadows = grass_shadows_enabled(&graphics);
+    if reach_changed {
+        for mut f in &mut fades {
+            *f = grass_fade;
+        }
+    }
     for (key, built) in scratch.done.drain(..) {
         finished_any = true;
         field.pending.remove(&key);
@@ -350,7 +360,7 @@ pub fn stream(
         }
     }
 
-    if !moved && !reach_changed && !density_changed && !finished_any {
+    if !field_added && !moved && !reach_changed && !density_changed && !finished_any {
         return;
     }
     scratch.last_eye = Some(eye);
@@ -437,7 +447,11 @@ pub fn hide_faded(
             Visibility::Inherited
         });
         if game.is_some() {
-            let should_not_cast = !cast_shadows || dist > GRASS_SHADOW_DISTANCE;
+            let should_not_cast = if has_no_shadow {
+                !cast_shadows || dist > GRASS_SHADOW_DISTANCE
+            } else {
+                !cast_shadows || dist > GRASS_SHADOW_DISTANCE + 2.0
+            };
             if should_not_cast && !has_no_shadow {
                 commands.entity(entity).insert(bevy::light::NotShadowCaster);
             } else if !should_not_cast && has_no_shadow {

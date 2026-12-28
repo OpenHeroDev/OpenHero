@@ -274,6 +274,16 @@ impl Plugin for AtlasCharPlugin {
 #[derive(Component)]
 struct DissolveUnique;
 
+fn sync_dissolve_alpha_mode(base: &mut StandardMaterial, f: f32) {
+    if f > 0.001 {
+        if base.alpha_mode == AlphaMode::Opaque {
+            base.alpha_mode = AlphaMode::Mask(0.0);
+        }
+    } else if base.alpha_mode == AlphaMode::Mask(0.0) {
+        base.alpha_mode = AlphaMode::Opaque;
+    }
+}
+
 fn set_dissolve<M: Asset + Clone + Material>(
     commands: &mut Commands,
     entity: Entity,
@@ -341,6 +351,7 @@ fn sync_character_dissolve(
                     &mut skins,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }
@@ -354,6 +365,7 @@ fn sync_character_dissolve(
                     &mut hairs,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }
@@ -367,6 +379,7 @@ fn sync_character_dissolve(
                     &mut eyes,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }
@@ -380,6 +393,7 @@ fn sync_character_dissolve(
                     &mut garments,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }
@@ -393,6 +407,7 @@ fn sync_character_dissolve(
                     &mut gs_mats,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }
@@ -406,6 +421,7 @@ fn sync_character_dissolve(
                     &mut creatures,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }
@@ -419,6 +435,7 @@ fn sync_character_dissolve(
                     &mut hueables,
                     |mat, f| {
                         mat.extension.dissolve_factor = f;
+                        sync_dissolve_alpha_mode(&mut mat.base, f);
                     },
                 );
             }

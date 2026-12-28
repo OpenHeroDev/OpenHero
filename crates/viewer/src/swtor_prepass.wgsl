@@ -4,6 +4,7 @@
 // (when active on character materials).
 
 #import bevy_pbr::{
+    pbr_functions,
     pbr_prepass_functions,
     prepass_io,
 }
@@ -106,6 +107,9 @@ fn read_dissolve_factor(in: prepass_io::VertexOutput) -> f32 {
 #endif
 
 fn prepass_discard(in: prepass_io::VertexOutput) {
+#ifdef VISIBILITY_RANGE_DITHER
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+#endif
 #ifdef PLAYER_DISSOLVE
     if swtor_player_dissolve_should_discard(in.position.xy, read_dissolve_factor(in)) {
         discard;
@@ -127,7 +131,14 @@ fn fragment(
     out.frag_depth = in.unclipped_depth;
 #endif
 #ifdef NORMAL_PREPASS
-    out.normal = vec4<f32>(normalize(in.world_normal) * 0.5 + vec3<f32>(0.5), 1.0);
+    let n_len_sq = dot(in.world_normal, in.world_normal);
+    let safe_n = select(
+        vec3<f32>(0.0, 1.0, 0.0),
+        in.world_normal * inverseSqrt(n_len_sq),
+        n_len_sq > 1e-12,
+    );
+    let face_n = select(-safe_n, safe_n, is_front);
+    out.normal = vec4<f32>(face_n * 0.5 + vec3<f32>(0.5), 1.0);
 #endif
 #ifdef MOTION_VECTOR_PREPASS
     out.motion_vector = pbr_prepass_functions::calculate_motion_vector(
