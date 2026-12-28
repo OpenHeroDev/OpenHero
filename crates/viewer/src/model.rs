@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::math::{Quat, Vec3};
-use bevy::mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy::math::{Mat3, Mat4, Quat, Vec3};
+use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::transform::components::Transform;
 use fmt_swtor::gr2;
 use fmt_swtor::jba::Jba;
@@ -219,6 +219,209 @@ pub fn submeshes(model: &gr2::Model) -> Vec<ModelMesh> {
             });
         }
     }
+    out
+}
+
+/// Bitmask of optional vertex attributes present on a static `Mesh`, used to
+/// ensure only attribute-compatible meshes are merged into one chunk batch.
+pub fn static_attr_mask(mesh: &Mesh) -> u8 {
+    let mut mask = 0u8;
+    if mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some() {
+        mask |= 1 << 0;
+    }
+    if mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some() {
+        mask |= 1 << 1;
+    }
+    if mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some() {
+        mask |= 1 << 2;
+    }
+    if mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some() {
+        mask |= 1 << 3;
+    }
+    if mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some() {
+        mask |= 1 << 4;
+    }
+    if mesh.attribute(crate::vegetation::ATTRIBUTE_SWAY).is_some() {
+        mask |= 1 << 5;
+    }
+    mask
+}
+
+/// Merges static `(mesh, world_transform)` instances that share the same
+/// [`static_attr_mask`] into one or more combined `Mesh`es with `Indices::U16`
+/// (splitting at 60,000 vertices) and pre-baked world transforms.
+pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
+    const MAX_VERTS_PER_BATCH: usize = 60_000;
+    let Some(&(first, _)) = parts.first() else {
+        return Vec::new();
+    };
+    let mask = static_attr_mask(first);
+    let has_normal = mask & (1 << 0) != 0;
+    let has_uv0 = mask & (1 << 1) != 0;
+    let has_uv1 = mask & (1 << 2) != 0;
+    let has_tangent = mask & (1 << 3) != 0;
+    let has_color = mask & (1 << 4) != 0;
+    let has_sway = mask & (1 << 5) != 0;
+
+    let mut out = Vec::new();
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uv0s: Vec<[f32; 2]> = Vec::new();
+    let mut uv1s: Vec<[f32; 2]> = Vec::new();
+    let mut tangents: Vec<[f32; 4]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut sways: Vec<f32> = Vec::new();
+    let mut indices: Vec<u16> = Vec::new();
+
+    let flush = |positions: &mut Vec<[f32; 3]>,
+                 normals: &mut Vec<[f32; 3]>,
+                 uv0s: &mut Vec<[f32; 2]>,
+                 uv1s: &mut Vec<[f32; 2]>,
+                 tangents: &mut Vec<[f32; 4]>,
+                 colors: &mut Vec<[f32; 4]>,
+                 sways: &mut Vec<f32>,
+                 indices: &mut Vec<u16>,
+                 out: &mut Vec<Mesh>| {
+        if positions.is_empty() || indices.is_empty() {
+            positions.clear();
+            normals.clear();
+            uv0s.clear();
+            uv1s.clear();
+            tangents.clear();
+            colors.clear();
+            sways.clear();
+            indices.clear();
+            return;
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, std::mem::take(positions));
+        if has_normal {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, std::mem::take(normals));
+        }
+        if has_uv0 {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, std::mem::take(uv0s));
+        }
+        if has_uv1 {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, std::mem::take(uv1s));
+        }
+        if has_tangent {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, std::mem::take(tangents));
+        }
+        if has_color {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, std::mem::take(colors));
+        }
+        if has_sway {
+            mesh.insert_attribute(crate::vegetation::ATTRIBUTE_SWAY, std::mem::take(sways));
+        }
+        mesh.insert_indices(Indices::U16(std::mem::take(indices)));
+        out.push(mesh);
+    };
+
+    for &(src, mat) in parts {
+        let Some(VertexAttributeValues::Float32x3(src_pos)) =
+            src.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            continue;
+        };
+        if !positions.is_empty() && positions.len() + src_pos.len() > MAX_VERTS_PER_BATCH {
+            flush(
+                &mut positions,
+                &mut normals,
+                &mut uv0s,
+                &mut uv1s,
+                &mut tangents,
+                &mut colors,
+                &mut sways,
+                &mut indices,
+                &mut out,
+            );
+        }
+        let base = positions.len() as u16;
+        let det = mat.determinant();
+        let flip_winding = det < 0.0;
+        let lin3 = Mat3::from_mat4(mat);
+        let norm3 = if det.abs() > 1e-8 {
+            lin3.inverse().transpose()
+        } else {
+            lin3
+        };
+        for &p in src_pos {
+            positions.push(mat.transform_point3(Vec3::from_array(p)).to_array());
+        }
+        if has_normal
+            && let Some(VertexAttributeValues::Float32x3(src_n)) =
+                src.attribute(Mesh::ATTRIBUTE_NORMAL)
+        {
+            for &n in src_n {
+                normals.push((norm3 * Vec3::from_array(n)).normalize_or_zero().to_array());
+            }
+        }
+        if has_uv0
+            && let Some(VertexAttributeValues::Float32x2(src_u)) =
+                src.attribute(Mesh::ATTRIBUTE_UV_0)
+        {
+            uv0s.extend_from_slice(src_u);
+        }
+        if has_uv1
+            && let Some(VertexAttributeValues::Float32x2(src_u)) =
+                src.attribute(Mesh::ATTRIBUTE_UV_1)
+        {
+            uv1s.extend_from_slice(src_u);
+        }
+        if has_tangent
+            && let Some(VertexAttributeValues::Float32x4(src_t)) =
+                src.attribute(Mesh::ATTRIBUTE_TANGENT)
+        {
+            let w_sign = if flip_winding { -1.0 } else { 1.0 };
+            for &t in src_t {
+                let v = (lin3 * Vec3::new(t[0], t[1], t[2])).normalize_or_zero();
+                tangents.push([v.x, v.y, v.z, t[3] * w_sign]);
+            }
+        }
+        if has_color
+            && let Some(VertexAttributeValues::Float32x4(src_c)) =
+                src.attribute(Mesh::ATTRIBUTE_COLOR)
+        {
+            colors.extend_from_slice(src_c);
+        }
+        if has_sway
+            && let Some(VertexAttributeValues::Float32(src_s)) =
+                src.attribute(crate::vegetation::ATTRIBUTE_SWAY)
+        {
+            sways.extend_from_slice(src_s);
+        }
+        let start_idx = indices.len();
+        match src.indices() {
+            Some(Indices::U16(idx)) => {
+                indices.extend(idx.iter().map(|&i| base + i));
+            }
+            Some(Indices::U32(idx)) => {
+                indices.extend(idx.iter().map(|&i| base + i as u16));
+            }
+            None => {
+                indices.extend((0..src_pos.len() as u16).map(|i| base + i));
+            }
+        }
+        if flip_winding {
+            for tri in indices[start_idx..].chunks_exact_mut(3) {
+                tri.swap(1, 2);
+            }
+        }
+    }
+    flush(
+        &mut positions,
+        &mut normals,
+        &mut uv0s,
+        &mut uv1s,
+        &mut tangents,
+        &mut colors,
+        &mut sways,
+        &mut indices,
+        &mut out,
+    );
     out
 }
 
@@ -2897,5 +3100,37 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].lod, Some((0, 1)));
         assert_eq!(parts[1].lod, Some((1, 1)));
+    }
+
+    #[test]
+    fn merge_static_meshes_bakes_transforms_and_splits_large_batches() {
+        let mut tri = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        tri.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        tri.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3]);
+        tri.insert_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        );
+        tri.insert_indices(Indices::U16(vec![0, 1, 2]));
+
+        let xf_a = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
+        let xf_b = Mat4::from_translation(Vec3::new(-5.0, 2.0, 3.0));
+        let merged = merge_static_meshes(&[(&tri, xf_a), (&tri, xf_b)]);
+        assert_eq!(merged.len(), 1);
+        let Some(VertexAttributeValues::Float32x3(pos)) =
+            merged[0].attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("merged mesh missing positions");
+        };
+        assert_eq!(pos.len(), 6);
+        assert_eq!(pos[0], [10.0, 0.0, 0.0]);
+        assert_eq!(pos[3], [-5.0, 2.0, 3.0]);
+        assert_eq!(merged[0].indices().unwrap().len(), 6);
     }
 }

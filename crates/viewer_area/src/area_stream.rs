@@ -18,6 +18,34 @@ pub const SHADOW_ONLY_RENDER_LAYER: usize = 14;
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct PropRoom(pub String);
 
+/// Multi-LOD mesh handles on a single static prop entity (`_l0`, `_l1`, `_l2`),
+/// swapped in place by [`occlude`] based on camera distance instead of spawning
+/// separate ECS entities per LOD.
+#[derive(Component, Clone)]
+pub struct PropLod {
+    pub levels: [Option<Handle<Mesh>>; 3],
+    pub active: u8,
+}
+
+impl PropLod {
+    /// Resolves `wanted` (0..=2) to the nearest populated LOD slot.
+    pub fn resolve(&self, wanted: u8) -> u8 {
+        let w = wanted.min(2) as usize;
+        if self.levels[w].is_some() {
+            return w as u8;
+        }
+        for d in 1..=2 {
+            if w >= d && self.levels[w - d].is_some() {
+                return (w - d) as u8;
+            }
+            if w + d < 3 && self.levels[w + d].is_some() {
+                return (w + d) as u8;
+            }
+        }
+        self.active
+    }
+}
+
 /// Per-room broad PVS list (`RoomMeta::visible_rooms`) read from `<room>.dat`
 /// section 1, keyed by lowercase room name.
 #[derive(Resource, Default, Clone)]
@@ -931,6 +959,8 @@ pub struct PropBlueprint {
     pub no_shadow_caster: bool,
     /// For one level of a model that stores several (`lod_range`).
     pub lod_range: Option<bevy::camera::visibility::VisibilityRange>,
+    /// Combined multi-LOD handles (`[LOD0, LOD1, LOD2]`) when collapsed onto one entity.
+    pub lod_levels: Option<[Option<Handle<Mesh>>; 3]>,
     /// Per-room 64x4 lighting ramp + floating-point lighting buffer handle for this prop's room.
     pub room_ramp: viewer::uber::SwtorRoomHandle,
     /// Owning lowercase room name for portal/PVS culling.
@@ -4412,13 +4442,15 @@ pub fn show_area(
                     }
                     slots.into_iter().map(|s| s.expect("submeshes")).collect()
                 };
-            let handles_by_model: Vec<
-                Vec<(
-                    Handle<Mesh>,
-                    Option<bevy::camera::primitives::Aabb>,
-                    Option<bevy::camera::visibility::VisibilityRange>,
-                )>,
-            > = built_submeshes
+            struct BuiltPartMesh {
+                handle: Handle<Mesh>,
+                cpu: Option<std::sync::Arc<Mesh>>,
+                aabb: Option<bevy::camera::primitives::Aabb>,
+                lod: Option<(u32, u32)>,
+                lod_range: Option<bevy::camera::visibility::VisibilityRange>,
+                attr_mask: u8,
+            }
+            let handles_by_model: Vec<Vec<BuiltPartMesh>> = built_submeshes
                 .into_iter()
                 .map(|sub| {
                     sub.into_iter()
@@ -4428,14 +4460,24 @@ pub fn show_area(
                             let range = drawn
                                 .lod
                                 .map(|(level, coarsest)| lod_range(level, coarsest));
-                            // Its box is set on every part that draws it, so
-                            // nothing reads the mesh again: the main world
-                            // keeps no copy once the renderer has it.
+                            let attr_mask = viewer::model::static_attr_mask(&drawn.mesh);
+                            let cpu = if drawn.lod.is_none() {
+                                Some(std::sync::Arc::new(drawn.mesh.clone()))
+                            } else {
+                                None
+                            };
                             if aabb.is_some() {
                                 drawn.mesh.asset_usage =
                                     bevy::asset::RenderAssetUsages::RENDER_WORLD;
                             }
-                            (meshes.add(drawn.mesh), aabb, range)
+                            BuiltPartMesh {
+                                handle: meshes.add(drawn.mesh),
+                                cpu,
+                                aabb,
+                                lod: drawn.lod,
+                                lod_range: range,
+                                attr_mask,
+                            }
                         })
                         .collect()
                 })
@@ -4448,6 +4490,41 @@ pub fn show_area(
             let mut large_prop_chunks: std::collections::HashMap<(i32, i32), Vec<PropBlueprint>> =
                 Default::default();
             let mut total_streamed_props = 0usize;
+
+            #[derive(Hash, PartialEq, Eq)]
+            struct MergeBatchKey {
+                chunk: (i32, i32),
+                room: String,
+                material: Option<String>,
+                env_blend: Option<u32>,
+                no_shadow_caster: bool,
+                lod_bucket: u8,
+                attr_mask: u8,
+            }
+            struct MergeCandidate {
+                cpu: Option<std::sync::Arc<Mesh>>,
+                handle: Handle<Mesh>,
+                aabb: Option<bevy::camera::primitives::Aabb>,
+                transform: Transform,
+                bounds: Box3,
+                lod_range: Option<bevy::camera::visibility::VisibilityRange>,
+                room_ramp: viewer::uber::SwtorRoomHandle,
+            }
+            let mut merge_batches: std::collections::HashMap<MergeBatchKey, Vec<MergeCandidate>> =
+                Default::default();
+            let mut parts_by_placement: std::collections::HashMap<usize, Vec<usize>> =
+                Default::default();
+            for (part_idx, part) in parts.iter().enumerate() {
+                let placement = &placed[part.placement];
+                let hs = &handles_by_model[model_index[&std::sync::Arc::as_ptr(&placement.model)]];
+                if hs[part.index].lod.is_some() {
+                    parts_by_placement
+                        .entry(part.placement)
+                        .or_default()
+                        .push(part_idx);
+                }
+            }
+            let mut consumed_lod_parts = vec![false; parts.len()];
             // Each room's lower-case name, skybox anchor and lighting, found
             // once a room rather than once a part (36,486 at Tython).
             let mut rooms: std::collections::HashMap<
@@ -4533,7 +4610,10 @@ pub fn show_area(
                     viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, fx_id);
                 }
             }
-            for part in parts {
+            for (part_idx, part) in parts.iter().enumerate() {
+                if consumed_lod_parts[part_idx] {
+                    continue;
+                }
                 let placement = &placed[part.placement];
                 let hs = &handles_by_model[model_index[&std::sync::Arc::as_ptr(&placement.model)]];
                 let (room_lower, sky_anchor, room_ramp) =
@@ -4580,7 +4660,11 @@ pub fn show_area(
                     let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
                     let local_offset = raw_offset * sky_scale;
                     let visible = active_sky.as_deref() == Some(room_lower.as_str());
-                    let (mesh_handle, mesh_aabb, _) = &hs[part.index];
+                    let BuiltPartMesh {
+                        handle: mesh_handle,
+                        aabb: mesh_aabb,
+                        ..
+                    } = &hs[part.index];
                     let mut sky_ent = commands.spawn((
                         Mesh3d(mesh_handle.clone()),
                         MeshMaterial3d(material),
@@ -4606,7 +4690,10 @@ pub fn show_area(
                     continue;
                 }
                 solids += usize::from(part.occluder.is_some());
-                let (mesh_handle, mesh_aabb, lod_range) = &hs[part.index];
+                let built_part = &hs[part.index];
+                let mesh_handle = &built_part.handle;
+                let mesh_aabb = &built_part.aabb;
+                let lod_range = &built_part.lod_range;
                 let transform = Transform::from_translation(Vec3::from(placement.position))
                     .with_rotation(viewer::model::placement_rotation(placement.rotation))
                     .with_scale(Vec3::from(placement.scale));
@@ -4817,6 +4904,76 @@ pub fn show_area(
                     continue;
                 }
                 let prop_ramp = room_ramp.clone();
+                // Collapse multi-LOD static parts of the same placement + material
+                // into one entity with `PropLod` instead of 2-3 separate entities.
+                let mut collapsed_lod_levels: Option<[Option<Handle<Mesh>>; 3]> = None;
+                if let Some((0, _)) = built_part.lod
+                    && let Some(sibling_indices) = parts_by_placement.get(&part.placement)
+                {
+                    let mut levels: [Option<Handle<Mesh>>; 3] =
+                        [Some(mesh_handle.clone()), None, None];
+                    for &sib_idx in sibling_indices {
+                        if sib_idx == part_idx || consumed_lod_parts[sib_idx] {
+                            continue;
+                        }
+                        let sib = &parts[sib_idx];
+                        if sib.material != part.material {
+                            continue;
+                        }
+                        if let Some((lvl, _)) = hs[sib.index].lod
+                            && (1..=2).contains(&lvl)
+                            && levels[lvl as usize].is_none()
+                        {
+                            levels[lvl as usize] = Some(hs[sib.index].handle.clone());
+                            consumed_lod_parts[sib_idx] = true;
+                        }
+                    }
+                    if levels[1].is_some() || levels[2].is_some() {
+                        collapsed_lod_levels = Some(levels);
+                    }
+                }
+                let final_lod_range = if collapsed_lod_levels.is_some() {
+                    None
+                } else {
+                    effective_lod_range
+                };
+
+                // Merge non-occluder, single-LOD static props per 80m chunk + material.
+                if part.occluder.is_none()
+                    && collapsed_lod_levels.is_none()
+                    && built_part.lod.is_none()
+                    && diag_sq < LARGE_PROP_DIAG * LARGE_PROP_DIAG
+                {
+                    let lod_bucket = if diag_sq < 1.5 * 1.5 {
+                        0
+                    } else if diag_sq < 3.0 * 3.0 {
+                        1
+                    } else if diag_sq < 6.0 * 6.0 {
+                        2
+                    } else {
+                        3
+                    };
+                    let key = MergeBatchKey {
+                        chunk: prop_chunk_key(&part.bounds, PROP_CHUNK_SIZE),
+                        room: room_lower.clone(),
+                        material: part.material.clone(),
+                        env_blend: placement.env_blend,
+                        no_shadow_caster,
+                        lod_bucket,
+                        attr_mask: built_part.attr_mask,
+                    };
+                    merge_batches.entry(key).or_default().push(MergeCandidate {
+                        cpu: built_part.cpu.clone(),
+                        handle: mesh_handle.clone(),
+                        aabb: *mesh_aabb,
+                        transform,
+                        bounds: part.bounds,
+                        lod_range: final_lod_range,
+                        room_ramp: prop_ramp,
+                    });
+                    continue;
+                }
+
                 if use_prop_chunks && diag_sq < LANDMARK_PROP_DIAG * LANDMARK_PROP_DIAG {
                     let bp = PropBlueprint {
                         mesh: mesh_handle.clone(),
@@ -4824,9 +4981,10 @@ pub fn show_area(
                         transform,
                         bounds: part.bounds,
                         occluder: part.occluder,
-                        material_name: part.material,
+                        material_name: part.material.clone(),
                         no_shadow_caster,
-                        lod_range: effective_lod_range,
+                        lod_range: final_lod_range,
+                        lod_levels: collapsed_lod_levels,
                         room_ramp: prop_ramp,
                         room: room_lower.clone(),
                         env_blend: placement.env_blend,
@@ -4862,13 +5020,16 @@ pub fn show_area(
                     bevy::camera::visibility::RenderLayers::layer(0),
                     viewer::uber::RoomLighting(prop_ramp),
                 ));
+                if let Some(levels) = collapsed_lod_levels {
+                    spawned.insert(PropLod { levels, active: 0 });
+                }
                 if let Some(aabb) = *mesh_aabb {
                     spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                 }
                 if let Some(layer) = placement.env_blend {
                     spawned.insert(viewer::uber::EnvBlendLayer(layer));
                 }
-                if let Some(range) = effective_lod_range {
+                if let Some(range) = final_lod_range {
                     spawned.insert(range);
                 }
                 if no_shadow_caster {
@@ -4876,6 +5037,151 @@ pub fn show_area(
                 }
                 if defer_materials && let Some(name) = &part.material {
                     spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
+                }
+            }
+            for (key, group) in merge_batches {
+                if group.len() >= 2 && group.iter().all(|c| c.cpu.is_some()) {
+                    let parts_ref: Vec<(&Mesh, Mat4)> = group
+                        .iter()
+                        .filter_map(|c| {
+                            c.cpu
+                                .as_deref()
+                                .map(|m| (m, c.transform.to_matrix()))
+                        })
+                        .collect();
+                    let merged_meshes = viewer::model::merge_static_meshes(&parts_ref);
+                    let room_ramp = group[0].room_ramp.clone();
+                    let lod_range = group[0].lod_range.clone();
+                    for merged in merged_meshes {
+                        let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&merged);
+                        let bounds = aabb.map_or(group[0].bounds, |a| {
+                            let min = a.min();
+                            let max = a.max();
+                            Box3::new([min.x, min.y, min.z], [max.x, max.y, max.z])
+                        });
+                        let handle = meshes.add(merged);
+                        if use_prop_chunks {
+                            prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
+                                mesh: handle,
+                                aabb,
+                                transform: Transform::IDENTITY,
+                                bounds,
+                                occluder: None,
+                                material_name: key.material.clone(),
+                                no_shadow_caster: key.no_shadow_caster,
+                                lod_range: lod_range.clone(),
+                                lod_levels: None,
+                                room_ramp: room_ramp.clone(),
+                                room: key.room.clone(),
+                                env_blend: key.env_blend,
+                            });
+                            total_streamed_props += 1;
+                        } else {
+                            let material = if defer_materials {
+                                grey.clone()
+                            } else {
+                                key.material
+                                    .as_deref()
+                                    .and_then(|name| {
+                                        library.named(&install, name, &mut materials, &mut images)
+                                    })
+                                    .unwrap_or_else(|| grey.clone())
+                            };
+                            let mut spawned = commands.spawn((
+                                Mesh3d(handle),
+                                MeshMaterial3d(material),
+                                Transform::IDENTITY,
+                                Visibility::Hidden,
+                                AreaProp {
+                                    bounds,
+                                    occluder: None,
+                                },
+                                PropRoom(key.room.clone()),
+                                bevy::camera::visibility::RenderLayers::layer(0),
+                                viewer::uber::RoomLighting(room_ramp.clone()),
+                            ));
+                            if let Some(aabb) = aabb {
+                                spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                            }
+                            if let Some(layer) = key.env_blend {
+                                spawned.insert(viewer::uber::EnvBlendLayer(layer));
+                            }
+                            if let Some(range) = &lod_range {
+                                spawned.insert(range.clone());
+                            }
+                            if key.no_shadow_caster {
+                                spawned.insert(bevy::light::NotShadowCaster);
+                            }
+                            if defer_materials && let Some(name) = &key.material {
+                                spawned.insert((
+                                    Reveal(name.clone()),
+                                    viewer::uber::PendingReveal,
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    for c in group {
+                        if use_prop_chunks {
+                            prop_chunks.entry(key.chunk).or_default().push(PropBlueprint {
+                                mesh: c.handle,
+                                aabb: c.aabb,
+                                transform: c.transform,
+                                bounds: c.bounds,
+                                occluder: None,
+                                material_name: key.material.clone(),
+                                no_shadow_caster: key.no_shadow_caster,
+                                lod_range: c.lod_range,
+                                lod_levels: None,
+                                room_ramp: c.room_ramp,
+                                room: key.room.clone(),
+                                env_blend: key.env_blend,
+                            });
+                            total_streamed_props += 1;
+                        } else {
+                            let material = if defer_materials {
+                                grey.clone()
+                            } else {
+                                key.material
+                                    .as_deref()
+                                    .and_then(|name| {
+                                        library.named(&install, name, &mut materials, &mut images)
+                                    })
+                                    .unwrap_or_else(|| grey.clone())
+                            };
+                            let mut spawned = commands.spawn((
+                                Mesh3d(c.handle),
+                                MeshMaterial3d(material),
+                                c.transform,
+                                Visibility::Hidden,
+                                AreaProp {
+                                    bounds: c.bounds,
+                                    occluder: None,
+                                },
+                                PropRoom(key.room.clone()),
+                                bevy::camera::visibility::RenderLayers::layer(0),
+                                viewer::uber::RoomLighting(c.room_ramp),
+                            ));
+                            if let Some(aabb) = c.aabb {
+                                spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
+                            }
+                            if let Some(layer) = key.env_blend {
+                                spawned.insert(viewer::uber::EnvBlendLayer(layer));
+                            }
+                            if let Some(range) = c.lod_range {
+                                spawned.insert(range);
+                            }
+                            if key.no_shadow_caster {
+                                spawned.insert(bevy::light::NotShadowCaster);
+                            }
+                            if defer_materials && let Some(name) = &key.material {
+                                spawned.insert((
+                                    Reveal(name.clone()),
+                                    viewer::uber::PendingReveal,
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             if use_prop_chunks && total_streamed_props > 0 {
@@ -6113,6 +6419,12 @@ pub fn stream_prop_tier(
             if let Some(layer) = bp.env_blend {
                 spawned.insert(viewer::uber::EnvBlendLayer(layer));
             }
+            if let Some(levels) = &bp.lod_levels {
+                spawned.insert(PropLod {
+                    levels: levels.clone(),
+                    active: 0,
+                });
+            }
             if let Some(range) = &bp.lod_range {
                 spawned.insert(range.clone());
             }
@@ -6307,6 +6619,7 @@ pub fn occlude(
     )>,
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
+    mut prop_lods: Query<(&AreaProp, &mut PropLod, &mut Mesh3d)>,
     mut cache: Local<PropOcclusionCache>,
 ) {
     let _slow = SlowSystem::new("occlude");
@@ -6416,6 +6729,23 @@ pub fn occlude(
     }
     if !camera_unchanged {
         cache.last_view = Some(view_key);
+        for (prop, mut lod, mut mesh) in &mut prop_lods {
+            let dist_sq = prop.bounds.distance_sq(eye);
+            let wanted = if dist_sq < 30.0 * 30.0 {
+                0
+            } else if dist_sq < 80.0 * 80.0 {
+                1
+            } else {
+                2
+            };
+            let resolved = lod.resolve(wanted);
+            if resolved != lod.active
+                && let Some(handle) = lod.levels[resolved as usize].clone()
+            {
+                lod.active = resolved;
+                mesh.0 = handle;
+            }
+        }
     }
 
     let view = View {
@@ -10138,6 +10468,101 @@ mod m4_tests {
                 )),
             "shadow-casting DirectionalLight must include SHADOW_ONLY_RENDER_LAYER"
         );
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn prop_lod_swaps_mesh_handle_by_camera_distance() {
+        let (tmp, install) = make_temp_install("prop-lod-swap");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: true,
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .add_systems(Update, occlude);
+
+        let (h0, h1, h2) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            (
+                meshes.add(Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                )),
+                meshes.add(Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                )),
+                meshes.add(Mesh::new(
+                    bevy::mesh::PrimitiveTopology::TriangleList,
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
+                )),
+            )
+        };
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                MainCamera,
+                Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ))
+            .id();
+
+        let prop = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -101.0], [1.0, 2.0, -99.0]),
+                    occluder: None,
+                },
+                PropLod {
+                    levels: [Some(h0.clone()), Some(h1.clone()), Some(h2.clone())],
+                    active: 0,
+                },
+                Mesh3d(h0.clone()),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        // At ~99 m -> LOD 2.
+        app.update();
+        assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 2);
+        assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h2.id());
+
+        // Move camera to z = -50 -> ~49 m -> LOD 1.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::new(0.0, 1.5, -50.0);
+        app.update();
+        assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 1);
+        assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h1.id());
+
+        // Move camera to z = -90 -> ~9 m -> LOD 0.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::new(0.0, 1.5, -90.0);
+        app.update();
+        assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 0);
+        assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h0.id());
 
         let _ = std::fs::remove_dir_all(tmp);
     }
