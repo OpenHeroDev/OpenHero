@@ -5056,7 +5056,10 @@ pub fn show_area(
                         .collect();
                     let merged_meshes = viewer::model::merge_static_meshes(&parts_ref);
                     let room_ramp = group[0].room_ramp.clone();
-                    let lod_range = group[0].lod_range.clone();
+                    // Merged batches use Transform::IDENTITY (baked world-space
+                    // vertices), so omit VisibilityRange (which measures distance
+                    // to GlobalTransform::translation (0,0,0)); PropChunks +
+                    // PropBudget already cull them by Box3::distance_sq.
                     for merged in merged_meshes {
                         let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&merged);
                         let bounds = aabb.map_or(group[0].bounds, |a| {
@@ -5074,7 +5077,7 @@ pub fn show_area(
                                 occluder: None,
                                 material_name: key.material.clone(),
                                 no_shadow_caster: key.no_shadow_caster,
-                                lod_range: lod_range.clone(),
+                                lod_range: None,
                                 lod_levels: None,
                                 room_ramp: room_ramp.clone(),
                                 room: key.room.clone(),
@@ -5110,9 +5113,6 @@ pub fn show_area(
                             }
                             if let Some(layer) = key.env_blend {
                                 spawned.insert(viewer::uber::EnvBlendLayer(layer));
-                            }
-                            if let Some(range) = &lod_range {
-                                spawned.insert(range.clone());
                             }
                             if key.no_shadow_caster {
                                 spawned.insert(bevy::light::NotShadowCaster);
@@ -7001,25 +7001,26 @@ pub fn occlude(
             // In 3rd-person the camera can sit in an adjacent room behind the
             // player; union its portal-reachable rooms too so doorway views
             // never lose objects across the threshold.
-            if let Some(cam_idx) =
-                swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye)
+            if vis.is_some()
+                && let Some(cam_idx) =
+                    swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye)
                 && let Some(cam_zone) = al.zones.get(cam_idx)
             {
                 let cam_room = cam_zone.zone.room.to_ascii_lowercase();
-                if cam_room != active
-                    && let Some(cam_vis) = swtor_world::lighting::visible_rooms_with_pvs(
+                if cam_room != active {
+                    if cam_zone.zone.lighting.outdoor {
+                        vis = None;
+                    } else if let Some(cam_vis) = swtor_world::lighting::visible_rooms_with_pvs(
                         &cam_room,
-                        cam_room == "area" && cam_zone.zone.lighting.outdoor,
+                        false,
                         &cache.cached_outdoor_rooms,
                         eye,
                         view_proj,
                         &al.portal_quads,
                         pvs_map,
-                    )
-                {
-                    match &mut vis {
-                        Some(set) => set.extend(cam_vis),
-                        None => vis = Some(cam_vis),
+                    ) && let Some(set) = &mut vis
+                    {
+                        set.extend(cam_vis);
                     }
                 }
             }

@@ -2337,11 +2337,10 @@ pub fn visible_rooms_with_pvs(
         portal_rooms.insert(p.to.as_str());
     }
     let active_is_outdoor = active_is_outdoor_fallback || outdoor_rooms.contains(&active_lower);
-    let active_has_portals = portal_rooms.contains(active_lower.as_str())
-        || (active_is_outdoor_fallback
-            && outdoor_rooms
-                .iter()
-                .any(|r| portal_rooms.contains(r.as_str())));
+    if active_is_outdoor {
+        return None;
+    }
+    let active_has_portals = portal_rooms.contains(active_lower.as_str());
 
     if active_has_portals {
         let mut visible = visible_rooms_through_portals(
@@ -3686,11 +3685,26 @@ mod tests {
         ];
         let pvs = std::collections::HashMap::new();
 
-        // Standing in out_a looking away from portals: out_b (outdoor, even
-        // though it appears in portal_rooms) and int_1 (1-hop) stay visible,
-        // while deep_int behind int_2 stays culled.
+        // Standing in out_a (outdoor): returns None so no exterior rooms or
+        // protruding cliffs/buildings are culled at any viewing angle.
+        assert!(
+            visible_rooms_with_pvs(
+                "out_a",
+                false,
+                &outdoor,
+                eye,
+                backward_proj,
+                &portals,
+                &pvs,
+            )
+            .is_none()
+        );
+
+        // Standing in an indoor room (int_2) looking away from portals:
+        // 1-hop neighbors (out_b, deep_int) stay visible, while unrelated
+        // rooms behind closed walls (int_1) stay culled.
         let vis = visible_rooms_with_pvs(
-            "out_a",
+            "int_2",
             false,
             &outdoor,
             eye,
@@ -3698,11 +3712,11 @@ mod tests {
             &portals,
             &pvs,
         )
-        .expect("PVS should be active");
-        assert!(vis.contains("out_a"));
+        .expect("indoor PVS should be active");
+        assert!(vis.contains("int_2"));
         assert!(vis.contains("out_b"));
-        assert!(vis.contains("int_1"));
-        assert!(!vis.contains("deep_int"));
+        assert!(vis.contains("deep_int"));
+        assert!(!vis.contains("int_1"));
     }
 
     #[test]
