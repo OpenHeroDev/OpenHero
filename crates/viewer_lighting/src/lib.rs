@@ -1985,8 +1985,7 @@ pub fn shadow_near_lamps(
                 .or_else(|| spot.as_ref().map(|s| s.range))
                 .or_else(|| point.as_ref().map(|p| p.range))
                 .unwrap_or(12.0);
-            let was_shadow = spot.as_ref().is_some_and(|s| s.shadow_maps_enabled)
-                || point.as_ref().is_some_and(|p| p.shadow_maps_enabled);
+            let was_shadow = spot.as_ref().is_some_and(|s| s.shadow_maps_enabled);
             let lamp_pos = transform.translation();
             let delta = lamp_pos - eye;
             let d = delta.length();
@@ -2103,50 +2102,6 @@ pub fn shadow_near_lamps(
                 count,
                 reach,
             ));
-
-            // In OMNI-lit interiors (e.g. Sith Academy) where no SpotLights
-            // fill the shadow budget, allow the nearest 1..=2 casts_shadows
-            // OMNI PointLights to cast cube shadows (0 on Low, 1 on Medium,
-            // 2 on High+).
-            let omni_budget: usize = if count >= 4 {
-                2
-            } else if count >= 2 {
-                1
-            } else {
-                0
-            };
-            let omni_remaining = omni_budget.saturating_sub(casters.len());
-            if omni_remaining > 0 {
-                spot_lamps_scratch.clear();
-                for (entity, _, spot, point, _, lamp, src) in &lights {
-                    let is_omni = spot.is_none()
-                        && (point.is_some()
-                            || src.is_some_and(|s| {
-                                s.light_type == viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
-                            }));
-                    if is_omni && lamp.casts_shadows {
-                        spot_lamps_scratch.insert(entity);
-                    }
-                }
-                spot_candidates_scratch.clear();
-                for &(active_score, d, _, was_caster, entity) in candidates.iter() {
-                    if d <= reach && spot_lamps_scratch.contains(&entity) {
-                        spot_candidates_scratch.push(SpotShadowCandidate {
-                            entity,
-                            distance: d,
-                            active_score,
-                            was_caster,
-                            is_spot: true,
-                            casts_shadows: true,
-                        });
-                    }
-                }
-                casters.extend(select_spot_shadow_casters(
-                    spot_candidates_scratch,
-                    omni_remaining,
-                    reach,
-                ));
-            }
         }
 
         let lumens_scale = Lighting::current().lamp_lumens * lamp_light();
@@ -2157,60 +2112,40 @@ pub fn shadow_near_lamps(
                 lamp.fade = target;
             }
             let wanted_shadow = target > 0.01 && lamp.casts_shadows && casters.contains(&entity);
-            let is_omni_src = src.is_some_and(|s| {
-                s.light_type == viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
-            });
             if wanted_shadow {
                 if let Some(mut light) = spot {
                     if !light.shadow_maps_enabled {
                         light.shadow_maps_enabled = true;
                     }
-                } else if let Some(mut light) = point {
-                    if !light.shadow_maps_enabled {
-                        light.shadow_maps_enabled = true;
-                    }
-                } else if let Some(src) = src {
-                    if is_omni_src {
-                        commands.entity(entity).insert(PointLight {
-                            color: Color::srgb(src.color[0], src.color[1], src.color[2]),
-                            intensity: lumens_scale * lamp.strength * lamp.fade,
-                            range: src.range,
-                            radius: 0.15,
-                            shadow_maps_enabled: true,
-                            shadow_depth_bias: src.shadow_depth_bias,
-                            shadow_normal_bias: 0.8,
-                            ..default()
-                        });
-                    } else {
-                        commands.entity(entity).insert(SpotLight {
-                            color: Color::srgb(src.color[0], src.color[1], src.color[2]),
-                            intensity: lumens_scale * lamp.strength * lamp.fade,
-                            range: src.range,
-                            inner_angle: src.inner_angle,
-                            outer_angle: src.outer_angle,
-                            radius: 0.15,
-                            shadow_maps_enabled: true,
-                            shadow_depth_bias: src.shadow_depth_bias,
-                            shadow_normal_bias: 0.8,
-                            ..default()
-                        });
-                    }
+                } else if let Some(src) = src
+                    && src.light_type != viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
+                {
+                    commands.entity(entity).insert(SpotLight {
+                        color: Color::srgb(src.color[0], src.color[1], src.color[2]),
+                        intensity: lumens_scale * lamp.strength * lamp.fade,
+                        range: src.range,
+                        inner_angle: src.inner_angle,
+                        outer_angle: src.outer_angle,
+                        radius: 0.15,
+                        shadow_maps_enabled: true,
+                        shadow_depth_bias: src.shadow_depth_bias,
+                        shadow_normal_bias: 0.8,
+                        ..default()
+                    });
                 }
-            } else {
-                if let Some(mut light) = spot {
-                    if src.is_some() {
-                        commands.entity(entity).remove::<SpotLight>();
-                    } else if light.shadow_maps_enabled {
-                        light.shadow_maps_enabled = false;
-                    }
+            } else if let Some(mut light) = spot {
+                if src.is_some() {
+                    commands.entity(entity).remove::<SpotLight>();
+                } else if light.shadow_maps_enabled {
+                    light.shadow_maps_enabled = false;
                 }
-                if let Some(mut light) = point {
-                    if src.is_some() {
-                        commands.entity(entity).remove::<PointLight>();
-                    } else if light.shadow_maps_enabled {
-                        light.shadow_maps_enabled = false;
-                    }
-                }
+            }
+            // Retail SWTOR disables omnidirectional cube shadows (`CubeShadows=false`),
+            // and 6-face PointLight shadow passes cause severe slowdowns in dense interiors.
+            if let Some(mut light) = point
+                && light.shadow_maps_enabled
+            {
+                light.shadow_maps_enabled = false;
             }
         }
     }
@@ -4041,7 +3976,7 @@ mod tests {
     }
 
     #[test]
-    fn omni_lamps_cast_bounded_shadows_when_no_spot_shadows_active() {
+    fn omni_lamps_keep_expensive_cube_shadows_disabled() {
         if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
             return;
         }
@@ -4059,42 +3994,15 @@ mod tests {
             .world_mut()
             .spawn((
                 GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -3.0)),
-                PointLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let omni_b = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -6.0)),
-                PointLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let omni_c = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -9.0)),
-                PointLight::default(),
+                PointLight {
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
                 Visibility::Inherited,
                 make_test_lamp("room_a", true),
             ))
             .id();
 
-        app.update();
-        assert!(app.world().get::<PointLight>(omni_a).unwrap().shadow_maps_enabled);
-        assert!(app.world().get::<PointLight>(omni_b).unwrap().shadow_maps_enabled);
-        assert!(!app.world().get::<PointLight>(omni_c).unwrap().shadow_maps_enabled);
-
-        // Medium (limit = 2) caps OMNI shadows to 1; Low (limit = 1) disables OMNI shadows.
-        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(2);
-        app.update();
-        assert!(app.world().get::<PointLight>(omni_a).unwrap().shadow_maps_enabled);
-        assert!(!app.world().get::<PointLight>(omni_b).unwrap().shadow_maps_enabled);
-
-        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(1);
         app.update();
         assert!(!app.world().get::<PointLight>(omni_a).unwrap().shadow_maps_enabled);
     }
