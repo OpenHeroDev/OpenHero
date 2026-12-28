@@ -102,7 +102,7 @@ fn mesh_bytes(mesh: &Mesh) -> usize {
     mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
 }
 
-fn image_bytes(image: &Image) -> usize {
+pub(crate) fn image_bytes(image: &Image) -> usize {
     image.data.as_ref().map_or(0, Vec::len)
 }
 
@@ -348,6 +348,7 @@ pub struct MipStreamState {
     pub entries: std::collections::HashMap<AssetId<Image>, MipStreamEntry>,
     pub entity_images: std::collections::HashMap<Entity, AssetId<Image>>,
     pub mat_diffuse_paths: std::collections::HashMap<String, String>,
+    pub pre_sliced_tails: std::collections::HashMap<String, (usize, Image)>,
     pub frame: u64,
 }
 
@@ -396,25 +397,22 @@ impl MipStreamState {
     }
 
     /// Registers a texture whose full-resolution mip chain (`full_image`) is
-    /// already uploaded in `Assets<Image>`, slicing its `<= 128 px` mip tail
-    /// in memory with zero disk I/O so `MipStreamState::step` can demote it
-    /// under VRAM pressure.
-    pub fn register_resident_full(
+    /// already uploaded in `Assets<Image>`, using a worker-sliced `<= 128 px`
+    /// mip tail so the main thread performs zero mip-tail slicing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_resident_with_tail(
         &mut self,
         id: AssetId<Image>,
         path: String,
         linear: bool,
         full_max_side: Option<u32>,
-        full_image: &Image,
+        full_bytes: usize,
+        tail_image: Image,
         tracker: &mut TextureVramTracker,
     ) {
         if self.entries.contains_key(&id) {
             return;
         }
-        let Some(tail_image) = slice_in_memory_mip_tail(full_image, fmt_swtor::dds::BASE_MIP_MAX_SIDE) else {
-            return;
-        };
-        let full_bytes = image_bytes(full_image);
         let base_bytes = image_bytes(&tail_image);
         tracker.record_base(base_bytes);
         tracker.record_promote(base_bytes, full_bytes);
@@ -435,12 +433,44 @@ impl MipStreamState {
         );
     }
 
+    /// Registers a texture whose full-resolution mip chain (`full_image`) is
+    /// already uploaded in `Assets<Image>`, slicing its `<= 128 px` mip tail
+    /// in memory with zero disk I/O so `MipStreamState::step` can demote it
+    /// under VRAM pressure.
+    pub fn register_resident_full(
+        &mut self,
+        id: AssetId<Image>,
+        path: String,
+        linear: bool,
+        full_max_side: Option<u32>,
+        full_image: &Image,
+        tracker: &mut TextureVramTracker,
+    ) {
+        if self.entries.contains_key(&id) {
+            return;
+        }
+        let Some(tail_image) = slice_in_memory_mip_tail(full_image, fmt_swtor::dds::BASE_MIP_MAX_SIDE) else {
+            return;
+        };
+        let full_bytes = image_bytes(full_image);
+        self.register_resident_with_tail(
+            id,
+            path,
+            linear,
+            full_max_side,
+            full_bytes,
+            tail_image,
+            tracker,
+        );
+    }
+
     /// Clears all tracked entries (e.g. on area unload) and resets base/loaded
     /// VRAM counters.
     pub fn clear(&mut self, tracker: &mut TextureVramTracker) {
         self.entries.clear();
         self.entity_images.clear();
         self.mat_diffuse_paths.clear();
+        self.pre_sliced_tails.clear();
         tracker.base_texture_mem = 0;
         tracker.loaded_texture_mem = 0;
     }
@@ -587,7 +617,7 @@ fn mip_level_bytes(format: bevy::render::render_resource::TextureFormat, w: u32,
     }
 }
 
-fn slice_in_memory_mip_tail(image: &Image, tail_max_side: u32) -> Option<Image> {
+pub(crate) fn slice_in_memory_mip_tail(image: &Image, tail_max_side: u32) -> Option<Image> {
     let data = image.data.as_ref()?;
     let desc = &image.texture_descriptor;
     if desc.mip_level_count <= 1 {

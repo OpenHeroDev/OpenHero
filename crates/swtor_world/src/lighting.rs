@@ -1456,7 +1456,9 @@ pub fn refine_room_zones_with_mesh_bounds(
 /// Whether `room` is a global/everywhere room whose lights and objects apply
 /// across the area regardless of portal connectivity.
 pub fn is_global_room(room: &str) -> bool {
-    room.eq_ignore_ascii_case("_everywhere_") || room.eq_ignore_ascii_case("default")
+    room.eq_ignore_ascii_case("_everywhere_")
+        || room.eq_ignore_ascii_case("*everywhere*")
+        || room.eq_ignore_ascii_case("default")
 }
 
 /// Returns whether a lamp in `lamp_room` at `lamp_pos` with radius `lamp_range`
@@ -2316,12 +2318,12 @@ pub fn visible_rooms_through_portals(
 }
 
 /// Returns the set of lowercase room names visible from the active room using
-/// 1-hop `\engine\portal.p` neighbors and `room_visible_pvs`
-/// (`RoomMeta::visible_rooms`), without dropping rooms via frustum clipping.
-/// Returns `None` when the active room is outdoor or when neither portal quads
-/// nor `room_visible_pvs` exist for the area. If any reachable room is in
-/// `outdoor_rooms`, all `outdoor_rooms` are included so exterior cliffs and
-/// buildings never disappear from an indoor doorway or overhang.
+/// arbitrary-depth recursive BFS over `\engine\portal.p` connections and
+/// `room_visible_pvs` (`RoomMeta::visible_rooms`), without dropping rooms via
+/// frustum clipping. Returns `None` when the active room is outdoor or when
+/// neither portal quads nor `room_visible_pvs` exist for the area. If any
+/// reachable room is in `outdoor_rooms`, all `outdoor_rooms` are included so
+/// exterior cliffs and buildings never disappear from an indoor room or alcove.
 pub fn visible_rooms_with_pvs(
     active_room: &str,
     active_is_outdoor_fallback: bool,
@@ -2332,61 +2334,41 @@ pub fn visible_rooms_with_pvs(
     room_visible_pvs: &std::collections::HashMap<String, Vec<String>>,
 ) -> Option<std::collections::HashSet<String>> {
     let active_lower = active_room.to_ascii_lowercase();
-    let mut portal_rooms: std::collections::HashSet<&str> =
-        std::collections::HashSet::with_capacity(portals.len() * 2);
-    for p in portals {
-        portal_rooms.insert(p.from.as_str());
-        portal_rooms.insert(p.to.as_str());
-    }
     let active_is_outdoor = active_is_outdoor_fallback || outdoor_rooms.contains(&active_lower);
     if active_is_outdoor {
         return None;
     }
-    let active_has_portals = portal_rooms.contains(active_lower.as_str());
+    if portals.is_empty() && room_visible_pvs.is_empty() {
+        return None;
+    }
 
-    if active_has_portals {
-        let mut visible = std::collections::HashSet::from([active_lower.clone()]);
-        // Include all 1-hop portal neighbors conservatively without view-frustum
-        // portal clipping so protruding buildings and roofs never pop out.
+    let mut visible = std::collections::HashSet::from([active_lower.clone()]);
+    let mut queue = std::collections::VecDeque::from([active_lower]);
+    while let Some(room) = queue.pop_front() {
         for p in portals {
-            if let Some(other) = p.other_room(&active_lower) {
-                visible.insert(other.to_ascii_lowercase());
+            if let Some(other) = p.other_room(&room) {
+                let other_lower = other.to_ascii_lowercase();
+                if visible.insert(other_lower.clone()) {
+                    queue.push_back(other_lower);
+                }
             }
         }
-        // Include HeroEngine's baked RoomMeta::visible_rooms broad PVS for
-        // the active room.
-        if let Some(pvs) = room_visible_pvs.get(&active_lower) {
+        if let Some(pvs) = room_visible_pvs.get(&room) {
             for r in pvs {
-                visible.insert(r.to_ascii_lowercase());
+                let r_lower = r.to_ascii_lowercase();
+                if visible.insert(r_lower.clone()) {
+                    queue.push_back(r_lower);
+                }
             }
         }
-        if visible.iter().any(|r| outdoor_rooms.contains(r)) {
-            for r in outdoor_rooms {
-                visible.insert(r.clone());
-            }
-        }
-        return Some(visible);
     }
 
-    if let Some(pvs) = room_visible_pvs.get(&active_lower) {
-        let mut visible = std::collections::HashSet::with_capacity(pvs.len() + 1);
-        visible.insert(active_lower);
-        for r in pvs {
-            visible.insert(r.to_ascii_lowercase());
+    if visible.iter().any(|r| outdoor_rooms.contains(r)) {
+        for r in outdoor_rooms {
+            visible.insert(r.clone());
         }
-        if visible.iter().any(|r| outdoor_rooms.contains(r)) {
-            for r in outdoor_rooms {
-                visible.insert(r.clone());
-            }
-        }
-        return Some(visible);
     }
-
-    if !portals.is_empty() || !room_visible_pvs.is_empty() {
-        return Some(std::collections::HashSet::from([active_lower]));
-    }
-
-    None
+    Some(visible)
 }
 
 /// Every room in `area_id` that carries a matched lighting profile and placed
@@ -3747,6 +3729,32 @@ mod tests {
         assert!(alcove_vis.contains("valley_gate"));
         assert!(alcove_vis.contains("sith_academy_ext"));
         assert!(alcove_vis.contains("distant_cliff"));
+    }
+
+    #[test]
+    fn visible_rooms_with_pvs_reaches_outdoor_across_multi_hop_portals_and_matches_everywhere() {
+        assert!(is_global_room("*everywhere*"));
+        assert!(is_global_room("*EVERYWHERE*"));
+        assert!(is_global_room("_everywhere_"));
+        assert!(is_global_room("default"));
+
+        let eye = [0.0, 1.0, 0.0];
+        let proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
+        let outdoor = std::collections::HashSet::from([
+            "valley_gate".to_string(),
+            "korriban_valley".to_string(),
+        ]);
+        let portals = vec![
+            make_vertical_portal("inner_alcove", "vestibule", [0.0, 1.0, -2.0], 2.0, 2.0),
+            make_vertical_portal("vestibule", "valley_gate", [0.0, 1.0, -6.0], 2.0, 2.0),
+        ];
+        let pvs = std::collections::HashMap::new();
+        let vis = visible_rooms_with_pvs("inner_alcove", false, &outdoor, eye, proj, &portals, &pvs)
+            .expect("multi-hop PVS should be active");
+        assert!(vis.contains("inner_alcove"));
+        assert!(vis.contains("vestibule"));
+        assert!(vis.contains("valley_gate"));
+        assert!(vis.contains("korriban_valley"));
     }
 
     #[test]

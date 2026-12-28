@@ -423,6 +423,7 @@ pub fn hide_faded(
     mut commands: Commands,
     camera: Query<&Transform, With<viewer::MainCamera>>,
     game: Option<Res<crate::Game>>,
+    dir_lights: Query<&DirectionalLight, Without<viewer::vegetation::VegetationMesh>>,
     mut chunks: Query<
         (
             Entity,
@@ -435,9 +436,12 @@ pub fn hide_faded(
     >,
 ) {
     let Ok(cam) = camera.single() else { return };
-    let cast_shadows = game
-        .as_ref()
-        .is_some_and(|g| grass_shadows_enabled(&g.menu.gameplay.graphics));
+    let dir_shadows_active =
+        dir_lights.is_empty() || dir_lights.iter().any(|l| l.shadow_maps_enabled);
+    let cast_shadows = dir_shadows_active
+        && game
+            .as_ref()
+            .is_some_and(|g| grass_shadows_enabled(&g.menu.gameplay.graphics));
     for (entity, aabb, fade, mut visibility, has_no_shadow) in &mut chunks {
         let gap = (Vec3::from(aabb.center) - cam.translation).abs() - Vec3::from(aabb.half_extents);
         let dist = gap.max(Vec3::ZERO).length();
@@ -845,6 +849,45 @@ mod tests {
             assert!(
                 app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
                 "grass should not cast shadows when shadows are disabled"
+            );
+        }
+    }
+
+    #[test]
+    fn grass_shadows_suppressed_when_dir_lights_disabled_indoors() {
+        let (field, key) = test_field();
+        let mut app = test_app(field, 18.0);
+        app.add_systems(Update, hide_faded.after(stream));
+        let sun = app
+            .world_mut()
+            .spawn(DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            })
+            .id();
+        step_until_idle(&mut app);
+
+        let ents = app
+            .world()
+            .resource::<GrassField>()
+            .loaded
+            .get(&key)
+            .expect("chunk loaded")
+            .clone();
+        for &e in &ents {
+            assert!(app.world().get::<bevy::light::NotShadowCaster>(e).is_none());
+        }
+
+        // Entering a sealed interior disables directional sun shadows.
+        app.world_mut()
+            .get_mut::<DirectionalLight>(sun)
+            .unwrap()
+            .shadow_maps_enabled = false;
+        app.update();
+        for &e in &ents {
+            assert!(
+                app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
+                "grass should not cast shadows when directional sun shadows are disabled indoors"
             );
         }
     }

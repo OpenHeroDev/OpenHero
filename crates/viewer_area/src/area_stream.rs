@@ -6327,11 +6327,49 @@ pub fn sync_materials() -> bool {
 /// [`drain_pending_prop_materials`] only when non-empty so steady-state
 /// `Stage::World` frames never acquire `ResMut<Assets<StandardMaterial>>`,
 /// `ResMut<Assets<Image>>`, or `ResMut<Game>`.
+pub struct DecodedPropWithTail {
+    pub made: viewer::materials::DecodedPropMaterial,
+    pub tails: Vec<(String, usize, Image)>,
+}
+
+fn spawn_prop_material_decode(
+    install: std::sync::Arc<tor_vfs::Install>,
+    wanted: String,
+) -> bevy::tasks::Task<DecodedPropWithTail> {
+    bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+        let made = viewer::materials::decode_named_maps_with_images(&install, &wanted);
+        let mut tails = Vec::new();
+        for resolved in made.library.resolved_materials() {
+            let Some(diff_path) = resolved.diffuse_path.as_ref() else {
+                continue;
+            };
+            let diff_ptr = resolved
+                .diffuse
+                .as_ref()
+                .map(|d| std::sync::Arc::as_ptr(d) as usize);
+            for ((ptr, _linear), img) in &made.images {
+                if diff_ptr == Some(*ptr)
+                    && let Some(tail) = crate::uploads::slice_in_memory_mip_tail(
+                        img,
+                        fmt_swtor::dds::BASE_MIP_MAX_SIDE,
+                    )
+                {
+                    let full_bytes = crate::uploads::image_bytes(img);
+                    tails.push((diff_path.clone(), full_bytes, tail));
+                    break;
+                }
+            }
+        }
+        DecodedPropWithTail { made, tails }
+    })
+}
+
 #[derive(Resource, Default)]
 pub struct PendingPropMaterials {
     pub chunk_materials: Vec<(Entity, String)>,
     pub reveals: Vec<(Entity, String)>,
     pub logs: Vec<(&'static str, String)>,
+    pub mat_decode_tasks: std::collections::HashMap<String, bevy::tasks::Task<DecodedPropWithTail>>,
 }
 
 /// Run condition for [`drain_pending_prop_materials`].
@@ -6342,7 +6380,10 @@ pub fn has_pending_prop_materials(
     vram_tracker: Option<Res<crate::uploads::TextureVramTracker>>,
 ) -> bool {
     let has_queued = pending.as_deref().is_some_and(|p| {
-        !p.chunk_materials.is_empty() || !p.reveals.is_empty() || !p.logs.is_empty()
+        !p.chunk_materials.is_empty()
+            || !p.reveals.is_empty()
+            || !p.logs.is_empty()
+            || !p.mat_decode_tasks.is_empty()
     });
     let has_tasks = area.as_deref().is_some_and(|a| !a.decoding.is_empty());
     let has_mip_work = mip_stream
@@ -6514,10 +6555,11 @@ fn prewarm_cone_materials(
     eye: Vec2,
     forward_xz: Vec2,
     area: &mut AreaMaterials,
+    pending: &mut PendingPropMaterials,
 ) {
     const MAX_CONCURRENT_DECODES: usize = 32;
     const MAX_NEW_PER_CALL: usize = 16;
-    if area.decoding.len() >= MAX_CONCURRENT_DECODES {
+    if area.decoding.len() + pending.mat_decode_tasks.len() >= MAX_CONCURRENT_DECODES {
         return;
     }
     let mut scored_chunks: Vec<(f32, bool, (i32, i32))> = Vec::new();
@@ -6540,25 +6582,81 @@ fn prewarm_cone_materials(
             continue;
         };
         for bp in blueprints {
-            if area.decoding.len() >= MAX_CONCURRENT_DECODES || spawned >= MAX_NEW_PER_CALL {
+            if area.decoding.len() + pending.mat_decode_tasks.len() >= MAX_CONCURRENT_DECODES
+                || spawned >= MAX_NEW_PER_CALL
+            {
                 return;
             }
             let Some(name) = bp.material_name.as_ref() else {
                 continue;
             };
-            if area.decoded.contains(name) || area.decoding.contains_key(name) {
+            if area.decoded.contains(name)
+                || area.decoding.contains_key(name)
+                || pending.mat_decode_tasks.contains_key(name)
+            {
                 continue;
             }
-            let install = area.install.clone();
             let wanted = name.clone();
-            area.decoding.insert(
+            pending.mat_decode_tasks.insert(
                 wanted.clone(),
-                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                    viewer::materials::decode_named_maps_with_images(&install, &wanted)
-                }),
+                spawn_prop_material_decode(area.install.clone(), wanted),
             );
             spawned += 1;
         }
+    }
+}
+
+fn prewarm_small_area_cone(
+    small_props: &Query<(&AreaProp, &Reveal)>,
+    eye: Vec2,
+    forward_xz: Vec2,
+    draw_distance: f32,
+    area: &mut AreaMaterials,
+    pending: &mut PendingPropMaterials,
+) {
+    const MAX_CONCURRENT_DECODES: usize = 32;
+    const MAX_NEW_PER_CALL: usize = 16;
+    if area.decoding.len() + pending.mat_decode_tasks.len() >= MAX_CONCURRENT_DECODES {
+        return;
+    }
+    let max_dist = if draw_distance > 0.0 {
+        draw_distance
+    } else {
+        200.0
+    };
+    let mut scored: Vec<(f32, &str)> = Vec::new();
+    for (prop, Reveal(name)) in small_props.iter() {
+        if area.decoded.contains(name)
+            || area.decoding.contains_key(name)
+            || pending.mat_decode_tasks.contains_key(name)
+        {
+            continue;
+        }
+        let center = Vec2::new(
+            0.5 * (prop.bounds.min[0] + prop.bounds.max[0]),
+            0.5 * (prop.bounds.min[2] + prop.bounds.max[2]),
+        );
+        if let Some(score) = cone_preload_score(eye, forward_xz, center, max_dist) {
+            scored.push((score, name.as_str()));
+        }
+    }
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spawned = 0usize;
+    for (_, name) in scored {
+        if area.decoding.len() + pending.mat_decode_tasks.len() >= MAX_CONCURRENT_DECODES
+            || spawned >= MAX_NEW_PER_CALL
+        {
+            break;
+        }
+        if pending.mat_decode_tasks.contains_key(name) {
+            continue;
+        }
+        let wanted = name.to_string();
+        pending.mat_decode_tasks.insert(
+            wanted.clone(),
+            spawn_prop_material_decode(area.install.clone(), wanted),
+        );
+        spawned += 1;
     }
 }
 
@@ -6566,76 +6664,92 @@ pub fn stream_prop_chunks(
     mut commands: Commands,
     camera: Query<&Transform, With<MainCamera>>,
     mut chunks: Option<ResMut<PropChunks>>,
+    small_props: Query<(&AreaProp, &Reveal)>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
     mut area: Option<ResMut<AreaMaterials>>,
     mut last_draw_setting: Local<Option<f32>>,
     mut last_fwd: Local<Option<Vec2>>,
 ) {
     let _slow = SlowSystem::new("stream_prop_chunks");
-    let (Ok(cam), Some(chunks)) = (camera.single(), chunks.as_deref_mut()) else {
+    let Ok(cam) = camera.single() else {
         return;
     };
     let eye = Vec2::new(cam.translation.x, cam.translation.z);
     let fwd_3d = cam.forward().as_vec3();
     let forward_xz = Vec2::new(fwd_3d.x, fwd_3d.z).normalize_or_zero();
-    // The View Distance option changes the load radii live. The unload
-    // radii keep their margins (60 m and 100 m) past them.
     let draw_distance = viewer::draw_distance();
-    let (regular, large) = prop_load_radii(draw_distance);
-    if last_draw_setting
-        .replace(draw_distance)
-        .is_some_and(|prev| prev != draw_distance)
-        && ((regular - chunks.regular.load_radius).abs() > 0.5
-            || (large - chunks.large.load_radius).abs() > 0.5)
-    {
-        chunks.regular.load_radius = regular;
-        chunks.regular.unload_radius = regular + 60.0;
-        chunks.large.load_radius = large;
-        chunks.large.unload_radius = large + 100.0;
-        chunks.last_eye = None;
-    }
-    let initial = chunks.last_eye.is_none();
-    let moved = initial
-        || chunks
-            .last_eye
-            .is_some_and(|prev| prev.distance_squared(eye) >= 64.0);
     let turned = last_fwd.is_none_or(|prev| prev.dot(forward_xz) < 0.96);
-    if !moved && !turned {
-        return;
-    }
-    if moved {
-        chunks.last_eye = Some(eye);
-        let grey = chunks.grey.clone();
-        let defer_materials = chunks.defer_materials;
-        let more_regular = stream_prop_tier(
-            &mut chunks.regular,
-            eye,
-            initial,
-            &grey,
-            defer_materials,
-            &mut commands,
-            pending.as_deref_mut(),
-        );
-        let more_large = stream_prop_tier(
-            &mut chunks.large,
-            eye,
-            initial,
-            &grey,
-            defer_materials,
-            &mut commands,
-            pending.as_deref_mut(),
-        );
-        if more_regular || more_large {
+
+    if let Some(chunks) = chunks.as_deref_mut() {
+        // The View Distance option changes the load radii live. The unload
+        // radii keep their margins (60 m and 100 m) past them.
+        let (regular, large) = prop_load_radii(draw_distance);
+        if last_draw_setting
+            .replace(draw_distance)
+            .is_some_and(|prev| prev != draw_distance)
+            && ((regular - chunks.regular.load_radius).abs() > 0.5
+                || (large - chunks.large.load_radius).abs() > 0.5)
+        {
+            chunks.regular.load_radius = regular;
+            chunks.regular.unload_radius = regular + 60.0;
+            chunks.large.load_radius = large;
+            chunks.large.unload_radius = large + 100.0;
             chunks.last_eye = None;
         }
-    }
-    if (moved || turned)
-        && let Some(area) = area.as_deref_mut()
-        && area.enabled
+        let initial = chunks.last_eye.is_none();
+        let moved = initial
+            || chunks
+                .last_eye
+                .is_some_and(|prev| prev.distance_squared(eye) >= 64.0);
+        if !moved && !turned {
+            return;
+        }
+        if moved {
+            chunks.last_eye = Some(eye);
+            let grey = chunks.grey.clone();
+            let defer_materials = chunks.defer_materials;
+            let more_regular = stream_prop_tier(
+                &mut chunks.regular,
+                eye,
+                initial,
+                &grey,
+                defer_materials,
+                &mut commands,
+                pending.as_deref_mut(),
+            );
+            let more_large = stream_prop_tier(
+                &mut chunks.large,
+                eye,
+                initial,
+                &grey,
+                defer_materials,
+                &mut commands,
+                pending.as_deref_mut(),
+            );
+            if more_regular || more_large {
+                chunks.last_eye = None;
+            }
+        }
+        if (moved || turned)
+            && let (Some(area), Some(pending)) = (area.as_deref_mut(), pending.as_deref_mut())
+            && !sync_materials()
+        {
+            *last_fwd = Some(forward_xz);
+            prewarm_cone_materials(
+                &chunks.regular,
+                &chunks.large,
+                eye,
+                forward_xz,
+                area,
+                pending,
+            );
+        }
+    } else if turned
+        && let (Some(area), Some(pending)) = (area.as_deref_mut(), pending.as_deref_mut())
         && !sync_materials()
     {
         *last_fwd = Some(forward_xz);
-        prewarm_cone_materials(&chunks.regular, &chunks.large, eye, forward_xz, area);
+        prewarm_small_area_cone(&small_props, eye, forward_xz, draw_distance, area, pending);
     }
 }
 
@@ -6740,7 +6854,7 @@ pub fn occlude(
     )>,
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
-    mut prop_lods: Query<(&AreaProp, &mut PropLod, &mut Mesh3d)>,
+    mut prop_lods: Query<(&GlobalTransform, &mut PropLod, &mut Mesh3d)>,
     mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
     mut cache: Local<PropOcclusionCache>,
 ) {
@@ -6788,9 +6902,6 @@ pub fn occlude(
         }
     }
     let active_zone = transition.as_deref().and_then(|t| t.active_zone);
-    let active_room_lower = active_zone
-        .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
-        .map(|z| z.zone.room.to_ascii_lowercase());
 
     // The options' prop detail, unless `OPENHERO_PROP_BUDGET` sets it. A
     // change chooses the props again at once.
@@ -6846,13 +6957,18 @@ pub fn occlude(
                     .abs()
                     > 0.9999
         });
-    if camera_unchanged && !cache.had_pending_reveals && area.decoding.is_empty() {
+    let has_decode_tasks = !area.decoding.is_empty()
+        || pending
+            .as_deref()
+            .is_some_and(|p| !p.mat_decode_tasks.is_empty());
+    if camera_unchanged && !cache.had_pending_reveals && !has_decode_tasks {
         return;
     }
     if !camera_unchanged {
         cache.last_view = Some(view_key);
-        for (prop, mut lod, mut mesh) in &mut prop_lods {
-            let dist_sq = prop.bounds.distance_sq(eye);
+        let eye_vec = Vec3::from_array(eye);
+        for (tf, mut lod, mut mesh) in &mut prop_lods {
+            let dist_sq = tf.translation().distance_squared(eye_vec);
             let wanted = if dist_sq < 30.0 * 30.0 {
                 0
             } else if dist_sq < 80.0 * 80.0 {
@@ -6957,7 +7073,26 @@ pub fn occlude(
                 };
                 cache.vis_states.push(init_state);
             }
-            let started = std::time::Instant::now();
+            if area.enabled {
+                let started = std::time::Instant::now();
+                swtor_world::occlusion::supports_into(
+                    &cache.bounds,
+                    &mut cache.support_graph,
+                    &mut cache.support_scratch,
+                );
+                #[cfg(test)]
+                record_support_rebuild_for_test();
+                if viewer_bodies::hitch_log() {
+                    eprintln!(
+                        "occlude: support links for {} props in {:.1} ms",
+                        cache.bounds.len(),
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+            } else {
+                cache.support_graph.clear();
+            }
+        } else if area.enabled && cache.support_graph.len() != cache.bounds.len() {
             swtor_world::occlusion::supports_into(
                 &cache.bounds,
                 &mut cache.support_graph,
@@ -6965,65 +7100,74 @@ pub fn occlude(
             );
             #[cfg(test)]
             record_support_rebuild_for_test();
-            if viewer_bodies::hitch_log() {
-                eprintln!(
-                    "occlude: support links for {} props in {:.1} ms",
-                    cache.bounds.len(),
-                    started.elapsed().as_secs_f64() * 1000.0
-                );
-            }
         }
-        let visible_rooms_set = if let (Some(al), Some(active)) =
-            (area_lighting.as_deref(), active_room_lower.as_deref())
-        {
-            let active_is_outdoor_fallback = active == "area"
-                && active_zone
-                    .and_then(|idx| al.zones.get(idx))
-                    .is_some_and(|z| z.zone.lighting.outdoor);
-            let view_proj =
-                (projection.get_clip_from_view() * transform.to_matrix().inverse()).to_cols_array_2d();
-            static EMPTY_PVS: std::sync::OnceLock<std::collections::HashMap<String, Vec<String>>> =
-                std::sync::OnceLock::new();
-            let pvs_map = room_pvs
-                .as_deref()
-                .map(|p| &p.visible_rooms)
-                .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
-            let mut vis = swtor_world::lighting::visible_rooms_with_pvs(
-                active,
-                active_is_outdoor_fallback,
-                &cache.cached_outdoor_rooms,
-                eye,
-                view_proj,
-                &al.portal_quads,
-                pvs_map,
-            );
-            // In 3rd-person the camera can sit in an adjacent room behind the
-            // player; union its portal-reachable rooms too so doorway views
-            // never lose objects across the threshold.
-            if vis.is_some()
-                && let Some(cam_idx) =
-                    swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye)
-                && let Some(cam_zone) = al.zones.get(cam_idx)
+        // Prefer `cam_zone` (`camPos`, matching `swtor.exe`) with sticky fallback
+        // to `active_zone`. If either the camera or active zone is outdoor, keep
+        // all rooms visible.
+        let visible_rooms_set = if let Some(al) = area_lighting.as_deref() {
+            let cam_zone =
+                swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye);
+            let primary_idx = cam_zone.or(active_zone);
+            let secondary_idx = match (cam_zone, active_zone) {
+                (Some(c), Some(a)) if c != a => Some(a),
+                _ => None,
+            };
+            if let Some(p_idx) = primary_idx
+                && let Some(p_zone) = al.zones.get(p_idx)
             {
-                let cam_room = cam_zone.zone.room.to_ascii_lowercase();
-                if cam_room != active {
-                    if cam_zone.zone.lighting.outdoor {
-                        vis = None;
-                    } else if let Some(cam_vis) = swtor_world::lighting::visible_rooms_with_pvs(
-                        &cam_room,
+                let p_room = p_zone.zone.room.to_ascii_lowercase();
+                let p_outdoor = p_zone.zone.lighting.outdoor
+                    || cache.cached_outdoor_rooms.contains(&p_room);
+                let s_outdoor = secondary_idx
+                    .and_then(|idx| al.zones.get(idx))
+                    .is_some_and(|z| {
+                        let r = z.zone.room.to_ascii_lowercase();
+                        z.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&r)
+                    });
+                if p_outdoor || s_outdoor {
+                    None
+                } else {
+                    let view_proj =
+                        (projection.get_clip_from_view() * transform.to_matrix().inverse())
+                            .to_cols_array_2d();
+                    static EMPTY_PVS: std::sync::OnceLock<
+                        std::collections::HashMap<String, Vec<String>>,
+                    > = std::sync::OnceLock::new();
+                    let pvs_map = room_pvs
+                        .as_deref()
+                        .map(|p| &p.visible_rooms)
+                        .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
+                    let mut vis = swtor_world::lighting::visible_rooms_with_pvs(
+                        &p_room,
                         false,
                         &cache.cached_outdoor_rooms,
                         eye,
                         view_proj,
                         &al.portal_quads,
                         pvs_map,
-                    ) && let Some(set) = &mut vis
+                    );
+                    if let Some(s_idx) = secondary_idx
+                        && let Some(s_zone) = al.zones.get(s_idx)
                     {
-                        set.extend(cam_vis);
+                        let s_room = s_zone.zone.room.to_ascii_lowercase();
+                        if let Some(s_vis) = swtor_world::lighting::visible_rooms_with_pvs(
+                            &s_room,
+                            false,
+                            &cache.cached_outdoor_rooms,
+                            eye,
+                            view_proj,
+                            &al.portal_quads,
+                            pvs_map,
+                        ) && let Some(set) = &mut vis
+                        {
+                            set.extend(s_vis);
+                        }
                     }
+                    vis
                 }
+            } else {
+                None
             }
-            vis
         } else {
             None
         };
@@ -7223,13 +7367,17 @@ pub fn occlude(
         // and the prop stays as it is until then (`OPENHERO_SYNC_MATERIALS=1`
         // decodes in `drain_pending_prop_materials`).
         if !decoded_names.contains(&name) && !sync {
-            if !decoding_tasks.contains_key(&name) && decoding_tasks.len() < 24 {
-                let (install, wanted) = (install.clone(), name.clone());
-                decoding_tasks.insert(
+            let already_in_flight = decoding_tasks.contains_key(&name)
+                || pending
+                    .as_deref()
+                    .is_some_and(|p| p.mat_decode_tasks.contains_key(&name));
+            if !already_in_flight
+                && let Some(pending_res) = pending.as_deref_mut()
+                && decoding_tasks.len() + pending_res.mat_decode_tasks.len() < 24
+            {
+                pending_res.mat_decode_tasks.insert(
                     name.clone(),
-                    bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                        viewer::materials::decode_named_maps_with_images(&install, &wanted)
-                    }),
+                    spawn_prop_material_decode(install.clone(), name),
                 );
             }
             cache.had_pending_reveals = true;
@@ -7358,6 +7506,18 @@ fn register_prop_mip_stream(
     let Some(dds_path) = ms.mat_diffuse_paths.get(mat_name).cloned() else {
         return false;
     };
+    if let Some((full_bytes, tail_image)) = ms.pre_sliced_tails.remove(&dds_path) {
+        ms.register_resident_with_tail(
+            base_tex.id(),
+            dds_path,
+            false,
+            Some(fmt_swtor::dds::MAX_SIDE),
+            full_bytes,
+            tail_image,
+            tracker,
+        );
+        return true;
+    }
     let Some(img) = images.get(base_tex) else {
         return false;
     };
@@ -7465,6 +7625,43 @@ pub fn drain_pending_prop_materials(
             decoded = true;
             for name in finished_names {
                 decoding_tasks.remove(&name);
+                decoded_names.insert(name);
+            }
+        }
+
+        // Poll worker-sliced material decode tasks within `FRAME_DECODE_BUDGET`.
+        let mut finished_sliced: Vec<String> = Vec::new();
+        for (name, task) in pending.mat_decode_tasks.iter_mut() {
+            if decoding >= FRAME_DECODE_BUDGET {
+                break;
+            }
+            let step_started = std::time::Instant::now();
+            if let Some(DecodedPropWithTail { made, tails }) =
+                bevy::tasks::block_on(bevy::tasks::poll_once(task))
+            {
+                if let Some(ms) = mip_stream.as_deref_mut() {
+                    for resolved in made.library.resolved_materials() {
+                        if let Some(diff_path) = resolved.diffuse_path.as_ref() {
+                            ms.mat_diffuse_paths
+                                .insert(name.clone(), diff_path.clone());
+                            break;
+                        }
+                    }
+                    for (diff_path, full_bytes, tail_img) in tails {
+                        ms.pre_sliced_tails.insert(diff_path, (full_bytes, tail_img));
+                    }
+                }
+                let before = library.textures_read();
+                library.absorb_with_images(vec![made.library], made.images);
+                decoded_maps += library.textures_read() - before;
+                finished_sliced.push(name.clone());
+                decoding += step_started.elapsed();
+            }
+        }
+        if !finished_sliced.is_empty() {
+            decoded = true;
+            for name in finished_sliced {
+                pending.mat_decode_tasks.remove(&name);
                 decoded_names.insert(name);
             }
         }
@@ -10845,6 +11042,120 @@ mod m4_tests {
     }
 
     #[test]
+    fn occlude_hides_culled_props_without_shadow_layer_when_dir_shadows_disabled() {
+        let (tmp, install) = make_temp_install("occlude-no-dir-shadows");
+        let empty_profile = swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let make_zone = |room: &str, min_x: f32, max_x: f32| viewer_lighting::LoadedZone {
+            zone: swtor_world::lighting::RoomZone {
+                room: room.to_string(),
+                min: [min_x, -5.0, -5.0],
+                max: [max_x, 5.0, 5.0],
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+            },
+            room: viewer_lighting::RoomLight {
+                ambient: Color::WHITE,
+                brightness: 1.0,
+                lights: Vec::new(),
+            },
+            ramp: None,
+            ramp_shadow: None,
+            lamps: Vec::new(),
+            environment: None,
+            color_cube: None,
+            cloud_texture: None,
+            cloud_mask_texture: None,
+        };
+        let mut pvs = std::collections::HashMap::new();
+        pvs.insert("room_a".to_string(), vec![]);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 200.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .insert_resource(RoomPvs { visible_rooms: pvs })
+            .insert_resource(viewer_lighting::AreaLighting {
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+                lamps: vec![],
+                fx_lights: vec![],
+                ramp: None,
+                ramp_shadow: None,
+                environment: None,
+                color_cube: None,
+                identity_lut: Handle::default(),
+                cloud_texture: None,
+                cloud_mask_texture: None,
+                zones: vec![make_zone("room_a", -5.0, 5.0), make_zone("room_b", 20.0, 30.0)],
+                portals: Default::default(),
+                portal_quads: vec![],
+                sky_anchors: Default::default(),
+            })
+            .insert_resource(viewer_lighting::RoomTransition {
+                active_zone: Some(0),
+                active_sky: None,
+                lut_blend: 1.0,
+                active_rim: 0.0,
+            })
+            .add_systems(Update, occlude);
+
+        // DirectionalLight has shadow_maps_enabled = false (sealed interior).
+        app.world_mut().spawn(DirectionalLight {
+            shadow_maps_enabled: false,
+            ..default()
+        });
+        app.world_mut().spawn((
+            MainCamera,
+            Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        let culled_prop = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([22.0, 0.0, -2.0], [26.0, 4.0, 2.0]),
+                    occluder: None,
+                },
+                PropRoom("room_b".to_string()),
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        app.update();
+
+        assert_eq!(
+            *app.world().get::<Visibility>(culled_prop).unwrap(),
+            Visibility::Hidden,
+            "culled prop in sealed interior with dir shadows off must be Hidden"
+        );
+        assert_eq!(
+            *app.world()
+                .get::<bevy::camera::visibility::RenderLayers>(culled_prop)
+                .unwrap(),
+            bevy::camera::visibility::RenderLayers::layer(0),
+            "culled prop must NOT move to SHADOW_ONLY_RENDER_LAYER when dir shadows are disabled"
+        );
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
     fn prop_lod_swaps_mesh_handle_by_camera_distance() {
         let (tmp, install) = make_temp_install("prop-lod-swap");
         let mut app = App::new();
@@ -10904,6 +11215,8 @@ mod m4_tests {
                     bounds: Box3::new([-1.0, 0.0, -101.0], [1.0, 2.0, -99.0]),
                     occluder: None,
                 },
+                Transform::from_xyz(0.0, 1.0, -100.0),
+                GlobalTransform::from_xyz(0.0, 1.0, -100.0),
                 PropLod {
                     levels: [Some(h0.clone()), Some(h1.clone()), Some(h2.clone())],
                     active: 0,
