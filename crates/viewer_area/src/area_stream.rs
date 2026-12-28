@@ -2085,10 +2085,17 @@ pub fn build_terrain_tiles(
     let build = |i: usize| -> Option<BuiltTile> {
         let t = &tiles[i];
         let (low, high) = t.bounds()?;
-        let fine = t.to_draw_mesh(0);
         let own: Option<Vec<_>> = (1..=OWN_LEVELS_FROM_M.len())
             .map(|level| t.own_level_mesh(level))
             .collect();
+        // The game's nearest two levels have no border walls. They meet
+        // closely enough, and a wall beside a cliff would hang down into the
+        // rooms below it. Only the even grids need walls at every level.
+        let fine = if own.is_some() {
+            t.to_mesh_lod(0)
+        } else {
+            t.to_draw_mesh(0)
+        };
         let reduced: Vec<(f32, swtor_world::terrain::TerrainMesh)> = match own {
             Some(own) => OWN_LEVELS_FROM_M.into_iter().zip(own).collect(),
             // Even grids of 4 m and 8 m cells, or a tile without a
