@@ -1515,17 +1515,11 @@ pub fn has_outdoor_sun(lighting: &swtor_world::lighting::Lighting) -> bool {
 /// Maximum portal-hop distance from an outdoor sunlit room at which an indoor
 /// room (such as a cave mouth or entryway) keeps directional sun shadows and
 /// outdoor skyscene visibility active. Deeper interiors disable sun cascades.
-pub const MAX_OUTDOOR_SHADOW_HOPS: usize = 1;
+pub const MAX_OUTDOOR_SHADOW_HOPS: usize = 2;
 
-/// Maximum number of local lights packed into the GPU light buffer per frame
-/// so dense multi-lamp interiors do not saturate `16x16` XZ grid cells.
-pub const MAX_ACTIVE_INTERIOR_LIGHTS: usize = 128;
-
-/// Marker for the single downward-aimed 1-face `SpotLight` shadow proxy
-/// attached to the nearest shadow-casting `OMNI` lamp when no `SpotLight`
-/// shadow caster is active.
-#[derive(Component)]
-pub struct SwtorOmniShadowProxy;
+/// Maximum number of local lights packed into the GPU light buffer per frame,
+/// matching the `1024 x 18` buffer in `viewer::swtor_lights`.
+pub const MAX_ACTIVE_INTERIOR_LIGHTS: usize = viewer::swtor_lights::MAX_LOCAL_LIGHTS;
 
 /// Returns whether a room has outdoor sun, or connects within
 /// [`MAX_OUTDOOR_SHADOW_HOPS`] portals to a room with outdoor sun.
@@ -1841,14 +1835,6 @@ pub fn shadow_near_lamps(
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
     dir_lights: Query<&DirectionalLight>,
-    mut omni_proxies: Query<
-        (Entity, &ChildOf, &mut SpotLight),
-        (
-            With<SwtorOmniShadowProxy>,
-            Without<RoomLamp>,
-            Without<FxAreaLamp>,
-        ),
-    >,
     mut state: Local<LampShadowState>,
 ) {
     let LampShadowState {
@@ -2127,74 +2113,6 @@ pub fn shadow_near_lamps(
                 spot_budget,
                 reach,
             ));
-        }
-
-        // When no SpotLight shadow caster is active in an interior, attach a
-        // single downward-aimed 1-face SpotLight shadow proxy to the nearest
-        // shadow-casting OMNI lamp instead of enabling 6-face PointLight shadows.
-        let mut omni_proxy_target: Option<(Entity, [f32; 3], f32, f32)> = None;
-        if spot_budget > 0 && reach > 0.0 && casters.is_empty() {
-            let mut best_d = f32::MAX;
-            for &(_, d, dist_fade, _, entity) in candidates.iter() {
-                if d > reach || dist_fade <= 0.01 || spot_lamps_scratch.contains(&entity) {
-                    continue;
-                }
-                if d < best_d
-                    && let Ok((_, _, spot, _, _, lamp, src)) = lights.get(entity)
-                {
-                    let is_omni = spot.is_none()
-                        && src.is_none_or(|s| {
-                            s.light_type == viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
-                        });
-                    if is_omni && lamp.casts_shadows {
-                        best_d = d;
-                        let (color, range, bias) = if let Some(s) = src {
-                            (s.color, s.range, s.shadow_depth_bias)
-                        } else {
-                            ([1.0, 1.0, 1.0], 12.0, 0.02)
-                        };
-                        omni_proxy_target = Some((entity, color, range, bias));
-                    }
-                }
-            }
-        }
-        if let Some((parent_entity, color, range, bias)) = omni_proxy_target {
-            let mut kept_existing = false;
-            for (proxy_entity, child_of, mut spot) in &mut omni_proxies {
-                if !kept_existing && child_of.parent() == parent_entity {
-                    kept_existing = true;
-                    spot.color = Color::srgb(color[0], color[1], color[2]);
-                    spot.range = range;
-                    spot.shadow_depth_bias = bias;
-                    spot.shadow_maps_enabled = true;
-                } else {
-                    commands.entity(proxy_entity).despawn();
-                }
-            }
-            if !kept_existing {
-                commands.spawn((
-                    SwtorOmniShadowProxy,
-                    ChildOf(parent_entity),
-                    Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-                    Visibility::Inherited,
-                    SpotLight {
-                        color: Color::srgb(color[0], color[1], color[2]),
-                        intensity: 1.0,
-                        range,
-                        inner_angle: 0.6,
-                        outer_angle: 1.25,
-                        radius: 0.15,
-                        shadow_maps_enabled: true,
-                        shadow_depth_bias: bias,
-                        shadow_normal_bias: 0.8,
-                        ..default()
-                    },
-                ));
-            }
-        } else {
-            for (proxy_entity, _, _) in &omni_proxies {
-                commands.entity(proxy_entity).despawn();
-            }
         }
 
         let lumens_scale = Lighting::current().lamp_lumens * lamp_light();
@@ -4135,7 +4053,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_near_lamps_spawns_and_clears_single_face_omni_shadow_proxy() {
+    fn omni_lamps_do_not_spawn_shadow_proxy_or_enable_shadows() {
         if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
             return;
         }
@@ -4180,35 +4098,14 @@ mod tests {
                 .shadow_maps_enabled
         );
 
-        let proxies: Vec<(Entity, Entity, f32, bool)> = {
+        let spot_proxy_count = {
             let world = app.world_mut();
-            let mut q = world.query_filtered::<(Entity, &ChildOf, &SpotLight), With<SwtorOmniShadowProxy>>();
-            q.iter(world)
-                .map(|(e, p, s)| (e, p.parent(), s.outer_angle, s.shadow_maps_enabled))
-                .collect()
-        };
-        assert_eq!(proxies.len(), 1);
-        assert_eq!(proxies[0].1, omni_near);
-        assert!((proxies[0].2 - 1.25).abs() < 1e-4);
-        assert!(proxies[0].3);
-
-        // Adding a SpotLight shadow caster should replace and despawn the OMNI proxy.
-        app.world_mut().spawn((
-            GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -3.0)),
-            SpotLight::default(),
-            Visibility::Inherited,
-            make_test_lamp("room_a", true),
-        ));
-        app.update();
-
-        let remaining_proxies = {
-            let world = app.world_mut();
-            let mut q = world.query_filtered::<Entity, With<SwtorOmniShadowProxy>>();
+            let mut q = world.query::<&SpotLight>();
             q.iter(world).count()
         };
         assert_eq!(
-            remaining_proxies, 0,
-            "OMNI proxy must be despawned when a SpotLight shadow caster is active"
+            spot_proxy_count, 0,
+            "retail SWTOR disables CubeShadows; OMNI lamps must not spawn a SpotLight shadow proxy"
         );
     }
 
@@ -4334,8 +4231,8 @@ mod tests {
         assert!(can_reach_outdoor_room(&area_lighting, "courtyard"));
         assert!(can_reach_outdoor_room(&area_lighting, "foyer"));
         assert!(can_reach_outdoor_room(&area_lighting, "FOYER"));
-        // Two portals from the courtyard exceeds MAX_OUTDOOR_SHADOW_HOPS (1).
-        assert!(!can_reach_outdoor_room(&area_lighting, "hallway"));
+        assert!(can_reach_outdoor_room(&area_lighting, "hallway"));
+        // Three portals from the courtyard exceeds MAX_OUTDOOR_SHADOW_HOPS (2).
         assert!(!can_reach_outdoor_room(&area_lighting, "office"));
         assert!(!can_reach_outdoor_room(&area_lighting, "bunker"));
         assert!(!can_reach_outdoor_room(&area_lighting, "vault"));
