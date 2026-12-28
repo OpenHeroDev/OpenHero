@@ -6743,6 +6743,7 @@ pub fn stream_prop_chunks(
     mut area: Option<ResMut<AreaMaterials>>,
     mut last_draw_setting: Local<Option<f32>>,
     mut last_fwd: Local<Option<Vec2>>,
+    mut more_pending: Local<bool>,
 ) {
     let _slow = SlowSystem::new("stream_prop_chunks");
     let Ok(cam) = camera.single() else {
@@ -6772,6 +6773,7 @@ pub fn stream_prop_chunks(
         }
         let initial = chunks.last_eye.is_none();
         let moved = initial
+            || *more_pending
             || chunks
                 .last_eye
                 .is_some_and(|prev| prev.distance_squared(eye) >= 64.0);
@@ -6800,9 +6802,8 @@ pub fn stream_prop_chunks(
                 &mut commands,
                 pending.as_deref_mut(),
             );
-            if more_regular || more_large {
-                chunks.last_eye = None;
-            }
+            // The rest load over the next frames, a few chunks at a time.
+            *more_pending = more_regular || more_large;
         }
         if (moved || turned)
             && let (Some(area), Some(pending)) = (area.as_deref_mut(), pending.as_deref_mut())
