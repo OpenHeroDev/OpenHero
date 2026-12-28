@@ -22,8 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 const RELEASES: &str = "https://api.github.com/repos/OpenHeroDev/OpenHero/releases?per_page=20";
-const COMMITS: &str =
-    "https://api.github.com/repos/OpenHeroDev/OpenHero/commits?per_page=100&sha=";
+const COMMITS: &str = "https://api.github.com/repos/OpenHeroDev/OpenHero/commits?per_page=100&sha=";
 const DOWNLOADS: &str = "https://github.com/OpenHeroDev/OpenHero/releases/download/";
 const CURRENT: &str = "current.txt";
 const MARKER: &str = "build.txt";
@@ -179,8 +178,8 @@ fn plain_tag(tag: &str) -> bool {
 /// The newest release in GitHub's list with a finished build for `suffix`.
 /// Numbered builds are pre-releases, which GitHub's own "latest" leaves out.
 fn newest(json: &str, suffix: &str) -> Result<Release, String> {
-    let list: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("GitHub's answer could not be read: {e}"))?;
+    let list: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("GitHub's answer could not be read: {e}"))?;
     let list = list
         .as_array()
         .ok_or("GitHub's answer is not a list of releases.")?;
@@ -210,6 +209,16 @@ fn newest(json: &str, suffix: &str) -> Result<Release, String> {
         })
         .max_by(|a, b| a.published.cmp(&b.published))
         .ok_or_else(|| "GitHub lists no build for this system.".to_string())
+}
+
+/// Whether `program` was built inside a checkout of the source. Such a copy is
+/// its developer's own build, so the launcher never updates it.
+pub(super) fn from_source(program: &Path) -> bool {
+    program
+        .ancestors()
+        .skip(1)
+        // `.git` is a file in a worktree and a folder in a clone.
+        .any(|dir| dir.join("Cargo.toml").is_file() && dir.join(".git").exists())
 }
 
 /// The running `curl`, so closing the launcher can end it.
@@ -597,7 +606,10 @@ mod tests {
         );
         let builds = changelog(releases, &commits).unwrap();
         assert_eq!(builds.len(), 2);
-        assert_eq!((&*builds[0].tag, &*builds[0].day), ("build-3", "2026-12-03"));
+        assert_eq!(
+            (&*builds[0].tag, &*builds[0].day),
+            ("build-3", "2026-12-03")
+        );
         assert_eq!(builds[0].lines, ["Elevators"]);
         assert_eq!(builds[1].tag, "build-2");
         assert_eq!(builds[1].lines, ["New windows"]);
@@ -619,6 +631,19 @@ mod tests {
         }
         assert!(newest(&format!("[{good}]"), suffix).is_ok());
         assert!(newest(r#"{"message":"rate limit"}"#, suffix).is_err());
+    }
+
+    #[test]
+    fn a_source_checkout_is_told_from_a_release_folder() {
+        let dir = folder("source");
+        let built = dir.join("target/release").join(PROGRAM);
+        assert!(!from_source(&built));
+        std::fs::write(dir.join("Cargo.toml"), "").unwrap();
+        assert!(!from_source(&built));
+        std::fs::write(dir.join(".git"), "gitdir: elsewhere").unwrap();
+        assert!(from_source(&built));
+        assert!(from_source(&std::env::current_exe().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -649,7 +674,9 @@ mod tests {
     #[test]
     #[ignore = "downloads about 160 MB from GitHub"]
     fn a_real_build_installs() {
-        let builds = Builds { dir: folder("real") };
+        let builds = Builds {
+            dir: folder("real"),
+        };
         let found = check().unwrap();
         let changes = found.changes.unwrap();
         assert_eq!(changes[0].tag, found.release.tag);
@@ -665,7 +692,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(program.metadata().unwrap().permissions().mode() & 0o111, 0o111);
+            assert_eq!(
+                program.metadata().unwrap().permissions().mode() & 0o111,
+                0o111
+            );
         }
         let left = std::fs::read_dir(&builds.dir)
             .unwrap()

@@ -225,6 +225,9 @@ struct Line {
 
 #[derive(Resource)]
 struct Launcher {
+    /// This copy was built from source, so it has no updates and Play always
+    /// starts it. `builds` is none then.
+    from_source: bool,
     builds: Option<Builds>,
     tags: Vec<String>,
     /// The downloaded build Play starts, or none for this copy.
@@ -349,6 +352,9 @@ impl Launcher {
         if self.checking {
             return good("Checking GitHub for a newer build.".into());
         }
+        if self.from_source {
+            return good("This copy is built from source, so updates are turned off.".into());
+        }
         let Some(r) = &self.release else {
             return good("The launcher has not checked for updates yet.".into());
         };
@@ -387,8 +393,10 @@ fn start(
     });
     frames.open(FRAME, SIZE);
     let (send, answers) = mpsc::channel();
+    let from_source = std::env::current_exe().is_ok_and(|exe| builds::from_source(&exe));
     let mut launcher = Launcher {
-        builds: Builds::open(),
+        from_source,
+        builds: (!from_source).then(Builds::open).flatten(),
         tags: Vec::new(),
         current: None,
         release: None,
@@ -663,7 +671,12 @@ impl Fonts {
             BorderColor::all(border),
         ));
         if let Some(press) = press {
-            button.insert((Button, press, Border(border), ui_theme::button_gradient(kind)));
+            button.insert((
+                Button,
+                press,
+                Border(border),
+                ui_theme::button_gradient(kind),
+            ));
         }
         button.with_child(self.text(label, size, tone));
     }
@@ -792,6 +805,7 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
             );
             if let Some(release) = &launcher.release
                 && !launcher.up_to_date()
+                && !launcher.from_source
             {
                 let label = if launcher.tags.contains(&release.tag) {
                     format!("Use {}", release.tag)
@@ -1125,6 +1139,7 @@ mod tests {
     fn launcher() -> Launcher {
         let (send, answers) = mpsc::channel();
         Launcher {
+            from_source: false,
             builds: None,
             tags: Vec::new(),
             current: None,
@@ -1158,6 +1173,16 @@ mod tests {
         l.current = Some("build-22".into());
         assert!(l.up_to_date());
         assert!(l.line().text.starts_with("You have the newest build"));
+    }
+
+    #[test]
+    fn a_copy_built_from_source_has_no_updates() {
+        let mut l = launcher();
+        l.from_source = true;
+        l.release = Some(release("build-22", "0000000000000000"));
+        assert!(l.line().text.contains("updates are turned off"));
+        l.install();
+        assert!(l.installing.is_none());
     }
 
     #[test]

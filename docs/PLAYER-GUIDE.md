@@ -95,6 +95,9 @@ your addons. Run `openhero.exe --launcher` on Windows, or
 Downloaded builds are kept in a `builds` folder beside the settings folder. An
 update never changes the copy of OpenHero that you unzipped yourself.
 
+A copy that you built from source has updates turned off. Play always starts
+that copy.
+
 ## Addons
 
 Files in the override folder replace the game's own without changing your
