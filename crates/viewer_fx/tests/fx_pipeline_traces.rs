@@ -36,13 +36,14 @@ use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_asset
 use viewer_fx::blaster::BlasterBatchSystem;
 use viewer_fx::distortion::DistortionMaterial;
 use viewer_fx::fx::{
-    FxAppearances, FxAreaWind, FxBeam, FxCameraShake, FxCue, FxCues, FxDecalOverlay, FxDecalShell,
-    FxId, FxInstance, FxLookStops, FxNode, FxParticleSystem, FxProjectorFresnel, FxScripts,
-    FxSoundQueue, FxStops, FxTextureCache, HitPart, ProjectorDecalMaterial, SoftParticleMaterial,
-    caster_action_finished, caster_action_playing, caster_action_started, end_appearances,
-    hue_table, materialize_pending_fx_spawns, mirror_body_ids, push_body_notes,
-    set_ability_scripts, spawn_fx, spawn_weapon_fx, step_decal_shells, step_fx, step_fx_instances,
-    step_particle_systems, step_projector_fresnel, step_scripts, watch_activations,
+    FxAppearances, FxAreaWind, FxBeam, FxBillboardBatchPool, FxCameraShake, FxCue, FxCues,
+    FxDecalOverlay, FxDecalShell, FxId, FxInstance, FxLookStops, FxNode, FxParticleSystem,
+    FxProjectorFresnel, FxScripts, FxSoundQueue, FxStops, FxTextureCache, HitPart,
+    ProjectorDecalMaterial, SoftParticleMaterial, caster_action_finished, caster_action_playing,
+    caster_action_started, end_appearances, hue_table, materialize_pending_fx_spawns,
+    mirror_body_ids, push_body_notes, set_ability_scripts, spawn_fx, spawn_weapon_fx,
+    step_decal_shells, step_fx, step_fx_instances, step_particle_systems, step_projector_fresnel,
+    step_scripts, watch_activations,
 };
 use viewer_fx::fx_budget::FxRelevanceBudget;
 use viewer_fx::projectile_oracle::ProjectileOracle;
@@ -110,7 +111,8 @@ fn build_fx_app(install: Arc<Install>) -> App {
         .init_resource::<FxCameraShake>()
         .init_resource::<FxAreaWind>()
         .init_resource::<FxSoundQueue>()
-        .init_resource::<FxTextureCache>();
+        .init_resource::<FxTextureCache>()
+        .init_resource::<FxBillboardBatchPool>();
 
     app.add_systems(
         Update,
@@ -137,6 +139,110 @@ fn step_app(app: &mut App, dt_secs: f32) {
     *app.world_mut().resource_mut::<TimeUpdateStrategy>() =
         TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(dt_secs));
     app.update();
+}
+
+/// What one visible effect entity draws, in world metres.
+struct DrawnFx {
+    /// The corners of its quads, or the vertices of its mesh.
+    points: Vec<Vec3>,
+    /// The point the renderer sorts it by, which is the middle of its mesh
+    /// under its transform.
+    sort_point: Vec3,
+    /// Whether the quads come from an instance texture.
+    instanced: bool,
+}
+
+/// Every visible effect mesh. Billboards are read from the instance texture
+/// their material draws, in the layout `soft_particle.wgsl` reads.
+fn drawn_fx(world: &mut World) -> Vec<DrawnFx> {
+    let mut q = world.query::<(
+        &Mesh3d,
+        &GlobalTransform,
+        &Visibility,
+        Option<&MeshMaterial3d<SoftParticleMaterial>>,
+    )>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let materials = world.resource::<Assets<SoftParticleMaterial>>();
+    let images = world.resource::<Assets<Image>>();
+    let mut drawn = Vec::new();
+    for (mesh, place, visible, material) in q.iter(world) {
+        let Some(mesh) = meshes.get(&mesh.0) else {
+            continue;
+        };
+        if *visible != Visibility::Visible {
+            continue;
+        }
+        let Some(aabb) = bevy::camera::primitives::MeshAabb::compute_aabb(mesh) else {
+            continue;
+        };
+        let sort_point = place.transform_point(Vec3::from(aabb.center));
+        let instances = material
+            .and_then(|m| materials.get(&m.0))
+            .filter(|m| m.extension.instance_count > 0)
+            .and_then(|m| {
+                let image = images.get(m.extension.instance_data.as_ref()?)?;
+                Some((m.extension.instance_count as usize, image.data.as_ref()?))
+            });
+        let points = if let Some((count, data)) = instances {
+            let texels: Vec<Vec4> = data
+                .chunks_exact(16)
+                .take(count * 5)
+                .map(|t| {
+                    let f = |i: usize| f32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                    Vec4::new(f(0), f(4), f(8), f(12))
+                })
+                .collect();
+            assert_eq!(texels.len(), count * 5, "the texture holds every quad");
+            texels
+                .chunks_exact(5)
+                .flat_map(|t| {
+                    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
+                        t[0].truncate()
+                            + t[1].truncate() * (x - t[0].w)
+                            + t[2].truncate() * (y - t[1].w)
+                    })
+                })
+                .collect()
+        } else if let Some(VertexAttributeValues::Float32x3(pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        {
+            pos.iter()
+                .map(|p| place.transform_point(Vec3::from_array(*p)))
+                .collect()
+        } else {
+            continue;
+        };
+        drawn.push(DrawnFx {
+            points,
+            sort_point,
+            instanced: instances.is_some(),
+        });
+    }
+    drawn
+}
+
+/// The lightning bolts that have drawn and whose batch is visible, each with
+/// its batch's mesh and material.
+fn drawn_bolts(world: &mut World) -> Vec<(Handle<Mesh>, Handle<SoftParticleMaterial>)> {
+    let looks: Vec<Handle<SoftParticleMaterial>> = world
+        .query::<&FxBeam>()
+        .iter(world)
+        .filter(|beam| beam.has_drawn())
+        .map(|beam| beam.material().clone())
+        .collect();
+    let mut batches =
+        world.query::<(&Mesh3d, &MeshMaterial3d<SoftParticleMaterial>, &Visibility)>();
+    looks
+        .into_iter()
+        .filter_map(|look| {
+            batches
+                .iter(world)
+                .find(|(_, material, visible)| {
+                    material.0.id() == look.id() && **visible == Visibility::Visible
+                })
+                .map(|(mesh, ..)| (mesh.0.clone(), look))
+        })
+        .collect()
 }
 
 fn ability_id(name: &str) -> AbilityId {
@@ -759,72 +865,35 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
     let (_, anchor_rot, anchor_pos) = anchor_xf.to_scale_rotation_translation();
     let blade_axis = (anchor_rot * Vec3::Y).normalize();
 
-    let sys_snapshots: Vec<(usize, Handle<Mesh>, bool)> = {
+    let emitters = {
         let world = app.world_mut();
-        let mut q = world.query::<(&FxParticleSystem, &Mesh3d, &Visibility)>();
-        q.iter(world)
-            .map(|(ps, mesh, vis)| {
-                (
-                    ps.particle_count(),
-                    mesh.0.clone(),
-                    *vis == Visibility::Visible,
-                )
-            })
-            .collect()
+        world.query::<&FxParticleSystem>().iter(world).count()
     };
     assert!(
-        sys_snapshots.len() >= 2,
-        "expected blade and glow FxParticleSystems from all_lightsaber_dynamic, got {}",
-        sys_snapshots.len()
+        emitters >= 2,
+        "expected blade and glow FxParticleSystems from all_lightsaber_dynamic, got {emitters}"
     );
 
     let mut visible_upward_systems = 0usize;
     let mut overall_max_proj = f32::NEG_INFINITY;
     let mut overall_min_proj = f32::INFINITY;
-    {
-        let meshes = app.world().resource::<Assets<Mesh>>();
-        for (pcount, mesh_h, visible) in &sys_snapshots {
-            if !visible || *pcount == 0 {
-                continue;
-            }
-            let Some(mesh) = meshes.get(mesh_h) else {
-                continue;
-            };
-            let Some(VertexAttributeValues::Float32x3(pos)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                continue;
-            };
-            // Trailing zeroed vertices in grow-only ribbon buffers are skipped via index count.
-            let active_indices: HashSet<usize> = match mesh.indices() {
-                Some(bevy::mesh::Indices::U32(idx)) => idx
-                    .chunks_exact(3)
-                    .filter(|tri| !(tri[0] == 0 && tri[1] == 0 && tri[2] == 0))
-                    .flatten()
-                    .map(|&i| i as usize)
-                    .collect(),
-                _ => (0..pos.len()).collect(),
-            };
-            if active_indices.is_empty() {
-                continue;
-            }
-            let mut min_p = f32::INFINITY;
-            let mut max_p = f32::NEG_INFINITY;
-            for idx in active_indices {
-                let p = Vec3::from_array(pos[idx]);
-                let proj = (p - anchor_pos).dot(blade_axis);
-                min_p = min_p.min(proj);
-                max_p = max_p.max(proj);
-            }
-            overall_max_proj = overall_max_proj.max(max_p);
-            overall_min_proj = overall_min_proj.min(min_p);
-            assert!(
-                min_p > -0.15 && max_p > 0.0,
-                "saber/glow quads must not extend downward off the hand (min={min_p:.3}, max={max_p:.3})"
-            );
-            if max_p > 0.5 {
-                visible_upward_systems += 1;
-            }
+    // The blade and the glow have materials of their own, so each is a batch.
+    for batch in drawn_fx(app.world_mut()).iter().filter(|d| d.instanced) {
+        let mut min_p = f32::INFINITY;
+        let mut max_p = f32::NEG_INFINITY;
+        for p in &batch.points {
+            let proj = (*p - anchor_pos).dot(blade_axis);
+            min_p = min_p.min(proj);
+            max_p = max_p.max(proj);
+        }
+        overall_max_proj = overall_max_proj.max(max_p);
+        overall_min_proj = overall_min_proj.min(min_p);
+        assert!(
+            min_p > -0.15 && max_p > 0.0,
+            "saber/glow quads must not extend downward off the hand (min={min_p:.3}, max={max_p:.3})"
+        );
+        if max_p > 0.5 {
+            visible_upward_systems += 1;
         }
     }
     assert!(
@@ -859,8 +928,7 @@ fn trace_2_saber_blade_glow_and_weapon_fx() {
     );
 
     eprintln!(
-        "[trace 2] Saber FX: systems={}, visible_upward={visible_upward_systems}, blade_proj=[{overall_min_proj:.3} m .. {overall_max_proj:.3} m], sounds={queued_events:?}",
-        sys_snapshots.len()
+        "[trace 2] Saber FX: systems={emitters}, visible_upward={visible_upward_systems}, blade_proj=[{overall_min_proj:.3} m .. {overall_max_proj:.3} m], sounds={queued_events:?}"
     );
 }
 
@@ -1155,6 +1223,10 @@ fn trace_3_particles_trails_and_sub_effects() {
         let world = child_app.world_mut();
         world.query::<&FxParticleSystem>().iter(world).count()
     };
+    // A shared batch stays hidden for 300 idle frames before it is removed.
+    for _ in 0..310 {
+        step_app(&mut child_app, 1.0 / 60.0);
+    }
     let remaining_nodes = {
         let world = child_app.world_mut();
         world
@@ -1274,31 +1346,17 @@ fn trace_4_lightning_force_lightning_and_chain() {
         step_app(&mut app, 1.0 / 60.0);
     }
 
-    let fl_beams: Vec<(Handle<Mesh>, Handle<SoftParticleMaterial>, bool)> = {
-        let world = app.world_mut();
-        let mut q = world.query::<(
-            &FxBeam,
-            &Mesh3d,
-            &MeshMaterial3d<SoftParticleMaterial>,
-            &Visibility,
-        )>();
-        q.iter(world)
-            .map(|(_, mesh, mat, vis)| (mesh.0.clone(), mat.0.clone(), *vis == Visibility::Visible))
-            .collect()
-    };
+    // The bolts share pooled meshes, so each bolt is followed to its batch.
+    let fl_beams = drawn_bolts(app.world_mut());
+    let visible_bolts = fl_beams.len();
     assert!(
-        fl_beams.len() >= 4,
-        "expected >= 4 Force Lightning bolt nodes, got {}",
-        fl_beams.len()
+        visible_bolts >= 4,
+        "expected >= 4 visible Force Lightning bolts, got {visible_bolts}"
     );
-    let mut visible_bolts = 0usize;
     {
         let meshes = app.world().resource::<Assets<Mesh>>();
         let soft_mats = app.world().resource::<Assets<SoftParticleMaterial>>();
-        for (mesh_h, mat_h, vis) in &fl_beams {
-            if *vis {
-                visible_bolts += 1;
-            }
+        for (mesh_h, mat_h) in &fl_beams {
             let mesh = meshes.get(mesh_h).expect("bolt mesh present");
             let Some(VertexAttributeValues::Float32x3(pos)) =
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION)
@@ -1308,6 +1366,10 @@ fn trace_4_lightning_force_lightning_and_chain() {
             assert!(
                 pos.iter().flatten().all(|v| v.is_finite()),
                 "lightning bolt vertices must be finite"
+            );
+            assert!(
+                pos.iter().any(|p| p != &pos[0]),
+                "a visible batch must hold a bolt with some length"
             );
             let mat = soft_mats.get(mat_h).expect("bolt material present");
             assert_eq!(
@@ -1320,10 +1382,6 @@ fn trace_4_lightning_force_lightning_and_chain() {
             );
         }
     }
-    assert!(
-        visible_bolts >= 4,
-        "expected >= 4 visible Force Lightning bolts, got {visible_bolts}"
-    );
 
     // Check caster loop sound event & SoundBanks Repeat::Forever.
     let fl_sounds: Vec<String> = app
@@ -1415,13 +1473,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
     for _ in 0..16 {
         step_app(&mut app, 1.0 / 60.0);
     }
-    let cl_visible_beams = {
-        let world = app.world_mut();
-        let mut q = world.query::<(&FxBeam, &Visibility)>();
-        q.iter(world)
-            .filter(|(_, vis)| **vis == Visibility::Visible)
-            .count()
-    };
+    let cl_visible_beams = drawn_bolts(app.world_mut()).len();
     assert!(
         cl_visible_beams >= 2,
         "expected visible Chain Lightning bolts, got {cl_visible_beams}"
@@ -1951,34 +2003,18 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
         }
         let xf = *app.world().get::<GlobalTransform>(anchor).unwrap();
         let axis = xf.rotation() * Vec3::Y;
-        let world = app.world_mut();
-        let mut q = world.query::<(&Mesh3d, &Visibility)>();
-        let shown: Vec<Handle<Mesh>> = q
-            .iter(world)
-            .filter(|(_, v)| **v == Visibility::Visible)
-            .map(|(m, _)| m.0.clone())
-            .collect();
-        let meshes = world.resource::<Assets<Mesh>>();
         let mut reach = 0.0f32;
         let mut centres = Vec::new();
-        for mesh in shown.iter().filter_map(|h| meshes.get(h)) {
-            let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                continue;
-            };
-            let far = pos
+        for drawn in drawn_fx(app.world_mut()) {
+            let far = drawn
+                .points
                 .iter()
-                .map(|p| (Vec3::from(*p) - xf.translation()).dot(axis))
+                .map(|p| (*p - xf.translation()).dot(axis))
                 .fold(0.0, f32::max);
             reach = reach.max(far);
             // The hilt's small flare is not part of the blade.
             if far > 0.3 {
-                centres.push(Vec3::from(
-                    bevy::camera::primitives::MeshAabb::compute_aabb(mesh)
-                        .unwrap()
-                        .center,
-                ));
+                centres.push(drawn.sort_point);
             }
         }
         (reach, centres)

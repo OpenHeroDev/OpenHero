@@ -82,3 +82,15 @@ pub struct FxBeam {
     pub(super) batch_key: super::particle_sim::BillboardBatchKey,
     pub(super) vert_count: usize,
 }
+
+impl FxBeam {
+    /// Whether the bolt has put any vertices into its batch so far.
+    pub fn has_drawn(&self) -> bool {
+        self.vert_count > 0
+    }
+
+    /// The material of the batch that draws the bolt.
+    pub fn material(&self) -> &Handle<SoftParticleMaterial> {
+        &self.material
+    }
+}
