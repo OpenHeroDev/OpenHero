@@ -5729,7 +5729,6 @@ pub fn show_area_people(
             // the looks shrunk to a texel or two, drawn flat.
             let mut look_library =
                 viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
-            look_library.track_upscale = false;
             let player_prefetch = look_prefetch
                 .as_deref_mut()
                 .filter(|p| p.area_id == id)
@@ -5804,7 +5803,6 @@ pub fn show_area_people(
                 }
             }
             marks.mark("foe looks");
-            look_library.track_upscale = false;
             // On large hubs and planets with many creature spawners,
             // dress only the NPCs near the arrival point up front and
             // stream the rest as the player walks toward them.
@@ -7147,11 +7145,12 @@ pub fn occlude(
                         &al.portal_quads,
                         pvs_map,
                     );
-                    if let Some(s_idx) = secondary_idx
+                    if let Some(set) = &mut vis
+                        && let Some(s_idx) = secondary_idx
                         && let Some(s_zone) = al.zones.get(s_idx)
                     {
                         let s_room = s_zone.zone.room.to_ascii_lowercase();
-                        if let Some(s_vis) = swtor_world::lighting::visible_rooms_with_pvs(
+                        match swtor_world::lighting::visible_rooms_with_pvs(
                             &s_room,
                             false,
                             &cache.cached_outdoor_rooms,
@@ -7159,9 +7158,9 @@ pub fn occlude(
                             view_proj,
                             &al.portal_quads,
                             pvs_map,
-                        ) && let Some(set) = &mut vis
-                        {
-                            set.extend(s_vis);
+                        ) {
+                            Some(s_vis) => set.extend(s_vis),
+                            None => vis = None,
                         }
                     }
                     vis
@@ -11620,6 +11619,231 @@ mod m4_tests {
         );
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn occlude_hides_nothing_when_either_camera_or_active_room_is_unknown() {
+        let empty_profile = swtor_world::lighting::Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let make_zone = |room: &str, min_x: f32, max_x: f32| viewer_lighting::LoadedZone {
+            zone: swtor_world::lighting::RoomZone {
+                room: room.to_string(),
+                min: [min_x, -5.0, -5.0],
+                max: [max_x, 5.0, 5.0],
+                lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+            },
+            room: viewer_lighting::RoomLight {
+                ambient: Color::WHITE,
+                brightness: 1.0,
+                lights: Vec::new(),
+            },
+            ramp: None,
+            ramp_shadow: None,
+            lamps: Vec::new(),
+            environment: None,
+            color_cube: None,
+            cloud_texture: None,
+            cloud_mask_texture: None,
+        };
+
+        for (cam_x, active_zone_idx, label) in [
+            (0.0_f32, Some(1_usize), "known camera room + unknown player room"),
+            (25.0_f32, Some(0_usize), "unknown camera room + known player room"),
+        ] {
+            let (tmp, install) = make_temp_install("occlude-unknown-room");
+            let mut pvs = std::collections::HashMap::new();
+            // room_a is known (has an explicit PVS entry), room_b is unknown.
+            pvs.insert("room_a".to_string(), vec![]);
+
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_asset::<StandardMaterial>()
+                .init_asset::<Image>()
+                .insert_resource(crate::config::new_game(false))
+                .insert_resource(PendingPropMaterials::default())
+                .insert_resource(AreaMaterials {
+                    install,
+                    library: viewer::materials::Library::default(),
+                    reported: 0,
+                    enabled: false,
+                    draw_distance: 200.0,
+                    prop_budget: 1000,
+                    decode_budget: 16,
+                    counts: (0, 0, 0),
+                    cost: viewer::PassCost::default(),
+                    last_report: std::time::Instant::now(),
+                    decoding: Default::default(),
+                    decoded: Default::default(),
+                })
+                .insert_resource(RoomPvs { visible_rooms: pvs })
+                .insert_resource(viewer_lighting::AreaLighting {
+                    lighting: swtor_world::lighting::Lighting::of(&empty_profile),
+                    lamps: vec![],
+                    fx_lights: vec![],
+                    ramp: None,
+                    ramp_shadow: None,
+                    environment: None,
+                    color_cube: None,
+                    identity_lut: Handle::default(),
+                    cloud_texture: None,
+                    cloud_mask_texture: None,
+                    zones: vec![
+                        make_zone("room_a", -5.0, 5.0),
+                        make_zone("room_b", 20.0, 30.0),
+                    ],
+                    portals: Default::default(),
+                    portal_quads: vec![],
+                    sky_anchors: Default::default(),
+                })
+                .insert_resource(viewer_lighting::RoomTransition {
+                    active_zone: active_zone_idx,
+                    active_sky: None,
+                    lut_blend: 1.0,
+                    active_rim: 0.0,
+                })
+                .add_systems(Update, occlude);
+
+            app.world_mut().spawn((
+                MainCamera,
+                Transform::from_xyz(cam_x, 1.5, 0.0)
+                    .looking_at(Vec3::new(cam_x, 1.5, -10.0), Vec3::Y),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ));
+
+            let prop_in_a = app
+                .world_mut()
+                .spawn((
+                    AreaProp {
+                        bounds: Box3::new([-1.0, 0.0, -4.0], [1.0, 2.0, -2.0]),
+                        occluder: None,
+                    },
+                    PropRoom("room_a".to_string()),
+                    Visibility::Hidden,
+                    bevy::camera::visibility::RenderLayers::layer(0),
+                ))
+                .id();
+            let prop_in_b = app
+                .world_mut()
+                .spawn((
+                    AreaProp {
+                        bounds: Box3::new([22.0, 0.0, -4.0], [24.0, 2.0, -2.0]),
+                        occluder: None,
+                    },
+                    PropRoom("room_b".to_string()),
+                    Visibility::Hidden,
+                    bevy::camera::visibility::RenderLayers::layer(0),
+                ))
+                .id();
+
+            app.update();
+
+            assert_eq!(
+                *app.world().get::<Visibility>(prop_in_a).unwrap(),
+                Visibility::Inherited,
+                "{label}: prop_in_a must be visible"
+            );
+            assert_eq!(
+                *app.world().get::<Visibility>(prop_in_b).unwrap(),
+                Visibility::Inherited,
+                "{label}: prop_in_b must be visible"
+            );
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+    }
+
+    #[test]
+    fn live_rooms_without_portals_or_pvs_hide_nothing_and_known_rooms_still_cull() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let eye = [0.0_f32, 1.5, 0.0];
+        let view_proj =
+            bevy::math::Mat4::perspective_rh(60_f32.to_radians(), 16.0 / 9.0, 0.1, 1000.0)
+                .to_cols_array_2d();
+
+        let mut parsed_areas = 0usize;
+        let mut total_unknown = 0usize;
+        let mut total_known = 0usize;
+        for (label, area_id) in [
+            ("nar_main", "4611686027681070173"),
+            ("crl_main", "4611686033020472228"),
+            ("imperial_fleet", "4611686142106770000"),
+            ("republic_fleet", "4611686198204660000"),
+            ("enigma_hub", "4611686320204664000"),
+        ] {
+            let Ok(parsed) = swtor_world::areas::ParsedArea::read(&install, area_id) else {
+                continue;
+            };
+            parsed_areas += 1;
+            let portal_quads = swtor_world::lighting::room_portal_quads_from(&parsed);
+            let area_dir = swtor_world::areas::area_folder(area_id);
+            let mut pvs = std::collections::HashMap::new();
+            for room in &parsed.area.rooms {
+                if let Some(Ok(bytes)) = install.read(&format!("{area_dir}/{room}.dat"))
+                    && let Ok(meta) = fmt_swtor::area::read_room_meta(&bytes)
+                    && !meta.visible_rooms.is_empty()
+                {
+                    pvs.insert(
+                        room.to_ascii_lowercase(),
+                        meta.visible_rooms
+                            .into_iter()
+                            .map(|r| r.to_ascii_lowercase())
+                            .collect(),
+                    );
+                }
+            }
+            let zones = swtor_world::lighting::room_zones_from(&parsed).unwrap_or_default();
+            let outdoor: std::collections::HashSet<String> = zones
+                .iter()
+                .filter(|z| z.lighting.outdoor)
+                .map(|z| z.room.to_ascii_lowercase())
+                .collect();
+
+            let total_rooms = parsed.area.rooms.len();
+            for room in &parsed.area.rooms {
+                let lower = room.to_ascii_lowercase();
+                if outdoor.contains(&lower) {
+                    continue;
+                }
+                let has_portal = portal_quads
+                    .iter()
+                    .any(|p| p.other_room(&lower).is_some());
+                let has_pvs = pvs.contains_key(&lower);
+                let vis = swtor_world::lighting::visible_rooms_with_pvs(
+                    &lower,
+                    false,
+                    &outdoor,
+                    eye,
+                    view_proj,
+                    &portal_quads,
+                    &pvs,
+                );
+                if !has_portal && !has_pvs {
+                    assert!(
+                        vis.is_none(),
+                        "{label}/{lower}: room without portal or PVS must return None (hide nothing)"
+                    );
+                    total_unknown += 1;
+                } else if let Some(set) = vis
+                    && set.len() < total_rooms
+                {
+                    total_known += 1;
+                }
+            }
+        }
+        assert!(
+            parsed_areas >= 3,
+            "expected at least 3 of the 5 target areas to parse from live install, got {parsed_areas}"
+        );
+        assert!(
+            total_unknown > 0,
+            "expected at least one room without portals or PVS across target areas"
+        );
+        assert!(
+            total_known > 0,
+            "expected at least one known indoor room that culls unreachable rooms across target areas"
+        );
     }
 }
 

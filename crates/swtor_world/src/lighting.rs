@@ -2322,8 +2322,9 @@ pub fn visible_rooms_through_portals(
 /// unconditionally so oblique nearby doorways never pop out, while 2+ hop
 /// portals use frustum-clipped recursive traversal
 /// ([`visible_rooms_through_portals`]). Returns `None` when the active room is
-/// outdoor or when neither portal quads nor `room_visible_pvs` exist. Includes
-/// all `outdoor_rooms` only when an outdoor room is reached.
+/// outdoor or when the active room has neither a portal quad nor a
+/// `room_visible_pvs` entry. Includes all `outdoor_rooms` only when an
+/// outdoor room is reached.
 pub fn visible_rooms_with_pvs(
     active_room: &str,
     active_is_outdoor_fallback: bool,
@@ -2338,7 +2339,11 @@ pub fn visible_rooms_with_pvs(
     if active_is_outdoor {
         return None;
     }
-    if portals.is_empty() && room_visible_pvs.is_empty() {
+    let has_portal = portals
+        .iter()
+        .any(|p| p.other_room(&active_lower).is_some());
+    let has_pvs_entry = room_visible_pvs.contains_key(&active_lower);
+    if !has_portal && !has_pvs_entry {
         return None;
     }
 
@@ -3625,6 +3630,37 @@ mod tests {
             visible_rooms_with_pvs("r0", false, &outdoor, eye, forward_proj, &[], &empty_pvs)
                 .is_none()
         );
+
+        // When the area has portals and PVS for other rooms, an unknown room
+        // with neither a portal nor a PVS entry must still return None.
+        assert!(
+            visible_rooms_with_pvs(
+                "r_unknown",
+                false,
+                &outdoor,
+                eye,
+                forward_proj,
+                &portals,
+                &pvs,
+            )
+            .is_none()
+        );
+
+        // An explicit empty PVS entry means the room is known and sealed.
+        let mut sealed_pvs = pvs.clone();
+        sealed_pvs.insert("r_sealed".to_string(), Vec::new());
+        let sealed = visible_rooms_with_pvs(
+            "r_sealed",
+            false,
+            &outdoor,
+            eye,
+            forward_proj,
+            &portals,
+            &sealed_pvs,
+        )
+        .expect("explicit empty PVS entry should remain active");
+        assert_eq!(sealed.len(), 1);
+        assert!(sealed.contains("r_sealed"));
     }
 
     #[test]
