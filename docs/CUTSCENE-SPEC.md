@@ -39,6 +39,8 @@ Conversation depth of field is gated by `Graphics_ConversationDepthOfField` and 
 
 - **Range parameters.** Accepts `(near_range, far_range, blur_max, transition_time)`. The renderer clamps `near_range`, `far_range`, and `transition_time` to a minimum of `0.0`, and clamps `blur_max` to the range `0.1` through `0.935`. When `transition_time` is `0.0` or less, the current range values snap immediately to the new targets.
 - **Focus depth.** Accepts `(focus_depth, transition_time)`. The renderer clamps `transition_time` to a minimum of `0.0`, and snaps the current focus depth immediately when `transition_time` is `0.0` or less.
+- **Falloff.** A pixel nearer than the focus depth reaches full blur at `near_range` in front of it, and a pixel farther away reaches full blur at `far_range` behind it. Both ramps are linear, and `blur_max` scales the result. The sky is always blurred by `blur_max`.
+- **Player option.** OpenHero offers the Conversation Depth of Field option, which is on by default. Conversations, character select and the character creator use it.
 - **Focus visualization.** An optional debug toggle visualizes the in-focus depth band.
 
 ## Camera Interpolation and Easing Curves

@@ -1160,26 +1160,26 @@ It is used to copy a render target into the bloom chain.
 
 ### 12.8 DofFocusToAlpha, DofBlurPass0, and DofShader
 
-`DofFocusToAlpha` converts the depth buffer into a focus value.
+`DofFocusToAlpha` works out how far each pixel is out of focus. Depths and ranges are in units of ten metres.
 
 ```
-v = tex2D(depth, uv).r
-x = saturate((v - dofFocusRanges.x) * dofFocusRanges.yz)
-oC0 = dot(dofFocusRanges.w, x)
+beyond = saturate((depth - focus) / far_range)
+before = saturate((focus - depth) / near_range)
+amount = (beyond + before) * blur_max
 ```
 
-The constant-colour variant writes `10000` to force the far plane.
+The empty sky gets `blur_max`.
 
-`DofBlurPass0` is a seven-tap disc blur. It weights each tap by the circle of confusion.
+`DofBlurPass0` is a seven-tap blur. It runs twice. The first pass blurs the sharp scene into a small level, and the second pass blurs that level again into a smaller one. Bright taps weigh more. A tap that is clearly sharper than the centre weighs almost nothing, so a sharp face does not smear into the background behind it.
 
 ```
-coc = saturate(abs(tap_depth - focus) * range)
-weight = coc * coc
-sum += tap_colour * weight
+bright = 0.5 * (r + g + b) + 0.5
+spread = saturate(tap_amount / centre_amount - 0.75) * 4 + 0.01
+weight = bright^2 * spread^2          (the centre tap uses 3.0603 * bright^2)
 normalise by the weight sum
 ```
 
-`DofShader` blends the sharp and blurred images by the focus value. The sharp image is used when the focus value is below 0.5, and the blurred image is used above 0.5. The blend is `saturate(focus * 2 - 1)`.
+`DofShader` mixes the sharp picture and both levels. Up to an amount of 0.5 it mixes the sharp picture with the first level by `amount * 2`. Above 0.5 it mixes the first level with the second by `amount * 2 - 1`.
 
 ### 12.9 PostAccumBlend
 
