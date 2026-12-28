@@ -1770,7 +1770,7 @@ pub fn terrain_layer_pixels(
     );
 
     // Pack diffuse directly as GPU-compressed BC1/BC3 D2Array when all layers
-    // match; fall back to CPU bilinear/box resampling only on mismatch.
+    // match; fall back to CPU bilinear/box resampling + BC3 encoding on mismatch.
     let array = if let Some((img, _)) =
         try_pack_compressed_array(side, true, &diffuse_gpu, true, |fmt, s, mips| {
             vec![0u8; bc_chain_bytes(fmt, s, mips)]
@@ -1786,12 +1786,12 @@ pub fn terrain_layer_pixels(
                 .unwrap_or_else(|_| vec![128u8; (side * side * 4) as usize]);
             rgba_layers.push(rgba);
         }
-        viewer::terrain_splat::layer_array(side, &rgba_layers, true)
+        viewer::terrain_splat::bc3_layer_array(side, &rgba_layers, true)
     };
 
     let mut flags = 0u32;
     // Gloss maps hold linear data (not sRGB). Pack as BC1/BC3 D2Array when
-    // possible; fall back to CPU RGBA8 only on format/size mismatch.
+    // possible; encode mismatched layers to linear Bc3RgbaUnorm.
     let gloss_array = if any_gloss {
         flags |= 1;
         if let Some((img, _)) =
@@ -1810,7 +1810,7 @@ pub fn terrain_layer_pixels(
                         .unwrap_or_else(|| vec![0u8; (side * side * 4) as usize])
                 })
                 .collect();
-            viewer::terrain_splat::layer_array(side, &gloss_layers, false)
+            viewer::terrain_splat::bc3_layer_array(side, &gloss_layers, false)
         }
     } else {
         viewer::terrain_splat::empty_layer_array(layer_count as u32, false)
