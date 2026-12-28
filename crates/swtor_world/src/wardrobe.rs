@@ -32,6 +32,38 @@ pub const SLOTS: [CatalogSlot; 9] = [
 /// The first weapon slot's place in [`SLOTS`].
 pub const FIRST_WEAPON: usize = 7;
 
+/// Where the items that give a look come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// Drops, rewards, vendors, crafting and every other item of the game.
+    Loot,
+    /// The Cartel Market.
+    Cartel,
+    /// The items the game's characters hold. Nearly all are weapons.
+    Npc,
+}
+
+impl Origin {
+    pub const ALL: [Self; 3] = [Self::Loot, Self::Cartel, Self::Npc];
+
+    /// The origin of an item record. Whole parts of the name count, because
+    /// Cartel Market sets such as `itm.mtx.gear.season2.ald_npc` have "npc"
+    /// inside one, and `itm.mercury.*` is the Cartel Market's older prefix.
+    pub fn of(record: &str) -> Self {
+        let mut parts = record.split('.').skip(1);
+        if parts
+            .clone()
+            .any(|p| p == "mercury" || p.starts_with("mtx"))
+        {
+            Self::Cartel
+        } else if parts.next() == Some("npc") {
+            Self::Npc
+        } else {
+            Self::Loot
+        }
+    }
+}
+
 /// An item that gives a style, and the classes it gives it to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
@@ -74,7 +106,7 @@ pub struct Style {
     pub key: String,
     /// The places in [`SLOTS`] it goes in, one bit each.
     pub slots: u16,
-    /// One item for each set of classes that can wear it.
+    /// One item for each origin and set of classes that can wear it.
     pub sources: Vec<Source>,
 }
 
@@ -85,7 +117,15 @@ impl Style {
 
     /// The item that gives this look to a character of `class`.
     pub fn source_for(&self, class: Option<u64>) -> Option<&Source> {
-        self.sources.iter().find(|s| s.suits(class))
+        self.source_of(class, None)
+    }
+
+    /// The item of `origin` that gives this look to a character of `class`,
+    /// or the one that stands for the look when any origin will do.
+    pub fn source_of(&self, class: Option<u64>, origin: Option<Origin>) -> Option<&Source> {
+        self.sources
+            .iter()
+            .find(|s| s.suits(class) && origin.is_none_or(|o| Origin::of(&s.record) == o))
     }
 }
 
@@ -283,11 +323,12 @@ impl Wardrobe {
                     sources: vec![],
                 });
                 style.slots |= slots;
-                match style
-                    .sources
-                    .iter_mut()
-                    .find(|s| s.only == source.only && s.except == source.except)
-                {
+                let origin = Origin::of(&source.record);
+                match style.sources.iter_mut().find(|s| {
+                    s.only == source.only
+                        && s.except == source.except
+                        && Origin::of(&s.record) == origin
+                }) {
                     Some(old) if source.rank() < old.rank() => *old = source,
                     Some(_) => {}
                     None => style.sources.push(source),
@@ -520,6 +561,45 @@ mod tests {
         assert_eq!(w.styles_of("itm.9").count(), 0);
         assert_eq!(Wardrobe::from_text(&w.to_text()), Some(w.clone()));
         assert_eq!(Wardrobe::from_text("left_out\t0\n"), None);
+    }
+
+    #[test]
+    fn a_look_keeps_one_item_of_each_origin() {
+        let looks = HashMap::from([(1, slot("chest", 10))]);
+        let from = |id, record: &str| {
+            let mut made = item(id, CHEST, Some(1), vec![]);
+            made.source.record = record.into();
+            made
+        };
+        let w = Wardrobe::merge(
+            vec![
+                from(3, "itm.mtx.gear.season2.ald_npc.chest"),
+                from(9, "itm.gen.chest_b"),
+                from(5, "itm.gen.chest_a"),
+            ],
+            &looks,
+            &mut |_| false,
+            0,
+        );
+        assert_eq!(w.styles.len(), 1);
+        let style = &w.styles[0];
+        assert_eq!(style.sources.len(), 2);
+        let item = |origin| style.source_of(None, origin).map(|s| s.item);
+        assert_eq!(item(None), Some(5));
+        assert_eq!(item(Some(Origin::Loot)), Some(5));
+        assert_eq!(item(Some(Origin::Cartel)), Some(3));
+        assert_eq!(item(Some(Origin::Npc)), None);
+        assert_eq!(Origin::of("itm.npc.weapon.a"), Origin::Npc);
+        assert_eq!(Origin::of("itm.npc.assaultcannon.high39.a02_v01_green"), Origin::Npc);
+        assert_eq!(Origin::of("itm.gen.mtx.a"), Origin::Cartel);
+        assert_eq!(Origin::of("itm.mercury.armor.valiant_jedi.chest"), Origin::Cartel);
+        assert_eq!(
+            Origin::of("itm.mercury.weapon.dualsaber.mtx06.a02_v01"),
+            Origin::Cartel
+        );
+        assert_eq!(Origin::of("itm.eq.cc.ashara.legs"), Origin::Loot);
+        assert_eq!(Origin::of("itm.custom.vanity.head"), Origin::Loot);
+        assert_eq!(Wardrobe::from_text(&w.to_text()), Some(w.clone()));
     }
 
     #[test]

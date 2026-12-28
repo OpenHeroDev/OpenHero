@@ -1135,6 +1135,7 @@ mod tests {
             record: "plc.esseles.security_chest".into(),
             kind: play::interact::InteractableKind::LootChest,
             position: [4.0, 0.0, -2.0],
+            bounds: None,
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,

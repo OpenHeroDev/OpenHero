@@ -2977,6 +2977,10 @@ impl WorldAreaMeta {
 pub const NPP_SOUND_PACKAGE: u64 = 0x4000_0008_7545_c2fb;
 pub const NPP_MOVEMENT_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec8;
 pub const NPP_ARMOR_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec9;
+pub const NPP_VOCAL_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ecc;
+pub const SND_SOUNDSET_PACKAGE_SOUNDSETS: u64 = 0x4000_0008_7545_c2f3;
+pub const SND_SOUNDSET_PACKAGE_RECORDS: u64 = 0x4000_0008_7545_c2f8;
+pub const SND_SOUNDSET_PACKAGE_SPEC: u64 = 0x4000_0008_7545_c2f9;
 pub const SPN_ENTRY_ANIMATION: u64 = 0x4000_0029_d8fc_e7f9;
 pub const SPN_IDLE_ANIMATION_INDICES: u64 = 0x4000_0040_727d_7741;
 pub const SPN_HAS_PATH: u64 = 0x4000_0002_aa61_0b6a;
@@ -2991,6 +2995,7 @@ pub struct NppSoundsets {
     pub sound_package: Option<String>,
     pub armor_soundset: Option<String>,
     pub movement_soundset: Option<String>,
+    pub vocal_soundset_override: Option<String>,
 }
 
 impl NppSoundsets {
@@ -3004,6 +3009,21 @@ impl NppSoundsets {
                 }
                 (NPP_MOVEMENT_SOUNDSET_OVERRIDE, Value::Str(s)) => {
                     out.movement_soundset = Some(s.clone())
+                }
+                (NPP_VOCAL_SOUNDSET_OVERRIDE, Value::Map(entries)) => {
+                    const EN_US_KEY: i64 = 7006995385239018265;
+                    let en_us = entries.iter().find_map(|(k, v)| match (k, v) {
+                        (Value::Int(EN_US_KEY), Value::Str(s)) if !s.trim().is_empty() => {
+                            Some(s.trim().to_string())
+                        }
+                        _ => None,
+                    });
+                    out.vocal_soundset_override = en_us.or_else(|| {
+                        entries.iter().find_map(|(_, v)| match v {
+                            Value::Str(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                            _ => None,
+                        })
+                    });
                 }
                 _ => {}
             }

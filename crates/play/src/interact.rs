@@ -78,6 +78,80 @@ pub const DEFAULT_INTERACT_REACH_M: f32 = 4.0;
 /// Maximum player movement tolerance (metres) before a timed interaction channel cancels.
 pub const INTERACT_MOVE_TOLERANCE_M: f32 = 0.5;
 
+/// Oriented bounding box of an interactive object in Bevy world space (metres),
+/// used for click raycasting and surface-distance reach checks on large doors
+/// and placeables.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteractBounds {
+    pub origin: [f32; 3],
+    /// Unit quaternion `[x, y, z, w]` rotating local box axes into world space.
+    pub rotation: [f32; 4],
+    pub local_min: [f32; 3],
+    pub local_max: [f32; 3],
+}
+
+impl InteractBounds {
+    fn rotate_by_conjugate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+        // q^-1 = (-x, -y, -z, w) for unit quaternion q.
+        let (qx, qy, qz, qw) = (-q[0], -q[1], -q[2], q[3]);
+        let tx = 2.0 * (qy * v[2] - qz * v[1]);
+        let ty = 2.0 * (qz * v[0] - qx * v[2]);
+        let tz = 2.0 * (qx * v[1] - qy * v[0]);
+        [
+            v[0] + qw * tx + (qy * tz - qz * ty),
+            v[1] + qw * ty + (qz * tx - qx * tz),
+            v[2] + qw * tz + (qx * ty - qy * tx),
+        ]
+    }
+
+    /// Shortest Euclidean distance in metres from `point` to the box surface (0 when inside).
+    pub fn distance_to(&self, point: [f32; 3]) -> f32 {
+        let rel = [
+            point[0] - self.origin[0],
+            point[1] - self.origin[1],
+            point[2] - self.origin[2],
+        ];
+        let local = Self::rotate_by_conjugate(self.rotation, rel);
+        let dx = (self.local_min[0] - local[0]).max(0.0).max(local[0] - self.local_max[0]);
+        let dy = (self.local_min[1] - local[1]).max(0.0).max(local[1] - self.local_max[1]);
+        let dz = (self.local_min[2] - local[2]).max(0.0).max(local[2] - self.local_max[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+
+    /// Ray-box intersection returning the entry distance along `dir` when hit in front of `origin`.
+    pub fn ray_hit(&self, ray_origin: [f32; 3], ray_dir: [f32; 3]) -> Option<f32> {
+        let rel = [
+            ray_origin[0] - self.origin[0],
+            ray_origin[1] - self.origin[1],
+            ray_origin[2] - self.origin[2],
+        ];
+        let o = Self::rotate_by_conjugate(self.rotation, rel);
+        let d = Self::rotate_by_conjugate(self.rotation, ray_dir);
+        let mut t_min = 0.0_f32;
+        let mut t_max = f32::INFINITY;
+        for axis in 0..3 {
+            if d[axis].abs() < 1e-6 {
+                if o[axis] < self.local_min[axis] || o[axis] > self.local_max[axis] {
+                    return None;
+                }
+            } else {
+                let inv = 1.0 / d[axis];
+                let mut t1 = (self.local_min[axis] - o[axis]) * inv;
+                let mut t2 = (self.local_max[axis] - o[axis]) * inv;
+                if t1 > t2 {
+                    std::mem::swap(&mut t1, &mut t2);
+                }
+                t_min = t_min.max(t1);
+                t_max = t_max.min(t2);
+                if t_min > t_max {
+                    return None;
+                }
+            }
+        }
+        (t_max >= t_min && t_max >= 0.0).then_some(t_min.max(0.0))
+    }
+}
+
 /// Descriptor of an interactive object in the loaded area.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Interactable {
@@ -87,6 +161,8 @@ pub struct Interactable {
     pub kind: InteractableKind,
     /// Position in metres (play/Bevy world space).
     pub position: [f32; 3],
+    /// Optional oriented bounding box in metres for click picking and reach checks.
+    pub bounds: Option<InteractBounds>,
     pub reach_m: f32,
     /// Interaction channel time in milliseconds (0 = instant).
     pub channel_ms: u64,
@@ -116,10 +192,15 @@ pub struct HoverResult {
 
 /// Resolves the contextual cursor action and range/eligibility state for `target`.
 pub fn resolve_hover(player_pos: [f32; 3], target: &Interactable) -> HoverResult {
-    let dx = target.position[0] - player_pos[0];
-    let dy = target.position[1] - player_pos[1];
-    let dz = target.position[2] - player_pos[2];
-    let distance_m = (dx * dx + dy * dy + dz * dz).sqrt();
+    let distance_m = target.bounds.map_or_else(
+        || {
+            let dx = target.position[0] - player_pos[0];
+            let dy = target.position[1] - player_pos[1];
+            let dz = target.position[2] - player_pos[2];
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        },
+        |b| b.distance_to(player_pos),
+    );
     let state = if target.restricted {
         CursorState::Restricted
     } else if distance_m > target.reach_m {
@@ -194,6 +275,7 @@ mod tests {
             record: "plc.location.ship.door".into(),
             kind: InteractableKind::Door,
             position: [3.0, 0.0, 0.0],
+            bounds: None,
             reach_m: DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
@@ -238,6 +320,7 @@ mod tests {
             record: "plc.location.esseles.chest_01".into(),
             kind: InteractableKind::LootChest,
             position: [2.0, 0.0, 0.0],
+            bounds: None,
             reach_m: DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
@@ -251,5 +334,39 @@ mod tests {
         let hover = resolve_hover([0.0, 0.0, 0.0], &chest);
         assert_eq!(hover.action, CursorAction::Loot);
         assert_eq!(hover.state, CursorState::Valid);
+    }
+
+    #[test]
+    fn wide_rotated_door_bounds_support_off_center_ray_hits_and_reach() {
+        // Matches council_chamber_door: 10.81 m wide, 11.47 m tall, rotated 90 deg around Y.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let mut door = sample_door();
+        door.position = [-424.916, -49.951, -443.491];
+        door.bounds = Some(InteractBounds {
+            origin: door.position,
+            rotation: [0.0, s, 0.0, s],
+            local_min: [-5.406, -0.039, -0.603],
+            local_max: [5.406, 11.469, 0.025],
+        });
+
+        // Standing 2 m in front of the door and 4.5 m off-center is > 4 m from the center
+        // point, but within 4 m of the door surface.
+        let near_side = resolve_hover([-422.9, -49.951, -439.0], &door);
+        assert_eq!(near_side.state, CursorState::Valid);
+        assert!(near_side.distance_m < 2.5);
+
+        // Ray aimed at the upper-side panel (y = -44.0, z = -440.0) hits the door box.
+        let hit = door
+            .bounds
+            .unwrap()
+            .ray_hit([-418.0, -44.0, -440.0], [-1.0, 0.0, 0.0]);
+        assert!(hit.is_some());
+
+        // Ray aimed beside the doorway (z = -435.0) misses.
+        let miss = door
+            .bounds
+            .unwrap()
+            .ray_hit([-418.0, -44.0, -435.0], [-1.0, 0.0, 0.0]);
+        assert!(miss.is_none());
     }
 }

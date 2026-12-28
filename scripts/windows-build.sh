@@ -10,6 +10,7 @@
 #
 # Release binaries are written to:
 #   target-win/x86_64-pc-windows-msvc/release/openhero.exe
+#   target-win/x86_64-pc-windows-msvc/release/openhero-launcher.exe
 #   target-win/x86_64-pc-windows-msvc/release/tor.exe
 set -euo pipefail
 
@@ -20,14 +21,14 @@ if [ "${1:-}" = "check" ]; then
     cmd=(
         cargo xwin check
         --target x86_64-pc-windows-msvc
-        -p openhero -p cli
+        -p openhero -p openhero-launcher -p cli
         "$@"
     )
 else
     cmd=(
         cargo xwin build --release
         --target x86_64-pc-windows-msvc
-        -p openhero -p cli
+        -p openhero -p openhero-launcher -p cli
         "$@"
     )
 fi

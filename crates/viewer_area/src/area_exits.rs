@@ -1440,6 +1440,7 @@ mod tests {
             record: "plc.location.ship.jedi_knight.ship_door_exterior".into(),
             kind: play::interact::InteractableKind::Door,
             position: [0.0; 3],
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 0,
             restricted: false,

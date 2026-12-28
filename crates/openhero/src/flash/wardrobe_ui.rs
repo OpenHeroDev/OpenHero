@@ -16,7 +16,7 @@ use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
-use swtor_world::wardrobe::{FIRST_WEAPON, Source, Style};
+use swtor_world::wardrobe::{FIRST_WEAPON, Origin, Source, Style};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::outfitter::{OUTFIT_TO_GEAR, Outfits, Stamp, Tint, WeaponClass};
@@ -77,6 +77,7 @@ struct Listed {
     slot: usize,
     search: String,
     collected_only: bool,
+    origin: Option<Origin>,
     all: bool,
     changes: u64,
     class: Option<u64>,
@@ -93,6 +94,8 @@ pub(crate) struct WardrobeState {
     style_page: usize,
     hue_page: usize,
     collected_only: bool,
+    /// The only origin whose looks are listed; none for all of them.
+    origin: Option<Origin>,
     search: String,
     rename: String,
     typing: Typing,
@@ -122,6 +125,7 @@ pub(crate) enum Action {
     ShowGear,
     Focus(Typing),
     CollectedOnly,
+    From(Option<Origin>),
     StylePage(i32),
     Style(u32),
     Half(usize),
@@ -212,8 +216,8 @@ fn quality_colour(quality: u32) -> Color {
     }
 }
 
-/// The looks `want` lists, in the wardrobe's order, and how many of the
-/// slot's looks are collected and there are.
+/// The looks `want` lists, sorted by the displayed item's name, and how
+/// many of the slot's looks are collected and there are.
 fn listed(
     styles: &Styles,
     want: &Listed,
@@ -225,13 +229,13 @@ fn listed(
         .split_whitespace()
         .map(str::to_string)
         .collect();
-    let mut list = Vec::new();
+    let mut matched: Vec<(u32, &str, &str)> = Vec::new();
     let mut counts = (0, 0);
     for (i, style) in styles.wardrobe.styles.iter().enumerate() {
         if !style.fits(want.slot) {
             continue;
         }
-        let Some(source) = style.source_for(want.class) else {
+        let Some(source) = style.source_of(want.class, want.origin) else {
             continue;
         };
         if want.slot >= FIRST_WEAPON
@@ -250,9 +254,11 @@ fn listed(
         }
         let name = source.name.to_lowercase();
         if words.iter().all(|w| name.contains(w)) {
-            list.push(i as u32);
+            matched.push((i as u32, &source.name, &style.key));
         }
     }
+    matched.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
+    let list = matched.into_iter().map(|(i, _, _)| i).collect();
     (list, counts)
 }
 
@@ -529,6 +535,10 @@ pub(super) fn update(
                 state.collected_only = !state.collected_only;
                 state.style_page = 0;
             }
+            Action::From(origin) => {
+                state.origin = origin;
+                state.style_page = 0;
+            }
             Action::StylePage(by) => {
                 state.style_page = turned(state.style_page, by, state.list.len(), STYLES_PER_PAGE);
             }
@@ -538,7 +548,7 @@ pub(super) fn update(
                 };
                 let class = state.listed.as_ref().and_then(|l| l.class);
                 if let Some(style) = styles.wardrobe.styles.get(i as usize)
-                    && let Some(source) = style.source_for(class)
+                    && let Some(source) = style.source_of(class, state.origin)
                 {
                     let locked =
                         !game.menu.gameplay.unlock_all_appearances && !facts.collection.has(style);
@@ -636,6 +646,7 @@ pub(super) fn update(
         slot: state.slot,
         search: state.search.trim().to_string(),
         collected_only: state.collected_only,
+        origin: state.origin,
         all: game.menu.gameplay.unlock_all_appearances,
         changes: facts.collection.changes,
         class: state.class.and_then(|(_, class)| class),
@@ -810,7 +821,8 @@ impl View<'_> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let s = self.state;
-        (s.slot, s.half, s.style_page, s.hue_page, s.collected_only).hash(&mut h);
+        (s.slot, s.half, s.style_page, s.hue_page).hash(&mut h);
+        (s.collected_only, s.origin).hash(&mut h);
         (&s.search, &s.rename, s.typing, &s.list, s.counts).hash(&mut h);
         s.mix.map(f32::to_bits).hash(&mut h);
         self.styles.is_some().hash(&mut h);
@@ -842,7 +854,7 @@ impl View<'_> {
             .take(STYLES_PER_PAGE)
             .filter_map(move |i| {
                 let style = self.styles?.wardrobe.styles.get(*i as usize)?;
-                Some((*i, style, style.source_for(class)?))
+                Some((*i, style, style.source_of(class, self.state.origin)?))
             })
     }
 
@@ -1235,6 +1247,16 @@ impl View<'_> {
                 Action::StylePage,
             );
         });
+        to.spawn(self.row(6.0)).with_children(|r| {
+            for (label, origin) in [
+                ("All", None),
+                ("Loot", Some(Origin::Loot)),
+                ("Cartel Market", Some(Origin::Cartel)),
+                ("NPC", Some(Origin::Npc)),
+            ] {
+                self.pill(r, label, Action::From(origin), s.origin == origin);
+            }
+        });
         let shown = self.outfits.shown_stamps().and_then(|l| l[s.slot].clone());
         let shown_key = shown.as_ref().and_then(|stamp| {
             let slot_styles = self.styles?.wardrobe.styles_of(&stamp.record);
@@ -1242,9 +1264,11 @@ impl View<'_> {
             slot_styles
                 .into_iter()
                 .find(|style| {
-                    style
-                        .source_for(class)
-                        .is_some_and(|f| f.record == stamp.record)
+                    Origin::ALL.iter().any(|origin| {
+                        style
+                            .source_of(class, Some(*origin))
+                            .is_some_and(|f| f.record == stamp.record)
+                    })
                 })
                 .map(|style| style.key.as_str())
         });
@@ -1277,7 +1301,7 @@ impl View<'_> {
                     Some(l) if l.slot >= FIRST_WEAPON && l.weapon.is_none() => {
                         "Equip a weapon in this hand to change its look."
                     }
-                    Some(l) if l.slot >= FIRST_WEAPON && s.counts.1 == 0 => {
+                    Some(l) if l.slot >= FIRST_WEAPON && l.origin.is_none() && s.counts.1 == 0 => {
                         "The look of this item cannot be changed."
                     }
                     _ => "No style matches.",
@@ -1641,7 +1665,7 @@ mod tests {
     fn the_list_follows_the_slot_the_search_and_the_collection() {
         let text = "left_out\t0\n\
             style\t64\tchest:1\nfrom\t1\t2\t\t\titm.a\ti\tDark Robe\n\
-            style\t64\tchest:2\nfrom\t2\t2\t\t\titm.b\ti\tLight Vest\n\
+            style\t64\tchest:2\nfrom\t2\t2\t\t\titm.b\ti\tLight Vest\nfrom\t9\t4\t\t\titm.mtx.b\ti\tMarket Vest\n\
             style\t1\tface:1\nfrom\t3\t2\t\t\titm.c\ti\tDark Hood\n\
             style\t128\tweapon:saber\nfrom\t4\t2\t\t\titm.lightsaber\ti\tLightsaber\n\
             style\t128\tweapon:rifle\nfrom\t5\t2\t\t\titm.rifle\ti\tRifle\nend\n";
@@ -1663,10 +1687,48 @@ mod tests {
         // Every appearance unlocked: all are listed, the count stays true.
         want.all = true;
         assert_eq!(listed(&styles, &want, has), (vec![0, 1], (1, 2)));
+        // Only one origin's looks, under that origin's own item.
+        want.origin = Some(Origin::Loot);
+        assert_eq!(listed(&styles, &want, has), (vec![0, 1], (1, 2)));
+        want.origin = Some(Origin::Cartel);
+        assert_eq!(listed(&styles, &want, has), (vec![1], (1, 1)));
+        want.search = "market".into();
+        assert_eq!(listed(&styles, &want, has).0, vec![1]);
+        want.search.clear();
+        want.origin = Some(Origin::Npc);
+        assert_eq!(listed(&styles, &want, has), (vec![], (0, 0)));
+        want.origin = None;
         // A weapon's looks are those its kind can take.
         want.slot = 7;
         assert!(listed(&styles, &want, has).0.is_empty());
         want.weapon = Some(WeaponClass::Lightsaber);
         assert_eq!(listed(&styles, &want, has).0, vec![3]);
+    }
+
+    #[test]
+    fn origin_filtering_sorts_by_the_selected_origins_item_name() {
+        let text = "left_out\t0\n\
+            style\t64\tchest:1\nfrom\t1\t2\t\t\titm.gen.a\ti\tAlpha Loot\nfrom\t2\t4\t\t\titm.mtx.z\ti\tZebra Market\n\
+            style\t64\tchest:2\nfrom\t3\t2\t\t\titm.gen.z\ti\tZebra Loot\nfrom\t4\t4\t\t\titm.mercury.a\ti\tAlpha Market\n\
+            style\t128\tweapon:rifle\nfrom\t5\t2\t\t\titm.npc.rifle.a\ti\tNPC Rifle\nend\n";
+        let styles = Styles {
+            wardrobe: Wardrobe::from_text(text).unwrap(),
+            hues: vec![],
+        };
+        let mut want = Listed {
+            slot: 6,
+            ..default()
+        };
+        assert_eq!(listed(&styles, &want, |_| true), (vec![0, 1], (2, 2)));
+        want.origin = Some(Origin::Loot);
+        assert_eq!(listed(&styles, &want, |_| true), (vec![0, 1], (2, 2)));
+        want.origin = Some(Origin::Cartel);
+        assert_eq!(listed(&styles, &want, |_| true), (vec![1, 0], (2, 2)));
+        want.origin = Some(Origin::Npc);
+        assert_eq!(listed(&styles, &want, |_| true), (vec![], (0, 0)));
+
+        want.slot = 7;
+        want.weapon = Some(WeaponClass::BlasterRifle);
+        assert_eq!(listed(&styles, &want, |_| true), (vec![2], (1, 1)));
     }
 }

@@ -144,6 +144,8 @@ pub struct Graphics {
     pub saber_marks: bool,
     /// When true, a fast swing of a lightsaber leaves a fan of light.
     pub saber_smear: bool,
+    /// When true, a lightsaber's blade is drawn round and not as flat planes.
+    pub round_sabers: bool,
     /// When true, a lightsaber's killing blow can cut a part off an enemy.
     pub dismemberment: bool,
     /// When true, dismemberment can take a head off.
@@ -186,6 +188,7 @@ impl Default for Graphics {
             show_perf_overlay: false,
             saber_marks: true,
             saber_smear: false,
+            round_sabers: false,
             dismemberment: false,
             decapitation: true,
             animated_deaths: true,
@@ -423,7 +426,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -444,6 +447,7 @@ impl Graphics {
             u8::from(self.show_perf_overlay),
             u8::from(self.saber_marks),
             u8::from(self.saber_smear),
+            u8::from(self.round_sabers),
             u8::from(self.dismemberment),
             u8::from(self.decapitation),
             u8::from(self.animated_deaths),
@@ -545,6 +549,7 @@ impl Graphics {
             "show_perf_overlay" => self.show_perf_overlay = on,
             "saber_marks" => self.saber_marks = on,
             "saber_smear" => self.saber_smear = on,
+            "round_sabers" => self.round_sabers = on,
             "dismemberment" => self.dismemberment = on,
             "animated_deaths" => self.animated_deaths = on,
             "decapitation" => self.decapitation = on,
@@ -604,6 +609,7 @@ mod tests {
             show_perf_overlay: true,
             saber_marks: false,
             saber_smear: true,
+            round_sabers: true,
             dismemberment: true,
             decapitation: false,
             animated_deaths: false,

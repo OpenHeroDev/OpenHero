@@ -129,6 +129,20 @@ pub(super) fn bone_on(
     find("Bip01").unwrap_or(object)
 }
 
+/// The joint a bone list names on one of the effect's objects. On a weapon the
+/// names are its own points.
+fn joint_on(
+    inst: &FxInstance,
+    object: Entity,
+    bones: &[String],
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+) -> Entity {
+    match &inst.weapon_points {
+        Some(points) if inst.target_entity == Some(object) => points.entity(bones, object),
+        _ => bone_on(object, bones, bodies),
+    }
+}
+
 /// Returns `true` when `joint` is `object`'s `Bip01` joint entity.
 ///
 /// Because [`viewer::model::joint_transforms_into`] multiplies each joint by
@@ -190,7 +204,7 @@ fn object_world(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
 ) -> GlobalTransform {
-    let at = bone_on(obj, bones, bodies);
+    let at = joint_on(inst, obj, bones, bodies);
     world_of(inst, at, places)
 }
 
@@ -248,7 +262,7 @@ pub(super) fn ref_entity(
                 NodeRef::Target => bones_for(inst, true, bones),
                 _ => std::borrow::Cow::Borrowed(bones),
             };
-            Some(bone_on(e, &bones, bodies))
+            Some(joint_on(inst, e, &bones, bodies))
         }
         End::Point(_) => None,
     }
@@ -413,7 +427,7 @@ pub(super) fn spawn_placed_scaled(
                         on_nameplate = true;
                         Some(e)
                     } else {
-                        let p = bone_on(e, &bones, bodies);
+                        let p = joint_on(inst, e, &bones, bodies);
                         on_bip01 = is_bip01_joint(e, p, bodies);
                         Some(p)
                     }
@@ -576,7 +590,8 @@ fn resolve_mover(
             let target = matches!(r, NodeRef::Target);
             match end(inst, target, bodies)? {
                 End::Object(e) => (
-                    Some(bone_on(
+                    Some(joint_on(
+                        inst,
                         e,
                         &bones_for(inst, target, &m.target_bones),
                         bodies,
@@ -1254,6 +1269,7 @@ mod tests {
             effect_scale: Vec3::ONE,
             target_bone_override: None,
             target_entity: None,
+            weapon_points: None,
             nodes: HashMap::new(),
             caster_bone_override: None,
             carrier: None,

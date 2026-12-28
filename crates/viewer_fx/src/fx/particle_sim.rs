@@ -2058,6 +2058,14 @@ pub struct FxParticleSystem {
     /// The live effect this emitter belongs to. Emitters with the slow Z flag
     /// are ordered by the box around their whole effect.
     sort_group: Option<Entity>,
+    /// The shared material a weapon's emitter has its own copy of. The planes
+    /// of one blade that look the same share it.
+    pub(super) look: Option<Handle<super::SoftParticleMaterial>>,
+    /// The weapon's anchor, for a particle of a weapon's own effect.
+    pub(super) weapon: Option<Entity>,
+    pub(super) draw_order: i32,
+    /// The upright quad a weapon's emitter drew last, when it drew just one.
+    pub(super) quad: Option<BladeQuad>,
     /// Last visibility state pushed to the entity, so `Visibility` is only
     /// inserted on transitions.
     was_visible: bool,
@@ -2139,6 +2147,65 @@ impl FxParticleSystem {
     pub fn trail_count(&self) -> usize {
         self.sim.trails.len()
     }
+
+    /// The blade plane a weapon's emitter drew last, and its draw order.
+    pub fn blade_quad(&self) -> Option<(BladeQuad, i32)> {
+        self.quad.map(|q| (q, self.draw_order))
+    }
+
+    /// The look of its billboards, which emitters that look the same share.
+    pub(super) fn material(&self) -> Option<&Handle<super::SoftParticleMaterial>> {
+        self.look.as_ref().or(self.billboard_material.as_ref())
+    }
+
+    /// Whether the simulation wants its billboards on screen.
+    pub(super) fn shown(&self) -> bool {
+        self.was_visible
+    }
+}
+
+/// One upright quad of a weapon's effect: a flat plane of a lightsaber's blade.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BladeQuad {
+    /// The middles of its lower and its upper edge, in the world.
+    pub base: Vec3,
+    pub tip: Vec3,
+    /// From its middle line to its side.
+    pub side: Vec3,
+    /// The same ends seen from the weapon's anchor.
+    pub local_base: Vec3,
+    pub local_tip: Vec3,
+    /// The texture at the lower left and the upper right corner.
+    pub uv: [f32; 4],
+    pub colour: [f32; 4],
+}
+
+impl BladeQuad {
+    /// Reads the quad from the instances drawn. Anything that is not a single
+    /// quad at least twice as long as it is wide is no blade.
+    fn read(drawn: &[[f32; 4]], anchor: Option<&GlobalTransform>) -> Option<Self> {
+        let [at, right, up, uv, colour] = drawn else {
+            return None;
+        };
+        let xyz = |t: &[f32; 4]| Vec3::new(t[0], t[1], t[2]);
+        // The pivot moves the quad off its particle.
+        let middle = xyz(at) - xyz(right) * at[3] - xyz(up) * right[3];
+        let (base, tip, side) = (middle - xyz(up), middle + xyz(up), xyz(right));
+        let long = base.distance(tip);
+        if !(long > 0.05 && long > side.length() * 4.0 && side.length() > 1e-4) {
+            return None;
+        }
+        let to_local = anchor?.affine().inverse();
+        Some(Self {
+            base,
+            tip,
+            side,
+            local_base: to_local.transform_point3(base),
+            local_tip: to_local.transform_point3(tip),
+            uv: [uv[0], uv[3], uv[2], uv[1]],
+            colour: *colour,
+        })
+    }
 }
 
 /// The entity and mesh that draw a system's trails.
@@ -2216,7 +2283,9 @@ fn build_tree_template(
                 e.hue_ramp.as_ref(),
                 e.particle_hues,
                 e.draw_order,
-                e.slow_z_sort,
+                // A weapon's layers are sorted by their draw order, so that the
+                // smear finds its place between a blade's glow and its core.
+                e.slow_z_sort && inst.target_entity.is_none(),
                 texture,
                 install,
                 cache,
@@ -2427,6 +2496,10 @@ fn spawn_from_template(
         trail_batch_key: tpl.trail_batch_key,
         stopped: false,
         sort_group,
+        look: None,
+        weapon: None,
+        draw_order: 0,
+        quad: None,
         was_visible: false,
         sky: SkyLink::Unknown,
     });
@@ -2456,7 +2529,7 @@ pub(super) fn spawn_particle_system(
 ) {
     let log = super::attach::fx_log_enabled();
     let life_mod = lifespan_override.unwrap_or(e.lifespan_modifier);
-    let Some(tpl) = build_tree_template(
+    let Some(mut tpl) = build_tree_template(
         inst,
         e,
         tree,
@@ -2513,6 +2586,20 @@ pub(super) fn spawn_particle_system(
         )
         .map(Box::new)
     });
+    // A weapon's own effect keeps meshes of its own. Blades of one colour in
+    // one mesh would sort from a point between them, and the smear could not be
+    // put between each blade's glow and core. The material holds the quads that
+    // are drawn, so each emitter gets a copy.
+    let mut look = None;
+    if inst.target_entity.is_some()
+        && let Some(own) = tpl
+            .billboard_material
+            .as_ref()
+            .and_then(|shared| soft_materials.get(shared).cloned())
+    {
+        look = tpl.billboard_material.replace(soft_materials.add(own));
+        tpl.batch_key = None;
+    }
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
     let seed = super::CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let trail = if tpl.trail_batch_key.is_none() {
@@ -2592,6 +2679,10 @@ pub(super) fn spawn_particle_system(
         trail_batch_key: tpl.trail_batch_key,
         stopped: false,
         sort_group: Some(group),
+        look,
+        weapon: inst.target_entity,
+        draw_order: e.draw_order,
+        quad: None,
         was_visible: false,
         sky: SkyLink::Unknown,
     });
@@ -3098,6 +3189,7 @@ pub fn step_particle_systems(
 
     for (entity, mut sys, mut sys_vis, mut sys_mesh) in &mut systems {
         let sys = &mut *sys;
+        sys.quad = None;
         // A removed node stops its emitter where it was.
         let (mut frame, chase_pos_fx) = {
             let nodes = node_xfs.p0();
@@ -3486,6 +3578,9 @@ pub fn step_particle_systems(
         instance_scratch.clear();
         sys.sim
             .draw_instances(clock, frame, sim_cam, cam_rot, instance_scratch);
+        if let Some(anchor) = sys.weapon {
+            sys.quad = BladeQuad::read(instance_scratch, node_xfs.p0().get(anchor).ok());
+        }
         if let Some(sky_scale) = sky_scale {
             instances_from_sky(instance_scratch, cam_pos, sky_scale);
         }
@@ -4007,6 +4102,10 @@ mod tests {
                         trail_batch_key: None,
                         stopped: false,
                         sort_group: None,
+                        look: None,
+                        weapon: None,
+                        draw_order: 0,
+                        quad: None,
                         was_visible: false,
                         sky: SkyLink::Unknown,
                     },
@@ -4789,6 +4888,10 @@ mod tests {
                     trail_batch_key: None,
                     stopped: false,
                     sort_group: None,
+                    look: None,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                     sky: SkyLink::Unknown,
                 },
@@ -4970,6 +5073,10 @@ mod tests {
                         trail_batch_key: None,
                         stopped: false,
                         sort_group: None,
+                        look: None,
+                        weapon: None,
+                        draw_order: 0,
+                        quad: None,
                         was_visible: false,
                         sky: SkyLink::Unknown,
                     },
@@ -5084,6 +5191,10 @@ mod tests {
                 trail_batch_key: None,
                 stopped: false,
                 sort_group: None,
+                look: None,
+                weapon: None,
+                draw_order: 0,
+                quad: None,
                 was_visible: false,
                 sky: SkyLink::Unknown,
             },
@@ -5579,6 +5690,10 @@ mod tests {
                     trail_batch_key: None,
                     stopped: false,
                     sort_group: None,
+                    look: None,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                     sky: SkyLink::Unknown,
                 },
@@ -5715,6 +5830,10 @@ mod tests {
                     trail_batch_key: None,
                     stopped: false,
                     sort_group: None,
+                    look: None,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                     sky: SkyLink::Unknown,
                 },
@@ -5843,6 +5962,10 @@ mod tests {
                     trail_batch_key: None,
                     stopped: false,
                     sort_group: None,
+                    look: None,
+                    weapon: None,
+                    draw_order: 0,
+                    quad: None,
                     was_visible: false,
                     sky: SkyLink::Unknown,
                 },
@@ -6175,6 +6298,10 @@ mod tests {
                         trail_batch_key: None,
                         stopped: false,
                         sort_group: None,
+                        look: None,
+                        weapon: None,
+                        draw_order: 0,
+                        quad: None,
                         was_visible: false,
                         sky: SkyLink::Unknown,
                     },
@@ -6212,6 +6339,32 @@ mod tests {
             .collect();
         places.sort_by(|a, b| a.x.total_cmp(&b.x));
         places
+    }
+
+    #[test]
+    fn a_blade_plane_is_read_from_its_instance() {
+        let drawn = [
+            // The particle is at the hilt. The pivot puts the quad above it.
+            [5.0, 1.0, 2.0, 0.0],
+            [0.1, 0.0, 0.0, -1.0],
+            [0.0, 0.5, 0.0, 0.0],
+            [0.25, 0.0, 0.5, 1.0],
+            [1.0, 0.5, 0.25, 1.0],
+        ];
+        let anchor = GlobalTransform::from_xyz(5.0, 1.0, 2.0);
+        let quad = BladeQuad::read(&drawn, Some(&anchor)).expect("a blade");
+        assert_eq!(quad.base, Vec3::new(5.0, 1.0, 2.0));
+        assert_eq!(quad.tip, Vec3::new(5.0, 2.0, 2.0));
+        assert_eq!(quad.side, Vec3::X * 0.1);
+        assert_eq!((quad.local_base, quad.local_tip), (Vec3::ZERO, Vec3::Y));
+        // The lower left corner has the texture's lower edge.
+        assert_eq!(quad.uv, [0.25, 1.0, 0.5, 0.0]);
+        assert_eq!(quad.colour, [1.0, 0.5, 0.25, 1.0]);
+        // Two quads, or a square one, are no blade.
+        assert!(BladeQuad::read(&[drawn, drawn].concat(), Some(&anchor)).is_none());
+        let mut square = drawn;
+        square[1][0] = 0.5;
+        assert!(BladeQuad::read(&square, Some(&anchor)).is_none());
     }
 
     #[test]

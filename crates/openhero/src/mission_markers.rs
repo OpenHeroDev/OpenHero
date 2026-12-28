@@ -638,6 +638,16 @@ pub(crate) fn sync_phase_visibility(
                             item,
                             switches.as_deref(),
                         ) != Some(true);
+                    let explicit_state = overlay.placeable_states.contains_key(&entry.record)
+                        || input.mission_dyn_state.is_some();
+                    if explicit_state
+                        && item.kind == play::interact::InteractableKind::Door
+                        && let Some(closed) = decision.dyn_state.as_deref().and_then(|st| {
+                            swtor_world::placeables::state_is_closed_for(&item.record, st)
+                        })
+                    {
+                        item.closed = closed;
+                    }
                     item.phased_out = !decision.visible;
                     item.restricted = !usable;
                     open = item.kind == play::interact::InteractableKind::Door && !item.closed;

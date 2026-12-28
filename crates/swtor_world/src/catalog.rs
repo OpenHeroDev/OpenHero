@@ -824,6 +824,20 @@ impl PrototypeCatalog {
         spawner_visibility_meta_from(&source, spawner)
     }
 
+    /// Resolves the `npp.*` appearance record fields for an `npc.*` record name.
+    pub fn npp_fields_for_npc(
+        &self,
+        install: &tor_vfs::Install,
+        npc_name: &str,
+    ) -> Option<fmt_swtor::gom::fields::Fields> {
+        let npc_fields = self.fields_by_name(install, npc_name).ok()?;
+        let source = InstallSource {
+            catalog: self,
+            install,
+        };
+        npp_fields_from(&source, &npc_fields)
+    }
+
     /// The id of an indexed record, by name: a bucket record's own id, or a
     /// prototype's id from its file.
     pub fn id_by_name(&self, install: &tor_vfs::Install, name: &str) -> Option<u64> {

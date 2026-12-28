@@ -3404,6 +3404,73 @@ pub fn door_has_unlock_script(
         || (!nm.is_empty() && unlock_targets.contains(&nm))
 }
 
+fn expand_interact_bounds(
+    current: Option<play::interact::InteractBounds>,
+    placed: &swtor_world::areas::Placed,
+) -> Option<play::interact::InteractBounds> {
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    let mut any = false;
+    for mesh in &placed.model.meshes {
+        for v in &mesh.vertices {
+            any = true;
+            for k in 0..3 {
+                let c = v.position[k] * swtor_world::spawners::GR2_TO_METRES * placed.scale[k];
+                lo[k] = lo[k].min(c);
+                hi[k] = hi[k].max(c);
+            }
+        }
+    }
+    if !any {
+        return current;
+    }
+    let turn = swtor_world::spawners::placement_turn(placed.rotation);
+    let Some(mut bounds) = current else {
+        return Some(play::interact::InteractBounds {
+            origin: placed.position,
+            rotation: [turn.x, turn.y, turn.z, turn.w],
+            local_min: lo,
+            local_max: hi,
+        });
+    };
+    let base_turn = fmt_swtor::math::Quat {
+        x: bounds.rotation[0],
+        y: bounds.rotation[1],
+        z: bounds.rotation[2],
+        w: bounds.rotation[3],
+    };
+    let inv_base = base_turn.inverse();
+    let base_origin = fmt_swtor::math::V3::from_array(bounds.origin);
+    let part_origin = fmt_swtor::math::V3::from_array(placed.position);
+    for &x in &[lo[0], hi[0]] {
+        for &y in &[lo[1], hi[1]] {
+            for &z in &[lo[2], hi[2]] {
+                let world = part_origin + turn.rotate(fmt_swtor::math::V3::new(x, y, z));
+                let local = inv_base.rotate(world - base_origin);
+                let arr = [local.x, local.y, local.z];
+                for k in 0..3 {
+                    bounds.local_min[k] = bounds.local_min[k].min(arr[k]);
+                    bounds.local_max[k] = bounds.local_max[k].max(arr[k]);
+                }
+            }
+        }
+    }
+    Some(bounds)
+}
+
+fn pad_interact_bounds(
+    mut bounds: play::interact::InteractBounds,
+) -> play::interact::InteractBounds {
+    const MIN_HALF_M: f32 = 0.35;
+    for k in 0..3 {
+        let mid = 0.5 * (bounds.local_min[k] + bounds.local_max[k]);
+        let half = (0.5 * (bounds.local_max[k] - bounds.local_min[k])).max(MIN_HALF_M);
+        bounds.local_min[k] = mid - half;
+        bounds.local_max[k] = mid + half;
+    }
+    bounds
+}
+
 fn collect_unlock_targets_from_script(
     script: &swtor_story::hydra::Script,
     out: &mut std::collections::HashSet<String>,
@@ -4074,6 +4141,7 @@ pub fn show_area(
                             record: info.record,
                             kind,
                             position: info.position,
+                            bounds: None,
                             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                             // The interact ability's own casting time, the
                             // bar the player fills; a terminal with none
@@ -4407,6 +4475,9 @@ pub fn show_area(
                         tracked_placeable_visuals
                             .insert(placed_idx, (entry_idx, piece_name, decision.visible));
                     }
+                    if let Some(placed_model) = placed.get(placed_idx) {
+                        item.bounds = expand_interact_bounds(item.bounds, placed_model);
+                    }
                     if item.kind != play::interact::InteractableKind::Door {
                         continue;
                     }
@@ -4431,6 +4502,9 @@ pub fn show_area(
                         }
                         _ => {}
                     }
+                }
+                for item in &mut game.interactables {
+                    item.bounds = item.bounds.map(pad_interact_bounds);
                 }
             }
             commands.insert_resource(DynamicDoorColliders(door_colliders_map));

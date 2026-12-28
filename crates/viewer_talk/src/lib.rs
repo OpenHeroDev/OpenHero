@@ -692,6 +692,7 @@ pub fn open_conversation_with(
                 shot: None,
                 framed: None,
                 npc: None,
+                npc_position: None,
                 faced: None,
             });
         }
@@ -1199,15 +1200,48 @@ fn area_cast(
     cast
 }
 
+/// Picks the area actor entity whose spawner name matches, preferring the
+/// entity closest to `near` when multiple encounter slots share one spawner
+/// name (for example `enc_asara_initial` in the Esseles lounge, where
+/// Ambassador Asara and six passengers share one encounter spawner name).
+fn pick_spawner_entity(
+    candidates: impl IntoIterator<Item = (Entity, Vec3)>,
+    near: Option<Vec3>,
+) -> Option<Entity> {
+    let mut iter = candidates.into_iter();
+    let Some(pos) = near else {
+        return iter.next().map(|(e, _)| e);
+    };
+    iter.min_by(|(_, a), (_, b)| {
+        a.distance_squared(pos)
+            .total_cmp(&b.distance_squared(pos))
+    })
+    .map(|(e, _)| e)
+}
+
 /// What the area NPC `name` goes by, the surest first: the `npc.…` records its
 /// spawner stands there, then its own name and its spawner's record. A
-/// spawner's name need not say who it is.
+/// spawner's name need not say who it is. When `near` is given, prefers the
+/// matching entry closest to that position so multi-area encounters with the
+/// same short name resolve to the local room's record.
 fn npc_names(
     npcs: &[viewer::Npc],
     name: &str,
+    near: Option<[i32; 3]>,
     game_data: Option<(&tor_vfs::Install, &viewer::talk::PrototypeCatalog)>,
 ) -> Vec<String> {
-    let spawner_record = npcs.iter().find(|n| n.name == name).map(|n| &n.record);
+    let spawner_record = if let Some(pos) = near {
+        npcs.iter()
+            .filter(|n| n.name == name)
+            .min_by_key(|n| {
+                (0..3)
+                    .map(|i| (i64::from(n.position[i]) - i64::from(pos[i])).pow(2))
+                    .sum::<i64>()
+            })
+            .map(|n| &n.record)
+    } else {
+        npcs.iter().find(|n| n.name == name).map(|n| &n.record)
+    };
     let mut out = Vec::new();
     if let (Some(record), Some((install, catalog))) = (spawner_record, game_data) {
         let spawner = viewer::model::Spawner {
@@ -1356,7 +1390,7 @@ pub fn film(
             let speakers = swtor_story::cutscene::scene_speakers(c, t.walk.at, &t.speaker_fqns);
             (speakers, records, cast)
         };
-        let npc_names = |name: &str| {
+        let npc_names = |name: &str, near: Option<[i32; 3]>| {
             let catalog = builder
                 .as_deref()
                 .map(|b| &*b.catalog)
@@ -1364,6 +1398,7 @@ pub fn film(
             npc_names(
                 &g.npcs,
                 name,
+                near,
                 area.as_deref().map(|a| &*a.install).zip(catalog),
             )
         };
@@ -1377,17 +1412,29 @@ pub fn film(
             None
         } else {
             let t = g.talk.as_ref().unwrap();
-            let resolve_spawner = |name: &str| -> Option<Entity> {
+            let resolve_spawner = |name: &str, near: Option<Vec3>| -> Option<Entity> {
                 let target = aliases
                     .as_deref()
                     .and_then(|a| a.0.get(name).map(String::as_str))
                     .unwrap_or(name);
-                actors
-                    .iter()
-                    .find(|(e, body, _, _, _)| body.spawner.as_deref() == Some(target) && !twin(*e))
-                    .map(|(e, _, _, _, _)| e)
+                pick_spawner_entity(
+                    actors
+                        .iter()
+                        .filter(|(e, body, _, _, _)| {
+                            body.spawner.as_deref() == Some(target) && !twin(*e)
+                        })
+                        .map(|(e, _, _, tr, _)| (e, tr.translation)),
+                    near,
+                )
             };
-            let by_interact = t.npc.as_deref().and_then(resolve_spawner);
+            let interact_near = t
+                .npc_position
+                .map(viewer::to_bevy)
+                .or_else(|| walk.feet(&g.world));
+            let by_interact = t
+                .npc
+                .as_deref()
+                .and_then(|name| resolve_spawner(name, interact_near));
             let by_link = by_interact.or_else(|| {
                 // Not one whose own scenes are others of this conversation.
                 let here = reachable_cast(
@@ -1400,8 +1447,8 @@ pub fn film(
                     .chain(t.speaker_fqns.values())
                     .cloned()
                     .collect();
-                let elsewhere = |name: &str| {
-                    let names = npc_names(name);
+                let elsewhere = |name: &str, pos: [i32; 3]| {
+                    let names = npc_names(name, Some(pos));
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     !here.is_empty()
                         && swtor_story::cutscene::main_record(&names, &[], &all, |_| true)
@@ -1415,8 +1462,10 @@ pub fn film(
                                 .as_deref()
                                 .is_some_and(|c| !c.is_empty() && same(c, &t.name))
                         })
-                        .filter(|npc| !elsewhere(&npc.name))
-                        .find_map(|npc| resolve_spawner(&npc.name))
+                        .filter(|npc| !elsewhere(&npc.name, npc.position))
+                        .find_map(|npc| {
+                            resolve_spawner(&npc.name, Some(viewer::to_bevy(npc.position)))
+                        })
                 };
                 linked(|a, b| a.eq_ignore_ascii_case(b))
                     .or_else(|| linked(|a, b| a.ends_with(b) || b.ends_with(a)))
@@ -1441,8 +1490,14 @@ pub fn film(
         let mut led_by = primary_npc
             .and_then(|e| actors.get(e).ok()?.1.spawner.clone())
             .or_else(|| g.talk.as_ref()?.npc.clone().filter(|_| !holocall_open));
+        let led_near = primary_npc
+            .and_then(|e| actors.get(e).ok())
+            .map(|(_, _, _, tr, _)| {
+                viewer::from_bevy(tr.translation).map(|x| x.round() as i32)
+            })
+            .or_else(|| g.talk.as_ref()?.npc_position);
         let mut primary_fqn = led_by.as_deref().and_then(|name| {
-            let names = npc_names(name);
+            let names = npc_names(name, led_near);
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             swtor_story::cutscene::main_record(&names, &speakers, &cast_records, |record| {
                 let others = actors.iter().filter_map(|(e, b, _, _, _)| {
@@ -2568,7 +2623,8 @@ pub fn film(
         use swtor_story::cutscene::{ActorTarget, CutsceneEvent};
         let target = match event {
             CutsceneEvent::PlaceActor { target, .. }
-            | CutsceneEvent::PlayGesture { target, .. } => target,
+            | CutsceneEvent::PlayGesture { target, .. }
+            | CutsceneEvent::SetPosture { target, .. } => target,
             _ => return true,
         };
         // Only the cast a conversation dresses for itself is waited for; a
@@ -3692,8 +3748,39 @@ fn start_late(play: &mut swtor_story::cutscene::Playback, late: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{VOICE_OVERRUN_LIMIT_S, reachable_cast, start_late, voice_holds_line};
+    use super::{
+        VOICE_OVERRUN_LIMIT_S, pick_spawner_entity, reachable_cast, start_late, voice_holds_line,
+    };
+    use bevy::prelude::{Entity, Vec3};
     use swtor_story::cutscene::Playback;
+
+    #[test]
+    fn pick_spawner_entity_disambiguates_shared_encounter_slots_by_position() {
+        // In the Esseles lounge, `enc_asara_initial` places Ambassador Asara in
+        // slot A and six passengers in slots B..G under the same spawner name.
+        let passenger_b = Entity::from_bits(10);
+        let passenger_c = Entity::from_bits(11);
+        let asara_slot_a = Entity::from_bits(12);
+        let candidates = vec![
+            (passenger_b, Vec3::new(-78.6, -50.0, 105.3)),
+            (passenger_c, Vec3::new(-82.0, -50.0, 109.0)),
+            (asara_slot_a, Vec3::new(-84.6, -49.9, 120.5)),
+        ];
+
+        // Even when another passenger appears first in entity iteration order,
+        // matching against Asara's spawner position selects Asara.
+        let picked = pick_spawner_entity(
+            candidates.iter().copied(),
+            Some(Vec3::new(-84.6, -49.9, 120.5)),
+        );
+        assert_eq!(picked, Some(asara_slot_a));
+
+        // Without a position hint, falls back to the first matching candidate.
+        assert_eq!(
+            pick_spawner_entity(candidates.iter().copied(), None),
+            Some(passenger_b)
+        );
+    }
 
     #[test]
     fn a_scene_dresses_only_the_cast_its_nodes_reach() {

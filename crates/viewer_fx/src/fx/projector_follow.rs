@@ -341,6 +341,7 @@ mod tests {
             .spawn((FxId(EntityId(30)), at, GlobalTransform::from(at)))
             .id();
         world.spawn(FxInstance {
+            weapon_points: None,
             spec: Arc::new(ResolvedFx {
                 name: "test_ground_follow".into(),
                 master_name: "grp".into(),

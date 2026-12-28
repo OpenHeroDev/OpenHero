@@ -1050,6 +1050,22 @@ impl Overlay {
     }
 }
 
+/// SWTOR's window frame and interface font for an app that is not the game:
+/// no HUD movies, no overlay and no Ruffle.
+pub(crate) struct StandaloneFramePlugin;
+
+impl Plugin for StandaloneFramePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GameUiFont>()
+            .init_resource::<render::GameUiFontBold>()
+            .init_resource::<FontLibrarySwf>()
+            .init_resource::<window_frame::RustWindowFrames>()
+            .init_resource::<window_frame::RustWindowArt>()
+            .add_systems(Startup, render::load_game_ui_font)
+            .add_systems(Update, window_frame::sync_rust_window_frames);
+    }
+}
+
 pub struct FlashHudPlugin;
 
 impl Plugin for FlashHudPlugin {

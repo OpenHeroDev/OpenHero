@@ -16,7 +16,7 @@ use swtor_world::wardrobe::{Hue, Style, Wardrobe, hues};
 
 /// The store's name for a scanned wardrobe: a new number reads the install
 /// again after the scan or its text changes.
-const STORE_KIND: &str = "wardrobe-v1";
+const STORE_KIND: &str = "wardrobe-v2";
 
 /// Everything the install offers, once a worker has read it.
 pub(super) struct Styles {

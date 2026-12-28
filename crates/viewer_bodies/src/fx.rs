@@ -151,6 +151,80 @@ fn spawn_actor_fx_at_inner(
         .id()
 }
 
+/// The named points of a weapon, for the effect that plays on one of its
+/// blades. A weapon with two blades has one effect file for both, and
+/// OpenHero plays it once on each blade, so each blade takes its own share of
+/// the nodes ([`WeaponPoints::takes`]). It sits on the effect's own entity.
+#[derive(Component, Clone, Debug, Default)]
+pub struct WeaponPoints {
+    /// The point this blade is at. Empty when the points are not known.
+    pub own: String,
+    /// The points of all the weapon's blades and guards.
+    pub blades: Arc<[String]>,
+    /// Every named point. The weapon itself has an empty name.
+    pub points: Arc<[(String, Entity)]>,
+}
+
+impl WeaponPoints {
+    fn known(&self, name: &str) -> bool {
+        self.blades.iter().any(|b| b.eq_ignore_ascii_case(name))
+            || self
+                .points
+                .iter()
+                .any(|(n, _)| !n.is_empty() && n.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether this blade plays a node that is placed at the first of these
+    /// points the weapon has. A blade plays what is at its own point. The
+    /// weapon's first blade plays everything that belongs to no blade. An
+    /// effect made for one blade (`fx_saber`) plays on both blades of a weapon
+    /// that numbers them.
+    pub fn takes(&self, bones: &[String]) -> bool {
+        if self.own.is_empty() || self.blades.len() < 2 {
+            return true;
+        }
+        let first = self.blades.iter().min() == Some(&self.own);
+        match bones.iter().find(|b| self.known(b)) {
+            Some(at) if self.blades.iter().any(|b| b.eq_ignore_ascii_case(at)) => {
+                at.eq_ignore_ascii_case(&self.own)
+            }
+            Some(_) => first,
+            None if bones.iter().any(|b| b.eq_ignore_ascii_case("fx_saber")) => {
+                !self.own.contains("guard")
+            }
+            None => first,
+        }
+    }
+
+    /// The entity of the first of these points the weapon has. `anchor` is
+    /// the blade's own.
+    pub fn entity(&self, bones: &[String], anchor: Entity) -> Entity {
+        for bone in bones {
+            if bone.eq_ignore_ascii_case(&self.own) {
+                return anchor;
+            }
+            if let Some((_, at)) = self
+                .points
+                .iter()
+                .find(|(n, _)| !n.is_empty() && n.eq_ignore_ascii_case(bone))
+            {
+                return *at;
+            }
+        }
+        // A blade's node whose point the weapon lacks stays on the blade.
+        if bones
+            .iter()
+            .any(|b| b.to_ascii_lowercase().starts_with("fx_saber"))
+        {
+            return anchor;
+        }
+        self.points
+            .iter()
+            .find(|(n, _)| n.is_empty())
+            .map_or(anchor, |(_, whole)| *whole)
+    }
+}
+
 /// Starts a weapon `.fxspec` (such as `all_lightsaber_dynamic`) anchored on
 /// `anchor`, resolving its `fxhuecolors.tbl` gradient and passing the
 /// weapon-script condition values (`ON`, `OFF`, `TRAILS`, `WEAPONHAND`).

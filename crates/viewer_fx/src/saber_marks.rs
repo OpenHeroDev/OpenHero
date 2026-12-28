@@ -458,7 +458,7 @@ pub fn burn_marks(
             for (entity, anchor, place, visible) in &anchors {
                 let hilt = place.translation();
                 if !anchor.lit
-                    || !anchor.fx_spec.contains("lightsaber")
+                    || !anchor.saber
                     || visible.is_some_and(|v| !v.get())
                     || !place.affine().is_finite()
                     || eye.is_some_and(|eye| eye.distance_squared(hilt) > RANGE * RANGE)

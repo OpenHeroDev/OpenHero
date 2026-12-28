@@ -739,6 +739,22 @@ pub fn gesture_clip_candidates(action: &str) -> Vec<String> {
     if group == "holocall" || group == "holocom" {
         push(format!("as_holocom_{lower}"));
     }
+    // Bare posture names such as `po_meditate`, `po_sit_ground_1`, and
+    // `po_arms_crossed` are stored in animation libraries under `_idle` or
+    // `_loop` clips. Try those before the bare stem so substring matching
+    // cannot pick a shorter transition clip like `po_meditate_end`.
+    if lower.starts_with("po_")
+        && !lower.ends_with("_idle")
+        && !lower.ends_with("_loop")
+        && !lower.ends_with("_start")
+        && !lower.ends_with("_end")
+        && !lower.contains("_to_")
+    {
+        push(format!("{lower}_idle"));
+        push(format!("{lower}_loop"));
+        push(format!("{lower}_idle_01"));
+        push(format!("{lower}_loop_01"));
+    }
     push(lower.clone());
     // `_conversation._standing.movement.enters.enter` and `….exits.exit`
     // name the network's plain walk in and out, which every humanoid folder
@@ -2290,8 +2306,19 @@ impl Director {
                             role.map_or(1.0, fmt_swtor::cnv::hologram_role_scale)
                         });
                         if (scale - 1.0).abs() > 1e-3 {
-                            events.push(CutsceneEvent::ScaleActor { target, scale });
+                            events.push(CutsceneEvent::ScaleActor {
+                                target: target.clone(),
+                                scale,
+                            });
                         }
+                    }
+                    if let Some(posture_name) = group.posture(*npc) {
+                        events.push(CutsceneEvent::SetPosture {
+                            target,
+                            posture: posture_action(posture_name),
+                            snap: true,
+                            play: Playback::default(),
+                        });
                     }
                 }
             }
@@ -3456,6 +3483,20 @@ mod tests {
                 .map(String::as_str),
             Some("as_holocom_talk_loop")
         );
+        let meditate = gesture_clip_candidates("po_meditate");
+        assert_eq!(
+            &meditate[..4],
+            [
+                "po_meditate_idle",
+                "po_meditate_loop",
+                "po_meditate_idle_01",
+                "po_meditate_loop_01",
+            ]
+        );
+        assert_eq!(
+            gesture_clip_candidates("2_conversation.postures.transitions.po_meditate_end"),
+            vec!["po_meditate_end", "dl_po_meditate_end"]
+        );
     }
 
     #[test]
@@ -3966,6 +4007,105 @@ mod tests {
                 snap: true,
                 ..
             } if name.as_str() == "po_kneel"
+        )));
+    }
+
+    #[test]
+    fn stage_group_postures_emit_snapped_set_posture_on_group_entry() {
+        let stage = Stage {
+            marks: vec![
+                mark("NPC1", Kind::Actor, [0.0, 0.0, 2.0], None, None),
+                mark("PC1", Kind::Actor, [0.0, 0.0, 0.0], None, None),
+            ],
+            auto_cameras: vec![],
+            numbers: vec![],
+        };
+        let mut stages = HashMap::new();
+        stages.insert(
+            "stg.satele".into(),
+            WorldStage {
+                fqn: "stg.satele".into(),
+                origin: [0.0; 3],
+                rotation: Quat::IDENTITY,
+                stage,
+            },
+        );
+        let cnv = Conversation {
+            stage_groups: vec![
+                fmt_swtor::cnv::StageGroup {
+                    id: 1,
+                    player: None,
+                    npcs: vec![(
+                        10,
+                        fmt_swtor::cnv::StageMarkRef {
+                            stage: "stg.satele".into(),
+                            mark: "NPC1".into(),
+                        },
+                    )],
+                    holocalls: vec![],
+                    postures: vec![(10, "po_meditate".into())],
+                },
+                fmt_swtor::cnv::StageGroup {
+                    id: 2,
+                    player: None,
+                    npcs: vec![(
+                        10,
+                        fmt_swtor::cnv::StageMarkRef {
+                            stage: "stg.satele".into(),
+                            mark: "NPC1".into(),
+                        },
+                    )],
+                    holocalls: vec![],
+                    postures: vec![(10, "Normal".into())],
+                },
+            ],
+            ..Default::default()
+        };
+        let mut dir = Director::new(
+            stages,
+            vec![],
+            ActorPose {
+                position: [0.0; 3],
+                facing: [0.0, 0.0, 1.0],
+            },
+            ActorPose {
+                position: [0.0, 0.0, 2.0],
+                facing: [0.0, 0.0, -1.0],
+            },
+            None,
+        );
+        let n1 = Node {
+            id: 1,
+            speaker: Some(10),
+            stage_group: Some(1),
+            ..Default::default()
+        };
+        let e1 = dir.enter_node(&cnv, &n1, "jedi_knight", false);
+        assert!(e1.iter().any(|e| matches!(
+            e,
+            CutsceneEvent::SetPosture {
+                target: ActorTarget::PrimaryNpc,
+                posture: Posture::Clip(name),
+                snap: true,
+                ..
+            } if name.as_str() == "po_meditate"
+        )));
+
+        let n2 = Node {
+            id: 2,
+            speaker: Some(10),
+            stage_group: Some(2),
+            ..Default::default()
+        };
+        let e2 = dir.enter_node(&cnv, &n2, "jedi_knight", false);
+        assert!(e2.iter().any(|e| matches!(
+            e,
+            CutsceneEvent::SetPosture {
+                target: ActorTarget::PrimaryNpc,
+                posture: Posture::Normal,
+                snap: true,
+                ..
+            }
         )));
     }
 

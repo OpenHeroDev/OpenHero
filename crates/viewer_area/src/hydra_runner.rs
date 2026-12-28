@@ -669,26 +669,36 @@ fn apply_placeable_state(
     }
     if let Some(mut pp) = world.get_resource_mut::<openhero_state::phases::PhasedPlaceables>() {
         let lower = state_trimmed.to_ascii_lowercase();
-        let new_lock = match lower.as_str() {
-            "open" | "on" | "unlocked" | "usable" | "active" | "disturbed" => {
+        for entry in &mut pp.entries {
+            if !(keys.iter().any(|k| k == &entry.record)
+                || actors::target_matches(&entry.record, target))
+            {
+                continue;
+            }
+            let new_lock = if swtor_story::placeables::state_is_closed_for(&entry.record, &lower)
+                == Some(false)
+            {
                 Some(openhero_state::phases::DoorLock::Unlocked)
-            }
-            "locked" | "non usable" | "non_usable" => {
-                Some(openhero_state::phases::DoorLock::LockedHydra)
-            }
-            _ => None,
-        };
-        if let Some(lock) = new_lock {
-            for entry in &mut pp.entries {
-                if keys.iter().any(|k| k == &entry.record)
-                    || actors::target_matches(&entry.record, target)
-                {
-                    entry.door_lock = lock;
+            } else {
+                match lower.as_str() {
+                    "open" | "on" | "unlocked" | "usable" | "active" | "disturbed" => {
+                        Some(openhero_state::phases::DoorLock::Unlocked)
+                    }
+                    "locked" | "non usable" | "non_usable" => {
+                        Some(openhero_state::phases::DoorLock::LockedHydra)
+                    }
+                    _ => None,
                 }
+            };
+            if let Some(lock) = new_lock {
+                entry.door_lock = lock;
             }
         }
     }
     actors::set_actor_state(target, state_trimmed);
+    for key in &keys {
+        actors::set_actor_state(key, state_trimmed);
+    }
     PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
     info!("hydra_runner: placeable {target} -> state {state_trimmed}");
 
@@ -1886,6 +1896,48 @@ mod tests {
             vec!["Airlock breached!".to_string()]
         );
         assert!(take_system_messages().is_empty());
+    }
+
+    #[test]
+    fn apply_placeable_state_off_unlocks_esseles_lounge_door() {
+        let _guard = test_guard();
+        clear_area_state();
+        let record = "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge";
+        let mut world = World::new();
+        let mut pp = openhero_state::phases::PhasedPlaceables::default();
+        pp.push(openhero_state::phases::PhasedPlaceableEntry {
+            record: record.into(),
+            interactable_id: Some(7),
+            root_entity: Entity::PLACEHOLDER,
+            child_pieces: Default::default(),
+            marker_entity: None,
+            meta: Default::default(),
+            collision_instances: Vec::new(),
+            blocks_walking: true,
+            door_lock: openhero_state::phases::DoorLock::LockedHydra,
+        });
+        world.insert_resource(pp);
+
+        let e0 = placeable_state_epoch();
+        let ctx = ActorContext::default();
+        apply_placeable_state(&mut world, record, "Off", None, "4611686033507370314", &ctx);
+        assert!(placeable_state_epoch() > e0);
+        assert_eq!(
+            world
+                .resource::<openhero_state::phases::PhaseState>()
+                .0
+                .placeable_states
+                .get(record)
+                .map(String::as_str),
+            Some("Off")
+        );
+        assert_eq!(
+            world
+                .resource::<openhero_state::phases::PhasedPlaceables>()
+                .entries[0]
+                .door_lock,
+            openhero_state::phases::DoorLock::Unlocked
+        );
     }
 
     #[test]

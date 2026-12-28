@@ -412,12 +412,13 @@ pub fn acb_paths_for_voice_set(lang: &str, voice_set: &str) -> Vec<String> {
 /// unavailable for a combat bark category.
 pub fn fallback_combat_bark_event(kind: CombatBarkKind) -> &'static str {
     match kind {
-        CombatBarkKind::Aggro | CombatBarkKind::Taunt => "Play_voc_grunt_attack_aggro",
-        CombatBarkKind::CriticalHit | CombatBarkKind::Victory => "Play_voc_grunt_attack_success",
-        CombatBarkKind::LowHealth => "Play_voc_grunt_pain_normal",
-        CombatBarkKind::Defeat => "Play_voc_grunt_pain_critical",
-        CombatBarkKind::Pain => "Play_voc_grunt_pain_light",
-        CombatBarkKind::Attack => "Play_voc_grunt_attack_normal",
+        CombatBarkKind::Aggro => "Play_voc_AttackAggro",
+        CombatBarkKind::Taunt => "Play_voc_TauntReaction",
+        CombatBarkKind::CriticalHit | CombatBarkKind::Victory => "Play_voc_AttackSuccess",
+        CombatBarkKind::LowHealth => "Play_voc_PainNormal",
+        CombatBarkKind::Defeat => "Play_voc_DeathMedium",
+        CombatBarkKind::Pain => "Play_voc_PainLight",
+        CombatBarkKind::Attack => "Play_voc_AttackNormal",
     }
 }
 
@@ -531,11 +532,11 @@ mod tests {
         );
         assert_eq!(
             fallback_combat_bark_event(CombatBarkKind::Aggro),
-            "Play_voc_grunt_attack_aggro"
+            "Play_voc_AttackAggro"
         );
         assert_eq!(
             fallback_combat_bark_event(CombatBarkKind::Defeat),
-            "Play_voc_grunt_pain_critical"
+            "Play_voc_DeathMedium"
         );
     }
 }

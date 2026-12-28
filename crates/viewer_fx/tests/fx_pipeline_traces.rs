@@ -2041,6 +2041,551 @@ fn trace_8_saber_lit_at_once_and_core_over_glow() {
     }
 }
 
+/// Two swung sabers of one colour, metres apart, each draw their glow, then
+/// their smear, then their white core, from every side.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_9_smear_sorts_between_glow_and_core() {
+    use viewer_bodies::driven::WeaponFxAnchor;
+    use viewer_fx::saber_smear::{SaberSmears, smear_blades};
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let mut app = build_fx_app(env.install.clone());
+    app.init_resource::<viewer_fx::fx::FxBillboardBatchPool>()
+        .init_resource::<SaberSmears>()
+        .add_systems(PostUpdate, smear_blades.after(TransformSystems::Propagate));
+    let places = [Vec3::new(210.0, -9.0, 45.0), Vec3::new(214.0, -9.0, 48.0)];
+    spawn_camera(&mut app, places[0] + Vec3::new(3.0, 1.5, 4.0));
+    let mut anchors = Vec::new();
+    for (i, at) in places.into_iter().enumerate() {
+        let who = EntityId(2201 + i as u32);
+        let body = spawn_actor(&mut app, who, at);
+        let mut blade = WeaponFxAnchor::new(
+            "all_lightsaber_dynamic".into(),
+            Some("RED".into()),
+            "red".into(),
+            "RIGHT",
+        );
+        blade.lit = true;
+        let anchor = app
+            .world_mut()
+            .spawn((
+                blade,
+                Transform::IDENTITY,
+                GlobalTransform::default(),
+                Visibility::Visible,
+                InheritedVisibility::VISIBLE,
+                ChildOf(body),
+            ))
+            .id();
+        step_app(&mut app, 1.0 / 60.0);
+        spawn_weapon_fx(
+            &mut app.world_mut().commands(),
+            &env.install,
+            hue_table(&env.install),
+            "all_lightsaber_dynamic",
+            Some("RED"),
+            &viewer_bodies::weapon_on_params(true, "RIGHT"),
+            who,
+            anchor,
+        )
+        .expect("the saber's effect");
+        anchors.push(anchor);
+    }
+    app.world_mut().flush();
+    let mut checked = 0;
+    for frame in 0..60 {
+        for (i, anchor) in anchors.iter().enumerate() {
+            let turn = Quat::from_rotation_x(0.6 + i as f32)
+                * Quat::from_rotation_z(20.0 * frame as f32 / 60.0);
+            app.world_mut()
+                .get_mut::<Transform>(*anchor)
+                .unwrap()
+                .rotation = turn;
+        }
+        step_app(&mut app, 1.0 / 60.0);
+        if frame < 40 {
+            continue;
+        }
+        let blades: Vec<GlobalTransform> = anchors
+            .iter()
+            .map(|a| *app.world().get::<GlobalTransform>(*a).unwrap())
+            .collect();
+        let world = app.world_mut();
+        let mut q = world.query::<(
+            &Mesh3d,
+            &Visibility,
+            Option<&MeshMaterial3d<SoftParticleMaterial>>,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&Name>,
+            &GlobalTransform,
+        )>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let soft = world.resource::<Assets<SoftParticleMaterial>>();
+        let standard = world.resource::<Assets<StandardMaterial>>();
+        for xf in &blades {
+            let mid = xf.transform_point(Vec3::Y * 0.5);
+            let (mut under, mut smear, mut over) = (Vec::new(), Vec::new(), Vec::new());
+            for (mesh, vis, soft_mat, std_mat, name, place) in q.iter(world) {
+                if *vis != Visibility::Visible {
+                    continue;
+                }
+                let Some(mesh) = meshes.get(&mesh.0) else {
+                    continue;
+                };
+                let Some(b) = bevy::camera::primitives::MeshAabb::compute_aabb(mesh) else {
+                    continue;
+                };
+                // A particle's quads are in its material, and its place is
+                // where they are sorted from.
+                let centre = place.transform_point(b.center.into());
+                if centre.distance(mid) > 0.3 {
+                    continue;
+                }
+                if name.is_some_and(|n| n.as_str() == "lightsaber smear") {
+                    let bias = standard.get(&std_mat.unwrap().0).unwrap().depth_bias;
+                    smear.push((centre, bias));
+                } else if let Some(m) = soft_mat {
+                    let bias = soft.get(&m.0).unwrap().base.depth_bias;
+                    if bias < 0.0 { &mut under } else { &mut over }.push((centre, bias));
+                }
+            }
+            if frame == 40 {
+                eprintln!(
+                    "[trace 9] blade middle {mid:?}\n  glow {under:?}\n  smear {smear:?}\n  core {over:?}"
+                );
+            }
+            assert_eq!(smear.len(), 1, "one fan for each blade");
+            assert!(!under.is_empty() && !over.is_empty(), "{under:?} {over:?}");
+            for i in 0..64 {
+                // The ways a camera can look, spread over a sphere.
+                let y = 1.0 - (i as f32 + 0.5) / 32.0;
+                let round = i as f32 * 2.399_963;
+                let look =
+                    Vec3::new(round.cos(), 0.0, round.sin()) * (1.0 - y * y).sqrt() + Vec3::Y * y;
+                let key = |(c, bias): &(Vec3, f32)| (*c - mid).dot(look) + bias;
+                let fan = key(&smear[0]);
+                assert!(under.iter().all(|g| key(g) < fan), "glow over the smear");
+                assert!(over.iter().all(|c| key(c) > fan), "smear over the core");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 40);
+}
+
+/// Special lightsabers, from their row in the weapon table to what is drawn.
+/// Each blade has its own effect's planes once, the round blade stands for
+/// them, and the smear is drawn between its glow and its core.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_12_special_sabers_draw_each_blade_once() {
+    use viewer_bodies::driven::{WeaponFxAnchor, is_lightsaber};
+    use viewer_bodies::{OutfitAssets, attach_outfit};
+    use viewer_fx::fx::{BladeQuad, RoundBlades, SaberBladeMaterial, round_blades};
+    use viewer_fx::saber_smear::{SaberSmears, smear_blades};
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let set = Arc::new(
+        body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew").expect("bfnnew set"),
+    );
+    // `OPENHERO_TRACE_SABER` picks one, so they can run side by side.
+    let only = std::env::var("OPENHERO_TRACE_SABER").ok();
+    // The row's name, and how many main blades the weapon has.
+    for (row, blades) in [
+        ("bad_saber", 1),
+        ("saber_unstable_a01", 1),
+        ("saber_unstable_vented_a01_v01", 1),
+        ("saber_mtx06_a01", 1),
+        ("dualsaber_unstable_a01", 2),
+        ("dualsaber_mtx06_a01_v01", 2),
+        ("custom.pvp.season11.dualsaber_high42_a01", 2),
+    ] {
+        if only.as_deref().is_some_and(|name| name != row) {
+            continue;
+        }
+        let entry = env.catalog.weapon_row(&env.install, row).expect(row);
+        let spec = entry.fx_spec.clone().expect("an effect");
+        let raw = entry.model.clone().expect("a model").replace('\\', "/");
+        let model = format!("/resources/{}", raw.trim_start_matches('/'));
+        assert!(is_lightsaber(Some(&model), &spec), "{row}");
+
+        let mut app = build_fx_app(env.install.clone());
+        app.init_resource::<SaberSmears>()
+            .init_resource::<RoundBlades>()
+            .init_resource::<Assets<SaberBladeMaterial>>()
+            .add_systems(
+                PostUpdate,
+                (round_blades, smear_blades)
+                    .chain()
+                    .after(step_particle_systems),
+            );
+        let option = |app: &mut App, on: bool| {
+            app.world_mut().resource_mut::<RoundBlades>().without_game = on;
+        };
+        option(&mut app, true);
+        let at = Vec3::new(210.0, -9.0, 45.0);
+        spawn_camera(&mut app, at + Vec3::new(3.0, 1.5, 4.0));
+        let who = EntityId(2301);
+        let body = spawn_actor(&mut app, who, at);
+        let mut library = viewer::materials::Library::default();
+        let part = {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                    let mut images = world.resource_mut::<Assets<Image>>();
+                    weapon_assets(
+                        &env.install,
+                        &model,
+                        "mainhand",
+                        Some((spec.as_str(), Some("RED"), "red")),
+                        &mut library,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .expect("the weapon's model")
+                })
+            })
+        };
+        let outfit = OutfitAssets {
+            parts: vec![part],
+            notes: Vec::new(),
+            cloth: Vec::new(),
+            cloth_inverse_binds: Vec::new(),
+        };
+        attach_outfit(
+            &mut app.world_mut().commands(),
+            &set,
+            body,
+            outfit,
+            false,
+            ("bfnnew", None),
+        );
+        app.world_mut().flush();
+        step_app(&mut app, 1.0 / 60.0);
+        let world = app.world_mut();
+        let anchors: Vec<(Entity, WeaponFxAnchor)> = world
+            .query::<(Entity, &WeaponFxAnchor)>()
+            .iter(world)
+            .map(|(e, a)| (e, a.clone()))
+            .collect();
+        for (entity, anchor) in &anchors {
+            let fx = spawn_weapon_fx(
+                &mut app.world_mut().commands(),
+                &env.install,
+                hue_table(&env.install),
+                &anchor.fx_spec,
+                Some("RED"),
+                &viewer_bodies::weapon_on_params(true, "RIGHT"),
+                who,
+                *entity,
+            )
+            .expect("the saber's effect");
+            app.world_mut().flush();
+            app.world_mut().entity_mut(fx).insert(anchor.points.clone());
+            app.world_mut()
+                .entity_mut(*entity)
+                .insert(InheritedVisibility::VISIBLE);
+            let mut anchor = app.world_mut().get_mut::<WeaponFxAnchor>(*entity).unwrap();
+            anchor.active_fx = Some(fx);
+            anchor.lit = true;
+        }
+        assert_eq!(
+            anchors.iter().filter(|(_, a)| a.saber).count(),
+            blades,
+            "{row}: main blades"
+        );
+        // The turn is across the blade.
+        let way = {
+            let (main, _) = anchors.iter().find(|(_, a)| a.saber).unwrap();
+            app.world().get::<GlobalTransform>(*main).unwrap().up()
+        };
+        let across = way.any_orthonormal_vector();
+        let swing = |app: &mut App, frame: usize| {
+            app.world_mut().get_mut::<Transform>(body).unwrap().rotation =
+                Quat::from_axis_angle(across, 20.0 * frame as f32 / 60.0);
+            step_app(app, 1.0 / 60.0);
+        };
+        for frame in 0..60 {
+            swing(&mut app, frame);
+        }
+
+        let quads_of = |app: &App, fx: Entity| -> Vec<(Entity, BladeQuad, i32)> {
+            let world = app.world();
+            let inst = world.get::<FxInstance>(fx).expect("a live effect");
+            inst.owned_entities()
+                .iter()
+                .filter_map(|e| {
+                    let (quad, order) = world.get::<FxParticleSystem>(*e)?.blade_quad()?;
+                    Some((*e, quad, order))
+                })
+                .collect()
+        };
+        let mut planes = Vec::new();
+        let mut wanted = Vec::new();
+        for (entity, _) in &anchors {
+            let anchor = app.world().get::<WeaponFxAnchor>(*entity).unwrap();
+            let quads = quads_of(&app, anchor.active_fx.unwrap());
+            eprintln!("[trace 12] {row} at {}:", anchor.points.own);
+            for (_, q, order) in &quads {
+                eprintln!(
+                    "    order {order}: {:.3?} to {:.3?}, half width {:.3}, turned {:.0}",
+                    q.local_base,
+                    q.local_tip,
+                    q.side.length(),
+                    q.side.angle_between(quads[0].1.side).to_degrees(),
+                );
+            }
+            for (i, (_, a, x)) in quads.iter().enumerate() {
+                for (_, b, y) in &quads[i + 1..] {
+                    let same = x == y
+                        && a.base.distance(b.base) < 0.005
+                        && a.tip.distance(b.tip) < 0.005
+                        && a.side.normalize().cross(b.side.normalize()).length() < 0.05
+                        && (a.side.length() - b.side.length()).abs() < 0.005;
+                    assert!(
+                        !same,
+                        "{row}: a plane is drawn twice on {}",
+                        anchor.points.own
+                    );
+                }
+            }
+            if !anchor.saber {
+                continue;
+            }
+            // Its blade stands on its own point.
+            let blade: Vec<_> = quads
+                .iter()
+                .filter(|(_, q, _)| q.local_tip.y - q.local_base.y > 0.8)
+                .collect();
+            assert!(blade.len() >= 4, "{row}: a glow and a core");
+            for (_, q, _) in &blade {
+                assert!(
+                    Vec2::new(q.local_base.x, q.local_base.z).length() < 0.03,
+                    "{row}: {q:?}"
+                );
+            }
+            planes.extend(blade.iter().map(|(e, ..)| *e));
+            let core = blade
+                .iter()
+                .min_by(|a, b| a.1.side.length().total_cmp(&b.1.side.length()))
+                .unwrap();
+            let glow = blade
+                .iter()
+                .max_by(|a, b| a.1.side.length().total_cmp(&b.1.side.length()))
+                .unwrap();
+            wanted.push((core.1, core.2, glow.1, glow.2));
+        }
+
+        // Each plane draws its own quads, which are in its own material.
+        let own: std::collections::HashSet<_> = planes
+            .iter()
+            .map(|e| {
+                let material = app.world().get::<MeshMaterial3d<SoftParticleMaterial>>(*e);
+                let soft = app.world().resource::<Assets<SoftParticleMaterial>>();
+                let look = soft.get(&material.expect("a material").0).expect("kept");
+                look.extension.instance_data.as_ref().expect("quads").id()
+            })
+            .collect();
+        assert_eq!(own.len(), planes.len(), "{row}: planes share their quads");
+
+        // The round blades stand for the planes, and give them back.
+        let seen = |app: &App, on: bool| {
+            for e in &planes {
+                let vis = *app.world().get::<Visibility>(*e).unwrap();
+                assert_eq!(vis == Visibility::Hidden, on, "{row}: a plane is {vis:?}");
+            }
+        };
+        let layers = app.world().resource::<RoundBlades>().layers;
+        eprintln!(
+            "[trace 12] {row}: {layers} round layers for {} planes",
+            planes.len()
+        );
+        if layers < blades * 2 {
+            for e in &planes {
+                let mat = app.world().get::<MeshMaterial3d<SoftParticleMaterial>>(*e);
+                let soft = app.world().resource::<Assets<SoftParticleMaterial>>();
+                eprintln!(
+                    "    {:?}",
+                    mat.and_then(|m| soft.get(&m.0)).map(|m| &m.extension)
+                );
+            }
+        }
+        assert!(layers >= blades * 2, "{row}: {layers} layers");
+        seen(&app, true);
+        option(&mut app, false);
+        swing(&mut app, 60);
+        assert_eq!(app.world().resource::<RoundBlades>().layers, 0);
+        seen(&app, false);
+
+        for (entity, _) in &anchors {
+            let anchor = app.world().get::<WeaponFxAnchor>(*entity).unwrap();
+            let orders: Vec<i32> = quads_of(&app, anchor.active_fx.unwrap())
+                .iter()
+                .map(|(.., order)| *order)
+                .collect();
+            let way = app.world().get::<GlobalTransform>(*entity).unwrap().up();
+            eprintln!(
+                "[trace 12] {row} at {}: {:.2} across the turn, planes {orders:?}, fastest {}",
+                anchor.points.own,
+                way.dot(across).abs(),
+                app.world().resource::<SaberSmears>().fastest
+            );
+        }
+        // Each smear is at its blade's middle, between the glow and the core.
+        let world = app.world_mut();
+        let mut q = world.query::<(
+            &Name,
+            &Visibility,
+            &Mesh3d,
+            &MeshMaterial3d<StandardMaterial>,
+        )>();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let standard = world.resource::<Assets<StandardMaterial>>();
+        let smears: Vec<(Vec3, f32)> = q
+            .iter(world)
+            .filter(|(n, v, ..)| n.as_str() == "lightsaber smear" && **v == Visibility::Visible)
+            .map(|(_, _, mesh, mat)| {
+                let mesh = meshes.get(&mesh.0).unwrap();
+                let b = bevy::camera::primitives::MeshAabb::compute_aabb(mesh).unwrap();
+                (b.center.into(), standard.get(&mat.0).unwrap().depth_bias)
+            })
+            .collect();
+        assert_eq!(smears.len(), blades, "{row}: a fan for each blade");
+        let mut biases: Vec<(f32, f32)> = Vec::new();
+        for (core, core_order, glow, glow_order) in wanted {
+            let bias = |order: i32| -(order as f32) * 0.05;
+            biases.push((bias(glow_order), bias(core_order)));
+            assert!(
+                (core.base + core.tip).distance(glow.base + glow.tip) < 0.03,
+                "{row}: the glow and the core sort from other points"
+            );
+        }
+        for (_, bias) in &smears {
+            assert!(
+                biases
+                    .iter()
+                    .any(|(glow, core)| glow < bias && (bias < core || core < glow)),
+                "{row}: a smear at {bias} among {biases:?}"
+            );
+        }
+        for (entity, _) in &anchors {
+            let anchor = app.world().get::<WeaponFxAnchor>(*entity).unwrap();
+            if !anchor.saber {
+                continue;
+            }
+            let (_, q, _) = quads_of(&app, anchor.active_fx.unwrap())
+                .into_iter()
+                .filter(|(_, q, _)| q.local_tip.y - q.local_base.y > 0.8)
+                .min_by(|a, b| a.1.side.length().total_cmp(&b.1.side.length()))
+                .unwrap();
+            let middle = (q.base + q.tip) * 0.5;
+            assert!(
+                smears.iter().any(|(at, _)| at.distance(middle) < 0.01),
+                "{row}: no smear at {middle}, but {smears:?}"
+            );
+        }
+    }
+}
+
+/// An item's lightsaber effect comes from its row in the weapon table, and
+/// the effect's file is always in the install.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_13_items_name_their_own_saber_effects() {
+    let env = live_env();
+    let items = swtor_world::designer_catalog::DesignerCatalog::load(&env.install)
+        .expect("the item catalog")
+        .items;
+    let mut sabers: Vec<_> = items
+        .values()
+        .filter(|i| {
+            i.weapon_appearance_spec
+                .as_deref()
+                .is_some_and(|row| row.contains("saber"))
+        })
+        .collect();
+    // The Arbiter's come first, because a slow disk cuts the list short.
+    sabers.sort_by_key(|i| (!i.name.contains("Unstable Arbiter"), i.id));
+    let started = std::time::Instant::now();
+    let mut effects = std::collections::BTreeMap::<String, usize>::new();
+    let (mut read, mut arbiter) = (0, 0);
+    for item in &sabers {
+        if started.elapsed() > Duration::from_secs(40) {
+            break;
+        }
+        read += 1;
+        let (fx, hue, _) =
+            swtor_world::appearance::weapon_fx_from_item(&env.install, &env.catalog, item.id, true);
+        let fx = fx.expect("a saber always has a blade");
+        if item.name.contains("Unstable Arbiter") {
+            eprintln!(
+                "[trace 13] {} ({:?}): {fx}, {hue:?}",
+                item.name, item.weapon_appearance_spec
+            );
+            assert_ne!(fx, "all_lightsaber_dynamic", "{}", item.name);
+            arbiter += 1;
+        }
+        *effects.entry(fx).or_default() += 1;
+    }
+    for fx in effects.keys() {
+        assert!(
+            swtor_combat_data::fx::resolve(&env.install, fx, true).is_some(),
+            "{fx} cannot be read"
+        );
+    }
+    eprintln!(
+        "[trace 13] {read} of {} sabers read, with {} effects: {effects:?}",
+        sabers.len(),
+        effects.len()
+    );
+    assert!(arbiter > 0, "no Unstable Arbiter's saber was found");
+
+    // The two blades of every double hilt come out of opposite ends.
+    let models: std::collections::BTreeSet<String> = sabers
+        .iter()
+        .filter_map(|i| {
+            env.catalog
+                .weapon_row(&env.install, i.weapon_appearance_spec.as_deref()?)
+        })
+        .filter_map(|row| Some(row.model.as_deref()?.replace('\\', "/")))
+        .map(|path| format!("/resources/{}", path.trim_start_matches('/')))
+        .collect();
+    let (mut double, mut bent) = (0, Vec::new());
+    for path in &models {
+        let Some(Ok(bytes)) = env.install.read(path) else {
+            continue;
+        };
+        let Ok(model) = fmt_swtor::gr2::read(&bytes) else {
+            continue;
+        };
+        let [one, two] = ["_01", "_02"].map(|end| viewer_bodies::blade_way(&model, end));
+        if one == Vec3::ZERO || two == Vec3::ZERO {
+            continue;
+        }
+        double += 1;
+        if one.dot(two) > -0.98 {
+            bent.push((path.rsplit('/').next().unwrap(), one.dot(two)));
+        }
+    }
+    eprintln!(
+        "[trace 13] {} hilts, {double} of them double, not straight: {bent:?}",
+        models.len()
+    );
+    // Every point of these two hilts, blade and clash, is turned the same way.
+    assert!(
+        bent.iter().all(|(name, _)| {
+            [
+                "dualsaber_mtx03_a02_v01.gr2",
+                "dualsaber_mtx_tyth_a01_v01.gr2",
+            ]
+            .contains(name)
+        }),
+        "{bent:?}"
+    );
+}
+
 /// The Sith Inquisitor's arrival: the shuttle the film flies in comes to rest
 /// level and on the heading of the parked one that takes its place. The marks
 /// and the 13.25 degree turn are the film's own (nodes 1017 and 911).

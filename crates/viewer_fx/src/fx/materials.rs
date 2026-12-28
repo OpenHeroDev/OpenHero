@@ -1117,80 +1117,12 @@ impl MaterialExtension for SoftParticleExt {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let src = key.bind_group_data.source_blend;
-        let dst = key.bind_group_data.dest_blend;
-        let (blend_state, depth_write, strip_premul) = match (src, dst) {
-            // (ONE, ZERO): opaque particle / beam.
-            (2, 1) => (None, true, false),
-            // (ONE, ONE): un-premultiplied additive.
-            (2, 2) => {
-                let add = BlendComponent {
-                    src_factor: BlendFactor::One,
-                    dst_factor: BlendFactor::One,
-                    operation: BlendOperation::Add,
-                };
-                (
-                    Some(BlendState {
-                        color: add,
-                        alpha: add,
-                    }),
-                    false,
-                    true,
-                )
-            }
-            // (SRCALPHA, ONE): alpha-weighted additive.
-            (5, 2) => (
-                Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::SrcAlpha,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                }),
-                false,
-                true,
-            ),
-            // (DESTCOLOR, ZERO) / multiplicative modes.
-            (9, 1) | (9, 3) | (1, 3) => (
-                Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::Dst,
-                        dst_factor: BlendFactor::Zero,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                }),
-                false,
-                true,
-            ),
-            // (SRCALPHA, INVSRCALPHA) and fallback standard alpha blend.
-            _ => (Some(BlendState::ALPHA_BLENDING), false, false),
-        };
-        if strip_premul {
-            descriptor
-                .vertex
-                .shader_defs
-                .retain(|def| !is_premultiply_def(def));
-            if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.retain(|def| !is_premultiply_def(def));
-            }
-        }
-        if let Some(ds) = descriptor.depth_stencil.as_mut() {
-            ds.depth_write_enabled = Some(depth_write);
-        }
+        blend_as_particle(
+            descriptor,
+            key.bind_group_data.source_blend,
+            key.bind_group_data.dest_blend,
+        );
         if let Some(fragment) = descriptor.fragment.as_mut() {
-            if let Some(Some(target)) = fragment.targets.first_mut() {
-                target.blend = blend_state;
-            }
             if key.bind_group_data.use_hue_ramp {
                 fragment.shader_defs.push("PARTICLE_HUE".into());
             }
@@ -1202,6 +1134,84 @@ impl MaterialExtension for SoftParticleExt {
             }
         }
         Ok(())
+    }
+}
+
+/// Gives a pipeline the blending of a particle with this source and
+/// destination blend.
+pub(super) fn blend_as_particle(descriptor: &mut RenderPipelineDescriptor, src: u32, dst: u32) {
+    let (blend_state, depth_write, strip_premul) = match (src, dst) {
+        // (ONE, ZERO): opaque particle / beam.
+        (2, 1) => (None, true, false),
+        // (ONE, ONE): un-premultiplied additive.
+        (2, 2) => {
+            let add = BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            };
+            (
+                Some(BlendState {
+                    color: add,
+                    alpha: add,
+                }),
+                false,
+                true,
+            )
+        }
+        // (SRCALPHA, ONE): alpha-weighted additive.
+        (5, 2) => (
+            Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::SrcAlpha,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+            true,
+        ),
+        // (DESTCOLOR, ZERO) / multiplicative modes.
+        (9, 1) | (9, 3) | (1, 3) => (
+            Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::Dst,
+                    dst_factor: BlendFactor::Zero,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            }),
+            false,
+            true,
+        ),
+        // (SRCALPHA, INVSRCALPHA) and fallback standard alpha blend.
+        _ => (Some(BlendState::ALPHA_BLENDING), false, false),
+    };
+    if strip_premul {
+        descriptor
+            .vertex
+            .shader_defs
+            .retain(|def| !is_premultiply_def(def));
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.retain(|def| !is_premultiply_def(def));
+        }
+    }
+    if let Some(ds) = descriptor.depth_stencil.as_mut() {
+        ds.depth_write_enabled = Some(depth_write);
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut()
+        && let Some(Some(target)) = fragment.targets.first_mut()
+    {
+        target.blend = blend_state;
     }
 }
 

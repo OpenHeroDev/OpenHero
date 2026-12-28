@@ -1122,6 +1122,7 @@ fn trace_live_elevator_floor_names_end_to_end() {
                 name: info.record.clone(),
                 record: info.record.clone(),
                 position: info.position,
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 closed: false,

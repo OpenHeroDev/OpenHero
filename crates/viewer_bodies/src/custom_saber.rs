@@ -554,6 +554,8 @@ mod tests {
                 hue_name: None,
                 weapon_color: "blue".into(),
                 hand: "RIGHT",
+                point: "fx_saber".into(),
+                saber: true,
             }),
         };
         let at = |y: f32| Transform::from_xyz(0.0, y, 0.0);

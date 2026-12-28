@@ -1162,14 +1162,37 @@ pub fn sync_hydra_placeable_states(
     walk: &mut Walk,
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
     unlock_scripts: Option<&viewer_area::area_stream::AreaDoorUnlockScripts>,
+    phase_state: Option<&openhero_state::phases::PhaseState>,
 ) {
     for item in &mut g.interactables {
-        let state = viewer_area::hydra_runner::placeable_state(&item.record).or_else(|| {
-            item.record
-                .rsplit('.')
-                .next()
-                .and_then(viewer_area::hydra_runner::placeable_state)
-        });
+        let state = phase_state
+            .and_then(|ps| {
+                ps.0.placeable_states
+                    .get(&item.record)
+                    .or_else(|| {
+                        item.record
+                            .rsplit('.')
+                            .next()
+                            .and_then(|tail| ps.0.placeable_states.get(tail))
+                    })
+                    .or_else(|| {
+                        ps.0.placeable_states.iter().find_map(|(k, v)| {
+                            (viewer_area::hydra_runner::actors::target_matches(&item.record, k)
+                                || viewer_area::hydra_runner::actors::target_matches(
+                                    &item.name, k,
+                                ))
+                            .then_some(v)
+                        })
+                    })
+                    .cloned()
+            })
+            .or_else(|| viewer_area::hydra_runner::placeable_state(&item.record))
+            .or_else(|| {
+                item.record
+                    .rsplit('.')
+                    .next()
+                    .and_then(viewer_area::hydra_runner::placeable_state)
+            });
         let Some(state) = state else {
             continue;
         };
@@ -1538,7 +1561,11 @@ pub fn click_target(
         );
     }
     for (i, item) in g.interactables.iter().enumerate() {
-        if item.phased_out || item.restricted || g.destroyed_objects.contains(&item.id) {
+        if item.bounds.is_some()
+            || item.phased_out
+            || g.destroyed_objects.contains(&item.id)
+            || (item.restricted && item.kind != play::interact::InteractableKind::Door)
+        {
             continue;
         }
         let base = Vec3::from(item.position);
@@ -1548,6 +1575,24 @@ pub fn click_target(
             0.65,
             Pick::Interactable(i),
         );
+    }
+    for (i, item) in g.interactables.iter().enumerate() {
+        let Some(bounds) = item.bounds else {
+            continue;
+        };
+        if item.phased_out
+            || g.destroyed_objects.contains(&item.id)
+            || (item.restricted && item.kind != play::interact::InteractableKind::Door)
+        {
+            continue;
+        }
+        let pick = Pick::Interactable(i);
+        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array())
+            && best.as_ref().is_none_or(|(_, d, _)| along < *d)
+            && in_sight(along, &pick)
+        {
+            best = Some((0.0, along, pick));
+        }
     }
 
     // Update contextual mouseover cursor hover state every frame.
@@ -2513,6 +2558,9 @@ pub fn interact(
         shared_install.as_deref().map(|s| &*s.0),
         shared_catalog.as_deref().map(|c| &*c.0),
     );
+    if let Some(talk) = &mut game.talk {
+        talk.npc_position = Some(npc.position);
+    }
     if game.talk.is_none() {
         tick_missions(
             &mut game,
@@ -4280,11 +4328,12 @@ pub fn step(
     ),
     mut asks: ResMut<driven::Asks>,
     mut combat_sounds: ResMut<driven::CombatSoundQueue>,
-    (mut fx_cues, mut fx_stops, mut fx_look_stops, action_fx): (
+    (mut fx_cues, mut fx_stops, mut fx_look_stops, action_fx, mut fx_sounds): (
         ResMut<viewer_bodies::fx::FxCues>,
         ResMut<viewer_bodies::fx::FxStops>,
         ResMut<viewer_bodies::fx::FxLookStops>,
         Option<ResMut<viewer_bodies::fx::ActionFxQueue>>,
+        Option<ResMut<viewer_bodies::fx::FxSoundQueue>>,
     ),
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     (locked, mut index, mut commands): (Res<driven::PlayerLocked>, ResMut<QuestIndex>, Commands),
@@ -4302,6 +4351,7 @@ pub fn step(
         mut guard_looks_seen,
         mut gathering,
         mut carried_buf,
+        mut engaged_barks,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -4316,6 +4366,7 @@ pub fn step(
         >,
         Local<GatheringRuntime>,
         Local<Vec<EntityId>>,
+        Local<std::collections::HashSet<EntityId>>,
     ),
 ) {
     if pending.is_some() {
@@ -4346,6 +4397,7 @@ pub fn step(
             &mut walk,
             door_colliders.as_deref(),
             unlock_scripts.as_deref(),
+            phase_state.as_deref(),
         );
     }
     if g.talk.is_some() {
@@ -5668,6 +5720,9 @@ pub fn step(
             g.queued.clear();
         }
     }
+    if let Some(q) = fx_sounds.as_deref_mut() {
+        emit_enemy_combat_barks(&g.world, &mut engaged_barks, q);
+    }
     // Dispatch Hydra spawn, idle, combat, damage, death, ability-hook, and encounter lifecycle hooks.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         // Fire `On Spawn` and initial `On Enter Idle` for newly spawned living units.
@@ -6124,6 +6179,80 @@ pub fn step(
 }
 
 /// Resolves an optional Hydra actor name to a combat [`EntityId`] and Bevy position.
+fn push_enemy_bark(
+    fx_sounds: &mut viewer_bodies::fx::FxSoundQueue,
+    who: EntityId,
+    pos: Vec3,
+    event: &str,
+) {
+    fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
+        start_event: event.to_string(),
+        stop_event: String::new(),
+        gain: 0.9,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        is_3d: true,
+        world_pos: Some(pos),
+        source_entity: Some(who),
+        min_distance: 8.0,
+        max_distance: 45.0,
+        cutoff_distance: 55.0,
+        volume_outside_cones: 1.0,
+        delay: 0.0,
+        always_play: false,
+        owner: None,
+    });
+}
+
+fn emit_enemy_combat_barks(
+    world: &sim::World,
+    engaged_barks: &mut std::collections::HashSet<EntityId>,
+    fx_sounds: &mut viewer_bodies::fx::FxSoundQueue,
+) {
+    for u in &world.units {
+        if u.id == PLAYER {
+            continue;
+        }
+        let engaged = u.alive() && (u.in_combat || u.target.is_some() || u.engaged_by_player);
+        if engaged {
+            if engaged_barks.insert(u.id) {
+                push_enemy_bark(fx_sounds, u.id, to_bevy(u.position), "Play_voc_AttackAggro");
+            }
+        } else {
+            engaged_barks.remove(&u.id);
+        }
+    }
+    for e in &world.events {
+        match *e {
+            Event::Hit {
+                on,
+                amount,
+                critical,
+                ..
+            } if on != PLAYER && amount > 0 => {
+                if let Some(u) = world.unit(on)
+                    && u.alive()
+                {
+                    let evt = if critical {
+                        "Play_voc_PainCritical"
+                    } else if amount * 5 >= u.max_hp {
+                        "Play_voc_PainNormal"
+                    } else {
+                        "Play_voc_PainLight"
+                    };
+                    push_enemy_bark(fx_sounds, on, to_bevy(u.position), evt);
+                }
+            }
+            Event::Died { who } if who != PLAYER => {
+                if let Some(u) = world.unit(who) {
+                    push_enemy_bark(fx_sounds, who, to_bevy(u.position), "Play_voc_DeathMedium");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
     let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
         return (
@@ -7576,6 +7705,7 @@ mod respawn_tests {
             record: "plc.location.flashpoint.republic.act_one.capital.kolto_station".into(),
             kind: play::interact::InteractableKind::Terminal,
             position: [0.0, 0.0, 0.0],
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 1_500,
             restricted: false,
@@ -7591,6 +7721,7 @@ mod respawn_tests {
             record: "plc.location.flashpoint.republic.act_one.capital.navigation_terminal".into(),
             kind: play::interact::InteractableKind::Terminal,
             position: [1.0, 0.0, 0.0],
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 1_500,
             restricted: false,
@@ -7647,6 +7778,7 @@ mod respawn_tests {
                 record: "plc.generic.door.repship_airlock".into(),
                 kind: play::interact::InteractableKind::Door,
                 position: [1.0, 0.0, 0.0],
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 restricted: false,
@@ -7662,6 +7794,7 @@ mod respawn_tests {
                 record: "plc.generic.door.repship_smalldoor_basic".into(),
                 kind: play::interact::InteractableKind::Door,
                 position: [10.0, 0.0, 0.0],
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 restricted: false,
@@ -7712,6 +7845,7 @@ mod respawn_tests {
                     .into(),
             kind: play::interact::InteractableKind::Door,
             position: [0.0, 0.0, 0.0],
+            bounds: None,
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             closed: true,
@@ -7788,6 +7922,7 @@ mod respawn_tests {
                 ),
                 record,
                 position: [0.0; 3],
+                bounds: None,
                 reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
                 channel_ms: 0,
                 restricted: false,
@@ -7853,6 +7988,7 @@ mod respawn_tests {
             record: "plc.esseles.security_chest".into(),
             kind: play::interact::InteractableKind::LootChest,
             position: [1.5, 0.0, 0.0],
+            bounds: None,
             reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
             channel_ms: 0,
             restricted: false,
@@ -8131,6 +8267,7 @@ mod respawn_tests {
             record: "plc.gathering.scavenging.desh".into(),
             kind: play::interact::InteractableKind::MissionObject,
             position: spot,
+            bounds: None,
             reach_m: 4.0,
             channel_ms: 2_000,
             restricted: false,
@@ -8230,5 +8367,91 @@ mod respawn_tests {
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.messages[0].sender, "Master Orgus Din");
         assert_eq!(loaded.messages[0].credits, 250);
+    }
+
+    #[test]
+    fn sync_hydra_placeable_states_opens_esseles_lounge_door_from_phase_state() {
+        let mut g = crate::new_game(false);
+        let record =
+            "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge";
+        g.interactables.push(play::interact::Interactable {
+            id: 1,
+            name: "repship_smalldoor_lounge".into(),
+            record: record.into(),
+            kind: play::interact::InteractableKind::Door,
+            position: [-68.0, -49.8, 113.0],
+            bounds: None,
+            reach_m: 4.0,
+            channel_ms: 0,
+            restricted: true,
+            phased_out: false,
+            closed: true,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+        let mut walk = Walk::default();
+        let mut phase_state = openhero_state::phases::PhaseState::default();
+        phase_state.set_placeable_state(record, "Off");
+
+        sync_hydra_placeable_states(&mut g, &mut walk, None, None, Some(&phase_state));
+
+        assert!(!g.interactables[0].closed);
+        assert!(!g.interactables[0].restricted);
+    }
+
+    #[test]
+    fn enemy_combat_barks_emit_for_aggro_hit_and_death() {
+        let mut world = World::default();
+        let foe_id = EntityId(42);
+        let mut foe = sim::Unit::new(foe_id, 100, [100, 0, 200], false);
+        foe.in_combat = true;
+        world.units.push(foe);
+
+        world.events.push(Event::Hit {
+            by: PLAYER,
+            on: foe_id,
+            ability: play::AbilityId(1),
+            amount: 10,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        });
+        world.events.push(Event::Hit {
+            by: PLAYER,
+            on: foe_id,
+            ability: play::AbilityId(2),
+            amount: 25,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        });
+        world.events.push(Event::Hit {
+            by: PLAYER,
+            on: foe_id,
+            ability: play::AbilityId(3),
+            amount: 30,
+            critical: true,
+            shielded: false,
+            absorbed: 0,
+        });
+        world.events.push(Event::Died { who: foe_id });
+
+        let mut engaged = std::collections::HashSet::new();
+        let mut queue = viewer_bodies::fx::FxSoundQueue::default();
+        emit_enemy_combat_barks(&world, &mut engaged, &mut queue);
+
+        let events: Vec<&str> = queue.0.iter().map(|ev| ev.start_event.as_str()).collect();
+        assert_eq!(
+            events,
+            vec![
+                "Play_voc_AttackAggro",
+                "Play_voc_PainLight",
+                "Play_voc_PainNormal",
+                "Play_voc_PainCritical",
+                "Play_voc_DeathMedium",
+            ]
+        );
+        assert!(queue.0.iter().all(|ev| ev.source_entity == Some(foe_id)));
     }
 }

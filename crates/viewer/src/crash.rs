@@ -117,9 +117,14 @@ pub fn set_adapter(adapter: &str) {
     }
 }
 
+/// The short hash of the commit this program was built from, or `unknown`.
+pub fn build_hash() -> &'static str {
+    option_env!("OPENHERO_GIT_HASH").unwrap_or("unknown")
+}
+
 /// Build and platform facts included in `crash.txt`.
 pub fn facts() -> String {
-    let hash = option_env!("OPENHERO_GIT_HASH").unwrap_or("unknown");
+    let hash = build_hash();
     format!(
         "OpenHero {} ({hash})\nos {} {}\n",
         env!("CARGO_PKG_VERSION"),

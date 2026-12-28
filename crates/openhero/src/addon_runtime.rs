@@ -221,6 +221,14 @@ fn rebuild_catalog(
     catalog.revision = catalog.revision.wrapping_add(1);
 }
 
+/// The addons `install` has on and off, for a window outside the game.
+#[cfg(feature = "flash_hud")]
+pub(crate) fn catalog_of(install: &tor_vfs::Install) -> AddonCatalog {
+    let mut catalog = AddonCatalog::default();
+    rebuild_catalog(install, &AddonRuntimeState::default(), &mut catalog);
+    catalog
+}
+
 fn sync_initial_catalog(
     install: Option<Res<viewer::SharedInstall>>,
     mut state: ResMut<AddonRuntimeState>,

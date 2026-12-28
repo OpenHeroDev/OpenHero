@@ -7,6 +7,7 @@
 mod action_fx;
 mod appearance;
 mod attach;
+mod blade;
 mod graph;
 mod lightning;
 mod materials;
@@ -30,6 +31,7 @@ pub use appearance::{
     end_appearances, watch_activations,
 };
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
+pub use blade::{RoundBlades, SaberBladeMaterial, round_blades};
 pub use graph::{
     FxId, FxInstance, FxStopNow, actor_fx_id, materialize_pending_fx_spawns, mirror_body_ids,
     spawn_actor_fx, spawn_actor_fx_at, spawn_fx, spawn_room_fx, spawn_weapon_fx, spawn_world_fx,
@@ -43,7 +45,7 @@ pub use materials::{
     bloom_hdr_weight, follow_room_ramp, pack_bloom_material_params, sort_sky_projectors,
     step_decal_shells, step_projector_fresnel,
 };
-pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
+pub use particle_sim::{BladeQuad, FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};
 pub use projector_follow::{FxProjectorBox, follow_projector_boxes};
 pub use registry::{

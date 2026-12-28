@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 33] = [
+const IDS: [&str; 34] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -34,6 +34,7 @@ const IDS: [&str; 33] = [
     "openhero_grass_distance",
     "openhero_saber_marks",
     "openhero_saber_smear",
+    "openhero_round_sabers",
     "openhero_dismemberment",
     "openhero_dismemberment_rate",
     "openhero_decapitation",
@@ -130,6 +131,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         "openhero_gamma"
             | "openhero_saber_marks"
             | "openhero_saber_smear"
+            | "openhero_round_sabers"
             | "openhero_dismemberment"
             | "openhero_dismemberment_rate"
             | "openhero_decapitation"
@@ -226,6 +228,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         }
         "openhero_saber_marks" => g.saber_marks = truthy(val),
         "openhero_saber_smear" => g.saber_smear = truthy(val),
+        "openhero_round_sabers" => g.round_sabers = truthy(val),
         "openhero_dismemberment" => g.dismemberment = truthy(val),
         "openhero_animated_deaths" => g.animated_deaths = truthy(val),
         "openhero_decapitation" => g.decapitation = truthy(val),
@@ -297,6 +300,8 @@ mod tests {
         assert!(gp.graphics.dismemberment);
         apply_play(&mut gp, "openhero_saber_smear", "true");
         assert!(gp.graphics.saber_smear);
+        apply_play(&mut gp, "openhero_round_sabers", "true");
+        assert!(gp.graphics.round_sabers);
         apply_play(&mut gp, "openhero_decapitation", "false");
         assert!(!gp.graphics.decapitation);
         apply_play(&mut gp, "openhero_animated_deaths", "false");

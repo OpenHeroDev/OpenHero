@@ -517,6 +517,10 @@ pub struct WeaponFxSpec {
     pub hue_name: Option<String>,
     pub weapon_color: String,
     pub hand: &'static str,
+    /// The attachment the anchor is at, such as `fx_saber_01`.
+    pub point: String,
+    /// Whether it is a lightsaber's main blade.
+    pub saber: bool,
 }
 
 /// One mesh (or weapon FX anchor) of a slot, ready to draw.
@@ -1212,6 +1216,54 @@ fn weapon_turn_for_slot(slot: &str) -> Quat {
     }
 }
 
+/// Which way the blade at `fx_saber{suffix}` points, in the model's space.
+///
+/// The blade's own point has the line it stands on. Some of those points are
+/// turned end for end, so `fx_clash{suffix}`, which is up the blade, tells
+/// which end is up. A few clash points are wrong themselves: one is beside its
+/// blade, and one is at the far end of the hilt. The two blades of a double
+/// hilt that would come out the same way so go by their own points instead.
+pub fn blade_way(model: &fmt_swtor::gr2::Model, suffix: &str) -> Vec3 {
+    let point = |name: String| {
+        model
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&name))
+            .map(|a| Mat4::from_cols_array(&a.matrix))
+    };
+    // By the point's own turn, and with the end that the clash point tells.
+    let ways = |suffix: &str| {
+        let at = point(format!("fx_saber{suffix}"))?;
+        let turned = at.y_axis.truncate().normalize_or_zero();
+        let clash = point(format!("fx_clash{suffix}")).map_or(Vec3::ZERO, |c| {
+            (c.w_axis - at.w_axis).truncate().normalize_or_zero()
+        });
+        Some(if turned == Vec3::ZERO {
+            (clash, clash)
+        } else if clash.dot(turned) < 0.0 {
+            (turned, -turned)
+        } else {
+            (turned, turned)
+        })
+    };
+    let Some((turned, way)) = ways(suffix) else {
+        return Vec3::ZERO;
+    };
+    let other = match suffix {
+        "_01" => ways("_02"),
+        "_02" => ways("_01"),
+        _ => None,
+    };
+    match other {
+        Some((other_turned, other_way))
+            if way.dot(other_way) > 0.9 && turned.dot(other_turned) < -0.9 =>
+        {
+            turned
+        }
+        _ => way,
+    }
+}
+
 fn prepare_weapon_part(
     path: &str,
     slot: &str,
@@ -1243,14 +1295,7 @@ fn prepare_weapon_part(
             }
             let matrix = attachment.matrix;
             let from = Vec3::new(matrix[12], matrix[13], matrix[14]);
-            let clash = format!("fx_clash{suffix}");
-            let axis = model
-                .attachments
-                .iter()
-                .find(|other| other.name.eq_ignore_ascii_case(&clash))
-                .map(|other| Vec3::new(other.matrix[12], other.matrix[13], other.matrix[14]) - from)
-                .unwrap_or_else(|| Vec3::new(matrix[4], matrix[5], matrix[6]));
-            let axis = (turn * axis).normalize_or_zero();
+            let axis = turn * blade_way(model, suffix);
             if axis.length_squared() < 0.5 {
                 continue;
             }
@@ -1262,6 +1307,9 @@ fn prepare_weapon_part(
                     hue_name: hue_name.map(str::to_string),
                     weapon_color: weapon_color.to_string(),
                     hand,
+                    saber: driven::is_lightsaber(Some(path), fx_spec)
+                        && !lower_name.contains("guard"),
+                    point: lower_name.clone(),
                 }),
                 transform: Transform {
                     translation: at,
@@ -1372,14 +1420,7 @@ fn weapon_assets_with_model(
             }
             let matrix = attachment.matrix;
             let from = Vec3::new(matrix[12], matrix[13], matrix[14]);
-            let clash = format!("fx_clash{suffix}");
-            let axis = model
-                .attachments
-                .iter()
-                .find(|other| other.name.eq_ignore_ascii_case(&clash))
-                .map(|other| Vec3::new(other.matrix[12], other.matrix[13], other.matrix[14]) - from)
-                .unwrap_or_else(|| Vec3::new(matrix[4], matrix[5], matrix[6]));
-            let axis = (turn * axis).normalize_or_zero();
+            let axis = turn * blade_way(model, suffix);
             if axis.length_squared() < 0.5 {
                 continue;
             }
@@ -1390,6 +1431,9 @@ fn weapon_assets_with_model(
                     hue_name: hue_name.map(str::to_string),
                     weapon_color: weapon_color.to_string(),
                     hand,
+                    saber: driven::is_lightsaber(Some(path), fx_spec)
+                        && !lower_name.contains("guard"),
+                    point: lower_name.clone(),
                 }),
                 mesh: None,
                 has_skin: false,
@@ -2259,6 +2303,8 @@ fn attach_outfit_inner(
                     ))
                     .id()
             });
+        // The weapon's named points, which its own effect is placed by.
+        let mut points: Vec<(String, Entity)> = Vec::new();
         // Spawn tracked attachment entities (`fx_saber`, `fx_clash`, `fx_muzzle`,
         // `fx_muzzle_offhand`, etc.) under the weapon's hand bone and register
         // them in `weapon_homes` so they follow stow/draw transitions.
@@ -2276,6 +2322,7 @@ fn attach_outfit_inner(
                     if let Some(holster) = holster {
                         weapon_homes.push((point, hand, holster));
                     }
+                    points.push((att_name.clone(), point));
                     let key = if offhand {
                         format!("{att_name}_offhand")
                     } else {
@@ -2287,6 +2334,18 @@ fn attach_outfit_inner(
                     if att_name == "fx_muzzle" && !offhand && muzzle.is_none() {
                         muzzle = Some(point);
                     }
+                }
+                // The weapon itself, for a node that names no point.
+                if part.pieces.iter().any(|p| p.weapon_fx.is_some()) {
+                    let turn = weapon_turn_for_slot(&part.slot);
+                    let whole = commands
+                        .spawn((Transform::from_rotation(turn), Visibility::Inherited))
+                        .id();
+                    commands.entity(hand).add_child(whole);
+                    if let Some(holster) = holster {
+                        weapon_homes.push((whole, hand, holster));
+                    }
+                    points.push((String::new(), whole));
                 }
             }
         } else if let Some(at) = part.muzzle
@@ -2324,6 +2383,12 @@ fn attach_outfit_inner(
         // `head` slot is the face underneath.
         let is_helmet = part.slot == "face";
         let is_head = part.slot == "head";
+        let blades: std::sync::Arc<[String]> = part
+            .pieces
+            .iter()
+            .filter_map(|p| Some(p.weapon_fx.as_ref()?.point.clone()))
+            .collect();
+        let points: std::sync::Arc<[(String, Entity)]> = points.into();
         for (piece, level_set) in part.pieces.into_iter().zip(level_sets) {
             if piece.mesh.is_none() && piece.weapon_fx.is_none() {
                 continue;
@@ -2551,12 +2616,19 @@ fn attach_outfit_inner(
                 if body_weapon_color.is_none() {
                     body_weapon_color = Some(wfx.weapon_color.clone());
                 }
-                entity.insert(driven::WeaponFxAnchor::new(
+                let mut anchor = driven::WeaponFxAnchor::new(
                     wfx.fx_spec,
                     wfx.hue_name,
                     wfx.weapon_color,
                     wfx.hand,
-                ));
+                );
+                anchor.saber = wfx.saber;
+                anchor.points = fx::WeaponPoints {
+                    own: wfx.point,
+                    blades: blades.clone(),
+                    points: points.clone(),
+                };
+                entity.insert(anchor);
             }
             let drawn = entity.id();
             if wrinkled {
@@ -10874,6 +10946,9 @@ fn drive_weapon_fx(
         caster,
         anchor_ent,
     );
+    if let Some(started) = anchor.active_fx {
+        commands.entity(started).insert(anchor.points.clone());
+    }
     true
 }
 
@@ -10932,7 +11007,7 @@ pub fn saber_blades(
                     caster,
                 )
                 && anchor.hand == "RIGHT"
-                && anchor.fx_spec.contains("lightsaber")
+                && anchor.saber
                 && caster != EntityId(0)
                 && let Some(q) = combat_sounds.as_deref_mut()
             {
@@ -11061,7 +11136,7 @@ pub fn holster_weapons(
                     caster,
                 )
                 && anchor.hand == "RIGHT"
-                && anchor.fx_spec.contains("lightsaber")
+                && anchor.saber
                 && caster != EntityId(0)
                 && let Some(q) = combat_sounds.as_deref_mut()
             {
