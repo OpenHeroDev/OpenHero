@@ -5162,6 +5162,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "openhero-launcher"
+version = "0.2.0"
+
+[[package]]
 name = "openhero_state"
 version = "0.2.0"
 dependencies = [

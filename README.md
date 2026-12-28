@@ -77,8 +77,9 @@ OpenHero looks for the game in the usual Windows folders and in your Steam
 libraries. If it cannot find the game, it asks for the folder and remembers
 your answer. To choose a different folder later, run it with `--setup`.
 
-Run it with `--launcher` to open a small window that starts the game, downloads
-the newest build and turns addons on and off.
+Open `openhero-launcher.exe` on Windows, or `./openhero-launcher` on Linux, for a
+small window that starts the game, downloads the newest build, lists what is new
+and turns addons on and off.
 
 The [player guide](https://github.com/OpenHeroDev/OpenHero/blob/main/docs/PLAYER-GUIDE.md) covers
 the controls, settings, addons and reporting a crash.

@@ -531,7 +531,7 @@ fn unpack(zip: &Path, to: &Path) -> Result<(), String> {
             .and_then(|()| std::fs::write(&path, &bytes))
             .map_err(|e| format!("{} could not be written: {e}", path.display()))?;
         #[cfg(unix)]
-        if inner == PROGRAM || inner == "tor" {
+        if [PROGRAM, "openhero-launcher", "tor"].contains(&inner) {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                 .map_err(|e| format!("{} could not be made runnable: {e}", path.display()))?;

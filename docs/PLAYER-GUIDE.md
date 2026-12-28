@@ -78,8 +78,9 @@ environment variable.
 ## Launcher
 
 The launcher is a small window that starts the game, updates it and manages
-your addons. Run `openhero.exe --launcher` on Windows, or
-`./openhero --launcher` on Linux.
+your addons. Open `openhero-launcher.exe` on Windows, or `openhero-launcher` on
+Linux. Keep it in the folder that OpenHero was unzipped into. Running the game
+with `--launcher` opens the same window.
 
 - **Play** closes the launcher and starts the build named beside the button.
 - **Update** downloads the newest build from GitHub. The launcher checks for one
