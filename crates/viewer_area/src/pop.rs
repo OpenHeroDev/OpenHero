@@ -289,6 +289,7 @@ struct BuiltPopNpc {
     libraries: Vec<(swtor_world::materials::Library, usize)>,
     skins: Vec<viewer::materials::PreparedSkin>,
     images: Vec<((usize, bool), Image)>,
+    gpu_images: Vec<((usize, bool), Image)>,
     body: Option<(String, Result<Arc<AnimationSet>, String>, Arc<String>)>,
     spawn_pos: [f32; 3],
     waypoints: Vec<PatrolWaypoint>,
@@ -441,7 +442,7 @@ fn build_pop_npc_worker(
     let template_idx = (zone_index * 7 + slot) % templates.len();
     let look = templates[template_idx].clone();
 
-    let (libraries, skins, images) = if need_decode {
+    let (libraries, skins, images, gpu_images) = if need_decode {
         let jobs = look.material_jobs();
         // The same cap the dressing asks for (`Library::at_dressed`), so
         // the dressing finds these materials instead of decoding them again.
@@ -454,9 +455,10 @@ fn build_pop_npc_worker(
         );
         let maps: Vec<_> = libs.iter().flat_map(|(lib, _)| lib.maps()).collect();
         let images = viewer::materials::prebuild_images(&maps);
-        (libs, skins, images)
+        let gpu_images = viewer::materials::prebuild_gpu_images(libs.iter().map(|(lib, _)| lib));
+        (libs, skins, images, gpu_images)
     } else {
-        (Vec::new(), Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
     };
 
     let body = (!known_bodies.contains(&look.outfit.body_type)).then(|| {
@@ -513,6 +515,7 @@ fn build_pop_npc_worker(
         libraries,
         skins,
         images,
+        gpu_images,
         body,
         spawn_pos,
         waypoints,
@@ -541,6 +544,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
         libraries,
         skins,
         images,
+        gpu_images,
         body,
         spawn_pos,
         waypoints,
@@ -553,6 +557,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
 
     if !libraries.is_empty() || !images.is_empty() || !skins.is_empty() {
         let libraries: Vec<_> = libraries.into_iter().map(|(lib, _)| lib).collect();
+        pending.look_library.absorb_gpu_images(gpu_images);
         pending.look_library.absorb_with_images(libraries, images);
         pending.look_library.add_prepared(skins);
         pop_area.absorbed_templates.insert(template_key);

@@ -2754,6 +2754,8 @@ impl AreaLook {
                     eye_dye
                 } else if is_skin_group(part, group) {
                     None
+                } else if is_twilek_hair_slot(&part.slot, &part.mesh, path) {
+                    twilek_lekku_dye(self.skin, self.skin_palette, hair).or(part_dye)
                 } else {
                     part_dye
                 };
@@ -2831,8 +2833,14 @@ impl<'a> LookSkins<'a> {
             // A head's, hand's, or hair slot's own material (such as Zabrak
             // horns), and a garment's bare-skin group (which wears no dye).
             let own = takes_slot_skin
-                .then(|| part.material.as_deref().map(|p| (p, part_dye)))
-                .flatten();
+                .then(|| part.material.as_deref())
+                .flatten()
+                .map(|p| {
+                    let lekku = is_twilek_hair_slot(&part.slot, &part.mesh, p)
+                        .then(|| twilek_lekku_dye(look.skin, look.skin_palette, part_hair))
+                        .flatten();
+                    (p, lekku.or(part_dye))
+                });
             let bare = part.skin_group.and_then(|group| {
                 viewer::appearance::chosen_material(Some(group), &part.overrides, None)
                     .map(|p| (p, None))
@@ -2897,9 +2905,109 @@ impl<'a> LookSkins<'a> {
     }
 }
 
-/// A library to read the textures of skins with.
+/// A library to read the textures of skins with. It resolves a material the
+/// way the main thread's does, so it can tell which skins the shader paints.
 fn skin_textures() -> swtor_world::materials::Library {
-    swtor_world::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET * 4)
+    let mut library =
+        swtor_world::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET * 4);
+    library.set_prefer_gpu_textures(true);
+    library
+}
+
+/// Runs `work` on every item, the items shared between the cores at this
+/// thread's own priority. Each core makes its state with `start` once, and it
+/// comes back with that core's results.
+fn on_cores<T: Sync, S: Send, R: Send>(
+    items: &[T],
+    start: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, &T) -> R + Sync,
+) -> Vec<(S, Vec<R>)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(items.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let prio = tor_vfs::priority::Inherit::here();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    tor_vfs::priority::inherit(prio);
+                    let mut state = start();
+                    let mut done = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(i) else {
+                            break (state, done);
+                        };
+                        done.push(work(&mut state, item));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    })
+}
+
+/// Paints the skins of several looks on worker threads. `decoded` is what the
+/// looks' materials were read into, and none of it is read again. A material
+/// that several of the skins are painted from is decoded once.
+pub fn paint_looks(
+    install: &tor_vfs::Install,
+    looks: &[LookSkins],
+    decoded: &[(swtor_world::materials::Library, usize)],
+) -> Vec<viewer::materials::PreparedSkin> {
+    let skins: Vec<_> = looks
+        .iter()
+        .flat_map(|look| look.0.iter().copied())
+        .collect();
+    let mut by_material: Vec<(&str, Vec<viewer::materials::Dress>)> = Vec::new();
+    for (path, dress) in &skins {
+        let known = by_material
+            .iter()
+            .position(|(other, _)| other.eq_ignore_ascii_case(path));
+        match known {
+            Some(at) => by_material[at].1.push(*dress),
+            None => by_material.push((*path, vec![*dress])),
+        }
+    }
+    let read_library = || {
+        let mut inner = skin_textures();
+        for (library, _) in decoded {
+            inner.share(library);
+        }
+        inner
+    };
+    let pixels: Vec<_> = on_cores(&by_material, read_library, |inner, (path, worn)| {
+        let mut any = false;
+        for dress in worn {
+            any |= viewer::materials::decode_skin(inner, install, path, dress);
+        }
+        any
+    })
+    .into_iter()
+    .filter(|(_, found)| found.contains(&true))
+    .map(|(library, _)| library)
+    .collect();
+    if pixels.is_empty() {
+        return vec![];
+    }
+    let paint_library = || {
+        let mut inner = read_library();
+        for library in &pixels {
+            inner.share(library);
+        }
+        inner
+    };
+    on_cores(&skins, paint_library, |inner, (path, dress)| {
+        viewer::materials::prepare_skin(inner, install, path, *dress)
+    })
+    .into_iter()
+    .flat_map(|(_, painted)| painted)
+    .flatten()
+    .collect()
 }
 
 /// The material each weapon model names, as an install path, the way
@@ -2995,18 +3103,26 @@ pub fn read_area_look(
     })
 }
 
-/// Reads the materials `jobs` name on worker threads, each thread with its
-/// own library, and takes what they resolved into `library`, so the look that
-/// asks for them next finds them decoded. Answers how many materials were
-/// read. One look's materials cost about 80 ms a part on one thread, and a
-/// look is eight parts.
+/// Reads the materials of `looks` on worker threads, each thread with its
+/// own library, and paints the skins they wear there too. `library` takes
+/// what they made, so the look that is dressed next finds it done. Answers
+/// how many materials were read. One look's materials cost about 80 ms a part
+/// on one thread, and a look is eight parts.
 pub fn prefetch_look_materials(
     install: &tor_vfs::Install,
-    jobs: &[MaterialJob],
+    looks: &[&AreaLook],
     library: &mut viewer::materials::Library,
 ) -> usize {
+    let jobs: Vec<_> = looks.iter().flat_map(|look| look.material_jobs()).collect();
+    let made = decode_look_materials(install, &jobs);
+    let mut painted = std::collections::HashSet::new();
+    let skins: Vec<_> = looks
+        .iter()
+        .map(|look| LookSkins::of(look, &mut painted))
+        .collect();
+    library.add_prepared(paint_looks(install, &skins, &made));
     let mut read = 0;
-    for (mut made, count) in decode_look_materials(install, jobs) {
+    for (mut made, count) in made {
         library.absorb(&mut made);
         read += count;
     }
@@ -3054,6 +3170,8 @@ pub fn decode_look_materials_capped(
                 tor_vfs::priority::inherit(prio);
                 let mut mine =
                     swtor_world::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+                // As the library that takes these resolves them.
+                mine.set_prefer_gpu_textures(true);
                 let mut read = 0;
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4005,6 +4123,8 @@ pub struct PlayerPrefetch {
     pub look: Option<AreaLook>,
     pub libraries: Vec<swtor_world::materials::Library>,
     pub images: Vec<((usize, bool), Image)>,
+    /// The images for the maps the libraries left compressed for the GPU.
+    pub gpu_images: Vec<((usize, bool), Image)>,
     pub skins: Vec<viewer::materials::PreparedSkin>,
     /// The look's models, for the player only.
     pub models: PreparedModels,
@@ -4257,6 +4377,7 @@ pub fn prefetch_arriving_player(
             name: who.name.clone(),
             look: Some(look.clone()),
             images: viewer::materials::prebuild_images(&maps),
+            gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
             skins,
             models,
             libraries,
@@ -4406,6 +4527,7 @@ pub fn prefetch_player_beyond(
         name: String::new(),
         look: None,
         images: viewer::materials::prebuild_images(&maps),
+        gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
         skins,
         models,
         libraries,
@@ -4498,6 +4620,7 @@ impl PlayerPrefetch {
         meshes: &mut Assets<Mesh>,
         mesh_cache: &mut OutfitMeshCache,
     ) -> ReadModels {
+        library.absorb_gpu_images(self.gpu_images);
         library.absorb_with_images(self.libraries, self.images);
         library.add_prepared(self.skins);
         self.models.give(meshes, mesh_cache)
@@ -4595,6 +4718,7 @@ pub fn prefetch_cast_looks(
                     name: record.clone(),
                     look: Some(look.clone()),
                     images: viewer::materials::prebuild_images(&maps),
+                    gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
                     skins: prepare_look_skins(&install, &look, &libraries, &Default::default()),
                     models: Default::default(),
                     libraries,
@@ -4914,6 +5038,7 @@ pub fn dress_cutscene_actor(
         .ok()
         .and_then(|mut ready| ready.remove(&record_fqn.to_ascii_lowercase()));
     if let Some(prefetched) = prefetched {
+        library.absorb_gpu_images(prefetched.gpu_images);
         library.absorb_with_images(prefetched.libraries, prefetched.images);
         library.add_prepared(prefetched.skins);
     }
@@ -13449,6 +13574,190 @@ mod m1_tests {
         );
 
         let _ = std::fs::remove_dir_all(&base_tmp);
+    }
+
+    /// A look decoded and painted on workers, then dressed against an install
+    /// that holds no files. Whatever the main thread had to read for itself
+    /// would be missing from the result.
+    #[test]
+    fn a_look_made_ahead_is_dressed_without_reading_and_uses_the_gpu_palette() {
+        // A 4 x 4 `DXT5` texture of opaque red.
+        let mut red = vec![0u8; 128];
+        red[0..4].copy_from_slice(b"DDS ");
+        red[4] = 124;
+        red[12] = 4;
+        red[16] = 4;
+        red[76] = 32;
+        red[80] = 4;
+        red[84..88].copy_from_slice(b"DXT5");
+        red.extend([255, 255, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0, 0xF8, 0, 0, 0, 0]);
+        let material = |derived: &str| {
+            let maps = [
+                ("DiffuseMap", "c_d"),
+                ("GlossMap", "c_s"),
+                ("PaletteMap", "c_h"),
+                ("PaletteMaskMap", "c_m"),
+            ]
+            .map(|(semantic, map)| {
+                format!(
+                    "<input><semantic>{semantic}</semantic><type>texture</type>\
+                     <value>\\art\\{map}</value></input>"
+                )
+            });
+            format!(
+                "<Material><Derived>{derived}</Derived><AlphaMode>None</AlphaMode>{}</Material>",
+                maps.concat()
+            )
+        };
+        let (skin, garment) = (material("SkinB"), material("Garment"));
+        let files: &[(&str, &[u8])] = &[
+            ("/resources/art/head.mat", skin.as_bytes()),
+            ("/resources/art/hand.mat", skin.as_bytes()),
+            ("/resources/art/robe.mat", garment.as_bytes()),
+            ("/resources/art/twilek.mat", garment.as_bytes()),
+            ("/resources/art/wrap.mat", garment.as_bytes()),
+            ("/resources/art/c_d.dds", &red),
+            ("/resources/art/c_s.dds", &red),
+            ("/resources/art/c_h.dds", &red),
+            ("/resources/art/c_m.dds", &red),
+            ("/resources/art/face.dds", &red),
+        ];
+        let base = std::env::temp_dir().join(format!("openhero-look-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let open = |name: &str, files: &[(&str, &[u8])]| {
+            let dir = base.join(name);
+            std::fs::create_dir_all(dir.join("Assets")).unwrap();
+            let built: Vec<_> = files
+                .iter()
+                .map(|(path, bytes)| (tor_vfs::hash::file_hash(path), *bytes, false))
+                .collect();
+            std::fs::write(
+                dir.join("Assets/main_test_1.tor"),
+                tor_vfs::myp::build(&built),
+            )
+            .unwrap();
+            let install = tor_vfs::Install::open(&dir).unwrap();
+            install.set_override_dir(None);
+            install
+        };
+        let install = open("full", files);
+        let empty = open("empty", &[]);
+
+        let part = |slot: &str, name: &str| Part {
+            slot: slot.into(),
+            model: 1,
+            mesh: format!("/resources/art/{name}.gr2"),
+            material: Some(format!("/resources/art/{name}.mat")),
+            overrides: vec![],
+            attachments: vec![],
+            skin_group: None,
+        };
+        let look = AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![
+                    part("head", "head"),
+                    part("hand", "hand"),
+                    part("chest", "robe"),
+                    part("hair", "twilek"),
+                    // A garment in a skin slot is worn as skin.
+                    part("hand", "wrap"),
+                ],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: Some([63, 106, 109]),
+            skin_palette: Some(fmt_swtor::mat::SurfacePalette {
+                hue: 0.45,
+                saturation: 0.7,
+                contrast: 1.0,
+                ..Default::default()
+            }),
+            dyes: std::collections::HashMap::from([(
+                "chest".to_string(),
+                viewer::materials::Dye::colours([20, 30, 40], [50, 60, 70]),
+            )]),
+            face: FaceLayers {
+                complexion: Some("/resources/art/face.dds".into()),
+                ..Default::default()
+            },
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models: Default::default(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+
+        let made = decode_look_materials(&install, &look.material_jobs());
+        let painted = paint_looks(
+            &empty,
+            &[LookSkins::of(&look, &mut Default::default())],
+            &made,
+        );
+        assert!(
+            painted.is_empty(),
+            "a head's pixels are still to be decoded"
+        );
+        let painted = paint_looks(
+            &install,
+            &[LookSkins::of(&look, &mut Default::default())],
+            &made,
+        );
+        assert_eq!(painted.len(), 2, "the head and the garment worn as skin");
+
+        let mut library = viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET);
+        library.absorb_gpu_images(viewer::materials::prebuild_gpu_images(
+            made.iter().map(|(made, _)| made),
+        ));
+        let maps: Vec<_> = made.iter().flat_map(|(made, _)| made.maps()).collect();
+        let images = viewer::materials::prebuild_images(&maps);
+        library.absorb_with_images(made.into_iter().map(|(made, _)| made).collect(), images);
+        library.add_prepared(painted);
+        let read = library.textures_read();
+
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let (mut untextured, mut material_ms) = (None, 0.0);
+        let palettes: Vec<bool> = look
+            .outfit
+            .parts
+            .iter()
+            .map(|part| {
+                let shape = PieceMesh {
+                    mesh: Handle::default(),
+                    has_skin: true,
+                    group: None,
+                    used_bones: vec![],
+                    lod: None,
+                };
+                let out = dress_part_shapes(
+                    &empty,
+                    part,
+                    vec![shape],
+                    look.skin,
+                    look.skin_palette,
+                    &look.dyes,
+                    &look.face,
+                    &mut library,
+                    &mut materials,
+                    &mut images,
+                    &mut untextured,
+                    &mut material_ms,
+                );
+                let piece = &out.pieces[0];
+                let material = materials.get(&piece.material).unwrap();
+                assert!(material.base_color_texture.is_some(), "{}", part.mesh);
+                piece.palette.is_some()
+            })
+            .collect();
+        // The head and the garment worn as skin were painted by a worker, so
+        // the shader must not paint them again. It paints all the others.
+        assert_eq!(palettes, [false, true, true, true, false]);
+        assert!(untextured.is_none());
+        assert_eq!(library.textures_read(), read, "nothing is decoded again");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

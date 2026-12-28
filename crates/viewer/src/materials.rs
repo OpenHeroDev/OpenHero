@@ -291,23 +291,26 @@ pub struct DecodedPropMaterial {
 pub fn prebuild_prop_gpu_images(
     library: &swtor_world::materials::Library,
 ) -> Vec<((usize, bool), Image)> {
+    prebuild_gpu_images([library])
+}
+
+/// [`prebuild_prop_gpu_images`] for several workers' libraries, with a map
+/// that more than one of them holds built once. A character's gloss, packed
+/// rotation, palette map and palette mask are built too. The result goes to
+/// [`Library::absorb_gpu_images`].
+pub fn prebuild_gpu_images<'l>(
+    libraries: impl IntoIterator<Item = &'l swtor_world::materials::Library>,
+) -> Vec<((usize, bool), Image)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for resolved in library.resolved_materials() {
-        let diffuse_linear = resolved.shader.is_character();
-        if let Some(gpu) = &resolved.diffuse_gpu {
-            let key = (gpu_texture_key(gpu), diffuse_linear);
+    for library in libraries {
+        for (map, linear) in library
+            .resolved_materials()
+            .flat_map(|made| made.gpu_maps())
+        {
+            let key = (gpu_texture_key(map), linear);
             if seen.insert(key) {
-                out.push((key, crate::dds::compressed_image(gpu, diffuse_linear)));
-            }
-        }
-        if let Some(emissive_gpu) = &resolved.emissive_gpu {
-            let key = (gpu_texture_key(emissive_gpu), diffuse_linear);
-            if seen.insert(key) {
-                out.push((
-                    key,
-                    crate::dds::compressed_image(emissive_gpu, diffuse_linear),
-                ));
+                out.push((key, crate::dds::compressed_image(map, linear)));
             }
         }
     }
@@ -634,9 +637,14 @@ impl Library {
     /// A skin whose material this library has already built is dropped,
     /// because nothing would ever take it.
     pub fn add_prepared(&mut self, skins: Vec<PreparedSkin>) {
-        for skin in skins {
+        for mut skin in skins {
             if self.materials.contains_key(&skin.key) {
                 continue;
+            }
+            for (key, image) in skin.images.drain(..) {
+                if !self.images.contains_key(&key) {
+                    self.prebuilt.entry(key).or_insert(image);
+                }
             }
             self.prepared.insert(skin.key.clone(), skin);
         }
@@ -651,7 +659,10 @@ impl Library {
     /// Whether the library holds decoded textures or images that have not
     /// been sent to the GPU yet.
     pub fn holds_decoded(&self) -> bool {
-        self.inner.holds_decoded() || !self.prebuilt.is_empty() || !self.prepared.is_empty()
+        self.inner.holds_decoded()
+            || !self.prebuilt.is_empty()
+            || !self.prebuilt_gpu.is_empty()
+            || !self.prepared.is_empty()
     }
 
     /// Drops the decoded textures, the worker-built images and the painted
@@ -668,6 +679,7 @@ impl Library {
         let image_bytes = |image: &Image| image.data.as_ref().map_or(0, Vec::len);
         let mut bytes = self.inner.release_decoded();
         bytes += self.prebuilt.values().map(image_bytes).sum::<usize>();
+        bytes += self.prebuilt_gpu.values().map(image_bytes).sum::<usize>();
         bytes += self
             .prepared
             .values()
@@ -778,14 +790,20 @@ impl Library {
         let has_painted_base = prepared.as_ref().is_some_and(|p| p.base.is_some());
         let resolved = match resolved {
             Some(made) if needs_cpu_skin(&made, &dress, has_painted_base) => {
-                self.inner.cpu_maps_dyed_hair(
-                    install,
-                    path,
-                    max_side,
-                    swtor_world::materials::Maps::All,
-                    dye,
-                    hair,
-                )
+                // The worker that painted the skin hands over what it decoded.
+                prepared
+                    .as_mut()
+                    .and_then(|p| p.resolved.take())
+                    .or_else(|| {
+                        self.inner.cpu_maps_dyed_hair(
+                            install,
+                            path,
+                            max_side,
+                            swtor_world::materials::Maps::All,
+                            dye,
+                            hair,
+                        )
+                    })
             }
             resolved => resolved,
         };
@@ -2097,6 +2115,12 @@ pub struct PreparedSkin {
     /// A `SkinB` head's gloss map recoloured with its skin palette (about
     /// 100 ms a head on the main thread otherwise).
     gloss: Option<Image>,
+    /// The material decoded for the CPU, when the one resolved for the GPU
+    /// cannot be drawn even with `base` painted ([`needs_cpu_skin`]).
+    resolved: Option<Arc<swtor_world::materials::Resolved>>,
+    /// The images for the maps that `resolved` alone holds, by the key a
+    /// [`Library`] keeps them under.
+    images: Vec<((usize, bool), Image)>,
 }
 
 /// The [`dressed_key`] of every skin a [`Library`] has built a material for.
@@ -2124,34 +2148,69 @@ pub fn dressed_key(path: &str, dress: &Dress<'_>) -> String {
     material_key(path, HEAD_MAX_SIDE, dress)
 }
 
+/// A skin's decoded material for a worker to paint, and the form the main
+/// thread will find when that is another one, resolved for the GPU. Both are
+/// kept in `inner`, so a skin asked for again is not decoded again. `None`
+/// when `path` wears no skin in `dress`, or when the shader paints it from
+/// the GPU palette and no worker has to.
+fn skin_to_paint(
+    inner: &mut swtor_world::materials::Library,
+    install: &dyn swtor_world::materials::Files,
+    path: &str,
+    dress: &Dress<'_>,
+) -> Option<(
+    Arc<swtor_world::materials::Resolved>,
+    Option<Arc<swtor_world::materials::Resolved>>,
+)> {
+    use swtor_world::materials::{Maps, ShaderKind};
+    if dress.skin_palette.is_none() && dress.skin.is_none() {
+        return None;
+    }
+    let (dye, hair) = (dress.dye, dress.hair);
+    let made = inner.capped_maps_dyed_hair(install, path, HEAD_MAX_SIDE, Maps::All, dye, hair)?;
+    let use_skin = made.takes_skin
+        && (made.shader == ShaderKind::Skin
+            || (!dress.skin_by_shader
+                && !matches!(made.shader, ShaderKind::Hair | ShaderKind::Eye)));
+    if !use_skin {
+        return None;
+    }
+    if !made.has_gpu_maps() {
+        return Some((made, None));
+    }
+    if !needs_cpu_skin(&made, dress, false) {
+        return None;
+    }
+    let decoded = inner.cpu_maps_dyed_hair(install, path, HEAD_MAX_SIDE, Maps::All, dye, hair)?;
+    Some((decoded, Some(made)))
+}
+
+/// Has `inner` hold the pixels [`prepare_skin`] will paint for `path` in
+/// `dress`, and answers whether there are any to paint.
+pub fn decode_skin(
+    inner: &mut swtor_world::materials::Library,
+    install: &dyn swtor_world::materials::Files,
+    path: &str,
+    dress: &Dress<'_>,
+) -> bool {
+    skin_to_paint(inner, install, path, dress).is_some()
+}
+
 /// What [`Library::at_dressed`] paints for `path` in `dress`, done with a
-/// worker's own library: `None` when the material wears no skin.
+/// worker's own library: `None` when the material wears no skin, or wears one
+/// that the shader paints.
 pub fn prepare_skin(
     inner: &mut swtor_world::materials::Library,
-    install: &Install,
+    install: &dyn swtor_world::materials::Files,
     path: &str,
     dress: Dress<'_>,
 ) -> Option<PreparedSkin> {
     let max_side = HEAD_MAX_SIDE;
     let face = dress.face.filter(|face| !face.is_empty());
-    if dress.skin_palette.is_none() && dress.skin.is_none() {
-        return None;
-    }
-    let resolved = inner.capped_maps_dyed(
-        install,
-        path,
-        max_side,
-        swtor_world::materials::Maps::All,
-        dress.dye,
-    )?;
+    let (resolved, for_gpu) = skin_to_paint(inner, install, path, &dress)?;
     let is_hair = resolved.shader == swtor_world::materials::ShaderKind::Hair;
     let is_skin = resolved.shader == swtor_world::materials::ShaderKind::Skin;
     let is_eye = resolved.shader == swtor_world::materials::ShaderKind::Eye;
-    let use_skin =
-        resolved.takes_skin && (is_skin || (!dress.skin_by_shader && !is_hair && !is_eye));
-    if !use_skin {
-        return None;
-    }
     let base = resolved.diffuse.as_ref().map(|diffuse| {
         let tinted = if let Some(pal) = dress.skin_palette {
             resolved.skin_painted_palette(diffuse, pal)
@@ -2200,7 +2259,24 @@ pub fn prepare_skin(
                 RenderAssetUsages::RENDER_WORLD,
             )
         });
+    // The look's own library already brings the maps both forms share, and
+    // `base` replaces the colour map.
+    let handed_over = for_gpu.filter(|made| needs_cpu_skin(made, &dress, base.is_some()));
+    let images = handed_over.as_ref().map_or_else(Vec::new, |made| {
+        let brought = swtor_world::materials::drawn_maps(made);
+        let mut maps = swtor_world::materials::drawn_maps(&resolved);
+        maps.retain(|(map, _)| {
+            !brought.iter().any(|(other, _)| Arc::ptr_eq(map, other))
+                && !resolved
+                    .diffuse
+                    .as_ref()
+                    .is_some_and(|d| Arc::ptr_eq(map, d))
+        });
+        prebuild_images(&maps)
+    });
     Some(PreparedSkin {
+        resolved: handed_over.map(|_| Arc::clone(&resolved)),
+        images,
         key: material_key(path, max_side, &dress),
         base: base.map(|d| {
             build_image_with_usages(
@@ -2643,6 +2719,258 @@ pub fn build_image_with_usages(
 mod tests {
     use super::*;
     use swtor_world::materials::CharacterParams;
+
+    /// A material and its maps held in memory.
+    struct MemoryFiles(HashMap<String, Vec<u8>>);
+
+    impl swtor_world::materials::Files for MemoryFiles {
+        fn read(&self, path: &str) -> Option<Result<Vec<u8>, String>> {
+            self.0.get(path).map(|bytes| Ok(bytes.clone()))
+        }
+    }
+
+    /// A 4 x 4 pure red texture: `DXT5` when `compressed`, 32-bit otherwise.
+    fn red_dds(compressed: bool) -> Vec<u8> {
+        let mut bytes = vec![0u8; 128];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4] = 124;
+        bytes[12] = 4;
+        bytes[16] = 4;
+        bytes[76] = 32;
+        if compressed {
+            bytes[80] = 4;
+            bytes[84..88].copy_from_slice(b"DXT5");
+            bytes.extend([255, 255, 0, 0, 0, 0, 0, 0, 0, 0xF8, 0, 0xF8, 0, 0, 0, 0]);
+        } else {
+            bytes[88] = 32;
+            for (i, mask) in [0x00ff_0000u32, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+                .iter()
+                .enumerate()
+            {
+                bytes[92 + i * 4..96 + i * 4].copy_from_slice(&mask.to_le_bytes());
+            }
+            bytes.extend([0, 0, 255, 255].repeat(16));
+        }
+        bytes
+    }
+
+    /// A character material and its maps, with the colour and gloss maps
+    /// compressed or not.
+    fn character_files(derived: &str, compressed: bool) -> MemoryFiles {
+        let input = |name: &str, kind: &str, value: &str| {
+            format!(
+                "<input><semantic>{name}</semantic><type>{kind}</type><value>{value}</value></input>"
+            )
+        };
+        let mat = [
+            format!(
+                "<Material><Name>t</Name><Derived>{derived}</Derived><AlphaMode>None</AlphaMode>"
+            ),
+            input("DiffuseMap", "texture", r"\art\c_d"),
+            input("GlossMap", "texture", r"\art\c_s"),
+            input("PaletteMap", "texture", r"\art\c_h"),
+            input("PaletteMaskMap", "texture", r"\art\c_m"),
+            input("palette1", "vector4", "0.35,0.6,0.2,1.0"),
+            "</Material>".to_string(),
+        ]
+        .concat();
+        MemoryFiles(HashMap::from([
+            ("resources/art/t.mat".to_string(), mat.into_bytes()),
+            ("resources/art/c_d.dds".to_string(), red_dds(compressed)),
+            ("resources/art/c_s.dds".to_string(), red_dds(compressed)),
+            ("resources/art/c_h.dds".to_string(), red_dds(true)),
+            ("resources/art/c_m.dds".to_string(), red_dds(true)),
+        ]))
+    }
+
+    /// That material resolved for the GPU.
+    fn resolved_for_gpu(
+        derived: &str,
+        compressed: bool,
+    ) -> std::sync::Arc<swtor_world::materials::Resolved> {
+        let files = character_files(derived, compressed);
+        let mut library = swtor_world::materials::Library::default();
+        library.set_prefer_gpu_textures(true);
+        let made = library.named(&files, r"\art\t").expect("the material");
+        assert!(made.gpu_palettes.is_some());
+        made
+    }
+
+    #[test]
+    fn a_raw_map_is_recoloured_on_the_gpu_whether_compressed_or_not() {
+        for compressed in [true, false] {
+            let made = resolved_for_gpu("Garment", compressed);
+            assert_eq!(made.diffuse_gpu.is_some(), compressed);
+            assert_eq!(gpu_palette_flags(&made, false, false, 6), 7);
+            assert_eq!(gpu_palette_flags(&made, true, false, 6), 6);
+            assert_eq!(gpu_palette_flags(&made, false, true, 6), 1);
+        }
+    }
+
+    #[test]
+    fn skins_the_gpu_palette_cannot_paint_are_resolved_for_the_cpu() {
+        let bare = Dress {
+            dye: None,
+            skin: None,
+            skin_palette: None,
+            hair: None,
+            face: None,
+            skin_by_shader: false,
+        };
+        let palette = Dress {
+            skin_palette: Some(fmt_swtor::mat::SurfacePalette::default()),
+            ..bare
+        };
+        let colour = Dress {
+            skin: Some([63, 106, 109]),
+            ..bare
+        };
+        let layers = FaceLayers {
+            complexion: Some("resources/art/face.dds".to_string()),
+            ..FaceLayers::default()
+        };
+        let face = Dress {
+            face: Some(&layers),
+            ..palette
+        };
+        let skin = resolved_for_gpu("SkinB", true);
+        assert!(!needs_cpu_skin(&skin, &bare, false));
+        assert!(!needs_cpu_skin(&skin, &palette, false));
+        assert!(needs_cpu_skin(&skin, &colour, false));
+        assert!(needs_cpu_skin(&skin, &face, false));
+        assert!(!needs_cpu_skin(&skin, &face, true));
+
+        // A garment worn as skin keeps its own palette.
+        let garment = resolved_for_gpu("Garment", true);
+        assert!(needs_cpu_skin(&garment, &palette, false));
+        assert!(!needs_cpu_skin(&garment, &bare, false));
+    }
+
+    #[test]
+    fn every_gpu_map_of_a_character_is_built_ahead_under_the_key_it_is_asked_by() {
+        for derived in ["Garment", "GarmentScrolling", "HairC", "SkinB"] {
+            let mut files = character_files(derived, true);
+            // The unused colour indices of the one block tell the maps apart.
+            for (at, map) in ["c_d", "c_s", "c_h", "c_m"].iter().enumerate() {
+                let bytes = files.0.get_mut(&format!("resources/art/{map}.dds"));
+                *bytes.unwrap().last_mut().unwrap() = at as u8;
+            }
+            let resolve = || {
+                let mut library = swtor_world::materials::Library::default();
+                library.set_prefer_gpu_textures(true);
+                library.named(&files, r"\art\t").expect("the material");
+                library
+            };
+            // Two workers read the same material, and it is built once.
+            let workers = [resolve(), resolve()];
+            let built = prebuild_gpu_images(&workers);
+            let made = workers[0].resolved_materials().next().unwrap();
+            let maps = [
+                &made.diffuse_gpu,
+                &made.gloss_gpu,
+                &made.palette_map_gpu,
+                &made.palette_mask_gpu,
+            ];
+            let mut wanted = std::collections::HashSet::new();
+            for map in maps {
+                let key = (gpu_texture_key(map.as_ref().expect(derived)), true);
+                wanted.insert(key);
+                assert!(built.iter().any(|(had, _)| *had == key), "{derived}");
+            }
+            assert_eq!(wanted.len(), 4, "{derived}");
+            assert_eq!(built.len(), wanted.len(), "{derived}");
+            assert_eq!(prebuild_prop_gpu_images(&workers[0]).len(), built.len());
+
+            // The main thread takes the built image instead of making one.
+            let mut library = Library::default();
+            library.absorb_gpu_images(built);
+            assert!(library.holds_decoded());
+            let mut images = Assets::<Image>::default();
+            for map in maps.into_iter().flatten() {
+                library.gpu_image(map, &mut images, true, None);
+            }
+            assert!(library.prebuilt_gpu.is_empty(), "{derived}");
+        }
+
+        let mut files = character_files("Eye", true);
+        files.0.insert(
+            "resources/art/t.mat".to_string(),
+            b"<Material><Name>t</Name><Derived>Eye</Derived><AlphaMode>None</AlphaMode>\
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\c_d</value></input>\
+                <input><semantic>RotationMap1</semantic><type>texture</type><value>\\art\\c_m</value></input>\
+                </Material>"
+                .to_vec(),
+        );
+        let mut library = swtor_world::materials::Library::default();
+        library.set_prefer_gpu_textures(true);
+        let eye = library.named(&files, r"\art\t").expect("the eye");
+        let key = (
+            gpu_texture_key(eye.raw_rotation_gpu.as_ref().unwrap()),
+            true,
+        );
+        let built = prebuild_gpu_images([&library]);
+        assert!(built.iter().any(|(had, _)| *had == key));
+    }
+
+    #[test]
+    fn a_worker_paints_only_the_skins_the_gpu_palette_cannot() {
+        let layers = FaceLayers {
+            complexion: Some("resources/art/c_s.dds".to_string()),
+            ..FaceLayers::default()
+        };
+        let hand = Dress {
+            dye: None,
+            skin: None,
+            skin_palette: Some(fmt_swtor::mat::SurfacePalette::default()),
+            hair: None,
+            face: None,
+            skin_by_shader: false,
+        };
+        let head = Dress {
+            face: Some(&layers),
+            ..hand
+        };
+        let path = "resources/art/t.mat";
+        let gone = MemoryFiles(HashMap::new());
+
+        let files = character_files("SkinB", true);
+        let mut worker = swtor_world::materials::Library::default();
+        worker.set_prefer_gpu_textures(true);
+        assert!(prepare_skin(&mut worker, &files, path, hand).is_none());
+        let painted = prepare_skin(&mut worker, &files, path, head).expect("the head");
+        assert!(painted.base.is_some() && painted.gloss.is_some());
+        assert!(painted.resolved.is_none() && painted.images.is_empty());
+        // The same head in another colour comes from the pixels already held.
+        let read = worker.textures_read;
+        let mut other = head;
+        other.skin_palette.as_mut().unwrap().hue = 0.5;
+        assert!(prepare_skin(&mut worker, &gone, path, other).is_some());
+        assert_eq!(worker.textures_read, read);
+
+        // A garment worn as skin is drawn from its decoded form, so the
+        // worker hands that over with its images.
+        let files = character_files("Garment", true);
+        let mut worker = swtor_world::materials::Library::default();
+        worker.set_prefer_gpu_textures(true);
+        let painted = prepare_skin(&mut worker, &files, path, hand).expect("the garment");
+        assert!(painted.base.is_some());
+        let made = painted.resolved.as_ref().expect("its decoded form");
+        assert!(!made.has_gpu_maps());
+        let gloss = (decoded_key(made.gloss.as_ref().unwrap()), true);
+        assert!(painted.images.iter().any(|(key, _)| *key == gloss));
+    }
+
+    #[test]
+    fn a_palette_without_numbers_is_sent_as_the_neutral_one() {
+        let absent = fmt_swtor::mat::SurfacePalette {
+            hue: 0.0,
+            saturation: 0.0,
+            brightness: 0.0,
+            contrast: 0.0,
+            ..Default::default()
+        };
+        assert_eq!(surface_palette_hsbc(&absent), Vec4::new(0.0, 0.5, 0.0, 1.0));
+    }
 
     #[test]
     fn skin_flush_tint_passes_gamma_flush_tone_directly() {

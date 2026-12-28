@@ -1153,6 +1153,8 @@ pub struct NpcLookRead {
     pub skins: Vec<viewer::materials::PreparedSkin>,
     /// The images for its libraries' maps, mips and all.
     pub images: Vec<((usize, bool), Image)>,
+    /// The images for the maps its libraries left compressed for the GPU.
+    pub gpu_images: Vec<((usize, bool), Image)>,
     /// Its body type's skeleton and clips, when the area had not loaded that
     /// body type yet (~130 ms on the main thread), with the clip-name list
     /// it used.
@@ -5913,6 +5915,9 @@ pub fn show_area_people(
                         std::mem::take(&mut p.prepared),
                     )
                 });
+            if let Some(p) = look_prefetch.as_deref_mut().filter(|p| p.area_id == id) {
+                look_library.absorb_gpu_images(std::mem::take(&mut p.gpu_images));
+            }
             let mut prefetched = 0;
             let mut read_here = Vec::new();
             let mut area_prepared: std::collections::HashMap<
@@ -5950,19 +5955,20 @@ pub fn show_area_people(
                     Err(e) => game.log.push(format!("look {}: {e}", spawner.name)),
                 }
             }
-            let jobs: Vec<_> = area_looks
+            let unread: Vec<_> = area_looks
                 .iter()
                 .filter(|(name, _)| ahead.is_none() || read_here.contains(name))
-                .flat_map(|(_, look)| look.material_jobs())
+                .map(|(_, look)| look)
                 .collect();
+            let jobs: usize = unread.iter().map(|look| look.material_jobs().len()).sum();
             prefetched +=
-                viewer_bodies::prefetch_look_materials(&install, &jobs, &mut look_library);
+                viewer_bodies::prefetch_look_materials(&install, &unread, &mut look_library);
             marks.mark("look materials");
             let line = format!(
                 "looks: {} read ({} deferred for streaming), {prefetched} materials of {} decoded ahead of the dressing",
                 area_looks.len(),
                 deferred_spawners.len(),
-                jobs.len()
+                jobs
             );
             println!("{line}");
             game.log.push(line);
@@ -8039,6 +8045,7 @@ pub fn update_terrain_lod(
 pub struct StagedLookAssets {
     pub libraries: Vec<swtor_world::materials::Library>,
     pub images: Vec<((usize, bool), Image)>,
+    pub gpu_images: Vec<((usize, bool), Image)>,
     pub skins: Vec<viewer::materials::PreparedSkin>,
 }
 
@@ -8143,6 +8150,7 @@ pub fn stream_area_npcs(
                     StagedLookAssets {
                         libraries: made.libraries.into_iter().map(|(lib, _)| lib).collect(),
                         images: made.images,
+                        gpu_images: made.gpu_images,
                         skins: made.skins,
                     },
                 );
@@ -8222,6 +8230,7 @@ pub fn stream_area_npcs(
                             libraries: Vec::new(),
                             skins: Vec::new(),
                             images: Vec::new(),
+                            gpu_images: Vec::new(),
                             body,
                             prepared: prepared_geo,
                         }
@@ -8267,6 +8276,9 @@ pub fn stream_area_npcs(
                         .unwrap_or_default();
                     let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
                     let images = viewer::materials::prebuild_images(&maps);
+                    let gpu_images = viewer::materials::prebuild_gpu_images(
+                        libraries.iter().map(|(lib, _)| lib),
+                    );
                     let mut prepared_geo = None;
                     let body = match look.as_ref() {
                         Ok(l) => {
@@ -8299,6 +8311,7 @@ pub fn stream_area_npcs(
                         libraries,
                         skins,
                         images,
+                        gpu_images,
                         body,
                         prepared: prepared_geo,
                     }
@@ -8326,6 +8339,7 @@ pub fn stream_area_npcs(
             .flatten()
             .filter(|p| early.is_some_and(|l| p.body_type == l.outfit.body_type));
         if let Some(staged) = staged_assets.remove(&key) {
+            look_library.absorb_gpu_images(staged.gpu_images);
             look_library.absorb_with_images(staged.libraries, staged.images);
             look_library.add_prepared(staged.skins);
         }
@@ -10354,6 +10368,7 @@ mod m4_tests {
                 libraries: Vec::new(),
                 skins: Vec::new(),
                 images: Vec::new(),
+                gpu_images: Vec::new(),
                 body: None,
                 prepared: Some(prepared),
             }
@@ -10977,6 +10992,7 @@ mod m4_tests {
                     libraries: Vec::new(),
                     skins: Vec::new(),
                     images: Vec::new(),
+                    gpu_images: Vec::new(),
                     body: None,
                     prepared: Some(prepared),
                 }
