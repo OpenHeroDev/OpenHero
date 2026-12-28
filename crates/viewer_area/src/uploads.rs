@@ -395,6 +395,46 @@ impl MipStreamState {
         }
     }
 
+    /// Registers a texture whose full-resolution mip chain (`full_image`) is
+    /// already uploaded in `Assets<Image>`, slicing its `<= 128 px` mip tail
+    /// in memory with zero disk I/O so `MipStreamState::step` can demote it
+    /// under VRAM pressure.
+    pub fn register_resident_full(
+        &mut self,
+        id: AssetId<Image>,
+        path: String,
+        linear: bool,
+        full_max_side: Option<u32>,
+        full_image: &Image,
+        tracker: &mut TextureVramTracker,
+    ) {
+        if self.entries.contains_key(&id) {
+            return;
+        }
+        let Some(tail_image) = slice_in_memory_mip_tail(full_image, fmt_swtor::dds::BASE_MIP_MAX_SIDE) else {
+            return;
+        };
+        let full_bytes = image_bytes(full_image);
+        let base_bytes = image_bytes(&tail_image);
+        tracker.record_base(base_bytes);
+        tracker.record_promote(base_bytes, full_bytes);
+        self.entries.insert(
+            id,
+            MipStreamEntry {
+                path,
+                linear,
+                full_max_side,
+                base_bytes,
+                full_bytes,
+                promoted: true,
+                last_used_frame: self.frame,
+                min_dist_sq: 0.0,
+                base_image: tail_image,
+                in_flight: None,
+            },
+        );
+    }
+
     /// Clears all tracked entries (e.g. on area unload) and resets base/loaded
     /// VRAM counters.
     pub fn clear(&mut self, tracker: &mut TextureVramTracker) {
@@ -525,6 +565,65 @@ impl MipStreamState {
 
         (promoted, demoted)
     }
+}
+
+fn mip_level_bytes(format: bevy::render::render_resource::TextureFormat, w: u32, h: u32) -> Option<usize> {
+    use bevy::render::render_resource::TextureFormat;
+    let bw = w.div_ceil(4) as usize;
+    let bh = h.div_ceil(4) as usize;
+    match format {
+        TextureFormat::Bc1RgbaUnorm
+        | TextureFormat::Bc1RgbaUnormSrgb
+        | TextureFormat::Bc4RUnorm => Some(bw * bh * 8),
+        TextureFormat::Bc2RgbaUnorm
+        | TextureFormat::Bc2RgbaUnormSrgb
+        | TextureFormat::Bc3RgbaUnorm
+        | TextureFormat::Bc3RgbaUnormSrgb
+        | TextureFormat::Bc5RgUnorm
+        | TextureFormat::Bc7RgbaUnorm
+        | TextureFormat::Bc7RgbaUnormSrgb => Some(bw * bh * 16),
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => Some(w as usize * h as usize * 4),
+        _ => None,
+    }
+}
+
+fn slice_in_memory_mip_tail(image: &Image, tail_max_side: u32) -> Option<Image> {
+    let data = image.data.as_ref()?;
+    let desc = &image.texture_descriptor;
+    if desc.mip_level_count <= 1 {
+        return None;
+    }
+    let mut w = desc.size.width;
+    let mut h = desc.size.height;
+    if w.max(h) <= tail_max_side {
+        return None;
+    }
+    let mut skip = 0u32;
+    let mut offset = 0usize;
+    while skip + 1 < desc.mip_level_count && (w > tail_max_side || h > tail_max_side) {
+        let next_w = (w / 2).max(1);
+        let next_h = (h / 2).max(1);
+        if next_w < 4 || next_h < 4 || !next_w.is_multiple_of(4) || !next_h.is_multiple_of(4) {
+            break;
+        }
+        let lvl = mip_level_bytes(desc.format, w, h)?;
+        if offset + lvl >= data.len() {
+            break;
+        }
+        offset += lvl;
+        w = next_w;
+        h = next_h;
+        skip += 1;
+    }
+    if skip == 0 {
+        return None;
+    }
+    let mut tail = image.clone();
+    tail.texture_descriptor.size.width = w;
+    tail.texture_descriptor.size.height = h;
+    tail.texture_descriptor.mip_level_count = desc.mip_level_count - skip;
+    tail.data = Some(data[offset..].to_vec());
+    Some(tail)
 }
 
 #[cfg(test)]

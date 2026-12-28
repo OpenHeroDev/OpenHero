@@ -201,6 +201,7 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::area_prefetch::AreaGeometryBuild,
         openhero_state::CharacterUpscalePairs,
         crate::area_stream::PropChunks,
+        crate::area_stream::RoomPvs,
         crate::area_stream::AreaNpcPatrols,
         crate::area_stream::PendingAreaNpcs,
         crate::pop::SimPopArea,
@@ -215,6 +216,12 @@ pub fn unload_area(world: &mut World) -> usize {
     world.insert_resource(viewer::Walk::default());
     world.insert_resource(viewer_lighting::FloorRooms::default());
     world.insert_resource(crate::uploads::StagedUploads::default());
+    if let Some(mut ms) = world.remove_resource::<crate::uploads::MipStreamState>() {
+        if let Some(mut tracker) = world.get_resource_mut::<crate::uploads::TextureVramTracker>() {
+            ms.clear(&mut tracker);
+        }
+        world.insert_resource(ms);
+    }
     world.insert_resource(crate::pop::SimPopArea::default());
     world.insert_resource(crate::area_stream::PendingPropMaterials::default());
     world.insert_resource(viewer_fx::fx::FxBillboardBatchPool::default());

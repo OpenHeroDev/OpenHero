@@ -7262,7 +7262,6 @@ fn register_prop_mip_stream(
     entity: Entity,
     mat_name: &str,
     mat_handle: &Handle<StandardMaterial>,
-    install: &std::sync::Arc<tor_vfs::Install>,
     materials: &Assets<StandardMaterial>,
     images: &Assets<Image>,
     mip_stream: Option<&mut crate::uploads::MipStreamState>,
@@ -7287,27 +7286,12 @@ fn register_prop_mip_stream(
     let Some(img) = images.get(base_tex) else {
         return;
     };
-    let Some(Ok(bytes)) = install.read(&dds_path) else {
-        return;
-    };
-    if !fmt_swtor::dds::has_higher_mips(
-        &bytes,
-        fmt_swtor::dds::BASE_MIP_MAX_SIDE,
-        Some(fmt_swtor::dds::MAX_SIDE),
-    ) {
-        return;
-    }
-    let Ok(tail_gpu) = fmt_swtor::dds::mip_tail(&bytes, fmt_swtor::dds::BASE_MIP_MAX_SIDE) else {
-        return;
-    };
-    let mut tail_img = viewer::dds::compressed_image(&tail_gpu, false);
-    tail_img.sampler = img.sampler.clone();
-    ms.register(
+    ms.register_resident_full(
         base_tex.id(),
         dds_path,
         false,
         Some(fmt_swtor::dds::MAX_SIDE),
-        tail_img,
+        img,
         tracker,
     );
 }
@@ -7356,7 +7340,6 @@ pub fn drain_pending_prop_materials(
                     *entity,
                     name,
                     &mat,
-                    install,
                     &materials,
                     &images,
                     mip_stream.as_deref_mut(),
@@ -7416,7 +7399,6 @@ pub fn drain_pending_prop_materials(
                     *entity,
                     name,
                     &material,
-                    install,
                     &materials,
                     &images,
                     mip_stream.as_deref_mut(),
