@@ -5086,4 +5086,18 @@ mod tests {
                 .shadow_maps_enabled
         );
     }
+
+    #[test]
+    fn cube_image_retains_main_world_for_generated_environment_map_light() {
+        let img = cube_image(2, vec![128u8; 6 * 2 * 2 * 4]);
+        // GeneratedEnvironmentMapLight reads the main-world Asset<Image> descriptor
+        // when baking irradiance/specular maps, so MAIN_WORLD must stay set.
+        assert_eq!(img.asset_usage, bevy::asset::RenderAssetUsages::default());
+        assert_eq!(
+            img.texture_view_descriptor
+                .as_ref()
+                .and_then(|d| d.dimension),
+            Some(bevy::render::render_resource::TextureViewDimension::Cube)
+        );
+    }
 }

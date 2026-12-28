@@ -542,7 +542,7 @@ pub fn default_cloud_image() -> Image {
         TextureDimension::D2,
         vec![255, 255, 255, 255],
         TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
@@ -772,6 +772,9 @@ pub fn build_ramp_curve_pixels(
 
 /// Builds a 64x4 RGBA8 [`Image`] with linear clamp-to-edge sampling from packed
 /// ramp + fog pixels produced by [`build_ramp_pixels`].
+///
+/// Retains `MAIN_WORLD` so `update_swtor_ramp_image` can mutate `SwtorRampTexture`
+/// pixels in place without re-creating the asset.
 pub fn make_ramp_image(pixels: Vec<u8>) -> Image {
     let mut image = Image::new(
         Extent3d {

@@ -471,7 +471,7 @@ pub(crate) fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -
         TextureDimension::D2,
         &[0, 0, 0, 0],
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     // An image a camera draws into needs to be usable as a target as well,
     // and readable back for the Flash HUD's `img://rtt_*` portraits.
@@ -1092,7 +1092,7 @@ fn aim_virtual_room(
             TextureDimension::D2,
             &[0, 0, 0, 0],
             TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
+            RenderAssetUsages::RENDER_WORLD,
         );
         resized.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::COPY_DST

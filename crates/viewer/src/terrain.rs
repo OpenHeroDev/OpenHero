@@ -9,7 +9,7 @@ use swtor_world::terrain::TerrainMesh;
 pub fn terrain_bevy_mesh(tile: &TerrainMesh) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, tile.positions.clone());
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, tile.normals.clone());
@@ -22,4 +22,26 @@ pub fn terrain_bevy_mesh(tile: &TerrainMesh) -> Mesh {
         mesh.insert_indices(Indices::U32(tile.indices.clone()));
     }
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terrain_bevy_mesh_uses_render_world_and_u16_indices() {
+        let tile = TerrainMesh {
+            room: "room_a".to_string(),
+            instance: 1,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            normals: vec![[0.0, 1.0, 0.0]; 3],
+            tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            layers: 0,
+        };
+        let mesh = terrain_bevy_mesh(&tile);
+        assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert!(matches!(mesh.indices(), Some(Indices::U16(idx)) if idx == &[0, 1, 2]));
+    }
 }

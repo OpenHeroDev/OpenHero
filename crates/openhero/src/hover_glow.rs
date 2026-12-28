@@ -115,7 +115,7 @@ fn mask_image(size: UVec2) -> Image {
         TextureDimension::D2,
         &[0, 0, 0, 0],
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.usage |=
         TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;

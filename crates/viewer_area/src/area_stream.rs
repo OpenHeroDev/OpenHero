@@ -2505,7 +2505,7 @@ pub fn load_area_play(
                     bevy::render::render_resource::TextureDimension::D2,
                     rgba,
                     bevy::render::render_resource::TextureFormat::Rgba8Unorm,
-                    bevy::asset::RenderAssetUsages::default(),
+                    bevy::asset::RenderAssetUsages::RENDER_WORLD,
                 );
                 img.sampler =
                     bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
