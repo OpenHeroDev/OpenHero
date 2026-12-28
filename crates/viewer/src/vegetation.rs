@@ -214,6 +214,23 @@ impl crate::upgrades::ForgetMaterials for UpgradedVegetation {
     }
 }
 
+/// Whether SpeedTree / `VegetationMesh` foliage casts directional shadows.
+/// Disabled on Low shadow quality (`tier == 0`) by `sync_shadow_settings`.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct FoliageShadowsEnabled(pub bool);
+
+impl Default for FoliageShadowsEnabled {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// Marker on `VegetationMesh` entities whose `NotShadowCaster` was added by
+/// [`sync_foliage_shadows`] so re-enabling foliage shadows does not strip
+/// `NotShadowCaster` from grass or tiny clutter.
+#[derive(Component, Clone, Copy, Default)]
+pub struct FoliageShadowSuppressed;
+
 /// Registers the embedded vegetation fragment shader, `VegetationMaterial`
 /// plugin, and the automatic upgrade system for tagged foliage meshes.
 pub struct VegetationPlugin;
@@ -224,8 +241,37 @@ impl Plugin for VegetationPlugin {
         embedded_asset!(app, "vegetation_vertex.wgsl");
         app.add_plugins(MaterialPlugin::<VegetationMaterial>::default())
             .init_resource::<UpgradedVegetation>()
+            .init_resource::<FoliageShadowsEnabled>()
             .add_systems(PostUpdate, upgrade_vegetation_materials)
+            .add_systems(PostUpdate, sync_foliage_shadows)
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedVegetation>);
+    }
+}
+
+/// Gates `NotShadowCaster` on `VegetationMesh` entities according to
+/// [`FoliageShadowsEnabled`], avoiding archetype churn when unchanged.
+pub fn sync_foliage_shadows(
+    mut commands: Commands,
+    enabled: Res<FoliageShadowsEnabled>,
+    added: Query<(), Added<VegetationMesh>>,
+    to_suppress: Query<Entity, (With<VegetationMesh>, Without<bevy::light::NotShadowCaster>)>,
+    to_restore: Query<Entity, (With<VegetationMesh>, With<FoliageShadowSuppressed>)>,
+) {
+    if !enabled.is_changed() && added.is_empty() {
+        return;
+    }
+    if !enabled.0 {
+        for entity in &to_suppress {
+            commands
+                .entity(entity)
+                .insert((bevy::light::NotShadowCaster, FoliageShadowSuppressed));
+        }
+    } else if enabled.is_changed() {
+        for entity in &to_restore {
+            commands
+                .entity(entity)
+                .remove::<(bevy::light::NotShadowCaster, FoliageShadowSuppressed)>();
+        }
     }
 }
 
@@ -291,5 +337,66 @@ fn upgrade_vegetation_materials(
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .remove::<MeshMaterial3d<crate::uber::UberMaterial>>()
             .insert(MeshMaterial3d(veg_handle));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_foliage_shadows_gates_vegetation_without_touching_grass() {
+        let mut app = App::new();
+        app.init_resource::<FoliageShadowsEnabled>()
+            .add_systems(Update, sync_foliage_shadows);
+
+        let tree = app.world_mut().spawn(VegetationMesh).id();
+        let grass = app
+            .world_mut()
+            .spawn((VegetationMesh, bevy::light::NotShadowCaster))
+            .id();
+
+        app.update();
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(tree)
+                .is_none(),
+            "tree casts shadows when FoliageShadowsEnabled(true)"
+        );
+
+        app.world_mut().resource_mut::<FoliageShadowsEnabled>().0 = false;
+        app.update();
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(tree)
+                .is_some(),
+            "tree gets NotShadowCaster when FoliageShadowsEnabled(false)"
+        );
+        assert!(
+            app.world()
+                .get::<FoliageShadowSuppressed>(tree)
+                .is_some()
+        );
+        assert!(
+            app.world()
+                .get::<FoliageShadowSuppressed>(grass)
+                .is_none(),
+            "grass with pre-existing NotShadowCaster is not tagged as suppressed"
+        );
+
+        app.world_mut().resource_mut::<FoliageShadowsEnabled>().0 = true;
+        app.update();
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(tree)
+                .is_none(),
+            "tree restores shadow casting when re-enabled"
+        );
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(grass)
+                .is_some(),
+            "grass keeps its pre-existing NotShadowCaster"
+        );
     }
 }

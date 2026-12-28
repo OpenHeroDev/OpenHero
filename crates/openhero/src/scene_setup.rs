@@ -149,6 +149,7 @@ pub(crate) fn sync_shadow_settings(
     mut point_shadow_map: Option<ResMut<bevy::light::PointLightShadowMap>>,
     mut lamp_limit: Option<ResMut<viewer_lighting::LampShadowLimit>>,
     mut quality_tier: Option<ResMut<viewer_lighting::ShadowQualityTier>>,
+    mut foliage_shadows: Option<ResMut<viewer::vegetation::FoliageShadowsEnabled>>,
     mut last_cascades: Local<Option<(u32, usize, usize)>>,
     added_lights: Query<(), Added<DirectionalLight>>,
     mut lights: Query<&mut bevy::light::CascadeShadowConfig, With<DirectionalLight>>,
@@ -179,6 +180,12 @@ pub(crate) fn sync_shadow_settings(
         && qt.0 != tier
     {
         qt.0 = tier;
+    }
+    if let Some(fs) = foliage_shadows.as_deref_mut() {
+        let want = tier >= 1;
+        if fs.0 != want {
+            fs.0 = want;
+        }
     }
 
     static FORCE_DISABLE_PREPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

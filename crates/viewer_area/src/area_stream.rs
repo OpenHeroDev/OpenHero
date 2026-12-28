@@ -6544,6 +6544,11 @@ impl ClampSubF32 for f32 {
     }
 }
 
+/// Marker on static [`AreaProp`] entities whose `NotShadowCaster` was added
+/// by [`occlude`] because they lie beyond `shadow_distance + 15 m`.
+#[derive(Component, Clone, Copy, Default)]
+pub struct ShadowDistanceSuppressed;
+
 /// Effective visibility state of a prop tracked by [`PropOcclusionCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PropVisState {
@@ -6561,6 +6566,7 @@ pub struct PropOcclusionCache {
     pub occluders: Vec<Option<Occluder>>,
     pub has_reveal: Vec<bool>,
     pub is_shadow_caster: Vec<bool>,
+    pub shadow_dist_suppressed: Vec<bool>,
     pub room_ids: Vec<u32>,
     pub room_names: Vec<String>,
     pub room_lookup: std::collections::HashMap<String, u32>,
@@ -6625,6 +6631,7 @@ pub fn occlude(
         Option<&mut bevy::camera::visibility::RenderLayers>,
         Option<&Reveal>,
         Has<bevy::light::NotShadowCaster>,
+        Has<ShadowDistanceSuppressed>,
     )>,
     added_props: Query<(), Added<AreaProp>>,
     mut removed_props: RemovedComponents<AreaProp>,
@@ -6795,6 +6802,7 @@ pub fn occlude(
             cache.occluders.clear();
             cache.has_reveal.clear();
             cache.is_shadow_caster.clear();
+            cache.shadow_dist_suppressed.clear();
             cache.room_ids.clear();
             cache.room_names.clear();
             cache.room_lookup.clear();
@@ -6804,14 +6812,18 @@ pub fn occlude(
             cache.occluders.reserve(prop_count);
             cache.has_reveal.reserve(prop_count);
             cache.is_shadow_caster.reserve(prop_count);
+            cache.shadow_dist_suppressed.reserve(prop_count);
             cache.room_ids.reserve(prop_count);
             cache.vis_states.reserve(prop_count);
-            for (entity, prop, prop_room, visibility, layers, reveal, no_shadow) in &props {
+            for (entity, prop, prop_room, visibility, layers, reveal, no_shadow, dist_suppressed) in
+                &props
+            {
                 cache.entities.push(entity);
                 cache.bounds.push(prop.bounds);
                 cache.occluders.push(prop.occluder);
                 cache.has_reveal.push(reveal.is_some());
-                cache.is_shadow_caster.push(!no_shadow);
+                cache.is_shadow_caster.push(!no_shadow || dist_suppressed);
+                cache.shadow_dist_suppressed.push(dist_suppressed);
                 let rid = match prop_room {
                     Some(PropRoom(r)) if !swtor_world::lighting::is_global_room(r) => {
                         let lower = r.to_ascii_lowercase();
@@ -6942,7 +6954,27 @@ pub fn occlude(
         occluder_count = grid.as_ref().map_or(0, |g| g.occluders());
         cache.last_occluder_count = occluder_count;
 
+        const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
+        const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
+        let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
+        let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
+
         for idx in 0..cache.entities.len() {
+            let entity = cache.entities[idx];
+            let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
+            if has_dir_shadows && cache.is_shadow_caster[idx] {
+                if !cache.shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq {
+                    cache.shadow_dist_suppressed[idx] = true;
+                    commands
+                        .entity(entity)
+                        .insert((bevy::light::NotShadowCaster, ShadowDistanceSuppressed));
+                } else if cache.shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq {
+                    cache.shadow_dist_suppressed[idx] = false;
+                    commands
+                        .entity(entity)
+                        .remove::<(bevy::light::NotShadowCaster, ShadowDistanceSuppressed)>();
+                }
+            }
             let mut out_of_frame = false;
             let main_visible = if !cache.keep[idx] {
                 false
@@ -6965,11 +6997,7 @@ pub fn occlude(
                 } else {
                     in_view += 1;
                     if cache.has_reveal[idx] {
-                        cache.to_reveal.push((
-                            cache.entities[idx],
-                            idx,
-                            cache.bounds[idx].distance_sq(eye),
-                        ));
+                        cache.to_reveal.push((entity, idx, prop_dist_sq));
                     }
                 }
                 PropVisState::Visible
@@ -6977,7 +7005,7 @@ pub fn occlude(
                 hidden += 1;
                 let keep_shadow = has_dir_shadows
                     && cache.is_shadow_caster[idx]
-                    && cache.bounds[idx].distance_sq(eye) <= max_shadow_dist_sq;
+                    && prop_dist_sq <= max_shadow_dist_sq;
                 if keep_shadow {
                     PropVisState::ShadowOnly
                 } else {
@@ -6986,8 +7014,7 @@ pub fn occlude(
             };
             if cache.vis_states[idx] != wanted_state {
                 cache.vis_states[idx] = wanted_state;
-                let entity = cache.entities[idx];
-                if let Ok((_, _, _, mut visibility, layers, _, _)) = props.get_mut(entity) {
+                if let Ok((_, _, _, mut visibility, layers, _, _, _)) = props.get_mut(entity) {
                     match wanted_state {
                         PropVisState::Visible => {
                             if *visibility != Visibility::Inherited {
@@ -7045,7 +7072,7 @@ pub fn occlude(
     let sync = sync_materials();
     for idx in 0..cache.to_reveal.len() {
         let (entity, cache_idx, _) = cache.to_reveal[idx];
-        let Ok((_, _, _, _, _, Some(Reveal(name)), _)) = props.get(entity) else {
+        let Ok((_, _, _, _, _, Some(Reveal(name)), _, _)) = props.get(entity) else {
             cache.has_reveal[cache_idx] = false;
             continue;
         };
@@ -10572,6 +10599,114 @@ mod m4_tests {
         app.update();
         assert_eq!(app.world().get::<PropLod>(prop).unwrap().active, 0);
         assert_eq!(app.world().get::<Mesh3d>(prop).unwrap().0.id(), h0.id());
+
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn occlude_suppresses_distant_shadow_casters_with_hysteresis() {
+        let (tmp, install) = make_temp_install("occlude-shadow-dist-hyst");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(crate::config::new_game(false))
+            .insert_resource(PendingPropMaterials::default())
+            .insert_resource(AreaMaterials {
+                install,
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: true,
+                draw_distance: 300.0,
+                prop_budget: 1000,
+                decode_budget: 16,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .add_systems(Update, occlude);
+
+        // DirectionalLight with maximum_distance = 100 m (out at 115 m, in at 105 m).
+        let cascades = bevy::light::CascadeShadowConfigBuilder {
+            num_cascades: 4,
+            maximum_distance: 100.0,
+            ..default()
+        }
+        .build();
+        app.world_mut().spawn((
+            DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            cascades,
+        ));
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                MainCamera,
+                Transform::from_xyz(0.0, 1.5, 0.0).looking_at(Vec3::new(0.0, 1.5, -10.0), Vec3::Y),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ))
+            .id();
+
+        let prop = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([-1.0, 0.0, -122.0], [1.0, 4.0, -120.0]),
+                    occluder: None,
+                },
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+            ))
+            .id();
+
+        // At 120 m (> 100 + 15 m): suppressed with NotShadowCaster.
+        app.update();
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(prop)
+                .is_some()
+        );
+        assert!(
+            app.world()
+                .get::<ShadowDistanceSuppressed>(prop)
+                .is_some()
+        );
+
+        // Move camera to z = -10 -> 110 m (inside 105..115 m hysteresis band): stays suppressed.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::new(0.0, 1.5, -10.0);
+        app.update();
+        assert!(
+            app.world()
+                .get::<ShadowDistanceSuppressed>(prop)
+                .is_some(),
+            "prop inside hysteresis band must stay suppressed without churn"
+        );
+
+        // Move camera to z = -20 -> 100 m (< 100 + 5 m): restored.
+        app.world_mut()
+            .get_mut::<Transform>(cam)
+            .unwrap()
+            .translation = Vec3::new(0.0, 1.5, -20.0);
+        app.update();
+        assert!(
+            app.world()
+                .get::<bevy::light::NotShadowCaster>(prop)
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .get::<ShadowDistanceSuppressed>(prop)
+                .is_none()
+        );
 
         let _ = std::fs::remove_dir_all(tmp);
     }
