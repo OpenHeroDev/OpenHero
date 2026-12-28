@@ -95,6 +95,14 @@ fn evaluate_gateway_eligibility(
     Ok(())
 }
 
+/// One NPC: its record, which several NPCs can share, and a number that tells
+/// those apart.
+type NpcKey = (String, u64);
+
+/// Set in an [`NpcKey`]'s number for the area's placed NPCs, which are counted
+/// by record. The others carry their unit's id.
+const PLACED_NPC: u64 = 1 << 63;
+
 #[derive(Default)]
 pub struct Triggers {
     area: String,
@@ -106,10 +114,12 @@ pub struct Triggers {
     inside: HashSet<usize>,
     /// Previous player position (metres, Bevy space) for segment-sweep tests.
     prev_player_pos: Option<[f32; 3]>,
-    /// Volumes each NPC currently stands in (keyed by NPC record/name).
-    npc_inside: HashMap<String, HashSet<usize>>,
+    /// The volumes each NPC stands in.
+    npc_inside: HashMap<NpcKey, HashSet<usize>>,
     /// Previous NPC positions for segment-sweep tests.
-    prev_npc_pos: HashMap<String, [f32; 3]>,
+    prev_npc_pos: HashMap<NpcKey, [f32; 3]>,
+    /// The NPC names and volumes the script registry was last told of.
+    npc_members: HashSet<(String, usize)>,
     /// Cooldown deadlines (elapsed area seconds) keyed by `(volume_idx, event_name, scope_key)`.
     cooldowns: HashMap<(usize, String, String), f32>,
     /// Elapsed seconds in the current area for trigger cooldowns and heartbeats.
@@ -675,6 +685,7 @@ pub fn walk_into_triggers(
             inside,
             npc_inside,
             prev_npc_pos,
+            npc_members,
             cooldowns,
             heartbeat_accum,
             phase_continue_fired,
@@ -682,13 +693,22 @@ pub fn walk_into_triggers(
             ..
         } = &mut *state;
 
+        now_inside.extend(
+            volumes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (volume, _))| volume.contains(me).then_some(i)),
+        );
+        // Two volumes can share a script, so the ones left come first.
+        for &i in inside.difference(&now_inside) {
+            crate::hydra_runner::register_trigger_membership(&volumes[i].1.name, "player", false);
+        }
+        for &i in &now_inside {
+            crate::hydra_runner::register_trigger_membership(&volumes[i].1.name, "player", true);
+        }
         for (i, (volume, script)) in volumes.iter().enumerate() {
-            let is_in = volume.contains(me);
+            let is_in = now_inside.contains(&i);
             let swept = !is_in && !inside.contains(&i) && volume.intersects_segment(prev_me, me);
-            if is_in {
-                now_inside.insert(i);
-            }
-            crate::hydra_runner::register_trigger_membership(&script.name, "player", is_in);
             let reevaluate_inside = quest_or_phase_changed && is_in && inside.contains(&i);
             if (!is_in && !swept) || (inside.contains(&i) && !reevaluate_inside) {
                 continue;
@@ -835,28 +855,41 @@ pub fn walk_into_triggers(
             })
             .collect();
         if !npc_volumes.is_empty() {
-            let mut active_npcs: Vec<(String, [f32; 3], bool)> = Vec::new();
+            let mut active_npcs: Vec<(NpcKey, [f32; 3], bool)> = Vec::new();
             for u in &game.world.units {
                 if u.id == viewer::PLAYER || !u.alive() {
                     continue;
                 }
                 if let Some((spn, _)) = game.foe_spawners.get(&u.id) {
-                    active_npcs.push((spn.clone(), crate::to_bevy(u.position).to_array(), false));
+                    active_npcs.push((
+                        (spn.clone(), u64::from(u.id.0)),
+                        crate::to_bevy(u.position).to_array(),
+                        false,
+                    ));
                 }
             }
+            let mut of_record: HashMap<&str, u64> = HashMap::new();
             for n in &game.npcs {
+                let nth = of_record.entry(n.record.as_str()).or_default();
+                *nth += 1;
                 if !n.phased_out {
                     let is_comp = n.record.to_ascii_lowercase().contains(".companion.");
                     active_npcs.push((
-                        n.record.clone(),
+                        (n.record.clone(), PLACED_NPC | *nth),
                         crate::to_bevy(n.position).to_array(),
                         is_comp,
                     ));
                 }
             }
-            for (actor, pos, is_companion) in active_npcs {
-                let prev = prev_npc_pos.insert(actor.clone(), pos).unwrap_or(pos);
-                let prev_in = npc_inside.entry(actor.clone()).or_default();
+            for (key, pos, is_companion) in active_npcs {
+                let before = prev_npc_pos.insert(key.clone(), pos);
+                // An NPC that has not moved has entered and left nothing.
+                if before == Some(pos) {
+                    continue;
+                }
+                let prev = before.unwrap_or(pos);
+                let actor = key.0.clone();
+                let prev_in = npc_inside.entry(key).or_default();
                 let mut cur_in = HashSet::new();
                 for &i in &npc_volumes {
                     let (volume, script) = &volumes[i];
@@ -866,7 +899,6 @@ pub fn walk_into_triggers(
                     if is_in {
                         cur_in.insert(i);
                     }
-                    crate::hydra_runner::register_trigger_membership(&script.name, &actor, is_in);
                     if (is_in || swept)
                         && !prev_in.contains(&i)
                         && let Some(ev) = script.event_named("On Enter")
@@ -925,6 +957,19 @@ pub fn walk_into_triggers(
                 }
                 *prev_in = cur_in;
             }
+            // The scripts know NPCs by name. A name is in a volume while any
+            // NPC of that name is.
+            let members: HashSet<(String, usize)> = npc_inside
+                .iter()
+                .flat_map(|((name, _), volumes)| volumes.iter().map(|&i| (name.clone(), i)))
+                .collect();
+            for (name, i) in npc_members.difference(&members) {
+                crate::hydra_runner::register_trigger_membership(&volumes[*i].1.name, name, false);
+            }
+            for (name, i) in &members {
+                crate::hydra_runner::register_trigger_membership(&volumes[*i].1.name, name, true);
+            }
+            *npc_members = members;
         }
 
         // Fire `On Phase Needs Continue` once after area load/fade-in completes.
