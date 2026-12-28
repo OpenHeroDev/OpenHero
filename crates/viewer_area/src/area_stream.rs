@@ -4842,14 +4842,11 @@ pub fn show_area(
                         if let Some(cached) = sky_mat_cache.get(&base_id) {
                             cached.clone()
                         } else if let Some(mat) = materials.get(&base_mat).cloned() {
-                            let h = if mat.fog_enabled || !mat.unlit {
-                                let mut sky_mat = mat;
-                                sky_mat.fog_enabled = false;
-                                sky_mat.unlit = true;
-                                materials.add(sky_mat)
-                            } else {
-                                base_mat
-                            };
+                            let mut sky_mat = mat;
+                            sky_mat.fog_enabled = false;
+                            sky_mat.unlit = true;
+                            sky_mat.depth_bias = viewer::skydome::SKY_SORT_BIAS;
+                            let h = materials.add(sky_mat);
                             sky_mat_cache.insert(base_id, h.clone());
                             h
                         } else {

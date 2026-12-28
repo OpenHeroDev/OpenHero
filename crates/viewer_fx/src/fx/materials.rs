@@ -1584,6 +1584,25 @@ fn fresnel_at(c: Option<&Curve<f32>>, age: f32, duration: f32) -> f32 {
     c.map(|c| c.sample_at(age, duration)).unwrap_or(1.0)
 }
 
+/// Sends the pictures a sky's projectors paint (its cloud layers) behind the
+/// world's see-through draws. Each projector has a material of its own, and
+/// this writes it once, when the picture is made.
+pub fn sort_sky_projectors(
+    painted: Query<(Entity, &MeshMaterial3d<ProjectorDecalMaterial>), Added<FxDecalOverlay>>,
+    parents: Query<&ChildOf>,
+    skies: Query<(), With<viewer::skydome::SkysceneFxRoot>>,
+    mut materials: ResMut<Assets<ProjectorDecalMaterial>>,
+) {
+    for (entity, material) in &painted {
+        if !parents.iter_ancestors(entity).any(|e| skies.contains(e)) {
+            continue;
+        }
+        if let Some(mut material) = materials.get_mut(&material.0) {
+            material.base.depth_bias = viewer::skydome::SKY_FX_SORT_BIAS;
+        }
+    }
+}
+
 /// Present in the game: effect materials nobody can see are not updated.
 ///
 /// A changed material costs the render thread its whole bind group, so a
@@ -1986,5 +2005,23 @@ mod tests {
         world.entity_mut(unseen).remove::<ViewVisibility>();
         schedule.run(&mut world);
         assert_eq!(intensity(&world), 0.25);
+
+        // A picture is sorted behind the world only when a sky paints it.
+        let bias = |world: &World| {
+            let materials = world.resource::<Assets<ProjectorDecalMaterial>>();
+            materials.get(&material).unwrap().base.depth_bias
+        };
+        let authored = bias(&world);
+        let mut sort = Schedule::default();
+        sort.add_systems(sort_sky_projectors);
+        let picture = || (MeshMaterial3d(material.clone()), FxDecalOverlay(unseen));
+        world.spawn(picture());
+        sort.run(&mut world);
+        assert_eq!(bias(&world), authored);
+        let sky = world.spawn(viewer::skydome::SkysceneFxRoot::default()).id();
+        let node = world.spawn(ChildOf(sky)).id();
+        world.spawn((picture(), ChildOf(node)));
+        sort.run(&mut world);
+        assert_eq!(bias(&world), viewer::skydome::SKY_FX_SORT_BIAS);
     }
 }

@@ -40,8 +40,8 @@ pub use materials::{
     FxDecalOverlay, FxDecalShell, FxProjectorFresnel, FxProjectorLayer1Scroll, FxTextureCache,
     IgnoreExternalProjectors, ProjectorDecalExt, ProjectorDecalMaterial, ProjectorDecalUniform,
     ProjectorSurfaceMask, SkipUnseenFx, SoftParticleExt, SoftParticleMaterial, SoftParticleUniform,
-    bloom_hdr_weight, follow_room_ramp, pack_bloom_material_params, step_decal_shells,
-    step_projector_fresnel,
+    bloom_hdr_weight, follow_room_ramp, pack_bloom_material_params, sort_sky_projectors,
+    step_decal_shells, step_projector_fresnel,
 };
 pub use particle_sim::{FxBillboardBatchPool, FxParticleSystem, step_particle_systems};
 pub use particles::{FxBeam, FxNode, FxPointLight, FxTimedMesh};

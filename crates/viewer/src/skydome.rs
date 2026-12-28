@@ -79,6 +79,17 @@ impl MaterialExtension for SkydomeMaterialExt {
 #[derive(Component, Clone, Copy, Default)]
 pub struct SkydomeMesh;
 
+/// The sort bias, in metres, of a sky's see-through models. The renderer
+/// orders see-through draws by the middle of their box, and a sky's middle is
+/// the camera itself, so without a bias its mountains would be painted over
+/// the smoke, glass and water in front of them. The bias reaches past the
+/// camera's 10,000 m far plane.
+pub const SKY_SORT_BIAS: f32 = -40_000.0;
+
+/// The sort bias of a sky's effects, which the game draws over the sky's
+/// models and behind the world.
+pub const SKY_FX_SORT_BIAS: f32 = -20_000.0;
+
 /// Marks a skyscene `.fxp` root entity whose spawned FX children should
 /// inherit its visibility (controlled by `sync_skyscene`) and render unlit
 /// without distance fog while keeping their live `StandardMaterial` intact
@@ -222,6 +233,7 @@ fn prepare_skyscene_fx_children(
                 if !mat.unlit {
                     mat.unlit = true;
                 }
+                mat.depth_bias = SKY_FX_SORT_BIAS;
             }
             commands.entity(entity).try_insert((
                 SkysceneFxPrepared,
@@ -350,5 +362,6 @@ mod tests {
             .unwrap();
         assert!(!live.fog_enabled);
         assert!(live.unlit);
+        assert_eq!(live.depth_bias, SKY_FX_SORT_BIAS);
     }
 }
