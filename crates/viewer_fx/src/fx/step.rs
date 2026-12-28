@@ -62,6 +62,7 @@ fn select_nearest_fx_lights(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn step_fx(
     mut commands: Commands,
+    entities: &bevy::ecs::entity::Entities,
     time: Res<Time>,
     cameras: Query<(&GlobalTransform, Has<viewer::MainCamera>), With<Camera3d>>,
     places: Query<&GlobalTransform, Without<FxTimedMesh>>,
@@ -93,6 +94,7 @@ pub fn step_fx(
     mut beams: Query<(Entity, &mut FxBeam)>,
     mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
     mut ribbon: Local<super::lightning::Ribbon>,
+    mut lightning_pool: Local<super::lightning::FxLightningBatchPool>,
     mut light_scratch: Local<LightScratch>,
 ) {
     let dt = time.delta_secs();
@@ -431,6 +433,7 @@ pub fn step_fx(
     }
 
     let clock = time.elapsed_secs_f64();
+    lightning_pool.begin_frame(entities);
     for (entity, mut beam) in &mut beams {
         if let Some((light_ent, range_m)) = super::lightning::step_beam(
             &mut commands,
@@ -442,6 +445,8 @@ pub fn step_fx(
             &places,
             &mut node_transforms,
             &mut meshes,
+            entities,
+            &mut lightning_pool,
             &mut ribbon,
         ) && let Ok((_, _, point, _, swtor, _)) = lights.get_mut(light_ent)
         {
@@ -458,6 +463,7 @@ pub fn step_fx(
             }
         }
     }
+    lightning_pool.flush(&mut commands, &mut meshes);
 }
 
 #[cfg(test)]

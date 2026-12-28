@@ -857,6 +857,10 @@ pub struct SoftParticleUniform {
     pub bloom_gain: f32,
     pub erode_threshold: f32,
     pub lit_intensity: f32,
+    pub instance_count: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+    pub _pad2: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -900,9 +904,12 @@ pub struct SoftParticleExt {
     pub bloom_gain: f32,
     pub erode_threshold: f32,
     pub lit_intensity: f32,
+    pub instance_count: u32,
     #[texture(101)]
     #[sampler(102)]
     pub mask_texture: Option<Handle<Image>>,
+    #[texture(103, filterable = false)]
+    pub instance_data: Option<Handle<Image>>,
 }
 
 impl From<&SoftParticleExt> for SoftParticleUniform {
@@ -926,6 +933,10 @@ impl From<&SoftParticleExt> for SoftParticleUniform {
             bloom_gain: ext.bloom_gain,
             erode_threshold: ext.erode_threshold,
             lit_intensity: ext.lit_intensity,
+            instance_count: ext.instance_count,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
         }
     }
 }
@@ -937,6 +948,10 @@ impl MaterialExtension for SoftParticleExt {
 
     fn enable_shadows() -> bool {
         false
+    }
+
+    fn vertex_shader() -> ShaderRef {
+        "embedded://viewer_fx/soft_particle.wgsl".into()
     }
 
     fn fragment_shader() -> ShaderRef {

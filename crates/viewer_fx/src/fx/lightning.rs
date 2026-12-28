@@ -626,7 +626,7 @@ pub(super) fn spawn_lightning_node(
     zap: &ResolvedLightning,
     install: Option<&SharedInstall>,
     cache: &mut FxTextureCache,
-    meshes: &mut Assets<Mesh>,
+    _meshes: &mut Assets<Mesh>,
     soft_materials: &mut Assets<SoftParticleMaterial>,
     images: &mut Assets<Image>,
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
@@ -702,44 +702,62 @@ pub(super) fn spawn_lightning_node(
     } else {
         (2u32, 2u32, 1u32)
     };
-    let material = soft_materials.add(SoftParticleMaterial {
-        base: StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(texture),
-            unlit: true,
-            alpha_mode: if zap.spec.alpha_blend {
-                AlphaMode::Blend
-            } else {
-                AlphaMode::Add
+    let bloom_gain = bloom_hdr_weight(zap.spec.bloom_mode, true);
+    let batch_key = super::particle_sim::BillboardBatchKey::for_lightning(
+        texture.id(),
+        src_blend,
+        dst_blend,
+        is_additive,
+        [h0, h1, h2, h3],
+        hue,
+        bloom_gain,
+    );
+    let material = if let Some(cached) = cache.billboard_materials.get(&batch_key) {
+        cached.clone()
+    } else {
+        let handle = soft_materials.add(SoftParticleMaterial {
+            base: StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(texture),
+                unlit: true,
+                alpha_mode: if zap.spec.alpha_blend {
+                    AlphaMode::Blend
+                } else {
+                    AlphaMode::Add
+                },
+                cull_mode: None,
+                double_sided: true,
+                ..default()
             },
-            cull_mode: None,
-            double_sided: true,
-            ..default()
-        },
-        extension: SoftParticleExt {
-            max_depth: 0.0,
-            is_additive,
-            source_blend: src_blend,
-            dest_blend: dst_blend,
-            sharpness: 1.0,
-            blur_factor: 0.0,
-            normal_curvature: 0.0,
-            reflect_strength: 0.0,
-            has_mask: 0,
-            tex2_atlassed: 0,
-            mask_uv_scale: Vec2::ONE,
-            mask_uv_offset: Vec2::ZERO,
-            hue0: h0,
-            hue1: h1,
-            hue2: h2,
-            hue3: h3,
-            use_hue_ramp: u32::from(hue),
-            bloom_gain: bloom_hdr_weight(zap.spec.bloom_mode, true),
-            erode_threshold: 0.0,
-            lit_intensity: 0.0,
-            mask_texture: None,
-        },
-    });
+            extension: SoftParticleExt {
+                max_depth: 0.0,
+                is_additive,
+                source_blend: src_blend,
+                dest_blend: dst_blend,
+                sharpness: 1.0,
+                blur_factor: 0.0,
+                normal_curvature: 0.0,
+                reflect_strength: 0.0,
+                has_mask: 0,
+                tex2_atlassed: 0,
+                mask_uv_scale: Vec2::ONE,
+                mask_uv_offset: Vec2::ZERO,
+                hue0: h0,
+                hue1: h1,
+                hue2: h2,
+                hue3: h3,
+                use_hue_ramp: u32::from(hue),
+                bloom_gain,
+                erode_threshold: 0.0,
+                lit_intensity: 0.0,
+                instance_count: 0,
+                mask_texture: None,
+                instance_data: None,
+            },
+        });
+        cache.billboard_materials.insert(batch_key, handle.clone());
+        handle
+    };
     let linked_light = (!zap.spec.light_name.is_empty())
         .then(|| {
             inst.nodes
@@ -766,16 +784,11 @@ pub(super) fn spawn_lightning_node(
         }
     }
     for (hop_idx, (hop_from, hop_to_ent, hop_to_pos, hop_light)) in links.into_iter().enumerate() {
-        let mesh = meshes.add(empty_ribbon_mesh());
         let seed = CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let beam_ent = commands
             .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
                 Transform::IDENTITY,
                 Visibility::Hidden,
-                NotShadowCaster,
-                bevy::camera::visibility::NoFrustumCulling,
                 FxNode,
                 FxBeam {
                     spec: zap.spec.clone(),
@@ -785,7 +798,9 @@ pub(super) fn spawn_lightning_node(
                     to_entity: hop_to_ent,
                     to_pos: hop_to_pos,
                     linked_light: hop_light,
-                    mesh,
+                    mesh: Handle::default(),
+                    material: material.clone(),
+                    batch_key,
                     vert_count: 0,
                 },
             ))
@@ -799,6 +814,105 @@ pub(super) fn spawn_lightning_node(
                 .insert(zap.name.to_ascii_lowercase(), beam_ent);
             inst.events.push(FxEvent::Started(zap.name.clone()));
         }
+    }
+}
+
+struct LightningBatchEntry {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    ribbon: Ribbon,
+    was_visible: bool,
+    idle_frames: u32,
+}
+
+/// Pooled dynamic meshes batching lightning hops that share the same
+/// [`super::particle_sim::BillboardBatchKey`] (material + blend mode).
+#[derive(Default)]
+pub struct FxLightningBatchPool {
+    batches: std::collections::HashMap<super::particle_sim::BillboardBatchKey, LightningBatchEntry>,
+}
+
+impl FxLightningBatchPool {
+    pub(super) fn begin_frame(&mut self, entities: &bevy::ecs::entity::Entities) {
+        self.batches.retain(|_, entry| {
+            if entities.contains(entry.entity) {
+                entry.ribbon.clear();
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    pub(super) fn append(
+        &mut self,
+        key: super::particle_sim::BillboardBatchKey,
+        material: &Handle<SoftParticleMaterial>,
+        src: &Ribbon,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        entities: &bevy::ecs::entity::Entities,
+    ) {
+        if self
+            .batches
+            .get(&key)
+            .is_some_and(|entry| !entities.contains(entry.entity))
+        {
+            self.batches.remove(&key);
+        }
+        let entry = self.batches.entry(key).or_insert_with(|| {
+            let mesh = meshes.add(empty_ribbon_mesh());
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    NotShadowCaster,
+                    bevy::camera::visibility::NoFrustumCulling,
+                    FxNode,
+                ))
+                .id();
+            LightningBatchEntry {
+                entity,
+                mesh,
+                ribbon: Ribbon::default(),
+                was_visible: false,
+                idle_frames: 0,
+            }
+        });
+        let base = entry.ribbon.positions.len() as u32;
+        entry.ribbon.positions.extend_from_slice(&src.positions);
+        entry.ribbon.normals.extend_from_slice(&src.normals);
+        entry.ribbon.uvs.extend_from_slice(&src.uvs);
+        entry.ribbon.colors.extend_from_slice(&src.colors);
+        entry.ribbon.indices.extend(src.indices.iter().map(|&i| i + base));
+    }
+
+    pub(super) fn flush(&mut self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
+        self.batches.retain(|_, entry| {
+            if entry.ribbon.indices.is_empty() {
+                if entry.was_visible {
+                    commands.entity(entry.entity).try_insert(Visibility::Hidden);
+                    entry.was_visible = false;
+                }
+                entry.idle_frames = entry.idle_frames.saturating_add(1);
+                if entry.idle_frames > 300 {
+                    commands.entity(entry.entity).try_despawn();
+                    return false;
+                }
+                return true;
+            }
+            entry.idle_frames = 0;
+            if let Some(mut mesh) = meshes.get_mut(&entry.mesh) {
+                update_ribbon_mesh(&mut mesh, &entry.ribbon);
+                if !entry.was_visible {
+                    commands.entity(entry.entity).try_insert(Visibility::Visible);
+                    entry.was_visible = true;
+                }
+            }
+            true
+        });
     }
 }
 
@@ -816,7 +930,95 @@ pub(super) fn empty_ribbon_mesh() -> Mesh {
     mesh
 }
 
-/// Advances one lightning node and uploads its ribbon.
+pub(super) fn empty_strip_mesh() -> Mesh {
+    let mut mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleStrip,
+        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 4]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 4]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 4]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 4]);
+    mesh
+}
+
+/// Updates a `TriangleStrip` `mesh` in place from `r` using grow-only vertex
+/// buffers without an index buffer.
+pub(super) fn update_strip_mesh(mesh: &mut Mesh, r: &Ribbon) {
+    use bevy::mesh::VertexAttributeValues;
+
+    let v_count = r
+        .positions
+        .len()
+        .min(r.normals.len())
+        .min(r.uvs.len())
+        .min(r.colors.len());
+    let spare = r.positions.last().copied().unwrap_or([0.0; 3]);
+
+    let cur_v_cap = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(v)) => v.len(),
+        _ => 0,
+    };
+    let target_v = v_count.max(4);
+    let v_cap = if cur_v_cap < target_v {
+        target_v.max(32).next_power_of_two()
+    } else {
+        cur_v_cap
+    };
+
+    if let Some(VertexAttributeValues::Float32x3(pos)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        if pos.len() < v_cap {
+            pos.resize(v_cap, [0.0; 3]);
+        }
+        pos[..v_count].copy_from_slice(&r.positions[..v_count]);
+        pos[v_count..].fill(spare);
+    } else {
+        let mut pos = vec![spare; v_cap];
+        pos[..v_count].copy_from_slice(&r.positions[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    }
+
+    if let Some(VertexAttributeValues::Float32x3(norm)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    {
+        if norm.len() < v_cap {
+            norm.resize(v_cap, [0.0, 1.0, 0.0]);
+        }
+        norm[..v_count].copy_from_slice(&r.normals[..v_count]);
+        norm[v_count..].fill([0.0, 1.0, 0.0]);
+    } else {
+        let mut norm = vec![[0.0f32, 1.0, 0.0]; v_cap];
+        norm[..v_count].copy_from_slice(&r.normals[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, norm);
+    }
+
+    if let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        if uv.len() < v_cap {
+            uv.resize(v_cap, [0.0; 2]);
+        }
+        uv[..v_count].copy_from_slice(&r.uvs[..v_count]);
+        uv[v_count..].fill([0.0; 2]);
+    } else {
+        let mut uv = vec![[0.0f32; 2]; v_cap];
+        uv[..v_count].copy_from_slice(&r.uvs[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    }
+
+    if let Some(VertexAttributeValues::Float32x4(col)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+        if col.len() < v_cap {
+            col.resize(v_cap, [0.0; 4]);
+        }
+        col[..v_count].copy_from_slice(&r.colors[..v_count]);
+        col[v_count..].fill([0.0; 4]);
+    } else {
+        let mut col = vec![[0.0f32; 4]; v_cap];
+        col[..v_count].copy_from_slice(&r.colors[..v_count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+    }
+}
+
+/// Advances one lightning node and appends its ribbon into `batch_pool`.
 /// Returns `(linked_light_entity, computed_range_m)` when the bolt has a
 /// linked light with `_fxAdditionalLight*` bounds.
 #[allow(clippy::too_many_arguments)]
@@ -830,6 +1032,8 @@ pub(super) fn step_beam(
     places: &Query<&GlobalTransform, Without<FxTimedMesh>>,
     node_transforms: &mut Query<&mut Transform, Without<FxTimedMesh>>,
     meshes: &mut Assets<Mesh>,
+    entities: &bevy::ecs::entity::Entities,
+    batch_pool: &mut FxLightningBatchPool,
     scratch: &mut Ribbon,
 ) -> Option<(Entity, f32)> {
     // A node spawned this frame has not been placed in the world yet, and
@@ -877,7 +1081,6 @@ pub(super) fn step_beam(
         }
     }
     if scratch.indices.is_empty() {
-        commands.entity(entity).try_insert(Visibility::Hidden);
         return linked_range;
     }
     let count = scratch.positions.len();
@@ -893,10 +1096,14 @@ pub(super) fn step_beam(
         );
     }
     beam.vert_count = count;
-    if let Some(mut mesh) = meshes.get_mut(&beam.mesh) {
-        update_ribbon_mesh(&mut mesh, scratch);
-        commands.entity(entity).try_insert(Visibility::Visible);
-    }
+    batch_pool.append(
+        beam.batch_key,
+        &beam.material,
+        scratch,
+        commands,
+        meshes,
+        entities,
+    );
     linked_range
 }
 
@@ -1491,11 +1698,18 @@ mod tests {
         let mesh_handle = world
             .resource_mut::<Assets<Mesh>>()
             .add(empty_ribbon_mesh());
-        let initial_id = mesh_handle.id();
+        let batch_key = super::particle_sim::BillboardBatchKey::for_lightning(
+            bevy::asset::AssetId::invalid(),
+            2,
+            2,
+            1,
+            [Vec4::ONE; 4],
+            false,
+            1.0,
+        );
 
         let beam_ent = world
             .spawn((
-                Mesh3d(mesh_handle.clone()),
                 Visibility::Hidden,
                 FxBeam {
                     spec: force_lightning_spec(),
@@ -1506,6 +1720,8 @@ mod tests {
                     to_pos: Vec3::ZERO,
                     linked_light: Some(light_ent),
                     mesh: mesh_handle,
+                    material: Handle::default(),
+                    batch_key,
                     vert_count: 0,
                 },
             ))
@@ -1514,12 +1730,15 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(
             |mut commands: Commands,
+             entities: &bevy::ecs::entity::Entities,
              time: Res<Time>,
              places: Query<&GlobalTransform, Without<FxTimedMesh>>,
              mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
              mut meshes: ResMut<Assets<Mesh>>,
              mut beams: Query<(Entity, &mut FxBeam)>,
+             mut batch_pool: Local<FxLightningBatchPool>,
              mut scratch: Local<Ribbon>| {
+                batch_pool.begin_frame(entities);
                 for (entity, mut beam) in &mut beams {
                     step_beam(
                         &mut commands,
@@ -1531,9 +1750,12 @@ mod tests {
                         &places,
                         &mut node_transforms,
                         &mut meshes,
+                        entities,
+                        &mut batch_pool,
                         &mut scratch,
                     );
                 }
+                batch_pool.flush(&mut commands, &mut meshes);
             },
         );
 
@@ -1552,7 +1774,7 @@ mod tests {
                 light_tf.translation
             );
             let beam = world.get::<FxBeam>(beam_ent).expect("beam present");
-            assert_eq!(beam.mesh.id(), initial_id);
+            assert!(beam.vert_count > 0);
         }
     }
 }

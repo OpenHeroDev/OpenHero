@@ -12,10 +12,11 @@
 #import bevy_pbr::{
     pbr_bindings::{material, base_color_texture, base_color_sampler},
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
+    mesh_functions,
     mesh_view_bindings::view,
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::main_pass_post_lighting_processing,
-    view_transformations::depth_ndc_to_view_z,
+    view_transformations::{depth_ndc_to_view_z, position_world_to_clip},
 }
 
 #ifdef DEPTH_PREPASS
@@ -43,6 +44,10 @@ struct SoftParticleUniform {
     bloom_gain: f32,
     erode_threshold: f32,
     lit_intensity: f32,
+    instance_count: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -53,6 +58,123 @@ var mask_texture: texture_2d<f32>;
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(102)
 var mask_sampler: sampler;
+
+@group(#{MATERIAL_BIND_GROUP}) @binding(103)
+var instance_data: texture_2d<f32>;
+
+struct Vertex {
+    @builtin(vertex_index) vertex_index: u32,
+    @builtin(instance_index) instance_index: u32,
+#ifdef VERTEX_POSITIONS
+    @location(0) position: vec3<f32>,
+#endif
+#ifdef VERTEX_NORMALS
+    @location(1) normal: vec3<f32>,
+#endif
+#ifdef VERTEX_UVS_A
+    @location(2) uv: vec2<f32>,
+#endif
+#ifdef VERTEX_UVS_B
+    @location(3) uv_b: vec2<f32>,
+#endif
+#ifdef VERTEX_TANGENTS
+    @location(4) tangent: vec4<f32>,
+#endif
+#ifdef VERTEX_COLORS
+    @location(5) color: vec4<f32>,
+#endif
+};
+
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+
+    if soft_ext.instance_count > 0u {
+        let inst_id = vertex_in.vertex_index / 4u;
+        if inst_id >= soft_ext.instance_count {
+            out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+            return out;
+        }
+        let corner_id = vertex_in.vertex_index % 4u;
+        let row = i32(inst_id);
+        let t0 = textureLoad(instance_data, vec2<i32>(0, row), 0);
+        let t1 = textureLoad(instance_data, vec2<i32>(1, row), 0);
+        let t2 = textureLoad(instance_data, vec2<i32>(2, row), 0);
+        let t3 = textureLoad(instance_data, vec2<i32>(3, row), 0);
+        let t4 = textureLoad(instance_data, vec2<i32>(4, row), 0);
+
+        var cx = -1.0;
+        var cy = -1.0;
+        var uv = vec2<f32>(t3.x, t3.w);
+        if corner_id == 1u {
+            cx = 1.0;
+            cy = -1.0;
+            uv = vec2<f32>(t3.z, t3.w);
+        } else if corner_id == 2u {
+            cx = 1.0;
+            cy = 1.0;
+            uv = vec2<f32>(t3.z, t3.y);
+        } else if corner_id == 3u {
+            cx = -1.0;
+            cy = 1.0;
+            uv = vec2<f32>(t3.x, t3.y);
+        }
+
+        let world_pos = t0.xyz + t1.xyz * (cx - t0.w) + t2.xyz * (cy - t1.w);
+        out.world_position = vec4<f32>(world_pos, 1.0);
+        out.position = position_world_to_clip(world_pos);
+#ifdef VERTEX_NORMALS
+        let cross_n = cross(t1.xyz, t2.xyz);
+        let n_len_sq = dot(cross_n, cross_n);
+        out.world_normal = select(vec3<f32>(0.0, 1.0, 0.0), cross_n * inverseSqrt(n_len_sq), n_len_sq > 1e-12);
+#endif
+#ifdef VERTEX_UVS_A
+        out.uv = uv;
+#endif
+#ifdef VERTEX_COLORS
+        out.color = t4;
+#endif
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+        out.instance_index = vertex_in.instance_index;
+#endif
+        return out;
+    }
+
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+#ifdef VERTEX_NORMALS
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(
+        vertex_in.normal,
+        vertex_in.instance_index,
+    );
+#endif
+#ifdef VERTEX_TANGENTS
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex_in.tangent,
+        vertex_in.instance_index,
+    );
+#endif
+#ifdef VERTEX_POSITIONS
+    out.world_position = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(vertex_in.position, 1.0),
+    );
+    out.position = position_world_to_clip(out.world_position.xyz);
+#endif
+#ifdef VERTEX_UVS_A
+    out.uv = vertex_in.uv;
+#endif
+#ifdef VERTEX_UVS_B
+    out.uv_b = vertex_in.uv_b;
+#endif
+#ifdef VERTEX_COLORS
+    out.color = vertex_in.color;
+#endif
+#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
+    out.instance_index = vertex_in.instance_index;
+#endif
+    return out;
+}
 
 fn eval_particle_hue(rgb: vec3<f32>) -> vec3<f32> {
     let lum = rgb.r * 0.33 + rgb.g * 0.34 + rgb.b * 0.33;

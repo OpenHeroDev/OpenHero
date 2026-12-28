@@ -78,5 +78,7 @@ pub struct FxBeam {
     pub(super) to_pos: Vec3,
     pub(super) linked_light: Option<Entity>,
     pub(super) mesh: Handle<Mesh>,
+    pub(super) material: Handle<SoftParticleMaterial>,
+    pub(super) batch_key: super::particle_sim::BillboardBatchKey,
     pub(super) vert_count: usize,
 }

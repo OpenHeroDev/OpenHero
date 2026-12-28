@@ -284,8 +284,21 @@ impl Trail {
     /// Writes the trail's strip into `out`, in world metres. `tint` is the
     /// emitter node's tint.
     pub fn draw(&self, spec: &ParticleSpec, tint: [f32; 4], clock: f64, out: &mut Ribbon) {
+        let mut pairs = Vec::with_capacity(self.segs.len() + 1);
+        self.draw_with_scratch(spec, tint, clock, out, &mut pairs);
+    }
+
+    /// Populates `pairs` with `(v1, v2, col1, col2, u)` for each segment of this trail.
+    fn fill_pairs(
+        &self,
+        spec: &ParticleSpec,
+        tint: [f32; 4],
+        clock: f64,
+        pairs: &mut Vec<(Vec3, Vec3, Vec4, Vec4, f32)>,
+    ) -> bool {
+        pairs.clear();
         if self.dead || self.segs.is_empty() {
-            return;
+            return false;
         }
         let a = (clock - self.birth) as f32;
         let read = |c: &Option<fmt_swtor::fxparam::ColorParam>| {
@@ -313,8 +326,6 @@ impl Trail {
             }
         }
         let [c1, c2, c3, c4] = c;
-        let pack = |v: Vec4| v.clamp(Vec4::ZERO, Vec4::ONE).to_array();
-        let mut pairs: Vec<(Vec3, Vec3, Vec4, Vec4, f32)> = Vec::with_capacity(self.segs.len() + 1);
         for s in &self.segs {
             let r = (clock - s.time) as f32 / self.decay / length;
             let k = if r.is_nan() { 1.0 } else { r.min(1.0) };
@@ -325,6 +336,22 @@ impl Trail {
         {
             pairs.push((f.place(self.local.0), f.place(self.local.1), c3, c4, 1.0));
         }
+        pairs.len() >= 2
+    }
+
+    /// Writes the trail's `TriangleList` quads into `out`, reusing `pairs`.
+    pub fn draw_with_scratch(
+        &self,
+        spec: &ParticleSpec,
+        tint: [f32; 4],
+        clock: f64,
+        out: &mut Ribbon,
+        pairs: &mut Vec<(Vec3, Vec3, Vec4, Vec4, f32)>,
+    ) {
+        if !self.fill_pairs(spec, tint, clock, pairs) {
+            return;
+        }
+        let pack = |v: Vec4| v.clamp(Vec4::ZERO, Vec4::ONE).to_array();
         for w in pairs.windows(2) {
             let base = out.positions.len() as u32;
             for (p, col, u, v) in [
@@ -346,6 +373,53 @@ impl Trail {
                 base + 3,
                 base + 2,
             ]);
+        }
+    }
+
+    /// Appends the trail into a shared `TriangleStrip` `Ribbon` using two
+    /// degenerate join vertices when `out` is non-empty, reusing `pairs`.
+    pub fn draw_strip_with_scratch(
+        &self,
+        spec: &ParticleSpec,
+        tint: [f32; 4],
+        clock: f64,
+        out: &mut Ribbon,
+        pairs: &mut Vec<(Vec3, Vec3, Vec4, Vec4, f32)>,
+    ) {
+        if !self.fill_pairs(spec, tint, clock, pairs) {
+            return;
+        }
+        let pack = |v: Vec4| v.clamp(Vec4::ZERO, Vec4::ONE).to_array();
+        let u0 = if pairs[0].4.is_finite() {
+            pairs[0].4
+        } else {
+            0.0
+        };
+        if let Some(&last_pos) = out.positions.last() {
+            let last_norm = out.normals.last().copied().unwrap_or([0.0, 1.0, 0.0]);
+            let last_uv = out.uvs.last().copied().unwrap_or([0.0, 0.0]);
+            let last_col = out.colors.last().copied().unwrap_or([0.0; 4]);
+            out.positions.push(last_pos);
+            out.normals.push(last_norm);
+            out.uvs.push(last_uv);
+            out.colors.push(last_col);
+
+            out.positions.push((pairs[0].0 * FX_TO_METRES).to_array());
+            out.normals.push([0.0, 1.0, 0.0]);
+            out.uvs.push([u0, 0.0]);
+            out.colors.push(pack(pairs[0].2));
+        }
+        for &(v1, v2, c1, c2, u_raw) in pairs.iter() {
+            let u = if u_raw.is_finite() { u_raw } else { 0.0 };
+            out.positions.push((v1 * FX_TO_METRES).to_array());
+            out.normals.push([0.0, 1.0, 0.0]);
+            out.uvs.push([u, 0.0]);
+            out.colors.push(pack(c1));
+
+            out.positions.push((v2 * FX_TO_METRES).to_array());
+            out.normals.push([0.0, 1.0, 0.0]);
+            out.uvs.push([u, 1.0]);
+            out.colors.push(pack(c2));
         }
     }
 }

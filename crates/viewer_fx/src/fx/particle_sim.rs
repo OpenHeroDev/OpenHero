@@ -418,10 +418,35 @@ impl EmitterSim {
 
     /// Writes every trail's strip into `out`, in world metres.
     pub fn draw_trails(&self, clock: f64, out: &mut Ribbon) {
+        let mut pairs = Vec::new();
+        self.draw_trails_with_scratch(clock, out, &mut pairs);
+    }
+
+    /// Writes every trail's `TriangleList` quads into `out`, reusing `pairs`.
+    pub fn draw_trails_with_scratch(
+        &self,
+        clock: f64,
+        out: &mut Ribbon,
+        pairs: &mut Vec<(Vec3, Vec3, Vec4, Vec4, f32)>,
+    ) {
         out.clear();
         let p = self.particle();
         for t in &self.trails {
-            t.draw(p, self.tint, clock, out);
+            t.draw_with_scratch(p, self.tint, clock, out, pairs);
+        }
+    }
+
+    /// Appends every trail into a shared `TriangleStrip` `Ribbon` using
+    /// degenerate joins, reusing `pairs`.
+    pub fn draw_trails_strip(
+        &self,
+        clock: f64,
+        out: &mut Ribbon,
+        pairs: &mut Vec<(Vec3, Vec3, Vec4, Vec4, f32)>,
+    ) {
+        let p = self.particle();
+        for t in &self.trails {
+            t.draw_strip_with_scratch(p, self.tint, clock, out, pairs);
         }
     }
 
@@ -1260,6 +1285,108 @@ impl EmitterSim {
                 .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
     }
+
+    /// Appends compact per-particle GPU instance texels (4 `vec4<f32>` per
+    /// particle) into `out` for GPU-instanced billboard rendering.
+    pub fn draw_instances(
+        &self,
+        clock: f64,
+        frame: Frame,
+        cam_pos: Vec3,
+        cam_rot: Quat,
+        out: &mut Vec<[f32; 4]>,
+    ) {
+        let p = self.particle();
+        let link = self.tree.spec.link_children;
+        let cam = cam_pos / FX_TO_METRES;
+        let cam_right = cam_rot * Vec3::X;
+        let cam_up = cam_rot * Vec3::Y;
+        let scale_pair = self.scale_cache;
+        for part in &self.parts {
+            let age = (clock - part.birth) as f32;
+            let world = if link {
+                frame.pos + frame.rot * part.pos
+            } else {
+                part.pos
+            };
+            let d = (world - cam).length();
+            let size = part.size.unwrap_or(0.0);
+            let (xs, ys) = scale_pair.unwrap_or_else(|| part.scale_2d.unwrap_or((1.0, 1.0)));
+            let ds = distance_scale(p, d);
+            let w = size * xs * ds * frame.scale.x;
+            let h = size * ys * ds * frame.scale.y;
+            if w <= 0.0 && h <= 0.0 {
+                continue;
+            }
+            let mut col = p
+                .diffuse_color
+                .as_ref()
+                .map_or([1.0; 4], |c| c.read_ranged(age, 0.0, part.life));
+            if !p.fast {
+                let a = alpha_falloff(p, world, frame.rot, cam);
+                if a <= 0.001 {
+                    continue;
+                }
+                col[3] *= a;
+                if col[3] <= 0.001 {
+                    continue;
+                }
+            }
+            for i in 0..4 {
+                col[i] *= self.tint[i];
+            }
+            let (pu, pv) = part.pivot.unwrap_or((0.0, 0.0));
+            let (mut r, mut u) = match p.orientation {
+                Orientation::Xyz => (cam_right, cam_up),
+                Orientation::None => {
+                    if p.lie_flat {
+                        (frame.rot * Vec3::X, frame.rot * Vec3::NEG_Z)
+                    } else {
+                        (frame.rot * Vec3::X, frame.rot * Vec3::Y)
+                    }
+                }
+                axis => {
+                    let a = match axis {
+                        Orientation::X => frame.rot * Vec3::X,
+                        Orientation::Y => frame.rot * Vec3::Y,
+                        _ => frame.rot * Vec3::Z,
+                    };
+                    let to_cam = (cam - world).normalize_or(Vec3::Z);
+                    let side = a.cross(to_cam).normalize_or(cam_right);
+                    (side, a)
+                }
+            };
+            let mut angle = part.rot;
+            if p.align_to_trajectory {
+                let v = if link { frame.rot * part.vel } else { part.vel };
+                let sx = v.dot(cam_right);
+                let sy = v.dot(cam_up);
+                if sx != 0.0 || sy != 0.0 {
+                    angle = sy.atan2(sx)
+                        + angle.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+                }
+            }
+            if angle != 0.0 {
+                let (s, c) = angle.sin_cos();
+                let (r0, u0) = (r, u);
+                r = r0 * c + u0 * s;
+                u = u0 * c - r0 * s;
+            }
+            let rw_m = r * (w * FX_TO_METRES);
+            let uh_m = u * (h * FX_TO_METRES);
+            let world_m = world * FX_TO_METRES;
+            let (u0, v0, u1, v1) = if p.row_size > 1 || p.column_size > 1 {
+                frame_rect(part.frame, p.row_size, p.column_size)
+            } else {
+                part.uv_rect
+            };
+            out.push([world_m.x, world_m.y, world_m.z, pu]);
+            out.push([rw_m.x, rw_m.y, rw_m.z, pv]);
+            out.push([uh_m.x, uh_m.y, uh_m.z, 0.0]);
+            out.push([u0, v0, u1, v1]);
+            out.push(col);
+        }
+    }
 }
 
 /// Builds a bounding sphere in world metres around all live particles (including
@@ -1347,28 +1474,146 @@ pub(super) struct BillboardBatchKey {
     erode_threshold_bits: u32,
 }
 
+impl BillboardBatchKey {
+    /// Key for deduplicating and batching `FxBeam` lightning materials.
+    pub(super) fn for_lightning(
+        texture: bevy::asset::AssetId<Image>,
+        source_blend: u32,
+        dest_blend: u32,
+        blend_mode: u32,
+        hue: [Vec4; 4],
+        use_hue_ramp: bool,
+        bloom_gain: f32,
+    ) -> Self {
+        Self {
+            texture,
+            mask_texture: None,
+            source_blend,
+            dest_blend,
+            blend_mode,
+            back_face: true,
+            draw_order: 0,
+            soft_depth_bits: 0.0f32.to_bits(),
+            sharpness_bits: 1.0f32.to_bits(),
+            blur_factor_bits: 0.0f32.to_bits(),
+            normal_curvature_bits: 0.0f32.to_bits(),
+            lit_intensity_bits: 0.0f32.to_bits(),
+            has_mask: 0,
+            tex2_atlassed: 0,
+            mask_uv_scale_bits: [1.0f32.to_bits(), 1.0f32.to_bits()],
+            hue_bits: hue.map(|v| v.to_array().map(f32::to_bits)),
+            use_hue_ramp: u32::from(use_hue_ramp),
+            bloom_gain_bits: bloom_gain.to_bits(),
+            erode_threshold_bits: 0.0f32.to_bits(),
+        }
+    }
+}
+
+const INSTANCE_TEX_WIDTH: u32 = 5;
+
+fn static_billboard_mesh(quad_capacity: usize) -> Mesh {
+    let verts = quad_capacity * 4;
+    let mut indices = Vec::with_capacity(quad_capacity * 6);
+    for q in 0..quad_capacity {
+        let base = (q * 4) as u32;
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    let mut mesh = Mesh::new(
+        bevy::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; verts]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; verts]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; verts]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; verts]);
+    mesh.insert_indices(bevy::mesh::Indices::U32(indices));
+    mesh
+}
+
+fn new_instance_image(quad_capacity: usize) -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let texels = vec![0u8; quad_capacity * INSTANCE_TEX_WIDTH as usize * 16];
+    Image::new(
+        Extent3d {
+            width: INSTANCE_TEX_WIDTH,
+            height: quad_capacity as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        texels,
+        TextureFormat::Rgba32Float,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+}
+
+fn write_instance_image(img: &mut Image, tex_cap: &mut usize, texels: &[[f32; 4]]) {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let inst_count = texels.len() / INSTANCE_TEX_WIDTH as usize;
+    let needed = inst_count.max(64).next_power_of_two();
+    if needed > *tex_cap {
+        *tex_cap = needed;
+        let byte_len = needed * INSTANCE_TEX_WIDTH as usize * 16;
+        *img = Image::new(
+            Extent3d {
+                width: INSTANCE_TEX_WIDTH,
+                height: needed as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            vec![0u8; byte_len],
+            TextureFormat::Rgba32Float,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+    }
+    let data = img.data.get_or_insert_with(|| vec![0u8; *tex_cap * INSTANCE_TEX_WIDTH as usize * 16]);
+    let src_bytes = texels.len() * 16;
+    if data.len() < src_bytes {
+        data.resize(src_bytes, 0);
+    }
+    for (i, t) in texels.iter().enumerate() {
+        let off = i * 16;
+        for (c, &f) in t.iter().enumerate() {
+            data[off + c * 4..off + c * 4 + 4].copy_from_slice(&f.to_le_bytes());
+        }
+    }
+}
+
 struct BillboardBatchEntry {
     entity: Entity,
     mesh: Handle<Mesh>,
-    ribbon: Ribbon,
+    mesh_cap: usize,
+    material: Handle<super::SoftParticleMaterial>,
+    instance_tex: Handle<Image>,
+    tex_cap: usize,
+    instances: Vec<[f32; 4]>,
     was_visible: bool,
     idle_frames: u32,
 }
 
-/// Pooled dynamic meshes batching billboard particle emitters that share the
-/// same [`BillboardBatchKey`] (material + blend mode) into a single draw call.
+/// Pooled GPU-instanced billboard batches sharing the same
+/// [`BillboardBatchKey`] (material + blend mode) in a single draw call.
 #[derive(Resource, Default)]
 pub struct FxBillboardBatchPool {
     batches: std::collections::HashMap<BillboardBatchKey, BillboardBatchEntry>,
+    static_meshes: std::collections::HashMap<usize, Handle<Mesh>>,
 }
 
 impl FxBillboardBatchPool {
+    fn static_mesh(&mut self, cap: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+        self.static_meshes
+            .entry(cap)
+            .or_insert_with(|| meshes.add(static_billboard_mesh(cap)))
+            .clone()
+    }
+
     fn entry_or_spawn(
         &mut self,
         key: BillboardBatchKey,
-        material: &Handle<super::SoftParticleMaterial>,
+        template_mat: &Handle<super::SoftParticleMaterial>,
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
+        soft_materials: &mut Assets<super::SoftParticleMaterial>,
+        images: &mut Assets<Image>,
         entities: &bevy::ecs::entity::Entities,
     ) -> &mut BillboardBatchEntry {
         if self
@@ -1378,8 +1623,98 @@ impl FxBillboardBatchPool {
         {
             self.batches.remove(&key);
         }
+        if !self.batches.contains_key(&key) {
+            let cap = 64usize;
+            let mesh = self.static_mesh(cap, meshes);
+            let instance_tex = images.add(new_instance_image(cap));
+            let batch_mat = if let Some(tpl) = soft_materials.get(template_mat) {
+                let mut cloned = tpl.clone();
+                cloned.extension.instance_data = Some(instance_tex.clone());
+                cloned.extension.instance_count = 0;
+                soft_materials.add(cloned)
+            } else {
+                template_mat.clone()
+            };
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(batch_mat.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    bevy::light::NotShadowCaster,
+                    bevy::camera::visibility::NoFrustumCulling,
+                    super::FxNode,
+                    FxParticleTrail,
+                ))
+                .id();
+            self.batches.insert(
+                key,
+                BillboardBatchEntry {
+                    entity,
+                    mesh,
+                    mesh_cap: cap,
+                    material: batch_mat,
+                    instance_tex,
+                    tex_cap: cap,
+                    instances: Vec::new(),
+                    was_visible: false,
+                    idle_frames: 0,
+                },
+            );
+        }
+        self.batches.get_mut(&key).unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn batch_count(&self) -> usize {
+        self.batches.len()
+    }
+}
+
+struct TrailBatchEntry {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    ribbon: Ribbon,
+    was_visible: bool,
+    idle_frames: u32,
+}
+
+/// Pooled `TriangleStrip` batches merging compatible trail emitters with
+/// degenerate joins.
+#[derive(Default)]
+struct FxTrailBatchPool {
+    batches: std::collections::HashMap<BillboardBatchKey, TrailBatchEntry>,
+}
+
+impl FxTrailBatchPool {
+    fn begin_frame(&mut self, entities: &bevy::ecs::entity::Entities) {
+        self.batches.retain(|_, entry| {
+            if entities.contains(entry.entity) {
+                entry.ribbon.clear();
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    fn entry_or_spawn(
+        &mut self,
+        key: BillboardBatchKey,
+        material: &Handle<super::SoftParticleMaterial>,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        entities: &bevy::ecs::entity::Entities,
+    ) -> &mut TrailBatchEntry {
+        if self
+            .batches
+            .get(&key)
+            .is_some_and(|entry| !entities.contains(entry.entity))
+        {
+            self.batches.remove(&key);
+        }
         self.batches.entry(key).or_insert_with(|| {
-            let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
+            let mesh = meshes.add(super::lightning::empty_strip_mesh());
             let entity = commands
                 .spawn((
                     Mesh3d(mesh.clone()),
@@ -1392,7 +1727,7 @@ impl FxBillboardBatchPool {
                     FxParticleTrail,
                 ))
                 .id();
-            BillboardBatchEntry {
+            TrailBatchEntry {
                 entity,
                 mesh,
                 ribbon: Ribbon::default(),
@@ -1401,20 +1736,6 @@ impl FxBillboardBatchPool {
             }
         })
     }
-
-    #[cfg(test)]
-    pub(crate) fn batch_count(&self) -> usize {
-        self.batches.len()
-    }
-}
-
-fn append_ribbon(dst: &mut Ribbon, src: &Ribbon) {
-    let base = dst.positions.len() as u32;
-    dst.positions.extend_from_slice(&src.positions);
-    dst.normals.extend_from_slice(&src.normals);
-    dst.uvs.extend_from_slice(&src.uvs);
-    dst.colors.extend_from_slice(&src.colors);
-    dst.indices.extend(src.indices.iter().map(|&i| i + base));
 }
 
 /// Prebuilt template for `EmitAtDeathSpec` or `DoChildEmitter` sub-emitters.
@@ -1425,6 +1746,7 @@ pub(super) struct DeathBurstTemplate {
     billboard_material: Option<Handle<super::SoftParticleMaterial>>,
     batch_key: Option<BillboardBatchKey>,
     trail_material: Option<Handle<super::SoftParticleMaterial>>,
+    trail_batch_key: Option<BillboardBatchKey>,
     model: Option<ModelParts>,
     effect: Option<EffectParts>,
     life_mod: f32,
@@ -1433,71 +1755,19 @@ pub(super) struct DeathBurstTemplate {
     facing: bool,
 }
 
-/// CPU copy of a model-particle mesh's static attributes, used to batch all
-/// live particles of a slot into one dynamic mesh with per-particle vertex colors
-/// and a single shared `StandardMaterial`.
 #[derive(Clone)]
-struct BatchedModelSource {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    colors: Vec<[f32; 4]>,
-    indices: Vec<u32>,
-}
-
-impl BatchedModelSource {
-    fn from_mesh(mesh: &Mesh) -> Option<Self> {
-        use bevy::asset::RenderAssetUsages;
-        use bevy::mesh::{Indices, VertexAttributeValues};
-        if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
-            return None;
-        }
-        let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION)? {
-            VertexAttributeValues::Float32x3(v) => v.clone(),
-            _ => return None,
-        };
-        if positions.is_empty() {
-            return None;
-        }
-        let n = positions.len();
-        let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
-            Some(VertexAttributeValues::Float32x3(v)) if v.len() == n => v.clone(),
-            _ => vec![[0.0, 1.0, 0.0]; n],
-        };
-        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
-            Some(VertexAttributeValues::Float32x2(v)) if v.len() == n => v.clone(),
-            _ => vec![[0.0, 0.0]; n],
-        };
-        let colors = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
-            Some(VertexAttributeValues::Float32x4(v)) if v.len() == n => v.clone(),
-            _ => vec![[1.0, 1.0, 1.0, 1.0]; n],
-        };
-        let indices = match mesh.indices() {
-            Some(Indices::U32(idx)) => idx.clone(),
-            Some(Indices::U16(idx)) => idx.iter().map(|&i| i as u32).collect(),
-            None => (0..n as u32).collect(),
-        };
-        if indices.is_empty() {
-            return None;
-        }
-        Some(Self {
-            positions,
-            normals,
-            uvs,
-            colors,
-            indices,
-        })
-    }
+struct ModelParticleInstance {
+    entity: Entity,
+    color_key: [u8; 4],
 }
 
 #[derive(Clone)]
 struct ModelMeshSlot {
     mesh: Handle<Mesh>,
     template: Handle<StandardMaterial>,
-    source: Option<Arc<BatchedModelSource>>,
-    batch_entity: Option<Entity>,
-    batch_mesh: Option<Handle<Mesh>>,
-    was_visible: bool,
+    tinted_materials: std::collections::HashMap<[u8; 4], Handle<StandardMaterial>>,
+    instances: Vec<ModelParticleInstance>,
+    active_count: usize,
 }
 
 /// What a model particle system draws with: one slot per model mesh.
@@ -1528,7 +1798,11 @@ fn remove_drawn_meshes(
     let drawn: Vec<Entity> = sys
         .model
         .iter()
-        .flat_map(|m| m.slots.iter().filter_map(|s| s.batch_entity))
+        .flat_map(|m| {
+            m.slots
+                .iter()
+                .flat_map(|s| s.instances.iter().map(|i| i.entity))
+        })
         .chain(sys.trail.as_ref().map(|t| t.entity))
         .collect();
     for e in drawn {
@@ -1550,6 +1824,9 @@ pub struct FxParticleSystem {
     effect: Option<EffectParts>,
     billboard_material: Option<Handle<super::SoftParticleMaterial>>,
     batch_key: Option<BillboardBatchKey>,
+    instance_tex: Option<Handle<Image>>,
+    instance_tex_cap: usize,
+    mesh_cap: usize,
     chase_target: Option<Entity>,
     one_shot: bool,
     despawn_node_on_finish: bool,
@@ -1559,8 +1836,10 @@ pub struct FxParticleSystem {
     child_emitters_live: std::collections::HashMap<u64, (Entity, Entity)>,
     /// The instances of live nested effects, by particle number.
     live: std::collections::HashMap<u64, (Entity, Vec<(usize, Handle<StandardMaterial>)>)>,
-    /// The particles' trails, drawn as one mesh on their own entity.
+    /// The particles' trails, drawn as one mesh on their own entity when unbatched.
     trail: Option<TrailDraw>,
+    trail_material: Option<Handle<super::SoftParticleMaterial>>,
+    trail_batch_key: Option<BillboardBatchKey>,
     /// A stopped emitter makes no new particles. It is removed once its
     /// particles are gone.
     pub(super) stopped: bool,
@@ -1710,17 +1989,12 @@ fn build_tree_template(
                         images,
                     );
                 }
-                let source = meshes
-                    .get(&handle)
-                    .and_then(BatchedModelSource::from_mesh)
-                    .map(Arc::new);
                 slots.push(ModelMeshSlot {
                     mesh: handle,
                     template: mat,
-                    source,
-                    batch_entity: None,
-                    batch_mesh: None,
-                    was_visible: false,
+                    tinted_materials: std::collections::HashMap::new(),
+                    instances: Vec::new(),
+                    active_count: 0,
                 });
             }
             model = Some(ModelParts { slots });
@@ -1736,32 +2010,32 @@ fn build_tree_template(
         }
         ParticleKind::ChildEmitter => {}
     }
-    let trail_material = if p.do_trail {
+    let (trail_material, trail_batch_key) = if p.do_trail {
         let path = by_weapon_color(&e.weapon_color_trail_textures, weapon_color).or_else(|| {
             p.trail_texture
                 .as_deref()
                 .and_then(|t| fmt_swtor::fxspec::normalize_fx_path(t, "/resources/art/fx/texture"))
         });
-        cache
-            .texture_addressed(path.as_deref(), false, install, images)
-            .map(|t| {
-                billboard_material_for(
-                    p,
-                    Some((5, 2)),
-                    e.emitter_use_hue,
-                    e.hue_ramp.as_ref(),
-                    e.particle_hues,
-                    e.draw_order,
-                    t,
-                    install,
-                    cache,
-                    images,
-                    soft_materials,
-                )
-                .0
-            })
+        if let Some(t) = cache.texture_addressed(path.as_deref(), false, install, images) {
+            let (m, k) = billboard_material_for(
+                p,
+                Some((5, 2)),
+                e.emitter_use_hue,
+                e.hue_ramp.as_ref(),
+                e.particle_hues,
+                e.draw_order,
+                t,
+                install,
+                cache,
+                images,
+                soft_materials,
+            );
+            (Some(m), k)
+        } else {
+            (None, None)
+        }
     } else {
-        None
+        (None, None)
     };
     Some(DeathBurstTemplate {
         tree: tree.clone(),
@@ -1769,6 +2043,7 @@ fn build_tree_template(
         billboard_material,
         batch_key,
         trail_material,
+        trail_batch_key,
         model,
         effect,
         life_mod,
@@ -1788,27 +2063,31 @@ fn spawn_from_template(
     meshes: &mut Assets<Mesh>,
 ) -> Entity {
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
-    let trail = tpl.trail_material.as_ref().map(|m| {
-        let t_mesh = meshes.add(super::lightning::empty_ribbon_mesh());
-        let entity = commands
-            .spawn((
-                Mesh3d(t_mesh.clone()),
-                MeshMaterial3d(m.clone()),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                bevy::light::NotShadowCaster,
-                bevy::camera::visibility::NoFrustumCulling,
-                super::FxNode,
-                FxParticleTrail,
-            ))
-            .id();
-        TrailDraw {
-            entity,
-            mesh: t_mesh,
-            vert_count: 0,
-            was_visible: false,
-        }
-    });
+    let trail = if tpl.trail_batch_key.is_none() {
+        tpl.trail_material.as_ref().map(|m| {
+            let t_mesh = meshes.add(super::lightning::empty_ribbon_mesh());
+            let entity = commands
+                .spawn((
+                    Mesh3d(t_mesh.clone()),
+                    MeshMaterial3d(m.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    bevy::light::NotShadowCaster,
+                    bevy::camera::visibility::NoFrustumCulling,
+                    super::FxNode,
+                    FxParticleTrail,
+                ))
+                .id();
+            TrailDraw {
+                entity,
+                mesh: t_mesh,
+                vert_count: 0,
+                was_visible: false,
+            }
+        })
+    } else {
+        None
+    };
     let mut ent = commands.spawn((
         Mesh3d(mesh.clone()),
         Transform::IDENTITY,
@@ -1833,6 +2112,9 @@ fn spawn_from_template(
         effect: tpl.effect.clone(),
         billboard_material: tpl.billboard_material.clone(),
         batch_key: tpl.batch_key,
+        instance_tex: None,
+        instance_tex_cap: 0,
+        mesh_cap: 0,
         chase_target: None,
         one_shot,
         despawn_node_on_finish,
@@ -1842,6 +2124,8 @@ fn spawn_from_template(
         child_emitters_live: std::collections::HashMap::new(),
         live: std::collections::HashMap::new(),
         trail,
+        trail_material: tpl.trail_material.clone(),
+        trail_batch_key: tpl.trail_batch_key,
         stopped: false,
         was_visible: false,
     });
@@ -1928,28 +2212,32 @@ pub(super) fn spawn_particle_system(
     });
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
     let seed = super::CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let trail = tpl.trail_material.map(|m| {
-        let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
-        let entity = commands
-            .spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(m),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                bevy::light::NotShadowCaster,
-                bevy::camera::visibility::NoFrustumCulling,
-                super::FxNode,
-                FxParticleTrail,
-            ))
-            .id();
-        inst.owned.push(entity);
-        TrailDraw {
-            entity,
-            mesh,
-            vert_count: 0,
-            was_visible: false,
-        }
-    });
+    let trail = if tpl.trail_batch_key.is_none() {
+        tpl.trail_material.as_ref().map(|m| {
+            let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(m.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    bevy::light::NotShadowCaster,
+                    bevy::camera::visibility::NoFrustumCulling,
+                    super::FxNode,
+                    FxParticleTrail,
+                ))
+                .id();
+            inst.owned.push(entity);
+            TrailDraw {
+                entity,
+                mesh,
+                vert_count: 0,
+                was_visible: false,
+            }
+        })
+    } else {
+        None
+    };
     let mut ent = commands.spawn((
         Mesh3d(mesh.clone()),
         Transform::IDENTITY,
@@ -1985,6 +2273,9 @@ pub(super) fn spawn_particle_system(
         effect: tpl.effect,
         billboard_material: tpl.billboard_material,
         batch_key: tpl.batch_key,
+        instance_tex: None,
+        instance_tex_cap: 0,
+        mesh_cap: 0,
         chase_target,
         one_shot: false,
         despawn_node_on_finish: false,
@@ -1994,6 +2285,8 @@ pub(super) fn spawn_particle_system(
         child_emitters_live: std::collections::HashMap::new(),
         live: std::collections::HashMap::new(),
         trail,
+        trail_material: tpl.trail_material,
+        trail_batch_key: tpl.trail_batch_key,
         stopped: false,
         was_visible: false,
     });
@@ -2174,7 +2467,9 @@ fn billboard_material_for(
             bloom_gain,
             erode_threshold,
             lit_intensity,
+            instance_count: 0,
             mask_texture,
+            instance_data: None,
         },
     });
     if let Some(key) = batch_key {
@@ -2198,6 +2493,16 @@ pub struct FxChildEmitterNode;
 #[derive(Component)]
 pub struct FxParticleTrail;
 
+#[derive(Default)]
+pub struct ParticleStepScratch {
+    trail_pool: FxTrailBatchPool,
+    ribbon: Ribbon,
+    instances: Vec<[f32; 4]>,
+    trail_pairs: Vec<(Vec3, Vec3, Vec4, Vec4, f32)>,
+    models: Vec<ModelDraw>,
+    orphans: Vec<Entity>,
+}
+
 /// Steps every particle system, draws its particles and starts or stops its
 /// nested effects.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2215,7 +2520,7 @@ pub fn step_particle_systems(
         With<Camera3d>,
     >,
     mut node_xfs: ParamSet<(
-        Query<&GlobalTransform, Without<FxParticleSystem>>,
+        Query<&GlobalTransform, (Without<FxParticleSystem>, Without<FxModelParticleRoot>)>,
         Query<
             (&mut Transform, &mut GlobalTransform),
             (
@@ -2226,28 +2531,64 @@ pub fn step_particle_systems(
             ),
         >,
     )>,
-    mut systems: Query<(Entity, &mut FxParticleSystem, Option<&mut Visibility>)>,
-    mut trail_vis: Query<&mut Visibility, (With<FxParticleTrail>, Without<FxParticleSystem>)>,
+    mut systems: Query<(
+        Entity,
+        &mut FxParticleSystem,
+        Option<&mut Visibility>,
+        Option<&mut Mesh3d>,
+    )>,
+    mut trail_vis: Query<
+        &mut Visibility,
+        (
+            With<FxParticleTrail>,
+            Without<FxParticleSystem>,
+            Without<FxModelParticleRoot>,
+        ),
+    >,
+    mut model_roots: Query<
+        (
+            &mut Transform,
+            &mut GlobalTransform,
+            &mut Visibility,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        (
+            With<FxModelParticleRoot>,
+            Without<FxParticleSystem>,
+            Without<FxChildEmitterNode>,
+            Without<FxParticleTrail>,
+            Without<Camera3d>,
+        ),
+    >,
     mut instances: Query<(&mut super::FxInstance, Option<&mut FxParticleEffect>)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut std_materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut soft_materials: Option<ResMut<Assets<super::SoftParticleMaterial>>>,
+    mut images: Option<ResMut<Assets<Image>>>,
     mut batch_pool: Option<ResMut<FxBillboardBatchPool>>,
-    mut scratch: Local<Ribbon>,
-    mut model_scratch: Local<Vec<ModelDraw>>,
-    mut orphan_scratch: Local<Vec<Entity>>,
+    mut step_scratch: Local<ParticleStepScratch>,
 ) {
+    let ParticleStepScratch {
+        trail_pool,
+        ribbon: scratch,
+        instances: instance_scratch,
+        trail_pairs: trail_pairs_scratch,
+        models: model_scratch,
+        orphans: orphan_scratch,
+    } = &mut *step_scratch;
     let dt = time.delta_secs();
     let clock = time.elapsed_secs_f64();
     if let Some(pool) = batch_pool.as_deref_mut() {
         pool.batches.retain(|_, entry| {
             if entities.contains(entry.entity) {
-                entry.ribbon.clear();
+                entry.instances.clear();
                 true
             } else {
                 false
             }
         });
     }
+    trail_pool.begin_frame(entities);
     let cam_entry = cameras
         .iter()
         .find(|(_, _, main)| *main)
@@ -2261,13 +2602,13 @@ pub fn step_particle_systems(
         })
         .unwrap_or((Vec3::ZERO, Quat::IDENTITY));
     orphan_scratch.clear();
-    orphan_scratch.extend(systems.iter().filter_map(|(child_ent, s, _)| {
+    orphan_scratch.extend(systems.iter().filter_map(|(child_ent, s, _, _)| {
         s.parent_system
             .filter(|parent_ent| !systems.contains(*parent_ent))
             .map(|_| child_ent)
     }));
     for &child_ent in orphan_scratch.iter() {
-        if let Ok((_, mut child_sys, _)) = systems.get_mut(child_ent) {
+        if let Ok((_, mut child_sys, _, _)) = systems.get_mut(child_ent) {
             child_sys.stopped = true;
         }
     }
@@ -2284,7 +2625,7 @@ pub fn step_particle_systems(
         let fy = viewer::area_to_bevy(swtor_prep::math::V3::new(area_p.x, fy_area, area_p.z)).y;
         Some((Vec3::new(pos_m.x, fy, pos_m.z), Vec3::Y))
     };
-    for (entity, mut sys, mut sys_vis) in &mut systems {
+    for (entity, mut sys, mut sys_vis, mut sys_mesh) in &mut systems {
         let sys = &mut *sys;
         // A removed node stops its emitter where it was.
         let (mut frame, chase_pos_fx) = {
@@ -2462,8 +2803,8 @@ pub fn step_particle_systems(
             }
             if let Some(model) = &sys.model {
                 for slot in &model.slots {
-                    if let Some(be) = slot.batch_entity {
-                        commands.entity(be).try_despawn();
+                    for inst in &slot.instances {
+                        commands.entity(inst.entity).try_despawn();
                     }
                 }
             }
@@ -2484,9 +2825,11 @@ pub fn step_particle_systems(
             let max_dist_m = authored_max * FX_TO_METRES + 12.0;
             pos_m.distance_squared(cam_pos) > max_dist_m * max_dist_m
         };
+        let has_trail = sys.trail.is_some() || sys.trail_batch_key.is_some();
         let mut built_trails = false;
-        if !beyond_range && sys.trail.is_some() {
-            sys.sim.draw_trails(clock, &mut scratch);
+        if !beyond_range && has_trail {
+            sys.sim
+                .draw_trails_with_scratch(clock, scratch, trail_pairs_scratch);
             built_trails = true;
         }
         let off_screen = can_cull_draw
@@ -2501,7 +2844,17 @@ pub fn step_particle_systems(
                     .is_none_or(|sphere| !f.intersects_sphere(&sphere, true))
             });
         let draw_culled = can_cull_draw && (beyond_range || off_screen);
-        if let Some(t) = &mut sys.trail {
+        if let (Some(t_key), Some(t_mat)) = (sys.trail_batch_key, sys.trail_material.as_ref()) {
+            if !draw_culled && !sys.sim.trails.is_empty() {
+                let entry =
+                    trail_pool.entry_or_spawn(t_key, t_mat, &mut commands, &mut meshes, entities);
+                sys.sim.draw_trails_strip(
+                    clock,
+                    &mut entry.ribbon,
+                    trail_pairs_scratch,
+                );
+            }
+        } else if let Some(t) = &mut sys.trail {
             if draw_culled {
                 if t.was_visible {
                     if let Ok(mut vis) = trail_vis.get_mut(t.entity) {
@@ -2515,7 +2868,8 @@ pub fn step_particle_systems(
                 }
             } else {
                 if !built_trails {
-                    sys.sim.draw_trails(clock, &mut scratch);
+                    sys.sim
+                        .draw_trails_with_scratch(clock, scratch, trail_pairs_scratch);
                 }
                 let mut t_vis = trail_vis.get_mut(t.entity).ok();
                 upload_ribbon(
@@ -2526,125 +2880,107 @@ pub fn step_particle_systems(
                     &t.mesh,
                     &mut t.vert_count,
                     &mut t.was_visible,
-                    &scratch,
+                    scratch,
                 );
             }
         }
         if let Some(model) = &mut sys.model {
             if draw_culled {
                 for slot in &mut model.slots {
-                    if let Some(be) = slot.batch_entity
-                        && slot.was_visible
-                    {
-                        if let Ok(mut vis) = trail_vis.get_mut(be) {
-                            if *vis != Visibility::Hidden {
-                                *vis = Visibility::Hidden;
-                            }
-                        } else {
-                            commands.entity(be).try_insert(Visibility::Hidden);
+                    for inst in slot.instances.iter().take(slot.active_count) {
+                        if let Ok((_, _, mut vis, _)) = model_roots.get_mut(inst.entity)
+                            && *vis != Visibility::Hidden
+                        {
+                            *vis = Visibility::Hidden;
                         }
-                        slot.was_visible = false;
                     }
+                    slot.active_count = 0;
                 }
                 continue;
             }
-            sys.sim.models(clock, frame, cam_pos, &mut model_scratch);
+            sys.sim.models(clock, frame, cam_pos, model_scratch);
             for slot in &mut model.slots {
-                if model_scratch.is_empty() {
-                    if let Some(be) = slot.batch_entity
-                        && slot.was_visible
+                let needed = model_scratch.len();
+                for (i, d) in model_scratch.iter().enumerate() {
+                    let q = [
+                        (d.color[0].clamp(0.0, 1.0) * 15.0 + 0.5) as u8,
+                        (d.color[1].clamp(0.0, 1.0) * 15.0 + 0.5) as u8,
+                        (d.color[2].clamp(0.0, 1.0) * 15.0 + 0.5) as u8,
+                        (d.color[3].clamp(0.0, 1.0) * 15.0 + 0.5) as u8,
+                    ];
+                    let mat = if q == [15, 15, 15, 15] {
+                        slot.template.clone()
+                    } else if let Some(cached) = slot.tinted_materials.get(&q) {
+                        cached.clone()
+                    } else if let Some(mats) = std_materials.as_deref_mut()
+                        && let Some(tpl) = mats.get(&slot.template).cloned()
                     {
-                        if let Ok(mut vis) = trail_vis.get_mut(be) {
-                            if *vis != Visibility::Hidden {
-                                *vis = Visibility::Hidden;
+                        let mut m = tpl;
+                        m.base_color = Color::srgba(
+                            f32::from(q[0]) / 15.0,
+                            f32::from(q[1]) / 15.0,
+                            f32::from(q[2]) / 15.0,
+                            f32::from(q[3]) / 15.0,
+                        );
+                        if q[3] < 15 && m.alpha_mode == AlphaMode::Opaque {
+                            m.alpha_mode = AlphaMode::Blend;
+                        }
+                        let handle = mats.add(m);
+                        slot.tinted_materials.insert(q, handle.clone());
+                        handle
+                    } else {
+                        slot.template.clone()
+                    };
+                    let gt = GlobalTransform::from(d.transform);
+                    if let Some(inst) = slot.instances.get_mut(i) {
+                        if let Ok((mut tf, mut gtf, mut vis, mut m_mat)) =
+                            model_roots.get_mut(inst.entity)
+                        {
+                            *tf = d.transform;
+                            *gtf = gt;
+                            if *vis != Visibility::Visible {
+                                *vis = Visibility::Visible;
+                            }
+                            if inst.color_key != q {
+                                m_mat.0 = mat;
+                                inst.color_key = q;
                             }
                         } else {
-                            commands.entity(be).try_insert(Visibility::Hidden);
+                            commands.entity(inst.entity).try_insert((
+                                d.transform,
+                                gt,
+                                Visibility::Visible,
+                                MeshMaterial3d(mat),
+                            ));
+                            inst.color_key = q;
                         }
-                        slot.was_visible = false;
+                    } else {
+                        let e = commands
+                            .spawn((
+                                Mesh3d(slot.mesh.clone()),
+                                MeshMaterial3d(mat),
+                                d.transform,
+                                gt,
+                                Visibility::Visible,
+                                bevy::light::NotShadowCaster,
+                                super::FxNode,
+                                FxModelParticleRoot,
+                            ))
+                            .id();
+                        slot.instances.push(ModelParticleInstance {
+                            entity: e,
+                            color_key: q,
+                        });
                     }
-                    continue;
                 }
-                if slot.source.is_none() {
-                    slot.source = meshes
-                        .get(&slot.mesh)
-                        .and_then(BatchedModelSource::from_mesh)
-                        .map(Arc::new);
-                }
-                let Some(src) = slot.source.as_ref() else {
-                    continue;
-                };
-                if slot.batch_entity.is_none() {
-                    let bmesh = meshes.add(super::lightning::empty_ribbon_mesh());
-                    let bent = commands
-                        .spawn((
-                            Mesh3d(bmesh.clone()),
-                            MeshMaterial3d(slot.template.clone()),
-                            Transform::IDENTITY,
-                            Visibility::Hidden,
-                            bevy::light::NotShadowCaster,
-                            bevy::camera::visibility::NoFrustumCulling,
-                            super::FxNode,
-                            FxParticleTrail,
-                        ))
-                        .id();
-                    slot.batch_entity = Some(bent);
-                    slot.batch_mesh = Some(bmesh);
-                    slot.was_visible = false;
-                }
-                let (Some(be), Some(bm)) = (slot.batch_entity, slot.batch_mesh.as_ref()) else {
-                    continue;
-                };
-                scratch.clear();
-                let vert_per = src.positions.len();
-                let idx_per = src.indices.len();
-                scratch.positions.reserve(vert_per * model_scratch.len());
-                scratch.normals.reserve(vert_per * model_scratch.len());
-                scratch.uvs.reserve(vert_per * model_scratch.len());
-                scratch.colors.reserve(vert_per * model_scratch.len());
-                scratch.indices.reserve(idx_per * model_scratch.len());
-                for d in model_scratch.iter() {
-                    let base = scratch.positions.len() as u32;
-                    let mat = d.transform.to_matrix();
-                    let rot = d.transform.rotation;
-                    let lin = Color::srgba(d.color[0], d.color[1], d.color[2], d.color[3])
-                        .to_linear()
-                        .to_f32_array();
-                    for i in 0..vert_per {
-                        scratch.positions.push(
-                            mat.transform_point3(Vec3::from_array(src.positions[i]))
-                                .to_array(),
-                        );
-                        scratch.normals.push(
-                            (rot * Vec3::from_array(src.normals[i]))
-                                .normalize_or_zero()
-                                .to_array(),
-                        );
-                        scratch.uvs.push(src.uvs[i]);
-                        let c = src.colors[i];
-                        scratch.colors.push([
-                            c[0] * lin[0],
-                            c[1] * lin[1],
-                            c[2] * lin[2],
-                            c[3] * lin[3],
-                        ]);
+                for inst in slot.instances.iter().skip(needed).take(slot.active_count.saturating_sub(needed)) {
+                    if let Ok((_, _, mut vis, _)) = model_roots.get_mut(inst.entity)
+                        && *vis != Visibility::Hidden
+                    {
+                        *vis = Visibility::Hidden;
                     }
-                    scratch
-                        .indices
-                        .extend(src.indices.iter().map(|&i| i + base));
                 }
-                let mut b_vis = trail_vis.get_mut(be).ok();
-                let mut dummy_vc = 0usize;
-                upload_ribbon(
-                    &mut commands,
-                    &mut meshes,
-                    be,
-                    b_vis.as_deref_mut(),
-                    bm,
-                    &mut dummy_vc,
-                    &mut slot.was_visible,
-                    &scratch,
-                );
+                slot.active_count = needed;
             }
             continue;
         }
@@ -2664,12 +3000,16 @@ pub fn step_particle_systems(
             }
             continue;
         }
+        instance_scratch.clear();
         sys.sim
-            .draw(dt, clock, frame, cam_pos, cam_rot, &mut scratch);
-        if let (Some(key), Some(mat), Some(pool)) = (
+            .draw_instances(clock, frame, cam_pos, cam_rot, instance_scratch);
+        let inst_count = instance_scratch.len() / INSTANCE_TEX_WIDTH as usize;
+        if let (Some(key), Some(mat), Some(pool), Some(sm), Some(imgs)) = (
             sys.batch_key,
             sys.billboard_material.as_ref(),
             batch_pool.as_deref_mut(),
+            soft_materials.as_deref_mut(),
+            images.as_deref_mut(),
         ) {
             if sys.was_visible {
                 if let Some(vis) = sys_vis.as_deref_mut() {
@@ -2681,50 +3021,197 @@ pub fn step_particle_systems(
                 }
                 sys.was_visible = false;
             }
-            sys.vert_count = scratch.positions.len();
-            if !scratch.indices.is_empty() {
-                let entry = pool.entry_or_spawn(key, mat, &mut commands, &mut meshes, entities);
-                append_ribbon(&mut entry.ribbon, &scratch);
+            sys.vert_count = inst_count * 4;
+            if inst_count > 0 {
+                let entry = pool.entry_or_spawn(
+                    key,
+                    mat,
+                    &mut commands,
+                    &mut meshes,
+                    sm,
+                    imgs,
+                    entities,
+                );
+                entry.instances.extend_from_slice(&instance_scratch);
             }
         } else {
-            upload_ribbon(
-                &mut commands,
-                &mut meshes,
-                entity,
-                sys_vis.as_deref_mut(),
-                &sys.mesh,
-                &mut sys.vert_count,
-                &mut sys.was_visible,
-                &scratch,
-            );
+            sys.vert_count = inst_count * 4;
+            if inst_count == 0 {
+                if sys.was_visible {
+                    if let Some(vis) = sys_vis.as_deref_mut() {
+                        if *vis != Visibility::Hidden {
+                            *vis = Visibility::Hidden;
+                        }
+                    } else {
+                        commands.entity(entity).try_insert(Visibility::Hidden);
+                    }
+                    sys.was_visible = false;
+                }
+            } else {
+                if let (Some(bm), Some(sm), Some(imgs)) = (
+                    sys.billboard_material.as_ref(),
+                    soft_materials.as_deref_mut(),
+                    images.as_deref_mut(),
+                ) {
+                    let needed = inst_count.max(64).next_power_of_two();
+                    if needed > sys.mesh_cap {
+                        sys.mesh_cap = needed;
+                        let new_mesh = meshes.add(static_billboard_mesh(needed));
+                        sys.mesh = new_mesh.clone();
+                        if let Some(m3d) = sys_mesh.as_deref_mut() {
+                            m3d.0 = new_mesh;
+                        } else {
+                            commands.entity(entity).try_insert(Mesh3d(new_mesh));
+                        }
+                    }
+                    if sys.instance_tex.is_none() {
+                        let tex = imgs.add(new_instance_image(needed));
+                        sys.instance_tex_cap = needed;
+                        sys.instance_tex = Some(tex.clone());
+                        if let Some(mut mat) = sm.get_mut(bm) {
+                            mat.extension.instance_data = Some(tex);
+                        }
+                    }
+                    if let Some(tex_h) = sys.instance_tex.as_ref()
+                        && let Some(mut img) = imgs.get_mut(tex_h)
+                    {
+                        write_instance_image(&mut img, &mut sys.instance_tex_cap, instance_scratch);
+                    }
+                    if let Some(mut mat) = sm.get_mut(bm) {
+                        mat.extension.instance_count = inst_count as u32;
+                    }
+                }
+                if !sys.was_visible {
+                    if let Some(vis) = sys_vis.as_deref_mut() {
+                        if *vis != Visibility::Visible {
+                            *vis = Visibility::Visible;
+                        }
+                    } else {
+                        commands.entity(entity).try_insert(Visibility::Visible);
+                    }
+                    sys.was_visible = true;
+                }
+            }
         }
     }
     if let Some(pool) = batch_pool.as_deref_mut() {
-        pool.batches.retain(|_, entry| {
-            let mut b_vis = trail_vis.get_mut(entry.entity).ok();
-            let mut dummy_vc = 0usize;
-            upload_ribbon(
-                &mut commands,
-                &mut meshes,
+        let mut stale_keys = Vec::new();
+        let mut updates: Vec<(
+            BillboardBatchKey,
+            Entity,
+            usize,
+            Handle<super::SoftParticleMaterial>,
+            Handle<Image>,
+            bool,
+        )> = Vec::new();
+        for (&key, entry) in &pool.batches {
+            let inst_count = entry.instances.len() / INSTANCE_TEX_WIDTH as usize;
+            updates.push((
+                key,
                 entry.entity,
-                b_vis.as_deref_mut(),
-                &entry.mesh,
-                &mut dummy_vc,
-                &mut entry.was_visible,
-                &entry.ribbon,
-            );
-            if entry.ribbon.indices.is_empty() {
-                entry.idle_frames = entry.idle_frames.saturating_add(1);
-                if entry.idle_frames > 300 {
-                    commands.entity(entry.entity).try_despawn();
-                    return false;
+                inst_count,
+                entry.material.clone(),
+                entry.instance_tex.clone(),
+                entry.was_visible,
+            ));
+        }
+        for (key, b_ent, inst_count, b_mat, b_tex, was_vis) in updates {
+            if inst_count == 0 {
+                if was_vis {
+                    if let Ok(mut vis) = trail_vis.get_mut(b_ent) {
+                        if *vis != Visibility::Hidden {
+                            *vis = Visibility::Hidden;
+                        }
+                    } else {
+                        commands.entity(b_ent).try_insert(Visibility::Hidden);
+                    }
+                }
+                if let Some(entry) = pool.batches.get_mut(&key) {
+                    entry.was_visible = false;
+                    entry.idle_frames = entry.idle_frames.saturating_add(1);
+                    if entry.idle_frames > 300 {
+                        stale_keys.push((key, b_ent));
+                    }
                 }
             } else {
-                entry.idle_frames = 0;
+                let needed = inst_count.max(64).next_power_of_two();
+                let need_new_mesh = pool
+                    .batches
+                    .get(&key)
+                    .is_some_and(|entry| needed > entry.mesh_cap);
+                if need_new_mesh {
+                    let new_mesh = pool.static_mesh(needed, &mut meshes);
+                    if let Some(entry) = pool.batches.get_mut(&key) {
+                        entry.mesh = new_mesh.clone();
+                        entry.mesh_cap = needed;
+                    }
+                    commands.entity(b_ent).try_insert(Mesh3d(new_mesh));
+                }
+                if let Some(entry) = pool.batches.get_mut(&key) {
+                    if let Some(imgs) = images.as_deref_mut()
+                        && let Some(mut img) = imgs.get_mut(&b_tex)
+                    {
+                        write_instance_image(&mut img, &mut entry.tex_cap, &entry.instances);
+                    }
+                    if let Some(sm) = soft_materials.as_deref_mut()
+                        && let Some(mut mat) = sm.get_mut(&b_mat)
+                    {
+                        mat.extension.instance_count = inst_count as u32;
+                    }
+                    entry.idle_frames = 0;
+                    if !entry.was_visible {
+                        if let Ok(mut vis) = trail_vis.get_mut(b_ent) {
+                            if *vis != Visibility::Visible {
+                                *vis = Visibility::Visible;
+                            }
+                        } else {
+                            commands.entity(b_ent).try_insert(Visibility::Visible);
+                        }
+                        entry.was_visible = true;
+                    }
+                }
             }
-            true
-        });
+        }
+        for (key, b_ent) in stale_keys {
+            pool.batches.remove(&key);
+            commands.entity(b_ent).try_despawn();
+        }
     }
+    trail_pool.batches.retain(|_, entry| {
+        if entry.ribbon.positions.len() < 4 {
+            if entry.was_visible {
+                if let Ok(mut vis) = trail_vis.get_mut(entry.entity) {
+                    if *vis != Visibility::Hidden {
+                        *vis = Visibility::Hidden;
+                    }
+                } else {
+                    commands.entity(entry.entity).try_insert(Visibility::Hidden);
+                }
+                entry.was_visible = false;
+            }
+            entry.idle_frames = entry.idle_frames.saturating_add(1);
+            if entry.idle_frames > 300 {
+                commands.entity(entry.entity).try_despawn();
+                return false;
+            }
+        } else {
+            entry.idle_frames = 0;
+            if let Some(mut mesh) = meshes.get_mut(&entry.mesh) {
+                super::lightning::update_strip_mesh(&mut mesh, &entry.ribbon);
+                if !entry.was_visible {
+                    if let Ok(mut vis) = trail_vis.get_mut(entry.entity) {
+                        if *vis != Visibility::Visible {
+                            *vis = Visibility::Visible;
+                        }
+                    } else {
+                        commands.entity(entry.entity).try_insert(Visibility::Visible);
+                    }
+                    entry.was_visible = true;
+                }
+            }
+        }
+        true
+    });
     for (tpl, node, one_shot) in spawn_child_systems {
         spawn_from_template(
             &mut commands,
@@ -2737,7 +3224,7 @@ pub fn step_particle_systems(
         );
     }
     for csys in stop_child_systems {
-        if let Ok((_, mut child_sys, _)) = systems.get_mut(csys) {
+        if let Ok((_, mut child_sys, _, _)) = systems.get_mut(csys) {
             child_sys.stopped = true;
         }
     }
@@ -3167,36 +3654,6 @@ mod tests {
             "stationary live trail must expire completely instead of lingering: {} verts",
             r_after.positions.len()
         );
-    }
-
-    #[test]
-    fn batched_model_source_skips_render_world_only_mesh_without_panicking() {
-        use bevy::asset::RenderAssetUsages;
-        use bevy::mesh::PrimitiveTopology;
-
-        let mut render_only = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        render_only.insert_attribute(
-            Mesh::ATTRIBUTE_POSITION,
-            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        );
-        assert!(
-            BatchedModelSource::from_mesh(&render_only).is_none(),
-            "RENDER_WORLD-only mesh must not panic in BatchedModelSource::from_mesh"
-        );
-
-        let mut retained = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-        );
-        retained.insert_attribute(
-            Mesh::ATTRIBUTE_POSITION,
-            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        );
-        let src = BatchedModelSource::from_mesh(&retained).expect("MAIN_WORLD mesh extracts");
-        assert_eq!(src.positions.len(), 3);
     }
 
     #[test]
@@ -3643,15 +4100,17 @@ mod tests {
                         slots: vec![ModelMeshSlot {
                             mesh: mesh_handle,
                             template,
-                            source: None,
-                            batch_entity: None,
-                            batch_mesh: None,
-                            was_visible: false,
+                            tinted_materials: std::collections::HashMap::new(),
+                            instances: Vec::new(),
+                            active_count: 0,
                         }],
                     }),
                     effect: None,
                     billboard_material: None,
                     batch_key: None,
+                    instance_tex: None,
+                    instance_tex_cap: 0,
+                    mesh_cap: 0,
                     chase_target: None,
                     one_shot: false,
                     despawn_node_on_finish: false,
@@ -3661,6 +4120,8 @@ mod tests {
                     child_emitters_live: std::collections::HashMap::new(),
                     live: std::collections::HashMap::new(),
                     trail: None,
+                    trail_material: None,
+                    trail_batch_key: None,
                     stopped: false,
                     was_visible: false,
                 },
@@ -3693,16 +4154,12 @@ mod tests {
 
             if sys.sim.parts.len() >= 2
                 && let Some(slot) = sys.model.as_ref().and_then(|m| m.slots.first())
-                && let Some(bm) = slot.batch_mesh.as_ref()
-                && let Some(mesh) = world.resource::<Assets<Mesh>>().get(bm)
-                && let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-                    mesh.attribute(Mesh::ATTRIBUTE_COLOR)
-                && colors.len() >= 2
+                && slot.active_count >= 2
             {
-                let first = colors[0];
-                if colors
+                let first = slot.instances[0].color_key;
+                if slot.instances[..slot.active_count]
                     .iter()
-                    .any(|c| (c[0] - first[0]).abs() > 0.05 || (c[2] - first[2]).abs() > 0.05)
+                    .any(|inst| inst.color_key != first)
                 {
                     saw_distinct_concurrent_colors = true;
                 }
@@ -3718,13 +4175,13 @@ mod tests {
             (2..=6).contains(&peak_live),
             "unexpected peak_live={peak_live}"
         );
-        assert_eq!(
-            mat_count, 1,
-            "ParticleKind::Model must share its single StandardMaterial without cloning (mat_count={mat_count})"
+        assert!(
+            mat_count <= 32,
+            "ParticleKind::Model must cache quantized tint materials instead of cloning per particle (mat_count={mat_count})"
         );
         assert!(
             saw_distinct_concurrent_colors,
-            "concurrent live model particles did not preserve distinct vertex colors"
+            "concurrent live model particles did not preserve distinct tint keys"
         );
     }
 
@@ -3809,6 +4266,9 @@ mod tests {
                         effect: None,
                         billboard_material: Some(mat1.clone()),
                         batch_key: key1,
+                        instance_tex: None,
+                        instance_tex_cap: 0,
+                        mesh_cap: 0,
                         chase_target: None,
                         one_shot: false,
                         despawn_node_on_finish: false,
@@ -3818,6 +4278,8 @@ mod tests {
                         child_emitters_live: std::collections::HashMap::new(),
                         live: std::collections::HashMap::new(),
                         trail: None,
+                        trail_material: None,
+                        trail_batch_key: None,
                         stopped: false,
                         was_visible: false,
                     },
@@ -3850,7 +4312,10 @@ mod tests {
             total_emitter_verts >= 40,
             "expected >= 40 vertices across 5 emitters, got {total_emitter_verts}"
         );
-        assert_eq!(batch.ribbon.positions.len(), total_emitter_verts);
+        assert_eq!(
+            (batch.instances.len() / INSTANCE_TEX_WIDTH as usize) * 4,
+            total_emitter_verts
+        );
         assert_eq!(
             world.get::<Visibility>(batch.entity),
             Some(&Visibility::Visible)
@@ -3912,6 +4377,9 @@ mod tests {
                 effect: None,
                 billboard_material: Some(mat),
                 batch_key: key,
+                instance_tex: None,
+                instance_tex_cap: 0,
+                mesh_cap: 0,
                 chase_target: None,
                 one_shot: false,
                 despawn_node_on_finish: false,
@@ -3921,6 +4389,8 @@ mod tests {
                 child_emitters_live: std::collections::HashMap::new(),
                 live: std::collections::HashMap::new(),
                 trail: None,
+                trail_material: None,
+                trail_batch_key: None,
                 stopped: false,
                 was_visible: false,
             },
@@ -4374,6 +4844,7 @@ mod tests {
             billboard_material: None,
             batch_key: None,
             trail_material: None,
+            trail_batch_key: None,
             model: None,
             effect: None,
             life_mod: 1.0,
@@ -4395,6 +4866,9 @@ mod tests {
                     effect: None,
                     billboard_material: None,
                     batch_key: None,
+                    instance_tex: None,
+                    instance_tex_cap: 0,
+                    mesh_cap: 0,
                     chase_target: None,
                     one_shot: false,
                     despawn_node_on_finish: false,
@@ -4404,6 +4878,8 @@ mod tests {
                     child_emitters_live: std::collections::HashMap::new(),
                     live: std::collections::HashMap::new(),
                     trail: None,
+                    trail_material: None,
+                    trail_batch_key: None,
                     stopped: false,
                     was_visible: false,
                 },
@@ -4502,6 +4978,7 @@ mod tests {
             billboard_material: None,
             batch_key: None,
             trail_material: None,
+            trail_batch_key: None,
             model: None,
             effect: None,
             life_mod: 1.0,
@@ -4523,6 +5000,9 @@ mod tests {
                     effect: None,
                     billboard_material: None,
                     batch_key: None,
+                    instance_tex: None,
+                    instance_tex_cap: 0,
+                    mesh_cap: 0,
                     chase_target: None,
                     one_shot: false,
                     despawn_node_on_finish: false,
@@ -4532,6 +5012,8 @@ mod tests {
                     child_emitters_live: std::collections::HashMap::new(),
                     live: std::collections::HashMap::new(),
                     trail: None,
+                    trail_material: None,
+                    trail_batch_key: None,
                     stopped: false,
                     was_visible: false,
                 },
@@ -4644,6 +5126,9 @@ mod tests {
                     effect: None,
                     billboard_material: None,
                     batch_key: None,
+                    instance_tex: None,
+                    instance_tex_cap: 0,
+                    mesh_cap: 0,
                     chase_target: None,
                     one_shot: false,
                     despawn_node_on_finish: false,
@@ -4653,6 +5138,8 @@ mod tests {
                     child_emitters_live: std::collections::HashMap::new(),
                     live: std::collections::HashMap::new(),
                     trail: trail_draw,
+                    trail_material: None,
+                    trail_batch_key: None,
                     stopped: false,
                     was_visible: false,
                 },
@@ -4792,5 +5279,31 @@ mod tests {
             "flipbook frame must still advance in update while draw is culled (frame={})",
             sys.sim.parts[0].frame
         );
+    }
+
+    #[test]
+    fn draw_instances_emits_compact_texels_preserving_orientation() {
+        let t = tree(
+            &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "1.0"),
+                ("OrientationAxis", "Y"),
+            ],
+        );
+        let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
+        let frame = Frame {
+            pos: Vec3::ZERO,
+            rot: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        sim.update(0.05, 0.05, frame, Vec3::new(0.0, 0.0, 20.0), false);
+        let mut out = Vec::new();
+        sim.draw_instances(0.05, frame, Vec3::new(0.0, 0.0, 20.0), Quat::IDENTITY, &mut out);
+        assert_eq!(out.len(), 5, "each billboard instance packs 5 RGBA texels");
+        // Orientation::Y keeps the up vector aligned with +Y (scaled by FX_TO_METRES = 10).
+        assert!((out[2][1] - 10.0).abs() < 1e-4, "up_h.y={}", out[2][1]);
+        assert!(out[2][0].abs() < 1e-4 && out[2][2].abs() < 1e-4);
     }
 }
