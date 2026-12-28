@@ -204,6 +204,56 @@ fn cell_light_priority(light: &GpuSwtorLocalLight, reach: f32, cell_center: Vec3
     brightness * att * shadow_boost
 }
 
+/// The box in the world that holds every point `light` can reach.
+///
+/// It follows the volumes `swtor_sample_local_light` tests, so a point outside
+/// the box gets nothing from the light. An omni or directional light fills a
+/// turned box, which its rear falloff shortens or lengthens behind it. A spot
+/// or projected light fills a pyramid that starts at the light.
+fn light_box(light: &GpuSwtorLocalLight) -> (Vec3, Vec3) {
+    /// Covers rounding, and the shader's smallest pyramid width.
+    const PAD_M: f32 = 0.05;
+    let at = light.pos_range.truncate();
+    let reach = (light.extents_rear.truncate().length() * 2.0).max(light.pos_range.w);
+    let ball = (at - reach, at + reach);
+    let right = light.proj_right_cos_inner.truncate();
+    let up = light.proj_up_tan_outer.truncate();
+    let ahead = light.dir_cos_outer.truncate();
+    let square = [right, up, ahead]
+        .iter()
+        .all(|axis| (axis.length_squared() - 1.0).abs() < 1e-2)
+        && right.dot(up).abs() < 1e-2
+        && right.dot(ahead).abs() < 1e-2
+        && up.dot(ahead).abs() < 1e-2;
+    if !square {
+        return ball;
+    }
+    let half = light.extents_rear.truncate().max(Vec3::splat(0.1));
+    let kind = light.meta.x & 7;
+    let (lo, hi) = if kind == SWTOR_LIGHT_TYPE_OMNI || kind == SWTOR_LIGHT_TYPE_DIRECTIONAL {
+        let rear = half.z / light.extents_rear.w.max(0.01);
+        let centre = at + ahead * ((half.z - rear) * 0.5);
+        let size = right.abs() * half.x + up.abs() * half.y + ahead.abs() * ((half.z + rear) * 0.5);
+        (centre - size, centre + size)
+    } else {
+        // The wider of the cone and the pyramid, since the picture a light
+        // throws decides which of them the shader uses.
+        let cos_outer = light.dir_cos_outer.w;
+        if cos_outer < 0.05 {
+            return ball;
+        }
+        let cone = (1.0 - cos_outer * cos_outer).max(0.0).sqrt() / cos_outer;
+        let widest = cone.max(light.proj_up_tan_outer.w);
+        let side = right.abs() * half.x.max(half.z * widest) + up.abs() * half.y.max(half.z * widest);
+        let far = at + ahead * half.z;
+        (at.min(far - side), at.max(far + side))
+    };
+    (
+        (lo - PAD_M).max(ball.0),
+        (hi + PAD_M).min(ball.1),
+    )
+}
+
 fn write_spatial_grid(
     lights: &[GpuSwtorLocalLight],
     bytes: &mut [u8],
@@ -231,18 +281,17 @@ fn write_spatial_grid(
     let mut min_z = f32::INFINITY;
     let mut max_z = f32::NEG_INFINITY;
     let mut reaches = [0.0f32; MAX_LOCAL_LIGHTS];
+    let mut boxes = [(Vec3::ZERO, Vec3::ZERO); MAX_LOCAL_LIGHTS];
     for (i, l) in lights.iter().take(count).enumerate() {
-        let r = (l.extents_rear.truncate().length() * 2.0).max(l.pos_range.w);
-        reaches[i] = r;
-        let px = l.pos_range.x;
-        let py = l.pos_range.y;
-        let pz = l.pos_range.z;
-        min_x = min_x.min(px - r);
-        max_x = max_x.max(px + r);
-        min_y = min_y.min(py - r);
-        max_y = max_y.max(py + r);
-        min_z = min_z.min(pz - r);
-        max_z = max_z.max(pz + r);
+        reaches[i] = (l.extents_rear.truncate().length() * 2.0).max(l.pos_range.w);
+        let (lo, hi) = light_box(l);
+        boxes[i] = (lo, hi);
+        min_x = min_x.min(lo.x);
+        max_x = max_x.max(hi.x);
+        min_y = min_y.min(lo.y);
+        max_y = max_y.max(hi.y);
+        min_z = min_z.min(lo.z);
+        max_z = max_z.max(hi.z);
     }
     min_x -= 0.5;
     min_y -= 0.5;
@@ -274,11 +323,10 @@ fn write_spatial_grid(
 
     // Pack 24-bit Y-band bitmasks (4 lights per texel) into row 9 starting at x = 2.
     let mut band_texel = [0.0f32; 4];
-    for (li, l) in lights.iter().take(count).enumerate() {
-        let r = reaches[li];
-        let by0 = (((l.pos_range.y - r - min_y) * inv_y_band_size).floor() as i32)
+    for (li, (lo, hi)) in boxes.iter().take(count).enumerate() {
+        let by0 = (((lo.y - min_y) * inv_y_band_size).floor() as i32)
             .clamp(0, LIGHT_Y_BANDS as i32 - 1) as u32;
-        let by1 = (((l.pos_range.y + r - min_y) * inv_y_band_size).floor() as i32)
+        let by1 = (((hi.y - min_y) * inv_y_band_size).floor() as i32)
             .clamp(0, LIGHT_Y_BANDS as i32 - 1) as u32;
         let span_bits = by1 - by0 + 1;
         let mask: u32 = if span_bits >= LIGHT_Y_BANDS as u32 {
@@ -311,17 +359,18 @@ fn write_spatial_grid(
 
     for (li, l) in lights.iter().take(count).enumerate() {
         let r = reaches[li];
-        let x0 = (((l.pos_range.x - r - min_x) * inv_xz_cell_size).floor() as i32)
+        let (lo, hi) = boxes[li];
+        let x0 = (((lo.x - min_x) * inv_xz_cell_size).floor() as i32)
             .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
-        let x1 = (((l.pos_range.x + r - min_x) * inv_xz_cell_size).floor() as i32)
+        let x1 = (((hi.x - min_x) * inv_xz_cell_size).floor() as i32)
             .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
-        let y0 = (((l.pos_range.y - r - min_y) * inv_y_cell_size).floor() as i32)
+        let y0 = (((lo.y - min_y) * inv_y_cell_size).floor() as i32)
             .clamp(0, LIGHT_GRID_Y_DIM as i32 - 1) as usize;
-        let y1 = (((l.pos_range.y + r - min_y) * inv_y_cell_size).floor() as i32)
+        let y1 = (((hi.y - min_y) * inv_y_cell_size).floor() as i32)
             .clamp(0, LIGHT_GRID_Y_DIM as i32 - 1) as usize;
-        let z0 = (((l.pos_range.z - r - min_z) * inv_xz_cell_size).floor() as i32)
+        let z0 = (((lo.z - min_z) * inv_xz_cell_size).floor() as i32)
             .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
-        let z1 = (((l.pos_range.z + r - min_z) * inv_xz_cell_size).floor() as i32)
+        let z1 = (((hi.z - min_z) * inv_xz_cell_size).floor() as i32)
             .clamp(0, LIGHT_GRID_XZ_DIM as i32 - 1) as usize;
         let li_u16 = li as u16;
         for cy in y0..=y1 {
@@ -975,6 +1024,114 @@ mod tests {
         let none_bytes = shadow_hint_texel_bytes([3.0, 257.0, 8.0], None);
         let none_hint = f32::from_le_bytes(none_bytes[12..16].try_into().unwrap());
         assert_eq!(none_hint, -1.0);
+    }
+
+    /// Whether the shader's volume test in `swtor_sample_local_light` lets
+    /// `light` reach `p`.
+    fn shader_lets_in(light: &GpuSwtorLocalLight, p: Vec3) -> bool {
+        let from = p - light.pos_range.truncate();
+        let half = light.extents_rear.truncate().max(Vec3::splat(0.1));
+        let x = from.dot(light.proj_right_cos_inner.truncate());
+        let y = from.dot(light.proj_up_tan_outer.truncate());
+        let z = from.dot(light.dir_cos_outer.truncate());
+        let reach = (light.extents_rear.truncate().length() * 2.0).max(light.pos_range.w);
+        if from.length() > reach {
+            return false;
+        }
+        let kind = light.meta.x & 7;
+        if kind == SWTOR_LIGHT_TYPE_OMNI || kind == SWTOR_LIGHT_TYPE_DIRECTIONAL {
+            let rear = half.z / light.extents_rear.w.max(0.01);
+            return x.abs() <= half.x && y.abs() <= half.y && z <= half.z && z >= -rear;
+        }
+        if from.length() > light.pos_range.w || z <= 0.01 || z >= half.z {
+            return false;
+        }
+        let uneven = (half.x - half.y).abs() > 0.01 || (half.x - half.z).abs() > 0.01;
+        let tan = light.proj_up_tan_outer.w;
+        let tan_x = if uneven { half.x / half.z } else { tan };
+        let tan_y = if uneven { half.y / half.z } else { tan };
+        let in_picture = x.abs() <= (z * tan_x).max(0.01) && y.abs() <= (z * tan_y).max(0.01);
+        in_picture
+            || (kind == SWTOR_LIGHT_TYPE_SPOT && z / from.length() > light.dir_cos_outer.w)
+    }
+
+    #[test]
+    fn every_light_that_reaches_a_point_is_listed_in_its_cell() {
+        // A fixed sequence, so a failure repeats.
+        let mut seed = 7u32;
+        let mut roll = |lo: f32, hi: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            lo + (hi - lo) * ((seed >> 8) as f32 / (1u32 << 24) as f32)
+        };
+        let lights: Vec<GpuSwtorLocalLight> = (0..60)
+            .map(|i| {
+                let turn = Quat::from_euler(
+                    EulerRot::YXZ,
+                    roll(-3.1, 3.1),
+                    roll(-1.5, 1.5),
+                    roll(-3.1, 3.1),
+                );
+                let outer = roll(0.2, 1.5);
+                let half = Vec3::new(roll(0.5, 14.0), roll(0.5, 14.0), roll(0.5, 14.0));
+                GpuSwtorLocalLight {
+                    pos_range: Vec3::new(roll(-60.0, 60.0), roll(-10.0, 25.0), roll(-60.0, 60.0))
+                        .extend(roll(1.0, 20.0)),
+                    color_intensity: Vec4::ONE,
+                    dir_cos_outer: (turn * Vec3::NEG_Z).extend(outer.cos()),
+                    proj_right_cos_inner: (turn * Vec3::X).extend(1.0),
+                    proj_up_tan_outer: (turn * Vec3::NEG_Y).extend(outer.tan()),
+                    extents_rear: half.extend(roll(0.5, 4.0)),
+                    meta: UVec4::new(1 + i % 4, SWTOR_LIGHT_FLAG_DO_GRANNY, 4, u32::MAX),
+                    ..default()
+                }
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        GpuSwtorLocalLights::write_into_bytes(&lights, 0, &mut bytes);
+        let texel = |x: usize, y: usize| -> [f32; 4] {
+            let at = (y * MAX_LOCAL_LIGHTS + x) * 16;
+            std::array::from_fn(|k| {
+                f32::from_le_bytes(bytes[at + k * 4..at + k * 4 + 4].try_into().unwrap())
+            })
+        };
+        let (head, tall) = (texel(0, 9), texel(1, 9));
+        let (mut reached, mut walked, mut points) = (0usize, 0usize, 0usize);
+        for _ in 0..40_000 {
+            let p = Vec3::new(roll(-70.0, 70.0), roll(-20.0, 35.0), roll(-70.0, 70.0));
+            let cell = |v: f32, from: f32, inv: f32, n: usize| {
+                let c = ((v - from) * inv).floor();
+                (c >= 0.0 && c < n as f32).then_some(c as usize)
+            };
+            let listed: Vec<usize> = match (
+                cell(p.x, head[1], head[3], LIGHT_GRID_XZ_DIM),
+                cell(p.y, tall[0], tall[1], LIGHT_GRID_Y_DIM),
+                cell(p.z, head[2], head[3], LIGHT_GRID_XZ_DIM),
+            ) {
+                (Some(cx), Some(cy), Some(cz)) => {
+                    let id = (cy * LIGHT_GRID_XZ_DIM + cz) * LIGHT_GRID_XZ_DIM + cx;
+                    let numbers: Vec<f32> = (0..LIGHT_GRID_ROWS)
+                        .flat_map(|row| texel(id, LIGHT_GRID_FIRST_ROW + row))
+                        .collect();
+                    (0..numbers[0] as usize)
+                        .map(|slot| (numbers[1 + slot / 2] as usize >> (11 * (slot % 2))) & 2047)
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            points += 1;
+            walked += listed.len();
+            for (i, light) in lights.iter().enumerate() {
+                if shader_lets_in(light, p) {
+                    reached += 1;
+                    assert!(listed.contains(&i), "light {i} is missing at {p}");
+                    let band = ((p.y - tall[0]) * tall[2]).floor() as u32;
+                    let mask = texel(2 + i / 4, 9)[i % 4] as u32;
+                    assert!(mask & (1 << band) != 0, "light {i} misses height {p}");
+                }
+            }
+        }
+        assert!(reached > 2_000, "the points must meet lights: {reached}");
+        println!("{walked} listed, {reached} reaching, {points} points");
     }
 
     #[test]
