@@ -7,7 +7,6 @@
 #define_import_path viewer::swtor_lighting
 
 #import bevy_pbr::{
-    clustered_forward as clustering,
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
     mesh_view_types,
@@ -51,13 +50,6 @@ const VOGEL_3: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
     vec2<f32>(0.4082483, 0.0000000),
     vec2<f32>(-0.5213985, 0.4776438),
     vec2<f32>(0.0798084, -0.9093756),
-);
-
-const VOGEL_4: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
-    vec2<f32>(0.3535534, 0.0000000),
-    vec2<f32>(-0.4515444, 0.4136516),
-    vec2<f32>(0.0691161, -0.7875424),
-    vec2<f32>(0.5691424, 0.7423455),
 );
 
 fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
@@ -445,194 +437,6 @@ fn swtor_ign(frag_coord_xy: vec2<f32>) -> f32 {
 fn swtor_shadow_dither_xy(frag_coord_xy: vec2<f32>) -> vec2<f32> {
     let angle = swtor_ign(frag_coord_xy) * 6.2831853;
     return vec2<f32>(cos(angle), sin(angle));
-}
-
-/// 4-tap IGN-rotated hardware PCF for indoor spot light shadows, transforming
-/// `world_position` into spot shadow UV/depth once and applying rotated
-/// `VOGEL_4` offsets directly in shadow-map UV space.
-fn swtor_fetch_spot_shadow_pcf4(
-    light_id: u32,
-    world_position: vec4<f32>,
-    world_normal: vec3<f32>,
-    shadow_map_near_z: f32,
-    frag_coord_xy: vec2<f32>,
-    _to_light_dir: vec3<f32>,
-    dist: f32,
-) -> f32 {
-    let light = &view_bindings::clustered_lights.data[light_id];
-    let surface_to_light = (*light).position_radius.xyz - world_position.xyz;
-
-    var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
-    spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
-    if ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
-        spot_dir.y = -spot_dir.y;
-    }
-
-    let fwd = -spot_dir;
-    let distance_to_light = dot(fwd, surface_to_light);
-    let to_light_len_sq = dot(surface_to_light, surface_to_light);
-    let to_light_norm = surface_to_light * inverseSqrt(max(to_light_len_sq, 1e-6));
-    let offset_position = -surface_to_light
-        + ((*light).shadow_depth_bias * to_light_norm)
-        + (world_normal * (*light).shadow_normal_bias) * distance_to_light;
-
-    let light_inv_rot = orthonormalize(fwd);
-    let projected_position = offset_position * light_inv_rot;
-    let neg_z = -projected_position.z;
-    if neg_z <= 1e-4 {
-        return 1.0;
-    }
-    let f_div_minus_z = 1.0 / max((*light).spot_light_tan_angle * neg_z, 1e-4);
-    let shadow_xy_ndc = projected_position.xy * f_div_minus_z;
-    let base_uv = shadow_xy_ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-    let depth = shadow_map_near_z / neg_z;
-    let array_index = i32(light_id) + view_bindings::lights.spot_light_shadowmap_offset;
-
-    let rot = swtor_shadow_dither_xy(frag_coord_xy);
-    let world_radius = clamp(dist * 0.0025, 0.004, 0.022);
-    let dims = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
-    let uv_texel = 1.0 / max(dims.x, 1.0);
-    let uv_radius = clamp(world_radius * 0.5 * abs(f_div_minus_z), uv_texel * 1.25, uv_texel * 4.5);
-
-    var sum: f32 = 0.0;
-    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        let d = VOGEL_4[i];
-        let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x) * uv_radius;
-        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd, depth, array_index);
-    }
-    return sum * 0.25;
-}
-
-/// Evaluates all clustered point and spot lights using SWTOR's exact additive
-/// local-light math and Bevy's shadow maps.
-fn swtor_evaluate_local_lights(
-    in: PbrInput,
-    N: vec3<f32>,
-    V: vec3<f32>,
-    diffuse_srgb: vec3<f32>,
-    gloss: vec4<f32>,
-    view_z: f32,
-    spec_power_scale: f32,
-    max_spec_power: f32,
-    apply_contrast_gamma: bool,
-    fully_fogged: bool,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-) -> vec3<f32> {
-    let cluster_index = clustering::view_fragment_cluster_index(
-        in.frag_coord.xy,
-        view_z,
-        in.is_orthographic,
-    );
-    let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
-    var total = vec3<f32>(0.0);
-    // How many lamps reach this pixel, each counting from 0 at the edge of
-    // its range to 1 a little way in, for the fill-lamp cap below.
-    var reach: f32 = 0.0;
-
-    // Point lights.
-    for (var i: u32 = ranges.first_point_light_index_offset;
-            i < ranges.first_spot_light_index_offset;
-            i = i + 1u) {
-        let light_id = clustering::get_clusterable_object_id(i);
-        let light = &view_bindings::clustered_lights.data[light_id];
-        let to_light = (*light).position_radius.xyz - in.world_position.xyz;
-        let dist_sq = dot(to_light, to_light);
-        let inv_range_sq = (*light).color_inverse_square_range.w;
-        let range_factor = clamp(1.0 - dist_sq * inv_range_sq, 0.0, 1.0);
-        // SWTOR local lights use a smooth [0..1] falloff curve over [0..range]
-        // (`lightFalloffMapSampler`) with no 1/(d^2 + 1) inverse-square decay.
-        let atten = range_factor * range_factor;
-        if atten < 0.0078125 {
-            continue;
-        }
-        reach = reach + smoothstep(0.0, 0.1, atten);
-        let L = to_light * inverseSqrt(max(dist_sq, 1e-6));
-        var shadow: f32 = 1.0;
-        if !fully_fogged
-                && dot(N, L) > -0.1
-                && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
-                && ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-            shadow = shadows::fetch_point_shadow(light_id, in.world_position, in.world_normal, in.frag_coord.xy);
-        }
-        // Normalize Bevy candela (`lamp_lumens / 4pi`) back to SWTOR lamp intensity.
-        let raw_col = (*light).color_inverse_square_range.rgb * 0.000014;
-        let light_col = clamp(swtor_linear_to_srgb(raw_col), vec3<f32>(0.0), vec3<f32>(1.5));
-        total = total + swtor_uber_local_light(
-            N, V, L, atten, shadow, diffuse_srgb, gloss, light_col,
-            spec_power_scale, max_spec_power, apply_contrast_gamma, ramp_tex, ramp_samp,
-        );
-    }
-
-    // Spot lights.
-    for (var i: u32 = ranges.first_spot_light_index_offset;
-            i < ranges.first_reflection_probe_index_offset;
-            i = i + 1u) {
-        let light_id = clustering::get_clusterable_object_id(i);
-        let light = &view_bindings::clustered_lights.data[light_id];
-        let to_light = (*light).position_radius.xyz - in.world_position.xyz;
-        let dist_sq = dot(to_light, to_light);
-        let inv_range_sq = (*light).color_inverse_square_range.w;
-        let range_factor = clamp(1.0 - dist_sq * inv_range_sq, 0.0, 1.0);
-        let dist_atten = range_factor * range_factor;
-        if dist_atten < 0.0078125 {
-            continue;
-        }
-        let L = to_light * inverseSqrt(max(dist_sq, 1e-6));
-
-        // Reconstruct spot direction from Bevy's packed light_custom_data.xy.
-        let dir_x = (*light).light_custom_data.x;
-        let dir_z = (*light).light_custom_data.y;
-        let dir_y_sq = max(1.0 - dir_x * dir_x - dir_z * dir_z, 0.0);
-        var dir_y = sqrt(dir_y_sq);
-        if ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
-            dir_y = -dir_y;
-        }
-        let spot_dir = vec3<f32>(dir_x, dir_y, dir_z);
-        let cd = dot(-spot_dir, L);
-        let cone_atten = clamp(cd * (*light).light_custom_data.z + (*light).light_custom_data.w, 0.0, 1.0);
-        let atten = dist_atten * cone_atten * cone_atten;
-        if atten < 0.0078125 {
-            continue;
-        }
-        reach = reach + smoothstep(0.0, 0.1, atten);
-
-        var shadow: f32 = 1.0;
-        if !fully_fogged
-                && dot(N, L) > -0.1
-                && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
-                && ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-            shadow = swtor_fetch_spot_shadow_pcf4(
-                light_id,
-                in.world_position,
-                in.world_normal,
-                (*light).shadow_map_near_z,
-                in.frag_coord.xy,
-                L,
-                sqrt(max(dist_sq, 1e-6)),
-            );
-        }
-        let raw_col = (*light).color_inverse_square_range.rgb * 0.000014;
-        let light_col = clamp(swtor_linear_to_srgb(raw_col), vec3<f32>(0.0), vec3<f32>(1.5));
-        total = total + swtor_uber_local_light(
-            N, V, L, atten, shadow, diffuse_srgb, gloss, light_col,
-            spec_power_scale, max_spec_power, apply_contrast_gamma, ramp_tex, ramp_samp,
-        );
-    }
-
-    // A room whose placed fill lamps all reach the same floor (the Jedi
-    // Temple's atrium holds nineteen, each meant as a soft fill) is not lit by
-    // their plain sum: past six lamps on one pixel their share is scaled so
-    // the sum stays that of six. [verify] against the game's own lamp cap.
-    //
-    // The count is the lamps that reach this pixel, not the lamps listed for
-    // the pixel's light cluster, and not their summed falloff either: the
-    // atrium's lamps each reach its floor at a third of their strength, so
-    // their falloffs never add up to six and nothing was scaled. A
-    // cluster's list holds every lamp whose range touches any part of the
-    // cluster's screen tile, so it changes from tile to tile, and scaling by
-    // it drew the tile grid as bright and dark squares on interior walls.
-    return total * min(1.0, 6.0 / max(reach, 1.0));
 }
 
 /// Samples one directional shadow cascade with an IGN-rotated 7-tap Vogel-disk
@@ -1029,34 +833,9 @@ fn swtor_apply_fog(
 }
 
 /// Evaluates the full SWTOR `Uber` lighting model (primary directional light +
-/// clustered local lights + two-color sky-elevation fog + black-floor lift +
-/// post-fog HDR emissive) and returns linear RGB ready for post-processing.
-fn apply_swtor_uber_lighting(
-    in: PbrInput,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    spec_power_scale: f32,
-    apply_contrast_gamma: bool,
-) -> vec4<f32> {
-    let N = normalize(in.N);
-    let V = normalize(in.V);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let gloss = swtor_extract_gloss_srgb(in, diffuse_srgb);
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
-    let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
-    return swtor_uber_lighting(
-        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, true, vec3<f32>(0.0),
-        fog, N, V, diffuse_srgb, gloss, view_z,
-    );
-}
-
-/// [`apply_swtor_uber_lighting`] with the local lamps' light, in sRGB, worked
-/// out by the caller.
+/// local lamps + two-color sky-elevation fog + black-floor lift + post-fog HDR
+/// emissive) and returns linear RGB ready for post-processing. The caller works
+/// out the lamps' light, in sRGB.
 fn apply_swtor_uber_lighting_with_lamps(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -1077,7 +856,7 @@ fn apply_swtor_uber_lighting_with_lamps(
     ), in.world_position);
     let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_uber_lighting(
-        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, false, local_srgb,
+        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, local_srgb,
         fog, N, V, diffuse_srgb, gloss, view_z,
     );
 }
@@ -1099,20 +878,18 @@ fn apply_swtor_uber_lighting_with_lamps_and_fog(
     view_z: f32,
 ) -> vec4<f32> {
     return swtor_uber_lighting(
-        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, false, local_srgb,
+        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, local_srgb,
         fog, N, V, diffuse_srgb, gloss, view_z,
     );
 }
 
-/// The three above: the local lamps are worked out here when `clustered_lamps`,
-/// and are `lamps_srgb` otherwise.
+/// The body of the functions above. `lamps_srgb` is the local lamps' light.
 fn swtor_uber_lighting(
     in: PbrInput,
     ramp_tex: SwtorTexture,
     ramp_samp: SwtorSampler,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
-    clustered_lamps: bool,
     lamps_srgb: vec3<f32>,
     fog: SwtorPreparedFog,
     N: vec3<f32>,
@@ -1185,15 +962,8 @@ fn swtor_uber_lighting(
             lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25));
         }
 
-        // Additive local point and spot lights.
-        if clustered_lamps {
-            lit_srgb = lit_srgb + swtor_evaluate_local_lights(
-                in, N, V, diffuse_srgb, gloss, view_z,
-                spec_power_scale, max_spec_power, apply_contrast_gamma, fully_fogged, ramp_tex, ramp_samp,
-            );
-        } else {
-            lit_srgb = lit_srgb + lamps_srgb;
-        }
+        // The local lamps' light, worked out by the caller.
+        lit_srgb = lit_srgb + lamps_srgb;
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.
@@ -1248,55 +1018,8 @@ fn swtor_prepare_fog(world_pos: vec3<f32>, ramp_tex: SwtorTexture) -> SwtorPrepa
     return out;
 }
 
-/// Evaluates SWTOR's `Grass` and `Vegetation` lighting model using Bevy's
-/// clustered local lights.
-fn apply_swtor_vegetation_lighting(
-    in: PbrInput,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    translucency: f32,
-) -> vec4<f32> {
-    let N = normalize(in.N);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
-    let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
-    return swtor_vegetation_lighting(
-        in, ramp_tex, ramp_samp, translucency, true, vec3<f32>(0.0), fog,
-        N, diffuse_srgb, view_z,
-    );
-}
-
-/// [`apply_swtor_vegetation_lighting`] with the local lamps' light, in sRGB,
-/// worked out by the caller from the SWTOR spatial light grid.
-fn apply_swtor_vegetation_lighting_with_lamps(
-    in: PbrInput,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    translucency: f32,
-    local_srgb: vec3<f32>,
-) -> vec4<f32> {
-    let N = normalize(in.N);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
-    let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
-    return swtor_vegetation_lighting(
-        in, ramp_tex, ramp_samp, translucency, false, local_srgb, fog,
-        N, diffuse_srgb, view_z,
-    );
-}
-
-/// [`apply_swtor_vegetation_lighting_with_lamps`] reusing fog parameters and
-/// surface inputs already prepared by the caller.
+/// Evaluates SWTOR's `Grass` and `Vegetation` lighting model with the lamps'
+/// light, the fog and the surface inputs already prepared by the caller.
 fn apply_swtor_vegetation_lighting_with_lamps_and_fog(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -1309,7 +1032,7 @@ fn apply_swtor_vegetation_lighting_with_lamps_and_fog(
     view_z: f32,
 ) -> vec4<f32> {
     return swtor_vegetation_lighting(
-        in, ramp_tex, ramp_samp, translucency, false, local_srgb, fog,
+        in, ramp_tex, ramp_samp, translucency, local_srgb, fog,
         N, diffuse_srgb, view_z,
     );
 }
@@ -1327,7 +1050,6 @@ fn swtor_vegetation_lighting(
     ramp_tex: SwtorTexture,
     ramp_samp: SwtorSampler,
     translucency: f32,
-    clustered_lamps: bool,
     lamps_srgb: vec3<f32>,
     fog: SwtorPreparedFog,
     N: vec3<f32>,
@@ -1397,15 +1119,8 @@ fn swtor_vegetation_lighting(
             lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25));
         }
 
-        // Additive local point and spot lights (diffuse only, no specular glare on foliage).
-        if clustered_lamps {
-            lit_srgb = lit_srgb + swtor_evaluate_local_lights(
-                in, N, V, diffuse_srgb, vec4<f32>(0.0), view_z,
-                63.0, 1e6, true, fully_fogged, ramp_tex, ramp_samp,
-            );
-        } else {
-            lit_srgb = lit_srgb + lamps_srgb;
-        }
+        // The local lamps' light, worked out by the caller.
+        lit_srgb = lit_srgb + lamps_srgb;
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.
