@@ -209,7 +209,7 @@ fn check<'a>(
                         let skin = indexes
                             .iter()
                             .find(|i| i.slot() == slot)
-                            .and_then(|i| i.entry(*model)?.skin_material);
+                            .and_then(|i| i.entry(*model)?.skin_material?.material);
                         if skin.is_some() && Some(group.unwrap_or(0)) == skin {
                             shown += piece.indices.len() / 3;
                             continue;

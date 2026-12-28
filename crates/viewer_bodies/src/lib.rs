@@ -761,12 +761,19 @@ pub fn outfit_assets(
     )
 }
 
-/// Whether a model group is the part's bare skin (its index's
-/// `SkinMaterialIndex`, given the head's skin material in its overrides). A
-/// piece with no group of its own is the model's first.
+/// Whether a model group is the part's bare skin: it wears the head's skin
+/// material, or takes the character's skin colour, or both. A piece with no
+/// group of its own is the model's first.
 pub fn is_skin_group(part: &viewer::appearance::Part, group: Option<u32>) -> bool {
+    let group = Some(group.unwrap_or(0));
     part.skin_group
-        .is_some_and(|skin| group.unwrap_or(0) == skin)
+        .is_some_and(|skin| skin.material == group || skin.hue == group)
+}
+
+/// Whether a bare-skin group takes the character's skin colour.
+fn is_skin_hue_group(part: &viewer::appearance::Part, group: Option<u32>) -> bool {
+    part.skin_group
+        .is_some_and(|skin| skin.hue == Some(group.unwrap_or(0)))
 }
 
 /// Same as [`outfit_assets`], reusing skinned non-cloth part meshes across
@@ -1063,16 +1070,19 @@ fn dress_part_shapes(
         // A garment's bare-skin group (a revealing top's arms, a bare
         // foot) wears the head's skin material in the character's skin.
         let bare = is_skin_group(part, shape.group);
+        // A few models name another group for the skin colour than for the
+        // skin material.
+        let coloured = is_skin_hue_group(part, shape.group);
         // The skin paints the character's own skin map, not a material
         // the index swaps in: a head's eyes keep their eye texture.
         let is_part_skin = path == part.material.as_deref();
         let skin_here = if bare {
-            skin
+            skin.filter(|_| coloured)
         } else {
             is_part_skin.then_some(part_skin).flatten()
         };
         let skin_palette_here = if bare {
-            skin_palette
+            skin_palette.filter(|_| coloured)
         } else {
             is_part_skin.then_some(part_skin_palette).flatten()
         };
@@ -2899,9 +2909,13 @@ impl<'a> LookSkins<'a> {
                         .flatten();
                     (p, lekku.or(part_dye))
                 });
-            let bare = part.skin_group.and_then(|group| {
-                viewer::appearance::chosen_material(Some(group), &part.overrides, None)
-                    .map(|p| (p, None))
+            let bare = part.skin_group.and_then(|skin| skin.hue).and_then(|group| {
+                viewer::appearance::chosen_material(
+                    Some(group),
+                    &part.overrides,
+                    part.material.as_deref(),
+                )
+                .map(|p| (p, None))
             });
             for (path, dye) in [own, bare].into_iter().flatten() {
                 let dress = viewer::materials::Dress {
@@ -14362,7 +14376,7 @@ mod m1_tests {
                         material: Some("/resources/art/chest_armor.mat".into()),
                         overrides: vec![(1, "/resources/art/bare_skin.mat".into())],
                         attachments: vec![],
-                        skin_group: Some(1),
+                        skin_group: Some(fmt_swtor::appearance::SkinGroup::both(1)),
                     },
                     // facehair non-cyber (uses hair dye)
                     Part {

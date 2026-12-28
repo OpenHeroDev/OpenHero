@@ -663,11 +663,33 @@ pub struct Part {
     pub overrides: Vec<(i32, String)>,
     /// Attachment meshes, install paths.
     pub attachments: Vec<String>,
-    /// The model's group that shows the wearer's own skin (its index's
-    /// `SkinMaterialIndex`): a revealing top's bare arms and belly, a bare
-    /// foot. Set when the wearer's head names a skin material for the slot,
-    /// which `overrides` then holds for that group.
-    pub skin_group: Option<u32>,
+    /// The model's groups that show the wearer's own skin: a revealing top's
+    /// bare arms and belly, a bare foot. The material group is set when the
+    /// wearer's head names a skin material for the slot, which `overrides`
+    /// then holds for that group.
+    pub skin_group: Option<SkinGroup>,
+}
+
+/// Which of a model's groups are bare skin, by the model's own material index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SkinGroup {
+    /// The group that wears the head's skin material (`SkinMaterialIndex`).
+    pub material: Option<u32>,
+    /// The group that takes the wearer's skin colour (`SkinHueIndex`). It is
+    /// the same group on all but five of the game's body models. That this
+    /// index names the group to colour is inferred from its name and from
+    /// those five models. An index without the field uses the material group.
+    pub hue: Option<u32>,
+}
+
+impl SkinGroup {
+    /// The same group for the material and the colour.
+    pub fn both(group: u32) -> Self {
+        SkinGroup {
+            material: Some(group),
+            hue: Some(group),
+        }
+    }
 }
 
 /// A whole look assembled from its slots' indexes: what to draw for each
@@ -754,12 +776,13 @@ fn wear_skin(outfit: &mut Outfit, appearance: &Appearance, indexes: &[Index]) {
             Some(index.entry(head.model)?.skin_materials.clone())
         })
         .unwrap_or_default();
-    if skins.is_empty() {
-        return;
-    }
     for part in &mut outfit.parts {
         let folder = index_folder(&part.slot);
-        let Some(group) = indexes
+        // A head and its hair take the skin colour by their own rules.
+        if matches!(folder, "head" | "face" | "hair" | "facehair") {
+            continue;
+        }
+        let Some(groups) = indexes
             .iter()
             .find(|index| index.slot() == folder)
             .and_then(|index| index.entry(part.model))
@@ -767,16 +790,25 @@ fn wear_skin(outfit: &mut Outfit, appearance: &Appearance, indexes: &[Index]) {
         else {
             continue;
         };
-        let Some((_, file)) = skins
-            .iter()
-            .find(|(slot, _)| slot.eq_ignore_ascii_case(folder))
-        else {
-            continue;
-        };
-        let skin = for_body_type(&path("", file), &appearance.body_type);
-        part.overrides.retain(|(at, _)| *at != group as i32);
-        part.overrides.push((group as i32, skin));
-        part.skin_group = Some(group);
+        let skin = groups.material.and_then(|group| {
+            let (_, file) = skins
+                .iter()
+                .find(|(slot, _)| slot.eq_ignore_ascii_case(folder))?;
+            Some((group, for_body_type(&path("", file), &appearance.body_type)))
+        });
+        // The garment's own material covers a group the head has no skin for,
+        // and that material keeps its colours.
+        let hue = groups
+            .hue
+            .filter(|hue| skin.is_some() || groups.material != Some(*hue));
+        let material = skin.map(|(group, skin)| {
+            part.overrides.retain(|(at, _)| *at != group as i32);
+            part.overrides.push((group as i32, skin));
+            group
+        });
+        if material.is_some() || hue.is_some() {
+            part.skin_group = Some(SkinGroup { material, hue });
+        }
     }
 }
 
@@ -833,9 +865,9 @@ pub struct IndexEntry {
     /// Materials the model swaps in for one of its own, by the model's own
     /// material index, as files relative to the index's folder.
     pub overrides: Vec<(i32, String)>,
-    /// The material index of the model's group that is bare skin
-    /// (`SkinMaterialIndex`; -1, none, is `None`).
-    pub skin_material: Option<u32>,
+    /// The material indexes of the model's groups that are bare skin
+    /// (`SkinMaterialIndex` and `SkinHueIndex`; -1 is none).
+    pub skin_material: Option<SkinGroup>,
     /// A head's skin for each body slot (`CustomData/SkinMaterials`): what
     /// a garment's skin group wears on this head's body, as files.
     pub skin_materials: Vec<(String, String)>,
@@ -1247,14 +1279,18 @@ fn attachment_only(element: &crate::mat::Element, out: &mut Vec<IndexEntry>) {
     }
 }
 
-/// An asset's bare-skin group (`<SkinMaterialIndex>`, -1 for none) and, for
-/// a head, the skin each body slot wears
+/// An asset's bare-skin groups (`<SkinMaterialIndex>` and `<SkinHueIndex>`, -1
+/// for none) and, for a head, the skin each body slot wears
 /// (`<CustomData><SkinMaterials><SkinMaterial slot="…" filename="…">`).
-fn skin_fields(asset: &crate::mat::Element) -> (Option<u32>, Vec<(String, String)>) {
-    let group = asset
-        .child_text("SkinMaterialIndex")
-        .and_then(|text| text.parse::<i32>().ok())
-        .and_then(|at| u32::try_from(at).ok());
+fn skin_fields(asset: &crate::mat::Element) -> (Option<SkinGroup>, Vec<(String, String)>) {
+    let index = |name: &str| asset.child_text(name)?.trim().parse::<i32>().ok();
+    let material_index = index("SkinMaterialIndex");
+    let group_of = |at: Option<i32>| at.and_then(|at| u32::try_from(at).ok());
+    let groups = SkinGroup {
+        material: group_of(material_index),
+        hue: group_of(index("SkinHueIndex").or(material_index)),
+    };
+    let group = (groups != SkinGroup::default()).then_some(groups);
     let skins = asset
         .child("CustomData")
         .and_then(|data| data.child("SkinMaterials"))
@@ -2245,7 +2281,10 @@ mod tests {
         .unwrap();
         assert_eq!(head.entry(1028508).unwrap().skin_materials.len(), 2);
         assert_eq!(head.entry(1028508).unwrap().skin_material, None);
-        assert_eq!(chest.entry(2777027).unwrap().skin_material, Some(1));
+        assert_eq!(
+            chest.entry(2777027).unwrap().skin_material,
+            Some(SkinGroup::both(1))
+        );
         let slot = |name: &str, model: u32, material: u32| Slot {
             slot: name.into(),
             model,
@@ -2264,7 +2303,7 @@ mod tests {
         let outfit = outfit_from(&appearance, &[head, chest, boot]);
         let part = |name: &str| outfit.parts.iter().find(|p| p.slot == name).unwrap();
         // The revealing top's second group is the wearer's skin.
-        assert_eq!(part("chest").skin_group, Some(1));
+        assert_eq!(part("chest").skin_group, Some(SkinGroup::both(1)));
         assert_eq!(
             part("chest").overrides,
             vec![(
@@ -2276,5 +2315,80 @@ mod tests {
         assert_eq!(part("boot").skin_group, None);
         assert!(part("boot").overrides.is_empty());
         assert_eq!(part("head").skin_group, None);
+    }
+
+    #[test]
+    fn the_skin_colour_can_name_another_group_than_the_skin_material() {
+        let index = |slot: &str, model: u32, fields: &str| {
+            Index::read(
+                &format!("resources/art/dynamic/{slot}"),
+                &format!(
+                    r#"<Assets><Asset><ID>{model}</ID>
+                    <BaseFile>/art/dynamic/{slot}/model/{slot}_a_[bt].gr2</BaseFile>
+                    <Materials><Material id="6" name="m" filename="/art/shaders/materials/{slot}.mat" /></Materials>
+                    {fields}</Asset></Assets>"#
+                ),
+            )
+            .unwrap()
+        };
+        let skins = r#"<SkinHueIndex>0</SkinHueIndex><SkinMaterialIndex>-1</SkinMaterialIndex>
+            <CustomData><SkinMaterials>
+              <SkinMaterial slot="hand" filename="/art/shaders/materials/hand_skin.mat" />
+            </SkinMaterials></CustomData>"#;
+        let indexes = [
+            index("head", 1, skins),
+            index(
+                "chest",
+                2,
+                "<SkinHueIndex>0</SkinHueIndex><SkinMaterialIndex>-1</SkinMaterialIndex>",
+            ),
+            index(
+                "hand",
+                3,
+                "<SkinHueIndex>-1</SkinHueIndex><SkinMaterialIndex>1</SkinMaterialIndex>",
+            ),
+            // The head names no skin for legs, so the garment covers them.
+            index(
+                "leg",
+                4,
+                "<SkinHueIndex>1</SkinHueIndex><SkinMaterialIndex>1</SkinMaterialIndex>",
+            ),
+        ];
+        let slot = |name: &str, model: u32| Slot {
+            slot: name.into(),
+            model,
+            material: Some(6),
+            attachments: vec![],
+            hues: vec![],
+        };
+        let appearance = Appearance {
+            body_type: "bma".into(),
+            slots: vec![
+                slot("head", 1),
+                slot("chest", 2),
+                slot("hand", 3),
+                slot("leg", 4),
+            ],
+        };
+        let outfit = outfit_from(&appearance, &indexes);
+        let part = |name: &str| outfit.parts.iter().find(|p| p.slot == name).unwrap();
+        assert_eq!(part("head").skin_group, None);
+        assert_eq!(
+            part("chest").skin_group,
+            Some(SkinGroup {
+                material: None,
+                hue: Some(0)
+            })
+        );
+        assert!(part("chest").overrides.is_empty());
+        assert_eq!(
+            part("hand").skin_group,
+            Some(SkinGroup {
+                material: Some(1),
+                hue: None
+            })
+        );
+        assert_eq!(part("hand").overrides.len(), 1);
+        assert_eq!(part("leg").skin_group, None);
     }
 }
