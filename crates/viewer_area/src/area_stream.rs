@@ -6387,7 +6387,43 @@ pub fn sync_materials() -> bool {
 /// `ResMut<Assets<Image>>`, or `ResMut<Game>`.
 pub struct DecodedPropWithTail {
     pub made: viewer::materials::DecodedPropMaterial,
-    pub tails: Vec<(String, usize, Image)>,
+    pub tail: Option<crate::uploads::StreamedTail>,
+}
+
+/// Puts a low-mip tail in place of the material's diffuse and answers with
+/// what is needed to load the full one later.
+///
+/// Only a diffuse sent to the GPU as the file stores it can be loaded again
+/// from that file. A diffuse built from several maps, such as a cut-out whose
+/// opacity comes from the rotation map, stays at full size.
+fn take_streamed_tail(
+    made: &mut viewer::materials::DecodedPropMaterial,
+) -> Option<crate::uploads::StreamedTail> {
+    for resolved in made.library.resolved_materials() {
+        let (Some(path), Some(gpu)) = (&resolved.diffuse_path, &resolved.diffuse_gpu) else {
+            continue;
+        };
+        let gpu_key = viewer::materials::gpu_tex_key(gpu);
+        for ((key, linear), img) in &mut made.gpu_images {
+            if *key == gpu_key
+                && let Some(tail) =
+                    crate::uploads::slice_in_memory_mip_tail(img, fmt_swtor::dds::BASE_MIP_MAX_SIDE)
+            {
+                let size = img.texture_descriptor.size;
+                let full_bytes = crate::uploads::image_bytes(img);
+                *img = tail.clone();
+                return Some(crate::uploads::StreamedTail {
+                    path: path.clone(),
+                    linear: *linear,
+                    full_max_side: Some(viewer::materials::PROP_MAX_SIDE),
+                    full_bytes,
+                    full_side: size.width.min(size.height),
+                    image: tail,
+                });
+            }
+        }
+    }
+    None
 }
 
 fn spawn_prop_material_decode(
@@ -6396,44 +6432,8 @@ fn spawn_prop_material_decode(
 ) -> bevy::tasks::Task<DecodedPropWithTail> {
     bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
         let mut made = viewer::materials::decode_named_maps_with_images(&install, &wanted);
-        let mut tails = Vec::new();
-        for resolved in made.library.resolved_materials() {
-            let Some(diff_path) = resolved.diffuse_path.as_ref() else {
-                continue;
-            };
-            if let Some(gpu) = resolved.diffuse_gpu.as_ref() {
-                let gpu_key = viewer::materials::gpu_tex_key(gpu);
-                for ((key, _linear), img) in &mut made.gpu_images {
-                    if *key == gpu_key
-                        && let Some(tail) = crate::uploads::slice_in_memory_mip_tail(
-                            img,
-                            fmt_swtor::dds::BASE_MIP_MAX_SIDE,
-                        )
-                    {
-                        let full_bytes = crate::uploads::image_bytes(img);
-                        *img = tail.clone();
-                        tails.push((diff_path.clone(), full_bytes, tail));
-                        break;
-                    }
-                }
-            } else if let Some(diff) = resolved.diffuse.as_ref() {
-                let diff_key = viewer::materials::decoded_map_key(diff);
-                for ((key, _linear), img) in &mut made.images {
-                    if *key == diff_key
-                        && let Some(tail) = crate::uploads::slice_in_memory_mip_tail(
-                            img,
-                            fmt_swtor::dds::BASE_MIP_MAX_SIDE,
-                        )
-                    {
-                        let full_bytes = crate::uploads::image_bytes(img);
-                        *img = tail.clone();
-                        tails.push((diff_path.clone(), full_bytes, tail));
-                        break;
-                    }
-                }
-            }
-        }
-        DecodedPropWithTail { made, tails }
+        let tail = take_streamed_tail(&mut made);
+        DecodedPropWithTail { made, tail }
     })
 }
 
@@ -6862,6 +6862,8 @@ pub struct PropOcclusionCache {
     pub room_lookup: std::collections::HashMap<String, u32>,
     pub room_visible_mask: Vec<bool>,
     pub vis_states: Vec<PropVisState>,
+    /// Pixels each prop covered in the last full pass, 0 out of the frame.
+    pub screen_pixels: Vec<f32>,
     pub support_graph: swtor_world::occlusion::SupportGraph,
     pub support_scratch: swtor_world::occlusion::SupportScratch,
     pub select_scratch: swtor_world::occlusion::SelectScratch,
@@ -6942,6 +6944,15 @@ fn apply_prop_shadow_distance_transition(
     }
 }
 
+/// How many pixels the longest edge of `bounds` covers when it is seen from
+/// `eye` at the distance of the box's centre. `pixels_per_slope` is half the
+/// view's height in pixels over the tangent of half its field of view.
+fn size_on_screen(bounds: &Box3, eye: [f32; 3], pixels_per_slope: f32) -> f32 {
+    let (min, max) = (Vec3::from(bounds.min), Vec3::from(bounds.max));
+    let distance = ((min + max) * 0.5).distance(Vec3::from(eye)).max(1e-5);
+    (max - min).max_element().max(0.0) * pixels_per_slope / distance
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn occlude(
     mut commands: Commands,
@@ -6951,7 +6962,7 @@ pub fn occlude(
     area_lighting: Option<Res<viewer_lighting::AreaLighting>>,
     transition: Option<Res<viewer_lighting::RoomTransition>>,
     room_pvs: Option<Res<RoomPvs>>,
-    camera: Query<(&Transform, &Projection), With<MainCamera>>,
+    camera: Query<(&Transform, &Projection, Option<&Camera>), With<MainCamera>>,
     dir_lights: Query<
         (
             Entity,
@@ -6986,10 +6997,14 @@ pub fn occlude(
     let _slow = SlowSystem::new("occlude");
     let started = std::time::Instant::now();
     let cache: &mut PropOcclusionCache = &mut cache;
-    if removed_props.read().next().is_some() {
+    for gone in removed_props.read() {
         cache.pending_rebuild = true;
+        if let Some(ms) = mip_stream.as_deref_mut() {
+            ms.unlink_entity(gone);
+        }
     }
-    let (Ok((transform, projection)), Some(area)) = (camera.single(), area.as_mut()) else {
+    let (Ok((transform, projection, view_camera)), Some(area)) = (camera.single(), area.as_mut())
+    else {
         return;
     };
     // Ensure shadow-casting directional lights see SHADOW_ONLY_RENDER_LAYER so
@@ -7088,7 +7103,9 @@ pub fn occlude(
         || pending
             .as_deref()
             .is_some_and(|p| !p.mat_decode_tasks.is_empty());
+    let needs_measure = mip_stream.as_deref().is_some_and(|ms| ms.needs_measure);
     if camera_unchanged
+        && !needs_measure
         && !cache.had_pending_reveals
         && !has_decode_tasks
         && !cache.has_pending_shadow_transitions
@@ -7133,6 +7150,11 @@ pub fn occlude(
         aspect: perspective.aspect_ratio,
     };
 
+    let view_height = view_camera
+        .and_then(Camera::physical_viewport_size)
+        .map_or(1080.0, |size| size.y as f32);
+    let pixels_per_slope = 0.5 * view_height / (perspective.fov * 0.5).tan();
+
     cache.to_reveal.clear();
     let (mut hidden, mut in_view, mut away) = (0, 0, 0);
     let occluder_count;
@@ -7160,6 +7182,17 @@ pub fn occlude(
                             &mut shadow_transitions_left,
                         );
                     }
+                }
+            }
+        }
+        // Props that got their materials since the last pass are measured now,
+        // so their textures promote while the camera stands still.
+        if needs_measure && let Some(ms) = mip_stream.as_deref_mut() {
+            ms.begin_measure();
+            for idx in 0..cache.entities.len() {
+                let pixels = cache.screen_pixels[idx];
+                if pixels > 0.0 {
+                    ms.measure_entity(cache.entities[idx], pixels);
                 }
             }
         }
@@ -7404,8 +7437,10 @@ pub fn occlude(
 
         cache.has_pending_shadow_transitions = false;
         if let Some(ms) = mip_stream.as_deref_mut() {
-            ms.reset_distances();
+            ms.begin_measure();
         }
+        cache.screen_pixels.clear();
+        cache.screen_pixels.resize(cache.entities.len(), 0.0);
         let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
         let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
         let mut shadow_transitions_left = MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME;
@@ -7447,15 +7482,10 @@ pub fn occlude(
                     away += 1;
                 } else {
                     in_view += 1;
-                    if let Some(ms) = mip_stream.as_deref_mut()
-                        && let Some(img_ids) = ms.entity_images.get(&entity)
-                    {
-                        for &img_id in img_ids {
-                            if let Some(entry) = ms.entries.get_mut(&img_id) {
-                                entry.min_dist_sq = entry.min_dist_sq.min(prop_dist_sq);
-                                entry.last_used_frame = ms.frame;
-                            }
-                        }
+                    let pixels = size_on_screen(&cache.bounds[idx], eye, pixels_per_slope);
+                    cache.screen_pixels[idx] = pixels;
+                    if let Some(ms) = mip_stream.as_deref_mut() {
+                        ms.measure_entity(entity, pixels);
                     }
                     if cache.has_reveal[idx] {
                         cache.to_reveal.push((entity, idx, prop_dist_sq));
@@ -7657,7 +7687,10 @@ where
     Some(([Some(h0), h1, h2], union_aabb))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Hands the diffuse of a prop's material to the mip stream when a worker cut
+/// it to a tail, and counts the material's other maps, which stay at full size.
+/// Every tail must be registered here, because nothing else can bring its full
+/// image back.
 fn register_prop_mip_stream(
     entity: Entity,
     mat_name: &str,
@@ -7666,49 +7699,24 @@ fn register_prop_mip_stream(
     images: &Assets<Image>,
     mip_stream: Option<&mut crate::uploads::MipStreamState>,
     vram_tracker: Option<&mut crate::uploads::TextureVramTracker>,
-    allow_new_registration: bool,
-) -> bool {
+) {
     let (Some(ms), Some(tracker)) = (mip_stream, vram_tracker) else {
-        return false;
+        return;
     };
     let Some(mat) = materials.get(mat_handle) else {
-        return false;
+        return;
     };
-    let mut registered_any = false;
     if let Some(base_tex) = mat.base_color_texture.as_ref() {
-        ms.link_entity_image(entity, base_tex.id());
-        if allow_new_registration && !ms.entries.contains_key(&base_tex.id()) {
-            if let Some(dds_path) = ms.mat_diffuse_paths.get(mat_name).cloned() {
-                if let Some((_full_bytes, tail_image)) = ms.pre_sliced_tails.remove(&dds_path) {
-                    // Low-mip tail was uploaded on first sight; register at
-                    // `promoted: false` so `MipStreamState::step` promotes by distance.
-                    ms.register(
-                        base_tex.id(),
-                        dds_path,
-                        false,
-                        Some(fmt_swtor::dds::MAX_SIDE),
-                        tail_image,
-                        tracker,
-                    );
-                    registered_any = true;
-                } else if let Some(img) = images.get(base_tex) {
-                    ms.register_resident_full(
-                        base_tex.id(),
-                        dds_path,
-                        false,
-                        Some(fmt_swtor::dds::MAX_SIDE),
-                        img,
-                        tracker,
-                    );
-                    registered_any = true;
-                }
-            } else if let Some(img) = images.get(base_tex) {
-                ms.register_in_memory(base_tex.id(), img.clone(), true, tracker);
-                registered_any = true;
-            }
+        let id = base_tex.id();
+        if let Some(tail) = ms.tails.remove(mat_name) {
+            ms.register(id, tail, images.get(base_tex), tracker);
         }
+        // Linked even while the image is not registered, because another
+        // material that shares it may register it later.
+        ms.link_entity_image(entity, id);
     }
-    for extra_tex in [
+    for tex in [
+        mat.base_color_texture.as_ref(),
         mat.normal_map_texture.as_ref(),
         mat.metallic_roughness_texture.as_ref(),
         mat.emissive_texture.as_ref(),
@@ -7716,16 +7724,10 @@ fn register_prop_mip_stream(
     .into_iter()
     .flatten()
     {
-        ms.link_entity_image(entity, extra_tex.id());
-        if allow_new_registration
-            && !ms.entries.contains_key(&extra_tex.id())
-            && let Some(img) = images.get(extra_tex)
-        {
-            ms.register_in_memory(extra_tex.id(), img.clone(), true, tracker);
-            registered_any = true;
+        if let Some(img) = images.get(tex) {
+            ms.count_fixed(tex.id(), img, tracker);
         }
     }
-    registered_any
 }
 
 /// Applies queued prop materials, finishes background material/image decode
@@ -7745,9 +7747,7 @@ pub fn drain_pending_prop_materials(
 ) {
     let _slow = SlowSystem::new("drain_pending_prop_materials");
     const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(450);
-    const MAX_MIP_REGISTRATIONS_PER_FRAME: usize = 2;
     let mut decoding = std::time::Duration::ZERO;
-    let mut mip_registrations = 0usize;
     let mut decoded_maps = 0usize;
     let mut decoded = false;
 
@@ -7769,6 +7769,11 @@ pub fn drain_pending_prop_materials(
             if decoding >= FRAME_DECODE_BUDGET {
                 break;
             }
+            // Its chunk was unloaded while it waited.
+            if commands.get_entity(*entity).is_err() {
+                applied_chunks = idx + 1;
+                continue;
+            }
             let step_started = std::time::Instant::now();
             if let Some(mat) = {
                 let Some(materials) = rebind.world.standard.as_deref_mut() else {
@@ -7776,10 +7781,8 @@ pub fn drain_pending_prop_materials(
                 };
                 library.named(install, name, materials, &mut images)
             } {
-                let allow_reg = mip_registrations < MAX_MIP_REGISTRATIONS_PER_FRAME
-                    && decoding + step_started.elapsed() < FRAME_DECODE_BUDGET;
-                if let Some(materials) = rebind.world.standard.as_deref()
-                    && register_prop_mip_stream(
+                if let Some(materials) = rebind.world.standard.as_deref() {
+                    register_prop_mip_stream(
                         *entity,
                         name,
                         &mat,
@@ -7787,10 +7790,7 @@ pub fn drain_pending_prop_materials(
                         &images,
                         mip_stream.as_deref_mut(),
                         vram_tracker.as_deref_mut(),
-                        allow_reg,
-                    )
-                {
-                    mip_registrations += 1;
+                    );
                 }
                 commands.entity(*entity).try_insert(MeshMaterial3d(mat));
             }
@@ -7806,14 +7806,6 @@ pub fn drain_pending_prop_materials(
         for (name, task) in decoding_tasks.iter_mut() {
             let step_started = std::time::Instant::now();
             if let Some(made) = bevy::tasks::block_on(bevy::tasks::poll_once(task)) {
-                if let Some(ms) = mip_stream.as_deref_mut() {
-                    for resolved in made.library.resolved_materials() {
-                        if let Some(diff_path) = resolved.diffuse_path.as_ref() {
-                            ms.mat_diffuse_paths.insert(name.clone(), diff_path.clone());
-                            break;
-                        }
-                    }
-                }
                 let before = library.textures_read();
                 library.absorb_gpu_images(made.gpu_images);
                 library.absorb_with_images(vec![made.library], made.images);
@@ -7840,20 +7832,13 @@ pub fn drain_pending_prop_materials(
                 break;
             }
             let step_started = std::time::Instant::now();
-            if let Some(DecodedPropWithTail { made, tails }) =
+            if let Some(DecodedPropWithTail { made, tail }) =
                 bevy::tasks::block_on(bevy::tasks::poll_once(task))
             {
-                if let Some(ms) = mip_stream.as_deref_mut() {
-                    for resolved in made.library.resolved_materials() {
-                        if let Some(diff_path) = resolved.diffuse_path.as_ref() {
-                            ms.mat_diffuse_paths.insert(name.clone(), diff_path.clone());
-                            break;
-                        }
-                    }
-                    for (diff_path, full_bytes, tail_img) in tails {
-                        ms.pre_sliced_tails
-                            .insert(diff_path, (full_bytes, tail_img));
-                    }
+                if let Some(tail) = tail
+                    && let Some(ms) = mip_stream.as_deref_mut()
+                {
+                    ms.add_tail(name, tail);
                 }
                 let before = library.textures_read();
                 library.absorb_gpu_images(made.gpu_images);
@@ -7877,6 +7862,11 @@ pub fn drain_pending_prop_materials(
             if decoding >= FRAME_DECODE_BUDGET {
                 break;
             }
+            // Its chunk was unloaded while it waited.
+            if commands.get_entity(*entity).is_err() {
+                applied = idx + 1;
+                continue;
+            }
             let before = library.textures_read();
             let look = std::time::Instant::now();
             if let Some(material) = {
@@ -7885,10 +7875,8 @@ pub fn drain_pending_prop_materials(
                 };
                 library.named(install, name, materials, &mut images)
             } {
-                let allow_reg = mip_registrations < MAX_MIP_REGISTRATIONS_PER_FRAME
-                    && decoding + look.elapsed() < FRAME_DECODE_BUDGET;
-                if let Some(materials) = rebind.world.standard.as_deref()
-                    && register_prop_mip_stream(
+                if let Some(materials) = rebind.world.standard.as_deref() {
+                    register_prop_mip_stream(
                         *entity,
                         name,
                         &material,
@@ -7896,10 +7884,7 @@ pub fn drain_pending_prop_materials(
                         &images,
                         mip_stream.as_deref_mut(),
                         vram_tracker.as_deref_mut(),
-                        allow_reg,
-                    )
-                {
-                    mip_registrations += 1;
+                    );
                 }
                 commands
                     .entity(*entity)
@@ -12320,22 +12305,34 @@ mod m4_tests {
 
         let mut tracker = crate::uploads::TextureVramTracker::with_budget_bytes(3500);
         let mut ms = crate::uploads::MipStreamState::default();
-        ms.register_resident_with_tail(
+        let mut live = make_gpu_only_img(200);
+        live.texture_descriptor.size.width = 8;
+        ms.register(
             img_near.id(),
-            "near_d.dds".into(),
-            false,
-            Some(512),
-            4 * 200 * 4,
-            make_gpu_only_img(16),
+            crate::uploads::StreamedTail {
+                path: "near_d.dds".into(),
+                linear: false,
+                full_max_side: Some(512),
+                full_bytes: 4 * 200 * 4,
+                full_side: 200,
+                image: make_gpu_only_img(16),
+            },
+            Some(&live),
             &mut tracker,
         );
-        ms.register_resident_with_tail(
+        let mut live = make_gpu_only_img(200);
+        live.texture_descriptor.size.width = 8;
+        ms.register(
             img_far.id(),
-            "far_d.dds".into(),
-            false,
-            Some(512),
-            4 * 200 * 4,
-            make_gpu_only_img(16),
+            crate::uploads::StreamedTail {
+                path: "far_d.dds".into(),
+                linear: false,
+                full_max_side: Some(512),
+                full_bytes: 4 * 200 * 4,
+                full_side: 200,
+                image: make_gpu_only_img(16),
+            },
+            Some(&live),
             &mut tracker,
         );
 
@@ -12387,7 +12384,7 @@ mod m4_tests {
         assert!(ms_after.entries[&img_near.id()].promoted);
         assert!(
             !ms_after.entries[&img_far.id()].promoted,
-            "far prop (> 75 m) must be demoted via live occlude + drain_pending_prop_materials"
+            "the far prop must be demoted via live occlude + drain_pending_prop_materials"
         );
         assert_eq!(
             app.world()
@@ -12410,6 +12407,26 @@ mod m4_tests {
             )),
             "mat_far must receive AssetEvent::Modified after demotion"
         );
+
+        // A prop that gets its material while the camera stands still is
+        // measured on the next frame.
+        {
+            let mut ms = app
+                .world_mut()
+                .resource_mut::<crate::uploads::MipStreamState>();
+            ms.begin_measure();
+            ms.entity_images.remove(&prop_near);
+            ms.link_entity_image(prop_near, img_near.id());
+        }
+        app.update();
+        let ms = app.world().resource::<crate::uploads::MipStreamState>();
+        assert!(ms.entries[&img_near.id()].texels_per_pixel.is_finite());
+
+        // A despawned prop leaves no link behind.
+        app.world_mut().despawn(prop_far);
+        app.update();
+        let ms = app.world().resource::<crate::uploads::MipStreamState>();
+        assert!(!ms.entity_images.contains_key(&prop_far));
 
         let _ = std::fs::remove_dir_all(tmp);
     }
