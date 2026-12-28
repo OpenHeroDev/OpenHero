@@ -111,17 +111,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    if total <= 0.001 {
-        return;
-    }
-
-    albedo = albedo / total;
-
     let clip_sz = i32(bake.ring_info.z + 0.5);
     let ring = i32(bake.ring_info.x + 0.5);
     let tx = ((world_tx % clip_sz) + clip_sz) % clip_sz;
     let ty = ((world_tz % clip_sz) + clip_sz) % clip_sz;
     let coord = vec2<i32>(tx, ty);
+
+    // The clipmap wraps around, so this texel can still hold the ground of an
+    // older camera position. A texel without any layer is cleared, and its zero
+    // alpha sends the terrain shader back to the full splat blend.
+    if total <= 0.001 {
+        textureStore(clip_diffuse, coord, ring, vec4<f32>(0.0));
+        textureStore(clip_normal, coord, ring, vec4<f32>(0.5, 0.5, 0.0, 0.0));
+        textureStore(clip_gloss, coord, ring, vec4<f32>(0.0));
+        return;
+    }
+
+    albedo = albedo / total;
 
     textureStore(clip_diffuse, coord, ring, vec4<f32>(albedo, 1.0));
 

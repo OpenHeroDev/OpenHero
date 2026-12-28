@@ -351,6 +351,8 @@ impl TileWorldBounds {
 #[derive(Clone)]
 struct BakeDispatch {
     id: u64,
+    /// The terrain tile this bake reads from.
+    tile: Entity,
     generation: u64,
     ring: usize,
     texel_m: f32,
@@ -548,6 +550,15 @@ impl TerrainClipMap {
         }
     }
 
+    /// Drops the bakes of tiles that have despawned. A late bake would paint
+    /// the old tile over the ground that replaced it. A bake already sent to
+    /// the render world is dropped too, so it is not queued again.
+    fn drop_dead_tile_bakes(&mut self, live_entities: &HashSet<Entity>) {
+        self.pending_dispatches
+            .retain(|d| live_entities.contains(&d.tile));
+        self.in_flight.retain(|d| live_entities.contains(&d.tile));
+    }
+
     /// Applies completed and requeued bake reports from the render world.
     fn process_feedback(&mut self) {
         let (completed, requeue) = {
@@ -562,9 +573,12 @@ impl TerrainClipMap {
 
         let half = CLIPMAP_SIZE as i32 / 2;
         for c in completed {
-            if let Some(pos) = self.in_flight.iter().position(|d| d.id == c.id) {
-                self.in_flight.remove(pos);
-            }
+            let Some(pos) = self.in_flight.iter().position(|d| d.id == c.id) else {
+                // The tile despawned after the bake was sent, so the texels
+                // belong to ground that is gone.
+                continue;
+            };
+            self.in_flight.remove(pos);
             if c.generation != self.generation || c.ring >= CLIPMAP_RINGS {
                 continue;
             }
@@ -707,12 +721,13 @@ fn update_terrain_clipmap(
         live_entities.insert(tile_entity);
         let bounds = aabb_xz_bounds(aabb, gt);
         if !clipmap.known_tile_entities.contains(&tile_entity) {
-            new_tile_list.push((bounds, mat));
+            new_tile_list.push((tile_entity, bounds, mat));
         }
-        tile_list.push((bounds, mat));
+        tile_list.push((tile_entity, bounds, mat));
     }
 
     clipmap.check_reset(cam_xz, &live_entities);
+    clipmap.drop_dead_tile_bakes(&live_entities);
     clipmap.prev_cam_xz = Some(cam_xz);
     clipmap.known_tile_entities = live_entities;
 
@@ -747,7 +762,7 @@ fn update_terrain_clipmap(
         clipmap.ring_centers[ring] = Some(new_center);
 
         for rect in rects {
-            for &(bounds, mat) in &tile_list {
+            for &(tile, bounds, mat) in &tile_list {
                 if let Some(sub_rect) = bounds.intersect_rect(rect, texel_m) {
                     let ext = &mat.extension.0;
                     let mut staged = VecDeque::new();
@@ -755,6 +770,7 @@ fn update_terrain_clipmap(
                         &mut staged,
                         BakeDispatch {
                             id: 0,
+                            tile,
                             generation,
                             ring,
                             texel_m,
@@ -779,7 +795,7 @@ fn update_terrain_clipmap(
         // Only bake newly streamed tiles across already-initialized rings instead
         // of invalidating all 4 full ClipMap rings for existing tiles.
         if prev_center.is_some() && !new_tile_list.is_empty() {
-            for &(bounds, mat) in &new_tile_list {
+            for &(tile, bounds, mat) in &new_tile_list {
                 if let Some(sub_rect) = bounds.intersect_rect(ring_bounds, texel_m) {
                     subtract_valid_rect(&mut clipmap.valid_rects[ring], sub_rect);
                     let ext = &mat.extension.0;
@@ -788,6 +804,7 @@ fn update_terrain_clipmap(
                         &mut staged,
                         BakeDispatch {
                             id: 0,
+                            tile,
                             generation,
                             ring,
                             texel_m,
@@ -1250,6 +1267,7 @@ mod tests {
 
         let dummy = |ring: usize, w: i32, h: i32| BakeDispatch {
             id: 1,
+            tile: Entity::PLACEHOLDER,
             generation: 0,
             ring,
             texel_m: 1.0,
@@ -1340,6 +1358,7 @@ mod tests {
     fn test_dispatch(id: u64, generation: u64, ring: usize, rect: DirtyRect) -> BakeDispatch {
         BakeDispatch {
             id,
+            tile: Entity::PLACEHOLDER,
             generation,
             ring,
             texel_m: RING_EXTENTS_M[ring] / CLIPMAP_SIZE as f32,
@@ -1563,5 +1582,67 @@ mod tests {
                 h: 256,
             }
         );
+    }
+
+    #[test]
+    fn a_despawned_tile_loses_its_queued_and_requeued_bakes() {
+        let mut world = World::new();
+        let dead = world.spawn_empty().id();
+        let alive = world.spawn_empty().id();
+        let mut cm = test_clipmap();
+        cm.ring_centers[0] = Some(IVec2::ZERO);
+        let rect = DirtyRect {
+            x: 0,
+            y: 0,
+            w: 256,
+            h: 256,
+        };
+        let bake = |cm: &mut TerrainClipMap, tile: Entity| {
+            let id = cm.next_id();
+            BakeDispatch {
+                tile,
+                ..test_dispatch(id, cm.generation, 0, rect)
+            }
+        };
+        let queued_dead = bake(&mut cm, dead);
+        let queued_alive = bake(&mut cm, alive);
+        let sent_dead = bake(&mut cm, dead);
+        let requeued_dead = bake(&mut cm, dead);
+        let (alive_id, sent_id, requeued_id) = (queued_alive.id, sent_dead.id, requeued_dead.id);
+        cm.pending_dispatches.extend([queued_dead, queued_alive]);
+        cm.in_flight.extend([sent_dead, requeued_dead]);
+
+        // One bake comes back before the tile's removal is noticed.
+        cm.feedback.lock().unwrap().requeue.push(requeued_id);
+        cm.process_feedback();
+        assert_eq!(cm.pending_dispatches.len(), 3);
+        cm.drop_dead_tile_bakes(&HashSet::from([alive]));
+        let left: Vec<u64> = cm.pending_dispatches.iter().map(|d| d.id).collect();
+        assert_eq!(left, vec![alive_id]);
+
+        // The other comes back a frame later and must not be queued again.
+        cm.feedback.lock().unwrap().requeue.push(sent_id);
+        cm.feedback.lock().unwrap().completed.push(CompletedBake {
+            id: sent_id,
+            generation: cm.generation,
+            ring: 0,
+            rect,
+        });
+        cm.process_feedback();
+        assert_eq!(cm.pending_dispatches.len(), 1);
+        assert!(cm.valid_rects[0].is_empty());
+    }
+
+    #[test]
+    fn a_texel_without_layers_is_cleared_in_every_clipmap_texture() {
+        let src = include_str!("terrain_clipmap_bake.wgsl");
+        let empty = src
+            .split_once("if total <= 0.001 {")
+            .and_then(|(_, rest)| rest.split_once("return;"))
+            .map(|(body, _)| body)
+            .expect("the bake has a branch for texels without layers");
+        assert!(empty.contains("textureStore(clip_diffuse, coord, ring, vec4<f32>(0.0));"));
+        assert!(empty.contains("textureStore(clip_normal, coord, ring,"));
+        assert!(empty.contains("textureStore(clip_gloss, coord, ring,"));
     }
 }
