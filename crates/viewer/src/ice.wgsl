@@ -3,7 +3,8 @@
 // Evaluates SWTOR's exact tangent-space subsurface parallax refraction
 // (`(-V_ts.xy / abs(V_ts.z + 2.0)) * 25.0 * saturate(V_ts.z * 2.0) * 0.00195312`)
 // sampled at mip LOD 3.0, combined with ramp lighting, Phong specular
-// (`gloss.a * 63 + 1`), stylized rim light, hemisphere sky reflection, and
+// (`gloss.a * 63 + 1`), stylized rim light, hemisphere sky reflection, an
+// environment reflection that turns slowly about the vertical axis, and
 // additive local lights.
 
 #import bevy_pbr::{
@@ -38,11 +39,16 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_lighting::{
-    apply_swtor_uber_lighting_with_lamps,
+    apply_swtor_uber_lighting_with_lamps_and_fog,
     swtor_extract_gloss,
-    swtor_is_fully_fogged,
     swtor_linear_to_srgb,
+    swtor_prepare_fog,
+    swtor_set_reflection,
+    swtor_set_sun_mask,
+    swtor_world_reflection,
+    swtor_world_sun_mask,
 }
+#import viewer::swtor_tex::{tex_level, tex_sample}
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_GRANNY,
     swtor_eval_uber_local_light_one,
@@ -50,6 +56,7 @@
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_surface_room,
     swtor_set_local_specular_aa,
 }
 #endif
@@ -57,8 +64,10 @@
 struct IceMaterialUniform {
     parallax_depth: f32,
     mip_lod: f32,
-    _pad0: f32,
-    _pad1: f32,
+    has_gloss: f32,
+    has_mask: f32,
+    // The environment reflection's intensity, blur, contrast and gloss tint.
+    reflection: vec4<f32>,
 }
 
 #ifdef BINDLESS
@@ -69,10 +78,16 @@ struct IceIndices {
     local_lights: u32,
     gobo_atlas_texture: u32,
     falloff_ramp_texture: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_sampler: u32,
+    cloud_mask: u32,
+    gloss_map: u32,
+    detail_map: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+@group(#{MATERIAL_BIND_GROUP}) @binding(112)
 var<storage> ice_indices: array<IceIndices>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+@group(#{MATERIAL_BIND_GROUP}) @binding(113)
 var<storage> ice_materials: array<IceMaterialUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -88,6 +103,18 @@ var swtor_local_lights: texture_2d<f32>;
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var room_lighting: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var cloud_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
+var cloud_mask_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var gloss_map: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var detail_map: texture_2d<f32>;
 #endif
 #endif
 
@@ -127,6 +154,12 @@ fn fragment(
     let swtor_local_lights = ice_idx.local_lights;
     let swtor_gobo_atlas_texture = ice_idx.gobo_atlas_texture;
     let swtor_falloff_ramp_texture = ice_idx.falloff_ramp_texture;
+    let room_lighting = ice_idx.room_lighting;
+    let cloud_texture = ice_idx.cloud;
+    let cloud_sampler = ice_idx.cloud_sampler;
+    let cloud_mask_texture = ice_idx.cloud_mask;
+    let gloss_map = ice_idx.gloss_map;
+    let detail_map = ice_idx.detail_map;
 #endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = pbr_input.material.base_color;
@@ -134,6 +167,9 @@ fn fragment(
         return out;
     }
 
+    var gloss = swtor_extract_gloss(pbr_input);
+    // What the environment reflection is weighed by: the diffuse's alpha.
+    var refl_mask = pbr_input.material.base_color.a;
 #ifdef VERTEX_UVS
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         let is_ortho = view.clip_from_view[3].w == 1.0;
@@ -163,13 +199,25 @@ fn fragment(
         );
 #endif
         pbr_input.material.base_color = vec4<f32>(deep_ice.rgb, pbr_input.material.base_color.a);
+        refl_mask = deep_ice.a;
+#ifdef BINDLESS
+        let base_color_sampler = base_samp;
+#endif
+        if ice_ext.has_gloss > 0.5 {
+            let gloss_uv = (pbr_input.material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+            gloss = tex_sample(gloss_map, base_color_sampler, gloss_uv);
+        }
+#ifdef SWTOR_WORLD_ENVMAP
+        if ice_ext.has_mask > 0.5 {
+            refl_mask = tex_level(detail_map, base_color_sampler, parallax_uv, ice_ext.mip_lod).a;
+        }
+#endif
     }
 #endif
 
     // `Ice#firstPass` uses ramp + Phong + rim + sky reflection without the contrast gamma curve,
     // plus unified SWTOR local lights via the spatial light grid.
-    let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-    let gloss = swtor_extract_gloss(pbr_input);
+    var diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
     let view_z = dot(vec4<f32>(
         view_bindings::view.view_from_world[0].z,
         view_bindings::view.view_from_world[1].z,
@@ -181,7 +229,31 @@ fn fragment(
     let V_lit = normalize(pbr_input.V);
     swtor_set_local_specular_aa(N_lit);
     var lamps = vec3<f32>(0.0);
-    if !swtor_is_fully_fogged(pbr_input.world_position.xyz, ramp_texture) {
+    let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
+    if !fog.fully_fogged {
+#ifdef SWTOR_WORLD_ENVMAP
+        // The reflected direction turns about the vertical axis at a quarter
+        // of a radian a second.
+        let turn = fract(view_bindings::globals.time * 0.0397887 + 0.5) * 6.2831853 - 3.1415927;
+        let turn_cos = cos(turn);
+        let turn_sin = sin(turn);
+        let dir = reflect(-V_lit, N_lit);
+        let turned = vec3<f32>(
+            dir.x * turn_cos + dir.z * turn_sin,
+            dir.y,
+            dir.z * turn_cos - dir.x * turn_sin,
+        );
+        let reflected = swtor_world_reflection(
+            N_lit, V_lit, turned, gloss, refl_mask, ice_ext.reflection,
+        );
+        swtor_set_reflection(reflected.rgb);
+        diffuse_srgb = diffuse_srgb * reflected.w;
+#endif
+        swtor_set_sun_mask(swtor_world_sun_mask(
+            room_lighting, pbr_input.world_position.xyz,
+            cloud_texture, cloud_sampler, cloud_mask_texture,
+        ));
+        swtor_set_surface_room(ramp_texture);
         let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
         for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
             let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
@@ -199,13 +271,19 @@ fn fragment(
             );
         }
     }
-    out.color = apply_swtor_uber_lighting_with_lamps(
+    out.color = apply_swtor_uber_lighting_with_lamps_and_fog(
         pbr_input,
         ramp_texture,
         ramp_sampler,
         63.0,
         false,
         lamps,
+        fog,
+        N_lit,
+        V_lit,
+        diffuse_srgb,
+        gloss,
+        view_z,
     );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

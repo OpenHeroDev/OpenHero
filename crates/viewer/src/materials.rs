@@ -204,6 +204,21 @@ fn reflection_params(resolved: &swtor_world::materials::Resolved) -> Vec4 {
     }
 }
 
+/// The reflection numbers of a world material: intensity, blur, contrast and
+/// how much the gloss colour tints it, or `Vec4::ZERO` when the `.mat` turns
+/// reflections off. The game does not cap a world material's intensity at 1.
+fn world_reflection(resolved: &swtor_world::materials::Resolved) -> Vec4 {
+    if !resolved.uses_reflection {
+        return Vec4::ZERO;
+    }
+    Vec4::new(
+        resolved.reflection_intensity.max(0.0),
+        resolved.reflection_blur.clamp(0.0, 1.0),
+        resolved.reflection_contrast.clamp(0.0, 1.0),
+        resolved.reflection_spec.clamp(0.0, 1.0),
+    )
+}
+
 /// Disables backface culling whenever a material is double-sided or uses
 /// alpha/additive transparency (`Blend` or `Add`) so hair, cloth, and FX
 /// planes are not culled by Bevy's default `Some(Face::Back)`.
@@ -1607,16 +1622,20 @@ impl Library {
             } else if let Some(fade) = resolved.opacity_fade {
                 self.opacity_fades.insert(handle.id(), fade);
             }
-            // World shaders (`Uber`, glass, ice and the rest) do not read the
-            // raw `_s` gloss map, so static world props do not retain their
-            // uncompressed RGBA8 gloss buffers in `WORLD_GLOSS`. Force Ghost
-            // and Stealth still mask held weapons and equippable items by gloss
-            // alpha, so only weapon/equippable paths are registered.
-            if !resolved.shader.is_character()
-                && is_equippable_gloss_path(path)
-                && let Some(g) = resolved.gloss.as_ref()
-            {
-                crate::uber::register_gloss_source(handle.id(), g.clone());
+            // The world shaders sample the raw `_s` gloss map as the file
+            // stores it. Force Ghost and Stealth mask held weapons and
+            // equippable items by its alpha, so those paths are registered
+            // for them as well.
+            let surface = self.world_surface(&resolved, images);
+            if !resolved.shader.is_character() && is_equippable_gloss_path(path) {
+                if let Some(g) = resolved.gloss.as_ref() {
+                    crate::uber::register_gloss_source(handle.id(), g.clone());
+                } else if let Some(g) = surface.as_ref().and_then(|s| s.gloss.clone()) {
+                    crate::uber::register_gloss_image(handle.id(), g);
+                }
+            }
+            if let Some(surface) = surface {
+                crate::world_surface::register(handle.id(), surface);
             }
             if let Some(tile) = resolved.env_blend_tile {
                 crate::uber::register_env_blend(handle.id(), tile);
@@ -1656,6 +1675,90 @@ impl Library {
         }
         self.materials.insert(key, made.clone());
         made
+    }
+
+    /// A map a world shader samples as the file has it.
+    fn world_map(
+        &mut self,
+        map: &swtor_world::materials::WorldMap,
+        images: &mut Assets<Image>,
+        linear: bool,
+        sampler: Option<SamplerSpec>,
+    ) -> Handle<Image> {
+        match map {
+            swtor_world::materials::WorldMap::Gpu(map) => {
+                self.gpu_image(map, images, linear, sampler)
+            }
+            swtor_world::materials::WorldMap::Cpu(map) => self.image(map, images, linear, sampler),
+        }
+    }
+
+    /// What the world shaders read of `resolved` past its `StandardMaterial`,
+    /// or `None` for a material no world shader with such inputs draws.
+    fn world_surface(
+        &mut self,
+        resolved: &swtor_world::materials::Resolved,
+        images: &mut Assets<Image>,
+    ) -> Option<crate::world_surface::WorldSurface> {
+        use crate::world_surface::{SurfaceKind, SurfaceLayers, WorldSurface};
+        use swtor_world::materials::{DetailUse, ShaderKind};
+        let world = &resolved.world;
+        let kind = match resolved.shader {
+            ShaderKind::Waterfall => SurfaceKind::Waterfall,
+            ShaderKind::UberScrolling => SurfaceKind::Scrolling,
+            ShaderKind::Rock => SurfaceKind::Rock,
+            _ if world.reads_gloss => SurfaceKind::Plain,
+            // These have their gloss map already, and take only the
+            // reflection from here.
+            ShaderKind::UberHueable | ShaderKind::Creature if resolved.uses_reflection => {
+                SurfaceKind::Plain
+            }
+            _ => return None,
+        };
+        let sampler = resolved.sampler;
+        let gloss = if !world.reads_gloss {
+            None
+        } else if let Some(map) = resolved.gloss_gpu.as_ref() {
+            Some(self.gpu_image(map, images, true, sampler))
+        } else {
+            resolved
+                .gloss
+                .as_ref()
+                .map(|map| self.image(map, images, true, sampler))
+        };
+        let detail = world.detail.as_ref().map(|map| {
+            let linear = world.detail_use == DetailUse::Crevice;
+            self.world_map(map, images, linear, sampler)
+        });
+        let layers = world.layers.as_ref().map(|layers| SurfaceLayers {
+            diffuse2: layers
+                .diffuse2
+                .as_ref()
+                .map(|map| self.world_map(map, images, false, sampler)),
+            normal2: layers
+                .normal2
+                .as_ref()
+                .map(|map| self.world_map(map, images, true, sampler)),
+            gloss2: layers
+                .gloss2
+                .as_ref()
+                .map(|map| self.world_map(map, images, true, sampler)),
+            mask2: layers
+                .mask2
+                .as_ref()
+                .map(|map| self.world_map(map, images, true, sampler)),
+            numbers: layers.numbers.map(Vec4::from_array),
+        });
+        Some(WorldSurface {
+            kind,
+            gloss,
+            detail,
+            detail_use: world.detail_use,
+            reflection: world_reflection(resolved),
+            glass_params: Vec4::from_array(world.glass_params),
+            alpha_max: world.alpha_max,
+            layers,
+        })
     }
 
     /// Uploads a GPU-compressed (`BC1`/`BC3`/`BC5`) mip chain once per texture,
@@ -1901,6 +2004,7 @@ pub enum MaterialAssetRef {
     Vegetation(AssetId<crate::vegetation::VegetationMaterial>),
     Glass(AssetId<crate::glass::GlassMaterial>),
     Ice(AssetId<crate::ice::IceMaterial>),
+    Waterfall(AssetId<crate::waterfall::WaterfallMaterial>),
     Skydome(AssetId<crate::skydome::SkydomeMaterial>),
     OpacityFade(AssetId<crate::opacity_fade::OpacityFadeMaterial>),
     Water(AssetId<crate::water::WaterMaterial>),
@@ -1946,6 +2050,7 @@ pub struct RebindWorldMaterials<'w> {
     pub vegetation: Option<ResMut<'w, Assets<crate::vegetation::VegetationMaterial>>>,
     pub glass: Option<ResMut<'w, Assets<crate::glass::GlassMaterial>>>,
     pub ice: Option<ResMut<'w, Assets<crate::ice::IceMaterial>>>,
+    pub waterfall: Option<ResMut<'w, Assets<crate::waterfall::WaterfallMaterial>>>,
     pub skydome: Option<ResMut<'w, Assets<crate::skydome::SkydomeMaterial>>>,
     pub opacity_fade: Option<ResMut<'w, Assets<crate::opacity_fade::OpacityFadeMaterial>>>,
     pub water: Option<ResMut<'w, Assets<crate::water::WaterMaterial>>>,
@@ -2003,6 +2108,34 @@ impl<'w> RebindMaterials<'w> {
                 out.entry(mat.extension.0.env_normal.id())
                     .or_default()
                     .push(r);
+                for tex in mat.extension.0.surface_maps() {
+                    out.entry(tex.id()).or_default().push(r);
+                }
+            }
+        }
+        if let Some(assets) = self.world.glass.as_deref() {
+            for (id, mat) in assets.iter() {
+                out.entry(mat.extension.0.gloss_map.id())
+                    .or_default()
+                    .push(MaterialAssetRef::Glass(id));
+            }
+        }
+        if let Some(assets) = self.world.ice.as_deref() {
+            for (id, mat) in assets.iter() {
+                for tex in [&mat.extension.0.gloss_map, &mat.extension.0.detail_map] {
+                    out.entry(tex.id())
+                        .or_default()
+                        .push(MaterialAssetRef::Ice(id));
+                }
+            }
+        }
+        if let Some(assets) = self.world.waterfall.as_deref() {
+            for (id, mat) in assets.iter() {
+                for tex in [&mat.extension.0.mask_map, &mat.extension.0.ripple_map] {
+                    out.entry(tex.id())
+                        .or_default()
+                        .push(MaterialAssetRef::Waterfall(id));
+                }
             }
         }
         macro_rules! scan_ext {
@@ -2018,6 +2151,7 @@ impl<'w> RebindMaterials<'w> {
         scan_ext!(self.world.vegetation, Vegetation);
         scan_ext!(self.world.glass, Glass);
         scan_ext!(self.world.ice, Ice);
+        scan_ext!(self.world.waterfall, Waterfall);
         scan_ext!(self.world.skydome, Skydome);
         scan_ext!(self.world.opacity_fade, OpacityFade);
         scan_ext!(self.world.water, Water);
@@ -2058,6 +2192,7 @@ impl<'w> RebindMaterials<'w> {
             MaterialAssetRef::Vegetation(id) => touch(self.world.vegetation.as_deref_mut(), id),
             MaterialAssetRef::Glass(id) => touch(self.world.glass.as_deref_mut(), id),
             MaterialAssetRef::Ice(id) => touch(self.world.ice.as_deref_mut(), id),
+            MaterialAssetRef::Waterfall(id) => touch(self.world.waterfall.as_deref_mut(), id),
             MaterialAssetRef::Skydome(id) => touch(self.world.skydome.as_deref_mut(), id),
             MaterialAssetRef::OpacityFade(id) => touch(self.world.opacity_fade.as_deref_mut(), id),
             MaterialAssetRef::Water(id) => touch(self.world.water.as_deref_mut(), id),

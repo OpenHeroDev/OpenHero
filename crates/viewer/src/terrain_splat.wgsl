@@ -23,12 +23,15 @@
     swtor_extract_gloss,
     swtor_is_fully_fogged,
     swtor_linear_to_srgb,
+    swtor_set_sun_mask,
+    swtor_world_sun_mask,
 }
 #import viewer::swtor_char_lighting::{
     swtor_light_cell,
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_surface_room,
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
 }
@@ -66,10 +69,10 @@ struct MaterialIndices {
     clip_params: u32,
     unused_118: u32,
     unused_119: u32,
-    unused_120: u32,
-    unused_121: u32,
-    unused_122: u32,
-    unused_123: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_sampler: u32,
+    cloud_mask: u32,
     unused_124: u32,
     swtor_local_lights: u32,
     swtor_gobo_atlas_texture: u32,
@@ -97,6 +100,10 @@ var<private> clip_normal_sampler: u32;
 var<private> clip_gloss: u32;
 var<private> clip_gloss_sampler: u32;
 var<private> clip_params: u32;
+var<private> room_lighting: u32;
+var<private> cloud_texture: u32;
+var<private> cloud_sampler: u32;
+var<private> cloud_mask_texture: u32;
 var<private> swtor_local_lights: u32;
 var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
@@ -123,6 +130,10 @@ fn bind_material(instance_index: u32) {
     clip_gloss = bound.clip_gloss;
     clip_gloss_sampler = bound.clip_gloss_sampler;
     clip_params = bound.clip_params;
+    room_lighting = bound.room_lighting;
+    cloud_texture = bound.cloud;
+    cloud_sampler = bound.cloud_sampler;
+    cloud_mask_texture = bound.cloud_mask;
     swtor_local_lights = bound.swtor_local_lights;
     swtor_gobo_atlas_texture = bound.swtor_gobo_atlas_texture;
     swtor_falloff_ramp_texture = bound.swtor_falloff_ramp_texture;
@@ -165,6 +176,14 @@ var clip_gloss_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(117)
 var clip_params: texture_2d<f32>;
 #ifndef PREPASS_PIPELINE
+@group(#{MATERIAL_BIND_GROUP}) @binding(120)
+var room_lighting: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(121)
+var cloud_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(122)
+var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(123)
+var cloud_mask_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(125)
 var swtor_local_lights: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(126)
@@ -369,6 +388,11 @@ fn fragment(
             let N = normalize(pbr_input.N);
             let WN = normalize(pbr_input.world_normal);
             let V = normalize(pbr_input.V);
+            swtor_set_sun_mask(swtor_world_sun_mask(
+                room_lighting, pbr_input.world_position.xyz,
+                cloud_texture, cloud_sampler, cloud_mask_texture,
+            ));
+            swtor_set_surface_room(ramp_texture);
             let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
             for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
                 let li = swtor_light_cell_index(swtor_local_lights, cell, ci);

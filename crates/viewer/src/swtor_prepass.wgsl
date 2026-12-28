@@ -20,6 +20,7 @@ struct DissolveUniform {
     dissolve_factor: f32,
     _pad0: f32,
     _pad1: f32,
+    reflection: vec4<f32>,
 }
 #endif
 #ifdef SWTOR_DISSOLVE_SKIN
@@ -119,6 +120,7 @@ struct DissolveUniform {
     dissolve_factor: f32,
     _pad0: f32,
     _pad1: f32,
+    reflection: vec4<f32>,
 }
 #endif
 

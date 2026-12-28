@@ -34,11 +34,15 @@ pub struct CreatureMaterialUniform {
     pub dissolve_factor: f32,
     pub _pad0: f32,
     pub _pad1: f32,
+    /// The environment reflection's intensity, blur, contrast and gloss tint.
+    pub reflection: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CreatureMaterialKey {
     pub dissolve_active: bool,
+    /// The material asks for environment reflections.
+    pub reflects: bool,
     /// The reduced shader tier ([`crate::uber::is_minspec_shader_tier`]).
     pub minspec: bool,
 }
@@ -47,6 +51,7 @@ impl From<&CreatureMaterialExt> for CreatureMaterialKey {
     fn from(ext: &CreatureMaterialExt) -> Self {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
+            reflects: ext.reflection.x > 0.0,
             minspec: crate::uber::is_minspec_shader_tier(),
         }
     }
@@ -60,6 +65,9 @@ pub struct CreatureMaterialExt {
     pub flush_tone: Vec4,
     pub flags: u32,
     pub dissolve_factor: f32,
+    /// The environment reflection's intensity, blur, contrast and gloss
+    /// tint. Zero draws none.
+    pub reflection: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -95,6 +103,7 @@ impl From<&CreatureMaterialExt> for CreatureMaterialUniform {
             dissolve_factor: ext.dissolve_factor,
             _pad0: 0.0,
             _pad1: 0.0,
+            reflection: ext.reflection,
         }
     }
 }
@@ -113,6 +122,9 @@ impl MaterialExtension for CreatureMaterialExt {
             if key.bind_group_data.dissolve_active {
                 fragment.shader_defs.push("PLAYER_DISSOLVE".into());
                 fragment.shader_defs.push("SWTOR_DISSOLVE_CREATURE".into());
+            }
+            if key.bind_group_data.reflects {
+                fragment.shader_defs.push("SWTOR_WORLD_ENVMAP".into());
             }
             if key.bind_group_data.minspec {
                 fragment.shader_defs.push("MINSPEC".into());
@@ -255,6 +267,8 @@ fn upgrade_creature_materials(
                     flush_tone: creature.flush_tone.extend(creature.flesh_brightness),
                     flags,
                     dissolve_factor: 0.0,
+                    reflection: crate::world_surface::surface(id)
+                        .map_or(Vec4::ZERO, |surface| surface.reflection),
                     ramp_texture: ramp_handle,
                     gloss_map: creature.gloss_map.clone(),
                     palette_mask: creature.palette_mask.clone(),

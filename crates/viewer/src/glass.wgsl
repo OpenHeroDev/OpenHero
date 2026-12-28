@@ -1,8 +1,11 @@
 // SWTOR `Glass#firstPass` shader for OpenHero.
 //
-// Implements Fresnel-boosted reflection, Phong specular (`gloss.a * 63 + 1`),
-// hemisphere sky reflection, and SWTOR's dynamic glass alpha:
-// `min(saturate(opacity * glassParams.x + saturate(spec) + dot(refl, vec3(0.3, 0.6, 0.1))), 1.0)`.
+// Glass shows only what it reflects: the hemisphere sky reflection tinted by
+// the gloss colour, and the environment map weighed by a ramp toward the
+// edges. The highlight adds to how much the glass covers and not to its
+// colour. The library packs the two numbers the game reads of the maps into
+// the drawn diffuse: the diffuse map's alpha as a grey colour, which weighs
+// the reflection, and the rotation map's opacity in alpha.
 
 #import bevy_pbr::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
@@ -35,8 +38,12 @@
     swtor_read_diffuse_tint,
     swtor_specular_aa_max_power,
     swtor_primary_dir_light_index,
+    swtor_resolve_world_room_light,
+    swtor_world_reflection,
+    swtor_world_sun_mask,
     swtor_apply_fog,
 }
+#import viewer::swtor_tex::{tex_load, tex_sample}
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_GRANNY,
     swtor_eval_uber_local_light_one,
@@ -44,6 +51,7 @@
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_surface_room,
     swtor_set_local_specular_aa,
 }
 #endif
@@ -52,10 +60,11 @@
 #endif
 
 struct GlassMaterialUniform {
-    glass_opacity_scale: f32,
-    reflection_intensity: f32,
-    _pad0: f32,
-    _pad1: f32,
+    glass_params: vec4<f32>,
+    // The environment reflection's intensity, blur, contrast and gloss tint.
+    reflection: vec4<f32>,
+    // x: the raw gloss map is bound; y: the most the glass covers.
+    surface: vec4<f32>,
 }
 
 #ifdef BINDLESS
@@ -66,10 +75,16 @@ struct GlassMaterialIndices {
     local_lights: u32,
     gobo_atlas: u32,
     falloff_ramp: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_sampler: u32,
+    cloud_mask: u32,
+    gloss_map: u32,
+    gloss_sampler: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+@group(#{MATERIAL_BIND_GROUP}) @binding(112)
 var<storage> glass_indices: array<GlassMaterialIndices>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+@group(#{MATERIAL_BIND_GROUP}) @binding(113)
 var<storage> glass_materials: array<GlassMaterialUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -85,6 +100,18 @@ var swtor_local_lights: texture_2d<f32>;
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var room_lighting: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var cloud_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
+var cloud_mask_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var gloss_map: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var gloss_sampler: sampler;
 #endif
 #endif
 
@@ -109,6 +136,12 @@ fn fragment(
     let swtor_local_lights = bound.local_lights;
     let swtor_gobo_atlas_texture = bound.gobo_atlas;
     let swtor_falloff_ramp_texture = bound.falloff_ramp;
+    let room_lighting = bound.room_lighting;
+    let cloud_texture = bound.cloud;
+    let cloud_sampler = bound.cloud_sampler;
+    let cloud_mask_texture = bound.cloud_mask;
+    let gloss_map = bound.gloss_map;
+    let gloss_sampler = bound.gloss_sampler;
 #else
     let glass_ext = glass_material;
 #endif
@@ -120,8 +153,15 @@ fn fragment(
 
     let N = normalize(pbr_input.N);
     let V = normalize(pbr_input.V);
-    let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-    let gloss = swtor_extract_gloss_srgb(pbr_input, diffuse_srgb);
+    let refl_mask = swtor_linear_to_srgb(pbr_input.material.base_color.rgb).r;
+    let opacity = pbr_input.material.base_color.a;
+    var gloss = swtor_extract_gloss_srgb(pbr_input, vec3<f32>(refl_mask));
+#ifdef VERTEX_UVS_A
+    if glass_ext.surface.x > 0.5 {
+        let gloss_uv = (pbr_input.material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        gloss = tex_sample(gloss_map, gloss_sampler, gloss_uv);
+    }
+#endif
     let room_params = swtor_read_room_params(ramp_texture);
     let sky_refl_scale = select(0.45, room_params.y, room_params.w > 0.5);
 
@@ -141,12 +181,17 @@ fn fragment(
     if n_dir > 0u {
         let key_idx = swtor_primary_dir_light_index(n_dir);
         let key = &view_bindings::lights.directional_lights[key_idx];
-        L = normalize((*key).direction_to_light);
+        let casts = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+        let room_light = swtor_resolve_world_room_light(
+            ramp_texture, tex_load(ramp_texture, vec2<i32>(6, 3)).w,
+            normalize((*key).direction_to_light), casts,
+        );
+        L = room_light.xyz;
         ndotl = dot(N, L);
         term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
         if term > 0.0
                 && (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
-                && ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+                && room_light.w > 0.5 {
             shadow_vis = swtor_fetch_directional_shadow(key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy);
         }
         if room_params.w > 0.5 {
@@ -156,38 +201,41 @@ fn fragment(
         }
     }
 
-    let shadow_term = shadow_vis * term;
+    let sun_mask = swtor_world_sun_mask(
+        room_lighting, pbr_input.world_position.xyz,
+        cloud_texture, cloud_sampler, cloud_mask_texture,
+    );
+    let shadow_term = shadow_vis * sun_mask * term;
     let base_light = swtor_sample_ramp(ramp_texture, ramp_sampler, ndotl, shadow_term) * key_col;
 
-    // Phong specular (`gloss.a * 63 + 1`) with Kaplanyan/Toksvig specular AA.
-    let max_spec_power = swtor_specular_aa_max_power(N);
-    let R = reflect(-L, N);
-    let rdotv = clamp(dot(R, V), 0.0, 1.0);
-    let spec_power = min(gloss.a * 63.0 + 1.0, max_spec_power);
-    let spec_term = pow(rdotv, spec_power);
-    let spec = base_light * gloss.rgb * spec_term;
-
-    // Fresnel grazing reflection (`Glass#firstPass`).
-    let ndotv = clamp(dot(N, V), 0.0, 1.0);
-    let up_bias = clamp(N.y * 0.75 + 0.85, 0.0, 1.0);
-    let f_edge = clamp(up_bias * 1.4, 0.0, 1.0);
-    let fresnel = mix(f_edge, pow(up_bias, 5.0), ndotv * ndotv);
-    let grazing = clamp((1.0 - ndotv) * 1.25, 0.0, 1.0);
+    // The highlight, which only makes the glass cover more.
+    let spec_power = min(gloss.a * 63.0 + 1.0, swtor_specular_aa_max_power(N));
+    let spec_term = pow(clamp(dot(reflect(-L, N), V), 0.0, 1.0), spec_power);
 
     // Hemisphere sky reflection.
-    let VR = reflect(-V, N);
-    let sky_y = normalize(VR).y * 0.5 + 0.5;
-    let sky_power = gloss.a * 16.0 + 3.0;
+    let R = reflect(-V, N);
     let gloss_sat = clamp(gloss.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let gloss_att = 1.0 - dot(gloss_sat, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
-    let sky_refl = base_light * gloss_att * gloss_sat * pow(abs(sky_y), sky_power) * sky_refl_scale;
+    let body = base_light * gloss_att * gloss_sat
+        * pow(abs(R.y * 0.5 + 0.5), gloss.a * 16.0 + 3.0) * sky_refl_scale;
 
-    let env_refl = clamp(base_light * fresnel * grazing * glass_ext.reflection_intensity, vec3<f32>(0.0), vec3<f32>(1.5));
-    let refl_total = mix(env_refl * base_light, env_refl, shadow_term);
-    var lit_srgb = diffuse_srgb * base_light * 0.45 + spec + refl_total + sky_refl;
+    // The environment reflection grows from the angle `glass_params.y` names
+    // to full at the one `glass_params.z` names.
+    let gp = glass_ext.glass_params;
+    let span = gp.y - gp.z;
+    let grazing = clamp(1.0 - dot(N, V), 0.0, 1.0) - (1.0 - gp.y);
+    let edge = clamp(grazing / select(span, 1e-4, abs(span) < 1e-4), 0.0, 1.0);
+    let reflected = swtor_world_reflection(N, V, R, gloss, refl_mask, glass_ext.reflection);
+    var lit_srgb = body + reflected.rgb * edge * mix(base_light, vec3<f32>(1.0), shadow_term);
+
+    // How much it covers is taken from its own colour, before the lamps and
+    // the fog.
+    let cover = clamp(dot(lit_srgb, vec3<f32>(0.3, 0.6, 0.1)), 0.0, 1.0);
+    let alpha = min(clamp(cover + opacity * gp.x + spec_term, 0.0, 1.0), glass_ext.surface.y);
 
     let geom_N = normalize(pbr_input.world_normal);
     swtor_set_local_specular_aa(N);
+    swtor_set_surface_room(ramp_texture);
     let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
     for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
         let li = swtor_light_cell_index(swtor_local_lights, cell, ci);
@@ -198,22 +246,12 @@ fn fragment(
             continue;
         }
         lit_srgb = lit_srgb + swtor_eval_uber_local_light_one(
-            pbr_input, N, geom_N, V, diffuse_srgb, gloss, view_z,
+            pbr_input, N, geom_N, V, vec3<f32>(0.0), gloss, view_z,
             63.0, false, SWTOR_SURFACE_GRANNY,
             swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
             swtor_falloff_ramp_texture, ramp_sampler,
         );
     }
-
-    // Exact `Glass#firstPass` dynamic alpha.
-    let refl_luma = clamp(dot(refl_total, vec3<f32>(0.3, 0.6, 0.1)), 0.0, 1.0);
-    let alpha = clamp(
-        pbr_input.material.base_color.a * glass_ext.glass_opacity_scale
-            + clamp(spec_term, 0.0, 1.0)
-            + refl_luma,
-        0.12,
-        1.0,
-    );
 
     let fogged = swtor_apply_fog(lit_srgb, pbr_input.world_position.xyz, ramp_texture);
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));

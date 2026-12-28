@@ -7,14 +7,19 @@
 use std::collections::HashMap;
 
 use bevy::asset::embedded_asset;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+};
 use bevy::shader::ShaderRef;
 
 use crate::bindless::Bindless;
 use crate::swtor_lights::SwtorLocalLightsResource;
-use crate::uber::{RoomLighting, SwtorRampTexture};
+use crate::uber::{RoomLighting, SwtorRampTexture, find_room_lighting};
 
 pub type IceMaterial = ExtendedMaterial<StandardMaterial, Bindless<IceMaterialExt>>;
 
@@ -22,13 +27,31 @@ pub type IceMaterial = ExtendedMaterial<StandardMaterial, Bindless<IceMaterialEx
 pub struct IceMaterialUniform {
     pub parallax_depth: f32,
     pub mip_lod: f32,
-    pub _pad0: f32,
-    pub _pad1: f32,
+    /// 1 when the raw gloss map is bound.
+    pub has_gloss: f32,
+    /// 1 when the detail map's alpha weighs the reflection.
+    pub has_mask: f32,
+    /// The environment reflection's intensity, blur, contrast and gloss tint.
+    pub reflection: Vec4,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IceMaterialKey {
+    pub reflects: bool,
+}
+
+impl From<&IceMaterialExt> for IceMaterialKey {
+    fn from(ext: &IceMaterialExt) -> Self {
+        Self {
+            reflects: ext.reflection.x > 0.0,
+        }
+    }
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[data(100, IceMaterialUniform, binding_array(107))]
-#[bindless(index_table(range(100..106), binding(106)))]
+#[bind_group_data(IceMaterialKey)]
+#[data(100, IceMaterialUniform, binding_array(113))]
+#[bindless(index_table(range(100..112), binding(112)))]
 pub struct IceMaterialExt {
     pub parallax_depth: f32,
     pub mip_lod: f32,
@@ -41,6 +64,26 @@ pub struct IceMaterialExt {
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(105)]
     pub falloff_ramp_texture: Handle<Image>,
+    /// The room's lighting numbers, for the scrolling light mask.
+    #[texture(106, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(107)]
+    #[sampler(108)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(109)]
+    pub cloud_mask_texture: Handle<Image>,
+    /// The raw gloss map, read with the diffuse map's coordinates.
+    #[texture(110)]
+    pub gloss_map: Handle<Image>,
+    /// The diffuse map as the file has it, where the drawn one carries the
+    /// opacity in its alpha.
+    #[texture(111)]
+    pub detail_map: Handle<Image>,
+    pub has_gloss: bool,
+    pub has_mask: bool,
+    /// The environment reflection's intensity, blur, contrast and gloss
+    /// tint. Zero draws none.
+    pub reflection: Vec4,
 }
 
 impl From<&IceMaterialExt> for IceMaterialUniform {
@@ -48,8 +91,9 @@ impl From<&IceMaterialExt> for IceMaterialUniform {
         Self {
             parallax_depth: ext.parallax_depth,
             mip_lod: ext.mip_lod,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            has_gloss: f32::from(u8::from(ext.has_gloss)),
+            has_mask: f32::from(u8::from(ext.has_mask)),
+            reflection: ext.reflection,
         }
     }
 }
@@ -65,6 +109,20 @@ impl MaterialExtension for IceMaterialExt {
 
     fn prepass_fragment_shader() -> ShaderRef {
         "embedded://viewer/swtor_prepass.wgsl".into()
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.reflects
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("SWTOR_WORLD_ENVMAP".into());
+        }
+        Ok(())
     }
 }
 
@@ -94,38 +152,40 @@ impl Plugin for IcePlugin {
 
 fn upgrade_ice_materials(
     mut commands: Commands,
-    query: Query<
-        (
-            Entity,
-            &MeshMaterial3d<StandardMaterial>,
-            Option<&RoomLighting>,
-        ),
-        Added<IceMesh>,
-    >,
+    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<IceMesh>>,
+    room_lights: Query<&RoomLighting>,
+    parents: Query<&ChildOf>,
     standard: Res<Assets<StandardMaterial>>,
     mut ices: ResMut<Assets<IceMaterial>>,
     mut cache: ResMut<UpgradedIce>,
     ramp: Res<SwtorRampTexture>,
     local_lights: Res<SwtorLocalLightsResource>,
 ) {
-    for (entity, mat, room_light) in &query {
+    for (entity, mat) in &query {
         let id = mat.0.id();
-        let ramp_handle = room_light
-            .map(|r| r.0.ramp.clone())
-            .unwrap_or_else(|| ramp.handle.clone());
-        let key = (id, ramp_handle.id());
+        let room = ramp.room(find_room_lighting(entity, &room_lights, &parents));
+        let key = (id, room.ramp.id());
         let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
+            let surface = crate::world_surface::surface(id).unwrap_or_default();
             let h = ices.add(IceMaterial {
                 base: base.clone(),
                 extension: Bindless(IceMaterialExt {
                     parallax_depth: 25.0 * 0.00195312,
                     mip_lod: 3.0,
-                    ramp_texture: ramp_handle,
+                    ramp_texture: room.ramp,
                     local_lights: local_lights.lights.clone(),
                     gobo_atlas_texture: local_lights.gobo_atlas.clone(),
                     falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
+                    lighting: room.lighting,
+                    cloud_texture: room.cloud_texture,
+                    cloud_mask_texture: room.cloud_mask_texture,
+                    has_gloss: surface.gloss.is_some(),
+                    has_mask: surface.detail.is_some(),
+                    gloss_map: surface.gloss.unwrap_or_default(),
+                    detail_map: surface.detail.unwrap_or_default(),
+                    reflection: surface.reflection,
                 }),
             });
             cache.0.insert(key, h.clone());

@@ -2146,6 +2146,9 @@ pub fn terrain_splat_material(
             layers: layers.array.clone(),
             weights,
             ramp_texture: room_handle.ramp,
+            lighting: room_handle.lighting,
+            cloud_texture: room_handle.cloud_texture,
+            cloud_mask_texture: room_handle.cloud_mask_texture,
             gloss_layers: layers.gloss_array.clone(),
             normal_layers: layers.normal_array.clone(),
             clip_diffuse: clipmap.clip_diffuse.clone(),
@@ -6494,6 +6497,83 @@ pub fn sync_materials() -> bool {
 pub struct DecodedPropWithTail {
     pub made: viewer::materials::DecodedPropMaterial,
     pub tail: Option<crate::uploads::StreamedTail>,
+    /// The tails of the maps the world shaders sample past the diffuse.
+    pub surface_tails: Vec<(SurfaceMap, crate::uploads::StreamedTail)>,
+}
+
+/// A map past the diffuse that streams by the size of its prop on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SurfaceMap {
+    Gloss,
+    Detail,
+}
+
+impl SurfaceMap {
+    /// The name the tail of this map waits under in
+    /// [`crate::uploads::MipStreamState::tails`] for the first prop that
+    /// wears `material`.
+    fn tail_name(self, material: &str) -> String {
+        format!("{material}#{self:?}")
+    }
+}
+
+/// Puts a low-mip tail in place of one of the worker's images, and answers
+/// with what is needed to load the full one later.
+fn cut_tail(
+    gpu_images: &mut [((usize, bool), Image)],
+    path: &str,
+    gpu: &std::sync::Arc<fmt_swtor::dds::GpuTexture>,
+    wanted_linear: Option<bool>,
+) -> Option<crate::uploads::StreamedTail> {
+    let gpu_key = viewer::materials::gpu_tex_key(gpu);
+    for ((key, linear), img) in gpu_images {
+        if *key == gpu_key
+            && wanted_linear.is_none_or(|wanted| wanted == *linear)
+            && let Some(tail) =
+                crate::uploads::slice_in_memory_mip_tail(img, fmt_swtor::dds::BASE_MIP_MAX_SIDE)
+        {
+            let size = img.texture_descriptor.size;
+            let full_bytes = crate::uploads::image_bytes(img);
+            *img = tail.clone();
+            return Some(crate::uploads::StreamedTail {
+                path: path.to_string(),
+                linear: *linear,
+                full_max_side: Some(viewer::materials::PROP_MAX_SIDE),
+                full_bytes,
+                full_side: size.width.min(size.height),
+                image: tail,
+            });
+        }
+    }
+    None
+}
+
+/// [`take_streamed_tail`] for the raw gloss map and the detail map of the
+/// world shaders, which are always sent to the GPU as their files store them.
+fn take_surface_tails(
+    made: &mut viewer::materials::DecodedPropMaterial,
+) -> Vec<(SurfaceMap, crate::uploads::StreamedTail)> {
+    use swtor_world::materials::{DetailUse, WorldMap};
+    let mut tails = Vec::new();
+    for resolved in made.library.resolved_materials() {
+        let world = &resolved.world;
+        if let (Some(path), Some(gpu)) = (&world.gloss_path, &resolved.gloss_gpu)
+            && let Some(tail) = cut_tail(&mut made.gpu_images, path, gpu, Some(true))
+        {
+            tails.push((SurfaceMap::Gloss, tail));
+        }
+        if let (Some(path), Some(WorldMap::Gpu(gpu))) = (&world.detail_path, &world.detail)
+            && let Some(tail) = cut_tail(
+                &mut made.gpu_images,
+                path,
+                gpu,
+                Some(world.detail_use == DetailUse::Crevice),
+            )
+        {
+            tails.push((SurfaceMap::Detail, tail));
+        }
+    }
+    tails
 }
 
 /// Puts a low-mip tail in place of the material's diffuse and answers with
@@ -6509,24 +6589,8 @@ fn take_streamed_tail(
         let (Some(path), Some(gpu)) = (&resolved.diffuse_path, &resolved.diffuse_gpu) else {
             continue;
         };
-        let gpu_key = viewer::materials::gpu_tex_key(gpu);
-        for ((key, linear), img) in &mut made.gpu_images {
-            if *key == gpu_key
-                && let Some(tail) =
-                    crate::uploads::slice_in_memory_mip_tail(img, fmt_swtor::dds::BASE_MIP_MAX_SIDE)
-            {
-                let size = img.texture_descriptor.size;
-                let full_bytes = crate::uploads::image_bytes(img);
-                *img = tail.clone();
-                return Some(crate::uploads::StreamedTail {
-                    path: path.clone(),
-                    linear: *linear,
-                    full_max_side: Some(viewer::materials::PROP_MAX_SIDE),
-                    full_bytes,
-                    full_side: size.width.min(size.height),
-                    image: tail,
-                });
-            }
+        if let Some(tail) = cut_tail(&mut made.gpu_images, path, gpu, None) {
+            return Some(tail);
         }
     }
     None
@@ -6539,7 +6603,12 @@ fn spawn_prop_material_decode(
     bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
         let mut made = viewer::materials::decode_named_maps_with_images(&install, &wanted);
         let tail = take_streamed_tail(&mut made);
-        DecodedPropWithTail { made, tail }
+        let surface_tails = take_surface_tails(&mut made);
+        DecodedPropWithTail {
+            made,
+            tail,
+            surface_tails,
+        }
     })
 }
 
@@ -7847,6 +7916,37 @@ fn register_prop_mip_stream(
         // material that shares it may register it later.
         ms.link_entity_image(entity, id);
     }
+    // The maps the world shaders sample past the `StandardMaterial`.
+    if let Some(surface) = viewer::world_surface::surface(mat_handle.id()) {
+        for (map, tex) in [
+            (SurfaceMap::Gloss, surface.gloss.as_ref()),
+            (SurfaceMap::Detail, surface.detail.as_ref()),
+        ] {
+            let Some(tex) = tex else {
+                continue;
+            };
+            if let Some(tail) = ms.tails.remove(&map.tail_name(mat_name)) {
+                ms.register(tex.id(), tail, images.get(tex), tracker);
+            }
+            ms.link_entity_image(entity, tex.id());
+        }
+        let layers = surface.layers.as_ref();
+        for tex in [
+            surface.gloss.as_ref(),
+            surface.detail.as_ref(),
+            layers.and_then(|l| l.diffuse2.as_ref()),
+            layers.and_then(|l| l.normal2.as_ref()),
+            layers.and_then(|l| l.gloss2.as_ref()),
+            layers.and_then(|l| l.mask2.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(img) = images.get(tex) {
+                ms.count_fixed(tex.id(), img, tracker);
+            }
+        }
+    }
     for tex in [
         mat.base_color_texture.as_ref(),
         mat.normal_map_texture.as_ref(),
@@ -7964,13 +8064,19 @@ pub fn drain_pending_prop_materials(
                 break;
             }
             let step_started = std::time::Instant::now();
-            if let Some(DecodedPropWithTail { made, tail }) =
-                bevy::tasks::block_on(bevy::tasks::poll_once(task))
+            if let Some(DecodedPropWithTail {
+                made,
+                tail,
+                surface_tails,
+            }) = bevy::tasks::block_on(bevy::tasks::poll_once(task))
             {
-                if let Some(tail) = tail
-                    && let Some(ms) = mip_stream.as_deref_mut()
-                {
-                    ms.add_tail(name, tail);
+                if let Some(ms) = mip_stream.as_deref_mut() {
+                    if let Some(tail) = tail {
+                        ms.add_tail(name, tail);
+                    }
+                    for (map, tail) in surface_tails {
+                        ms.add_tail(&map.tail_name(name), tail);
+                    }
                 }
                 let before = library.textures_read();
                 library.absorb_gpu_images(made.gpu_images);
@@ -12551,6 +12657,7 @@ mod m4_tests {
                 r#"<Material><Name>m</Name><Derived>Uber</Derived><AlphaMode>{alpha}</AlphaMode><AlphaTestValue>0.5</AlphaTestValue>
                 <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\m_d</value></input>
                 <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\m_n</value></input>
+                <input><semantic>GlossMap</semantic><type>texture</type><value>\art\m_s</value></input>
             </Material>"#
             )
         };
@@ -12558,6 +12665,7 @@ mod m4_tests {
             .file("resources/art/solid.mat", mat("None"))
             .file("resources/art/cutout.mat", mat("Test"))
             .file("resources/art/m_d.dds", dxt1.clone())
+            .file("resources/art/m_s.dds", dxt1.clone())
             .file("resources/art/m_n.dds", dxt1);
         let decode = |path: &str| {
             let mut library = SwLibrary::with_budget(TEXEL_BUDGET);
@@ -12578,6 +12686,23 @@ mod m4_tests {
         assert_eq!(tail.full_side, 256);
         assert_eq!(tail.image.texture_descriptor.size.width, 128);
         assert_eq!(solid.gpu_images[0].1.texture_descriptor.size.width, 128);
+
+        // Its raw gloss map is cut and streamed the same way.
+        let mut tails = take_surface_tails(&mut solid);
+        assert_eq!(tails.len(), 1);
+        let (map, tail) = tails.pop().unwrap();
+        assert_eq!(map, SurfaceMap::Gloss);
+        assert_eq!(tail.path, "resources/art/m_s.dds");
+        assert!(tail.linear);
+        assert_eq!(tail.image.texture_descriptor.size.width, 128);
+        assert_eq!(
+            solid
+                .gpu_images
+                .iter()
+                .filter(|(_, img)| img.texture_descriptor.size.width > 128)
+                .count(),
+            0
+        );
 
         // The cut-out's opacity is not in the diffuse file, so its image must
         // stay whole.

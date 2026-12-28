@@ -159,6 +159,148 @@ fn swtor_resolve_world_room_light(
     return vec4<f32>(dir, sample_shadows);
 }
 
+/// How much of the primary light the scrolling clouds let through at this
+/// pixel. It scales the whole shadow term, and stays 1 unless the material's
+/// shader calls [`swtor_set_sun_mask`].
+var<private> swtor_sun_mask: f32 = 1.0;
+
+/// The environment reflection of this pixel in sRGB, before the light weighs
+/// it. It stays black unless the material's shader calls
+/// [`swtor_set_reflection`].
+var<private> swtor_reflection: vec3<f32> = vec3<f32>(0.0);
+
+fn swtor_set_sun_mask(mask: f32) {
+    swtor_sun_mask = mask;
+}
+
+fn swtor_set_reflection(reflection: vec3<f32>) {
+    swtor_reflection = reflection;
+}
+
+/// The curved ambient occlusion of this pixel. It stays 1 unless the
+/// material's shader calls [`swtor_set_occlusion`], because terrain, ice and
+/// vegetation take none.
+var<private> swtor_occlusion: f32 = 1.0;
+
+fn swtor_set_occlusion(ao: f32) {
+    swtor_occlusion = ao;
+}
+
+/// The scrolling light mask (`texture_scrolling_map` weighed by the squared
+/// channels of `mask_scrolling_map`) from the room's lighting texels, the
+/// same ones the characters read. A room whose scheme has the mask off costs
+/// one texel load and gives 1. The `MINSPEC` tier has no mask.
+fn swtor_world_sun_mask(
+    lighting_tex: SwtorTexture,
+    world_pos: vec3<f32>,
+    cloud_tex: SwtorTexture,
+    cloud_samp: SwtorSampler,
+    cloud_mask_tex: SwtorTexture,
+) -> f32 {
+#ifdef MINSPEC
+    return 1.0;
+#else
+    if tex_load(lighting_tex, vec2<i32>(16, 0)).x < 0.5 {
+        return 1.0;
+    }
+    let offset = tex_load(lighting_tex, vec2<i32>(14, 0));
+    let params = tex_load(lighting_tex, vec2<i32>(15, 0));
+    let uv_cloud = fract((world_pos.xz * params.x + offset.xy) * 0.0625) * 16.0;
+    let uv_mask = fract((world_pos.xz * params.y + offset.zw) * 0.0625) * 16.0;
+    let cloud = tex_level(cloud_tex, cloud_samp, uv_cloud, 0.0);
+    var weight = tex_level(cloud_mask_tex, cloud_samp, uv_mask, 0.0) + vec4<f32>(0.00392157);
+    weight = weight * weight;
+    weight = weight / max(dot(weight, vec4<f32>(1.0)), 1e-5);
+    let mask = clamp(params.z * dot(cloud, weight) + params.w, 0.0, 1.0);
+#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
+    // The game's ambient-occlusion variants never let the mask go below 0.1.
+    return max(0.1, mask);
+#else
+    return mask;
+#endif
+#endif
+}
+
+fn swtor_rotate_by_quat(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+/// The room's environment map in sRGB along the world direction `dir`, at the
+/// game's level of detail. `w` is 0 when the view has no environment map.
+fn swtor_world_environment(dir: vec3<f32>, raw_lod: f32) -> vec4<f32> {
+#ifdef ENVIRONMENT_MAP
+    if view_bindings::light_probes.view_cubemap_index < 0 {
+        return vec4<f32>(0.0);
+    }
+    var sample_dir = swtor_rotate_by_quat(view_bindings::light_probes.view_rotation, dir);
+    sample_dir.z = -sample_dir.z;
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let cube = view_bindings::light_probes.view_cubemap_index;
+    let max_mip = f32(max(textureNumLevels(view_bindings::specular_environment_maps[cube]), 1u) - 1u);
+    let env = textureSampleLevel(
+        view_bindings::specular_environment_maps[cube],
+        view_bindings::environment_map_sampler,
+        sample_dir,
+        clamp(raw_lod, 0.0, max_mip),
+    ).rgb;
+#else
+    let max_mip = f32(view_bindings::light_probes.smallest_specular_mip_level_for_view);
+    let env = textureSampleLevel(
+        view_bindings::specular_environment_map,
+        view_bindings::environment_map_sampler,
+        sample_dir,
+        clamp(raw_lod, 0.0, max_mip),
+    ).rgb;
+#endif
+    return vec4<f32>(swtor_linear_to_srgb(clamp(env, vec3<f32>(0.0), vec3<f32>(1.0))), 1.0);
+#else
+    return vec4<f32>(0.0);
+#endif
+}
+
+/// The environment reflection of the world shaders. `rgb` is the reflection
+/// in sRGB before the light weighs it, and `w` scales the diffuse colour.
+///
+/// `params` is the material's `(ReflectionIntensity, ReflectionBlurIntensity,
+/// ReflectionContrast, ReflectionSpecInfluence)`. The intensity is not capped
+/// at 1 where it scales the reflection. `mask` is the diffuse map's alpha,
+/// and `dir` the world direction to sample, which is `reflect(-V, N)` for
+/// every shader but `Ice`.
+fn swtor_world_reflection(
+    N: vec3<f32>,
+    V: vec3<f32>,
+    dir: vec3<f32>,
+    gloss: vec4<f32>,
+    mask: f32,
+    params: vec4<f32>,
+) -> vec4<f32> {
+    let a = clamp(mask, 0.0, 1.0);
+    if a <= 0.0 || params.x <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let gloss_sat = clamp(gloss, vec4<f32>(0.0), vec4<f32>(1.0));
+    let env = swtor_world_environment(dir, 7.0 * (1.0 - gloss_sat.a * clamp(params.y, 0.0, 1.0)));
+    if env.w <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let contrast = clamp(params.z, 0.0, 1.0);
+    let luma = dot(env.rgb, vec3<f32>(0.3, 0.59, 0.11));
+    let grey = clamp((1.0 + contrast * (luma - 2.0)) / (1.0001 - contrast), 0.0, 1.0);
+    let colour = mix(env.rgb, vec3<f32>(grey), contrast);
+
+    let up = a * clamp(N.y * 0.75 + 0.85, 0.0, 1.0);
+    let up2 = up * up;
+    let edge = clamp(up * (1.6 - 0.6 * a), 0.0, 1.0);
+    let ndotv = clamp(dot(N, V), 0.0, 1.0);
+    let fresnel = mix(edge, up2 * up2 * up, ndotv * ndotv);
+
+    let tint = mix(vec3<f32>(1.0), gloss_sat.rgb, clamp(params.w, 0.0, 1.0));
+    let reflection = clamp(fresnel * tint * colour * params.x, vec3<f32>(0.0), vec3<f32>(1.0));
+    let keep = 1.0 - fresnel * clamp(params.x, 0.0, 1.0) * fresnel * tint.r;
+    return vec4<f32>(reflection, keep);
+}
+
 /// Evaluates SWTOR's `Uber#firstPass` lighting for the primary directional light.
 fn swtor_uber_directional(
     N: vec3<f32>,
@@ -181,12 +323,17 @@ fn swtor_uber_directional(
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
     let shadow_term = shadow_vis * term;
 
-    let ramp_col = swtor_sample_ramp(ramp_tex, ramp_samp, ndotl, shadow_term) * 1.05;
+    // The brightness and the occlusion factors are the ones the character
+    // copy of this function uses. With no occlusion the brightness is 1.05.
+    let ao = swtor_occlusion;
+    let bz = (0.5 + 0.5 * clamp(ndotl, 0.0, 1.0)) * (0.7 - 0.7 * ao) + ao;
+    let bright = ((1.0 - bz) * max(shadow_term - 0.15, 0.0) + bz) * (1.0 + 0.05 * ao);
+    let ramp_col = swtor_sample_ramp(ramp_tex, ramp_samp, ndotl, shadow_term * ao) * bright;
     let light_boost = shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + 0.925;
     let base_light = ramp_col * light_boost * diffuse_light_color;
 
     // Phong specular (`Uber`: `G.a * 63 + 1`, characters: `G.a * 64 + 1`).
-    let spec_shadow = clamp(shadow_term * 2.0 + 0.3333, 0.0, 1.0);
+    let spec_shadow = clamp(shadow_term * 2.0 + 0.3333, 0.0, 1.0) * ao;
     let R = reflect(-L, N);
     let rdotv = clamp(dot(R, V), 0.0, 1.0);
     let spec_power = min(gloss.a * spec_power_scale + 1.0, max_spec_power);
@@ -201,20 +348,24 @@ fn swtor_uber_directional(
     let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.06;
     let rim_up = clamp(1.1 - N.y * N.y, 0.0, 1.0);
     let rim_fresnel = clamp((0.5 - abs(ndotv)) * 2.5, 0.0, 1.0);
-    let rim_factor = select(0.0, rim_fresnel * rim_gloss * rim_up, abs(ndotv) <= 1.0);
+    let rim_factor = select(0.0, ao * ao * rim_fresnel * rim_gloss * rim_up, abs(ndotv) <= 1.0);
     lit = mix(lit, base_light * rim_scale, rim_factor);
 
     // Hemisphere sky reflection (`advEnviroLightingParams.z`).
     let VR = reflect(-V, N);
     let sky_y = normalize(VR).y * 0.5 + 0.5;
     let sky_power = gloss.a * 16.0 + 3.0;
-    let gloss_sat = clamp(gloss.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let gloss_sat = clamp(gloss.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * ao;
     let gloss_att = 1.0 - dot(gloss_sat, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
     lit = lit + base_light * gloss_att * gloss_sat * pow(abs(sky_y), sky_power) * sky_refl_scale;
 #endif
 
     // Ambient fill.
-    lit = lit + diffuse_srgb * ambient_srgb;
+    lit = lit + diffuse_srgb * ambient_srgb * (0.25 + 0.75 * ao);
+
+    // The environment reflection takes the light's colour in shadow and is
+    // shown as it is in full light.
+    lit = lit + swtor_reflection * mix(base_light, vec3<f32>(1.0), shadow_term);
 
     // Dynamic per-pixel contrast curve (`Uber` and `TerrainAntiTile`).
     if apply_contrast_gamma {
@@ -1004,7 +1155,7 @@ fn swtor_uber_lighting(
             let ndotl = dot(N, L);
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
             var shadow: f32 = 1.0;
-            if term > 0.0
+            if term > 0.0 && swtor_sun_mask > 0.0
                     && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                     && room_light.w > 0.5 {
                 shadow = swtor_fetch_directional_shadow_tiered(
@@ -1014,6 +1165,7 @@ fn swtor_uber_lighting(
                     in.world_position.xyz, L, ndotl, shadow, view_z, in.frag_coord.xy, quality_tier,
                 );
             }
+            shadow = shadow * swtor_sun_mask;
             // Normalize Bevy directional illuminance into SWTOR diffuseLightColor (~0.5..1.5).
             var key_col: vec3<f32>;
             if room_params.w > 0.5 {
@@ -1212,7 +1364,7 @@ fn swtor_vegetation_lighting(
             let ndotl = dot(N, L);
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
             var shadow: f32 = 1.0;
-            if term > 0.0
+            if term > 0.0 && swtor_sun_mask > 0.0
                     && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                     && room_light.w > 0.5 {
                 shadow = swtor_fetch_directional_shadow_tiered(
@@ -1222,6 +1374,7 @@ fn swtor_vegetation_lighting(
                     in.world_position.xyz, L, ndotl, shadow, view_z, in.frag_coord.xy, quality_tier,
                 );
             }
+            shadow = shadow * swtor_sun_mask;
             let shadow_term = shadow * term;
             var key_col: vec3<f32>;
             if room_params.w > 0.5 {

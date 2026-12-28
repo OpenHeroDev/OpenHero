@@ -29,8 +29,8 @@ pub struct HmsTerrainUniform {
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[data(100, HmsTerrainUniform, binding_array(111))]
-#[bindless(index_table(range(100..110), binding(110)))]
+#[data(100, HmsTerrainUniform, binding_array(115))]
+#[bindless(index_table(range(100..114), binding(114)))]
 pub struct HmsTerrainExt {
     pub slope_min: f32,
     pub slope_max: f32,
@@ -53,6 +53,14 @@ pub struct HmsTerrainExt {
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(109)]
     pub falloff_ramp_texture: Handle<Image>,
+    /// The room's lighting numbers, for the scrolling light mask.
+    #[texture(110, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(111)]
+    #[sampler(112)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(113)]
+    pub cloud_mask_texture: Handle<Image>,
 }
 
 impl Default for HmsTerrainExt {
@@ -70,6 +78,9 @@ impl Default for HmsTerrainExt {
             local_lights: Handle::default(),
             gobo_atlas_texture: Handle::default(),
             falloff_ramp_texture: Handle::default(),
+            lighting: Handle::default(),
+            cloud_texture: Handle::default(),
+            cloud_mask_texture: Handle::default(),
         }
     }
 }
@@ -162,10 +173,8 @@ fn upgrade_hms_terrain_materials(
 ) {
     for (entity, mat, hms, room_light) in &query {
         let id = mat.0.id();
-        let ramp_handle = room_light
-            .map(|r| r.0.ramp.clone())
-            .unwrap_or_else(|| ramp.handle.clone());
-        let key = (id, ramp_handle.id());
+        let room = ramp.room(room_light);
+        let key = (id, room.ramp.id());
         let terrain_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -174,10 +183,13 @@ fn upgrade_hms_terrain_materials(
                 has_accent: u32::from(hms.accent_texture.is_some()),
                 cliff_texture: hms.cliff_texture.clone(),
                 accent_texture: hms.accent_texture.clone(),
-                ramp_texture: ramp_handle,
+                ramp_texture: room.ramp,
                 local_lights: local_lights.lights.clone(),
                 gobo_atlas_texture: local_lights.gobo_atlas.clone(),
                 falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
+                lighting: room.lighting,
+                cloud_texture: room.cloud_texture,
+                cloud_mask_texture: room.cloud_mask_texture,
                 ..default()
             };
             let handle = terrains.add(HmsTerrainMaterial {

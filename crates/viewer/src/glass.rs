@@ -15,24 +15,29 @@ use bevy::shader::ShaderRef;
 
 use crate::bindless::Bindless;
 use crate::swtor_lights::SwtorLocalLightsResource;
-use crate::uber::{RoomLighting, SwtorRampTexture};
+use crate::uber::{RoomLighting, SwtorRampTexture, find_room_lighting};
 
 pub type GlassMaterial = ExtendedMaterial<StandardMaterial, Bindless<GlassMaterialExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct GlassMaterialUniform {
-    pub glass_opacity_scale: f32,
-    pub reflection_intensity: f32,
-    pub _pad0: f32,
-    pub _pad1: f32,
+    /// `GlassParams`: how much the rotation map's opacity covers, then the
+    /// two ends of the reflection's edge ramp.
+    pub glass_params: Vec4,
+    /// The environment reflection's intensity, blur, contrast and gloss tint.
+    pub reflection: Vec4,
+    /// `x` is 1 when the raw gloss map is bound, `y` the most the glass
+    /// covers.
+    pub surface: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-#[data(100, GlassMaterialUniform, binding_array(107))]
-#[bindless(index_table(range(100..106), binding(106)))]
+#[data(100, GlassMaterialUniform, binding_array(113))]
+#[bindless(index_table(range(100..112), binding(112)))]
 pub struct GlassMaterialExt {
-    pub glass_opacity_scale: f32,
-    pub reflection_intensity: f32,
+    pub glass_params: Vec4,
+    pub reflection: Vec4,
+    pub surface: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -42,15 +47,25 @@ pub struct GlassMaterialExt {
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(105)]
     pub falloff_ramp_texture: Handle<Image>,
+    /// The room's lighting numbers, for the scrolling light mask.
+    #[texture(106, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(107)]
+    #[sampler(108)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(109)]
+    pub cloud_mask_texture: Handle<Image>,
+    #[texture(110)]
+    #[sampler(111)]
+    pub gloss_map: Handle<Image>,
 }
 
 impl From<&GlassMaterialExt> for GlassMaterialUniform {
     fn from(ext: &GlassMaterialExt) -> Self {
         Self {
-            glass_opacity_scale: ext.glass_opacity_scale,
-            reflection_intensity: ext.reflection_intensity,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            glass_params: ext.glass_params,
+            reflection: ext.reflection,
+            surface: ext.surface,
         }
     }
 }
@@ -103,26 +118,19 @@ impl Plugin for GlassPlugin {
 
 fn upgrade_glass_materials(
     mut commands: Commands,
-    query: Query<
-        (
-            Entity,
-            &MeshMaterial3d<StandardMaterial>,
-            Option<&RoomLighting>,
-        ),
-        Added<GlassMesh>,
-    >,
+    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<GlassMesh>>,
+    room_lights: Query<&RoomLighting>,
+    parents: Query<&ChildOf>,
     standard: Res<Assets<StandardMaterial>>,
     mut glasses: ResMut<Assets<GlassMaterial>>,
     mut cache: ResMut<UpgradedGlass>,
     ramp: Res<SwtorRampTexture>,
     local_lights: Res<SwtorLocalLightsResource>,
 ) {
-    for (entity, mat, room_light) in &query {
+    for (entity, mat) in &query {
         let id = mat.0.id();
-        let ramp_handle = room_light
-            .map(|r| r.0.ramp.clone())
-            .unwrap_or_else(|| ramp.handle.clone());
-        let key = (id, ramp_handle.id());
+        let room = ramp.room(find_room_lighting(entity, &room_lights, &parents));
+        let key = (id, room.ramp.id());
         let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -130,15 +138,26 @@ fn upgrade_glass_materials(
             if b.alpha_mode == AlphaMode::Opaque {
                 b.alpha_mode = AlphaMode::Blend;
             }
+            let surface = crate::world_surface::surface(id).unwrap_or_default();
             let h = glasses.add(GlassMaterial {
                 base: b,
                 extension: Bindless(GlassMaterialExt {
-                    glass_opacity_scale: 0.45,
-                    reflection_intensity: 1.0,
-                    ramp_texture: ramp_handle,
+                    glass_params: surface.glass_params,
+                    reflection: surface.reflection,
+                    surface: Vec4::new(
+                        f32::from(u8::from(surface.gloss.is_some())),
+                        surface.alpha_max,
+                        0.0,
+                        0.0,
+                    ),
+                    ramp_texture: room.ramp,
                     local_lights: local_lights.lights.clone(),
                     gobo_atlas_texture: local_lights.gobo_atlas.clone(),
                     falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
+                    lighting: room.lighting,
+                    cloud_texture: room.cloud_texture,
+                    cloud_mask_texture: room.cloud_mask_texture,
+                    gloss_map: surface.gloss.unwrap_or_default(),
                 }),
             });
             cache.0.insert(key, h.clone());

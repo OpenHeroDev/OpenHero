@@ -32,6 +32,8 @@ use crate::terrain_hms::HmsTerrainMesh;
 use crate::uber_hueable::UberHueableMesh;
 use crate::vegetation::VegetationMesh;
 use crate::water::WaterMesh;
+use crate::world_surface::{SurfaceKind, WorldSurface};
+use swtor_world::materials::DetailUse;
 
 pub const RAMP_WIDTH: usize = 64;
 pub const RAMP_HEIGHT: usize = 4;
@@ -164,6 +166,22 @@ pub struct SwtorRampTexture {
     pub local_lights: Handle<Image>,
     pub gobo_atlas: Handle<Image>,
     pub falloff_ramp_atlas: Handle<Image>,
+}
+
+impl SwtorRampTexture {
+    /// The lighting of the room a mesh stands in, or the shared one of the
+    /// room the player is in when the mesh carries none.
+    pub fn room(&self, room: Option<&RoomLighting>) -> SwtorRoomHandle {
+        room.map_or_else(
+            || SwtorRoomHandle {
+                ramp: self.handle.clone(),
+                lighting: self.lighting.clone(),
+                cloud_texture: self.cloud_texture.clone(),
+                cloud_mask_texture: self.cloud_mask_texture.clone(),
+            },
+            |room| room.0.clone(),
+        )
+    }
 }
 
 /// Cinematic shadow override mode for character directional shadow sampling.
@@ -876,6 +894,9 @@ pub struct UberMaterialUniform {
     /// `x` is 1 when the blend layer is drawn, `y` the blend's crevice-map
     /// switch, `z` the material's `envBlendMaterialTileMult`.
     pub env_extra: Vec4,
+    pub reflection: Vec4,
+    pub surface: Vec4,
+    pub layers: [Vec4; 4],
 }
 
 /// The environment blend layer a placed model's `UberEnvBlend` materials
@@ -927,6 +948,7 @@ enum WorldGloss {
 /// `StandardMaterial` they belong to. Static world props are not registered
 /// here so their uncompressed RGBA8 gloss buffers are not retained in RAM.
 /// Force Ghost and Stealth call [`world_gloss`] for held props and weapons.
+/// The world shaders take theirs from [`crate::world_surface`].
 static WORLD_GLOSS: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, WorldGloss>>> =
     LazyLock::new(Default::default);
 
@@ -939,6 +961,13 @@ pub fn register_gloss_source(
 ) {
     if let Ok(mut map) = WORLD_GLOSS.lock() {
         map.insert(material, WorldGloss::Source(gloss));
+    }
+}
+
+/// [`register_gloss_source`] for a gloss map that is an image already.
+pub fn register_gloss_image(material: AssetId<StandardMaterial>, gloss: Handle<Image>) {
+    if let Ok(mut map) = WORLD_GLOSS.lock() {
+        map.insert(material, WorldGloss::Built(gloss));
     }
 }
 
@@ -975,6 +1004,10 @@ pub fn is_minspec_shader_tier() -> bool {
 pub struct UberMaterialKey {
     pub env_blend: bool,
     pub minspec: bool,
+    /// The material asks for environment reflections. The others are drawn
+    /// with a shader that has no code for them.
+    pub reflects: bool,
+    pub kind: SurfaceKind,
 }
 
 impl From<&UberMaterialExt> for UberMaterialKey {
@@ -982,14 +1015,16 @@ impl From<&UberMaterialExt> for UberMaterialKey {
         Self {
             env_blend: ext.env_extra.x > 0.5,
             minspec: is_minspec_shader_tier(),
+            reflects: ext.reflection.x > 0.0,
+            kind: ext.kind,
         }
     }
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(UberMaterialKey)]
-#[data(100, UberMaterialUniform, binding_array(111))]
-#[bindless(index_table(range(100..110), binding(110)))]
+#[data(100, UberMaterialUniform, binding_array(122))]
+#[bindless(index_table(range(100..121), binding(121)))]
 pub struct UberMaterialExt {
     pub spec_power_scale: f32,
     pub apply_contrast_gamma: u32,
@@ -1012,9 +1047,125 @@ pub struct UberMaterialExt {
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(109)]
     pub falloff_ramp_texture: Handle<Image>,
+    /// The room's lighting numbers, for the scrolling light mask.
+    #[texture(110, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(111)]
+    #[sampler(112)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(113)]
+    pub cloud_mask_texture: Handle<Image>,
+    /// The raw gloss map. The detail map and the second set of maps are read
+    /// with its sampler.
+    #[texture(114)]
+    #[sampler(115)]
+    pub gloss_map: Handle<Image>,
+    #[texture(116)]
+    pub detail_map: Handle<Image>,
+    /// The second set of maps of `UberScrolling` and `Rock`.
+    #[texture(117)]
+    pub layer_diffuse: Handle<Image>,
+    #[texture(118)]
+    pub layer_normal: Handle<Image>,
+    #[texture(119)]
+    pub layer_gloss: Handle<Image>,
+    #[texture(120)]
+    pub layer_mask: Handle<Image>,
     pub env_params1: Vec4,
     pub env_params2: Vec4,
     pub env_extra: Vec4,
+    /// The environment reflection's intensity, blur, contrast and gloss
+    /// tint. Zero draws none.
+    pub reflection: Vec4,
+    /// Whether there is a gloss map, what the detail map is for and the
+    /// cut-off of an `UberScrolling` surface, as the shader lists them.
+    pub surface: Vec4,
+    pub layers: [Vec4; 4],
+    #[reflect(ignore)]
+    pub kind: SurfaceKind,
+}
+
+impl Default for UberMaterialExt {
+    fn default() -> Self {
+        Self {
+            spec_power_scale: 63.0,
+            apply_contrast_gamma: 1,
+            ramp_texture: Handle::default(),
+            env_diffuse: Handle::default(),
+            env_normal: Handle::default(),
+            local_lights: Handle::default(),
+            gobo_atlas_texture: Handle::default(),
+            falloff_ramp_texture: Handle::default(),
+            lighting: Handle::default(),
+            cloud_texture: Handle::default(),
+            cloud_mask_texture: Handle::default(),
+            gloss_map: Handle::default(),
+            detail_map: Handle::default(),
+            layer_diffuse: Handle::default(),
+            layer_normal: Handle::default(),
+            layer_gloss: Handle::default(),
+            layer_mask: Handle::default(),
+            env_params1: Vec4::ZERO,
+            env_params2: Vec4::ZERO,
+            env_extra: Vec4::ZERO,
+            reflection: Vec4::ZERO,
+            surface: Vec4::ZERO,
+            layers: [Vec4::ZERO; 4],
+            kind: SurfaceKind::Plain,
+        }
+    }
+}
+
+impl UberMaterialExt {
+    /// Takes what the library recorded for the material this is made from.
+    fn take_surface(&mut self, surface: &WorldSurface, base: &mut StandardMaterial) {
+        let detail = match surface.detail_use {
+            _ if surface.detail.is_none() => 0.0,
+            DetailUse::None => 0.0,
+            DetailUse::Crevice => 1.0,
+            DetailUse::ReflectionMask => 2.0,
+        };
+        let cut = match base.alpha_mode {
+            AlphaMode::Mask(cut) if surface.kind == SurfaceKind::Scrolling => {
+                // The holes move, and the depth prepass would cut them where
+                // they started. The blended pass has no prepass, and the
+                // shader gives every pixel it keeps full cover there.
+                base.alpha_mode = AlphaMode::Blend;
+                cut
+            }
+            _ => 0.0,
+        };
+        self.surface = Vec4::new(
+            f32::from(u8::from(surface.gloss.is_some())),
+            detail,
+            cut,
+            0.0,
+        );
+        self.reflection = surface.reflection;
+        self.gloss_map = surface.gloss.clone().unwrap_or_default();
+        self.detail_map = surface.detail.clone().unwrap_or_default();
+        if let Some(layers) = &surface.layers {
+            self.kind = surface.kind;
+            self.layer_diffuse = layers.diffuse2.clone().unwrap_or_default();
+            self.layer_normal = layers.normal2.clone().unwrap_or_default();
+            self.layer_gloss = layers.gloss2.clone().unwrap_or_default();
+            self.layer_mask = layers.mask2.clone().unwrap_or_default();
+            self.layers.copy_from_slice(&layers.numbers[..4]);
+        }
+    }
+
+    /// The maps that come with the material and not with its room, past
+    /// those of the `StandardMaterial`.
+    pub fn surface_maps(&self) -> [&Handle<Image>; 6] {
+        [
+            &self.gloss_map,
+            &self.detail_map,
+            &self.layer_diffuse,
+            &self.layer_normal,
+            &self.layer_gloss,
+            &self.layer_mask,
+        ]
+    }
 }
 
 impl From<&UberMaterialExt> for UberMaterialUniform {
@@ -1027,6 +1178,9 @@ impl From<&UberMaterialExt> for UberMaterialUniform {
             env_params1: ext.env_params1,
             env_params2: ext.env_params2,
             env_extra: ext.env_extra,
+            reflection: ext.reflection,
+            surface: ext.surface,
+            layers: ext.layers,
         }
     }
 }
@@ -1047,6 +1201,14 @@ impl MaterialExtension for UberMaterialExt {
             }
             if key.bind_group_data.minspec {
                 fragment.shader_defs.push("MINSPEC".into());
+            }
+            if key.bind_group_data.reflects {
+                fragment.shader_defs.push("SWTOR_WORLD_ENVMAP".into());
+            }
+            match key.bind_group_data.kind {
+                SurfaceKind::Scrolling => fragment.shader_defs.push("UBER_SCROLLING".into()),
+                SurfaceKind::Rock => fragment.shader_defs.push("UBER_ROCK".into()),
+                SurfaceKind::Plain | SurfaceKind::Waterfall => {}
             }
         }
         Ok(())
@@ -1087,6 +1249,7 @@ impl crate::upgrades::ForgetMaterials for UpgradedUbers {
         if let Ok(mut map) = ENV_BLEND_MATERIALS.lock() {
             map.retain(|id, _| !gone.contains(id));
         }
+        crate::world_surface::forget(gone);
     }
 }
 
@@ -1180,7 +1343,11 @@ impl Plugin for UberPlugin {
             outdoor_uniform: default_uniform,
             by_room_uniform: HashMap::new(),
         })
-        .add_plugins((BindlessPlugin, MaterialPlugin::<UberMaterial>::default()))
+        .add_plugins((
+            BindlessPlugin,
+            MaterialPlugin::<UberMaterial>::default(),
+            crate::waterfall::WaterfallPlugin,
+        ))
         .init_resource::<UpgradedUbers>()
         .add_systems(PostUpdate, upgrade_uber_materials)
         .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedUbers>);
@@ -1228,9 +1395,10 @@ pub(crate) fn upgrade_uber_materials(
 ) {
     for (entity, mat, layer) in &query {
         let id = mat.0.id();
-        let ramp_handle = find_room_lighting(entity, &room_lights, &parents)
-            .map(|r| r.0.ramp.clone())
-            .unwrap_or_else(|| ramp.handle.clone());
+        if crate::world_surface::is_waterfall(id) {
+            continue;
+        }
+        let room = ramp.room(find_room_lighting(entity, &room_lights, &parents));
         // An `UberEnvBlend` material draws the blend its model names, when
         // the area has that blend.
         let blend = env_blend_tile(id).and_then(|tile| {
@@ -1241,7 +1409,7 @@ pub(crate) fn upgrade_uber_materials(
         // same id is not mistaken for this one.
         let key = (
             id,
-            ramp_handle.id(),
+            room.ramp.id(),
             blend.as_ref().map(|(_, a)| a.diffuse.id()),
         );
         let uber_handle = if let Some(cached) = cache.0.get(&key) {
@@ -1266,21 +1434,28 @@ pub(crate) fn upgrade_uber_materials(
                     Vec4::ZERO,
                 ),
             };
+            let mut extension = UberMaterialExt {
+                ramp_texture: room.ramp,
+                env_diffuse,
+                env_normal,
+                local_lights: ramp.local_lights.clone(),
+                gobo_atlas_texture: ramp.gobo_atlas.clone(),
+                falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
+                lighting: room.lighting,
+                cloud_texture: room.cloud_texture,
+                cloud_mask_texture: room.cloud_mask_texture,
+                env_params1,
+                env_params2,
+                env_extra,
+                ..UberMaterialExt::default()
+            };
+            let mut base = base.clone();
+            if let Some(surface) = crate::world_surface::surface(id) {
+                extension.take_surface(&surface, &mut base);
+            }
             let handle = ubers.add(UberMaterial {
-                base: base.clone(),
-                extension: Bindless(UberMaterialExt {
-                    spec_power_scale: 63.0,
-                    apply_contrast_gamma: 1,
-                    ramp_texture: ramp_handle,
-                    env_diffuse,
-                    env_normal,
-                    local_lights: ramp.local_lights.clone(),
-                    gobo_atlas_texture: ramp.gobo_atlas.clone(),
-                    falloff_ramp_texture: ramp.falloff_ramp_atlas.clone(),
-                    env_params1,
-                    env_params2,
-                    env_extra,
-                }),
+                base,
+                extension: Bindless(extension),
             });
             cache.0.insert(key, handle.clone());
             handle
@@ -1298,6 +1473,44 @@ pub(crate) fn upgrade_uber_materials(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_surface_pays_only_for_what_its_material_asks() {
+        let made = |surface: &WorldSurface, alpha_mode: AlphaMode| {
+            let mut base = StandardMaterial {
+                alpha_mode,
+                ..StandardMaterial::default()
+            };
+            let mut ext = UberMaterialExt::default();
+            ext.take_surface(surface, &mut base);
+            (UberMaterialKey::from(&ext), ext, base)
+        };
+        let mut images = Assets::<Image>::default();
+        let mut surface = WorldSurface {
+            gloss: Some(images.add(Image::default())),
+            ..WorldSurface::default()
+        };
+        let (key, ext, _) = made(&surface, AlphaMode::Opaque);
+        assert!(!key.reflects, "no reflection code without `UsesReflection`");
+        assert_eq!(key.kind, SurfaceKind::Plain);
+        assert_eq!(ext.surface.x, 1.0);
+        assert_eq!(Some(&ext.gloss_map), surface.gloss.as_ref());
+
+        surface.reflection = Vec4::new(1.5, 1.0, 0.0, 1.0);
+        surface.detail = Some(images.add(Image::default()));
+        surface.detail_use = DetailUse::ReflectionMask;
+        let (key, ext, _) = made(&surface, AlphaMode::Opaque);
+        assert!(key.reflects);
+        assert_eq!((ext.reflection.x, ext.surface.y), (1.5, 2.0));
+
+        // Holes that move are cut by the shader, not by the prepass.
+        surface.kind = SurfaceKind::Scrolling;
+        surface.layers = Some(crate::world_surface::SurfaceLayers::default());
+        let (key, ext, base) = made(&surface, AlphaMode::Mask(0.5));
+        assert_eq!(key.kind, SurfaceKind::Scrolling);
+        assert_eq!(ext.surface.z, 0.5);
+        assert_eq!(base.alpha_mode, AlphaMode::Blend);
+    }
 
     #[test]
     fn ramp_pixels_encode_rows_and_uniform_preserves_f32_precision() {

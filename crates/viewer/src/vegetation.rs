@@ -59,7 +59,7 @@ pub struct VegetationMaterialUniform {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(100, VegetationMaterialUniform, binding_array(131))]
-#[bindless(index_table(range(100..106), binding(130)))]
+#[bindless(index_table(range(100..110), binding(130)))]
 pub struct VegetationMaterialExt {
     pub translucency: f32,
     pub wrap_strength: f32,
@@ -74,6 +74,14 @@ pub struct VegetationMaterialExt {
     pub gobo_atlas_texture: Handle<Image>,
     #[texture(105)]
     pub falloff_ramp_texture: Handle<Image>,
+    /// The room's lighting numbers, for the scrolling light mask.
+    #[texture(106, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(107)]
+    #[sampler(108)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(109)]
+    pub cloud_mask_texture: Handle<Image>,
     pub wind1: Vec4,
     pub wind2: Vec4,
 }
@@ -89,6 +97,9 @@ impl Default for VegetationMaterialExt {
             local_lights: Handle::default(),
             gobo_atlas_texture: Handle::default(),
             falloff_ramp_texture: Handle::default(),
+            lighting: Handle::default(),
+            cloud_texture: Handle::default(),
+            cloud_mask_texture: Handle::default(),
             wind1: Vec4::ZERO,
             wind2: Vec4::ZERO,
         }
@@ -316,16 +327,9 @@ fn upgrade_vegetation_materials(
 ) {
     for (entity, mat, room_light, fade) in &query {
         let id = mat.0.id();
-        let ramp_handle = room_light
-            .map(|r| r.0.ramp.clone())
-            .unwrap_or_else(|| ramp.handle.clone());
+        let room = ramp.room(room_light);
         let (fade_start, fade_end) = fade.map(|f| (f.start, f.end)).unwrap_or((0.0, 0.0));
-        let key = (
-            id,
-            ramp_handle.id(),
-            fade_start.to_bits(),
-            fade_end.to_bits(),
-        );
+        let key = (id, room.ramp.id(), fade_start.to_bits(), fade_end.to_bits());
         let veg_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -340,10 +344,13 @@ fn upgrade_vegetation_materials(
                 extension: Bindless(VegetationMaterialExt {
                     fade_start,
                     fade_end,
-                    ramp_texture: ramp_handle,
+                    ramp_texture: room.ramp,
                     local_lights: local_lights.lights.clone(),
                     gobo_atlas_texture: local_lights.gobo_atlas.clone(),
                     falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
+                    lighting: room.lighting,
+                    cloud_texture: room.cloud_texture,
+                    cloud_mask_texture: room.cloud_mask_texture,
                     wind1,
                     wind2,
                     ..default()

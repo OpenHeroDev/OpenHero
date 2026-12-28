@@ -293,6 +293,10 @@ impl Resolved {
         ]
         .into_iter()
         .filter_map(|(map, linear)| Some((map.as_ref()?, linear)))
+        .chain(self.world.maps().filter_map(|(map, linear)| match map {
+            WorldMap::Gpu(map) => Some((map, linear)),
+            WorldMap::Cpu(_) => None,
+        }))
     }
 
     /// Its colour map in a character's skin colour through its `SkinB`
@@ -578,6 +582,11 @@ fn maps_of<'a>(made: impl Iterator<Item = &'a Option<Arc<Resolved>>>) -> Vec<(Ar
                 out.push((map.clone(), linear));
             }
         }
+        for (map, linear) in resolved.world.maps() {
+            if let WorldMap::Cpu(map) = map {
+                out.push((map.clone(), linear));
+            }
+        }
         if let Some(layers) = &resolved.layers {
             for map in [&layers.layer1, &layers.layer2, &layers.fresnel]
                 .into_iter()
@@ -770,8 +779,111 @@ pub enum ShaderKind {
     OpacityFade,
     /// `AnimatedFlipbook*`: sprite-sheet flipbook shader variants.
     AnimatedFlipbook,
+    /// `Waterfall`: moving, see-through sheets of water.
+    Waterfall,
+    /// `UberScrolling`: two `Uber` surfaces that move over each other.
+    UberScrolling,
+    /// `Rock`: `Uber` with a detail normal map and a colour projected along
+    /// the world's axes.
+    Rock,
     #[default]
     Other,
+}
+
+/// A map of a world material, as the graphics card takes it where the file
+/// allows that and as pixels otherwise.
+#[derive(Debug, Clone)]
+pub enum WorldMap {
+    Gpu(Arc<dds::GpuTexture>),
+    Cpu(Arc<Decoded>),
+}
+
+/// What [`WorldSurface::detail`] is read for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailUse {
+    #[default]
+    None,
+    /// The packed rotation map, whose red channel holds the crevices an
+    /// environment blend gathers in.
+    Crevice,
+    /// The diffuse map as the file has it, whose alpha weighs the
+    /// environment reflection. The drawn diffuse carries the opacity there.
+    ReflectionMask,
+}
+
+/// The second set of maps and the numbers of a `Waterfall`, `UberScrolling`
+/// or `Rock` material.
+#[derive(Debug, Clone, Default)]
+pub struct WorldLayers {
+    /// `DiffuseMap2`, a colour.
+    pub diffuse2: Option<WorldMap>,
+    /// `RotationMap2`, or a waterfall's own `RotationMap1`, packed.
+    pub normal2: Option<WorldMap>,
+    /// `GlossMap2`.
+    pub gloss2: Option<WorldMap>,
+    /// `AnimatedTexture2`.
+    pub mask2: Option<WorldMap>,
+    /// `Waterfall`: `waterfallParams1` to `5`, then `diffuseFlatColorProp`
+    /// with 1 in its last place when the blue channel of `RotationMap1` says
+    /// where the water glows.
+    ///
+    /// `UberScrolling`: for each of the three coordinate sets its scroll
+    /// speed and rotation pivot, then the three rotation speeds.
+    ///
+    /// `Rock`: `RockProjectionColor`, then `RockProjectionScale` and the
+    /// detail normal's two scales.
+    pub numbers: [[f32; 4]; 6],
+}
+
+/// What the world shaders read past the maps every material has.
+#[derive(Debug, Clone)]
+pub struct WorldSurface {
+    /// Its shader samples the gloss map's own colour and exponent.
+    pub reads_gloss: bool,
+    /// The gloss map's file, where [`Resolved::gloss_gpu`] holds it.
+    pub gloss_path: Option<String>,
+    pub detail: Option<WorldMap>,
+    pub detail_use: DetailUse,
+    pub detail_path: Option<String>,
+    /// `GlassParams`.
+    pub glass_params: [f32; 4],
+    /// `DiffuseTextureAlphaMax`, the most a blended surface covers.
+    pub alpha_max: f32,
+    pub layers: Option<WorldLayers>,
+}
+
+impl Default for WorldSurface {
+    fn default() -> Self {
+        Self {
+            reads_gloss: false,
+            gloss_path: None,
+            detail: None,
+            detail_use: DetailUse::None,
+            detail_path: None,
+            glass_params: [1.0, 1.0, 0.0, 0.0],
+            alpha_max: 1.0,
+            layers: None,
+        }
+    }
+}
+
+impl WorldSurface {
+    /// Every map it holds, each with whether it holds numbers rather than
+    /// colour.
+    pub fn maps(&self) -> impl Iterator<Item = (&WorldMap, bool)> {
+        let detail_linear = self.detail_use == DetailUse::Crevice;
+        let layers = self.layers.iter().flat_map(|l| {
+            [
+                (&l.diffuse2, false),
+                (&l.normal2, true),
+                (&l.gloss2, true),
+                (&l.mask2, true),
+            ]
+        });
+        std::iter::once((&self.detail, detail_linear))
+            .chain(layers)
+            .filter_map(|(map, linear)| Some((map.as_ref()?, linear)))
+    }
 }
 
 impl ShaderKind {
@@ -911,6 +1023,8 @@ pub struct Resolved {
     pub animated_texture1: Option<Arc<Decoded>>,
     /// `GarmentScrolling` / `AtlasBody` UV scroll speed.
     pub scrolling_uv_speed: [f32; 2],
+    /// What the world shaders read past the maps above.
+    pub world: WorldSurface,
     /// Whether `roughness` carries metallic reflectivity in its blue channel.
     pub metallic: bool,
     /// Whether the `.mat` enables `#envmap` cubemap reflections (`UsesReflection`).
@@ -1444,9 +1558,25 @@ impl Library {
             "AnimatedFlipbookAlphaBlendHueable",
         ]) {
             ShaderKind::AnimatedFlipbook
+        } else if material.is(&["Waterfall"]) {
+            ShaderKind::Waterfall
+        } else if material.is(&["UberScrolling"]) {
+            ShaderKind::UberScrolling
+        } else if material.is(&["Rock"]) {
+            ShaderKind::Rock
         } else {
             ShaderKind::Other
         };
+        // The world shaders that sample the raw gloss map themselves.
+        let env_blend = material.is(&["UberEnvBlend"]);
+        let world_gloss = env_blend
+            || material.is(&["Uber"])
+            || matches!(
+                shader,
+                ShaderKind::Glass | ShaderKind::Ice | ShaderKind::UberScrolling | ShaderKind::Rock
+            );
+        // A waterfall reads its packed rotation map in the shader.
+        let normal = normal.filter(|_| shader != ShaderKind::Waterfall);
         let use_gpu_rotation = self.prefer_gpu_textures && shader == ShaderKind::Eye;
         let raw_rotation_gpu = if all && use_gpu_rotation {
             rotation.and_then(|packed| self.raw_gpu(files, &mat::full_path(packed), Some(max_side)))
@@ -1464,12 +1594,17 @@ impl Library {
             ))
         .then(|| rotation.and_then(|packed| self.raw(files, &mat::full_path(packed), max_side)))
         .flatten();
-        let opacity_path = (look.cut.is_some() || look.blended)
+        // Glass always takes its opacity from the rotation map. A waterfall
+        // and `UberScrolling` take theirs from their moving layers.
+        let own_opacity = matches!(shader, ShaderKind::Waterfall | ShaderKind::UberScrolling);
+        let opacity_path = ((look.cut.is_some() || look.blended || shader == ShaderKind::Glass)
+            && !own_opacity)
             .then(|| rotation.map(mat::full_path))
             .flatten();
         let needs_emissive_mask = all
             && material.emissive_map().is_none()
             && material.uses_emissive()
+            && shader != ShaderKind::Waterfall
             && rotation.is_some();
         let gpu_hue_shader = matches!(
             shader,
@@ -1499,7 +1634,11 @@ impl Library {
         } else {
             None
         };
-        let mut diffuse = if diffuse_gpu.is_none() {
+        let mut diffuse = if shader == ShaderKind::Glass {
+            diffuse_path
+                .as_deref()
+                .and_then(|d| self.glass_surface(files, d, opacity_path.as_deref(), max_side))
+        } else if diffuse_gpu.is_none() {
             material.diffuse().and_then(|d| {
                 let garment = matches!(shader, ShaderKind::Garment | ShaderKind::GarmentScrolling);
                 self.diffuse(files, d, opacity_path.as_deref(), garment, max_side)
@@ -1523,7 +1662,8 @@ impl Library {
             .unwrap_or([1.0; 4]);
         let effective_reflection =
             reflection_intensity * (1.0 - reflection_contrast.clamp(0.0, 1.0) * 0.5);
-        let mut gloss_gpu = if all && gpu_char_passthrough {
+        let world_gloss_gpu = self.prefer_gpu_textures && world_gloss && recolour.is_none();
+        let mut gloss_gpu = if all && (gpu_char_passthrough || world_gloss_gpu) {
             material
                 .texture("GlossMap")
                 .and_then(|g| self.raw_gpu(files, &mat::full_path(g), Some(max_side)))
@@ -1556,6 +1696,35 @@ impl Library {
         } else {
             None
         };
+        let mut world = WorldSurface {
+            reads_gloss: world_gloss,
+            gloss_path: (world_gloss && gloss_gpu.is_some())
+                .then(|| material.texture("GlossMap").map(mat::full_path))
+                .flatten(),
+            glass_params: material
+                .vector::<4>("GlassParams", 0.0)
+                .unwrap_or([1.0, 1.0, 0.0, 0.0]),
+            alpha_max: material.float("DiffuseTextureAlphaMax").unwrap_or(1.0),
+            ..WorldSurface::default()
+        };
+        if all && env_blend {
+            world.detail_path = rotation.map(mat::full_path);
+            world.detail_use = DetailUse::Crevice;
+        } else if all
+            && world_gloss
+            && uses_reflection
+            && shader != ShaderKind::Glass
+            && opacity_path.is_some()
+        {
+            world.detail_path = diffuse_path.clone();
+            world.detail_use = DetailUse::ReflectionMask;
+        }
+        if let Some(path) = world.detail_path.clone() {
+            world.detail = self.world_map(files, &path, max_side);
+        }
+        if all {
+            world.layers = self.world_layers(files, &material, shader, max_side);
+        }
         let mut recoloured = false;
         let mut palette_mask: Option<Arc<Decoded>> = None;
         let mut palette_map_gpu: Option<Arc<dds::GpuTexture>> = None;
@@ -1671,7 +1840,16 @@ impl Library {
                     None
                 }
             } else if material.uses_emissive() {
-                match (&diffuse, rotation, material.diffuse()) {
+                // The glow is the diffuse's own colour, which glass drops
+                // from the map it draws.
+                let glowing = if shader == ShaderKind::Glass {
+                    diffuse_path
+                        .as_deref()
+                        .and_then(|path| self.raw(files, path, max_side))
+                } else {
+                    diffuse.clone()
+                };
+                match (&glowing, rotation, material.diffuse()) {
                     (Some(diffuse), Some(packed), Some(diff_name)) => self.emissive_masked(
                         files,
                         diffuse,
@@ -1707,7 +1885,8 @@ impl Library {
         let uv_rotation = anim
             .filter(|a| a.rotation_speed.abs() > 1e-5)
             .map(|a| (a.rotation_speed, a.rotation_pivot));
-        let uv_scale = material.uv_scale();
+        // `Rock` scales only its detail normal by the authored tiling.
+        let uv_scale = material.uv_scale().filter(|_| shader != ShaderKind::Rock);
         let is_skydome = material.is(&["Skydome"]);
         let hdr_gain = if let Some(a) = anim {
             (a.bloom_gain * 1.6).clamp(1.0, 3.0)
@@ -1730,6 +1909,9 @@ impl Library {
         } else if material.multiply() {
             Alpha::Multiply
         } else if is_fx_alpha_blend {
+            Alpha::Blend
+        } else if shader == ShaderKind::Waterfall {
+            // Both alpha modes its materials name draw it see-through.
             Alpha::Blend
         } else if shader == ShaderKind::Skin {
             // SkinB uses diffuse alpha as the rim-light mask rather than
@@ -1945,6 +2127,7 @@ impl Library {
             hue2,
             animated_texture1,
             scrolling_uv_speed,
+            world,
             metallic: uses_reflection || garment_metallic_active,
             uses_reflection,
             reflection_intensity,
@@ -2023,6 +2206,141 @@ impl Library {
         });
         self.textures.insert(key, made.clone());
         made
+    }
+
+    /// A map a world shader samples as the file has it.
+    fn world_map(&mut self, files: &dyn Files, path: &str, max_side: u32) -> Option<WorldMap> {
+        if self.prefer_gpu_textures
+            && let Some(map) = self.raw_gpu(files, path, Some(max_side))
+        {
+            return Some(WorldMap::Gpu(map));
+        }
+        self.raw(files, path, max_side).map(WorldMap::Cpu)
+    }
+
+    /// The second maps and the numbers of the world shaders that have them.
+    fn world_layers(
+        &mut self,
+        files: &dyn Files,
+        material: &Material,
+        shader: ShaderKind,
+        max_side: u32,
+    ) -> Option<WorldLayers> {
+        let mut map = |semantic: &str| {
+            material
+                .texture(semantic)
+                .and_then(|name| self.world_map(files, &mat::full_path(name), max_side))
+        };
+        let numbers =
+            |semantic: &str, or: [f32; 4]| material.vector::<4>(semantic, 0.0).unwrap_or(or);
+        match shader {
+            ShaderKind::Waterfall => Some(WorldLayers {
+                normal2: map("RotationMap1"),
+                mask2: map("AnimatedTexture2"),
+                numbers: [
+                    numbers("waterfallParams1", [0.0, 0.0, 1.0, 1.0]),
+                    numbers("waterfallParams2", [0.0, 0.0, 1.0, 1.0]),
+                    numbers("waterfallParams3", [0.0, 0.0, 1.0, 0.0]),
+                    numbers("waterfallParams4", [0.0, 0.0, 1.0, 1.0]),
+                    numbers("waterfallParams5", [0.0, 0.0, 1.0, 1.0]),
+                    {
+                        let [r, g, b, _] = numbers("diffuseFlatColorProp", [0.0; 4]);
+                        [r, g, b, f32::from(u8::from(material.uses_emissive()))]
+                    },
+                ],
+                ..WorldLayers::default()
+            }),
+            ShaderKind::UberScrolling => {
+                let set = |i: usize| {
+                    let scroll = material
+                        .vector::<2>(&format!("animTexUVScrollSpeed{i}"), 0.0)
+                        .unwrap_or([0.0; 2]);
+                    let pivot = material
+                        .vector::<2>(&format!("animTexRotationPivot{i}"), 0.0)
+                        .unwrap_or([0.5; 2]);
+                    [scroll[0], scroll[1], pivot[0], pivot[1]]
+                };
+                let turn = |i: usize| {
+                    material
+                        .float(&format!("animTexRotationSpeed{i}"))
+                        .unwrap_or(0.0)
+                };
+                Some(WorldLayers {
+                    diffuse2: map("DiffuseMap2"),
+                    normal2: map("RotationMap2"),
+                    gloss2: map("GlossMap2"),
+                    mask2: map("AnimatedTexture2"),
+                    numbers: [
+                        set(0),
+                        set(1),
+                        set(2),
+                        [turn(0), turn(1), turn(2), 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                    ],
+                })
+            }
+            ShaderKind::Rock => {
+                let [u, v] = material.uv_scale().unwrap_or([1.0; 2]);
+                let scale = material.float("RockProjectionScale").unwrap_or(1.0);
+                Some(WorldLayers {
+                    diffuse2: map("DiffuseMap2"),
+                    normal2: map("RotationMap2"),
+                    numbers: [
+                        numbers("RockProjectionColor", [0.0; 4]),
+                        [scale, u, v, 0.0],
+                        [0.0; 4],
+                        [0.0; 4],
+                        [0.0; 4],
+                        [0.0; 4],
+                    ],
+                    ..WorldLayers::default()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// What `Glass` reads of its diffuse and rotation maps: the diffuse's
+    /// alpha, which weighs the reflection, as a grey colour, and the opacity
+    /// from the rotation map's red channel in alpha. The game's shader never
+    /// reads the diffuse's own colour.
+    fn glass_surface(
+        &mut self,
+        files: &dyn Files,
+        diffuse: &str,
+        opacity: Option<&str>,
+        max_side: u32,
+    ) -> Option<Arc<Decoded>> {
+        let raw = self.raw(files, diffuse, max_side)?;
+        let covered = opacity
+            .and_then(|path| self.raw(files, path, max_side))
+            .and_then(|opacity| dds::with_opacity(&raw, &opacity));
+        let grey = |raw: &[u8], covered: Option<&[u8]>| -> Vec<u8> {
+            raw.chunks_exact(4)
+                .enumerate()
+                .flat_map(|(i, px)| {
+                    let a = covered.map_or(255, |c| c[i * 4 + 3]);
+                    [px[3], px[3], px[3], a]
+                })
+                .collect()
+        };
+        let mips = match &covered {
+            Some(c) if c.mips.len() == raw.mips.len() => raw
+                .mips
+                .iter()
+                .zip(&c.mips)
+                .map(|(r, c)| grey(r, Some(c)))
+                .collect(),
+            Some(_) => Vec::new(),
+            None => raw.mips.iter().map(|r| grey(r, None)).collect(),
+        };
+        Some(Arc::new(Decoded {
+            width: raw.width,
+            height: raw.height,
+            rgba: grey(&raw.rgba, covered.as_ref().map(|c| c.rgba.as_slice())),
+            mips,
+        }))
     }
 
     /// A gloss map as the metallic-roughness texture a renderer reads.
@@ -4117,6 +4435,187 @@ mod tests {
         }
     }
 
+    fn world_mat(derived: &str, alpha: &str, extra: &str) -> String {
+        format!(
+            r#"<Material><Name>m</Name><Derived>{derived}</Derived><AlphaMode>{alpha}</AlphaMode><AlphaTestValue>0.5</AlphaTestValue>
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\m_d</value></input>
+                <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\m_n</value></input>
+                <input><semantic>GlossMap</semantic><type>texture</type><value>\art\m_s</value></input>
+                {extra}
+            </Material>"#
+        )
+    }
+
+    const REFLECTS: &str =
+        "<input><semantic>UsesReflection</semantic><type>bool</type><value>True</value></input>";
+
+    fn world_files(material: String) -> Map {
+        Map::new()
+            .file("resources/art/m.mat", material)
+            .file("resources/art/m_d.dds", red_bc3())
+            .file("resources/art/m_n.dds", red_bc3())
+            .file("resources/art/m_s.dds", red_bc3())
+    }
+
+    fn for_the_gpu(files: &Map) -> Arc<Resolved> {
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+        library
+            .capped_maps_dyed(files, "resources/art/m.mat", 512, Maps::All, None)
+            .expect("the material resolves")
+    }
+
+    #[test]
+    fn world_materials_keep_their_gloss_map_compressed() {
+        for derived in ["Uber", "UberEnvBlend", "Ice", "Glass"] {
+            let made = for_the_gpu(&world_files(world_mat(derived, "None", "")));
+            assert!(made.gloss_gpu.is_some(), "{derived}");
+            assert_eq!(
+                made.world.gloss_path.as_deref(),
+                Some("resources/art/m_s.dds"),
+                "{derived}"
+            );
+            // The compressed map takes the place of the two uncompressed ones.
+            assert!(
+                made.roughness.is_none() && made.gloss.is_none(),
+                "{derived}"
+            );
+            assert!(made.world.reads_gloss, "{derived}");
+        }
+        // Foliage has no gloss map in the game's shader.
+        let leaves = for_the_gpu(&world_files(world_mat("Vegetation", "None", "")));
+        assert!(leaves.gloss_gpu.is_none() && !leaves.world.reads_gloss);
+    }
+
+    #[test]
+    fn a_detail_map_is_read_only_where_a_shader_needs_it() {
+        let detail = |derived: &str, alpha: &str, extra: &str| {
+            for_the_gpu(&world_files(world_mat(derived, alpha, extra)))
+                .world
+                .clone()
+        };
+        let plain = detail("Uber", "None", REFLECTS);
+        assert!(plain.detail.is_none());
+        assert_eq!(plain.maps().count(), 0);
+        let blend = detail("UberEnvBlend", "None", "");
+        assert_eq!(blend.detail_use, DetailUse::Crevice);
+        assert_eq!(blend.detail_path.as_deref(), Some("resources/art/m_n.dds"));
+        assert!(blend.maps().all(|(_, linear)| linear));
+        // A cut-out's drawn diffuse carries the opacity where the reflection's
+        // weight was.
+        let cut = detail("Uber", "Test", REFLECTS);
+        assert_eq!(cut.detail_use, DetailUse::ReflectionMask);
+        assert_eq!(cut.detail_path.as_deref(), Some("resources/art/m_d.dds"));
+        assert!(detail("Uber", "Test", "").detail.is_none());
+    }
+
+    #[test]
+    fn glass_packs_its_reflection_weight_and_opacity() {
+        let files = Map::new()
+            .file(
+                "resources/art/m.mat",
+                world_mat(
+                    "Glass",
+                    "Full",
+                    "<input><semantic>GlassParams</semantic><type>vector4</type><value>2,1,0.9,0</value></input>",
+                ),
+            )
+            .file("resources/art/m_d.dds", dds(4, 4, [10, 20, 30, 200]))
+            .file("resources/art/m_n.dds", dds(4, 4, [55, 128, 0, 128]))
+            .file("resources/art/m_s.dds", dds(4, 4, [90, 80, 70, 60]));
+        let made = for_the_gpu(&files);
+        let diffuse = made.diffuse.as_ref().expect("glass is packed on the CPU");
+        assert_eq!(diffuse.rgba[..4], [200, 200, 200, 200]);
+        assert_eq!(made.world.glass_params, [2.0, 1.0, 0.9, 0.0]);
+    }
+
+    #[test]
+    fn moving_and_stacked_surfaces_carry_their_second_maps() {
+        let input = |name: &str, ty: &str, value: &str| {
+            format!(
+                "<input><semantic>{name}</semantic><type>{ty}</type><value>{value}</value></input>"
+            )
+        };
+        let water = for_the_gpu(&world_files(world_mat(
+            "Waterfall",
+            "MultipassFull",
+            &(input("AnimatedTexture2", "texture", r"\art\m_s")
+                + &input("waterfallParams4", "vector4", "-0.3,0,2,1.2")
+                + REFLECTS),
+        )));
+        assert_eq!(water.shader, ShaderKind::Waterfall);
+        assert_eq!(water.alpha, Alpha::Blend);
+        assert!(water.normal.is_none() && water.diffuse_gpu.is_some());
+        let layers = water.world.layers.as_ref().expect("a waterfall's layers");
+        assert!(layers.normal2.is_some() && layers.mask2.is_some());
+        assert_eq!(layers.numbers[3], [-0.3, 0.0, 2.0, 1.2]);
+        assert_eq!(water.gpu_maps().count(), 3);
+
+        let goo = for_the_gpu(&world_files(world_mat(
+            "UberScrolling",
+            "Test",
+            &(input("animTexUVScrollSpeed1", "uvscale", "-0.01,-0.03")
+                + &input("animTexRotationSpeed2", "float", "0.2")
+                + &input("DiffuseMap2", "texture", r"\art\m_d")),
+        )));
+        assert_eq!(goo.shader, ShaderKind::UberScrolling);
+        let layers = goo
+            .world
+            .layers
+            .as_ref()
+            .expect("a scrolling surface's layers");
+        assert_eq!(layers.numbers[1], [-0.01, -0.03, 0.5, 0.5]);
+        assert_eq!(layers.numbers[3][2], 0.2);
+        // Its cut comes from the moving layers, so the file is drawn as it is.
+        assert!(goo.diffuse_gpu.is_some());
+
+        let rock = for_the_gpu(&world_files(world_mat(
+            "Rock",
+            "None",
+            &(input("RockProjectionColor", "vector4", "0.1,0.2,0.3,0.5")
+                + &input("RockProjectionScale", "float", "10")
+                + &input("UvScaling", "uvscale", "20,20")),
+        )));
+        assert_eq!(rock.shader, ShaderKind::Rock);
+        assert!(rock.uv_scale.is_none(), "only the detail normal is scaled");
+        let layers = rock.world.layers.as_ref().expect("a rock's layers");
+        assert_eq!(layers.numbers[0], [0.1, 0.2, 0.3, 0.5]);
+        assert_eq!(layers.numbers[1][..3], [10.0, 20.0, 20.0]);
+    }
+
+    /// The throne room's window glass, read from the installed game.
+    #[test]
+    fn installed_glass_reads_its_own_numbers() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open live SWTOR install");
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+        let Some(glass) = library.capped_maps_dyed(
+            &install,
+            "resources/art/shaders/materials/ode_arch_throne_room_glass_light.mat",
+            512,
+            Maps::All,
+            None,
+        ) else {
+            panic!("the installed game has this glass");
+        };
+        assert_eq!(glass.shader, ShaderKind::Glass);
+        assert_eq!(glass.world.glass_params, [2.0, 1.0, 0.9, 0.0]);
+        assert!(glass.uses_reflection);
+        assert!(glass.gloss_gpu.is_some(), "the gloss map stays compressed");
+        let diffuse = glass.diffuse.as_ref().expect("glass is packed on the CPU");
+        assert!(
+            diffuse
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] == p[1] && p[1] == p[2])
+        );
+    }
+
     #[test]
     fn sharing_some_materials_leaves_the_rest_and_counts_what_it_holds() {
         let files = Map::new()
@@ -4180,6 +4679,7 @@ mod tests {
             roughness: None,
             gloss: None,
             gloss_gpu: None,
+            world: WorldSurface::default(),
             skin_raw_gloss: None,
             normal: None,
             raw_rotation: None,

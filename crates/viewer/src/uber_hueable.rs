@@ -33,17 +33,22 @@ pub struct UberHueableUniform {
     pub dissolve_factor: f32,
     pub _pad0: f32,
     pub _pad1: f32,
+    /// The environment reflection's intensity, blur, contrast and gloss tint.
+    pub reflection: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UberHueableMaterialKey {
     pub dissolve_active: bool,
+    /// The material asks for environment reflections.
+    pub reflects: bool,
 }
 
 impl From<&UberHueableMaterialExt> for UberHueableMaterialKey {
     fn from(ext: &UberHueableMaterialExt) -> Self {
         Self {
             dissolve_active: ext.dissolve_factor > 0.001,
+            reflects: ext.reflection.x > 0.0,
         }
     }
 }
@@ -57,6 +62,9 @@ pub struct UberHueableMaterialExt {
     pub hue2: Vec4,
     pub flags: u32,
     pub dissolve_factor: f32,
+    /// The environment reflection's intensity, blur, contrast and gloss
+    /// tint. Zero draws none.
+    pub reflection: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -90,6 +98,7 @@ impl From<&UberHueableMaterialExt> for UberHueableUniform {
             dissolve_factor: ext.dissolve_factor,
             _pad0: 0.0,
             _pad1: 0.0,
+            reflection: ext.reflection,
         }
     }
 }
@@ -104,6 +113,11 @@ impl MaterialExtension for UberHueableMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         crate::upgrades::game_alpha_channel_blend(descriptor);
+        if key.bind_group_data.reflects
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("SWTOR_WORLD_ENVMAP".into());
+        }
         if key.bind_group_data.dissolve_active
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
@@ -231,6 +245,8 @@ fn upgrade_uber_hueable_materials(
                     hue2: uh.hue2,
                     flags,
                     dissolve_factor: 0.0,
+                    reflection: crate::world_surface::surface(id)
+                        .map_or(Vec4::ZERO, |surface| surface.reflection),
                     ramp_texture: ramp_handle,
                     gloss_map: uh.gloss_map.clone(),
                     palette_mask: uh.palette_mask.clone(),

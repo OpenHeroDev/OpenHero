@@ -50,6 +50,8 @@ pub mod ui_sound;
 pub mod upgrades;
 pub mod vegetation;
 pub mod water;
+pub mod waterfall;
+pub mod world_surface;
 
 pub use stages::{Stage, StagesPlugin};
 pub use state::*;

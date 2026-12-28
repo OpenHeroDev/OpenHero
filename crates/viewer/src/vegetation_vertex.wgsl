@@ -68,6 +68,10 @@ struct MaterialIndices {
     local_lights: u32,
     gobo_atlas: u32,
     falloff_ramp: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_sampler: u32,
+    cloud_mask: u32,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(130)
 var<storage> bound_indices: array<MaterialIndices>;

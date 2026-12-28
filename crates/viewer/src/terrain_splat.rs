@@ -76,6 +76,14 @@ pub struct TerrainSplatExt {
     /// ClipMap camera center, enabled flag, and ring extents (`2 x 1` `Rgba32Float`).
     #[texture(117, filterable = false)]
     pub clip_params: Handle<Image>,
+    /// The room's lighting numbers, for the scrolling light mask.
+    #[texture(120, filterable = false)]
+    pub lighting: Handle<Image>,
+    #[texture(121)]
+    #[sampler(122)]
+    pub cloud_texture: Handle<Image>,
+    #[texture(123)]
+    pub cloud_mask_texture: Handle<Image>,
     #[texture(125, filterable = false)]
     pub local_lights: Handle<Image>,
     #[texture(126)]

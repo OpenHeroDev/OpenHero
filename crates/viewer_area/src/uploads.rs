@@ -1031,19 +1031,7 @@ mod tests {
                 .resource_mut::<Assets<viewer::uber::UberMaterial>>();
             let uber_h = uber_mats.add(viewer::uber::UberMaterial {
                 base: std_mat,
-                extension: viewer::bindless::Bindless(viewer::uber::UberMaterialExt {
-                    spec_power_scale: 1.0,
-                    apply_contrast_gamma: 0,
-                    ramp_texture: Handle::default(),
-                    env_diffuse: Handle::default(),
-                    env_normal: Handle::default(),
-                    local_lights: Handle::default(),
-                    gobo_atlas_texture: Handle::default(),
-                    falloff_ramp_texture: Handle::default(),
-                    env_params1: Vec4::ZERO,
-                    env_params2: Vec4::ZERO,
-                    env_extra: Vec4::ZERO,
-                }),
+                extension: viewer::bindless::Bindless(viewer::uber::UberMaterialExt::default()),
             });
             (tex_h, rt_h, std_h, uber_h)
         };

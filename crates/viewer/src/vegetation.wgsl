@@ -26,6 +26,8 @@
     apply_swtor_vegetation_lighting_with_lamps_and_fog,
     swtor_linear_to_srgb,
     swtor_prepare_fog,
+    swtor_set_sun_mask,
+    swtor_world_sun_mask,
 }
 #ifndef VEGETATION_GRASS
 #import viewer::swtor_char_lighting::{
@@ -35,6 +37,7 @@
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_surface_room,
 }
 #endif
 #endif
@@ -59,6 +62,10 @@ struct MaterialIndices {
     local_lights: u32,
     gobo_atlas: u32,
     falloff_ramp: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_sampler: u32,
+    cloud_mask: u32,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(130)
 var<storage> bound_indices: array<MaterialIndices>;
@@ -70,6 +77,10 @@ var<private> ramp_sampler: u32;
 var<private> swtor_local_lights: u32;
 var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
+var<private> room_lighting: u32;
+var<private> cloud_texture: u32;
+var<private> cloud_sampler: u32;
+var<private> cloud_mask_texture: u32;
 
 /// Picks the material of the mesh being drawn.
 fn bind_material(instance_index: u32) {
@@ -81,6 +92,10 @@ fn bind_material(instance_index: u32) {
     swtor_local_lights = bound.local_lights;
     swtor_gobo_atlas_texture = bound.gobo_atlas;
     swtor_falloff_ramp_texture = bound.falloff_ramp;
+    room_lighting = bound.room_lighting;
+    cloud_texture = bound.cloud;
+    cloud_sampler = bound.cloud_sampler;
+    cloud_mask_texture = bound.cloud_mask;
 }
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -96,6 +111,14 @@ var swtor_local_lights: texture_2d<f32>;
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(105)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+var room_lighting: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+var cloud_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(108)
+var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(109)
+var cloud_mask_texture: texture_2d<f32>;
 #endif
 
 /// A material with a bind group of its own has nothing to pick.
@@ -135,6 +158,12 @@ fn fragment(
     ), pbr_input.world_position);
     let N_lit = normalize(pbr_input.N);
     let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
+    if !fog.fully_fogged {
+        swtor_set_sun_mask(swtor_world_sun_mask(
+            room_lighting, pbr_input.world_position.xyz,
+            cloud_texture, cloud_sampler, cloud_mask_texture,
+        ));
+    }
     var lamps = vec3<f32>(0.0);
     // Grass chunks define VEGETATION_GRASS to compile out the local-light grid
     // and gobo/falloff loop, keeping register pressure low across dense grass
@@ -142,6 +171,7 @@ fn fragment(
 #ifndef VEGETATION_GRASS
     let geom_N = normalize(pbr_input.world_normal);
     if !fog.fully_fogged {
+        swtor_set_surface_room(ramp_texture);
         let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
         for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
             let li = swtor_light_cell_index(swtor_local_lights, cell, ci);

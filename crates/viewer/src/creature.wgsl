@@ -23,6 +23,7 @@
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
+#import viewer::swtor_lighting::swtor_world_reflection
 #import viewer::swtor_char_lighting::{
     swtor_light_cell,
     swtor_light_cell_index,
@@ -62,6 +63,8 @@ struct CreatureMaterialUniform {
     dissolve_factor: f32,
     _pad0: f32,
     _pad1: f32,
+    // The environment reflection's intensity, blur, contrast and gloss tint.
+    reflection: vec4<f32>,
 }
 
 #ifndef PREPASS_PIPELINE
@@ -196,6 +199,9 @@ fn fragment(
 #endif
     let in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The diffuse's own alpha weighs the environment reflection. The alpha
+    // test overwrites it on an opaque surface.
+    let refl_mask = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE
@@ -219,7 +225,7 @@ fn fragment(
 
     let N = normalize(pbr_input.N);
     let V = normalize(pbr_input.V);
-    let diffuse_srgb = pbr_input.material.base_color.rgb;
+    var diffuse_srgb = pbr_input.material.base_color.rgb;
     var gloss: vec4<f32>;
     var mask = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 #ifdef VERTEX_UVS
@@ -250,6 +256,12 @@ fn fragment(
     // The reduced shader leaves the gloss as it is.
 #ifndef MINSPEC
     gloss = vec4<f32>(gloss.rgb * (1.0 - skin_w * 0.25), gloss.a);
+#endif
+#ifdef SWTOR_WORLD_ENVMAP
+    let reflected = swtor_world_reflection(
+        N, V, reflect(-V, N), gloss, refl_mask, creature_ext.reflection,
+    );
+    diffuse_srgb = diffuse_srgb * reflected.w;
 #endif
 
     let room_params = swtor_read_room_params(swtor_lighting);
@@ -391,6 +403,11 @@ fn fragment(
         let sky_power = gloss.a * 16.0 + 3.0;
         let gloss_att = 1.0 - dot(sky_gloss, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
         lit_srgb = lit_srgb + base_light * gloss_att * sky_gloss * pow(abs(sky_y), sky_power) * sky_refl_scale;
+#ifdef SWTOR_WORLD_ENVMAP
+        // A creature keeps half of the reflection's own colour in shadow.
+        lit_srgb = lit_srgb + reflected.rgb
+            * mix(base_light, vec3<f32>(1.0), max(shadow_term, 0.5));
+#endif
     } else {
         lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25)) * ao;
     }

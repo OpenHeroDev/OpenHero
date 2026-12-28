@@ -27,6 +27,8 @@
     swtor_extract_gloss_srgb,
     swtor_linear_to_srgb,
     swtor_prepare_fog,
+    swtor_set_sun_mask,
+    swtor_world_sun_mask,
 }
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_HEIGHTMAP,
@@ -35,6 +37,7 @@
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_surface_room,
     swtor_set_local_specular_aa,
 }
 #import viewer::swtor_tex::tex_sample
@@ -66,10 +69,14 @@ struct HmsTerrainIndices {
     local_lights: u32,
     gobo_atlas_texture: u32,
     falloff_ramp_texture: u32,
+    room_lighting: u32,
+    cloud: u32,
+    cloud_sampler: u32,
+    cloud_mask: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+@group(#{MATERIAL_BIND_GROUP}) @binding(114)
 var<storage> hms_indices: array<HmsTerrainIndices>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+@group(#{MATERIAL_BIND_GROUP}) @binding(115)
 var<storage> hms_materials: array<HmsTerrainUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -95,6 +102,14 @@ var swtor_local_lights: texture_2d<f32>;
 var swtor_gobo_atlas_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var swtor_falloff_ramp_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var room_lighting: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var cloud_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(112)
+var cloud_sampler: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(113)
+var cloud_mask_texture: texture_2d<f32>;
 #endif
 #endif
 
@@ -131,6 +146,10 @@ fn fragment(
     let swtor_local_lights = hms_idx.local_lights;
     let swtor_gobo_atlas_texture = hms_idx.gobo_atlas_texture;
     let swtor_falloff_ramp_texture = hms_idx.falloff_ramp_texture;
+    let room_lighting = hms_idx.room_lighting;
+    let cloud_texture = hms_idx.cloud;
+    let cloud_sampler = hms_idx.cloud_sampler;
+    let cloud_mask_texture = hms_idx.cloud_mask;
 #endif
     let world_xz = vertex_output.world_position.xz;
     let layer_uv = world_xz * hms_ext.detail_scale;
@@ -170,6 +189,11 @@ fn fragment(
         let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
         var lamps = vec3<f32>(0.0);
         if !fog.fully_fogged {
+            swtor_set_sun_mask(swtor_world_sun_mask(
+                room_lighting, pbr_input.world_position.xyz,
+                cloud_texture, cloud_sampler, cloud_mask_texture,
+            ));
+            swtor_set_surface_room(ramp_texture);
             let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
             for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
                 let li = swtor_light_cell_index(swtor_local_lights, cell, ci);

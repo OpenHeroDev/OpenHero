@@ -102,18 +102,36 @@ struct View {
 struct Globals {
     time: f32,
 }
+
+struct LightProbes {
+    view_rotation: vec4<f32>,
+    view_cubemap_index: i32,
+    smallest_specular_mip_level_for_view: u32,
+}
 "#,
         ),
         (
             "bevy_pbr::mesh_view_bindings",
             r#"
 #define_import_path bevy_pbr::mesh_view_bindings
-#import bevy_pbr::mesh_view_types::{View, Lights, ClusteredLights, Globals}
+#import bevy_pbr::mesh_view_types::{View, Lights, ClusteredLights, Globals, LightProbes}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> lights: Lights;
 @group(0) @binding(2) var<storage, read> clustered_lights: ClusteredLights;
 @group(0) @binding(3) var<uniform> globals: Globals;
 @group(0) @binding(4) var directional_shadow_textures: texture_depth_2d_array;
+#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
+@group(0) @binding(17) var screen_space_ambient_occlusion_texture: texture_2d<f32>;
+#endif
+#ifdef ENVIRONMENT_MAP
+@group(0) @binding(5) var<uniform> light_probes: LightProbes;
+@group(0) @binding(6) var environment_map_sampler: sampler;
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+@group(0) @binding(7) var specular_environment_maps: binding_array<texture_cube<f32>, 8u>;
+#else
+@group(0) @binding(7) var specular_environment_map: texture_cube<f32>;
+#endif
+#endif
 "#,
         ),
         (
@@ -229,6 +247,16 @@ fn calculate_motion_vector(world_pos: vec4<f32>, prev_world_pos: vec4<f32>) -> v
 "#,
         ),
         (
+            "bevy_render::view",
+            r#"
+#define_import_path bevy_render::view
+struct View {
+    clip_from_view: mat4x4<f32>,
+    main_pass_viewport: vec4<f32>,
+}
+"#,
+        ),
+        (
             "bevy_core_pipeline::fullscreen_vertex_shader",
             r#"
 #define_import_path bevy_core_pipeline::fullscreen_vertex_shader
@@ -272,6 +300,8 @@ struct MaterialIndices {
     material: u32,
     base_color_texture: u32,
     base_color_sampler: u32,
+    normal_map_texture: u32,
+    normal_map_sampler: u32,
 }
 @group(2) @binding(10) var<storage> material_indices: array<MaterialIndices>;
 @group(2) @binding(11) var<storage> material_array: array<StandardMaterial>;
@@ -469,6 +499,7 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         "viewer/terrain_splat.wgsl",
         "viewer/glass.wgsl",
         "viewer/ice.wgsl",
+        "viewer/waterfall.wgsl",
         "viewer/hologram.wgsl",
         "viewer/force_ghost.wgsl",
         "viewer/opacity_fade.wgsl",
@@ -586,6 +617,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             include_str!("../../viewer/src/opacity_fade.wgsl"),
             1010,
         ),
+        (
+            "viewer/waterfall.wgsl",
+            include_str!("../../viewer/src/waterfall.wgsl"),
+            1011,
+        ),
     ];
 
     let def_sets: &[&[ShaderDefVal]] = &[
@@ -632,6 +668,25 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
                 }
             }
         }
+        // With the ambient occlusion picture bound.
+        for bindless in [false, true] {
+            if bindless && !shared.contains(&name) {
+                continue;
+            }
+            let mut odefs = def_sets[0].to_vec();
+            odefs.push(ShaderDefVal::Bool(
+                "SCREEN_SPACE_AMBIENT_OCCLUSION".into(),
+                true,
+            ));
+            if bindless {
+                odefs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+            }
+            if let Err(err) = cache.get(0, id, &odefs) {
+                panic!(
+                    "WGSL validation failed for {name} (ambient occlusion, shared {bindless}): {err:?}"
+                );
+            }
+        }
         if prepass_capable.contains(&name) {
             let mut pdefs = def_sets[0].to_vec();
             pdefs.push(ShaderDefVal::Bool("PREPASS_PIPELINE".into(), true));
@@ -639,6 +694,42 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             pdefs.push(ShaderDefVal::Bool("NORMAL_PREPASS".into(), true));
             if let Err(err) = cache.get(0, id, &pdefs) {
                 panic!("WGSL prepass validation failed for {name}: {err:?}");
+            }
+        }
+    }
+
+    // The world shaders with an environment map, held alone and in an array,
+    // and each kind of surface the `Uber` shader draws.
+    for (name, id_num, kinds) in [
+        (
+            "viewer/uber.wgsl",
+            1001,
+            &["", "UBER_ENV_BLEND", "UBER_SCROLLING", "UBER_ROCK"][..],
+        ),
+        ("viewer/creature.wgsl", 107, &[""][..]),
+        ("viewer/uber_hueable.wgsl", 108, &[""][..]),
+        ("viewer/glass.wgsl", 1003, &[""][..]),
+        ("viewer/ice.wgsl", 1004, &[""][..]),
+        ("viewer/waterfall.wgsl", 1011, &[""][..]),
+    ] {
+        for kind in kinds {
+            for flags in 0..8u32 {
+                let mut defs = def_sets[0].to_vec();
+                for (define, on) in [
+                    (*kind, !kind.is_empty()),
+                    ("BINDLESS", flags & 1 != 0),
+                    ("ENVIRONMENT_MAP", flags & 2 != 0),
+                    ("SWTOR_WORLD_ENVMAP", flags & 2 != 0),
+                    ("MULTIPLE_LIGHT_PROBES_IN_ARRAY", flags & 6 == 6),
+                    ("MINSPEC", flags & 4 != 0),
+                ] {
+                    if on {
+                        defs.push(ShaderDefVal::Bool(define.into(), true));
+                    }
+                }
+                if let Err(err) = cache.get(0, test_asset_id(id_num), &defs) {
+                    panic!("WGSL validation failed for {name} ({kind}, {flags:03b}): {err:?}");
+                }
             }
         }
     }
@@ -716,6 +807,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/force_ghost_post.wgsl",
             include_str!("../../viewer/src/force_ghost_post.wgsl"),
             113,
+        ),
+        (
+            "viewer/swtor_ssao.wgsl",
+            include_str!("../../viewer/src/swtor_ssao.wgsl"),
+            9115,
         ),
     ] {
         let id = test_asset_id(id_num);
@@ -796,6 +892,44 @@ fn shadow_wgsl_shaders_remove_far_cascade_loop_and_use_pcf7_filtering() {
     assert!(
         fetch_body.contains("swtor_sample_cascade_pcf7("),
         "swtor_fetch_directional_shadow in swtor_lighting.wgsl must route through swtor_sample_cascade_pcf7"
+    );
+}
+
+/// Every world shader the game dims with its scrolling light mask hands the
+/// mask to the lighting it shares, and the mask scales the whole shadow term.
+#[test]
+fn world_shaders_take_the_scrolling_light_mask() {
+    for (name, src) in [
+        ("uber", include_str!("../../viewer/src/uber.wgsl")),
+        ("ice", include_str!("../../viewer/src/ice.wgsl")),
+        (
+            "terrain_splat",
+            include_str!("../../viewer/src/terrain_splat.wgsl"),
+        ),
+        (
+            "terrain_hms",
+            include_str!("../../viewer/src/terrain_hms.wgsl"),
+        ),
+        (
+            "vegetation",
+            include_str!("../../viewer/src/vegetation.wgsl"),
+        ),
+    ] {
+        assert!(src.contains("swtor_set_sun_mask("), "{name}");
+        assert!(src.contains("swtor_world_sun_mask("), "{name}");
+    }
+    let glass = include_str!("../../viewer/src/glass.wgsl");
+    assert!(glass.contains("shadow_vis * sun_mask * term"));
+    // The water in a waterfall is lit without shadows, so it has no mask.
+    assert!(!include_str!("../../viewer/src/waterfall.wgsl").contains("sun_mask"));
+
+    let lighting = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    assert_eq!(
+        lighting
+            .matches("shadow = shadow * swtor_sun_mask;")
+            .count(),
+        2,
+        "the surfaces' and the foliage's lighting both take the mask"
     );
 }
 
@@ -978,6 +1112,61 @@ fn the_reduced_character_shaders_drop_only_what_the_game_drops() {
         assert!(
             src.contains("key.bind_group_data.minspec"),
             "{name} must select the reduced shader tier"
+        );
+    }
+}
+
+/// The world surfaces read the ambient occlusion picture, and their light
+/// function uses it.
+#[test]
+fn world_surfaces_take_the_ambient_occlusion() {
+    let uber = include_str!("../../viewer/src/uber.wgsl");
+    assert!(uber.contains(
+        "swtor_set_occlusion(swtor_uber_ao(swtor_sample_ssao(pbr_input.frag_coord.xy)))"
+    ));
+    let light = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    let body = light
+        .split("fn swtor_uber_directional(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .expect("the light function of the world surfaces");
+    for term in [
+        "shadow_term * ao",
+        "0.3333, 0.0, 1.0) * ao",
+        "ao * ao * rim_fresnel",
+        "(0.25 + 0.75 * ao)",
+    ] {
+        assert!(body.contains(term), "the world light needs {term}");
+    }
+}
+
+/// A lamp of another room is turned away before it lights a surface, in the
+/// one function every surface takes its lamps from.
+#[test]
+fn every_lamp_loop_knows_the_room_of_its_surface() {
+    for (name, src) in [
+        ("uber", include_str!("../../viewer/src/uber.wgsl")),
+        ("glass", include_str!("../../viewer/src/glass.wgsl")),
+        ("water", include_str!("../../viewer/src/water.wgsl")),
+        (
+            "terrain_hms",
+            include_str!("../../viewer/src/terrain_hms.wgsl"),
+        ),
+        (
+            "terrain_splat",
+            include_str!("../../viewer/src/terrain_splat.wgsl"),
+        ),
+        ("ice", include_str!("../../viewer/src/ice.wgsl")),
+        (
+            "vegetation",
+            include_str!("../../viewer/src/vegetation.wgsl"),
+        ),
+    ] {
+        let room = src.find("swtor_set_surface_room(ramp_texture)");
+        let cell = src.find("= swtor_light_cell(");
+        assert!(
+            room.is_some() && cell.is_some() && room < cell,
+            "{name} must set its room before it reads the lamps"
         );
     }
 }
