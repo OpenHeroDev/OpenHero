@@ -3672,17 +3672,24 @@ fn partition_merge_candidates<T, F: Fn(&T) -> AssetId<Mesh>>(
     (to_merge, to_keep_instanced)
 }
 
-fn merge_bucket_lod_range(lod_bucket: u8) -> Option<bevy::camera::visibility::VisibilityRange> {
-    match lod_bucket {
-        0 => Some(bevy::camera::visibility::VisibilityRange::abrupt(0.0, 60.0)),
-        1 => Some(bevy::camera::visibility::VisibilityRange::abrupt(
-            0.0, 110.0,
-        )),
-        2 => Some(bevy::camera::visibility::VisibilityRange::abrupt(
-            0.0, 160.0,
-        )),
-        _ => None,
-    }
+/// The draw range of a merged batch of small props. Bevy measures it from the
+/// batch's centre, so `reach`, the distance from there to the batch's farthest
+/// corner, is added. A prop at the edge of the batch then never disappears
+/// closer than it would if it were drawn on its own.
+fn merge_bucket_lod_range(
+    lod_bucket: u8,
+    reach: f32,
+) -> Option<bevy::camera::visibility::VisibilityRange> {
+    let end = match lod_bucket {
+        0 => 60.0,
+        1 => 110.0,
+        2 => 160.0,
+        _ => return None,
+    };
+    Some(bevy::camera::visibility::VisibilityRange::abrupt(
+        0.0,
+        end + reach,
+    ))
 }
 
 pub fn show_area(
@@ -5109,7 +5116,8 @@ pub fn show_area(
                         .collect();
                     let merged_meshes = viewer::model::merge_static_meshes(&parts_ref);
                     let room_ramp = to_merge[0].room_ramp.clone();
-                    let batch_lod_range = merge_bucket_lod_range(key.lod_bucket);
+                    let reach = (Vec3::from(max_b) - batch_center).length();
+                    let batch_lod_range = merge_bucket_lod_range(key.lod_bucket, reach);
                     let batch_transform = Transform::from_translation(batch_center);
                     for merged in merged_meshes {
                         let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&merged);
@@ -12238,13 +12246,182 @@ mod m4_tests {
         assert_eq!(to_keep_instanced.len(), 5);
         assert!(to_keep_instanced.iter().all(|h| h.id() == repeated.id()));
 
-        let r0 = super::merge_bucket_lod_range(0).expect("small clutter range");
-        assert_eq!(r0.end_margin.end, 60.0);
-        let r1 = super::merge_bucket_lod_range(1).expect("medium clutter range");
-        assert_eq!(r1.end_margin.end, 110.0);
-        let r2 = super::merge_bucket_lod_range(2).expect("large clutter range");
-        assert_eq!(r2.end_margin.end, 160.0);
-        assert!(super::merge_bucket_lod_range(3).is_none());
+        let r0 = super::merge_bucket_lod_range(0, 56.0).expect("small clutter range");
+        assert_eq!(r0.end_margin.end, 116.0);
+        let r1 = super::merge_bucket_lod_range(1, 56.0).expect("medium clutter range");
+        assert_eq!(r1.end_margin.end, 166.0);
+        let r2 = super::merge_bucket_lod_range(2, 56.0).expect("large clutter range");
+        assert_eq!(r2.end_margin.end, 216.0);
+        assert!(super::merge_bucket_lod_range(3, 56.0).is_none());
+
+        // A batch that fills an 80 m chunk has corner props 56 m from its
+        // centre. One of them must still draw for a camera 5 m past it.
+        assert!(r0.is_visible_at_all(61.0));
+    }
+
+    #[test]
+    fn only_a_diffuse_stored_in_one_file_is_cut_to_a_tail() {
+        // A 256 x 256 DXT1 file with its mips down to 4 x 4.
+        let mut dxt1 = vec![0u8; 128];
+        dxt1[0..4].copy_from_slice(b"DDS ");
+        dxt1[4..8].copy_from_slice(&124u32.to_le_bytes());
+        dxt1[12..16].copy_from_slice(&256u32.to_le_bytes());
+        dxt1[16..20].copy_from_slice(&256u32.to_le_bytes());
+        dxt1[28..32].copy_from_slice(&7u32.to_le_bytes());
+        dxt1[76..80].copy_from_slice(&32u32.to_le_bytes());
+        dxt1[80..84].copy_from_slice(&4u32.to_le_bytes());
+        dxt1[84..88].copy_from_slice(b"DXT1");
+        let mut side = 256usize;
+        while side >= 4 {
+            dxt1.extend(vec![0x55u8; (side / 4) * (side / 4) * 8]);
+            side /= 2;
+        }
+        let mat = |alpha: &str| {
+            format!(
+                r#"<Material><Name>m</Name><Derived>Uber</Derived><AlphaMode>{alpha}</AlphaMode><AlphaTestValue>0.5</AlphaTestValue>
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\m_d</value></input>
+                <input><semantic>RotationMap1</semantic><type>texture</type><value>\art\m_n</value></input>
+            </Material>"#
+            )
+        };
+        let files = MemFiles::new()
+            .file("resources/art/solid.mat", mat("None"))
+            .file("resources/art/cutout.mat", mat("Test"))
+            .file("resources/art/m_d.dds", dxt1.clone())
+            .file("resources/art/m_n.dds", dxt1);
+        let decode = |path: &str| {
+            let mut library = SwLibrary::with_budget(TEXEL_BUDGET);
+            library.set_prefer_gpu_textures(true);
+            library
+                .capped_maps_dyed(&files, path, PROP_MAX_SIDE, Maps::All, None)
+                .expect("material resolves");
+            DecodedPropMaterial {
+                images: prebuild_prop_images(&library),
+                gpu_images: viewer::materials::prebuild_prop_gpu_images(&library),
+                library,
+            }
+        };
+
+        let mut solid = decode("resources/art/solid.mat");
+        let tail = take_streamed_tail(&mut solid).expect("a stored diffuse streams");
+        assert_eq!(tail.path, "resources/art/m_d.dds");
+        assert_eq!(tail.full_side, 256);
+        assert_eq!(tail.image.texture_descriptor.size.width, 128);
+        assert_eq!(solid.gpu_images[0].1.texture_descriptor.size.width, 128);
+
+        // The cut-out's opacity is not in the diffuse file, so its image must
+        // stay whole.
+        let mut cutout = decode("resources/art/cutout.mat");
+        assert!(take_streamed_tail(&mut cutout).is_none());
+        assert!(
+            cutout
+                .images
+                .iter()
+                .any(|(_, img)| img.texture_descriptor.size.width == 256)
+        );
+    }
+
+    #[test]
+    fn every_revealed_tail_is_registered() {
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut tracker = crate::uploads::TextureVramTracker::with_budget_mb(64);
+        let mut ms = crate::uploads::MipStreamState::default();
+        let tail_image = || {
+            Image::new(
+                bevy::render::render_resource::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                bevy::render::render_resource::TextureDimension::D2,
+                vec![0u8; 64],
+                bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+                bevy::asset::RenderAssetUsages::RENDER_WORLD,
+            )
+        };
+        for n in 0..8u32 {
+            let name = format!("mat{n}");
+            ms.add_tail(
+                &name,
+                crate::uploads::StreamedTail {
+                    // One file, read by eight workers into eight images.
+                    path: "shared_d.dds".into(),
+                    linear: false,
+                    full_max_side: Some(512),
+                    full_bytes: 800,
+                    full_side: 512,
+                    image: tail_image(),
+                },
+            );
+            let mat = materials.add(StandardMaterial {
+                base_color_texture: Some(images.add(tail_image())),
+                normal_map_texture: Some(images.add(tail_image())),
+                ..default()
+            });
+            register_prop_mip_stream(
+                Entity::from_raw_u32(n).unwrap(),
+                &name,
+                &mat,
+                &materials,
+                &images,
+                Some(&mut ms),
+                Some(&mut tracker),
+            );
+        }
+        assert_eq!(ms.entries.len(), 8);
+        assert_eq!(ms.entity_images.len(), 8);
+        assert!(ms.tails.is_empty());
+        // Each tail and each normal map is counted once.
+        assert_eq!(tracker.base_texture_mem, 8 * 2 * 64);
+    }
+
+    #[test]
+    fn chunks_past_the_first_load_come_in_a_few_at_a_time() {
+        let blueprint = || PropBlueprint {
+            mesh: Handle::default(),
+            aabb: None,
+            transform: Transform::IDENTITY,
+            bounds: Box3::new([0.0; 3], [1.0; 3]),
+            occluder: None,
+            material_name: None,
+            no_shadow_caster: false,
+            lod_range: None,
+            lod_levels: None,
+            room_ramp: viewer::uber::SwtorRoomHandle {
+                ramp: Handle::default(),
+                lighting: Handle::default(),
+                cloud_texture: Handle::default(),
+                cloud_mask_texture: Handle::default(),
+            },
+            room: String::new(),
+            env_blend: None,
+        };
+        let tier =
+            |chunks: std::collections::HashMap<(i32, i32), Vec<PropBlueprint>>| PropChunkTier {
+                cell_size: 10.0,
+                load_radius: 100.0,
+                unload_radius: 200.0,
+                chunks,
+                loaded: Default::default(),
+            };
+        let mut app = App::new();
+        app.insert_resource(PropChunks {
+            regular: tier((0..10).map(|x| ((x, 0), vec![blueprint()])).collect()),
+            large: tier(Default::default()),
+            grey: Handle::default(),
+            defer_materials: true,
+            // The player was here before and has just moved into range.
+            last_eye: Some(Vec2::new(-500.0, 0.0)),
+            total_streamed_props: 10,
+        });
+        app.world_mut().spawn((MainCamera, Transform::IDENTITY));
+        app.add_systems(Update, stream_prop_chunks);
+        for want in [4, 8, 10, 10] {
+            app.update();
+            let chunks = app.world().resource::<PropChunks>();
+            assert_eq!(chunks.regular.loaded.len(), want);
+        }
     }
 
     #[test]
