@@ -210,10 +210,35 @@ fn stage(record: &str) -> (App, Entity) {
     for piece in pieces.pieces.clone() {
         app.world_mut().entity_mut(piece).remove::<ViewVisibility>();
     }
+    finish_clip_loads(&mut app);
     for _ in 0..20 {
         app.update();
     }
+    finish_clip_loads(&mut app);
     (app, root)
+}
+
+/// Waits with the clock stopped until every clip the body has asked for is
+/// decoded. The clips decode on other threads, so without the wait two runs of
+/// the same death could start it on different frames.
+fn finish_clip_loads(app: &mut App) {
+    let running = std::mem::replace(
+        &mut *app.world_mut().resource_mut::<TimeUpdateStrategy>(),
+        TimeUpdateStrategy::ManualDuration(Duration::ZERO),
+    );
+    let started = Instant::now();
+    loop {
+        app.update();
+        if app.world().resource::<ClipBank>().in_flight_count() == 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the clips never finished loading"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.insert_resource(running);
 }
 
 /// Kills the foe with a real ability of the sim, and takes the kill from the
