@@ -43,6 +43,9 @@ struct Vertex {
 #ifdef AVFX_UV0
     @location(2) uv0: vec2<f32>,
 #endif
+#ifdef VERTEX_COLORS
+    @location(3) color: vec4<f32>,
+#endif
 }
 
 struct Varyings {
@@ -53,6 +56,9 @@ struct Varyings {
     @location(3) object_origin: vec3<f32>,
 #ifdef BINDLESS
     @location(4) @interpolate(flat) instance_index: u32,
+#endif
+#ifdef VERTEX_COLORS
+    @location(5) color: vec4<f32>,
 #endif
 }
 
@@ -73,6 +79,9 @@ fn vertex(v: Vertex) -> Varyings {
 #endif
 #ifdef BINDLESS
     out.instance_index = v.instance_index;
+#endif
+#ifdef VERTEX_COLORS
+    out.color = v.color;
 #endif
     return out;
 }
@@ -341,6 +350,9 @@ fn fragment(in: Varyings) -> FragmentOutput {
 #endif
 
     var colour = base_rgb * vfx.flat_colour.rgb * material.base_color.rgb;
+#ifdef VERTEX_COLORS
+    colour = colour * in.color.rgb;
+#endif
     var alpha = acc.a;
 
 #ifdef AVFX_FRESNEL
@@ -361,6 +373,9 @@ fn fragment(in: Varyings) -> FragmentOutput {
 #endif
 
     alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a * material.base_color.a, 0.0, 1.0);
+#ifdef VERTEX_COLORS
+    alpha = clamp(alpha * in.color.a, 0.0, 1.0);
+#endif
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #ifndef AVFX_OPAQUE

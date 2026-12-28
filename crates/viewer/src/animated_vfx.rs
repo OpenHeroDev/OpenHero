@@ -215,6 +215,7 @@ impl AnimatedVfxExt {
         for (attribute, location, def) in [
             (Mesh::ATTRIBUTE_NORMAL, 1, "AVFX_NORMAL"),
             (Mesh::ATTRIBUTE_UV_0, 2, "AVFX_UV0"),
+            (Mesh::ATTRIBUTE_COLOR, 3, "VERTEX_COLORS"),
         ] {
             if layout.0.contains(attribute) {
                 attributes.push(attribute.at_shader_location(location));
@@ -696,6 +697,7 @@ fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInpu
                 ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
                 ShaderDefVal::Bool("AVFX_NORMAL".into(), true),
                 ShaderDefVal::Bool("AVFX_UV0".into(), true),
+                ShaderDefVal::Bool("VERTEX_COLORS".into(), true),
                 ShaderDefVal::Bool("AVFX_ALPHA_BLEND".into(), true),
             ][..],
             &[
