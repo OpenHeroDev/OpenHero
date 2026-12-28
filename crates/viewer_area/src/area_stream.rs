@@ -1098,14 +1098,17 @@ pub fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
     )
 }
 
-/// One placed `.hms` terrain tile with a fine (LOD 0) mesh and optional
-/// mid (LOD 1) and coarse (LOD 2) meshes for distant outdoor sightlines.
+/// One placed `.hms` terrain tile with its full mesh and the reduced ones
+/// that replace it with distance.
 #[derive(Component)]
 pub struct TerrainTile {
     pub bounds: Box3,
     pub fine: Handle<Mesh>,
-    pub mid: Option<Handle<Mesh>>,
-    pub coarse: Option<Handle<Mesh>>,
+    /// The reduced meshes, nearest first, each with the distance in metres
+    /// it starts at.
+    pub reduced: Vec<(f32, Handle<Mesh>)>,
+    /// Which mesh is drawn: 0 for `fine`, else one more than the place in
+    /// `reduced`.
     pub lod: u8,
 }
 
@@ -2029,16 +2032,25 @@ fn tile_weights(f: &fmt_swtor::hms::Field) -> Image {
 }
 
 /// One terrain tile made ready to place: its index among the area's tiles,
-/// bounds, fine mesh and its triangle count, coarse mesh and splat weights.
+/// bounds, fine mesh and its triangle count, reduced meshes and splat weights.
 pub struct BuiltTile {
     pub index: usize,
     pub bounds: Box3,
     pub fine: Mesh,
     pub triangles: usize,
-    pub mid: Option<Mesh>,
-    pub coarse: Option<Mesh>,
+    /// The reduced meshes and the distances they start at, nearest first.
+    pub reduced: Vec<(f32, Mesh)>,
     pub weights: Option<Image>,
 }
+
+/// Where the game changes to each of a terrain tile's own reduced levels, in
+/// metres from the camera to the tile's box.
+const OWN_LEVELS_FROM_M: [f32; 3] = [64.0, 128.0, 256.0];
+
+/// The same for the even grids that stand in for a tile whose own levels do
+/// not fit its heights. They follow the ground less closely, so they start
+/// farther out.
+const GRID_LEVELS_FROM_M: [f32; 2] = [80.0, 200.0];
 
 /// Every tile's meshes and weights, on `workers` threads. The loading
 /// screen's worker does this ahead of `show_area` (~0.15-0.2 s of the
@@ -2050,26 +2062,38 @@ pub fn build_terrain_tiles(
     let build = |i: usize| -> Option<BuiltTile> {
         let t = &tiles[i];
         let (low, high) = t.bounds()?;
-        let fine = t.to_mesh_lod(0);
-        let mid = if t.tile.field.is_some() || !t.tile.lod_triangles.is_empty() {
-            Some(t.to_mesh_lod(1))
-        } else {
-            None
-        };
-        let coarse = if t.tile.field.is_some() {
-            Some(t.to_mesh_lod(2))
-        } else if t.tile.lod_triangles.len() >= 2 {
-            Some(t.to_mesh_lod(t.tile.lod_triangles.len()))
-        } else {
-            None
+        let fine = t.to_draw_mesh(0);
+        let own: Option<Vec<_>> = (1..=OWN_LEVELS_FROM_M.len())
+            .map(|level| t.own_level_mesh(level))
+            .collect();
+        let reduced: Vec<(f32, swtor_world::terrain::TerrainMesh)> = match own {
+            Some(own) => OWN_LEVELS_FROM_M.into_iter().zip(own).collect(),
+            // Even grids of 4 m and 8 m cells, or a tile without a
+            // heightfield, whose nearest and last levels are used.
+            None => {
+                let last = if t.tile.field.is_some() {
+                    2
+                } else {
+                    t.tile.lod_triangles.len()
+                };
+                let levels = [1, last];
+                GRID_LEVELS_FROM_M
+                    .into_iter()
+                    .zip(levels)
+                    .take(last.min(2))
+                    .map(|(from, level)| (from, t.to_draw_mesh(level)))
+                    .collect()
+            }
         };
         Some(BuiltTile {
             index: i,
             bounds: Box3::new(low.to_array(), high.to_array()),
             triangles: fine.indices.len() / 3,
             fine: viewer::terrain::terrain_bevy_mesh(&fine),
-            mid: mid.map(|tm| viewer::terrain::terrain_bevy_mesh(&tm)),
-            coarse: coarse.map(|tm| viewer::terrain::terrain_bevy_mesh(&tm)),
+            reduced: reduced
+                .iter()
+                .map(|(from, mesh)| (*from, viewer::terrain::terrain_bevy_mesh(mesh)))
+                .collect(),
             weights: t.tile.field.as_ref().map(tile_weights),
         })
     };
@@ -5488,8 +5512,7 @@ fn spawn_area_ground(
                 bounds,
                 fine,
                 triangles,
-                mid,
-                coarse,
+                reduced,
                 weights,
             } = tile;
             terrain_tris += triangles;
@@ -5498,14 +5521,13 @@ fn spawn_area_ground(
             let mut fine = fine;
             fine.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
             let fine = meshes.add(fine);
-            let mid = mid.map(|mut m| {
-                m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                meshes.add(m)
-            });
-            let coarse = coarse.map(|mut m| {
-                m.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                meshes.add(m)
-            });
+            let reduced = reduced
+                .into_iter()
+                .map(|(from, mut mesh)| {
+                    mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                    (from, meshes.add(mesh))
+                })
+                .collect();
             let aabb = bevy::camera::primitives::Aabb::from_min_max(
                 Vec3::from(bounds.min),
                 Vec3::from(bounds.max),
@@ -5543,8 +5565,7 @@ fn spawn_area_ground(
                 TerrainTile {
                     bounds,
                     fine,
-                    mid,
-                    coarse,
+                    reduced,
                     lod: 0,
                 },
                 // Terrain receives shadows from buildings and
@@ -8255,8 +8276,6 @@ pub fn update_terrain_lod(
     } else {
         (None, None)
     };
-    const MID_LOD_DIST_SQ: f32 = 80.0 * 80.0;
-    const COARSE_LOD_DIST_SQ: f32 = 200.0 * 200.0;
     let eye_arr = eye.to_array();
     for (mut tile, mut mesh, mut vis) in &mut tiles {
         let d2 = tile.bounds.distance_sq(eye_arr);
@@ -8277,20 +8296,17 @@ pub fn update_terrain_lod(
         if !visible {
             continue;
         }
-        let wanted_lod = if d2 > COARSE_LOD_DIST_SQ && tile.coarse.is_some() {
-            2
-        } else if d2 > MID_LOD_DIST_SQ && tile.mid.is_some() {
-            1
-        } else {
-            0
-        };
-        if wanted_lod != tile.lod {
-            mesh.0 = match wanted_lod {
-                2 => tile.coarse.as_ref().unwrap_or(&tile.fine).clone(),
-                1 => tile.mid.as_ref().unwrap_or(&tile.fine).clone(),
-                _ => tile.fine.clone(),
+        let wanted_lod = tile
+            .reduced
+            .iter()
+            .take_while(|(from, _)| d2 > from * from)
+            .count();
+        if wanted_lod != usize::from(tile.lod) {
+            mesh.0 = match wanted_lod.checked_sub(1) {
+                Some(level) => tile.reduced[level].1.clone(),
+                None => tile.fine.clone(),
             };
-            tile.lod = wanted_lod;
+            tile.lod = wanted_lod as u8;
         }
     }
 }
