@@ -13,6 +13,7 @@ tuning.workspace = true
 viewer.workspace = true
 
 [dev-dependencies]
+fmt_swtor.workspace = true
 tor_vfs.workspace = true
 
 [lints]

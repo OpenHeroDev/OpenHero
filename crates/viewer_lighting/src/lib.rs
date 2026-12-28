@@ -306,6 +306,76 @@ pub fn floor_room_at<'a>(
         .filter(|room| !room.is_empty())
 }
 
+/// How far down the surface under a camera is looked for, in metres.
+const GROUND_REACH_M: f32 = 1000.0;
+/// How far up a ceiling is looked for, in metres.
+const CEILING_REACH_M: f32 = 300.0;
+
+/// Whether `pos` is out of doors, judged by the surfaces under and over it.
+///
+/// A room's box is only the extent of its models. The box of a sunken tomb
+/// stair reaches above the open ground around it, so a box alone cannot tell
+/// a camera over that ground from one on the stair. The point is outdoors
+/// when both of these are true:
+///
+/// - The surface below it is terrain, or belongs to an outdoor room or to the
+///   whole area.
+/// - No indoor room has a surface above it. Over an outdoor room's own
+///   floor, any surface above also counts as a roof. A ship's hull is such a
+///   floor under rooms that have none of their own.
+///
+/// It is false when there is no surface below, or when the surface belongs
+/// to an indoor room.
+pub fn open_ground_at(
+    walk: Option<&viewer::state::Walk>,
+    floor_rooms: Option<&FloorRooms>,
+    outdoor_rooms: &std::collections::HashSet<String>,
+    pos: Vec3,
+) -> bool {
+    use swtor_world::collision::Surface;
+    enum Owner {
+        /// Terrain, or a model of the whole area.
+        Ground,
+        Outdoor,
+        Indoor,
+    }
+    let Some(walk) = walk.filter(|w| !w.collision.is_empty()) else {
+        return false;
+    };
+    let owner = |surface: Surface| match surface {
+        Surface::Terrain => Owner::Ground,
+        Surface::Placed(index) => {
+            let room = walk
+                .collision
+                .placed_source_index(index)
+                .and_then(|source| floor_rooms?.by_collider.get(source));
+            match room {
+                Some(room) if swtor_world::lighting::is_global_room(room) => Owner::Ground,
+                Some(room) if outdoor_rooms.contains(room) => Owner::Outdoor,
+                _ => Owner::Indoor,
+            }
+        }
+        Surface::Fixed | Surface::Moving(_) => Owner::Indoor,
+    };
+    let meet = |from: f32, to: f32| {
+        walk.collision
+            .segment_hit(
+                viewer::state::bevy_to_area(pos + Vec3::Y * from),
+                viewer::state::bevy_to_area(pos + Vec3::Y * to),
+            )
+            .map(|hit| owner(hit.surface))
+    };
+    let below = match meet(0.5, -GROUND_REACH_M) {
+        None | Some(Owner::Indoor) => return false,
+        Some(below) => below,
+    };
+    match meet(0.5, CEILING_REACH_M) {
+        None => true,
+        Some(Owner::Indoor) => false,
+        Some(_) => matches!(below, Owner::Ground),
+    }
+}
+
 /// The lighting systems that follow the camera. They run in the lighting
 /// stage, after the world stage has moved the camera and the player.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -2909,7 +2979,7 @@ pub fn update_room_lighting(
     >,
     mut dir_lights: Query<(&RoomLightSlot, &mut DirectionalLight, &mut Transform)>,
     mut last_env: Local<Option<(AssetId<Image>, u32)>>,
-    mut studio_and_floor: Local<(bool, (Option<Vec3>, Option<String>, usize))>,
+    mut studio_and_floor: Local<(bool, (Option<Vec3>, Option<String>, usize, bool))>,
     mut outdoor_reach_cache: Local<std::collections::HashMap<usize, bool>>,
     mut cached_room_sets: Local<(
         std::collections::HashSet<String>,
@@ -3097,7 +3167,22 @@ pub fn update_room_lighting(
             floor_cache.0 = Some(pos);
             floor_cache.1 =
                 floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos).map(str::to_string);
+            floor_cache.3 = open_ground_at(
+                walk.as_deref(),
+                floor_rooms.as_deref(),
+                &cached_room_sets.0,
+                pos,
+            );
         }
+        let open_zone = floor_cache
+            .3
+            .then(|| {
+                swtor_world::lighting::outdoor_room_at(
+                    area_lighting.zones.iter().map(|z| &z.zone),
+                    pos.to_array(),
+                )
+            })
+            .flatten();
         let floor_room = floor_cache.1.as_deref();
         if in_cutscene {
             const CUTSCENE_CUT_DISTANCE_M: f32 = 2.5;
@@ -3108,32 +3193,44 @@ pub fn update_room_lighting(
                         > CUTSCENE_CUT_DISTANCE_M * CUTSCENE_CUT_DISTANCE_M
                 });
             *was_cutscene = true;
-            let Some(idx) = cutscene_tracker.update(
-                &area_lighting.zones,
-                |z| &z.zone,
-                &area_lighting.portal_quads,
-                &cached_room_sets.0,
-                &cached_room_sets.1,
-                pos.to_array(),
-                floor_room,
-                hard_cut,
-            ) else {
+            if open_zone.is_some() {
+                cutscene_tracker.current_zone = open_zone;
+                cutscene_tracker.last_pos = Some(pos.to_array());
+            }
+            let Some(idx) = open_zone.or_else(|| {
+                cutscene_tracker.update(
+                    &area_lighting.zones,
+                    |z| &z.zone,
+                    &area_lighting.portal_quads,
+                    &cached_room_sets.0,
+                    &cached_room_sets.1,
+                    pos.to_array(),
+                    floor_room,
+                    hard_cut,
+                )
+            }) else {
                 return;
             };
             idx
         } else {
             let hard_reset = *was_cutscene || transition.active_zone.is_none();
             *was_cutscene = false;
-            let Some(idx) = player_tracker.update(
-                &area_lighting.zones,
-                |z| &z.zone,
-                &area_lighting.portal_quads,
-                &cached_room_sets.0,
-                &cached_room_sets.1,
-                pos.to_array(),
-                floor_room,
-                hard_reset,
-            ) else {
+            if open_zone.is_some() {
+                player_tracker.current_zone = open_zone;
+                player_tracker.last_pos = Some(pos.to_array());
+            }
+            let Some(idx) = open_zone.or_else(|| {
+                player_tracker.update(
+                    &area_lighting.zones,
+                    |z| &z.zone,
+                    &area_lighting.portal_quads,
+                    &cached_room_sets.0,
+                    &cached_room_sets.1,
+                    pos.to_array(),
+                    floor_room,
+                    hard_reset,
+                )
+            }) else {
                 return;
             };
             idx
@@ -3575,6 +3672,77 @@ mod tests {
         assert!(!lamp_listed(people, 5.0, Some(86.0)));
         assert!(lamp_listed(people, 5.0, None));
         assert!(!lamp_listed(0, 5.0, Some(1.0)));
+    }
+
+    /// A flat square 40 m wide at `height`, as one placed model.
+    fn slab(height: f32) -> swtor_world::areas::Placed {
+        use fmt_swtor::gr2;
+        let corner = |x: f32, z: f32| gr2::Vertex {
+            position: [x, 0.0, z],
+            ..Default::default()
+        };
+        swtor_world::areas::Placed {
+            room: String::new(),
+            path: "slab.gr2".into(),
+            position: [0.0, height, 0.0],
+            scale: [1.0; 3],
+            rotation: [0.0; 3],
+            model: std::sync::Arc::new(gr2::Model {
+                kind: gr2::Kind::Model,
+                bounds: Default::default(),
+                meshes: vec![gr2::Mesh {
+                    name: "slab".into(),
+                    vertex_size: 0,
+                    vertices: vec![
+                        corner(-2.0, -2.0),
+                        corner(2.0, -2.0),
+                        corner(2.0, 2.0),
+                        corner(-2.0, 2.0),
+                    ],
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    pieces: vec![],
+                    bones: vec![],
+                }],
+                materials: vec![],
+                skeleton: vec![],
+                attachments: vec![],
+            }),
+            tint: None,
+            env_blend: None,
+        }
+    }
+
+    #[test]
+    fn open_ground_beats_the_box_of_a_room_below_it() {
+        let outdoor = std::collections::HashSet::from(["valley".to_string()]);
+        let at = |floors: &[(f32, &str)]| {
+            let placed: Vec<_> = floors.iter().map(|(h, _)| slab(*h)).collect();
+            let walk = viewer::state::Walk {
+                collision: std::sync::Arc::new(swtor_world::collision::Collision::from_placed(
+                    &placed,
+                )),
+                ..Default::default()
+            };
+            let rooms = FloorRooms {
+                by_collider: floors.iter().map(|(_, r)| r.to_string()).collect(),
+            };
+            open_ground_at(
+                Some(&walk),
+                Some(&rooms),
+                &outdoor,
+                Vec3::new(1.0, 2.0, 3.0),
+            )
+        };
+        assert!(at(&[(0.0, "valley"), (-9.0, "tomb")]));
+        assert!(at(&[(0.0, "_everywhere_"), (-9.0, "tomb")]));
+        assert!(!at(&[(0.0, "tomb"), (-9.0, "valley")]));
+        assert!(!at(&[(0.0, "valley"), (9.0, "tomb")]), "under a roof");
+        assert!(!at(&[(0.0, "valley"), (9.0, "valley")]), "inside a hull");
+        assert!(
+            at(&[(0.0, "_everywhere_"), (9.0, "valley")]),
+            "under an arch"
+        );
+        assert!(!at(&[(9.0, "tomb")]), "nothing below");
     }
 
     #[test]

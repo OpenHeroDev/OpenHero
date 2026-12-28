@@ -2415,6 +2415,58 @@ pub fn zone_at_iter<'a>(
         .map(|(index, _)| index)
 }
 
+/// The outdoor room whose box holds `point`, the smallest when several do.
+///
+/// The area-wide `Area` zone is not a room and is left out. In an area that
+/// has only that zone, an open courtyard with its own lighting keeps it.
+pub fn outdoor_room_at<'a>(
+    zones: impl IntoIterator<Item = &'a RoomZone>,
+    point: [f32; 3],
+) -> Option<usize> {
+    zones
+        .into_iter()
+        .enumerate()
+        .filter(|(_, z)| {
+            z.lighting.outdoor && !z.room.eq_ignore_ascii_case("area") && z.distance(point) <= 0.0
+        })
+        .min_by(|a, b| a.1.volume().total_cmp(&b.1.volume()))
+        .map(|(index, _)| index)
+}
+
+/// Whether any chain of doorways or visible-room lists leads from `room` to
+/// an outdoor room. Names in `outdoor_rooms`, `portals` and
+/// `room_visible_pvs` are lowercase.
+pub fn leads_outdoors(
+    room: &str,
+    outdoor_rooms: &std::collections::HashSet<String>,
+    portals: &[RoomPortal],
+    room_visible_pvs: &std::collections::HashMap<String, Vec<String>>,
+) -> bool {
+    let start = room.to_ascii_lowercase();
+    let mut seen = std::collections::HashSet::from([start.as_str()]);
+    let mut open = vec![start.as_str()];
+    while let Some(here) = open.pop() {
+        if outdoor_rooms.contains(here) {
+            return true;
+        }
+        let listed = room_visible_pvs
+            .get(here)
+            .into_iter()
+            .flatten()
+            .map(String::as_str);
+        for next in portals
+            .iter()
+            .filter_map(|p| p.other_room(here))
+            .chain(listed)
+        {
+            if seen.insert(next) {
+                open.push(next);
+            }
+        }
+    }
+    false
+}
+
 /// How far in metres an indoor room's doorway reaches past its box.
 ///
 /// `props_box` trims 5% off each side of a room's placed props, so a doorway
@@ -3462,6 +3514,21 @@ mod tests {
             axis_v: [0.0, 1.0, 0.0],
             half_extents_xz: [half_w, half_h],
         }
+    }
+
+    #[test]
+    fn leads_outdoors_follows_doorways_and_lists_both_ways() {
+        let outdoor = std::collections::HashSet::from(["valley".to_string()]);
+        let doors = [
+            make_vertical_portal("valley", "porch", [0.0; 3], 1.0, 1.0),
+            make_vertical_portal("hall", "porch", [0.0; 3], 1.0, 1.0),
+        ];
+        let lists =
+            std::collections::HashMap::from([("vault".to_string(), vec!["hall".to_string()])]);
+        for room in ["valley", "Porch", "hall", "vault"] {
+            assert!(leads_outdoors(room, &outdoor, &doors, &lists), "{room}");
+        }
+        assert!(!leads_outdoors("cellar", &outdoor, &doors, &lists));
     }
 
     #[test]

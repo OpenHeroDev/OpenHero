@@ -7228,6 +7228,7 @@ name = "viewer_lighting"
 version = "0.2.0"
 dependencies = [
  "bevy",
+ "fmt_swtor",
  "swtor_world",
  "tor_vfs",
  "tuning",

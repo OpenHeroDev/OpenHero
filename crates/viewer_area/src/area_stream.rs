@@ -7138,8 +7138,12 @@ pub fn occlude(
     mut area: Option<ResMut<AreaMaterials>>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
     area_lighting: Option<Res<viewer_lighting::AreaLighting>>,
-    transition: Option<Res<viewer_lighting::RoomTransition>>,
-    room_pvs: Option<Res<RoomPvs>>,
+    (transition, room_pvs, walk, floor_rooms): (
+        Option<Res<viewer_lighting::RoomTransition>>,
+        Option<Res<RoomPvs>>,
+        Option<Res<Walk>>,
+        Option<Res<viewer_lighting::FloorRooms>>,
+    ),
     camera: Query<(&Transform, &Projection, Option<&Camera>), With<MainCamera>>,
     dir_lights: Query<
         (
@@ -7491,12 +7495,29 @@ pub fn occlude(
             #[cfg(test)]
             record_support_rebuild_for_test();
         }
-        // Prefer `cam_zone` (`camPos`, matching `swtor.exe`) with sticky fallback
-        // to `active_zone`. If either the camera or active zone is outdoor, keep
-        // all rooms visible.
+        // The camera's room is the one that owns the floor under it, as in the
+        // game. The rooms' boxes are used only when no room's floor is there.
+        // Every room stays visible when the camera stands on open ground, or
+        // when its room or the player's room is outdoor.
         let visible_rooms_set = if let Some(al) = area_lighting.as_deref() {
-            let cam_zone =
-                swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye);
+            let at = Vec3::from_array(eye);
+            let cam_outside = viewer_lighting::open_ground_at(
+                walk.as_deref(),
+                floor_rooms.as_deref(),
+                &cache.cached_outdoor_rooms,
+                at,
+            );
+            let floor_zone =
+                viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), at)
+                    .filter(|room| !cache.cached_outdoor_rooms.contains(*room))
+                    .and_then(|room| {
+                        al.zones
+                            .iter()
+                            .position(|z| z.zone.room.eq_ignore_ascii_case(room))
+                    });
+            let cam_zone = floor_zone.or_else(|| {
+                swtor_world::lighting::zone_at_iter(al.zones.iter().map(|z| &z.zone), eye)
+            });
             let primary_idx = cam_zone.or(active_zone);
             let secondary_idx = match (cam_zone, active_zone) {
                 (Some(c), Some(a)) if c != a => Some(a),
@@ -7514,7 +7535,7 @@ pub fn occlude(
                         let r = z.zone.room.to_ascii_lowercase();
                         z.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&r)
                     });
-                if p_outdoor || s_outdoor {
+                if cam_outside || p_outdoor || s_outdoor {
                     None
                 } else {
                     let view_proj = (projection.get_clip_from_view()
@@ -7562,9 +7583,24 @@ pub fn occlude(
         } else {
             None
         };
-        let hide_outdoor = visible_rooms_set
-            .as_ref()
-            .is_some_and(|set| !set.iter().any(|r| cache.cached_outdoor_rooms.contains(r)));
+        // The game draws the open world's cell from every room. Terrain and
+        // grass are left out here only when no chain of doorways leads
+        // outdoors, so turning around inside a doorway never hides them.
+        let no_lists = std::collections::HashMap::new();
+        let listed = room_pvs.as_deref().map_or(&no_lists, |p| &p.visible_rooms);
+        let portals = area_lighting
+            .as_deref()
+            .map_or(&[][..], |al| &al.portal_quads);
+        let hide_outdoor = visible_rooms_set.as_ref().is_some_and(|set| {
+            !set.iter().any(|room| {
+                swtor_world::lighting::leads_outdoors(
+                    room,
+                    &cache.cached_outdoor_rooms,
+                    portals,
+                    listed,
+                )
+            })
+        });
         if let Some(pending_res) = pending.as_deref_mut()
             && pending_res.hide_outdoor != hide_outdoor
         {
@@ -8867,16 +8903,32 @@ pub fn track_npc_rooms(
             viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
         let mut tracker = zone.as_deref().map(|z| z.0.clone()).unwrap_or_default();
         let prev_zone = tracker.current_zone.filter(|&z| z < al.zones.len());
-        let Some(idx) = tracker.update(
-            &al.zones,
-            |z| &z.zone,
-            &al.portal_quads,
+        let open_zone = viewer_lighting::open_ground_at(
+            walk.as_deref(),
+            floor_rooms.as_deref(),
             &cache.outdoor_rooms,
-            &cache.known_indoor_rooms,
-            pos.to_array(),
-            floor_room,
-            false,
-        ) else {
+            pos,
+        )
+        .then(|| {
+            swtor_world::lighting::outdoor_room_at(al.zones.iter().map(|z| &z.zone), pos.to_array())
+        })
+        .flatten();
+        if open_zone.is_some() {
+            tracker.current_zone = open_zone;
+            tracker.last_pos = Some(pos.to_array());
+        }
+        let Some(idx) = open_zone.or_else(|| {
+            tracker.update(
+                &al.zones,
+                |z| &z.zone,
+                &al.portal_quads,
+                &cache.outdoor_rooms,
+                &cache.known_indoor_rooms,
+                pos.to_array(),
+                floor_room,
+                false,
+            )
+        }) else {
             continue;
         };
         if prev_zone == Some(idx) {
