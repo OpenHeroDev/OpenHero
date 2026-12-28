@@ -162,9 +162,12 @@ struct SwtorLightingUniform {
 /// Reads a room's [`SwtorLightingUniform`], a texel a field
 /// (`SwtorLightingUniform::texels` on the host side).
 fn swtor_read_lighting(texels: SwtorTexture) -> SwtorLightingUniform {
+    let diffuse_tint = tex_load(texels, vec2<i32>(1, 0));
+    // The fourth number is one more than the room's number.
+    swtor_surface_room = u32(max(diffuse_tint.w - 0.5, 0.0));
     return SwtorLightingUniform(
         tex_load(texels, vec2<i32>(0, 0)),
-        tex_load(texels, vec2<i32>(1, 0)),
+        diffuse_tint,
         tex_load(texels, vec2<i32>(2, 0)),
         tex_load(texels, vec2<i32>(3, 0)),
         tex_load(texels, vec2<i32>(4, 0)),
@@ -182,6 +185,19 @@ fn swtor_read_lighting(texels: SwtorTexture) -> SwtorLightingUniform {
         tex_load(texels, vec2<i32>(16, 0)),
         tex_load(texels, vec2<i32>(17, 0)),
     );
+}
+
+/// The number of the room the shaded surface belongs to, or 0 when it belongs
+/// to none. A lamp restricted to its own room leaves other rooms' surfaces
+/// dark, and still lights surfaces that have no room.
+var<private> swtor_surface_room: u32 = 0u;
+
+/// Reads a world surface's room number from its room's ramp. World shaders
+/// call this before their lamp loop. Characters get the number from
+/// [`swtor_read_lighting`].
+fn swtor_set_surface_room(ramp_tex: SwtorTexture) {
+    let number = tex_load(ramp_tex, vec2<i32>(8, 3));
+    swtor_surface_room = u32(number.x * 255.0 + 0.5) + u32(number.y * 255.0 + 0.5) * 256u;
 }
 
 /// One active SWTOR local light.
@@ -335,6 +351,14 @@ fn swtor_listed_light_near(
     if (u32(near.flags.y) & surface_bit) == 0u {
         return near;
     }
+    // The first number holds the light's type in its low three bits. Above
+    // them is the room the light is restricted to, or 0 for no restriction.
+    let type_and_room = u32(near.flags.x);
+    let light_room = type_and_room >> 3u;
+    if light_room != 0u && swtor_surface_room != 0u && light_room != swtor_surface_room {
+        return near;
+    }
+    near.flags.x = f32(type_and_room & 7u);
     near.pos_range = tex_load(lights, vec2<i32>(near.index, 0));
     near.extents_rear = tex_load(lights, vec2<i32>(near.index, 7));
     var light: GpuSwtorLocalLight;

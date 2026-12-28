@@ -41,6 +41,7 @@
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_surface_room,
 }
 #ifdef DEPTH_PREPASS
 #import bevy_pbr::{
@@ -284,6 +285,7 @@ fn fragment(
     // Local-light specular reflections for indoor pools and fountains
     // (`SWTOR_LIGHT_FLAG_DO_WATER`).
     var local_spec = vec3<f32>(0.0);
+    swtor_set_surface_room(ramp_texture);
     let cell = swtor_light_cell(swtor_local_lights, vertex_output.world_position.xyz);
     for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
         let li = swtor_light_cell_index(swtor_local_lights, cell, ci);

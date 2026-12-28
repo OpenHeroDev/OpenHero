@@ -627,6 +627,38 @@ pub fn build_zone_ramp_pixels(
     pixels
 }
 
+/// The room whose scheme lights the surfaces that belong to no room.
+fn outdoor_zone(area_lighting: &AreaLighting) -> Option<&LoadedZone> {
+    area_lighting.zones.iter().find(|zone| {
+        has_outdoor_sun(&zone.zone.lighting) || zone.zone.room.eq_ignore_ascii_case("area")
+    })
+}
+
+/// The scheme that lights the surfaces that belong to no room.
+fn outdoor_scheme(area_lighting: &AreaLighting) -> &swtor_world::lighting::Lighting {
+    outdoor_zone(area_lighting).map_or(&area_lighting.lighting, |zone| &zone.zone.lighting)
+}
+
+/// The number the shaders know a lighting zone by. Zero stands for no room.
+fn room_number_at(zone: usize) -> u32 {
+    (zone as u32 + 1).min(viewer::swtor_lights::MAX_ROOM_NUMBER)
+}
+
+/// Writes a room's number into its lighting values and into its ramp, which
+/// world surfaces read. The shaders compare it with
+/// the room a lamp is restricted to.
+fn set_room_number(
+    uniform: &mut viewer::uber::SwtorLightingUniform,
+    pixels: &mut [u8],
+    number: u32,
+) {
+    uniform.diffuse_tint.w = 1.0 + number as f32;
+    let texel = (3 * viewer::uber::RAMP_WIDTH + 8) * 4;
+    if let Some(bytes) = pixels.get_mut(texel..texel + 2) {
+        bytes.copy_from_slice(&(number as u16).to_le_bytes());
+    }
+}
+
 /// Builds per-room 64x4 ramp textures and floating-point [`SwtorLightingUniform`]
 /// buffers for every lighting zone in `area_lighting`, plus the outdoor fallback
 /// used by terrain, grass, water, and outdoor props.
@@ -637,15 +669,14 @@ pub fn build_room_ramps(
     let default_cloud = images.add(viewer::uber::default_cloud_image());
     let mut by_room = std::collections::HashMap::with_capacity(area_lighting.zones.len());
     let mut by_room_uniform = std::collections::HashMap::with_capacity(area_lighting.zones.len());
-    let mut outdoor_handle = None;
-    let mut outdoor_uniform = None;
-    for zone in &area_lighting.zones {
-        let pixels = build_zone_ramp_pixels(
+    for (index, zone) in area_lighting.zones.iter().enumerate() {
+        let mut pixels = build_zone_ramp_pixels(
             &zone.zone.lighting,
             zone.ramp_shadow.as_deref(),
             zone.ramp.as_deref(),
         );
-        let uniform = build_zone_lighting_uniform(&zone.zone.lighting);
+        let mut uniform = build_zone_lighting_uniform(&zone.zone.lighting);
+        set_room_number(&mut uniform, &mut pixels, room_number_at(index));
         let handle = viewer::uber::SwtorRoomHandle {
             ramp: images.add(viewer::uber::make_ramp_image(pixels)),
             lighting: images.add(uniform.to_image()),
@@ -659,36 +690,35 @@ pub fn build_room_ramps(
                 .unwrap_or_else(|| default_cloud.clone()),
         };
         let key = zone.zone.room.to_ascii_lowercase();
-        if outdoor_handle.is_none() && (has_outdoor_sun(&zone.zone.lighting) || key == "area") {
-            outdoor_handle = Some(handle.clone());
-            outdoor_uniform = Some(uniform);
-        }
         by_room.insert(key.clone(), handle);
         by_room_uniform.insert(key, uniform);
     }
-    let (outdoor, outdoor_uniform) = match (outdoor_handle, outdoor_uniform) {
-        (Some(h), Some(u)) => (h, u),
-        _ => {
-            let pixels = build_zone_ramp_pixels(
-                &area_lighting.lighting,
-                area_lighting.ramp_shadow.as_deref(),
-                area_lighting.ramp.as_deref(),
-            );
-            let u = build_zone_lighting_uniform(&area_lighting.lighting);
-            let h = viewer::uber::SwtorRoomHandle {
-                ramp: images.add(viewer::uber::make_ramp_image(pixels)),
-                lighting: images.add(u.to_image()),
-                cloud_texture: area_lighting
-                    .cloud_texture
-                    .clone()
-                    .unwrap_or_else(|| default_cloud.clone()),
-                cloud_mask_texture: area_lighting
-                    .cloud_mask_texture
-                    .clone()
-                    .unwrap_or_else(|| default_cloud.clone()),
-            };
-            (h, u)
-        }
+    // Surfaces without a room of their own use the outdoor scheme. They get
+    // their own images, because they carry no room number and so take the
+    // light of every lamp in reach.
+    let zone = outdoor_zone(area_lighting);
+    let (shadow_samples, lit_samples, cloud, cloud_mask) = match zone {
+        Some(zone) => (
+            zone.ramp_shadow.as_deref(),
+            zone.ramp.as_deref(),
+            &zone.cloud_texture,
+            &zone.cloud_mask_texture,
+        ),
+        None => (
+            area_lighting.ramp_shadow.as_deref(),
+            area_lighting.ramp.as_deref(),
+            &area_lighting.cloud_texture,
+            &area_lighting.cloud_mask_texture,
+        ),
+    };
+    let scheme = outdoor_scheme(area_lighting);
+    let pixels = build_zone_ramp_pixels(scheme, shadow_samples, lit_samples);
+    let outdoor_uniform = build_zone_lighting_uniform(scheme);
+    let outdoor = viewer::uber::SwtorRoomHandle {
+        ramp: images.add(viewer::uber::make_ramp_image(pixels)),
+        lighting: images.add(outdoor_uniform.to_image()),
+        cloud_texture: cloud.clone().unwrap_or_else(|| default_cloud.clone()),
+        cloud_mask_texture: cloud_mask.clone().unwrap_or(default_cloud),
     };
     viewer::uber::SwtorRoomRamps {
         outdoor,
@@ -1091,6 +1121,9 @@ pub fn sync_swtor_ramp(
             sync_state.target_pixels =
                 build_zone_ramp_pixels(lighting, shadow_samples, lit_samples);
             sync_state.target_uniform = build_zone_lighting_uniform(lighting);
+            // Every character and moving thing shares these values, in whatever
+            // room it stands, so they carry no room number. With the player's
+            // number, people in the next room would lose their own lamps.
             // Copy the active room's cloud and cloud-mask textures into the
             // shared `SwtorRampTexture` images used by player/dynamic meshes.
             let cloud_src = cloud_h
@@ -2603,6 +2636,15 @@ pub fn swtor_local_lights_pending_upload(state: Res<SwtorLocalLightsUploadState>
     state.pending_upload
 }
 
+/// The number of the room a restricted lamp stands in, as its surfaces carry it.
+fn lamp_room_number(room: &str, ramps: Option<&viewer::uber::SwtorRoomRamps>) -> u32 {
+    // Lamps keep their room's name in lower case, like the ramps do.
+    let uniform = ramps.and_then(|ramps| ramps.by_room_uniform.get(room));
+    uniform.map_or(viewer::swtor_lights::ROOM_WITHOUT_ZONE, |uniform| {
+        (uniform.diffuse_tint.w - 1.0).max(0.0) as u32
+    })
+}
+
 /// Gathers active SWTOR-native local lights (`SwtorLocalLightSource` and
 /// `FxAreaLamp`) into [`SwtorLocalLightsUploadState`] when camera movement,
 /// lamp state, or resource state changes.
@@ -2637,6 +2679,7 @@ pub fn sync_swtor_local_lights(
     mut removed_sources: RemovedComponents<viewer::swtor_lights::SwtorLocalLightSource>,
     mut removed_spots: RemovedComponents<SpotLight>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
+    room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
     mut state: ResMut<SwtorLocalLightsUploadState>,
 ) {
     // Drain all removal cursors every frame so batch despawns do not trigger
@@ -2675,7 +2718,8 @@ pub fn sync_swtor_local_lights(
         state.last_uploaded = None;
         state.prev_count = 0;
     }
-    let res_reset = local_res.is_changed() || image_changed || studio_changed;
+    let rooms_changed = room_ramps.as_ref().is_some_and(|ramps| ramps.is_changed());
+    let res_reset = local_res.is_changed() || image_changed || studio_changed || rooms_changed;
 
     let intensity_scale = lamp_light();
     let intensity_changed = (intensity_scale - state.prev_intensity_scale).abs() > 1e-6;
@@ -2733,13 +2777,12 @@ pub fn sync_swtor_local_lights(
         }
         let active_shadow = spot.is_some_and(|s| s.shadow_maps_enabled);
         gpu_entities.push(entity);
-        gpu_lights.push(src.to_gpu_with_shadow_index(
-            pos,
-            intensity_scale,
-            active_shadow,
-            height,
-            None,
-        ));
+        let mut gpu =
+            src.to_gpu_with_shadow_index(pos, intensity_scale, active_shadow, height, None);
+        if src.restrict_to_room {
+            gpu.restrict_to_room(lamp_room_number(&src.room, room_ramps.as_deref()));
+        }
+        gpu_lights.push(gpu);
     }
 
     // The list has a fixed size, so past that size only shadow casters and the
@@ -5049,6 +5092,198 @@ mod tests {
         app.world_mut().entity_mut(fx_entity).despawn();
         app.update();
         assert_eq!(read_uploaded_light_count(&app, &lights_handle), 0.0);
+    }
+
+    fn make_test_area(zones: Vec<LoadedZone>) -> AreaLighting {
+        AreaLighting {
+            lighting: make_test_lighting(true, true, 135.0),
+            lamps: Vec::new(),
+            fx_lights: Vec::new(),
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones,
+            portals: Default::default(),
+            portal_quads: Vec::new(),
+            sky_anchors: Default::default(),
+        }
+    }
+
+    /// The number of the room a ramp image tells world surfaces they are in.
+    fn ramp_room_number(images: &Assets<Image>, ramp: &Handle<Image>) -> u32 {
+        let data = images.get(ramp).and_then(|i| i.data.as_ref()).unwrap();
+        let texel = (3 * viewer::uber::RAMP_WIDTH + 8) * 4;
+        u32::from(u16::from_le_bytes([data[texel], data[texel + 1]]))
+    }
+
+    #[test]
+    fn fleet_lamps_carry_the_number_their_rooms_surfaces_carry() -> Result<(), String> {
+        let Some(root) = tor_vfs::Install::find() else {
+            return Ok(());
+        };
+        let install = tor_vfs::Install::open(&root).map_err(|error| error.to_string())?;
+        let parsed = swtor_world::areas::ParsedArea::read(&install, "4611686198204660000")?;
+        let zones = swtor_world::lighting::room_zones_from(&parsed)?;
+        let area = make_test_area(
+            zones
+                .into_iter()
+                .map(|z| make_test_zone(&z.room, z.min, z.max, z.lighting))
+                .collect(),
+        );
+        let mut images = Assets::<Image>::default();
+        let ramps = build_room_ramps(&area, &mut images);
+        assert_eq!(ramp_room_number(&images, &ramps.outdoor.ramp), 0);
+        let mut numbers = std::collections::HashSet::new();
+        for (room, handle) in &ramps.by_room {
+            let number = ramp_room_number(&images, &handle.ramp);
+            assert!(number > 0 && numbers.insert(number), "{room} has {number}");
+            assert_eq!(
+                ramps.by_room_uniform[room].diffuse_tint.w,
+                1.0 + number as f32
+            );
+        }
+
+        let mut app = App::new();
+        let lights = images.add(viewer::swtor_lights::GpuSwtorLocalLights::empty_image());
+        app.insert_resource(viewer::swtor_lights::SwtorLocalLightsResource {
+            lights,
+            gobo_atlas: Handle::default(),
+            falloff_ramp_atlas: Handle::default(),
+            gobo_rects: Default::default(),
+            falloff_rows: Default::default(),
+            ramp_rows: Default::default(),
+            falloff_ramp_height: 1,
+        });
+        app.init_resource::<SwtorLocalLightsUploadState>();
+        app.add_systems(Update, sync_swtor_local_lights);
+        // The authored lamps, brought next to each other so all are in reach.
+        let lamps = swtor_world::lighting::lamps_from(&parsed);
+        let restricted = lamps.iter().filter(|l| l.restrict_to_room).take(150);
+        let free = lamps.iter().filter(|l| !l.restrict_to_room).take(50);
+        let mut wanted = std::collections::HashMap::new();
+        for lamp in restricted.chain(free) {
+            let room = lamp.room.to_ascii_lowercase();
+            let mut source = make_test_local_light_source(&room, 1.0);
+            source.restrict_to_room = lamp.restrict_to_room;
+            let number = match ramps.by_room.get(&room) {
+                _ if !lamp.restrict_to_room => 0,
+                Some(handle) => ramp_room_number(&images, &handle.ramp),
+                None => viewer::swtor_lights::ROOM_WITHOUT_ZONE,
+            };
+            let entity = app.world_mut().spawn((GlobalTransform::IDENTITY, source));
+            wanted.insert(entity.id(), number);
+        }
+        app.insert_resource(ramps);
+        app.update();
+        let state = app.world().resource::<SwtorLocalLightsUploadState>();
+        assert_eq!(state.gpu_lights.len(), wanted.len());
+        assert!(wanted.values().any(|n| *n > 0) && wanted.values().any(|n| *n == 0));
+        for (entity, light) in state.gpu_entities.iter().zip(&state.gpu_lights) {
+            assert_eq!(light.meta.x >> 3, wanted[entity]);
+            assert_eq!(
+                light.meta.x & 7,
+                viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_environment_region_changes_every_rooms_fog_and_lets_go_again() {
+        let area = make_test_area(vec![
+            make_test_zone(
+                "plaza",
+                [-50.0; 3],
+                [50.0; 3],
+                make_test_lighting(true, true, 135.0),
+            ),
+            make_test_zone(
+                "cave",
+                [60.0; 3],
+                [90.0; 3],
+                make_test_lighting(false, false, 175.0),
+            ),
+        ]);
+        let mut images = Assets::<Image>::default();
+        let ramps = build_room_ramps(&area, &mut images);
+        let shared = viewer::uber::SwtorRampTexture {
+            handle: images.add(viewer::uber::default_ramp_image()),
+            lighting: images.add(viewer::uber::SwtorLightingUniform::default().to_image()),
+            cloud_texture: images.add(viewer::uber::default_cloud_image()),
+            cloud_mask_texture: images.add(viewer::uber::default_cloud_image()),
+            local_lights: Handle::default(),
+            gobo_atlas: Handle::default(),
+            falloff_ramp_atlas: Handle::default(),
+        };
+        let handles = [
+            (
+                ramps.by_room["plaza"].ramp.clone(),
+                ramps.by_room["plaza"].lighting.clone(),
+            ),
+            (
+                ramps.by_room["cave"].ramp.clone(),
+                ramps.by_room["cave"].lighting.clone(),
+            ),
+            (ramps.outdoor.ramp.clone(), ramps.outdoor.lighting.clone()),
+            (shared.handle.clone(), shared.lighting.clone()),
+        ];
+        let bytes = |app: &App| -> Vec<(Vec<u8>, Vec<u8>)> {
+            let images = app.world().resource::<Assets<Image>>();
+            let data = |handle: &Handle<Image>| images.get(handle).unwrap().data.clone().unwrap();
+            handles.iter().map(|(r, l)| (data(r), data(l))).collect()
+        };
+        let mut region = SceneAir::of(&area.lighting);
+        region.near = [1.0, 0.0, 0.0];
+        region.max = 1.0;
+        region.min = 0.5;
+        region.emissive_bloom = 3.0;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(images)
+            .insert_resource(area)
+            .insert_resource(ramps)
+            .insert_resource(shared)
+            .insert_resource(RoomTransition {
+                active_zone: Some(1),
+                active_sky: None,
+                lut_blend: 0.0,
+                active_rim: 0.0,
+            })
+            .init_resource::<RegionBlend>()
+            .add_systems(Update, sync_swtor_ramp);
+        app.update();
+        app.update();
+        let before = bytes(&app);
+
+        app.insert_resource(RegionBlend {
+            region: Some(0),
+            step: 256,
+            air: Some(region),
+            sky_tint: [0.0; 4],
+        });
+        app.update();
+        let near = (3 * viewer::uber::RAMP_WIDTH + 2) * 4;
+        for (index, (ramp, lighting)) in bytes(&app).iter().enumerate() {
+            assert_eq!(ramp[near..near + 3], [255, 0, 0], "ramp {index}");
+            // The room number and the shading rows stay as they were.
+            assert_eq!(ramp[near + 24..], before[index].0[near + 24..]);
+            assert_eq!(ramp[..near], before[index].0[..near]);
+            let number = |texel: usize| {
+                let at = texel * 16;
+                f32::from_le_bytes(lighting[at..at + 4].try_into().unwrap())
+            };
+            assert_eq!(number(4), 1.0, "fog colour of lighting {index}");
+            assert_eq!(number(17), 3.0, "emissive bloom of lighting {index}");
+        }
+
+        app.insert_resource(RegionBlend::default());
+        app.update();
+        assert!(bytes(&app) == before, "the room schemes must come back");
     }
 
     #[test]

@@ -68,9 +68,27 @@ pub struct GpuSwtorLocalLight {
     /// `.xyz` = per-axis half-extents `(half_x, half_y, half_z)` in metres,
     /// `.w` = `inv_rear_falloff` (`1.0 / max(1.0 - source_offset, 0.01)` for `Omni`, `1.0` otherwise).
     pub extents_rear: Vec4,
-    /// `.x` = `light_type` (`1`=Directional, `2`=Omni, `3`=Spot, `4`=Projected), `.y` = flags bitmask,
+    /// `.x` = `light_type` (`1`=Directional, `2`=Omni, `3`=Spot, `4`=Projected) plus eight times the
+    /// number of the room the light is restricted to (`0` = no restriction), `.y` = flags bitmask,
     /// `.z` = `falloff_ramp_height` (texels, for row step `1.0 / height`), `.w` = packed shadow depth bias bits.
     pub meta: UVec4,
+}
+
+/// The largest number a lighting zone can have. It fits the two ramp bytes
+/// that carry it to world surfaces.
+pub const MAX_ROOM_NUMBER: u32 = 65_534;
+
+/// The room of a restricted lamp whose room has no lighting zone. No surface
+/// carries this number, so the lamp lights only surfaces without a room. The
+/// surfaces of its own room are among them.
+pub const ROOM_WITHOUT_ZONE: u32 = MAX_ROOM_NUMBER + 1;
+
+impl GpuSwtorLocalLight {
+    /// Limits the light to the surfaces of one room and the surfaces that
+    /// belong to no room. The number stays exact as the `f32` it is sent as.
+    pub fn restrict_to_room(&mut self, room: u32) {
+        self.meta.x = (self.meta.x & 7) | (room.min(ROOM_WITHOUT_ZONE) << 3);
+    }
 }
 
 /// The list of all active SWTOR local lights (`@binding(125)`).
