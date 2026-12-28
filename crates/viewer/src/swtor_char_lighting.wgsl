@@ -217,6 +217,10 @@ fn swtor_light_count(lights: SwtorTexture) -> u32 {
     return u32(tex_load(lights, vec2<i32>(0, 9)).x);
 }
 
+var<private> swtor_y_band_ready: bool = false;
+var<private> swtor_y_band_active: bool = false;
+var<private> swtor_y_band_val: i32 = -1;
+
 /// Looks up the 16x16x4 3D spatial light cell covering `world_position`.
 fn swtor_light_cell(lights: SwtorTexture, world_position: vec3<f32>) -> SwtorLightCell {
     let header = tex_load(lights, vec2<i32>(0, 9));
@@ -242,6 +246,9 @@ fn swtor_light_cell(lights: SwtorTexture, world_position: vec3<f32>) -> SwtorLig
     if cy < 0 || cy >= 4 {
         return SwtorLightCell(-1, 0u);
     }
+    swtor_y_band_ready = true;
+    swtor_y_band_active = y_header.z > 0.0;
+    swtor_y_band_val = select(-1, i32(floor((world_position.y - y_header.x) * y_header.z)), swtor_y_band_active);
     let cell_idx = (cy * 16 + cz) * 16 + cx;
     let cell_count_f = tex_load(lights, vec2<i32>(cell_idx, 10)).x;
     return SwtorLightCell(cell_idx, min(u32(cell_count_f), 62u));
@@ -305,9 +312,16 @@ fn swtor_listed_light_near(
 ) -> SwtorListedLightNear {
     var near: SwtorListedLightNear;
     near.index = i32(index);
-    let y_header = tex_load(lights, vec2<i32>(1, 9));
-    if y_header.z > 0.0 {
-        let by = i32(floor((world_position.y - y_header.x) * y_header.z));
+    var band_active = swtor_y_band_active;
+    var by = swtor_y_band_val;
+    if !swtor_y_band_ready {
+        let y_header = tex_load(lights, vec2<i32>(1, 9));
+        band_active = y_header.z > 0.0;
+        if band_active {
+            by = i32(floor((world_position.y - y_header.x) * y_header.z));
+        }
+    }
+    if band_active {
         if by < 0 || by >= 24 {
             return near;
         }
@@ -477,27 +491,42 @@ fn swtor_blend_envmap(env_refl: vec3<f32>, eff_light: vec3<f32>, shadow: f32) ->
 
 fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let clamped = max(c, vec3<f32>(0.0));
+#ifdef MINSPEC
+    return sqrt(clamped);
+#else
     let lo = clamped * 12.92;
     let hi = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(hi, lo, clamped <= vec3<f32>(0.0031308));
+#endif
 }
 
 fn swtor_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let clamped = max(c, vec3<f32>(0.0));
+#ifdef MINSPEC
+    return clamped * clamped;
+#else
     let lo = clamped / 12.92;
     let hi = pow((clamped + 0.055) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, clamped <= vec3<f32>(0.04045));
+#endif
+}
+
+/// Recovers SWTOR gloss color (`rgb`) and gloss exponent channel (`a` in 0..1)
+/// from Bevy's `PbrInput` metallic-roughness parameters using a pre-converted
+/// `base_srgb` color.
+fn swtor_extract_gloss_srgb(pbr_input: PbrInput, base_srgb: vec3<f32>) -> vec4<f32> {
+    let gloss_a = clamp((1.0 - pbr_input.material.perceptual_roughness) / 0.85, 0.0, 1.0);
+    let metallic = clamp(pbr_input.material.metallic, 0.0, 1.0);
+    let spec_strength = clamp(mix(gloss_a * 0.20, 0.72, metallic), 0.0, 0.85);
+    let gloss_rgb = mix(vec3<f32>(spec_strength), base_srgb * spec_strength, metallic * 0.65);
+    return vec4<f32>(gloss_rgb, gloss_a);
 }
 
 /// Recovers SWTOR gloss color (`rgb`) and gloss exponent channel (`a` in 0..1)
 /// from Bevy's `PbrInput` metallic-roughness parameters.
 fn swtor_extract_gloss(pbr_input: PbrInput) -> vec4<f32> {
-    let gloss_a = clamp((1.0 - pbr_input.material.perceptual_roughness) / 0.85, 0.0, 1.0);
-    let metallic = clamp(pbr_input.material.metallic, 0.0, 1.0);
-    let spec_strength = clamp(mix(gloss_a * 0.20, 0.72, metallic), 0.0, 0.85);
     let base_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-    let gloss_rgb = mix(vec3<f32>(spec_strength), base_srgb * spec_strength, metallic * 0.65);
-    return vec4<f32>(gloss_rgb, gloss_a);
+    return swtor_extract_gloss_srgb(pbr_input, base_srgb);
 }
 
 /// Reads the shared 64x4 SWTOR ramp texture at the exact shader UV:

@@ -6,6 +6,11 @@
 //! gobo atlas rects, `lightFalloffMap` curves, per-light `rampLightMap` rows,
 //! `ShadowAngle`, `ShadowDeadZone`, and `DoCharacters` / `DoSpecular` /
 //! `DoBump` / `Reflect` flags.
+//!
+//! Both `@binding(125)` (`swtor_local_lights`) and `@binding(120)`
+//! (`swtor_lighting_texels`) stay `Rgba32Float` `number_image` textures rather
+//! than `ShaderStorageBuffer`s because Bevy's `AsBindGroup` bindless slab layout
+//! forbids arbitrary per-material storage buffers inside `Bindless<E>`.
 
 use std::collections::HashMap;
 
