@@ -270,8 +270,9 @@ fn main() {
         println!("wrote {} bytes to {}", raw.len(), args[i + 1]);
     }
     let tile = fmt_swtor::hms::read(blob).expect("hms");
-    // The mesh sits at the end: samples*16 + indices*2 + header; find where.
-    let mesh_bytes = tile.samples.len() * 16 + 16 + 2;
+    // The mesh sits at the end: its tables, a header of 16 bytes and the end
+    // marker.
+    let mesh_bytes = tile.unknown as usize + 20;
     println!(
         "decompressed {} bytes; {} samples, {} layers; mesh part ~{} bytes",
         raw.len(),
@@ -279,9 +280,7 @@ fn main() {
         tile.layers,
         mesh_bytes
     );
-    let front_end = raw
-        .len()
-        .saturating_sub(mesh_bytes + tile.triangles.len() * 6 * 4);
+    let front_end = raw.len().saturating_sub(mesh_bytes);
     let front = &raw[..front_end.min(raw.len())];
     println!("front (approx) {} bytes. Strings:", front.len());
     let mut run = String::new();

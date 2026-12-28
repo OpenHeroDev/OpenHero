@@ -6,29 +6,37 @@
 //! zstd. In Tython 278 of 310 tiles are zlib and 32 are zstd, so the codec
 //! is told by the stream's own magic, not by the asset.
 //!
-//! The stream's front is a table this reader does not decode. The tile's
-//! mesh sits at its end, with this layout:
+//! The front of the stream is the heightfield ([`Field`]). The level of
+//! detail meshes sit at its end, with this layout:
 //!
 //! ```text
-//! u32 samples | u32 indices | u32 unknown | f32 lowest height
-//! sample, 16 bytes: u16 i, u16 j, tangent[4], normal[4], f32 height
-//! u16 ?
+//! u32 start marker | i32 x origin | i32 y origin | u32 width | u32 depth
+//! which border points each of the three reduced levels keeps, one bit each
+//! u32 layers
+//! (u32 start, u32 end)[4 * layers]   index ranges, level by level
+//! u32 bytes from here to the end marker, less these four
+//! u32 samples | u32 indices | u32 bytes of the two tables below
+//! sample, 16 bytes: f32 height, u16 i, u16 j, tangent[4], normal[4]
 //! u16 indices[indices]
+//! u32 end marker
 //! ```
 //!
-//! Right before that header are u32 strip boundaries, read in file order.
-//! They run from zero up to the index count, and each pair is one layer's
-//! range, for four levels of detail. The first `(bounds - 1) / 4` ranges are
-//! the closest level's layers, one per texture layer. The u32 immediately
-//! before the header is the index count a second time, which is how the
-//! offset is confirmed: all 309 decodable Tython tiles agree.
+//! The ranges follow each other without a gap, from zero to the index count.
+//! Range `level * layers + layer` holds the triangles one texture layer
+//! draws at one level, and it may be empty. The byte counts, the end marker
+//! and the ranges all have to agree before the mesh is read. They do in every
+//! tile of the 214 checked. A tile that is one whole hole has no such mesh.
+//!
+//! The meshes carry the game's own reduced levels, each with a wall that
+//! hangs down from the tile's border to hide the gap beside a tile at another
+//! level. A wall's lower samples repeat a border point at a lower height, so
+//! a grid point can have two samples. All others lie on the heightfield.
 //!
 //! Samples lie on a 64 by 64 grid with 0.2 units between neighbours. Tython
 //! places its tile origins 12.6 units apart, which is 63 steps of 0.2, so
 //! the grid and the placement agree. Heights use the 10 m unit models use.
 //!
-//! The eight bytes between a sample's grid position and its height are the
-//! vertex's frame: a tangent and a normal. Each is three signed bytes with
+//! The last eight bytes of a sample are the vertex's frame: a tangent and a normal. Each is three signed bytes with
 //! 127.5 as zero and scaled to unit length, and the fourth byte is always
 //! 127, which is zero. Level ground gives a tangent of `(1, 0, 0)` and a
 //! normal of `(0, 0, 1)`. The two are perpendicular to within rounding, and
@@ -37,15 +45,7 @@
 //! frame still reads level. The frame is shading data, so the triangles
 //! decide where the surface is and the frame cannot check a height.
 //!
-//! Heights are stored directly and need no repair. An earlier reader
-//! replaced samples more than half a unit from their neighbours' median, on
-//! the guess that those records were damaged. The measurements say
-//! otherwise. Most samples it flagged sit inside their neighbours' height
-//! range, so they are steps and not damage. The rest are steep edges that
-//! the tile's own triangles connect to their neighbours, so they are
-//! cliffs. A grid point appears twice only at a seam, and the copy no
-//! triangle draws carries a different height, so every drawn grid point has
-//! exactly one sample.
+//! Heights are stored directly and need no repair.
 
 use std::collections::HashSet;
 
@@ -156,9 +156,10 @@ pub struct Tile {
     pub lod_triangles: Vec<Vec<[u16; 3]>>,
     /// Texture layers the closest level of detail draws.
     pub layers: usize,
-    /// The header's f32, the lowest height it claims.
+    /// The lowest sample, which is the foot of a border wall.
     pub lowest: f32,
-    /// The header's third u32, whose meaning is not known.
+    /// The bytes the sample and index tables take together, as the header
+    /// gives them.
     pub unknown: u32,
     /// The heightfield and texture layers at the front of the stream, when
     /// they read ([`read_field`]).
@@ -244,6 +245,18 @@ impl Field {
         let index = x * self.depth + y;
         map.get(index >> 3)
             .is_some_and(|b| b & (1 << (7 - (index & 7))) != 0)
+    }
+
+    /// Whether any triangle is left between the holes.
+    fn draws_anything(&self) -> bool {
+        self.holes.is_none()
+            || (0..self.depth - 1).any(|y| {
+                (0..self.width - 1).any(|x| {
+                    self.is_solid(x + 1, y)
+                        && self.is_solid(x, y + 1)
+                        && (self.is_solid(x, y) || self.is_solid(x + 1, y + 1))
+                })
+            })
     }
 
     /// The height at grid point (`x`, `y`), in game units.
@@ -389,51 +402,64 @@ impl Tile {
 }
 
 /// Decodes one tile from the bytes of its blob property.
+///
+/// A tile whose heightfield reads and draws something is kept without its
+/// trailing mesh when that mesh does not read, because the heightfield is
+/// what is drawn and walked on.
 pub fn read(blob: &[u8]) -> Result<Tile, Error> {
     let stream = inflate(blob)?;
-    let header = header(&stream)?;
+    let field = read_field_from_stream(&stream).ok();
+    let (header, field) = match (header(&stream), field) {
+        (Err(_), Some(field)) if field.draws_anything() => {
+            return Ok(Tile {
+                samples: Vec::new(),
+                triangles: Vec::new(),
+                lod_triangles: Vec::new(),
+                layers: field.used_layers().count().max(1),
+                lowest: field.heights.iter().copied().fold(f32::INFINITY, f32::min),
+                unknown: 0,
+                field: Some(field),
+            });
+        }
+        (header, field) => (header?, field),
+    };
     let sample_count = header.samples as usize;
     let index_count = header.indices as usize;
 
-    let samples_at = header.at + 16;
-    let mut samples = Vec::with_capacity(sample_count.min(stream.len() / 16));
+    let samples_at = header.at + 12;
+    let mut samples = Vec::with_capacity(sample_count);
     for k in 0..sample_count {
         let at = samples_at + k * 16;
         let sample = stream.get(at..at + 16).ok_or(Error::Short { at })?;
-        let packed: [u8; 8] = sample[4..12].try_into().expect("eight bytes");
+        let packed: [u8; 8] = sample[8..16].try_into().expect("eight bytes");
         let (tangent, normal) = frame(&packed);
         samples.push(Sample {
-            i: u16::from_le_bytes([sample[0], sample[1]]),
-            j: u16::from_le_bytes([sample[2], sample[3]]),
-            height: f32::from_le_bytes([sample[12], sample[13], sample[14], sample[15]]),
+            i: u16::from_le_bytes([sample[4], sample[5]]),
+            j: u16::from_le_bytes([sample[6], sample[7]]),
+            height: f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]),
             tangent,
             normal,
         });
     }
 
-    // One u16 the reader does not use sits between the samples and indices.
-    let indices_at = samples_at + sample_count * 16 + 2;
-    let available = stream.len().saturating_sub(indices_at) / 2;
-    let mut indices = Vec::with_capacity(index_count.min(available));
-    for k in 0..index_count.min(available) {
-        let at = indices_at + k * 2;
-        indices.push(u16::from_le_bytes([stream[at], stream[at + 1]]));
-    }
+    let indices_at = samples_at + sample_count * 16;
+    let table = stream
+        .get(indices_at..indices_at + index_count * 2)
+        .ok_or(Error::Short { at: indices_at })?;
+    let indices: Vec<u16> = table
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
 
-    let bounds = strip_bounds(&stream, header.at, index_count);
-    let layers = ((bounds.len().saturating_sub(1)) / 4).max(1);
+    let ranges = header.ranges;
+    let layers = ranges.len() / LEVELS;
     let extract_lod = |lod: usize| -> Vec<[u16; 3]> {
-        let cap: usize = bounds
-            .windows(2)
-            .skip(lod * layers)
-            .take(layers)
-            .map(|pair| pair[1].min(indices.len()).saturating_sub(pair[0]) / 3)
-            .sum();
+        let ranges = &ranges[lod * layers..(lod + 1) * layers];
+        let cap: usize = ranges.iter().map(|r| r.len() / 3).sum();
         let mut seen = HashSet::with_capacity(cap);
         let mut tris = Vec::with_capacity(cap);
-        for pair in bounds.windows(2).skip(lod * layers).take(layers) {
-            let (start, end) = (pair[0], pair[1].min(indices.len()));
-            let mut k = start;
+        for range in ranges {
+            let (mut k, end) = (range.start, range.end);
             while k + 2 < end {
                 let triangle = [indices[k], indices[k + 1], indices[k + 2]];
                 if triangle.iter().all(|&v| usize::from(v) < samples.len()) {
@@ -449,102 +475,101 @@ pub fn read(blob: &[u8]) -> Result<Tile, Error> {
         tris
     };
     let triangles = extract_lod(0);
-    let mut lod_triangles = Vec::new();
-    for lod in 1..4 {
-        let tris = extract_lod(lod);
-        if !tris.is_empty() {
-            lod_triangles.push(tris);
-        }
-    }
+    let lod_triangles = (1..LEVELS).map(extract_lod).collect();
+    let lowest = samples
+        .iter()
+        .map(|s| s.height)
+        .fold(f32::INFINITY, f32::min);
 
     Ok(Tile {
         samples,
         triangles,
         lod_triangles,
         layers,
-        lowest: header.lowest,
-        unknown: header.unknown,
-        field: read_field_from_stream(&stream).ok(),
+        lowest,
+        unknown: header.table_bytes,
+        field,
     })
 }
 
-/// A header and the counts it declares.
+/// Levels of detail the trailing meshes hold.
+const LEVELS: usize = 4;
+
+/// The marker after the index table, the last four bytes of a stream.
+const END_MARKER: u32 = 0xABCD_EFAB;
+
+/// A header, the counts it declares and the index ranges before it.
 struct Header {
+    /// Where the sample count is.
     at: usize,
     samples: u32,
     indices: u32,
-    unknown: u32,
-    lowest: f32,
+    table_bytes: u32,
+    /// The index range of each layer of each level, level by level.
+    ranges: Vec<std::ops::Range<usize>>,
 }
 
-/// The last offset in `stream` whose counts place the sample and index
-/// tables at the stream's own end. Scanning backwards, as the owner's
-/// Python exporter does, keeps the front table out of the way.
+/// The offset in `stream` whose counts, byte sizes, end marker and index
+/// ranges all agree. Scanning backwards keeps the heightfield out of the way.
 fn header(stream: &[u8]) -> Result<Header, Error> {
-    if stream.len() < 24 {
+    let u32_at =
+        |o: usize| u32::from_le_bytes([stream[o], stream[o + 1], stream[o + 2], stream[o + 3]]);
+    // A size word, three counts, one sample, one triangle and the marker.
+    const SMALLEST: usize = 4 + 12 + 16 + 6 + 4;
+    if stream.len() < SMALLEST || u32_at(stream.len() - 4) != END_MARKER {
         return Err(Error::NoHeader);
     }
-    for at in (1..=stream.len() - 24).rev() {
-        let u32_at =
-            |o: usize| u32::from_le_bytes([stream[o], stream[o + 1], stream[o + 2], stream[o + 3]]);
+    for at in (4..=stream.len() - (SMALLEST - 4)).rev() {
+        let table_bytes = u32_at(at + 8);
+        if at + 12 + table_bytes as usize + 4 != stream.len()
+            || u32_at(at - 4).checked_sub(12) != Some(table_bytes)
+        {
+            continue;
+        }
         let (samples, indices) = (u32_at(at), u32_at(at + 4));
-        if samples == 0 || samples >= 65_536 || indices == 0 {
+        if samples == 0
+            || samples > 65_536
+            || indices == 0
+            || u64::from(samples) * 16 + u64::from(indices) * 2 != u64::from(table_bytes)
+        {
             continue;
         }
-        // The u32 before the header repeats the index count; a candidate
-        // that misses it is inside the tables, not at their start.
-        if at < 8 || u32_at(at - 8) != indices {
-            continue;
+        if let Some(ranges) = index_ranges(&stream[..at - 4], indices as usize) {
+            return Ok(Header {
+                at,
+                samples,
+                indices,
+                table_bytes,
+                ranges,
+            });
         }
-        let end = at as i64 + 16 + i64::from(samples) * 16 + i64::from(indices) * 2;
-        // Up to four bytes of padding may follow the index table.
-        if (end - stream.len() as i64).abs() > 4 {
-            continue;
-        }
-        let lowest = f32::from_le_bytes([
-            stream[at + 12],
-            stream[at + 13],
-            stream[at + 14],
-            stream[at + 15],
-        ]);
-        return Ok(Header {
-            at,
-            samples,
-            indices,
-            unknown: u32_at(at + 8),
-            lowest,
-        });
     }
     Err(Error::NoHeader)
 }
 
-/// The strip boundaries before the header: u32s up to the index count, from
-/// zero up. The u32 right before the header is the index count itself and
-/// is kept as one of them. A zero boundary starts the first range.
-fn strip_bounds(stream: &[u8], header: usize, indices: usize) -> Vec<usize> {
-    let mut values = Vec::new();
-    let mut at = header as i64 - 8;
-    while at >= 0 {
-        let o = at as usize;
-        let Some(bytes) = stream.get(o..o + 4) else {
-            break;
-        };
-        let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        if value > indices {
-            break;
+/// The index ranges at the end of `front`: a layer count, then a start and
+/// an end for every layer of every level. They run from zero to `indices`
+/// without a gap.
+fn index_ranges(front: &[u8], indices: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    (1..=256usize).find_map(|layers| {
+        let table = front.len().checked_sub(layers * LEVELS * 8)?;
+        let count = front.get(table.checked_sub(4)?..table)?;
+        if u32::from_le_bytes(count.try_into().ok()?) as usize != layers {
+            return None;
         }
-        values.push(value);
-        at -= 4;
-    }
-    values.reverse();
-    let from = values.iter().rposition(|v| *v == 0).unwrap_or(0);
-    let mut bounds = values[from..].to_vec();
-    bounds.sort_unstable();
-    bounds.dedup();
-    if bounds.len() < 2 {
-        return vec![0, indices];
-    }
-    bounds
+        let mut next = 0;
+        let ranges = front[table..]
+            .chunks_exact(8)
+            .map(|b| {
+                let start = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize;
+                let end = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+                let follows = start == next && end >= start;
+                next = end;
+                follows.then_some(start..end)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (next == indices).then_some(ranges)
+    })
 }
 
 /// The blob's compressed stream, zlib or zstd, as its own magic says.
@@ -561,41 +586,42 @@ fn inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
 
-    /// A 3 by 3 grid, two triangles at the closest level, and the strip
-    /// boundaries of four levels with one layer each.
+    /// A 3 by 3 grid with two layers and four levels. The first level's
+    /// second layer is empty, as some real tiles have it.
     fn tile_stream(heights: [f32; 9]) -> Vec<u8> {
         let mut out = Vec::new();
-        // Front table: not read.
+        // The front of the stream: not read here.
         out.extend(7u32.to_le_bytes());
         out.extend(9u32.to_le_bytes());
-        // Boundaries end with the index count (15) right before the header;
-        // a u32 the reader does not use follows it.
-        for value in [0u32, 6, 6, 9, 9, 12, 12, 15, 7] {
-            out.extend(value.to_le_bytes());
+        out.extend(2u32.to_le_bytes()); // layers
+        for bounds in [0u32, 6, 6, 9, 9, 9, 12, 15, 15].windows(2) {
+            out.extend(bounds[0].to_le_bytes());
+            out.extend(bounds[1].to_le_bytes());
         }
+        let table_bytes = 9u32 * 16 + 15 * 2;
+        out.extend((table_bytes + 12).to_le_bytes());
         out.extend(9u32.to_le_bytes()); // samples
         out.extend(15u32.to_le_bytes()); // indices
-        out.extend(42u32.to_le_bytes()); // unknown
-        out.extend((-2.0f32).to_le_bytes()); // lowest
+        out.extend(table_bytes.to_le_bytes());
         for (k, height) in heights.into_iter().enumerate() {
+            out.extend(height.to_le_bytes());
             out.extend((k as u16 % 3).to_le_bytes());
             out.extend((k as u16 / 3).to_le_bytes());
             // Level ground: the tangent points along i, the normal is up.
             out.extend([0xFF, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0xFE, 0x7F]);
-            out.extend(height.to_le_bytes());
         }
-        out.extend(0u16.to_le_bytes());
-        // Five triangles; only the first two are in the first layer's range.
+        // Five triangles; only the first two are in the first level.
         for index in [0u16, 1, 4, 1, 2, 5, 3, 4, 7, 4, 5, 8, 6, 7, 8] {
             out.extend(index.to_le_bytes());
         }
+        out.extend(END_MARKER.to_le_bytes());
         out
     }
 
     #[test]
     fn reads_a_tile() {
         let z = miniz_oxide::deflate::compress_to_vec_zlib(
-            &tile_stream([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]),
+            &tile_stream([-2.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]),
             6,
         );
         let tile = read(&z).unwrap();
@@ -604,11 +630,16 @@ mod tests {
         assert_eq!((sample.i, sample.j, sample.height), (1, 1, 4.0));
         assert!(sample.tangent[0] > 0.99, "{:?}", sample.tangent);
         assert!(sample.normal[2] > 0.99, "{:?}", sample.normal);
-        assert_eq!(tile.layers, 1);
+        assert_eq!(tile.layers, 2);
         assert_eq!(tile.lowest, -2.0);
-        assert_eq!(tile.unknown, 42);
+        assert_eq!(tile.unknown, 9 * 16 + 15 * 2);
         assert_eq!(tile.triangles, [[0, 1, 4], [1, 2, 5]]);
-        assert_eq!(tile.height_range(), Some((0.0, 8.0)));
+        // An empty range does not move the levels after it.
+        assert_eq!(
+            tile.lod_triangles,
+            [vec![[3, 4, 7]], vec![[4, 5, 8]], vec![[6, 7, 8]]]
+        );
+        assert_eq!(tile.height_range(), Some((-2.0, 8.0)));
     }
 
     #[test]
@@ -657,6 +688,12 @@ mod tests {
         assert!(matches!(read(b"not compressed"), Err(Error::Inflate(_))));
         // A zlib stream with no header that fits is not a tile.
         let z = miniz_oxide::deflate::compress_to_vec_zlib(&[0u8; 40], 6);
+        assert_eq!(read(&z), Err(Error::NoHeader));
+        // Neither is one whose sizes disagree with its end.
+        let mut long = tile_stream([0.0; 9]);
+        let end = long.len() - 4;
+        long.splice(end..end, [0, 0]);
+        let z = miniz_oxide::deflate::compress_to_vec_zlib(&long, 6);
         assert_eq!(read(&z), Err(Error::NoHeader));
     }
 }
