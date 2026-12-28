@@ -44,6 +44,7 @@ pub enum Error {
         len: usize,
     },
     BadColliderType(u32),
+    InvalidXml(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -61,6 +62,7 @@ impl fmt::Display for Error {
                 )
             }
             Error::BadColliderType(t) => write!(f, "unknown cloth collider type {t}"),
+            Error::InvalidXml(msg) => write!(f, "invalid XML cloth file: {msg}"),
         }
     }
 }
@@ -234,8 +236,12 @@ impl Cloth {
     }
 }
 
-/// Reads a binary `.clo` (`OLCB` version 3 or 4) file from `bytes`.
+/// Reads a binary `.clo` (`OLCB` version 3 or 4) or XML `.clo` file from `bytes`.
 pub fn read(bytes: &[u8]) -> Result<Cloth, Error> {
+    if bytes.trim_ascii_start().starts_with(b"<") {
+        let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidXml("non-UTF-8 XML"))?;
+        return read_xml(text);
+    }
     if bytes.len() < 16 {
         return Err(Error::Short { at: 16 });
     }
@@ -797,5 +803,423 @@ mod tests {
         let mut buf = complete_file(VERSION_4);
         buf[4..8].copy_from_slice(&5u32.to_le_bytes());
         assert_eq!(read(&buf), Err(Error::UnsupportedVersion(5)));
+    }
+
+    #[test]
+    fn reads_xml_cloth_fallback() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<cloth gravity="0 -2.5 0" lodScale="1.0">
+  <clothBone name="loin_p0" parent="Pelvis" boneToParentRot="0 0 0 1" boneToParentTrans="0 -0.1 0" rootToBoneRot="0 0 0 1" rootToBoneTrans="0 0.1 0" restDirLocal="0 -1 0" startParticle="0" endParticle="1" />
+  <particle bone="Pelvis" damping="0.1" movementForceFactor="0.5" simWeight="0.0" colliderMask="1" />
+  <particle bone="loin_p0" damping="0.2" movementForceFactor="0.7" simWeight="1.0" colliderMask="3" />
+  <collidableParticle particle="1" colliderMask="1" radius="0.02" />
+  <edge node1="0" node2="1" restLength="0.1" maxLength="0.0" minLength="0.05" springStrength="200.0" pinMode="0" />
+  <collider type="capsule" parent="Pelvis" localRot="0 0 0 1" localPos="0 0 0" radius="50.0" height="100.0" friction="0.3" />
+  <triangle p0="0" p1="1" p2="1" colliderMask="1" />
+</cloth>"#;
+        let cloth = read(xml.as_bytes()).expect("valid XML cloth");
+        assert_eq!(cloth.gravity, [0.0, -2.5, 0.0]);
+        assert_eq!(cloth.cloth_bones.len(), 1);
+        assert_eq!(cloth.particles.len(), 2);
+        assert!(cloth.particles[0].is_pinned);
+        assert!(cloth.particles[1].is_fully_simulated);
+        assert_eq!(cloth.edges[0].max_length, 0.125);
+        assert_eq!(cloth.colliders[0].collider_type, ColliderType::Capsule);
+        assert!((cloth.colliders[0].radius - 0.05).abs() < 1e-6);
+        assert!((cloth.colliders[0].height - 0.10).abs() < 1e-6);
+        assert_eq!(cloth.triangles.len(), 1);
+    }
+}
+
+fn read_xml(text: &str) -> Result<Cloth, Error> {
+    let mut gravity = [0.0_f32, -0.98, 0.0];
+    let mut flags = 0_u32;
+    let mut lod_scale = 1.0_f32;
+    let mut lod_dist_sq = [-1.0_f32; 4];
+    let mut bone_names: Vec<String> = Vec::new();
+    let mut bone_name_hashes: Vec<u32> = Vec::new();
+    let mut cloth_bones = Vec::new();
+    let mut particles = Vec::new();
+    let mut init_positions: Vec<[f32; 3]> = Vec::new();
+    let mut has_init_positions = false;
+    let mut collidable_particles = Vec::new();
+    let mut edges = Vec::new();
+    let mut colliders = Vec::new();
+    let mut angle_constraints = Vec::new();
+    let mut triangles = Vec::new();
+
+    let mut intern_bone = |name: &str| -> u32 {
+        let h = fnv1a_lower(name);
+        if let Some(pos) = bone_name_hashes.iter().position(|&existing| existing == h) {
+            return pos as u32;
+        }
+        let idx = bone_names.len() as u32;
+        bone_names.push(name.to_string());
+        bone_name_hashes.push(h);
+        idx
+    };
+
+    let mut rest = text;
+    let mut found_root = false;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        if rest.starts_with('?') || rest.starts_with('!') || rest.starts_with('/') {
+            if let Some(close) = rest.find('>') {
+                rest = &rest[close + 1..];
+                continue;
+            }
+            break;
+        }
+        let Some(close) = rest.find('>') else {
+            return Err(Error::InvalidXml("unclosed tag"));
+        };
+        let tag_body = rest[..close].trim_end_matches('/').trim();
+        rest = &rest[close + 1..];
+
+        let mut parts = tag_body.splitn(2, char::is_whitespace);
+        let tag = parts.next().unwrap_or("");
+        let attrs_str = parts.next().unwrap_or("");
+
+        match tag.to_ascii_lowercase().as_str() {
+            "cloth" | "clothdata" => {
+                found_root = true;
+                if let Some(g) = xml_attr(attrs_str, "gravity") {
+                    gravity = parse_vec3(g).unwrap_or(gravity);
+                }
+                if let Some(s) = xml_attr(attrs_str, "lodScale").and_then(|v| v.parse().ok()) {
+                    lod_scale = s;
+                }
+                for (i, key) in ["lodDist0", "lodDist1", "lodDist2", "lodDist3"]
+                    .iter()
+                    .enumerate()
+                {
+                    if let Some(v) = xml_attr(attrs_str, key).and_then(|s| s.parse::<f32>().ok()) {
+                        lod_dist_sq[i] = v * v;
+                        flags |= FLAG_HAS_LOD_DISTANCES;
+                    }
+                }
+            }
+            "gravity" => {
+                if let (Some(x), Some(y), Some(z)) = (
+                    xml_attr(attrs_str, "x").and_then(|v| v.parse().ok()),
+                    xml_attr(attrs_str, "y").and_then(|v| v.parse().ok()),
+                    xml_attr(attrs_str, "z").and_then(|v| v.parse().ok()),
+                ) {
+                    gravity = [x, y, z];
+                }
+            }
+            "clothbone" | "bone" => {
+                let name = xml_attr(attrs_str, "name").unwrap_or("");
+                let parent = xml_attr(attrs_str, "parent").unwrap_or("");
+                let bone_name_idx = intern_bone(name);
+                let parent_name_idx = intern_bone(parent);
+                cloth_bones.push(ClothBone {
+                    bone_to_parent_rot: xml_attr(attrs_str, "boneToParentRot")
+                        .and_then(parse_quat)
+                        .unwrap_or([0.0, 0.0, 0.0, 1.0]),
+                    bone_to_parent_trans: xml_attr(attrs_str, "boneToParentTrans")
+                        .and_then(parse_vec3)
+                        .unwrap_or([0.0, 0.0, 0.0]),
+                    root_to_bone_rot: xml_attr(attrs_str, "rootToBoneRot")
+                        .and_then(parse_quat)
+                        .unwrap_or([0.0, 0.0, 0.0, 1.0]),
+                    root_to_bone_trans: xml_attr(attrs_str, "rootToBoneTrans")
+                        .and_then(parse_vec3)
+                        .unwrap_or([0.0, 0.0, 0.0]),
+                    rest_dir_local: xml_attr(attrs_str, "restDirLocal")
+                        .and_then(parse_vec3)
+                        .unwrap_or([0.0, -1.0, 0.0]),
+                    start_particle: xml_attr(attrs_str, "startParticle")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(-1),
+                    end_particle: xml_attr(attrs_str, "endParticle")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(-1),
+                    bone_name_idx,
+                    parent_name_idx,
+                });
+            }
+            "particle" => {
+                let bone = xml_attr(attrs_str, "bone")
+                    .or_else(|| xml_attr(attrs_str, "drivenBone"))
+                    .unwrap_or("");
+                let bone_name_idx = intern_bone(bone);
+                let damping = xml_attr(attrs_str, "damping")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.1);
+                let movement_force_factor = xml_attr(attrs_str, "movementForceFactor")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1.0);
+                let inv_sim_weight = if let Some(inv) =
+                    xml_attr(attrs_str, "invSimWeight").and_then(|v| v.parse().ok())
+                {
+                    inv
+                } else {
+                    let sim_w = xml_attr(attrs_str, "simWeight")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(1.0_f32);
+                    1.0 - sim_w
+                };
+                let is_pinned = xml_attr(attrs_str, "isPinned")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(inv_sim_weight >= 1.0 - 1e-6);
+                let is_fully_simulated = inv_sim_weight <= 1e-6 && !is_pinned;
+                let collider_mask = xml_attr(attrs_str, "colliderMask")
+                    .and_then(parse_u32_radix)
+                    .unwrap_or(0);
+                if let Some(pos) = xml_attr(attrs_str, "initPos").and_then(parse_vec3) {
+                    has_init_positions = true;
+                    init_positions.push(pos);
+                } else {
+                    init_positions.push([0.0, 0.0, 0.0]);
+                }
+                particles.push(Particle {
+                    damping,
+                    movement_force_factor,
+                    bone_name_idx,
+                    inv_sim_weight,
+                    is_pinned,
+                    is_fully_simulated,
+                    collider_mask,
+                });
+            }
+            "collidableparticle" => {
+                let particle_idx = xml_attr(attrs_str, "particle")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let collider_mask = xml_attr(attrs_str, "colliderMask")
+                    .and_then(parse_u32_radix)
+                    .unwrap_or(0);
+                let radius = xml_attr(attrs_str, "radius")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0);
+                collidable_particles.push(CollidableParticle {
+                    particle_idx,
+                    collider_mask,
+                    radius,
+                });
+            }
+            "edge" => {
+                let node1 = xml_attr(attrs_str, "node1")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let node2 = xml_attr(attrs_str, "node2")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let rest_length = xml_attr(attrs_str, "restLength")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0_f32);
+                let raw_max = xml_attr(attrs_str, "maxLength")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0_f32);
+                let max_length = if raw_max <= 0.0 {
+                    rest_length * 1.25
+                } else {
+                    raw_max
+                };
+                let min_length = xml_attr(attrs_str, "minLength")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0);
+                let spring_strength = xml_attr(attrs_str, "springStrength")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0);
+                let weight_mode = xml_attr(attrs_str, "pinMode")
+                    .or_else(|| xml_attr(attrs_str, "weightMode"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2);
+                edges.push(Edge {
+                    node1,
+                    node2,
+                    rest_length,
+                    max_length,
+                    spring_strength,
+                    weight_mode,
+                    min_length,
+                });
+            }
+            "collider" => {
+                let type_str = xml_attr(attrs_str, "type").unwrap_or("0");
+                let collider_type = match type_str.to_ascii_lowercase().as_str() {
+                    "plane" | "0" => ColliderType::Plane,
+                    "sphere" | "1" => ColliderType::Sphere,
+                    "capsule" | "2" => ColliderType::Capsule,
+                    "dualcapsule" | "dual_capsule" | "3" => ColliderType::DualCapsule,
+                    _ => return Err(Error::InvalidXml("unknown collider type")),
+                };
+                let bone1 = xml_attr(attrs_str, "parent")
+                    .or_else(|| xml_attr(attrs_str, "bone1"))
+                    .unwrap_or("");
+                let bone2 = xml_attr(attrs_str, "parent2")
+                    .or_else(|| xml_attr(attrs_str, "bone2"))
+                    .unwrap_or("");
+                let bone1_name_idx = intern_bone(bone1);
+                let bone2_name_idx = intern_bone(bone2);
+                let rot = xml_attr(attrs_str, "localRot")
+                    .or_else(|| xml_attr(attrs_str, "rot"))
+                    .and_then(parse_quat)
+                    .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                let pos = xml_attr(attrs_str, "localPos")
+                    .or_else(|| xml_attr(attrs_str, "pos"))
+                    .and_then(parse_vec3)
+                    .unwrap_or([0.0, 0.0, 0.0]);
+                let radius = xml_attr(attrs_str, "radius")
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0)
+                    * 0.001;
+                let height = xml_attr(attrs_str, "height")
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.0)
+                    * 0.001;
+                let friction = xml_attr(attrs_str, "friction")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0);
+                colliders.push(Collider {
+                    rot,
+                    pos,
+                    bone1_name_idx,
+                    bone2_name_idx,
+                    collider_type,
+                    radius,
+                    height,
+                    friction,
+                });
+            }
+            "angleconstraint" => {
+                let node_a = xml_attr(attrs_str, "particleA")
+                    .or_else(|| xml_attr(attrs_str, "nodeA"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let node_b = xml_attr(attrs_str, "particleB")
+                    .or_else(|| xml_attr(attrs_str, "nodeB"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let node_c = xml_attr(attrs_str, "particleC")
+                    .or_else(|| xml_attr(attrs_str, "nodeC"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let spring_strength = xml_attr(attrs_str, "springStrength")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0);
+                let cos_half_rest_angle = xml_attr(attrs_str, "cosHalfRestAngle")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1.0);
+                let weight_a = xml_attr(attrs_str, "weightA")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.5);
+                let weight_c = xml_attr(attrs_str, "weightC")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.5);
+                angle_constraints.push(AngleConstraint {
+                    node_a,
+                    node_b,
+                    node_c,
+                    spring_strength,
+                    cos_half_rest_angle,
+                    weight_a,
+                    weight_c,
+                });
+            }
+            "triangle" => {
+                let p0 = xml_attr(attrs_str, "p0")
+                    .or_else(|| xml_attr(attrs_str, "particleA"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let p1 = xml_attr(attrs_str, "p1")
+                    .or_else(|| xml_attr(attrs_str, "particleB"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let p2 = xml_attr(attrs_str, "p2")
+                    .or_else(|| xml_attr(attrs_str, "particleC"))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let collider_mask = xml_attr(attrs_str, "colliderMask")
+                    .and_then(parse_u32_radix)
+                    .unwrap_or(0);
+                triangles.push(Triangle {
+                    p0,
+                    p1,
+                    p2,
+                    collider_mask,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if !found_root {
+        return Err(Error::InvalidXml("missing <cloth> root element"));
+    }
+    if has_init_positions {
+        flags |= FLAG_HAS_INIT_POSITIONS;
+    }
+    Ok(Cloth {
+        gravity,
+        flags,
+        lod_scale,
+        lod_dist_sq,
+        bone_names,
+        bone_name_hashes,
+        cloth_bones,
+        particles,
+        init_positions: has_init_positions.then_some(init_positions),
+        collidable_particles,
+        edges,
+        colliders,
+        angle_constraints,
+        triangles,
+    })
+}
+
+fn xml_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = attrs;
+    while !rest.is_empty() {
+        rest = rest.trim_start();
+        let eq = rest.find('=')?;
+        let key = rest[..eq].trim();
+        rest = rest[eq + 1..].trim_start();
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        rest = &rest[1..];
+        let end = rest.find(quote)?;
+        let val = &rest[..end];
+        rest = &rest[end + 1..];
+        if key.eq_ignore_ascii_case(name) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn parse_vec3(s: &str) -> Option<[f32; 3]> {
+    let mut it = s
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty());
+    Some([
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ])
+}
+
+fn parse_quat(s: &str) -> Option<[f32; 4]> {
+    let mut it = s
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty());
+    Some([
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ])
+}
+
+fn parse_u32_radix(s: &str) -> Option<u32> {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse().ok()
     }
 }

@@ -7354,6 +7354,50 @@ enum PoseSource {
     Shared(usize),
 }
 
+static DO_NPC_CLOTH_SIM: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+static DO_CONV_CLOTH_SIM: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Enables or disables cloth simulation on non-player characters (`DoNPCClothSimulation`).
+pub fn set_npc_cloth_simulation(enabled: bool) {
+    DO_NPC_CLOTH_SIM.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns whether NPC cloth simulation is enabled (`OPENHERO_NPC_CLOTH_SIM=0` disables it).
+pub fn npc_cloth_simulation() -> bool {
+    static ENV_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let env_off = *ENV_OFF
+        .get_or_init(|| std::env::var("OPENHERO_NPC_CLOTH_SIM").is_ok_and(|v| v == "0"));
+    !env_off && DO_NPC_CLOTH_SIM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Enables or disables cloth simulation during conversations (`DoClothSimInConversation`).
+pub fn set_conversation_cloth_simulation(enabled: bool) {
+    DO_CONV_CLOTH_SIM.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns whether conversation cloth simulation is enabled (`OPENHERO_CONV_CLOTH_SIM=0` disables it).
+pub fn conversation_cloth_simulation() -> bool {
+    static ENV_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let env_off = *ENV_OFF
+        .get_or_init(|| std::env::var("OPENHERO_CONV_CLOTH_SIM").is_ok_and(|v| v == "0"));
+    !env_off && DO_CONV_CLOTH_SIM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[doc(hidden)]
+pub struct ClothStepJob {
+    entity: Entity,
+    cloth: Vec<ClothRun>,
+    world_mats: Vec<fmt_swtor::gr2::Mat4>,
+    world_rot: swtor_physics::cloth::Quat,
+    world_pos: swtor_physics::cloth::Vec3,
+    dt: f32,
+    cam_dist: Option<f32>,
+    cloth_physics: bool,
+    matrices: Vec<Vec<fmt_swtor::gr2::Mat4>>,
+}
+
 #[doc(hidden)]
 pub struct WritePoseJob {
     entity: Entity,
@@ -7388,7 +7432,10 @@ pub fn animate_skinned_bodies(
         ),
         Without<SkinnedBody>,
     >,
-    mut transforms: Query<&mut Transform, Without<SkinnedBody>>,
+    (mut transforms, cameras): (
+        Query<&mut Transform, Without<SkinnedBody>>,
+        Query<(&Camera, &GlobalTransform)>,
+    ),
     (area, area_play): (Option<Res<AreaMaterials>>, Option<Res<AreaPlay>>),
     mut bank: ResMut<driven::ClipBank>,
     mut asks: ResMut<driven::Asks>,
@@ -7403,7 +7450,7 @@ pub fn animate_skinned_bodies(
         mut posed,
         mut posed_pool,
         mut shared_scratch,
-        mut cloth_matrices,
+        mut cloth_jobs,
         mut throttle_accum,
         mut pending,
         mut live_bodies,
@@ -7418,7 +7465,7 @@ pub fn animate_skinned_bodies(
         Local<Vec<PosedBody>>,
         Local<Vec<(Vec<Transform>, Vec<fmt_swtor::gr2::Mat4>)>>,
         Local<viewer::model::PoseScratch>,
-        Local<Vec<fmt_swtor::gr2::Mat4>>,
+        Local<Vec<ClothStepJob>>,
         Local<std::collections::HashMap<Entity, f32>>,
         Local<driven::Pending>,
         Local<std::collections::HashSet<EntityId>>,
@@ -7498,6 +7545,14 @@ pub fn animate_skinned_bodies(
     });
     let speaker = face.as_deref().and_then(|face| face.body);
     let player_pos = player_entity.and_then(|e| actor_positions.get(&e).copied());
+    let cam_pos = cameras
+        .iter()
+        .find(|(cam, _)| cam.is_active)
+        .map(|(_, gt)| gt.translation())
+        .or(player_pos);
+    let npc_cloth_on = npc_cloth_simulation();
+    let conv_cloth_on = conversation_cloth_simulation();
+    let in_conv_global = game.talk.is_some();
     let anim_dist_sq = npc_anim_distance_sq();
     if throttle_accum.len() > 256 {
         throttle_accum.retain(|e, _| actor_positions.contains_key(e));
@@ -8755,19 +8810,13 @@ pub fn animate_skinned_bodies(
         }
         stats.joints += body.active_joints.len();
         stats.write_us += t_write.elapsed().as_secs_f64() * 1e6;
-        let t_cloth = std::time::Instant::now();
-        // Hair and skirts hang from the same pose: each particle's joint is
-        // placed where its simulation put it, and turned toward where it
-        // hangs. The simulation runs in the world, so the body's own walk
-        // and turn reach the cloth too. Bevy's column matrix, read as rows,
-        // is the solver's row-vector matrix.
         if !body.cloth.is_empty() {
-            // The options screen's setting, which `OPENHERO_CLOTH_PHYSICS=0`
-            // sets for one run.
-            // A scene can hold cloth still (`Set Global Cloth Simulation
-            // OFF`) on top of the player's own setting.
-            let cloth_physics =
-                !body.snap_cloth_only && game.menu.gameplay.cloth_physics && !cutscene.cloth_off;
+            let is_player = sim.is_some_and(|b| b.0 == PLAYER);
+            let cloth_physics = !body.snap_cloth_only
+                && game.menu.gameplay.cloth_physics
+                && !cutscene.cloth_off
+                && (is_player || npc_cloth_on)
+                && (!in_conv_global || conv_cloth_on);
             let dt = time.delta_secs() + std::mem::take(&mut body.cloth_skipped_secs);
             let world_rot = swtor_physics::cloth::Quat::from_xyzw(
                 transform.rotation.x,
@@ -8780,16 +8829,55 @@ pub fn animate_skinned_bodies(
                 transform.translation.y,
                 transform.translation.z,
             );
-            let cam_dist = player_pos.map(|p| transform.translation.distance(p));
-            for run in &mut body.cloth {
-                if cloth_physics {
-                    run.sim.step(world_ref, world_rot, world_pos, dt, cam_dist);
+            let cam_dist = cam_pos.map(|p| transform.translation.distance(p));
+            let cloth = std::mem::take(&mut body.cloth);
+            let matrices = vec![Vec::new(); cloth.len()];
+            cloth_jobs.push(ClothStepJob {
+                entity: wjob.entity,
+                cloth,
+                world_mats: world_ref.to_vec(),
+                world_rot,
+                world_pos,
+                dt,
+                cam_dist,
+                cloth_physics,
+                matrices,
+            });
+        }
+    }
+    if !cloth_jobs.is_empty() {
+        let t_cloth = std::time::Instant::now();
+        let step_job = |job: &mut ClothStepJob| {
+            for (run, mats) in job.cloth.iter_mut().zip(job.matrices.iter_mut()) {
+                if job.cloth_physics {
+                    run.sim.step(
+                        &job.world_mats,
+                        job.world_rot,
+                        job.world_pos,
+                        job.dt,
+                        job.cam_dist,
+                    );
                 } else {
-                    run.sim.snap_to_pose(world_ref, world_rot, world_pos);
+                    run.sim
+                        .snap_to_pose(&job.world_mats, job.world_rot, job.world_pos);
                 }
-                run.sim
-                    .joint_matrices_metres_into(world_ref, &mut cloth_matrices);
-                for (joint, place) in run.joints.iter().zip(&cloth_matrices) {
+                run.sim.joint_matrices_metres_into(&job.world_mats, mats);
+            }
+        };
+        if cloth_jobs.len() == 1 {
+            step_job(&mut cloth_jobs[0]);
+        } else {
+            bevy::tasks::ComputeTaskPool::get().scope(|s| {
+                for job in cloth_jobs.iter_mut() {
+                    s.spawn(async move {
+                        step_job(job);
+                    });
+                }
+            });
+        }
+        for job in cloth_jobs.drain(..) {
+            for (run, mats) in job.cloth.iter().zip(&job.matrices) {
+                for (joint, place) in run.joints.iter().zip(mats) {
                     let next = viewer::model::cloth_joint_transform(place);
                     if let Ok(mut transform) = transforms.get_mut(*joint)
                         && !transform_approx_eq(&transform, &next)
@@ -8798,6 +8886,9 @@ pub fn animate_skinned_bodies(
                     }
                 }
                 stats.cloth += 1;
+            }
+            if let Ok((_, mut body, ..)) = bodies.get_mut(job.entity) {
+                body.cloth = job.cloth;
             }
         }
         stats.cloth_us += t_cloth.elapsed().as_secs_f64() * 1e6;
