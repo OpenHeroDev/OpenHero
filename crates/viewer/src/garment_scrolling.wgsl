@@ -225,8 +225,8 @@ fn gs_hue_pixel(h_tex: vec4<f32>, pal: vec4<f32>) -> vec3<f32> {
     let s = clamp((1.0 - pal.y) * pow(max(h_tex.b * 0.5882, 0.0001), pal.y), 0.0, 1.0);
     let l_base = mix(pal.z, 1.0, pal.w * pow(max(h_tex.a * 0.70588, 0.0001), pal.w));
     let occ = clamp(mix(h_tex.r, 1.0, h_tex.r * pal.z), 0.0, 1.0);
-    let l = clamp(l_base * occ, 0.0, 1.0);
-    return gs_hsl_to_rgb(h, s, l);
+    // The game does not limit the lightness, so a bright palette can go past 1.
+    return gs_hsl_to_rgb(h, s, l_base * occ);
 }
 
 fn gs_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -> vec3<f32> {
@@ -247,7 +247,8 @@ fn gs_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -
         let cp_w = clamp((m_raw - 0.833) * 24.0, 0.0, 1.0) * cp.a;
         recoloured = mix(recoloured, cp.rgb, cp_w);
     }
-    return mix(base_rgb, recoloured, amount);
+    // The CPU path stores its result in bytes, which limits it in the same way.
+    return clamp(mix(base_rgb, recoloured, amount), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn gs_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {

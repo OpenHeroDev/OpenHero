@@ -241,7 +241,8 @@ fn skin_hsl_to_rgb(h_in: f32, s: f32, l: f32) -> vec3<f32> {
 fn skin_hue_pixel(h_tex: vec4<f32>, pal: vec4<f32>) -> vec3<f32> {
     let h = fract(h_tex.g + pal.x - 0.5);
     let s = clamp(h_tex.b - pal.y + 0.5, 0.0, 1.0);
-    let l = clamp(mix(pal.z, 1.0, pal.w * pow(max(h_tex.a, 0.0001), pal.w)), 0.0, 1.0);
+    // The game does not limit the lightness, so a bright palette can go past 1.
+    let l = mix(pal.z, 1.0, pal.w * pow(max(h_tex.a, 0.0001), pal.w));
     return skin_hsl_to_rgb(h, s, l) * h_tex.r;
 }
 
@@ -253,7 +254,9 @@ fn skin_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>)
     }
     let use_p1 = mask.r >= mask.g;
     let pal = select(skin_ext.palette2_hsbc, skin_ext.palette1_hsbc, use_p1);
-    return mix(base_rgb, skin_hue_pixel(h_tex, pal), amount);
+    let mixed = mix(base_rgb, skin_hue_pixel(h_tex, pal), amount);
+    // The CPU path stores its result in bytes, which limits it in the same way.
+    return clamp(mixed, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn skin_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {

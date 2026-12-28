@@ -610,8 +610,9 @@ fn skin_colour_at(texel: [f32; 4], palette: &SurfacePalette, lightness: f32) -> 
 
 /// A palette's four numbers with the ones a material without numbers reads
 /// as: hue zero, saturation one half, brightness zero and contrast one, which
-/// is the set every shipped material carries.
-fn neutral(palette: &SurfacePalette) -> (f32, f32, f32, f32) {
+/// is the set every shipped material carries. A shader that recolours on the
+/// GPU must be given these numbers rather than the palette's own fields.
+pub fn neutral(palette: &SurfacePalette) -> (f32, f32, f32, f32) {
     let absent = palette.hue == 0.0
         && palette.saturation == 0.0
         && palette.brightness == 0.0

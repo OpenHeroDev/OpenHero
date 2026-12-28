@@ -272,6 +272,29 @@ impl SkinPalette {
 }
 
 impl Resolved {
+    /// Whether any of the maps a character's colours are painted into were
+    /// left compressed for the GPU, so the CPU has no pixels to paint.
+    pub fn has_gpu_maps(&self) -> bool {
+        self.diffuse_gpu.is_some() || self.gloss_gpu.is_some() || self.gpu_palettes.is_some()
+    }
+
+    /// Every map left compressed for the GPU, each with whether it holds
+    /// numbers rather than colour, as [`Library::maps`] says it for the
+    /// decoded ones.
+    pub fn gpu_maps(&self) -> impl Iterator<Item = (&Arc<dds::GpuTexture>, bool)> {
+        let colour_linear = self.shader.is_character();
+        [
+            (&self.diffuse_gpu, colour_linear),
+            (&self.emissive_gpu, colour_linear),
+            (&self.gloss_gpu, true),
+            (&self.raw_rotation_gpu, true),
+            (&self.palette_map_gpu, true),
+            (&self.palette_mask_gpu, true),
+        ]
+        .into_iter()
+        .filter_map(|(map, linear)| Some((map.as_ref()?, linear)))
+    }
+
     /// Its colour map in a character's skin colour through its `SkinB`
     /// palette when it has one, or unchanged when the `.mat` carries no
     /// palette map and mask.
@@ -1040,6 +1063,9 @@ struct MatKey {
     path: String,
     dye: Option<DyeKey>,
     hair_dye: Option<DyeKey>,
+    /// Resolved for the CPU by [`Library::cpu_maps_dyed_hair`] while the
+    /// library prefers GPU textures.
+    cpu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1265,11 +1291,50 @@ impl Library {
             path: path.to_ascii_lowercase(),
             dye: dye.map(DyeKey::from),
             hair_dye: hair_dye.map(DyeKey::from),
+            cpu: false,
         };
         if let Some(cached) = self.materials.get(&key) {
             return cached.clone();
         }
         let made = self.read(files, path, max_side, maps, dye, hair_dye);
+        self.materials.insert(key, made.clone());
+        made
+    }
+
+    /// Like [`Library::capped_maps_dyed_hair`], with every character map
+    /// decoded on the CPU even when the library prefers GPU textures. A
+    /// caller that paints a skin colour or face layers into the pixels needs
+    /// the decoded diffuse and the [`SkinPalette`], which a material resolved
+    /// for the GPU does not hold. Both forms of a material are kept apart.
+    pub fn cpu_maps_dyed_hair(
+        &mut self,
+        files: &dyn Files,
+        path: &str,
+        max_side: u32,
+        maps: Maps,
+        dye: Option<Dye>,
+        hair_dye: Option<Dye>,
+    ) -> Option<Arc<Resolved>> {
+        let mut key = MatKey {
+            maps,
+            max_side,
+            path: path.to_ascii_lowercase(),
+            dye: dye.map(DyeKey::from),
+            hair_dye: hair_dye.map(DyeKey::from),
+            cpu: false,
+        };
+        match self.materials.get(&key) {
+            Some(None) => return None,
+            Some(Some(cached)) if !cached.has_gpu_maps() => return Some(Arc::clone(cached)),
+            _ => {}
+        }
+        key.cpu = true;
+        if let Some(cached) = self.materials.get(&key) {
+            return cached.clone();
+        }
+        let prefer = std::mem::replace(&mut self.prefer_gpu_textures, false);
+        let made = self.read(files, path, max_side, maps, dye, hair_dye);
+        self.prefer_gpu_textures = prefer;
         self.materials.insert(key, made.clone());
         made
     }
@@ -1506,6 +1571,10 @@ impl Library {
                     palette_map_gpu = Some(map_gpu);
                     palette_mask_gpu = Some(mask_gpu);
                     recoloured = true;
+                    // The shader works the metallic strength out from the
+                    // mask. An uncompressed gloss map also made a roughness
+                    // map, whose reflection strength would override it.
+                    roughness = None;
                 }
             }
         }
@@ -1783,6 +1852,7 @@ impl Library {
                     gpu_palettes = Some(palettes);
                     palette_map_gpu = Some(map_gpu);
                     palette_mask_gpu = Some(mask_gpu);
+                    roughness = None;
                 }
             }
         }

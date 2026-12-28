@@ -119,7 +119,61 @@ pub enum CharacterPalette {
 }
 
 fn surface_palette_hsbc(p: &fmt_swtor::mat::SurfacePalette) -> Vec4 {
-    Vec4::new(p.hue, p.saturation, p.brightness, p.contrast)
+    // A palette with no numbers reads as the neutral set, as it does in
+    // `swtor_world::palette`.
+    let (hue, saturation, brightness, contrast) = swtor_world::palette::neutral(p);
+    Vec4::new(hue, saturation, brightness, contrast)
+}
+
+/// The `palette_flags` a character shader is given: bit 0 recolours the
+/// diffuse and `gloss_bits` recolour the gloss. With GPU palettes the library
+/// leaves both maps raw, whether they are compressed or decoded, so each one
+/// is recoloured unless the CPU has already painted it.
+fn gpu_palette_flags(
+    resolved: &swtor_world::materials::Resolved,
+    diffuse_painted: bool,
+    gloss_painted: bool,
+    gloss_bits: u32,
+) -> u32 {
+    if resolved.gpu_palettes.is_none() {
+        return 0;
+    }
+    let mut flags = 0;
+    if !diffuse_painted && (resolved.diffuse_gpu.is_some() || resolved.diffuse.is_some()) {
+        flags |= 1;
+    }
+    if !gloss_painted && (resolved.gloss_gpu.is_some() || resolved.gloss.is_some()) {
+        flags |= gloss_bits;
+    }
+    flags
+}
+
+/// Whether a material resolved for the GPU must be resolved again for the CPU
+/// before it is worn in `dress`. Three cases need decoded pixels: face layers
+/// that no worker has painted (`has_painted_base` is false), a skin colour
+/// that comes without palette numbers, and a material of another shader worn
+/// as skin, which keeps its own palette rather than the skin's.
+fn needs_cpu_skin(
+    resolved: &swtor_world::materials::Resolved,
+    dress: &Dress<'_>,
+    has_painted_base: bool,
+) -> bool {
+    use swtor_world::materials::ShaderKind;
+    if !resolved.has_gpu_maps()
+        || !resolved.takes_skin
+        || (dress.skin.is_none() && dress.skin_palette.is_none())
+    {
+        return false;
+    }
+    let has_palette = resolved.gpu_palettes.is_some();
+    let paints_face = !has_painted_base && dress.face.is_some_and(|face| !face.is_empty());
+    match resolved.shader {
+        ShaderKind::Skin => {
+            paints_face || (!has_painted_base && has_palette && dress.skin_palette.is_none())
+        }
+        ShaderKind::Hair | ShaderKind::Eye => false,
+        _ => !dress.skin_by_shader && (paints_face || has_palette),
+    }
 }
 
 fn surface_palette_spec(p: &fmt_swtor::mat::SurfacePalette) -> Vec4 {
@@ -721,6 +775,20 @@ impl Library {
             dye,
             hair,
         );
+        let has_painted_base = prepared.as_ref().is_some_and(|p| p.base.is_some());
+        let resolved = match resolved {
+            Some(made) if needs_cpu_skin(&made, &dress, has_painted_base) => {
+                self.inner.cpu_maps_dyed_hair(
+                    install,
+                    path,
+                    max_side,
+                    swtor_world::materials::Maps::All,
+                    dye,
+                    hair,
+                )
+            }
+            resolved => resolved,
+        };
         let shared_ms = shared_at.elapsed().as_secs_f64() * 1000.0;
         let viewer_at = std::time::Instant::now();
         let made = resolved.map(|resolved| {
@@ -784,87 +852,81 @@ impl Library {
             };
             let mut scar_baked = false;
             let mut cpu_diffuse_painted = false;
-            let needs_cpu_face = use_skin
-                && (prepared.as_ref().is_some_and(|p| p.base.is_some()) || face.is_some());
-            let cpu_diffuse_fallback = if needs_cpu_face && resolved.diffuse.is_none() {
-                resolved
-                    .diffuse_path
-                    .as_deref()
-                    .and_then(|p| self.inner.texture(install, p, resolved.cap))
-            } else {
-                None
-            };
-            let cpu_diffuse = resolved.diffuse.as_ref().or(cpu_diffuse_fallback.as_ref());
-            if let Some(gpu) = resolved.diffuse_gpu.as_ref().filter(|_| !needs_cpu_face) {
+            let painted_base = prepared
+                .as_mut()
+                .filter(|_| use_skin && has_skin_choice)
+                .and_then(|p| p.base.take());
+            if let Some(base) = painted_base {
+                // A worker has already painted the skin and the face layers.
+                cpu_diffuse_painted = true;
+                scar_baked = face.is_some_and(|f| f.scar.is_some());
+                out.base_color_texture = Some(add_image(base, images, resolved.sampler));
+            } else if let Some(gpu) = resolved.diffuse_gpu.as_ref() {
                 let handle = self.gpu_image(gpu, images, diffuse_linear, resolved.sampler);
                 out.base_color_texture = Some(handle);
-            } else if let Some(diffuse) = cpu_diffuse {
-                let handle = if use_skin && has_skin_choice {
+            } else if let Some(diffuse) = resolved.diffuse.as_ref() {
+                // A colour map left raw for a GPU palette is recoloured by
+                // the shader, so it is uploaded as it is.
+                let handle = if use_skin && has_skin_choice && resolved.gpu_palettes.is_none() {
                     cpu_diffuse_painted = true;
                     // A head's colour map is painted in one neutral tone and
                     // the game paints the character's skin over it.
-                    if prepared.as_ref().is_some_and(|p| p.base.is_some()) {
-                        scar_baked = face.is_some_and(|f| f.scar.is_some());
-                        let base = prepared.as_mut().and_then(|p| p.base.take()).unwrap();
-                        add_image(base, images, resolved.sampler)
+                    let timing = std::env::var_os("OPENHERO_LOOK_TIMING").is_some();
+                    let t0 = std::time::Instant::now();
+                    let mut tinted = if let Some(pal) = skin_palette {
+                        resolved.skin_painted_palette(diffuse, pal)
+                    } else if let Some(colour) = skin {
+                        resolved.skin_painted(diffuse, colour)
                     } else {
-                        let timing = std::env::var_os("OPENHERO_LOOK_TIMING").is_some();
-                        let t0 = std::time::Instant::now();
-                        let mut tinted = if let Some(pal) = skin_palette {
-                            resolved.skin_painted_palette(diffuse, pal)
-                        } else if let Some(colour) = skin {
-                            resolved.skin_painted(diffuse, colour)
-                        } else {
-                            (**diffuse).clone()
+                        (**diffuse).clone()
+                    };
+                    let t_tint = t0.elapsed();
+                    // A face's complexion, cosmetics, scar and facepaint
+                    // are composited in gamma space before upload.
+                    if let Some(face) = face {
+                        let mut layer = |path: &Option<String>| {
+                            path.as_deref()
+                                .and_then(|path| self.inner.texture(install, path, max_side))
                         };
-                        let t_tint = t0.elapsed();
-                        // A face's complexion, cosmetics, scar and facepaint
-                        // are composited in gamma space before upload.
-                        if let Some(face) = face {
-                            let mut layer = |path: &Option<String>| {
-                                path.as_deref()
-                                    .and_then(|path| self.inner.texture(install, path, max_side))
-                            };
-                            let t1 = std::time::Instant::now();
-                            let complexion = layer(&face.complexion);
-                            let cosmetics = layer(&face.cosmetics);
-                            let scar = layer(&face.scar);
-                            let facepaint = layer(&face.facepaint);
-                            let t_layers = t1.elapsed();
-                            let t2 = std::time::Instant::now();
-                            scar_baked = scar.is_some();
-                            tinted = swtor_world::materials::painted_face(
-                                &tinted,
-                                complexion.as_deref(),
-                                cosmetics.as_deref(),
-                                scar.as_deref(),
-                                facepaint.as_deref(),
-                                resolved.character.flush_tone,
-                            );
-                            if timing {
-                                eprintln!(
-                                    "head timing: {}x{} tint {:.0} ms, layers {:.0} ms, paint {:.0} ms",
-                                    tinted.width, tinted.height,
-                                    t_tint.as_secs_f64() * 1000.0,
-                                    t_layers.as_secs_f64() * 1000.0,
-                                    t2.elapsed().as_secs_f64() * 1000.0
-                                );
-                            }
-                        }
-                        let t3 = std::time::Instant::now();
-                        let handle = into_image_with_usages(
-                            tinted,
-                            images,
-                            diffuse_linear,
-                            diffuse_policy,
-                            resolved.sampler,
-                            RenderAssetUsages::RENDER_WORLD,
+                        let t1 = std::time::Instant::now();
+                        let complexion = layer(&face.complexion);
+                        let cosmetics = layer(&face.cosmetics);
+                        let scar = layer(&face.scar);
+                        let facepaint = layer(&face.facepaint);
+                        let t_layers = t1.elapsed();
+                        let t2 = std::time::Instant::now();
+                        scar_baked = scar.is_some();
+                        tinted = swtor_world::materials::painted_face(
+                            &tinted,
+                            complexion.as_deref(),
+                            cosmetics.as_deref(),
+                            scar.as_deref(),
+                            facepaint.as_deref(),
+                            resolved.character.flush_tone,
                         );
                         if timing {
-                            eprintln!("head timing: image {:.0} ms", t3.elapsed().as_secs_f64() * 1000.0);
+                            eprintln!(
+                                "head timing: {}x{} tint {:.0} ms, layers {:.0} ms, paint {:.0} ms",
+                                tinted.width, tinted.height,
+                                t_tint.as_secs_f64() * 1000.0,
+                                t_layers.as_secs_f64() * 1000.0,
+                                t2.elapsed().as_secs_f64() * 1000.0
+                            );
                         }
-                        handle
                     }
+                    let t3 = std::time::Instant::now();
+                    let handle = into_image_with_usages(
+                        tinted,
+                        images,
+                        diffuse_linear,
+                        diffuse_policy,
+                        resolved.sampler,
+                        RenderAssetUsages::RENDER_WORLD,
+                    );
+                    if timing {
+                        eprintln!("head timing: image {:.0} ms", t3.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    handle
                 } else {
                     self.image_with_policy_usages(
                         diffuse,
@@ -1130,13 +1192,7 @@ impl Library {
                     palette_mask.as_ref(),
                 ) {
                     let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
-                    let mut palette_flags = 0u32;
-                    if resolved.diffuse_gpu.is_some() {
-                        palette_flags |= 1;
-                    }
-                    if resolved.gloss_gpu.is_some() {
-                        palette_flags |= 2;
-                    }
+                    let palette_flags = gpu_palette_flags(&resolved, false, false, 2);
                     if palette_flags != 0 {
                         self.character_palettes.insert(
                             handle.id(),
@@ -1185,12 +1241,12 @@ impl Library {
                     .wrinkle_mask
                     .as_ref()
                     .map(|m| self.image(m, images, true, None));
-                let mut gloss_is_gpu = false;
+                let mut gloss_painted = false;
                 let gloss_map = if let Some(gloss) = prepared.as_mut().and_then(|p| p.gloss.take()) {
                     // Recoloured on the worker that painted the skin.
+                    gloss_painted = true;
                     Some(add_image(gloss, images, None))
                 } else if let Some(gpu) = resolved.gloss_gpu.as_ref() {
-                    gloss_is_gpu = true;
                     Some(self.gpu_image(gpu, images, true, None))
                 } else if let Some(pal) = skin_palette
                     && let Some(tinted_gloss) = resolved.skin_gloss_palette(pal)
@@ -1227,13 +1283,8 @@ impl Library {
                     resolved.palette_map_gpu.as_ref(),
                     palette_mask.as_ref(),
                 ) {
-                    let mut palette_flags = 0u32;
-                    if !cpu_diffuse_painted && resolved.diffuse_gpu.is_some() {
-                        palette_flags |= 1;
-                    }
-                    if gloss_is_gpu {
-                        palette_flags |= 2;
-                    }
+                    let palette_flags =
+                        gpu_palette_flags(&resolved, cpu_diffuse_painted, gloss_painted, 2);
                     if palette_flags != 0 {
                         let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
                         self.character_palettes.insert(
@@ -1294,13 +1345,7 @@ impl Library {
                     resolved.palette_map_gpu.as_ref(),
                     palette_mask.as_ref(),
                 ) {
-                    let mut palette_flags = 0u32;
-                    if resolved.diffuse_gpu.is_some() {
-                        palette_flags |= 1;
-                    }
-                    if resolved.gloss_gpu.is_some() {
-                        palette_flags |= 6;
-                    }
+                    let palette_flags = gpu_palette_flags(&resolved, false, false, 6);
                     if palette_flags != 0 {
                         let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
                         self.character_palettes.insert(
@@ -1368,13 +1413,7 @@ impl Library {
                     resolved.palette_map_gpu.as_ref(),
                     palette_mask.as_ref(),
                 ) {
-                    let mut palette_flags = 0u32;
-                    if resolved.diffuse_gpu.is_some() {
-                        palette_flags |= 1;
-                    }
-                    if resolved.gloss_gpu.is_some() {
-                        palette_flags |= 6;
-                    }
+                    let palette_flags = gpu_palette_flags(&resolved, false, false, 6);
                     if palette_flags != 0 {
                         let palette_map = Some(self.gpu_image(map_gpu, images, true, None));
                         self.character_palettes.insert(
