@@ -568,12 +568,13 @@ impl MovieHost {
 
     pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
         self.render_to_gpu_with_force(false)
+            .map(|(w, h, tex, view, _)| (w, h, tex, view))
     }
 
     pub(crate) fn render_to_gpu_with_force(
         &mut self,
         force: bool,
-    ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
+    ) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView, Arc<()>)> {
         let blitter = self.gpu_blitter.as_mut()?;
         let mut player = self.player.lock().ok()?;
         if !(force || player.needs_render()) || !player.render() {
@@ -584,8 +585,8 @@ impl MovieHost {
         )?;
         let target = renderer.target();
         let (w, h) = (target.size.width, target.size.height);
-        let (tex, view, _) = blitter.blit(&target.texture, w, h);
-        Some((w, h, tex, view))
+        let (tex, view, lease) = blitter.blit(&target.texture, w, h);
+        Some((w, h, tex, view, lease))
     }
 
     pub fn render_to_gpu_into_target(

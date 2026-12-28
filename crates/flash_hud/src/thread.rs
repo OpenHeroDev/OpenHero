@@ -1158,6 +1158,12 @@ fn run_nameplates(
                     game = Some(g);
                     movie = None;
                     failed = false;
+                    if let Ok(mut slot) = latest_gpu.lock() {
+                        *slot = None;
+                    }
+                    if let Ok(mut slot) = latest.lock() {
+                        *slot = None;
+                    }
                 }
                 NpCommand::Entries(e) => {
                     entries = Some(e);
@@ -1234,13 +1240,14 @@ fn run_nameplates(
                                 target.view.clone(),
                                 true,
                                 target.generation,
+                                None,
                             )
                         }),
                         None => np
                             .render_to_gpu()
-                            .map(|(w, h, texture, view)| (w, h, texture, view, false, 0)),
+                            .map(|(w, h, texture, view, lease)| (w, h, texture, view, false, 0, Some(lease))),
                     };
-                    if let Some((w, h, texture, view, in_image, target_generation)) = drawn
+                    if let Some((w, h, texture, view, in_image, target_generation, lease)) = drawn
                         && let Ok(mut slot) = latest_gpu.lock()
                     {
                         *slot = Some(GpuFrame {
@@ -1250,7 +1257,7 @@ fn run_nameplates(
                             view,
                             dock: crate::PrefsDockState::default(),
                             rects: Arc::default(),
-                            lease: None,
+                            lease,
                             drawn_at: Instant::now(),
                             number: received,
                             in_image,
@@ -1352,6 +1359,7 @@ fn run(
     let mut left_down = false;
     let mut right_down = false;
     let mut middle_down = false;
+    let mut cursor_present = false;
     loop {
         match wait_while_paused(&paused, &shutdown) {
             PauseState::Shutdown => return,
@@ -1460,18 +1468,40 @@ fn run(
                 }
                 Ok(Command::Mouse(input)) => {
                     match input {
-                        crate::Mouse::Down { right: false, .. } => left_down = true,
-                        crate::Mouse::Down { right: true, .. } => right_down = true,
-                        crate::Mouse::Up { right: false, .. } => left_down = false,
-                        crate::Mouse::Up { right: true, .. } => right_down = false,
-                        crate::Mouse::MiddleDown { .. } => middle_down = true,
-                        crate::Mouse::MiddleUp { .. } => middle_down = false,
+                        crate::Mouse::Down { right: false, .. } => {
+                            left_down = true;
+                            cursor_present = true;
+                        }
+                        crate::Mouse::Down { right: true, .. } => {
+                            right_down = true;
+                            cursor_present = true;
+                        }
+                        crate::Mouse::Up { right: false, .. } => {
+                            left_down = false;
+                            cursor_present = true;
+                        }
+                        crate::Mouse::Up { right: true, .. } => {
+                            right_down = false;
+                            cursor_present = true;
+                        }
+                        crate::Mouse::MiddleDown { .. } => {
+                            middle_down = true;
+                            cursor_present = true;
+                        }
+                        crate::Mouse::MiddleUp { .. } => {
+                            middle_down = false;
+                            cursor_present = true;
+                        }
                         crate::Mouse::Leave => {
                             left_down = false;
                             right_down = false;
                             middle_down = false;
+                            cursor_present = false;
                         }
-                        crate::Mouse::Move { .. } | crate::Mouse::Wheel(_) => {}
+                        crate::Mouse::Move { .. } => {
+                            cursor_present = true;
+                        }
+                        crate::Mouse::Wheel(_) => {}
                     }
                     if matches!(input, crate::Mouse::Move { .. }) {
                         // Coalesce consecutive Mouse::Move events in this batch (IN-01).
@@ -1640,6 +1670,7 @@ fn run(
                             if let Ok(mut f) = latest.lock() {
                                 *f = None;
                             }
+                            cursor_present = false;
                             if let Ok(mut o) = outbox.lock() {
                                 o.clear();
                             }
@@ -1745,6 +1776,9 @@ fn run(
                 }
             }
             if hud.stage() == Stage::Ready {
+                if cursor_present {
+                    cursor_over.store(hud.mouse_hits_stage(), Ordering::Relaxed);
+                }
                 if discrete_event {
                     let rects = Arc::new(hud.visible_window_rects());
                     if let Ok(mut r) = hit_rects.lock() {

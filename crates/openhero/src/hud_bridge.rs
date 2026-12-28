@@ -1278,28 +1278,34 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
 #[cfg(feature = "flash_hud")]
 #[derive(PartialEq)]
 pub(crate) struct FlashFeedKey {
-    /// Quantized timer bucket: `0` when idle, `now / 33` during active casts,
-    /// `now / 250` during active cooldowns, auras, or combat timers.
+    /// Quantized timer bucket: `0` when idle, `(now / 33) + 1` during active casts,
+    /// `(now / 250) + 1` during active cooldowns, auras, or combat timers.
     timer_bucket: u64,
-    events_len: usize,
     player_hp: i64,
     player_max_hp: i64,
     player_resource: i64,
     player_max_resource: i64,
+    player_resolve: i32,
+    player_stacks: (u32, u32),
     player_in_combat: bool,
     player_stealthed: bool,
     player_in_cover: bool,
     player_auras_len: usize,
     player_cast: Option<(u32, i64, i64)>,
+    item_cast: Option<(i64, i64)>,
     player_target: Option<play::EntityId>,
     target_hp: i64,
     target_max_hp: i64,
     target_resource: i64,
     target_max_resource: i64,
+    target_resolve: i32,
     target_in_combat: bool,
     target_auras_len: usize,
     target_cast: Option<(u32, i64, i64)>,
+    target_pos: Option<[i32; 3]>,
     focus_target: Option<play::EntityId>,
+    group_hash: u64,
+    buffs_running_len: usize,
     picked_npc: Option<usize>,
     queued: Option<play::AbilityId>,
     loadout: usize,
@@ -1311,6 +1317,7 @@ pub(crate) struct FlashFeedKey {
     meta_epoch: u64,
     interact_target: Option<u64>,
     player_pos: [i32; 3],
+    player_facing: i32,
 }
 
 #[derive(Default)]
@@ -1356,10 +1363,16 @@ pub(crate) fn hud(
         let target_cast = target_unit
             .and_then(|u| u.caster.activating)
             .map(|a| (a.ability, a.started as i64, a.ends as i64));
+        let item_cast = g
+            .item_cast
+            .as_ref()
+            .map(|c| (c.channel.started_ms as i64, c.channel.ends_ms as i64));
         let player_auras_len = me.map_or(0, |u| g.world.auras_on(u.id).count());
         let target_auras_len = target_unit.map_or(0, |u| g.world.auras_on(u.id).count());
+        let buffs_running_len = g.world.buffs.running.len();
         let has_timers = player_auras_len > 0
             || target_auras_len > 0
+            || buffs_running_len > 0
             || g.defeat.is_some()
             || me.is_some_and(|u| {
                 u.gcd_until > g.world.now
@@ -1371,34 +1384,74 @@ pub(crate) fn hud(
                     || (0..g.world.abilities.len() as u32)
                         .any(|i| u.caster.ready_at(i, g.world.now).is_some())
             });
-        let timer_bucket = if player_cast.is_some() || target_cast.is_some() {
-            g.world.now / 33
+        let timer_bucket = if player_cast.is_some() || target_cast.is_some() || item_cast.is_some() {
+            (g.world.now / 33) + 1
         } else if has_timers {
-            g.world.now / 250
+            (g.world.now / 250) + 1
         } else {
             0
         };
+        let mut group_hasher = std::collections::hash_map::DefaultHasher::new();
+        for group_id in [
+            g.focus_target,
+            target_unit.and_then(|u| u.target),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(u) = g.world.unit(group_id) {
+                u.id.hash(&mut group_hasher);
+                u.hp.hash(&mut group_hasher);
+                u.max_hp.hash(&mut group_hasher);
+                u.resource.current.hash(&mut group_hasher);
+                u.in_combat.hash(&mut group_hasher);
+                u.caster.activating.map(|a| a.ability).hash(&mut group_hasher);
+            }
+        }
+        if let Some(u) = me {
+            u.charges.hash(&mut group_hasher);
+            if u.party > 0 {
+                for pm in g
+                    .world
+                    .units
+                    .iter()
+                    .filter(|m| m.id != PLAYER && m.alive() && m.party == u.party)
+                {
+                    pm.id.hash(&mut group_hasher);
+                    pm.hp.hash(&mut group_hasher);
+                    pm.max_hp.hash(&mut group_hasher);
+                    pm.resource.current.hash(&mut group_hasher);
+                    pm.target.hash(&mut group_hasher);
+                }
+            }
+        }
         let key = FlashFeedKey {
             timer_bucket,
-            events_len: g.world.events.len(),
             player_hp: me.map_or(0, |u| u.hp),
             player_max_hp: me.map_or(0, |u| u.max_hp),
             player_resource: me.map_or(0, |u| u.resource.current),
             player_max_resource: me.map_or(0, |u| u.resource.max),
+            player_resolve: me.map_or(0, |u| u.resolve),
+            player_stacks: me.map_or((0, 0), active_secondary_stacks),
             player_in_combat: me.is_some_and(|u| u.in_combat),
             player_stealthed: me.is_some_and(|u| u.stealthed),
             player_in_cover: me.is_some_and(|u| u.in_cover),
             player_auras_len,
             player_cast,
+            item_cast,
             player_target: me.and_then(|u| u.target),
             target_hp: target_unit.map_or(0, |u| u.hp),
             target_max_hp: target_unit.map_or(0, |u| u.max_hp),
             target_resource: target_unit.map_or(0, |u| u.resource.current),
             target_max_resource: target_unit.map_or(0, |u| u.resource.max),
+            target_resolve: target_unit.map_or(0, |u| u.resolve),
             target_in_combat: target_unit.is_some_and(|u| u.in_combat),
             target_auras_len,
             target_cast,
+            target_pos: target_unit.map(|u| u.position),
             focus_target: g.focus_target,
+            group_hash: group_hasher.finish(),
+            buffs_running_len,
             picked_npc: g.picked_npc,
             queued: g.queue.queued_ability(),
             loadout: g.menu.gameplay.loadout,
@@ -1410,8 +1463,12 @@ pub(crate) fn hud(
             meta_epoch: ABILITY_META_EPOCH.load(std::sync::atomic::Ordering::Acquire),
             interact_target: g.interact_channel.map(|c| c.target_id),
             player_pos: me.map_or([0; 3], |u| u.position),
+            player_facing: me.map_or(0, |u| u.facing_deg),
         };
-        if feed.player.is_none() || locals.last_feed_key.as_ref() != Some(&key) {
+        if !g.world.events.is_empty()
+            || feed.player.is_none()
+            || locals.last_feed_key.as_ref() != Some(&key)
+        {
             locals.last_feed_key = Some(key);
             let next = flash_feed(g);
             if *feed != next {

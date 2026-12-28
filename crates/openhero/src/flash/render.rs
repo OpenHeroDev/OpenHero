@@ -80,11 +80,9 @@ pub(super) struct SharedHudGpuState {
     /// frame while the render world draws this one.
     pub(super) extracted_frame: Option<flash_hud::GpuFrame>,
     pub(super) pending_nameplates_frame: Option<flash_hud::GpuFrame>,
+    pub(super) extracted_nameplates_frame: Option<flash_hud::GpuFrame>,
     /// The number of the last frame the HUD thread drew into the image itself.
     pub(super) last_in_image: Option<Arc<Mutex<u64>>>,
-    /// The nameplate thread's own frame slot, so a frame it finished drawing
-    /// after `show_nameplates` ran is still copied into the frame being drawn.
-    pub(super) nameplate_frames: Option<Arc<Mutex<Option<flash_hud::GpuFrame>>>>,
     /// Where the HUD thread draws: the HUD image itself, once the render
     /// world has it.
     pub(super) draw_target: Option<Arc<Mutex<Option<flash_hud::gpu_blit::DrawTarget>>>>,
@@ -137,12 +135,16 @@ pub(super) fn force_cpu_readback() -> bool {
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// Takes the HUD frame `show()` promoted along with the UI laid out from it.
+/// Takes the HUD and nameplate frames `show()` / `show_nameplates()` promoted
+/// along with the UI laid out from them.
 pub(super) fn extract_hud_frame(bridge: Res<SharedHudGpuBridge>) {
-    if let Ok(mut guard) = bridge.state.lock()
-        && let Some(frame) = guard.pending_frame.take()
-    {
-        guard.extracted_frame = Some(frame);
+    if let Ok(mut guard) = bridge.state.lock() {
+        if let Some(frame) = guard.pending_frame.take() {
+            guard.extracted_frame = Some(frame);
+        }
+        if let Some(np_frame) = guard.pending_nameplates_frame.take() {
+            guard.extracted_nameplates_frame = Some(np_frame);
+        }
     }
 }
 
@@ -282,12 +284,12 @@ pub(super) fn swap_hud_gpu_texture(
         }
         _ => None,
     };
-    let np_taken = match guard.pending_nameplates_frame.as_ref() {
+    let np_taken = match guard.extracted_nameplates_frame.as_ref() {
         Some(peek)
             if fits(np_image_id, peek.width, peek.height)
                 && (!peek.in_image || peek.target_generation == np_gen) =>
         {
-            guard.pending_nameplates_frame.take()
+            guard.extracted_nameplates_frame.take()
         }
         _ => None,
     };
@@ -319,6 +321,7 @@ pub(super) fn swap_hud_gpu_texture(
         gpu_image.texture_view = frame.view.into();
         new_hud_lease = Some(frame.lease);
     }
+    drop(last_in_image);
     let mut new_np_lease: Option<Option<Arc<()>>> = None;
     if let Some(frame) = np_copy
         && let Some(id) = np_image_id
@@ -460,7 +463,6 @@ pub(super) fn start(
         guard.nameplates_image_id = Some(nameplates_image.id());
         guard.expected_size = size;
         guard.last_in_image = Some(thread.last_in_image_slot());
-        guard.nameplate_frames = Some(thread.nameplate_gpu_frame_slot());
         guard.draw_target = Some(thread.draw_target_slot());
         guard.nameplates_draw_target = Some(thread.nameplates_draw_target_slot());
         guard.live_slot = Some(thread.live_image_slot());
@@ -1029,6 +1031,7 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
         guard.pending_frame = None;
         guard.extracted_frame = None;
         guard.pending_nameplates_frame = None;
+        guard.extracted_nameplates_frame = None;
     }
     thread.change_root(root);
     if let Some(mut custom_menus) =

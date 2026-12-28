@@ -589,6 +589,10 @@ impl GameData {
             let file_name = rel.rsplit('/').next().unwrap_or(&rel);
             pics.remove(file_name);
         }
+        if let Ok(mut prefetch) = self.prefetch.lock() {
+            prefetch.done.remove(&rel);
+            prefetch.done_52.remove(&rel);
+        }
     }
 
     /// Remove a previously registered custom asset overlay.
@@ -601,6 +605,13 @@ impl GameData {
         };
         if let Ok(mut map) = self.custom_assets.lock() {
             map.remove(&with_resources);
+        }
+        let rel = with_resources
+            .strip_prefix("/resources/")
+            .unwrap_or(&with_resources);
+        if let Ok(mut prefetch) = self.prefetch.lock() {
+            prefetch.done.remove(rel);
+            prefetch.done_52.remove(rel);
         }
     }
 

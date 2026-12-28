@@ -227,7 +227,11 @@ impl AreaMapCache {
                 tiles.push(self.mini_tiles.tile(page, x as u32, z as u32));
             }
         }
-        let tile_px = tiles.iter().flatten().map(|t| t.width).next()?;
+        let tile_px = tiles
+            .iter()
+            .flatten()
+            .map(|t| t.width)
+            .find(|&w| w > 0)?;
         Some(MiniWindow {
             min_xz: mini.min_xz,
             tile_m,
@@ -727,8 +731,11 @@ impl Default for MinimapWorker {
 
 impl Drop for MinimapWorker {
     fn drop(&mut self) {
-        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
-        self.pending.1.notify_all();
+        {
+            let _guard = self.pending.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.shutdown.store(true, std::sync::atomic::Ordering::Release);
+            self.pending.1.notify_all();
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }

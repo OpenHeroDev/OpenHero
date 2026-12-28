@@ -1101,7 +1101,7 @@ impl Plugin for FlashHudPlugin {
                 (
                     render::resize.before(render::show),
                     (
-                        sync::send,
+                        sync::send.before(panels_sync::sync_panels),
                         panels_sync::sync_panels,
                         galaxy_map_ui::drive,
                         custom_menus::sync_and_drain,

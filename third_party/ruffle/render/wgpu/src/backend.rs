@@ -717,12 +717,8 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         let explicit_damage = self.damage_rect.take();
         let effective_damage = if T::KEEPS_PICTURE {
             match (explicit_damage, self.drawn_frame.as_ref()) {
-                (Some(rect), Some(_)) => {
-                    let Some(clamped) = clamp_damage_rect(rect, target_w, target_h) else {
-                        self.frame_was_drawn = false;
-                        return;
-                    };
-                    Some(clamped)
+                (Some(rect), Some((prev_clear, _))) if *prev_clear == clear => {
+                    clamp_damage_rect(rect, target_w, target_h)
                 }
                 (None, Some((prev_clear, prev_commands)))
                     if cache_entries.is_empty() && *prev_clear == clear =>
@@ -1757,6 +1753,9 @@ fn accumulate_command_bounds(
 
     match cmd {
         Command::RenderShape { shape, transform } => {
+            if transform.tz != 0.0 || transform.perspective_projection.is_some() {
+                return false;
+            }
             let mesh = crate::mesh::as_mesh(shape);
             merge_transformed_rect(transform.matrix, mesh.bounds, pad, out);
             true
@@ -1764,6 +1763,9 @@ fn accumulate_command_bounds(
         Command::RenderBitmap {
             transform, region, ..
         } => {
+            if transform.tz != 0.0 || transform.perspective_projection.is_some() {
+                return false;
+            }
             let rect = [0.0, 0.0, region.width() as f32, region.height() as f32];
             merge_transformed_rect(transform.matrix, rect, pad, out);
             true

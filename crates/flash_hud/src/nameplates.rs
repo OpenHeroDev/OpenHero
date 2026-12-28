@@ -601,7 +601,15 @@ impl NameplateMovie {
 
     // Each of these answers `None`, and leaves nothing dirty, when the movie
     // stepped but its picture stayed the same.
-    pub fn render_to_gpu(&mut self) -> Option<(u32, u32, wgpu::Texture, wgpu::TextureView)> {
+    pub fn render_to_gpu(
+        &mut self,
+    ) -> Option<(
+        u32,
+        u32,
+        wgpu::Texture,
+        wgpu::TextureView,
+        std::sync::Arc<()>,
+    )> {
         let dirty = std::mem::take(&mut self.dirty);
         if self.force_full_redraw || dirty {
             self.force_full_redraw = false;
@@ -630,11 +638,12 @@ impl NameplateMovie {
     pub fn render_to_gpu_into(&mut self, target_view: &wgpu::TextureView) -> Option<(u32, u32)> {
         let blitter = self.host.gpu_blitter.as_mut()?;
         let mut player = self.host.player.lock().ok()?;
-        if self.force_full_redraw || self.dirty {
+        let dirty = std::mem::take(&mut self.dirty);
+        if self.force_full_redraw || dirty {
             self.force_full_redraw = false;
             player.set_damage_rect(None);
         }
-        if !player.needs_render() || !player.render() {
+        if !(dirty || player.needs_render()) || !player.render() {
             return None;
         }
         let renderer = <dyn std::any::Any>::downcast_mut::<
@@ -645,7 +654,6 @@ impl NameplateMovie {
         let target = renderer.target();
         let (w, h) = (target.size.width, target.size.height);
         blitter.blit_into(&target.texture, target_view);
-        self.dirty = false;
         Some((w, h))
     }
 
