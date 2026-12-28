@@ -2001,19 +2001,45 @@ pub fn lamp_active_reach() -> f32 {
     })
 }
 
-/// Maximum number of placed `RoomLamp` spotlights kept active simultaneously
-/// around the camera. Non-shadowed clustered spotlights are cheap on the GPU
-/// (shadow maps are capped separately by `lamp_shadows_near`), so 96 keeps
-/// the active room and all portal-visible adjacent rooms lit without eviction.
-pub const DEFAULT_MAX_ACTIVE_LAMPS: usize = 96;
+/// How many placed room lamps stay lit at once. This is the game's own limit
+/// at its highest lighting quality.
+pub const DEFAULT_MAX_ACTIVE_LAMPS: usize = 45;
 
-/// Turns shadows on for the lamps nearest the camera, activates the closest
-/// `DEFAULT_MAX_ACTIVE_LAMPS` (prioritizing lamps in the player's current room
-/// so lamps behind bulkheads in other rooms do not bleed through walls), and
-/// smoothly fades lamp intensity in and out instead of popping visibility.
+/// How much a lamp matters to the view, by the game's own rule. The lamps with
+/// the highest ranks stay lit when a place has more than
+/// [`DEFAULT_MAX_ACTIVE_LAMPS`].
+///
+/// The rank is the lamp's range times its brightness, divided by its distance
+/// from the camera. It counts double within 80 metres and falls back to its
+/// plain value at 120 metres. A lamp that the limit already turned off
+/// (`left_out`) ranks lower, so two lamps of about the same rank do not take
+/// turns.
+pub fn lamp_rank(range: f32, color: [f32; 3], distance: f32, left_out: bool) -> f32 {
+    const NEAR_M: f32 = 80.0;
+    const FAR_M: f32 = 120.0;
+    let brightness = color[0].max(color[1]).max(color[2] * 0.5);
+    let near = 1.0 + ((FAR_M - distance) / (FAR_M - NEAR_M)).clamp(0.0, 1.0);
+    let reach = range * brightness;
+    let held_back = if left_out { reach * 4.0 } else { 0.0 };
+    near * reach / (distance + held_back).max(0.01)
+}
+
+/// One lamp that the current selection pass may light.
+struct LampCandidate {
+    entity: Entity,
+    rank: f32,
+    active_score: f32,
+    distance: f32,
+    dist_fade: f32,
+    was_shadow: bool,
+}
+
+/// What [`shadow_near_lamps`] keeps from frame to frame.
 #[derive(Default)]
 pub struct LampShadowState {
-    candidates: Vec<(f32, f32, f32, bool, Entity)>,
+    candidates: Vec<LampCandidate>,
+    /// The lamps that the limit turned off on the last selection pass.
+    left_out: std::collections::HashSet<Entity>,
     active_fades: std::collections::HashMap<Entity, f32>,
     casters: std::collections::HashSet<Entity>,
     last_state: Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>,
@@ -2077,6 +2103,9 @@ fn sync_cached_portal_rooms(
     }
 }
 
+/// Turns shadows on for the lamps nearest the camera, keeps the
+/// `DEFAULT_MAX_ACTIVE_LAMPS` lamps with the highest [`lamp_rank`] lit, and
+/// smoothly fades lamp intensity in and out instead of popping visibility.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn shadow_near_lamps(
     mut commands: Commands,
@@ -2112,6 +2141,7 @@ pub fn shadow_near_lamps(
 ) {
     let LampShadowState {
         candidates,
+        left_out,
         active_fades,
         casters,
         last_state,
@@ -2342,14 +2372,34 @@ pub fn shadow_near_lamps(
                 } else {
                     0.0
                 };
-            candidates.push((active_score, d, dist_fade, was_shadow, entity));
+            let color = src.map_or([lamp.strength; 3], |s| s.color.map(|c| c * s.intensity));
+            let rank = lamp_rank(
+                light_range,
+                color,
+                lamp_pos.distance(cam_pos),
+                left_out.contains(&entity),
+            );
+            candidates.push(LampCandidate {
+                entity,
+                rank,
+                active_score,
+                distance: d,
+                dist_fade,
+                was_shadow,
+            });
         }
-        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        candidates.sort_by(|a, b| b.rank.total_cmp(&a.rank));
+        left_out.clear();
         if active_reach > 0.0 && candidates.len() > DEFAULT_MAX_ACTIVE_LAMPS {
+            left_out.extend(
+                candidates[DEFAULT_MAX_ACTIVE_LAMPS..]
+                    .iter()
+                    .map(|c| c.entity),
+            );
             candidates.truncate(DEFAULT_MAX_ACTIVE_LAMPS);
         }
-        for &(_, _, dist_fade, _, entity) in candidates.iter() {
-            active_fades.insert(entity, dist_fade);
+        for c in candidates.iter() {
+            active_fades.insert(c.entity, c.dist_fade);
         }
         if count > 0 && reach > 0.0 {
             spot_lamps_scratch.clear();
@@ -2363,13 +2413,13 @@ pub fn shadow_near_lamps(
                 }
             }
             spot_candidates_scratch.clear();
-            for &(active_score, d, _, was_caster, entity) in candidates.iter() {
-                if d <= reach && spot_lamps_scratch.contains(&entity) {
+            for c in candidates.iter() {
+                if c.distance <= reach && spot_lamps_scratch.contains(&c.entity) {
                     spot_candidates_scratch.push(SpotShadowCandidate {
-                        entity,
-                        distance: d,
-                        active_score,
-                        was_caster,
+                        entity: c.entity,
+                        distance: c.distance,
+                        active_score: c.active_score,
+                        was_caster: c.was_shadow,
                         is_spot: true,
                         casts_shadows: true,
                     });
@@ -4178,6 +4228,27 @@ mod tests {
             lamp_shadow_count_with_limit(Some(&LampShadowLimit(Some(4)))),
             4
         );
+    }
+
+    #[test]
+    fn lamps_rank_by_reach_and_distance() {
+        let white = [1.0; 3];
+        // A larger, a brighter and a closer lamp each rank higher.
+        assert!(lamp_rank(20.0, white, 10.0, false) > lamp_rank(10.0, white, 10.0, false));
+        assert!(lamp_rank(10.0, [2.0; 3], 10.0, false) > lamp_rank(10.0, white, 10.0, false));
+        assert!(lamp_rank(10.0, white, 10.0, false) > lamp_rank(10.0, white, 20.0, false));
+        // Blue counts half.
+        assert_eq!(
+            lamp_rank(10.0, [0.0, 0.0, 2.0], 10.0, false),
+            lamp_rank(10.0, [1.0, 0.0, 0.0], 10.0, false)
+        );
+        // The weight is 2 up to 80 metres and 1 from 120 metres.
+        assert!((lamp_rank(10.0, white, 80.0, false) - 0.25).abs() < 1e-5);
+        assert!((lamp_rank(10.0, white, 100.0, false) - 0.15).abs() < 1e-5);
+        assert!((lamp_rank(10.0, white, 200.0, false) - 0.05).abs() < 1e-5);
+        // A lamp that the limit turned off has to be clearly better to return.
+        assert!(lamp_rank(10.0, white, 9.0, true) < lamp_rank(10.0, white, 10.0, false));
+        assert!(lamp_rank(10.0, white, 0.0, false).is_finite());
     }
 
     #[test]
