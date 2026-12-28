@@ -953,8 +953,12 @@ pub(super) struct NameplateScratch {
     fighting: std::collections::HashSet<String>,
     plated: std::collections::HashSet<String>,
     name: String,
-    los_cache: std::collections::HashMap<u64, (bool, u64)>,
+    los_cache: std::collections::HashMap<u64, NameplateLos>,
+    /// The plates to check again this frame, as (last checked frame, id).
+    los_refresh: Vec<(u64, u64)>,
     los_cam_pos: Option<Vec3>,
+    /// The frame the camera last moved far enough to make old results due.
+    los_moved_frame: u64,
     los_frame: u64,
 }
 
@@ -962,27 +966,81 @@ const NAMEPLATE_LOS_TTL_FRAMES: u64 = 6;
 const NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME: usize = 6;
 const NAMEPLATE_LOS_CAM_MOVE_SQ: f32 = 1.5 * 1.5;
 
+/// One character's last line of sight check.
+struct NameplateLos {
+    visible: bool,
+    /// The frame of the last ray cast.
+    checked: u64,
+    /// The last frame the plate asked for its line of sight.
+    asked: u64,
+}
+
+/// Starts a frame of line of sight checks and picks the plates whose result is
+/// checked again in it.
+///
+/// A result is due once it is [`NAMEPLATE_LOS_TTL_FRAMES`] old, or when the
+/// camera has moved since. The oldest due results go first, at most
+/// [`NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME`] a frame, so every plate gets its
+/// turn however many there are. The others keep their last result until then.
+fn begin_nameplate_los_frame(scratch: &mut NameplateScratch, cam_pos: Vec3) {
+    scratch.los_frame += 1;
+    let now = scratch.los_frame;
+    if scratch
+        .los_cam_pos
+        .is_none_or(|p| p.distance_squared(cam_pos) > NAMEPLATE_LOS_CAM_MOVE_SQ)
+    {
+        scratch.los_cam_pos = Some(cam_pos);
+        scratch.los_moved_frame = now;
+    }
+    let moved = scratch.los_moved_frame;
+    if scratch.los_cache.len() > 256 {
+        scratch.los_cache.retain(|_, los| now - los.asked < 60);
+    }
+    scratch.los_refresh.clear();
+    // Only a plate that asked last frame can be due, so characters that left
+    // the screen do not use up the frame's ray casts.
+    scratch.los_refresh.extend(
+        scratch
+            .los_cache
+            .iter()
+            .filter(|(_, los)| {
+                los.asked + 1 == now
+                    && (los.checked < moved || now - los.checked >= NAMEPLATE_LOS_TTL_FRAMES)
+            })
+            .map(|(id, los)| (los.checked, *id)),
+    );
+    scratch.los_refresh.sort_unstable();
+    scratch
+        .los_refresh
+        .truncate(NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME);
+}
+
+/// Whether the camera sees `head`. A character without a result yet is always
+/// checked at once, so its plate never appears through a wall.
 fn query_nameplate_los(
     id: u64,
     cam_pos: Vec3,
     head: Vec3,
     scratch: &mut NameplateScratch,
-    raycasts_used: &mut usize,
     segment_blocked: impl FnOnce(Vec3, Vec3) -> bool,
 ) -> bool {
-    if let Some(&(cached_visible, checked_frame)) = scratch.los_cache.get(&id)
-        && scratch.los_frame.saturating_sub(checked_frame) < NAMEPLATE_LOS_TTL_FRAMES
-    {
-        return cached_visible;
+    let now = scratch.los_frame;
+    let refresh = scratch.los_refresh.iter().any(|&(_, due)| due == id);
+    if let Some(los) = scratch.los_cache.get_mut(&id) {
+        los.asked = now;
+        if !refresh || los.checked == now {
+            return los.visible;
+        }
     }
-    if *raycasts_used >= NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME
-        && let Some(&(cached_visible, _)) = scratch.los_cache.get(&id)
-    {
-        return cached_visible;
-    }
-    *raycasts_used += 1;
     let visible = !segment_blocked(cam_pos, head);
-    scratch.los_cache.insert(id, (visible, scratch.los_frame));
+    scratch.los_cache.insert(
+        id,
+        NameplateLos {
+            visible,
+            checked: now,
+            asked: now,
+        },
+    );
     visible
 }
 
@@ -1035,35 +1093,21 @@ pub(super) fn sync_nameplates(
         })
         .unwrap_or((1.0, 1.0));
     let cam_pos = cam_gt.translation();
-    scratch.los_frame = scratch.los_frame.wrapping_add(1);
-    if scratch
-        .los_cam_pos
-        .is_none_or(|p| p.distance_squared(cam_pos) > NAMEPLATE_LOS_CAM_MOVE_SQ)
-    {
-        scratch.los_cam_pos = Some(cam_pos);
-        scratch.los_cache.clear();
-    } else if scratch.los_cache.len() > 256 {
-        let cur = scratch.los_frame;
-        scratch
-            .los_cache
-            .retain(|_, (_, checked)| cur.saturating_sub(*checked) < 60);
-    }
-    let mut los_raycasts = 0usize;
+    begin_nameplate_los_frame(&mut scratch, cam_pos);
     let selected_id = game.world.unit(crate::PLAYER).and_then(|me| me.target);
     let max_dist = overlay.thread.nameplate_max_distance();
     // A nameplate shows only while its character can be seen: none through
     // a wall or the ground.
-    let mut placed = |scratch: &mut NameplateScratch, id: u64, head: Vec3| match camera
+    let placed = |scratch: &mut NameplateScratch, id: u64, head: Vec3| match camera
         .world_to_viewport(cam_gt, head)
     {
         Ok(at) => {
-            let visible =
-                query_nameplate_los(id, cam_pos, head, scratch, &mut los_raycasts, |c, h| {
-                    walk.as_deref().is_some_and(|w| {
-                        let v = |p: Vec3| fmt_swtor::math::V3::new(p.x, p.y, p.z);
-                        w.collision.segment_blocked(v(c), v(h))
-                    })
-                });
+            let visible = query_nameplate_los(id, cam_pos, head, scratch, |c, h| {
+                walk.as_deref().is_some_and(|w| {
+                    let v = |p: Vec3| fmt_swtor::math::V3::new(p.x, p.y, p.z);
+                    w.collision.segment_blocked(v(c), v(h))
+                })
+            });
             (at, visible)
         }
         Err(_) => (Vec2::ZERO, false),
@@ -1675,65 +1719,70 @@ mod tests {
         );
     }
 
+    /// Runs one frame of line of sight checks for `ids` and returns the ids
+    /// that were ray cast.
+    fn los_frame(
+        scratch: &mut NameplateScratch,
+        cam_pos: Vec3,
+        ids: std::ops::Range<u64>,
+        blocked: bool,
+    ) -> Vec<u64> {
+        begin_nameplate_los_frame(scratch, cam_pos);
+        let mut cast = Vec::new();
+        for id in ids {
+            query_nameplate_los(id, cam_pos, Vec3::Z, scratch, |_, _| {
+                cast.push(id);
+                blocked
+            });
+        }
+        cast
+    }
+
     #[test]
-    fn nameplate_los_cache_throttles_and_invalidates_on_camera_move() {
+    fn nameplate_los_checks_new_plates_at_once_and_throttles_the_rest() {
         let mut scratch = NameplateScratch::default();
-        scratch.los_frame = 1;
-        let mut raycasts = 0usize;
-        let mut calls = 0usize;
-        for id in 0..10u64 {
-            let v = query_nameplate_los(
-                id,
-                Vec3::ZERO,
-                Vec3::Z,
-                &mut scratch,
-                &mut raycasts,
-                |_, _| {
-                    calls += 1;
-                    false
-                },
-            );
-            assert!(v);
+        assert_eq!(los_frame(&mut scratch, Vec3::ZERO, 0..10, false).len(), 10);
+        // The results stay good for a few frames.
+        for _ in 1..NAMEPLATE_LOS_TTL_FRAMES {
+            assert!(los_frame(&mut scratch, Vec3::ZERO, 0..10, true).is_empty());
         }
-        assert_eq!(calls, 10);
+        assert!(scratch.los_cache.values().all(|los| los.visible));
+        // Then they are checked again, a few in each frame.
+        assert_eq!(
+            los_frame(&mut scratch, Vec3::ZERO, 0..10, true).len(),
+            NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME
+        );
+    }
 
-        // Next frame within TTL: zero raycasts needed.
-        scratch.los_frame = 2;
-        raycasts = 0;
-        calls = 0;
-        for id in 0..10u64 {
-            let v = query_nameplate_los(
-                id,
-                Vec3::ZERO,
-                Vec3::Z,
-                &mut scratch,
-                &mut raycasts,
-                |_, _| {
-                    calls += 1;
-                    true
-                },
-            );
-            assert!(v);
+    #[test]
+    fn nameplate_los_keeps_its_limit_while_the_camera_moves() {
+        let mut scratch = NameplateScratch::default();
+        los_frame(&mut scratch, Vec3::ZERO, 0..20, false);
+        let mut seen = std::collections::HashSet::new();
+        for step in 1..=4 {
+            let cam = Vec3::X * 2.0 * step as f32;
+            let cast = los_frame(&mut scratch, cam, 0..20, true);
+            assert!(cast.len() <= NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME);
+            // Moving makes every result due without waiting for its age.
+            assert!(!cast.is_empty());
+            seen.extend(cast);
         }
-        assert_eq!(calls, 0);
+        assert_eq!(
+            seen.len(),
+            20,
+            "every plate is checked again after the move"
+        );
+        assert!(scratch.los_cache.values().all(|los| !los.visible));
+    }
 
-        // After TTL expires: capped at NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME (6).
-        scratch.los_frame = 1 + NAMEPLATE_LOS_TTL_FRAMES;
-        raycasts = 0;
-        calls = 0;
-        for id in 0..10u64 {
-            let _ = query_nameplate_los(
-                id,
-                Vec3::ZERO,
-                Vec3::Z,
-                &mut scratch,
-                &mut raycasts,
-                |_, _| {
-                    calls += 1;
-                    false
-                },
-            );
+    #[test]
+    fn nameplate_los_gives_every_plate_a_turn_in_a_crowd() {
+        let mut scratch = NameplateScratch::default();
+        los_frame(&mut scratch, Vec3::ZERO, 0..60, false);
+        for _ in 0..(NAMEPLATE_LOS_TTL_FRAMES + 10) {
+            los_frame(&mut scratch, Vec3::ZERO, 0..60, true);
         }
-        assert_eq!(calls, NAMEPLATE_LOS_MAX_RAYCASTS_PER_FRAME);
+        let stuck: Vec<u64> = (0..60).filter(|id| scratch.los_cache[id].visible).collect();
+        assert!(stuck.is_empty(), "plates never checked again: {stuck:?}");
     }
 }
