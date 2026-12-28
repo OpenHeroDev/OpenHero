@@ -559,6 +559,9 @@ pub struct ResolvedEmitter {
     pub use_lighting: bool,
     pub fog_enabled: bool,
     pub sort: bool,
+    /// The emitter draws after every other particle, in the order of its whole
+    /// effect's distance, and its own particles are not sorted.
+    pub slow_z_sort: bool,
     pub blur_factor: f32,
     pub alpha_ref_uses_emitter_lifespan: bool,
     pub reflect: bool,
@@ -1735,6 +1738,7 @@ pub fn resolve_projectile_fallback(
         use_lighting: false,
         fog_enabled: true,
         sort: true,
+        slow_z_sort: false,
         blur_factor: 0.0,
         alpha_ref_uses_emitter_lifespan: false,
         reflect: false,
@@ -2988,7 +2992,8 @@ where
             scale_clamp_distance,
             use_lighting,
             fog_enabled,
-            sort: sort || e.slow_z_sort || e.is_sortable,
+            sort,
+            slow_z_sort: e.slow_z_sort,
             blur_factor,
             alpha_ref_uses_emitter_lifespan,
             reflect,

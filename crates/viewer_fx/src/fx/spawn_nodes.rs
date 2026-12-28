@@ -683,6 +683,8 @@ fn mesh_bundle_hidden(mesh: Handle<Mesh>) -> impl Bundle {
 pub(super) fn spawn_emitter_node(
     commands: &mut Commands,
     inst: &mut FxInstance,
+    // The entity `inst` is on.
+    inst_entity: Entity,
     e: &ResolvedEmitter,
     lifespan_override: Option<f32>,
     install: Option<&SharedInstall>,
@@ -730,6 +732,7 @@ pub(super) fn spawn_emitter_node(
     super::particle_sim::spawn_particle_system(
         commands,
         inst,
+        inst_entity,
         e,
         tree,
         placed.entity,

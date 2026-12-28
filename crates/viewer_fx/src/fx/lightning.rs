@@ -753,6 +753,7 @@ pub(super) fn spawn_lightning_node(
                 instance_count: 0,
                 mask_texture: None,
                 instance_data: None,
+                room_ramp: None,
             }),
         });
         cache.billboard_materials.insert(batch_key, handle.clone());

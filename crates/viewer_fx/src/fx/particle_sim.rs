@@ -1278,7 +1278,24 @@ impl EmitterSim {
         }
     }
 
-    /// Appends compact per-particle GPU instance texels (4 `vec4<f32>` per
+    /// The mask level under which a particle is cut away, `age` seconds after
+    /// its birth. Each particle reads the file's curve with its own age, and a
+    /// random value stays the same for the particle's whole life.
+    fn erode_threshold(&self, part: &Particle, age: f32, clock: f64) -> f32 {
+        let p = self.particle();
+        let Some(reference) = &p.alpha_test_reference else {
+            return 0.0;
+        };
+        let (age, span) = if p.alpha_ref_uses_emitter_lifespan {
+            ((clock - self.start) as f32, self.emitter_life)
+        } else {
+            (age, part.life)
+        };
+        let mut seed = (part.id as u32).wrapping_mul(0x9E37_79B9) | 1;
+        reference.read_ranged(age, 0.0, span, &mut seed, clock as f32)
+    }
+
+    /// Appends compact per-particle GPU instance texels (5 `vec4<f32>` per
     /// particle) into `out` for GPU-instanced billboard rendering.
     pub fn draw_instances(
         &self,
@@ -1374,7 +1391,8 @@ impl EmitterSim {
             };
             out.push([world_m.x, world_m.y, world_m.z, pu]);
             out.push([rw_m.x, rw_m.y, rw_m.z, pv]);
-            out.push([uh_m.x, uh_m.y, uh_m.z, 0.0]);
+            let erode = self.erode_threshold(part, age, clock);
+            out.push([uh_m.x, uh_m.y, uh_m.z, erode]);
             out.push([u0, v0, u1, v1]);
             out.push(saturate_to_bytes(col));
         }
@@ -1463,7 +1481,11 @@ pub(super) struct BillboardBatchKey {
     hue_bits: [[u32; 4]; 4],
     use_hue_ramp: u32,
     bloom_gain_bits: u32,
-    erode_threshold_bits: u32,
+    /// The room ramp a lit look samples. `None` for an unlit one.
+    room_ramp: Option<bevy::asset::AssetId<Image>>,
+    /// The emitter has the slow Z flag. Its place in the draw order comes from
+    /// its whole effect, and its particles are not sorted.
+    slow_z: bool,
 }
 
 impl BillboardBatchKey {
@@ -1496,7 +1518,8 @@ impl BillboardBatchKey {
             hue_bits: hue.map(|v| v.to_array().map(f32::to_bits)),
             use_hue_ramp: u32::from(use_hue_ramp),
             bloom_gain_bits: bloom_gain.to_bits(),
-            erode_threshold_bits: 0.0f32.to_bits(),
+            room_ramp: None,
+            slow_z: false,
         }
     }
 }
@@ -1505,7 +1528,8 @@ impl BillboardBatchKey {
 /// share one batch, because the order they are added in does not change the
 /// picture. Opaque ones share too, because the depth buffer orders them. Every
 /// other blend depends on the order, and a batch has only one sort distance, so
-/// each of those emitters keeps a batch of its own.
+/// each of those emitters keeps a batch of its own. So does an emitter with the
+/// slow Z flag, because its place depends on its effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct BatchSlotKey {
     look: BillboardBatchKey,
@@ -1513,11 +1537,15 @@ pub(super) struct BatchSlotKey {
 }
 
 impl BillboardBatchKey {
+    fn is_opaque(&self) -> bool {
+        (self.source_blend, self.dest_blend) == (2, 1)
+    }
+
     pub(super) fn slot_for(self, emitter: Entity) -> BatchSlotKey {
-        let opaque = (self.source_blend, self.dest_blend) == (2, 1);
+        let own = self.slow_z || (self.blend_mode == 0 && !self.is_opaque());
         BatchSlotKey {
             look: self,
-            emitter: (self.blend_mode == 0 && !opaque).then_some(emitter),
+            emitter: own.then_some(emitter),
         }
     }
 }
@@ -1545,9 +1573,29 @@ fn saturate_to_bytes(col: [f32; 4]) -> [f32; 4] {
 
 const INSTANCE_TEX_WIDTH: u32 = 5;
 
-/// The middle of the box around every quad in `texels`, in world metres.
-/// `None` when there are no quads.
-fn instance_centre(texels: &[[f32; 4]]) -> Option<Vec3> {
+/// Whether the picture changes with the order these particles are drawn in.
+/// Added and multiplied colours come out the same in any order, and opaque
+/// particles are ordered by the depth buffer.
+fn order_matters(source_blend: u32, dest_blend: u32) -> bool {
+    !matches!(
+        (source_blend, dest_blend),
+        (2, 1) | (2, 2) | (5, 2) | (9, 1) | (9, 3) | (1, 3)
+    )
+}
+
+/// Orders one emitter's particles from the farthest to the nearest, by the
+/// distance from the camera to the particle's own place.
+fn sort_back_to_front(texels: &mut [[f32; 4]], cam_pos: Vec3) {
+    let (quads, _) = texels.as_chunks_mut::<{ INSTANCE_TEX_WIDTH as usize }>();
+    let distance = |quad: &[[f32; 4]; INSTANCE_TEX_WIDTH as usize]| {
+        Vec3::new(quad[0][0], quad[0][1], quad[0][2]).distance_squared(cam_pos)
+    };
+    quads.sort_unstable_by(|a, b| distance(b).total_cmp(&distance(a)));
+}
+
+/// The lowest and highest corner of the box around every quad in `texels`, in
+/// world metres. `None` when there are no quads.
+fn instance_bounds(texels: &[[f32; 4]]) -> Option<(Vec3, Vec3)> {
     let mut min = Vec3::INFINITY;
     let mut max = Vec3::NEG_INFINITY;
     for quad in texels.chunks_exact(INSTANCE_TEX_WIDTH as usize) {
@@ -1558,8 +1606,76 @@ fn instance_centre(texels: &[[f32; 4]]) -> Option<Vec3> {
         min = min.min(middle - half);
         max = max.max(middle + half);
     }
-    let centre = (min + max) * 0.5;
-    centre.is_finite().then_some(centre)
+    (min.is_finite() && max.is_finite()).then_some((min, max))
+}
+
+/// The middle of the box around every quad in `texels`, in world metres.
+/// `None` when there are no quads.
+fn instance_centre(texels: &[[f32; 4]]) -> Option<Vec3> {
+    instance_bounds(texels).map(|(min, max)| (min + max) * 0.5)
+}
+
+/// How much closer to the camera one step of draw order moves a sort point,
+/// in metres. The renderer sorts by one number, so the draw order has to be
+/// part of that number.
+const DRAW_ORDER_STEP: f32 = 0.05;
+
+fn draw_order_bias(draw_order: i32) -> f32 {
+    -(draw_order.clamp(-10, 10) as f32) * DRAW_ORDER_STEP
+}
+
+/// One emitter with the slow Z flag that draws this frame.
+struct SlowDraw {
+    entity: Entity,
+    /// The live effect the emitter belongs to.
+    group: Entity,
+    draw_order: i32,
+    /// From the camera to the emitter, squared.
+    emitter_distance: f32,
+    min: Vec3,
+    max: Vec3,
+    /// From the camera to the middle of the box around the whole group.
+    group_distance: f32,
+    group_depth: f32,
+    /// Where the entity stands, so that the renderer draws it in its turn.
+    place: Vec3,
+}
+
+/// Puts the slow Z emitters in the order they draw in and gives each a place
+/// that makes the renderer keep that order. They draw after every other
+/// particle. The farthest group draws first, then the highest draw order, then
+/// the farthest emitter. The renderer sorts by the depth of the entity's place
+/// along the view, so each place is the middle of the quads moved along the
+/// view until the depths rise from one draw to the next.
+///
+/// `back` points from the scene to the camera along the view. `nearest` is the
+/// sort depth of the nearest other particle draw, measured along `back`.
+fn order_slow_draws(draws: &mut [SlowDraw], cam_pos: Vec3, back: Vec3, nearest: f32) {
+    const STEP: f32 = 0.01;
+    draws.sort_unstable_by_key(|d| d.group);
+    for group in draws.chunk_by_mut(|a, b| a.group == b.group) {
+        let min = group.iter().fold(Vec3::INFINITY, |m, d| m.min(d.min));
+        let max = group.iter().fold(Vec3::NEG_INFINITY, |m, d| m.max(d.max));
+        let from_cam = (min + max) * 0.5 - cam_pos;
+        for d in group {
+            d.group_distance = from_cam.length_squared();
+            d.group_depth = from_cam.dot(back);
+        }
+    }
+    draws.sort_unstable_by(|a, b| {
+        b.group_distance
+            .total_cmp(&a.group_distance)
+            .then(b.draw_order.cmp(&a.draw_order))
+            .then(b.emitter_distance.total_cmp(&a.emitter_distance))
+            .then(a.entity.cmp(&b.entity))
+    });
+    let mut floor = nearest + STEP;
+    for d in draws {
+        let depth = d.group_depth.max(floor);
+        let middle = (d.min + d.max) * 0.5;
+        d.place = middle + back * (depth - (middle - cam_pos).dot(back));
+        floor = depth + STEP;
+    }
 }
 
 /// The entities that draw instanced billboards.
@@ -1568,21 +1684,19 @@ type BillboardDrawer = (
     Without<Camera3d>,
 );
 
-/// Moves an entity that draws instanced billboards to the middle of its quads.
-/// Transparent draws are sorted by the middle of the mesh in the world. The
-/// quads come from the instance texture and the mesh itself is a single point,
-/// so the entity's place is the only thing the sort can use. The shader takes
-/// the quads' positions from the texture and ignores the entity's place.
+/// Moves an entity that draws instanced billboards to its sort point, which is
+/// the middle of its quads unless it has the slow Z flag. Transparent draws are
+/// sorted by the middle of the mesh in the world. The quads come from the
+/// instance texture and the mesh itself is a single point, so the entity's
+/// place is the only thing the sort can use. The shader takes the quads'
+/// positions from the texture and ignores the entity's place.
 fn place_for_sorting(
     commands: &mut Commands,
     places: &mut Query<(&mut Transform, &mut GlobalTransform), BillboardDrawer>,
     entity: Entity,
-    texels: &[[f32; 4]],
+    at: Vec3,
 ) {
-    let Some(centre) = instance_centre(texels) else {
-        return;
-    };
-    let place = Transform::from_translation(centre);
+    let place = Transform::from_translation(at);
     // Transforms have already been propagated this frame, so both are written.
     if let Ok((mut local, mut global)) = places.get_mut(entity) {
         *local = place;
@@ -1671,11 +1785,11 @@ struct BillboardBatchEntry {
     instance_tex: Handle<Image>,
     tex_cap: usize,
     instances: Vec<[f32; 4]>,
+    /// The effect and the place of the slow Z emitter this batch belongs to.
+    slow_from: Option<(Entity, Vec3)>,
     was_visible: bool,
     idle_frames: u32,
 }
-
-const MAX_UNBATCHED_MATERIAL_POOL: usize = 256;
 
 /// Pooled GPU-instanced billboard batches. Emitters with the same
 /// [`BatchSlotKey`] are drawn in a single draw call.
@@ -1683,10 +1797,20 @@ const MAX_UNBATCHED_MATERIAL_POOL: usize = 256;
 pub struct FxBillboardBatchPool {
     batches: std::collections::HashMap<BatchSlotKey, BillboardBatchEntry>,
     static_meshes: std::collections::HashMap<usize, Handle<Mesh>>,
-    unbatched_materials: Vec<Handle<super::SoftParticleMaterial>>,
 }
 
 impl FxBillboardBatchPool {
+    /// Every batch that drew in the last step: its entity, its material and
+    /// its instance texels, five for each particle in the order they draw.
+    pub fn drawn(
+        &self,
+    ) -> impl Iterator<Item = (Entity, &Handle<super::SoftParticleMaterial>, &[[f32; 4]])> {
+        self.batches
+            .values()
+            .filter(|b| !b.instances.is_empty())
+            .map(|b| (b.entity, &b.material, b.instances.as_slice()))
+    }
+
     fn static_mesh(&mut self, cap: usize, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
         self.static_meshes
             .entry(cap)
@@ -1745,6 +1869,7 @@ impl FxBillboardBatchPool {
                     instance_tex,
                     tex_cap: cap,
                     instances: Vec::new(),
+                    slow_from: None,
                     was_visible: false,
                     idle_frames: 0,
                 },
@@ -1885,11 +2010,6 @@ fn remove_drawn_meshes(
     let Some(sys) = world.get::<FxParticleSystem>(ctx.entity) else {
         return;
     };
-    let recycled_mat = if sys.batch_key.is_none() {
-        sys.billboard_material.clone()
-    } else {
-        None
-    };
     let drawn: Vec<Entity> = sys
         .model
         .iter()
@@ -1898,21 +2018,6 @@ fn remove_drawn_meshes(
         .collect();
     for e in drawn {
         world.commands().entity(e).try_despawn();
-    }
-    if let Some(mat_h) = recycled_mat {
-        if let Some(mut sm) = world.get_resource_mut::<Assets<super::SoftParticleMaterial>>()
-            && let Some(mut mat) = sm.get_mut(&mat_h)
-        {
-            mat.extension.instance_data = None;
-            mat.extension.instance_count = 0;
-            mat.base.base_color_texture = None;
-            mat.extension.mask_texture = None;
-        }
-        if let Some(mut pool) = world.get_resource_mut::<FxBillboardBatchPool>()
-            && pool.unbatched_materials.len() < MAX_UNBATCHED_MATERIAL_POOL
-        {
-            pool.unbatched_materials.push(mat_h);
-        }
     }
 }
 
@@ -1949,6 +2054,9 @@ pub struct FxParticleSystem {
     /// A stopped emitter makes no new particles. It is removed once its
     /// particles are gone.
     pub(super) stopped: bool,
+    /// The live effect this emitter belongs to. Emitters with the slow Z flag
+    /// are ordered by the box around their whole effect.
+    sort_group: Option<Entity>,
     /// Last visibility state pushed to the entity, so `Visibility` is only
     /// inserted on transitions.
     was_visible: bool,
@@ -2041,6 +2149,7 @@ fn build_tree_template(
                 e.hue_ramp.as_ref(),
                 e.particle_hues,
                 e.draw_order,
+                e.slow_z_sort,
                 texture,
                 install,
                 cache,
@@ -2142,6 +2251,8 @@ fn build_tree_template(
                 e.hue_ramp.as_ref(),
                 e.particle_hues,
                 e.draw_order,
+                // Trails add light, so their order does not change the picture.
+                false,
                 t,
                 install,
                 cache,
@@ -2171,32 +2282,6 @@ fn build_tree_template(
     })
 }
 
-fn acquire_unbatched_material(
-    tpl_mat: &Handle<super::SoftParticleMaterial>,
-    mut batch_pool: Option<&mut FxBillboardBatchPool>,
-    soft_materials: Option<&mut Assets<super::SoftParticleMaterial>>,
-) -> Handle<super::SoftParticleMaterial> {
-    let Some(sm) = soft_materials else {
-        return tpl_mat.clone();
-    };
-    let Some(src) = sm.get(tpl_mat).cloned() else {
-        return tpl_mat.clone();
-    };
-    if let Some(pool) = batch_pool.as_deref_mut()
-        && let Some(recycled) = pool.unbatched_materials.pop()
-        && let Some(mut dst) = sm.get_mut(&recycled)
-    {
-        *dst = src;
-        dst.extension.instance_data = None;
-        dst.extension.instance_count = 0;
-        return recycled;
-    }
-    let mut cloned = src;
-    cloned.extension.instance_data = None;
-    cloned.extension.instance_count = 0;
-    sm.add(cloned)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn spawn_from_template(
     commands: &mut Commands,
@@ -2205,9 +2290,8 @@ fn spawn_from_template(
     one_shot: bool,
     despawn_node_on_finish: bool,
     parent_system: Option<Entity>,
+    sort_group: Option<Entity>,
     meshes: &mut Assets<Mesh>,
-    batch_pool: Option<&mut FxBillboardBatchPool>,
-    soft_materials: Option<&mut Assets<super::SoftParticleMaterial>>,
 ) -> Entity {
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
     let trail = if tpl.trail_batch_key.is_none() {
@@ -2235,13 +2319,7 @@ fn spawn_from_template(
     } else {
         None
     };
-    let billboard_material = tpl.billboard_material.as_ref().map(|m| {
-        if tpl.batch_key.is_none() {
-            acquire_unbatched_material(m, batch_pool, soft_materials)
-        } else {
-            m.clone()
-        }
-    });
+    let billboard_material = tpl.billboard_material.clone();
     let mut ent = commands.spawn((
         Mesh3d(mesh.clone()),
         Transform::IDENTITY,
@@ -2281,6 +2359,7 @@ fn spawn_from_template(
         trail_material: tpl.trail_material.clone(),
         trail_batch_key: tpl.trail_batch_key,
         stopped: false,
+        sort_group,
         was_visible: false,
     });
     ent.id()
@@ -2291,6 +2370,8 @@ fn spawn_from_template(
 pub(super) fn spawn_particle_system(
     commands: &mut Commands,
     inst: &mut super::FxInstance,
+    // The entity `inst` is on.
+    group: Entity,
     e: &swtor_combat_data::fx::ResolvedEmitter,
     tree: &Arc<ParticleTree>,
     node: Entity,
@@ -2442,6 +2523,7 @@ pub(super) fn spawn_particle_system(
         trail_material: tpl.trail_material,
         trail_batch_key: tpl.trail_batch_key,
         stopped: false,
+        sort_group: Some(group),
         was_visible: false,
     });
     let ent = ent.id();
@@ -2476,6 +2558,7 @@ fn billboard_material_for(
     emitter_hue: Option<&fmt_swtor::fxspec::Curve<[f32; 4]>>,
     emitter_hues: [[f32; 4]; 4],
     draw_order: i32,
+    slow_z: bool,
     texture: Handle<Image>,
     install: Option<&viewer::state::SharedInstall>,
     cache: &mut super::FxTextureCache,
@@ -2543,6 +2626,12 @@ fn billboard_material_for(
     } else {
         (0.0, 0.0)
     };
+    // Trails are ribbons and have no corners to bend the normal with.
+    let room_ramp = if p.use_lighting && blend_override.is_none() {
+        cache.room_ramp.clone()
+    } else {
+        None
+    };
     let alpha_mode = match (source_blend, dest_blend) {
         (2, 1) => AlphaMode::Opaque,
         (2, 2) | (5, 2) => AlphaMode::Add,
@@ -2550,7 +2639,9 @@ fn billboard_material_for(
     };
     let use_hue_ramp = u32::from(p.use_particle_hueing || use_emitter_ramp);
     let bloom_gain = super::bloom_hdr_weight(p.bloom_mode, true);
-    let batch_key = if p.alpha_test_reference.is_none() {
+    // A particle's own threshold is in its instance data. A trail has no
+    // instances and reads the material's, so an eroding trail is not shared.
+    let batch_key = if blend_override.is_none() || p.alpha_test_reference.is_none() {
         Some(BillboardBatchKey {
             texture: texture.id(),
             mask_texture: mask_texture.as_ref().map(|h| h.id()),
@@ -2575,7 +2666,8 @@ fn billboard_material_for(
             ],
             use_hue_ramp,
             bloom_gain_bits: bloom_gain.to_bits(),
-            erode_threshold_bits: erode_threshold.to_bits(),
+            room_ramp: room_ramp.as_ref().map(|h| h.id()),
+            slow_z,
         })
     } else {
         None
@@ -2597,7 +2689,12 @@ fn billboard_material_for(
                 Some(bevy::render::render_resource::Face::Back)
             },
             double_sided: p.back_face,
-            depth_bias: -(draw_order.clamp(-10, 10) as f32) * 0.05,
+            // A slow Z emitter's place already holds its draw order.
+            depth_bias: if slow_z {
+                0.0
+            } else {
+                draw_order_bias(draw_order)
+            },
             ..default()
         },
         extension: viewer::bindless::Bindless(super::SoftParticleExt {
@@ -2624,6 +2721,7 @@ fn billboard_material_for(
             instance_count: 0,
             mask_texture,
             instance_data: None,
+            room_ramp,
         }),
     });
     if let Some(key) = batch_key {
@@ -2794,6 +2892,7 @@ pub struct ParticleStepScratch {
     models: Vec<ModelDraw>,
     model_batch: ModelBatchScratch,
     orphans: Vec<Entity>,
+    slow: Vec<SlowDraw>,
 }
 
 /// Steps every particle system, draws its particles and starts or stops its
@@ -2863,6 +2962,7 @@ pub fn step_particle_systems(
         models: model_scratch,
         model_batch: model_batch_scratch,
         orphans: orphan_scratch,
+        slow: slow_scratch,
     } = &mut *step_scratch;
     let dt = time.delta_secs();
     let clock = time.elapsed_secs_f64();
@@ -2903,7 +3003,7 @@ pub fn step_particle_systems(
             child_sys.stopped = true;
         }
     }
-    let mut spawn_child_systems: Vec<(DeathBurstTemplate, Entity, bool)> = Vec::new();
+    let mut spawn_child_systems: Vec<(DeathBurstTemplate, Entity, Option<Entity>)> = Vec::new();
     let mut stop_child_systems: Vec<Entity> = Vec::new();
     let floor_query = |pos_fx: Vec3| -> Option<(Vec3, Vec3)> {
         let w = walk.as_deref()?;
@@ -2965,27 +3065,6 @@ pub fn step_particle_systems(
         if sys.one_shot {
             sys.stopped = true;
         }
-        if let Some(bm) = &sys.billboard_material
-            && let Some(atr) = &sys.sim.particle().alpha_test_reference
-            && let Some(sm) = soft_materials.as_deref_mut()
-        {
-            let p = sys.sim.particle();
-            let mut seed = 1u32;
-            let (age, span) = if p.alpha_ref_uses_emitter_lifespan {
-                ((clock - sys.sim.start) as f32, sys.sim.emitter_life)
-            } else if let Some(first) = sys.sim.parts.first() {
-                ((clock - first.birth) as f32, first.life)
-            } else {
-                (0.0, 1.0)
-            };
-            let next_erode = atr.read_ranged(age, 0.0, span, &mut seed, clock as f32);
-            let changed = sm
-                .get(bm)
-                .is_some_and(|mat| (mat.extension.erode_threshold - next_erode).abs() > 1e-4);
-            if changed && let Some(mut mat) = sm.get_mut(bm) {
-                mat.extension.erode_threshold = next_erode;
-            }
-        }
         let (born, died) = sys.sim.take_events();
         let death_positions = sys.sim.take_death_positions();
         if let Some(death_tpl) = &sys.emit_at_death {
@@ -2999,7 +3078,7 @@ pub fn step_particle_systems(
                         super::FxNode,
                     ))
                     .id();
-                spawn_child_systems.push((death_tpl.as_ref().clone(), node, true));
+                spawn_child_systems.push((death_tpl.as_ref().clone(), node, sys.sort_group));
             }
         }
         for id in died {
@@ -3040,9 +3119,8 @@ pub fn step_particle_systems(
                     false,
                     true,
                     Some(entity),
+                    sys.sort_group,
                     &mut meshes,
-                    batch_pool.as_deref_mut(),
-                    soft_materials.as_deref_mut(),
                 );
                 sys.child_emitters_live.insert(id, (cnode, csys));
             } else if let Some(fx) = &sys.effect {
@@ -3293,6 +3371,11 @@ pub fn step_particle_systems(
         instance_scratch.clear();
         sys.sim
             .draw_instances(clock, frame, cam_pos, cam_rot, instance_scratch);
+        let slow_z = sys.batch_key.is_some_and(|k| k.slow_z);
+        let p = sys.sim.particle();
+        if !slow_z && order_matters(p.source_blend, p.dest_blend) {
+            sort_back_to_front(instance_scratch, cam_pos);
+        }
         let inst_count = instance_scratch.len() / INSTANCE_TEX_WIDTH as usize;
         if let (Some(key), Some(mat), Some(pool), Some(sm), Some(imgs)) = (
             sys.batch_key,
@@ -3323,6 +3406,7 @@ pub fn step_particle_systems(
                     entities,
                 );
                 entry.instances.extend_from_slice(&instance_scratch);
+                entry.slow_from = slow_z.then_some((sys.sort_group.unwrap_or(entity), pos_m));
             }
         } else {
             sys.vert_count = inst_count * 4;
@@ -3372,7 +3456,9 @@ pub fn step_particle_systems(
                     if let Some(mut mat) = sm.get_mut(bm) {
                         mat.extension.instance_count = inst_count as u32;
                     }
-                    place_for_sorting(&mut commands, &mut node_xfs.p2(), entity, instance_scratch);
+                    if let Some(at) = instance_centre(instance_scratch) {
+                        place_for_sorting(&mut commands, &mut node_xfs.p2(), entity, at);
+                    }
                 }
                 if !sys.was_visible {
                     if let Some(vis) = sys_vis.as_deref_mut() {
@@ -3389,6 +3475,9 @@ pub fn step_particle_systems(
     }
     if let Some(pool) = batch_pool.as_deref_mut() {
         let mut stale_keys = Vec::new();
+        slow_scratch.clear();
+        let cam_back = cam_rot * Vec3::Z;
+        let mut nearest_draw = f32::NEG_INFINITY;
         let mut updates: Vec<(
             BatchSlotKey,
             Entity,
@@ -3453,7 +3542,29 @@ pub fn step_particle_systems(
                     {
                         mat.extension.instance_count = inst_count as u32;
                     }
-                    place_for_sorting(&mut commands, &mut node_xfs.p2(), b_ent, &entry.instances);
+                    if let Some((min, max)) = instance_bounds(&entry.instances) {
+                        let centre = (min + max) * 0.5;
+                        if let Some((group, at)) = entry.slow_from {
+                            slow_scratch.push(SlowDraw {
+                                entity: b_ent,
+                                group,
+                                draw_order: key.look.draw_order,
+                                emitter_distance: at.distance_squared(cam_pos),
+                                min,
+                                max,
+                                group_distance: 0.0,
+                                group_depth: 0.0,
+                                place: centre,
+                            });
+                        } else {
+                            if !key.look.is_opaque() {
+                                let depth = (centre - cam_pos).dot(cam_back);
+                                nearest_draw =
+                                    nearest_draw.max(depth + draw_order_bias(key.look.draw_order));
+                            }
+                            place_for_sorting(&mut commands, &mut node_xfs.p2(), b_ent, centre);
+                        }
+                    }
                     entry.idle_frames = 0;
                     if !entry.was_visible {
                         if let Ok(mut vis) = trail_vis.get_mut(b_ent) {
@@ -3467,6 +3578,10 @@ pub fn step_particle_systems(
                     }
                 }
             }
+        }
+        order_slow_draws(slow_scratch, cam_pos, cam_back, nearest_draw);
+        for draw in slow_scratch.iter() {
+            place_for_sorting(&mut commands, &mut node_xfs.p2(), draw.entity, draw.place);
         }
         for (key, b_ent) in stale_keys {
             pool.batches.remove(&key);
@@ -3510,17 +3625,16 @@ pub fn step_particle_systems(
         }
         true
     });
-    for (tpl, node, one_shot) in spawn_child_systems {
+    for (tpl, node, group) in spawn_child_systems {
         spawn_from_template(
             &mut commands,
             &tpl,
             node,
-            one_shot,
-            one_shot,
+            true,
+            true,
             None,
+            group,
             &mut meshes,
-            batch_pool.as_deref_mut(),
-            soft_materials.as_deref_mut(),
         );
     }
     for csys in stop_child_systems {
@@ -4425,6 +4539,7 @@ mod tests {
                     trail_material: None,
                     trail_batch_key: None,
                     stopped: false,
+                    sort_group: None,
                     was_visible: false,
                 },
             ))
@@ -4529,6 +4644,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            false,
             img.clone(),
             None,
             &mut cache,
@@ -4542,6 +4658,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            false,
             img,
             None,
             &mut cache,
@@ -4602,6 +4719,7 @@ mod tests {
                         trail_material: None,
                         trail_batch_key: None,
                         stopped: false,
+                        sort_group: None,
                         was_visible: false,
                     },
                 ))
@@ -4669,6 +4787,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            false,
             img,
             None,
             &mut cache,
@@ -4713,6 +4832,7 @@ mod tests {
                 trail_material: None,
                 trail_batch_key: None,
                 stopped: false,
+                sort_group: None,
                 was_visible: false,
             },
         ));
@@ -4849,6 +4969,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            false,
             Handle::default(),
             None,
             &mut cache,
@@ -4862,6 +4983,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            false,
             Handle::default(),
             None,
             &mut cache,
@@ -4911,6 +5033,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            false,
             Handle::default(),
             None,
             &mut cache,
@@ -4924,6 +5047,7 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             1,
+            false,
             Handle::default(),
             None,
             &mut cache,
@@ -5202,6 +5326,7 @@ mod tests {
                     trail_material: None,
                     trail_batch_key: None,
                     stopped: false,
+                    sort_group: None,
                     was_visible: false,
                 },
             ))
@@ -5336,6 +5461,7 @@ mod tests {
                     trail_material: None,
                     trail_batch_key: None,
                     stopped: false,
+                    sort_group: None,
                     was_visible: false,
                 },
             ))
@@ -5462,6 +5588,7 @@ mod tests {
                     trail_material: None,
                     trail_batch_key: None,
                     stopped: false,
+                    sort_group: None,
                     was_visible: false,
                 },
             ))
@@ -5700,6 +5827,20 @@ mod tests {
         places: &[Vec3],
         pooled: bool,
     ) -> (World, Schedule, Vec<Entity>) {
+        let (world, schedule, emitters, _) =
+            billboard_world_with(dest_blend, &[], false, places, pooled);
+        (world, schedule, emitters)
+    }
+
+    /// [`billboard_world`] with more particle fields and the slow Z flag. The
+    /// look the emitters share comes back too.
+    fn billboard_world_with(
+        dest_blend: &str,
+        particle: &[(&str, &str)],
+        slow_z: bool,
+        places: &[Vec3],
+        pooled: bool,
+    ) -> (World, Schedule, Vec<Entity>, BillboardBatchKey) {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
         world.insert_resource(Assets::<Mesh>::default());
@@ -5708,18 +5849,17 @@ mod tests {
         let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
         let img = images.add(Image::default());
         let mut cache = super::super::FxTextureCache::default();
-        let t = tree(
-            &[("NumberToEmit", "1"), ("EmitFrequency", "0.05")],
-            &[
-                ("ParticleType", "BILLBOARD_POINT"),
-                ("LifeSpan", "2.0"),
-                ("Size2D", "0.1"),
-                // Full buoyancy cancels gravity, so the billboard stays put.
-                ("Buoyancy", "1.0"),
-                ("SourceBlend", "D3DBLEND_SRCALPHA"),
-                ("DestBlend", dest_blend),
-            ],
-        );
+        let mut fields = vec![
+            ("ParticleType", "BILLBOARD_POINT"),
+            ("LifeSpan", "2.0"),
+            ("Size2D", "0.1"),
+            // Full buoyancy cancels gravity, so the billboard stays put.
+            ("Buoyancy", "1.0"),
+            ("SourceBlend", "D3DBLEND_SRCALPHA"),
+            ("DestBlend", dest_blend),
+        ];
+        fields.extend_from_slice(particle);
+        let t = tree(&[("NumberToEmit", "1"), ("EmitFrequency", "0.05")], &fields);
         let (mat, key) = billboard_material_for(
             &t.child.as_ref().unwrap().spec,
             None,
@@ -5727,13 +5867,14 @@ mod tests {
             None,
             [[1.0; 4]; 4],
             0,
+            slow_z,
             img,
             None,
             &mut cache,
             &mut images,
             &mut soft,
         );
-        assert!(key.is_some(), "the fixture's look can be batched");
+        let look = key.expect("the fixture's look can be batched");
         world.insert_resource(images);
         world.insert_resource(soft);
 
@@ -5778,6 +5919,7 @@ mod tests {
                         trail_material: None,
                         trail_batch_key: None,
                         stopped: false,
+                        sort_group: None,
                         was_visible: false,
                     },
                 ))
@@ -5789,7 +5931,7 @@ mod tests {
         for _ in 0..3 {
             step_billboards(&mut world, &mut schedule);
         }
-        (world, schedule, emitters)
+        (world, schedule, emitters, look)
     }
 
     fn step_billboards(world: &mut World, schedule: &mut Schedule) {
@@ -5948,254 +6090,186 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unbatched_template_emitters_keep_separate_instance_data_and_threshold() {
-        let mut world = World::new();
-        world.insert_resource(Time::<()>::default());
-        world.insert_resource(Assets::<Mesh>::default());
-        world.insert_resource(FxBillboardBatchPool::default());
-
-        let mut images = Assets::<Image>::default();
-        let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
-        let img = images.add(Image::default());
-        let mut cache = super::super::FxTextureCache::default();
-        let t = tree(
-            &[("NumberToEmit", "1"), ("EmitFrequency", "0.2")],
-            &[
-                ("ParticleType", "BILLBOARD_POINT"),
-                ("LifeSpan", "2.0"),
-                ("Size2D", "1.0"),
-                ("AlphaTestReference", "[0.0:0.1:L][1.0:0.9:L]O"),
-            ],
-        );
-        let p = &t.child.as_ref().unwrap().spec;
-        let (tpl_mat, batch_key) = billboard_material_for(
-            p,
-            None,
-            false,
-            None,
-            [[1.0; 4]; 4],
-            0,
-            img,
-            None,
-            &mut cache,
-            &mut images,
-            &mut soft,
-        );
-        assert!(
-            batch_key.is_none(),
-            "alpha_test_reference emitters must take the unbatched path"
-        );
-        world.insert_resource(images);
-        world.insert_resource(soft);
-
-        let tpl = DeathBurstTemplate {
-            tree: t,
-            kind: ParticleKind::Billboard,
-            billboard_material: Some(tpl_mat.clone()),
-            batch_key,
-            trail_material: None,
-            trail_batch_key: None,
-            model: None,
-            effect: None,
-            life_mod: 1.0,
-            tint: [1.0; 4],
-            trail_decay_mod: 1.0,
-            facing: false,
-        };
-        let node_a = world
-            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
-            .id();
-        let node_b = world
-            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
-            .id();
-
-        let mut schedule = Schedule::default();
-        schedule.add_systems(step_particle_systems);
-
-        // Spawn emitter A first so its particles are older and it emits twice before B starts.
-        let sys_a = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-            world.resource_scope(|world, mut pool: Mut<FxBillboardBatchPool>| {
-                world.resource_scope(
-                    |world, mut sm: Mut<Assets<super::super::SoftParticleMaterial>>| {
-                        let mut cmds = world.commands();
-                        spawn_from_template(
-                            &mut cmds,
-                            &tpl,
-                            node_a,
-                            false,
-                            false,
-                            None,
-                            &mut meshes,
-                            Some(&mut pool),
-                            Some(&mut sm),
-                        )
-                    },
-                )
-            })
-        });
-        world.flush();
-        for _ in 0..3 {
-            world
-                .resource_mut::<Time>()
-                .advance_by(std::time::Duration::from_secs_f32(0.2));
-            schedule.run(&mut world);
-        }
-
-        // Spawn emitter B later so it has fewer particles and a different erode threshold.
-        let sys_b = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-            world.resource_scope(|world, mut pool: Mut<FxBillboardBatchPool>| {
-                world.resource_scope(
-                    |world, mut sm: Mut<Assets<super::super::SoftParticleMaterial>>| {
-                        let mut cmds = world.commands();
-                        spawn_from_template(
-                            &mut cmds,
-                            &tpl,
-                            node_b,
-                            false,
-                            false,
-                            None,
-                            &mut meshes,
-                            Some(&mut pool),
-                            Some(&mut sm),
-                        )
-                    },
-                )
-            })
-        });
-        world.flush();
-        world
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f32(0.05));
-        schedule.run(&mut world);
-
-        let sa = world.get::<FxParticleSystem>(sys_a).unwrap();
-        let sb = world.get::<FxParticleSystem>(sys_b).unwrap();
-        let mat_a_id = sa.billboard_material.as_ref().unwrap().id();
-        let mat_b_id = sb.billboard_material.as_ref().unwrap().id();
-        assert_ne!(
-            mat_a_id, mat_b_id,
-            "unbatched emitters from one template must have distinct material handles"
-        );
-        assert_ne!(mat_a_id, tpl_mat.id());
-        assert_ne!(mat_b_id, tpl_mat.id());
-
-        let sm = world.resource::<Assets<super::super::SoftParticleMaterial>>();
-        let mat_a = sm.get(mat_a_id).unwrap();
-        let mat_b = sm.get(mat_b_id).unwrap();
-        let mat_tpl = sm.get(&tpl_mat).unwrap();
-        assert!(mat_a.extension.instance_count > mat_b.extension.instance_count);
-        assert_ne!(
-            mat_a.extension.instance_data.as_ref().map(|h| h.id()),
-            mat_b.extension.instance_data.as_ref().map(|h| h.id())
-        );
-        assert!(
-            (mat_a.extension.erode_threshold - mat_b.extension.erode_threshold).abs() > 0.05,
-            "expected distinct erode thresholds, got a={} b={}",
-            mat_a.extension.erode_threshold,
-            mat_b.extension.erode_threshold
-        );
-        assert!(mat_tpl.extension.instance_data.is_none());
-        assert_eq!(mat_tpl.extension.instance_count, 0);
+    /// One quad of `size` metres at `at`, as five instance texels.
+    fn texels_at(at: Vec3, size: f32) -> [[f32; 4]; 5] {
+        [
+            [at.x, at.y, at.z, 0.0],
+            [size, 0.0, 0.0, 0.0],
+            [0.0, size, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [1.0; 4],
+        ]
     }
 
     #[test]
-    fn unbatched_template_bursts_reuse_pooled_materials_without_growth() {
-        let mut world = World::new();
-        world.insert_resource(Time::<()>::default());
-        world.insert_resource(Assets::<Mesh>::default());
-        world.insert_resource(FxBillboardBatchPool::default());
+    fn particles_sort_by_distance_and_keep_their_own_texels() {
+        let cam = Vec3::new(0.0, 0.0, 10.0);
+        // The size tells the quads apart after the sort.
+        let places = [(5.0, 1.0), (-20.0, 2.0), (30.0, 3.0), (0.0, 4.0)];
+        let mut texels: Vec<[f32; 4]> = places
+            .iter()
+            .flat_map(|&(z, size)| texels_at(Vec3::new(0.0, 0.0, z), size))
+            .collect();
+        sort_back_to_front(&mut texels, cam);
+        let order: Vec<(f32, f32)> = texels.chunks_exact(5).map(|q| (q[0][2], q[1][0])).collect();
+        assert_eq!(order, [(-20.0, 2.0), (30.0, 3.0), (0.0, 4.0), (5.0, 1.0)]);
+    }
 
-        let mut images = Assets::<Image>::default();
-        let mut soft = Assets::<super::super::SoftParticleMaterial>::default();
-        let img = images.add(Image::default());
-        let mut cache = super::super::FxTextureCache::default();
-        let t = tree(
-            &[("NumberToEmit", "1"), ("EmitFrequency", "0.05")],
-            &[
-                ("ParticleType", "BILLBOARD_POINT"),
-                ("LifeSpan", "0.02"),
-                ("Size2D", "1.0"),
-                ("AlphaTestReference", "0.5"),
-            ],
-        );
-        let p = &t.child.as_ref().unwrap().spec;
-        let (tpl_mat, batch_key) = billboard_material_for(
-            p,
-            None,
-            false,
-            None,
-            [[1.0; 4]; 4],
-            0,
-            img,
-            None,
-            &mut cache,
-            &mut images,
-            &mut soft,
-        );
-        assert!(batch_key.is_none());
-        world.insert_resource(images);
-        world.insert_resource(soft);
+    #[test]
+    fn only_blends_that_depend_on_order_are_sorted() {
+        // Source alpha over inverse source alpha, and one over the same.
+        assert!(order_matters(5, 6) && order_matters(2, 6));
+        // Added, multiplied and opaque.
+        assert!(!order_matters(5, 2) && !order_matters(2, 2));
+        assert!(!order_matters(9, 1) && !order_matters(2, 1));
+    }
 
-        let tpl = DeathBurstTemplate {
-            tree: t,
-            kind: ParticleKind::Billboard,
-            billboard_material: Some(tpl_mat),
-            batch_key,
-            trail_material: None,
-            trail_batch_key: None,
-            model: None,
-            effect: None,
-            life_mod: 1.0,
-            tint: [1.0; 4],
-            trail_decay_mod: 1.0,
-            facing: false,
-        };
-        let node = world
-            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
-            .id();
+    /// The squared distance from the camera to each particle the pool drew.
+    fn drawn_distances(world: &World) -> Vec<f32> {
+        let mut drawn = world.resource::<FxBillboardBatchPool>().drawn();
+        let (_, _, texels) = drawn.next().expect("the emitter draws");
+        assert!(drawn.next().is_none(), "one emitter, one batch");
+        texels
+            .chunks_exact(5)
+            .map(|q| Vec3::new(q[0][0], q[0][1], q[0][2]).length_squared())
+            .collect()
+    }
 
-        let mut schedule = Schedule::default();
-        schedule.add_systems(step_particle_systems);
-
-        for _ in 0..1000 {
-            let sys = world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
-                world.resource_scope(|world, mut pool: Mut<FxBillboardBatchPool>| {
-                    world.resource_scope(
-                        |world, mut sm: Mut<Assets<super::super::SoftParticleMaterial>>| {
-                            let mut cmds = world.commands();
-                            spawn_from_template(
-                                &mut cmds,
-                                &tpl,
-                                node,
-                                true,
-                                false,
-                                None,
-                                &mut meshes,
-                                Some(&mut pool),
-                                Some(&mut sm),
-                            )
-                        },
-                    )
-                })
-            });
-            world.flush();
-            // Step past particle lifespan so the one-shot burst finishes and despawns.
-            for _ in 0..2 {
+    #[test]
+    fn an_emitter_draws_its_farthest_particle_first_unless_it_has_slow_z() {
+        // The emitter moves away, so each new particle is farther away than
+        // the one before it.
+        let run = |blend: &str, slow_z: bool| {
+            let (mut world, mut schedule, emitters, _) =
+                billboard_world_with(blend, &[], slow_z, &[Vec3::new(0.0, 0.0, -10.0)], true);
+            let node = world.get::<FxParticleSystem>(emitters[0]).unwrap().node;
+            for i in 1..6 {
+                let at = Transform::from_xyz(0.0, 0.0, -10.0 - 5.0 * i as f32);
                 world
-                    .resource_mut::<Time>()
-                    .advance_by(std::time::Duration::from_secs_f32(0.05));
-                schedule.run(&mut world);
+                    .entity_mut(node)
+                    .insert((at, GlobalTransform::from(at)));
+                step_billboards(&mut world, &mut schedule);
             }
-            assert!(world.get_entity(sys).is_err());
+            let far = drawn_distances(&world);
+            assert!(far.len() >= 4, "{} particles", far.len());
+            far
+        };
+        let sorted = run("D3DBLEND_INVSRCALPHA", false);
+        assert!(sorted.is_sorted_by(|a, b| a >= b), "{sorted:?}");
+        assert!(sorted[0] > sorted[sorted.len() - 1]);
+        for kept in [
+            run("D3DBLEND_INVSRCALPHA", true),
+            run("D3DBLEND_ONE", false),
+        ] {
+            assert!(kept.is_sorted(), "birth order stays: {kept:?}");
+            assert!(kept[0] < kept[kept.len() - 1]);
         }
+    }
 
-        let mat_count = world
-            .resource::<Assets<super::super::SoftParticleMaterial>>()
-            .len();
+    #[test]
+    fn slow_z_draws_order_by_group_then_draw_order_then_distance() {
+        let mut world = World::new();
+        let [near_group, far_group] = [(); 2].map(|_| world.spawn_empty().id());
+        let mut draw = |group: Entity, draw_order: i32, z: f32| {
+            let at = Vec3::new(0.0, 0.0, z);
+            SlowDraw {
+                entity: world.spawn_empty().id(),
+                group,
+                draw_order,
+                emitter_distance: at.length_squared(),
+                min: at - Vec3::ONE,
+                max: at + Vec3::ONE,
+                group_distance: 0.0,
+                group_depth: 0.0,
+                place: at,
+            }
+        };
+        // One emitter of the near effect is farther away than the whole far
+        // effect, but the middle of the near effect is not.
+        let mut draws = [
+            draw(near_group, 0, -4.0),
+            draw(near_group, 0, -50.0),
+            draw(near_group, 3, -5.0),
+            draw(far_group, 0, -39.0),
+            draw(far_group, 0, -41.0),
+        ];
+        let want = [
+            draws[4].entity,
+            draws[3].entity,
+            draws[2].entity,
+            draws[1].entity,
+            draws[0].entity,
+        ];
+        let nearest = -2.0;
+        order_slow_draws(&mut draws, Vec3::ZERO, Vec3::Z, nearest);
+        assert_eq!(draws.each_ref().map(|d| d.entity), want);
+        let depths = draws.each_ref().map(|d| d.place.z);
+        assert!(depths[0] > nearest, "they draw after the other particles");
+        assert!(depths.is_sorted_by(|a, b| a < b), "{depths:?}");
+    }
+
+    #[test]
+    fn slow_z_emitters_draw_after_a_nearer_ordinary_one() {
+        let slow = Vec3::new(0.0, 0.0, -60.0);
+        let near = Vec3::new(1.0, 0.0, -5.0);
+        let (mut world, mut schedule, emitters, look) =
+            billboard_world_with("D3DBLEND_INVSRCALPHA", &[], true, &[slow, near], true);
+        assert!(look.slow_z);
+        // The second emitter becomes an ordinary one.
+        world
+            .get_mut::<FxParticleSystem>(emitters[1])
+            .unwrap()
+            .batch_key = Some(BillboardBatchKey {
+            slow_z: false,
+            ..look
+        });
+        world.insert_resource(FxBillboardBatchPool::default());
+        step_billboards(&mut world, &mut schedule);
+        step_billboards(&mut world, &mut schedule);
+        let places = batch_places(&world);
+        assert_eq!(places.len(), 2);
+        assert!((places[1] - near).length() < 0.01);
         assert!(
-            mat_count <= 2,
-            "1,000 sequential unbatched bursts should reuse pooled materials, got {mat_count}"
+            places[0].z > places[1].z,
+            "the slow Z emitter sorts in front: {places:?}"
         );
+    }
+
+    #[test]
+    fn each_particle_erodes_by_its_own_age_in_one_batch() {
+        let erode = [("AlphaTestReference", "[0.0:0.0:L][1.0:1.0:L]O")];
+        let places = [Vec3::new(0.0, 0.0, -10.0), Vec3::new(2.0, 0.0, -10.0)];
+        let (world, ..) = billboard_world_with("D3DBLEND_ONE", &erode, false, &places, true);
+        let pool = world.resource::<FxBillboardBatchPool>();
+        assert_eq!(
+            pool.batches.len(),
+            1,
+            "the threshold is not in the batch key"
+        );
+        let (_, _, texels) = pool.drawn().next().unwrap();
+        let mut thresholds: Vec<f32> = texels.chunks_exact(5).map(|q| q[2][3]).collect();
+        assert!(thresholds.iter().all(|t| (0.0..=1.0).contains(t)));
+        thresholds.sort_by(f32::total_cmp);
+        thresholds.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        assert!(
+            thresholds.len() >= 2,
+            "particles of different ages differ: {thresholds:?}"
+        );
+    }
+
+    #[test]
+    fn an_emitter_clocked_threshold_is_the_same_for_every_particle() {
+        let erode = [
+            ("AlphaTestReference", "[0.0:0.1:L][1.0:0.9:L]L"),
+            ("AlphaRefUsesEmitterLifeSpan", "true"),
+        ];
+        let at = [Vec3::new(0.0, 0.0, -10.0)];
+        let (world, ..) = billboard_world_with("D3DBLEND_ONE", &erode, false, &at, true);
+        let pool = world.resource::<FxBillboardBatchPool>();
+        let (_, _, texels) = pool.drawn().next().unwrap();
+        let thresholds: Vec<f32> = texels.chunks_exact(5).map(|q| q[2][3]).collect();
+        assert!(thresholds.len() >= 2);
+        assert!(thresholds[0] >= 0.1, "{thresholds:?}");
+        assert!(thresholds.iter().all(|t| (t - thresholds[0]).abs() < 1e-5));
     }
 }

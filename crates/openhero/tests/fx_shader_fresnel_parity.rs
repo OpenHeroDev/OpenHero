@@ -747,6 +747,7 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
         instance_count: 0,
         mask_texture: None,
         instance_data: None,
+        room_ramp: None,
     };
     let u_soft = SoftParticleUniform::from(&soft_add_one);
     assert_eq!(u_soft.is_additive, 1);

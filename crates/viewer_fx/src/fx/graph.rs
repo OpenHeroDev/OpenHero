@@ -2269,6 +2269,7 @@ pub fn step_fx_instances(
                             spawn_emitter_node(
                                 &mut commands,
                                 &mut inst,
+                                inst_entity,
                                 e,
                                 life_ovr,
                                 install.as_deref(),

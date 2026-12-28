@@ -4,7 +4,7 @@
 // - Alpha and luminance discard thresholds (1/128 = 0.0078125)
 // - Depth-buffer soft particle fading with far-distance fade-out (150m to 190m)
 // - Optional 3-stop GPU hue ramp using (0.33, 0.34, 0.33) luminance weights
-// - Optional lit-particle directional shading (`ParticleLit*`)
+// - Lit particles shaded by the room's ramp, key direction and diffuse colour
 // - Bloom intensity multiplier
 // - Second mask texture supporting both multiply masking and alpha-erosion dissolve
 // - Radial blur feathering, volumetric hemisphere normal curvature, and Fresnel reflection
@@ -13,7 +13,7 @@
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
     mesh_functions,
     mesh_view_bindings::view,
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::FragmentOutput,
     pbr_functions::main_pass_post_lighting_processing,
     view_transformations::{depth_ndc_to_view_z, position_world_to_clip},
 }
@@ -32,6 +32,9 @@
 
 #ifdef DEPTH_PREPASS
 #import bevy_pbr::prepass_utils::prepass_depth
+#endif
+#ifdef PARTICLE_LIT
+#import viewer::swtor_tex::{tex_level, tex_load}
 #endif
 
 struct SoftParticleUniform {
@@ -67,10 +70,12 @@ struct SoftParticleIndices {
     mask_texture: u32,
     mask_sampler: u32,
     instance_data: u32,
+    room_ramp: u32,
+    room_ramp_sampler: u32,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+@group(#{MATERIAL_BIND_GROUP}) @binding(106)
 var<storage> soft_indices: array<SoftParticleIndices>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+@group(#{MATERIAL_BIND_GROUP}) @binding(107)
 var<storage> soft_materials: array<SoftParticleUniform>;
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -84,6 +89,14 @@ var mask_sampler: sampler;
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(103)
 var instance_data: texture_2d<f32>;
+
+#ifdef PARTICLE_LIT
+@group(#{MATERIAL_BIND_GROUP}) @binding(104)
+var room_ramp: texture_2d<f32>;
+
+@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+var room_ramp_sampler: sampler;
+#endif
 #endif
 
 struct Vertex {
@@ -109,9 +122,25 @@ struct Vertex {
 #endif
 };
 
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    // The place on the quad, from -1 to 1 on both axes.
+    @location(3) corner: vec2<f32>,
+    @location(4) @interpolate(flat) instance_index: u32,
+    @location(5) color: vec4<f32>,
+    // The mask level under which this particle is cut away.
+    @location(6) @interpolate(flat) erode_threshold: f32,
+}
+
 @vertex
-fn vertex(vertex_in: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(vertex_in: Vertex) -> Varyings {
+    var out: Varyings;
+    out.color = vec4<f32>(1.0);
+    out.world_normal = vec3<f32>(0.0, 1.0, 0.0);
+    out.instance_index = vertex_in.instance_index;
 #ifdef BINDLESS
     let v_slot = mesh[vertex_in.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     let v_soft_idx = soft_indices[v_slot];
@@ -161,6 +190,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         let world_pos = t0.xyz + t1.xyz * (cx - t0.w) + t2.xyz * (cy - t1.w);
         out.world_position = vec4<f32>(world_pos, 1.0);
         out.position = position_world_to_clip(world_pos);
+        out.corner = vec2<f32>(cx, cy);
+        out.erode_threshold = t2.w;
 #ifdef VERTEX_NORMALS
         let cross_n = cross(t1.xyz, t2.xyz);
         let n_len_sq = dot(cross_n, cross_n);
@@ -172,9 +203,6 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 #ifdef VERTEX_COLORS
         out.color = t4;
 #endif
-#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
-        out.instance_index = vertex_in.instance_index;
-#endif
         return out;
     }
 
@@ -182,13 +210,6 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 #ifdef VERTEX_NORMALS
     out.world_normal = mesh_functions::mesh_normal_local_to_world(
         vertex_in.normal,
-        vertex_in.instance_index,
-    );
-#endif
-#ifdef VERTEX_TANGENTS
-    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
-        world_from_local,
-        vertex_in.tangent,
         vertex_in.instance_index,
     );
 #endif
@@ -202,15 +223,10 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 #ifdef VERTEX_UVS_A
     out.uv = vertex_in.uv;
 #endif
-#ifdef VERTEX_UVS_B
-    out.uv_b = vertex_in.uv_b;
-#endif
 #ifdef VERTEX_COLORS
     out.color = vertex_in.color;
 #endif
-#ifdef VERTEX_OUTPUT_INSTANCE_INDEX
-    out.instance_index = vertex_in.instance_index;
-#endif
+    out.erode_threshold = soft_ext.erode_threshold;
     return out;
 }
 
@@ -232,7 +248,7 @@ fn eval_particle_hue(rgb: vec3<f32>, soft_ext: SoftParticleUniform) -> vec3<f32>
 
 @fragment
 fn fragment(
-    vertex_output: VertexOutput,
+    vertex_output: Varyings,
 ) -> FragmentOutput {
 #ifdef BINDLESS
     let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
@@ -317,7 +333,7 @@ fn fragment(
     }
 #endif
     if soft_ext.has_mask == 2u {
-        if m.r < soft_ext.erode_threshold {
+        if m.r < vertex_output.erode_threshold {
             discard;
         }
     } else {
@@ -340,19 +356,31 @@ fn fragment(
     }
 
 #ifdef PARTICLE_LIT
-    // Lit-particle normal bending and ramp shading (`ParticleLit` / `ParticleLitHue`).
-    let base_n = normalize(vertex_output.world_normal);
-    let centered = (vertex_output.uv - vec2<f32>(0.5, 0.5)) * 2.0;
-    let radial_dist = clamp(length(centered), 0.0, 1.0);
-    let radial_dir = normalize(vec3<f32>(centered.x, -centered.y, 0.35));
-    let bent_n = normalize(mix(base_n, radial_dir, clamp(radial_dist * soft_ext.normal_curvature, 0.0, 1.0)));
-    let key_dir = normalize(vec3<f32>(0.35, 0.85, 0.40));
-    // Verified ParticleLit ramp coordinate: u = NdotL * 0.484375 + 0.5 (31/64 * NdotL + 0.5).
-    let ndl = dot(bent_n, key_dir);
-    let ramp_u = clamp(ndl * 0.484375 + 0.5, 0.0, 1.0);
-    let light_mult = select(1.0, soft_ext.lit_intensity, soft_ext.lit_intensity > 0.001);
-    let lit_rgb = out.color.rgb * (0.25 + 0.75 * ramp_u) * light_mult;
-    if (lit_rgb.r + lit_rgb.g + lit_rgb.b) < 0.0078125 {
+    // The normal faces the camera in the middle of the quad and leans to the
+    // side of the quad towards its edge, by the file's curvature.
+#ifdef BINDLESS
+    let room_ramp = soft_idx.room_ramp;
+    let room_ramp_sampler = soft_idx.room_ramp_sampler;
+#endif
+    let corner = vertex_output.corner;
+    let cam_right = vec3<f32>(view.view_from_world[0].x, view.view_from_world[1].x, view.view_from_world[2].x);
+    let cam_up = vec3<f32>(view.view_from_world[0].y, view.view_from_world[1].y, view.view_from_world[2].y);
+    let to_edge = length(corner);
+    let sideways = (cam_right * corner.x + cam_up * corner.y) / max(to_edge, 0.0001);
+    let to_eye = normalize(view.world_position - vertex_output.world_position.xyz);
+    let bent_n = normalize(mix(to_eye, sideways, to_edge * soft_ext.normal_curvature));
+    // The room's ramp holds the lit colours in its third row and the light's
+    // strength, colour and direction in its last.
+    let key_dir = normalize(tex_load(room_ramp, vec2<i32>(7, 3)).xyz * 2.0 - 1.0 + vec3<f32>(0.0, 0.00001, 0.0));
+    let ramp_u = dot(bent_n, key_dir) * 0.484375 + 0.5;
+    let ramp = tex_level(room_ramp, room_ramp_sampler, vec2<f32>(ramp_u, 0.625), 0.0).rgb;
+    let key_colour = tex_load(room_ramp, vec2<i32>(1, 3)).rgb * tex_load(room_ramp, vec2<i32>(0, 3)).z * 4.0;
+    // The game multiplies stored values, which is the same as multiplying the
+    // linear values by the light's own linear value.
+    let light = ramp * key_colour * soft_ext.lit_intensity;
+    let lit_rgb = out.color.rgb * pow(max(light, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let lit_stored = pow(max(lit_rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    if dot(lit_stored, vec3<f32>(0.299, 0.587, 0.114)) < 0.0078125 {
         discard;
     }
     out.color = vec4<f32>(lit_rgb, out.color.a);

@@ -85,6 +85,7 @@ impl Plugin for FxPlugin {
                 PostUpdate,
                 (
                     fx::mirror_body_ids.before(fx::step_fx_instances),
+                    fx::follow_room_ramp.before(fx::step_fx_instances),
                     fx::materialize_pending_fx_spawns.before(fx::step_fx_instances),
                     (
                         fx::step_fx_instances,

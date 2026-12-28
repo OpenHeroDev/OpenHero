@@ -32,6 +32,21 @@ pub struct FxTextureCache {
     pub(super) install_attached: bool,
     pub(super) billboard_materials:
         HashMap<super::particle_sim::BillboardBatchKey, Handle<SoftParticleMaterial>>,
+    /// The lighting ramp of the room the camera is in, for lit particles.
+    /// The image keeps its handle while its contents follow the room.
+    pub(super) room_ramp: Option<Handle<Image>>,
+}
+
+/// Gives the effect cache the room ramp that lit particles sample.
+pub fn follow_room_ramp(
+    ramp: Option<Res<viewer::uber::SwtorRampTexture>>,
+    mut cache: ResMut<FxTextureCache>,
+) {
+    if let Some(ramp) = ramp
+        && cache.room_ramp.as_ref() != Some(&ramp.handle)
+    {
+        cache.room_ramp = Some(ramp.handle.clone());
+    }
 }
 
 const KEY_REPEAT: u64 = 0x5245_5045_4154u64;
@@ -1011,15 +1026,15 @@ impl From<&SoftParticleExt> for SoftParticleKey {
             dest_blend: ext.dest_blend,
             use_hue_ramp: ext.use_hue_ramp != 0,
             has_mask: ext.has_mask != 0,
-            is_lit: ext.lit_intensity > 0.001 || ext.normal_curvature > 0.001,
+            is_lit: ext.room_ramp.is_some(),
         }
     }
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[bind_group_data(SoftParticleKey)]
-#[data(100, SoftParticleUniform, binding_array(105))]
-#[bindless(index_table(range(100..104), binding(104)))]
+#[data(100, SoftParticleUniform, binding_array(107))]
+#[bindless(index_table(range(100..106), binding(106)))]
 pub struct SoftParticleExt {
     pub max_depth: f32,
     /// `0` = alpha blend / opaque / multiply, `1` = `(One, One)` additive,
@@ -1041,6 +1056,8 @@ pub struct SoftParticleExt {
     pub hue3: Vec4,
     pub use_hue_ramp: u32,
     pub bloom_gain: f32,
+    /// The cut level of an eroding trail. Billboards carry their own level in
+    /// the instance data.
     pub erode_threshold: f32,
     pub lit_intensity: f32,
     pub instance_count: u32,
@@ -1049,6 +1066,10 @@ pub struct SoftParticleExt {
     pub mask_texture: Option<Handle<Image>>,
     #[texture(103, filterable = false)]
     pub instance_data: Option<Handle<Image>>,
+    /// The room's lighting ramp and light values. Only lit particles have it.
+    #[texture(104)]
+    #[sampler(105)]
+    pub room_ramp: Option<Handle<Image>>,
 }
 
 impl From<&SoftParticleExt> for SoftParticleUniform {
