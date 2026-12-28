@@ -116,6 +116,9 @@ pub struct Graphics {
     /// Directional shadow cascades, 1 to [`MAX_SHADOW_CASCADES`].
     pub shadow_cascades: usize,
     pub bloom: bool,
+    /// When true, corners and creases darken with the game's ambient
+    /// occlusion.
+    pub ambient_occlusion: bool,
     /// Picture gamma, [`GAMMA_MIN`] to [`GAMMA_MAX`]; 1.0 leaves it unchanged.
     pub gamma: f32,
     /// Index into [`VIEW_DISTANCE`].
@@ -167,6 +170,7 @@ impl Default for Graphics {
             shadow_map_size: 1024,
             shadow_cascades: 4,
             bloom: true,
+            ambient_occlusion: true,
             gamma: 1.0,
             view_distance: DEFAULT_VIEW_DISTANCE,
             ground_clutter: true,
@@ -203,6 +207,7 @@ pub struct PresetValues {
     pub shadow_cascades: usize,
     pub shadow_distance: u32,
     pub bloom: bool,
+    pub ambient_occlusion: bool,
     pub view_distance: usize,
     pub prop_detail: usize,
     pub ground_clutter: bool,
@@ -223,6 +228,7 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
         shadow_cascades: 2,
         shadow_distance: 80,
         bloom: false,
+        ambient_occlusion: false,
         view_distance: 0,
         prop_detail: 0,
         ground_clutter: false,
@@ -239,6 +245,7 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
         shadow_cascades: 3,
         shadow_distance: 110,
         bloom: true,
+        ambient_occlusion: false,
         view_distance: 1,
         prop_detail: 1,
         ground_clutter: true,
@@ -255,6 +262,7 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
         shadow_cascades: 4,
         shadow_distance: 140,
         bloom: true,
+        ambient_occlusion: true,
         view_distance: 2,
         prop_detail: 2,
         ground_clutter: true,
@@ -271,6 +279,7 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
         shadow_cascades: 4,
         shadow_distance: 180,
         bloom: true,
+        ambient_occlusion: true,
         view_distance: 2,
         prop_detail: 2,
         ground_clutter: true,
@@ -287,6 +296,7 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
         shadow_cascades: 4,
         shadow_distance: 260,
         bloom: true,
+        ambient_occlusion: true,
         view_distance: 3,
         prop_detail: 3,
         ground_clutter: true,
@@ -296,6 +306,12 @@ pub const PRESET_VALUES: [PresetValues; 5] = [
 ];
 
 impl Graphics {
+    /// True when the ambient occlusion pass runs. The simplified shaders do
+    /// not read its picture, so it stays off with them.
+    pub fn ambient_occlusion_active(self) -> bool {
+        self.ambient_occlusion && !self.minspec_shaders && self.preset != 0
+    }
+
     pub fn preset_name(self) -> &'static str {
         GRAPHICS_PRESETS[self.preset.min(GRAPHICS_PRESETS.len() - 1)]
     }
@@ -403,7 +419,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -411,6 +427,7 @@ impl Graphics {
             self.shadow_map_size(),
             self.shadow_cascades(),
             u8::from(self.bloom),
+            u8::from(self.ambient_occlusion),
             self.gamma(),
             key(self.view_distance_name()),
             u8::from(self.ground_clutter),
@@ -468,6 +485,7 @@ impl Graphics {
                 }
             }
             "bloom" => self.bloom = on,
+            "ambient_occlusion" => self.ambient_occlusion = on,
             "gamma" => {
                 if let Ok(v) = value.parse::<f32>()
                     && v.is_finite()
@@ -567,6 +585,7 @@ mod tests {
             shadow_map_size: 4096,
             shadow_cascades: 2,
             bloom: false,
+            ambient_occlusion: false,
             gamma: 1.25,
             view_distance: 3,
             ground_clutter: false,

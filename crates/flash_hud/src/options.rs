@@ -243,6 +243,7 @@ pub struct GraphicsOptions {
     pub animated_deaths: bool,
     /// In percent of the killing blows.
     pub dismemberment_rate: f64,
+    pub ambient_occlusion: bool,
     /// Characters and the world draw with the reduced shaders.
     pub minspec_shaders: bool,
     pub npc_cloth_simulation: bool,
@@ -283,6 +284,7 @@ impl Default for GraphicsOptions {
             decapitation: true,
             animated_deaths: true,
             dismemberment_rate: f64::from(input::options::DEFAULT_DISMEMBERMENT_RATE),
+            ambient_occlusion: true,
             minspec_shaders: false,
             npc_cloth_simulation: true,
             conversation_cloth_simulation: true,
@@ -609,6 +611,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "An enemy that loses its head or an arm to Dismemberment starts its own death animation, and goes limp as it drops. When this is off, it goes limp at once. An enemy that is cut through a leg or the waist always goes limp at once.",
             true,
             g.animated_deaths,
+        ),
+        record_bool(
+            "openhero_ambient_occlusion",
+            "Ambient Occlusion",
+            "Darkens corners, creases and the places where objects touch. The High, Very High and Ultra quality presets turn this on, and the Low and Medium presets turn it off. It has no effect while Simplified Shaders is on.",
+            true,
+            g.ambient_occlusion,
         ),
         record_bool(
             "openhero_minspec_shaders",
@@ -1473,6 +1482,7 @@ mod tests {
         let records = graphics_records(&opts);
         for (id, default_val, current) in [
             ("openhero_minspec_shaders", false, true),
+            ("openhero_ambient_occlusion", true, true),
             ("openhero_npc_cloth_simulation", true, true),
             ("openhero_conversation_cloth_simulation", true, false),
         ] {

@@ -1012,6 +1012,11 @@ fn build_graphics_page(
             snap,
             &[
                 ("Bloom", BoolId::Bloom, true),
+                (
+                    "Ambient Occlusion",
+                    BoolId::AmbientOcclusion,
+                    !gr.minspec_shaders,
+                ),
                 ("Simplified Shaders", BoolId::MinspecShaders, true),
             ],
         );

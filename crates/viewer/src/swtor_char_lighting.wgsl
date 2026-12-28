@@ -419,8 +419,10 @@ fn swtor_sample_cloud_shadow(
 #endif
 }
 
-/// Samples Bevy's GPU screen-space ambient occlusion texture at `frag_coord_xy`,
-/// returning `1.0` when SSAO is inactive. The `MINSPEC` tier has no
+/// The screen-space ambient occlusion at `frag_coord_xy`, or `1.0` when it is
+/// off. The view binding holds the picture `swtor_ssao.rs` makes. It was
+/// already stretched to this pass's size with bilinear filtering, so one
+/// texel load gives the filtered value. The `MINSPEC` tier has no
 /// ambient-occlusion variant, so it returns `1.0` as well.
 fn swtor_sample_ssao(frag_coord_xy: vec2<f32>) -> f32 {
 #ifdef MINSPEC

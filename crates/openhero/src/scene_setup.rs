@@ -35,8 +35,10 @@ pub(crate) fn setup_base(
         // Bevy's SSAO is left off. Without temporal anti-aliasing it leaves a
         // fixed per-pixel noise pattern, and the character shaders square it
         // into the sun and cutscene key light, which drew stripes and a
-        // dotted grid on lit faces and clothes. The shaders read it as 1.0
-        // while it is off.
+        // dotted grid on lit faces and clothes. The game's own ambient
+        // occlusion (`viewer::swtor_ssao`) blurs its noise away instead.
+        // `graphics::sync_graphics` adds it from the settings, and the
+        // shaders read 1.0 while it is off.
         Msaa::Off,
         bevy::core_pipeline::prepass::DepthPrepass,
         Smaa::default(),
@@ -191,10 +193,11 @@ pub(crate) fn sync_shadow_settings(
     static FORCE_DISABLE_PREPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let force_disable_prepass = *FORCE_DISABLE_PREPASS
         .get_or_init(|| std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0"));
-    // DLSS reads the depth prepass, so it stays on while DLSS runs even at
-    // the lowest shadow quality.
-    let need_prepass =
-        (!force_disable_prepass && tier >= 1) || crate::graphics::dlss_active(graphics);
+    // DLSS and ambient occlusion read the depth prepass, so it stays on while
+    // either runs, even at the lowest shadow quality.
+    let need_prepass = (!force_disable_prepass && tier >= 1)
+        || crate::graphics::dlss_active(graphics)
+        || graphics.ambient_occlusion_active();
     for (cam_ent, has_prepass) in &main_cam {
         if need_prepass && !has_prepass {
             commands

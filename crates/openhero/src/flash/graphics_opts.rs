@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 31] = [
+const IDS: [&str; 32] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -42,6 +42,7 @@ const IDS: [&str; 31] = [
     "openhero_upscaler",
     "openhero_upscale_quality",
     "openhero_upscale_sharpness",
+    "openhero_ambient_occlusion",
     "openhero_minspec_shaders",
     "openhero_npc_cloth_simulation",
     "openhero_conversation_cloth_simulation",
@@ -244,6 +245,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
                     (v.round() as u32).clamp(o::GRASS_DISTANCE_MIN, o::GRASS_DISTANCE_MAX);
             }
         }
+        "openhero_ambient_occlusion" => g.ambient_occlusion = truthy(val),
         "openhero_minspec_shaders" => g.minspec_shaders = truthy(val),
         "openhero_npc_cloth_simulation" => g.npc_cloth_simulation = truthy(val),
         "openhero_conversation_cloth_simulation" => g.conversation_cloth_simulation = truthy(val),
@@ -318,6 +320,11 @@ mod tests {
         assert!(!gp.graphics.npc_cloth_simulation);
         assert!(!gp.graphics.conversation_cloth_simulation);
         assert_eq!(gp.graphics.preset_name(), "High");
+        apply_play(&mut gp, "openhero_ambient_occlusion", "false");
+        assert!(!gp.graphics.ambient_occlusion);
+        assert_eq!(gp.graphics.preset_name(), "Custom");
+        apply_play(&mut gp, "openhero_graphics_preset", "High");
+        assert!(gp.graphics.ambient_occlusion);
         apply_play(&mut gp, "openhero_minspec_shaders", "true");
         assert!(gp.graphics.minspec_shaders);
         assert_eq!(gp.graphics.preset_name(), "Custom");

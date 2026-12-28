@@ -1,5 +1,5 @@
 //! Applies the Graphics page's renderer settings every frame: bloom, gamma,
-//! the colour-blind filter, anti-aliasing, the upscaler, the texture
+//! the colour-blind filter, ambient occlusion, anti-aliasing, the upscaler, the texture
 //! anisotropy cap, the prop view distance, and turning every shadow off.
 //!
 //! The shadow map size, cascades and distance are applied by
@@ -18,6 +18,7 @@ use viewer::MainCamera;
 use viewer::colorcube::{ColorblindMode, ColorblindSettings};
 use viewer::fsr::Fsr1Upscale;
 use viewer::swtor_bloom::PostProcessSettings;
+use viewer::swtor_ssao::SwtorSsao;
 
 use crate::Game;
 
@@ -214,7 +215,8 @@ fn sync_dlss(entity: &mut EntityCommands, upscaler: Upscaler, dlss: Option<&Dlss
 fn sync_dlss(_: &mut EntityCommands, _: Upscaler, _: ()) {}
 
 /// The main camera components the Graphics settings own: anti-aliasing,
-/// the upscalers and their sharpening and mip bias, and the prepasses. An
+/// the upscalers and their sharpening and mip bias, ambient occlusion, and
+/// the prepasses. An
 /// area switch keeps them on the camera (`area_switch::unload_area`), so the
 /// renderer never loses one of them in the middle of a frame.
 pub(crate) fn settings_camera_components(world: &World) -> Vec<bevy::ecs::component::ComponentId> {
@@ -225,6 +227,7 @@ pub(crate) fn settings_camera_components(world: &World) -> Vec<bevy::ecs::compon
         components.component_id::<ContrastAdaptiveSharpening>(),
         components.component_id::<MipBias>(),
         components.component_id::<Fsr1Upscale>(),
+        components.component_id::<SwtorSsao>(),
         components.component_id::<bevy::core_pipeline::prepass::DepthPrepass>(),
         components.component_id::<bevy::core_pipeline::prepass::MotionVectorPrepass>(),
         components.component_id::<bevy::camera::Hdr>(),
@@ -288,7 +291,7 @@ pub(crate) fn sync_graphics(
     mut post: ResMut<PostProcessSettings>,
     mut colorblind: ResMut<ColorblindSettings>,
     added_cameras: Query<(), Added<MainCamera>>,
-    cameras: Query<(Entity, Option<&Smaa>), With<MainCamera>>,
+    cameras: Query<(Entity, Option<&Smaa>, Has<SwtorSsao>), With<MainCamera>>,
     mut tiered: TieredMaterials,
     mut last: Local<Option<(Graphics, bool)>>,
 ) {
@@ -341,7 +344,14 @@ pub(crate) fn sync_graphics(
         3 => Some(SmaaPreset::High),
         _ => Some(SmaaPreset::Ultra),
     };
-    for (camera, smaa) in &cameras {
+    // `scene_setup::sync_shadow_settings` keeps the depth prepass on for it.
+    let occlusion = g.ambient_occlusion_active();
+    for (camera, smaa, has_occlusion) in &cameras {
+        if occlusion && !has_occlusion {
+            commands.entity(camera).insert(SwtorSsao);
+        } else if !occlusion && has_occlusion {
+            commands.entity(camera).remove::<SwtorSsao>();
+        }
         match (preset, smaa) {
             (None, Some(_)) => {
                 commands.entity(camera).remove::<Smaa>();

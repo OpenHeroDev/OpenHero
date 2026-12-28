@@ -920,6 +920,7 @@ impl Gameplay {
         g.shadow_map_size = v.shadow_map_size;
         g.shadow_cascades = v.shadow_cascades;
         g.bloom = v.bloom;
+        g.ambient_occlusion = v.ambient_occlusion;
         g.view_distance = v.view_distance;
         g.ground_clutter = v.ground_clutter;
         g.grass_quality = v.grass_quality;
@@ -1118,6 +1119,7 @@ impl Gameplay {
         let mut discipline = None;
         let mut shadow_maps_saved = false;
         let mut preset_saved = false;
+        let mut occlusion_saved = false;
         for line in text.lines() {
             let mut words = line.split_whitespace();
             let (Some(key), Some(value)) = (words.next(), words.next()) else {
@@ -1126,6 +1128,7 @@ impl Gameplay {
             if out.graphics.read_line(key, value) {
                 shadow_maps_saved |= key == "shadow_map_size" || key == "shadow_cascades";
                 preset_saved |= key == "graphics_preset";
+                occlusion_saved |= key == "ambient_occlusion";
                 continue;
             }
             match key {
@@ -1292,6 +1295,10 @@ impl Gameplay {
             let spec = out.shadow_quality_spec();
             out.graphics.shadow_map_size = spec.shadow_map_size;
             out.graphics.shadow_cascades = spec.cascades;
+        }
+        // A file from before ambient occlusion takes what its preset sets.
+        if !occlusion_saved && let Some(v) = PRESET_VALUES.get(out.graphics.preset) {
+            out.graphics.ambient_occlusion = v.ambient_occlusion;
         }
         // A file from before the quality preset shows "Custom" unless its
         // values are exactly the default preset's.
@@ -2811,6 +2818,20 @@ mod tests {
         for index in 0..PRESET_CUSTOM {
             gp.apply_graphics_preset(index);
             assert_eq!(gp.graphics.minspec_shaders, index == 0, "preset {index}");
+        }
+        // Ambient occlusion starts at High, and never runs with the reduced
+        // shaders.
+        for index in 0..PRESET_CUSTOM {
+            gp.apply_graphics_preset(index);
+            assert_eq!(gp.graphics.ambient_occlusion, index >= 2, "preset {index}");
+        }
+        assert!(gp.graphics.ambient_occlusion_active());
+        gp.graphics.minspec_shaders = true;
+        assert!(!gp.graphics.ambient_occlusion_active());
+        // A file from before the option takes the value of its preset.
+        for (preset, on) in [("medium", false), ("ultra", true), ("custom", true)] {
+            let old = Gameplay::from_text(&format!("graphics_preset {preset}\n"));
+            assert_eq!(old.graphics.ambient_occlusion, on, "{preset}");
         }
         // The cloth switches are not part of a preset.
         gp.graphics.npc_cloth_simulation = false;

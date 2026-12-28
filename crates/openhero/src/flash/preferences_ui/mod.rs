@@ -209,6 +209,7 @@ pub(super) enum BoolId {
     Dismemberment,
     Decapitation,
     AnimatedDeaths,
+    AmbientOcclusion,
     MinspecShaders,
     ClothPhysics,
     NpcCloth,
@@ -1155,6 +1156,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::Dismemberment => gr.dismemberment,
         BoolId::Decapitation => gr.decapitation,
         BoolId::AnimatedDeaths => gr.animated_deaths,
+        BoolId::AmbientOcclusion => gr.ambient_occlusion,
         BoolId::MinspecShaders => gr.minspec_shaders,
         BoolId::ClothPhysics => gp.cloth_physics,
         BoolId::NpcCloth => gr.npc_cloth_simulation,
@@ -1222,6 +1224,10 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::Dismemberment => s.gameplay.graphics.dismemberment = next,
         BoolId::Decapitation => s.gameplay.graphics.decapitation = next,
         BoolId::AnimatedDeaths => s.gameplay.graphics.animated_deaths = next,
+        BoolId::AmbientOcclusion => {
+            s.gameplay.graphics.ambient_occlusion = next;
+            preset_owned = true;
+        }
         BoolId::MinspecShaders => {
             s.gameplay.graphics.minspec_shaders = next;
             preset_owned = true;

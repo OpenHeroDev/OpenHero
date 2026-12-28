@@ -38,6 +38,7 @@ pub mod stages;
 pub mod state;
 pub mod swtor_bloom;
 pub mod swtor_lights;
+pub mod swtor_ssao;
 pub mod talk;
 pub mod terrain;
 pub mod terrain_hms;
@@ -687,6 +688,24 @@ mod tests {
             false,
             false,
         );
+        // These surfaces are opaque. The ambient occlusion pass reads their
+        // depth from the prepass, so each of them has to draw it.
+        fn assert_draws_depth<M: Material>(name: &str) {
+            assert!(M::enable_prepass(), "{name} must draw the depth prepass");
+        }
+        assert_draws_depth::<uber::UberMaterial>("UberMaterial");
+        assert_draws_depth::<atlas_char::AtlasCharMaterial>("AtlasCharMaterial");
+        assert_draws_depth::<skin::SkinMaterial>("SkinMaterial");
+        assert_draws_depth::<hair::HairMaterial>("HairMaterial");
+        assert_draws_depth::<eye::EyeMaterial>("EyeMaterial");
+        assert_draws_depth::<creature::CreatureMaterial>("CreatureMaterial");
+        assert_draws_depth::<garment::GarmentMaterial>("GarmentMaterial");
+        assert_draws_depth::<garment_scrolling::GarmentScrollingMaterial>(
+            "GarmentScrollingMaterial",
+        );
+        assert_draws_depth::<uber_hueable::UberHueableMaterial>("UberHueableMaterial");
+        assert_draws_depth::<ice::IceMaterial>("IceMaterial");
+
         assert_flags::<terrain_hms::HmsTerrainMaterial>("HmsTerrainMaterial", true, false);
         assert_flags::<terrain_splat::TerrainSplatMaterial>("TerrainSplatMaterial", true, false);
     }
