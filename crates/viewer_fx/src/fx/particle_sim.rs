@@ -1764,6 +1764,10 @@ pub(super) struct DeathBurstTemplate {
 struct ModelMeshSlot {
     mesh: Handle<Mesh>,
     template: Handle<StandardMaterial>,
+    /// Whether the material multiplies the vertex colour in linear light, as
+    /// `StandardMaterial` does. The animated effect shader multiplies it in
+    /// sRGB and converts afterwards, so it takes the authored tint as it is.
+    linear_tint: bool,
     batch_entity: Option<Entity>,
     batch_mesh: Option<Handle<Mesh>>,
     was_visible: bool,
@@ -2018,6 +2022,7 @@ fn build_tree_template(
                 slots.push(ModelMeshSlot {
                     mesh: handle,
                     template: mat,
+                    linear_tint: info.is_none_or(|m| m.anim_vfx.is_none()),
                     batch_entity: None,
                     batch_mesh: None,
                     was_visible: false,
@@ -2573,9 +2578,13 @@ struct ModelBatchScratch {
     out_idx: Vec<u32>,
 }
 
+/// Copies `src_mesh` once per draw into `scratch`, moved and tinted. Returns
+/// false when the mesh has no vertices to read. `linear_tint` turns the tint's
+/// red, green and blue from sRGB to linear, see [`ModelMeshSlot::linear_tint`].
 fn fill_model_batch_scratch(
     src_mesh: &Mesh,
     draws: &[ModelDraw],
+    linear_tint: bool,
     scratch: &mut ModelBatchScratch,
 ) -> bool {
     use bevy::mesh::{Indices, VertexAttributeValues};
@@ -2650,6 +2659,12 @@ fn fill_model_batch_scratch(
         let base = scratch.out_pos.len() as u32;
         let xf = d.transform.to_matrix();
         let rot = d.transform.rotation;
+        let [r, g, b, a] = d.color;
+        let tint = if linear_tint {
+            Color::srgba(r, g, b, a).to_linear().to_f32_array()
+        } else {
+            d.color
+        };
         for i in 0..v_count {
             scratch.out_pos.push(
                 xf.transform_point3(Vec3::from_array(scratch.src_pos[i]))
@@ -2663,10 +2678,10 @@ fn fill_model_batch_scratch(
             scratch.out_uv.push(scratch.src_uv[i]);
             let sc = scratch.src_col[i];
             scratch.out_col.push([
-                sc[0] * d.color[0],
-                sc[1] * d.color[1],
-                sc[2] * d.color[2],
-                sc[3] * d.color[3],
+                sc[0] * tint[0],
+                sc[1] * tint[1],
+                sc[2] * tint[2],
+                sc[3] * tint[3],
             ]);
         }
         for &idx in &scratch.src_idx {
@@ -3110,7 +3125,12 @@ pub fn step_particle_systems(
                     continue;
                 }
                 let filled = meshes.get(&slot.mesh).is_some_and(|src_mesh| {
-                    fill_model_batch_scratch(src_mesh, model_scratch, model_batch_scratch)
+                    fill_model_batch_scratch(
+                        src_mesh,
+                        model_scratch,
+                        slot.linear_tint,
+                        model_batch_scratch,
+                    )
                 });
                 if !filled {
                     continue;
@@ -4272,6 +4292,7 @@ mod tests {
                         slots: vec![ModelMeshSlot {
                             mesh: mesh_handle,
                             template: template.clone(),
+                            linear_tint: true,
                             batch_entity: None,
                             batch_mesh: None,
                             was_visible: false,
