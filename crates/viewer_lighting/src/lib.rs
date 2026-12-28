@@ -3338,6 +3338,15 @@ pub fn update_room_lighting(
                         .and_then(|z| z.zone.lighting.skyscene_room.as_deref())
                         .map(str::to_ascii_lowercase)
                 })?
+            })
+            .or_else(|| {
+                // The game keeps the area's own sky in a room that names
+                // none, so a window or an open roof there shows that sky.
+                area_lighting
+                    .lighting
+                    .skyscene_room
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
             });
         if let Some((env, mean)) = &target.environment {
             let intensity = tune.environment_light
@@ -5792,7 +5801,7 @@ mod tests {
     }
 
     #[test]
-    fn cave_mouth_preserves_outdoor_sky_and_shadows_while_deep_cave_disables_sun() {
+    fn a_cave_keeps_the_areas_sky_while_a_deep_one_disables_the_sun() {
         Lighting::publish(Lighting::default());
         let mut outdoor = make_test_lighting(true, true, 135.0);
         outdoor.skyscene_room = Some("sky_day".to_string());
@@ -5896,10 +5905,17 @@ mod tests {
                 .shadow_maps_enabled
         );
 
-        // Deep cave (3 hops from outside): drops outdoor skyscene and disables sun cascades.
+        // Deep cave (3 hops from outside): the room names no sky, so the
+        // area's own stays, and the sun's cascades are off.
         app.world_mut().resource_mut::<LightFocus>().0 = Some((Vec3::new(110.0, 0.0, 0.0), false));
         app.update();
-        assert_eq!(app.world().resource::<RoomTransition>().active_sky, None);
+        assert_eq!(
+            app.world()
+                .resource::<RoomTransition>()
+                .active_sky
+                .as_deref(),
+            Some("sky_day")
+        );
         assert!(
             !app.world()
                 .get::<DirectionalLight>(dir_light)
