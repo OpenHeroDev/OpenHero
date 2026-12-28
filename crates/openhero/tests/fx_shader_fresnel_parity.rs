@@ -141,9 +141,7 @@ struct VertexOutput {
     @location(3) world_tangent: vec4<f32>,
     @location(4) uv_b: vec2<f32>,
     @location(5) color: vec4<f32>,
-#ifdef BINDLESS
     @location(6) @interpolate(flat) instance_index: u32,
-#endif
 }
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
@@ -1019,4 +1017,311 @@ fn specialized_shader_permutations_validate() {
     viewer::uber::set_minspec_shader_tier(true);
     assert!(viewer::uber::is_minspec_shader_tier());
     viewer::uber::set_minspec_shader_tier(prev);
+}
+
+fn register_char_stubs(cache: &mut ShaderCache<(), ()>) {
+    let stubs: &[(&str, &str)] = &[
+        (
+            "bevy_pbr::mesh_types",
+            r#"
+#define_import_path bevy_pbr::mesh_types
+const MESH_FLAGS_SHADOW_RECEIVER_BIT: u32 = 1u;
+"#,
+        ),
+        (
+            "bevy_pbr::mesh_view_types",
+            r#"
+#define_import_path bevy_pbr::mesh_view_types
+const DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT: u32 = 1u;
+struct View {
+    view_from_world: mat4x4<f32>,
+    clip_from_view: mat4x4<f32>,
+    world_position: vec3<f32>,
+}
+struct Globals {
+    time: f32,
+}
+struct DirectionalLight {
+    direction_to_light: vec3<f32>,
+    flags: u32,
+    color: vec4<f32>,
+}
+struct Lights {
+    ambient_color: vec4<f32>,
+    n_directional_lights: u32,
+    directional_lights: array<DirectionalLight, 4>,
+}
+"#,
+        ),
+        (
+            "bevy_pbr::mesh_view_bindings",
+            r#"
+#define_import_path bevy_pbr::mesh_view_bindings
+#import bevy_pbr::mesh_view_types::{View, Globals, Lights}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(3) var<uniform> globals: Globals;
+@group(0) @binding(4) var<uniform> lights: Lights;
+"#,
+        ),
+        (
+            "bevy_pbr::pbr_types",
+            r#"
+#define_import_path bevy_pbr::pbr_types
+const STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT: u32 = 2u;
+const STANDARD_MATERIAL_FLAGS_UNLIT_BIT: u32 = 32u;
+struct StandardMaterial {
+    base_color: vec4<f32>,
+    emissive: vec4<f32>,
+    perceptual_roughness: f32,
+    metallic: f32,
+    flags: u32,
+    uv_transform: mat3x3<f32>,
+}
+struct PbrInput {
+    material: StandardMaterial,
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    N: vec3<f32>,
+    V: vec3<f32>,
+    frag_coord: vec4<f32>,
+    is_orthographic: bool,
+    flags: u32,
+}
+"#,
+        ),
+        (
+            "bevy_pbr::pbr_functions",
+            r#"
+#define_import_path bevy_pbr::pbr_functions
+#import bevy_pbr::pbr_types::{PbrInput, StandardMaterial}
+fn calculate_view(world_pos: vec4<f32>, is_ortho: bool) -> vec3<f32> {
+    return vec3<f32>(0.0, 0.0, 1.0);
+}
+fn alpha_discard(mat: StandardMaterial, col: vec4<f32>) -> vec4<f32> {
+    return col;
+}
+fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f32> {
+    return col;
+}
+fn prepare_world_normal(n: vec3<f32>, double_sided: bool, is_front: bool) -> vec3<f32> {
+    return n;
+}
+"#,
+        ),
+        (
+            "bevy_pbr::shadows",
+            r#"
+#define_import_path bevy_pbr::shadows
+fn fetch_directional_shadow(idx: u32, pos: vec4<f32>, n: vec3<f32>, z: f32) -> f32 {
+    return 1.0;
+}
+"#,
+        ),
+        (
+            "bevy_pbr::prepass_io",
+            r#"
+#define_import_path bevy_pbr::prepass_io
+#import bevy_pbr::forward_io::{VertexOutput, FragmentOutput}
+"#,
+        ),
+        (
+            "bevy_pbr::pbr_deferred_functions",
+            r#"
+#define_import_path bevy_pbr::pbr_deferred_functions
+#import bevy_pbr::forward_io::{VertexOutput, FragmentOutput}
+#import bevy_pbr::pbr_types::PbrInput
+fn deferred_output(in: VertexOutput, pbr_input: PbrInput) -> FragmentOutput {
+    var out: FragmentOutput;
+    out.color = vec4<f32>(1.0);
+    return out;
+}
+"#,
+        ),
+        (
+            "viewer::swtor_char_lighting",
+            r#"
+#define_import_path viewer::swtor_char_lighting
+#import bevy_pbr::pbr_types::PbrInput
+const SWTOR_SURFACE_CHARACTER: u32 = 1u;
+const SWTOR_MIN_RETURN_COLOR: f32 = 0.0;
+struct SwtorLightingUniform {
+    bloom_params: vec4<f32>,
+}
+struct SwtorLightCell {
+    count: u32,
+}
+struct SwtorListedLightNear {
+    index: u32,
+    reaches: bool,
+}
+struct GpuSwtorLocalLight {
+    color: vec3<f32>,
+}
+struct SwtorCssResult {
+    base_weight: f32,
+    key_rgb: vec3<f32>,
+    amb_rgb: vec3<f32>,
+}
+#ifdef BINDLESS
+fn swtor_read_lighting(texels: u32) -> SwtorLightingUniform {
+    return SwtorLightingUniform(vec4<f32>(0.0));
+}
+fn swtor_light_cell(lights: u32, pos: vec3<f32>) -> SwtorLightCell {
+    return SwtorLightCell(0u);
+}
+fn swtor_light_cell_index(lights: u32, cell: SwtorLightCell, slot: u32) -> u32 {
+    return 0u;
+}
+fn swtor_listed_light_near(lights: u32, idx: u32, pos: vec3<f32>, surf: u32) -> SwtorListedLightNear {
+    return SwtorListedLightNear(0u, false);
+}
+fn swtor_listed_light(lights: u32, near: SwtorListedLightNear) -> GpuSwtorLocalLight {
+    return GpuSwtorLocalLight(vec3<f32>(0.0));
+}
+fn swtor_sample_cloud_shadow(l: SwtorLightingUniform, p: vec3<f32>, t: u32, s: u32, m: u32) -> f32 {
+    return 1.0;
+}
+fn swtor_sample_ramp(t: u32, s: u32, u: f32, v: f32) -> vec3<f32> {
+    return vec3<f32>(1.0);
+}
+fn swtor_eval_garment_local_light_one(pbr_input: PbrInput, N: vec3<f32>, geom_N: vec3<f32>, V: vec3<f32>, d: vec3<f32>, g: vec4<f32>, m: f32, vz: f32, light: GpuSwtorLocalLight, gobo: u32, falloff: u32, rs: u32) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+fn swtor_eval_hair_local_light_one(pbr_input: PbrInput, N: vec3<f32>, geom_N: vec3<f32>, V: vec3<f32>, d: vec3<f32>, ht: vec3<f32>, g: vec4<f32>, pmb: f32, hdm: bool, dmt: u32, dms: u32, vz: f32, light: GpuSwtorLocalLight, gobo: u32, falloff: u32, rs: u32) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+fn swtor_eval_skin_local_light_one(pbr_input: PbrInput, N: vec3<f32>, geom_N: vec3<f32>, V: vec3<f32>, sd: vec3<f32>, d: vec3<f32>, fs: vec3<f32>, fm: f32, fb: f32, g: vec4<f32>, vz: f32, light: GpuSwtorLocalLight, gobo: u32, falloff: u32, rs: u32) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+#else
+fn swtor_read_lighting(texels: texture_2d<f32>) -> SwtorLightingUniform {
+    return SwtorLightingUniform(vec4<f32>(0.0));
+}
+fn swtor_light_cell(lights: texture_2d<f32>, pos: vec3<f32>) -> SwtorLightCell {
+    return SwtorLightCell(0u);
+}
+fn swtor_light_cell_index(lights: texture_2d<f32>, cell: SwtorLightCell, slot: u32) -> u32 {
+    return 0u;
+}
+fn swtor_listed_light_near(lights: texture_2d<f32>, idx: u32, pos: vec3<f32>, surf: u32) -> SwtorListedLightNear {
+    return SwtorListedLightNear(0u, false);
+}
+fn swtor_listed_light(lights: texture_2d<f32>, near: SwtorListedLightNear) -> GpuSwtorLocalLight {
+    return GpuSwtorLocalLight(vec3<f32>(0.0));
+}
+fn swtor_sample_cloud_shadow(l: SwtorLightingUniform, p: vec3<f32>, t: texture_2d<f32>, s: sampler, m: texture_2d<f32>) -> f32 {
+    return 1.0;
+}
+fn swtor_sample_ramp(t: texture_2d<f32>, s: sampler, u: f32, v: f32) -> vec3<f32> {
+    return vec3<f32>(1.0);
+}
+fn swtor_eval_garment_local_light_one(pbr_input: PbrInput, N: vec3<f32>, geom_N: vec3<f32>, V: vec3<f32>, d: vec3<f32>, g: vec4<f32>, m: f32, vz: f32, light: GpuSwtorLocalLight, gobo: texture_2d<f32>, falloff: texture_2d<f32>, rs: sampler) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+fn swtor_eval_hair_local_light_one(pbr_input: PbrInput, N: vec3<f32>, geom_N: vec3<f32>, V: vec3<f32>, d: vec3<f32>, ht: vec3<f32>, g: vec4<f32>, pmb: f32, hdm: bool, dmt: texture_2d<f32>, dms: sampler, vz: f32, light: GpuSwtorLocalLight, gobo: texture_2d<f32>, falloff: texture_2d<f32>, rs: sampler) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+fn swtor_eval_skin_local_light_one(pbr_input: PbrInput, N: vec3<f32>, geom_N: vec3<f32>, V: vec3<f32>, sd: vec3<f32>, d: vec3<f32>, fs: vec3<f32>, fm: f32, fb: f32, g: vec4<f32>, vz: f32, light: GpuSwtorLocalLight, gobo: texture_2d<f32>, falloff: texture_2d<f32>, rs: sampler) -> vec3<f32> {
+    return vec3<f32>(0.0);
+}
+#endif
+fn swtor_set_local_specular_aa(N: vec3<f32>) {}
+fn swtor_fetch_directional_shadow_ex(k: u32, wp: vec4<f32>, wn: vec3<f32>, vz: f32, fc: vec2<f32>, l: SwtorLightingUniform, d: bool, sid: u32) -> f32 { return 1.0; }
+fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> { return c; }
+fn swtor_srgb_to_linear(c: vec3<f32>) -> vec3<f32> { return c; }
+fn swtor_extract_gloss(pbr_input: PbrInput) -> vec4<f32> { return vec4<f32>(0.5); }
+fn swtor_read_room_params(l: SwtorLightingUniform) -> vec4<f32> { return vec4<f32>(1.0, 0.35, 1.0, 0.0); }
+fn swtor_read_diffuse_tint(l: SwtorLightingUniform) -> vec3<f32> { return vec3<f32>(1.0); }
+fn swtor_resolve_character_light(l: SwtorLightingUniform, d: vec3<f32>, g: bool) -> vec4<f32> { return vec4<f32>(d, 1.0); }
+fn swtor_eval_css_lighting(l: SwtorLightingUniform, N: vec3<f32>, h: bool) -> SwtorCssResult { return SwtorCssResult(1.0, vec3<f32>(0.0), vec3<f32>(0.0)); }
+fn swtor_eval_garment_css_lighting(l: SwtorLightingUniform, N: vec3<f32>, V: vec3<f32>, m: f32) -> SwtorCssResult { return SwtorCssResult(1.0, vec3<f32>(0.0), vec3<f32>(0.0)); }
+fn swtor_primary_dir_light_index(n_dir: u32) -> u32 { return 0u; }
+fn swtor_apply_character_fog(c: vec3<f32>, wp: vec3<f32>, l: SwtorLightingUniform) -> vec4<f32> { return vec4<f32>(c, 0.0); }
+fn swtor_output_bloom_alpha(flags: u32, a: f32, sb: f32, em: f32, l: SwtorLightingUniform, bp: vec2<f32>, s: f32) -> f32 { return a; }
+fn swtor_spec_bloom(el: vec3<f32>, g: vec3<f32>, st: f32, s: f32, bp: vec2<f32>) -> f32 { return 0.0; }
+fn swtor_player_dissolve_should_discard(fc: vec2<f32>, df: f32) -> bool { return false; }
+fn swtor_fur_sheen(N: vec3<f32>, V: vec3<f32>, ndotl: f32, d: vec3<f32>) -> vec3<f32> { return vec3<f32>(0.0); }
+fn swtor_sample_ssao(fc: vec2<f32>) -> f32 { return 1.0; }
+fn swtor_char_ao(s: f32) -> f32 { return s; }
+fn swtor_char_ao_brightness(u: f32, ao: f32, shadow: f32) -> f32 { return 1.0; }
+fn swtor_sample_envmap_reflection(N: vec3<f32>, V: vec3<f32>, g: vec4<f32>, m: f32, rp: vec4<f32>) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+fn swtor_blend_envmap(er: vec3<f32>, el: vec3<f32>, s: f32) -> vec3<f32> { return vec3<f32>(0.0); }
+"#,
+        ),
+    ];
+    for (idx, (name, src)) in stubs.iter().enumerate() {
+        cache.set_shader(
+            test_asset_id((idx + 50) as u128),
+            Shader::from_wgsl(*src, *name),
+        );
+    }
+}
+
+#[test]
+fn character_palette_shaders_validate() {
+    use bevy::render::settings::WgpuFeatures;
+    use bevy::shader::{ShaderCache, ShaderDefVal};
+
+    let shaders = [
+        (
+            "garment.wgsl",
+            test_asset_id(301),
+            include_str!("../../viewer/src/garment.wgsl"),
+            "viewer/garment.wgsl",
+        ),
+        (
+            "garment_scrolling.wgsl",
+            test_asset_id(302),
+            include_str!("../../viewer/src/garment_scrolling.wgsl"),
+            "viewer/garment_scrolling.wgsl",
+        ),
+        (
+            "hair.wgsl",
+            test_asset_id(303),
+            include_str!("../../viewer/src/hair.wgsl"),
+            "viewer/hair.wgsl",
+        ),
+        (
+            "skin.wgsl",
+            test_asset_id(304),
+            include_str!("../../viewer/src/skin.wgsl"),
+            "viewer/skin.wgsl",
+        ),
+    ];
+
+    for bindless in [false, true] {
+        let features = if bindless {
+            WgpuFeatures::TEXTURE_BINDING_ARRAY
+                | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+        } else {
+            WgpuFeatures::empty()
+        };
+        let mut cache = ShaderCache::new((), features, DownlevelFlags::empty(), load_stub);
+        register_pbr_stubs(&mut cache);
+        register_char_stubs(&mut cache);
+        cache.set_shader(
+            test_asset_id(300),
+            Shader::from_wgsl(
+                include_str!("../../viewer/src/swtor_tex.wgsl"),
+                "viewer/swtor_tex.wgsl",
+            ),
+        );
+        for &(_, id, src, path) in &shaders {
+            cache.set_shader(id, Shader::from_wgsl(src, path));
+        }
+
+        let mut defs = vec![
+            ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+            ShaderDefVal::Bool("VERTEX_UVS".into(), true),
+            ShaderDefVal::Bool("VERTEX_TANGENTS".into(), true),
+        ];
+        if bindless {
+            defs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+        }
+        for &(name, id, _, _) in &shaders {
+            cache
+                .get(0, id, &defs)
+                .unwrap_or_else(|e| panic!("validate {name} (bindless={bindless}): {e:?}"));
+        }
+    }
 }

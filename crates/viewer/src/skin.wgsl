@@ -6,7 +6,7 @@
 // `fleshBrightness` velvet sheen, stylized rim, hemisphere sky reflection, and
 // additive local lights.
 
-#import viewer::swtor_tex::{tex_sample}
+#import viewer::swtor_tex::{tex_level, tex_sample}
 #import bevy_pbr::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
@@ -381,7 +381,7 @@ fn fragment(
         has_mask = true;
     }
     if (skin_ext.palette_flags & 1u) != 0u && has_mask {
-        let h_tex = textureSampleBias(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        let h_tex = tex_level(palette_map_texture, palette_map_sampler, in.uv, 1.0);
         diffuse_srgb = skin_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
     }
     if (skin_ext.palette_flags & 2u) != 0u && has_mask {

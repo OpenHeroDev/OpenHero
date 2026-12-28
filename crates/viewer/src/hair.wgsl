@@ -314,7 +314,7 @@ fn fragment(
         palette_mask_b = mask_sample.b;
     }
     if (hair_ext.palette_flags & 1u) != 0u && has_mask {
-        let h_tex = textureSampleBias(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        let h_tex = tex_level(palette_map_texture, palette_map_sampler, in.uv, 1.0);
         diffuse_srgb = hair_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
     }
     if (hair_ext.palette_flags & 2u) != 0u && has_mask {

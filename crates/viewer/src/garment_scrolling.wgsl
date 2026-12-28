@@ -1,7 +1,7 @@
 // `GarmentScrolling` character clothing and armor shader with scrolling
 // `animatedTexture1` emissive overlay, `#usesFur`, and `*_fade` player dissolve.
 
-#import viewer::swtor_tex::{tex_sample}
+#import viewer::swtor_tex::{tex_level, tex_sample}
 #import bevy_pbr::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings as view_bindings,
@@ -236,7 +236,7 @@ fn gs_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -
     }
     let use_p1 = mask.r >= mask.g;
     let pal = select(gs_ext.palette2_hsbc, gs_ext.palette1_hsbc, use_p1);
-    var target = gs_hue_pixel(h_tex, pal);
+    var recoloured = gs_hue_pixel(h_tex, pal);
     if gs_ext.palette1_car_paint.a > 0.0 || gs_ext.palette2_car_paint.a > 0.0 {
         let t = mask.g / (sum + 0.0001);
         let env_z = mix(gs_ext.palette_env_adjust.x, gs_ext.palette_env_adjust.z, t);
@@ -244,9 +244,9 @@ fn gs_recolour_diffuse(base_rgb: vec3<f32>, h_tex: vec4<f32>, mask: vec4<f32>) -
         let m_raw = clamp(env_w * mask.b + env_z, 0.0, 1.0);
         let cp = mix(gs_ext.palette1_car_paint, gs_ext.palette2_car_paint, t);
         let cp_w = clamp((m_raw - 0.833) * 24.0, 0.0, 1.0) * cp.a;
-        target = mix(target, cp.rgb, cp_w);
+        recoloured = mix(recoloured, cp.rgb, cp_w);
     }
-    return mix(base_rgb, target, amount);
+    return mix(base_rgb, recoloured, amount);
 }
 
 fn gs_recolour_gloss(orig: vec4<f32>, mask: vec4<f32>) -> vec4<f32> {
@@ -339,7 +339,7 @@ fn fragment(
         has_mask = true;
     }
     if (gs_ext.palette_flags & 1u) != 0u && has_mask {
-        let h_tex = textureSampleBias(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        let h_tex = tex_level(palette_map_texture, palette_map_sampler, in.uv, 1.0);
         diffuse_srgb = gs_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
     }
     if (gs_ext.palette_flags & 2u) != 0u && has_mask {
