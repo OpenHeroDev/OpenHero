@@ -1154,9 +1154,12 @@ pub(crate) fn follow_conversations(
         // which the player can do nothing about them. Whole milliseconds are taken
         // from the running total, so that no frame's fraction is lost.
         let before = time.elapsed().saturating_sub(time.delta());
-        let dt_ms = area_play.as_ref().filter(|_| game.talk.is_none()).map_or(0, |_| {
-            (time.elapsed().as_millis() - before.as_millis()) as i64
-        });
+        let dt_ms = area_play
+            .as_ref()
+            .filter(|_| game.talk.is_none())
+            .map_or(0, |_| {
+                (time.elapsed().as_millis() - before.as_millis()) as i64
+            });
         if let Some(missions) = index.loaded() {
             follow_mission_log(
                 &mut game,

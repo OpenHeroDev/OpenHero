@@ -166,8 +166,6 @@ mod armory {
 }
 
 mod combat_input {
-    #[cfg(feature = "flash_hud")]
-    pub(crate) use crate::combat_flash::push_mail_hud_sync;
     pub(crate) use viewer_combat::combat_input::*;
 }
 

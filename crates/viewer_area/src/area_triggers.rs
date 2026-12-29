@@ -404,9 +404,11 @@ pub fn walk_into_triggers(
         state.last_player_level = game.player_level;
         state.last_phase_epoch = phase_epoch;
 
-        let class_id = class
-            .as_deref()
-            .and_then(|c| catalog.0.id_by_name(&install.0, &swtor_combat_data::conditions::class_record(c)));
+        let class_id = class.as_deref().and_then(|c| {
+            catalog
+                .0
+                .id_by_name(&install.0, &swtor_combat_data::conditions::class_record(c))
+        });
         state.last_class = class;
         state.knew_access = access.is_some();
         let entrant = phase_walls::Entrant {

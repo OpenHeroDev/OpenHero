@@ -3788,12 +3788,9 @@ pub fn build_player_phase_context(
         .map(|ps| ps.0.active_world_events.iter().cloned().collect())
         .unwrap_or_default();
     let mut cond_ctx = PlayerContext {
-        class_id: player_class
-            .as_deref()
-            .zip(install.zip(catalog))
-            .and_then(|(class, (install, catalog))| {
-                catalog.id_by_name(install, &class_record(class))
-            }),
+        class_id: player_class.as_deref().zip(install.zip(catalog)).and_then(
+            |(class, (install, catalog))| catalog.id_by_name(install, &class_record(class)),
+        ),
         faction: crate::elevators::player_is_republic().map(faction_id),
         level: game.player_level.max(1),
         // The combat level is 0 until the kit is first set.
