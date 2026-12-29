@@ -715,7 +715,7 @@ fn main() {
             elevators::open,
             elevators::choose,
             elevators::run,
-            combat_input::consume_hydra_commands,
+            viewer_combat::script_requests::consume_hydra_commands,
             area_stream::consume_hydra_movement_and_visibility,
         )
             .chain(),
