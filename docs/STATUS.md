@@ -29,12 +29,13 @@ Automated tests cover these changes, and several of the tests read the real game
 
 ### Action camera and cover
 
-These changes are on a branch and are not in `main` yet. The automated tests pass, but nobody has tried the changes in the game. [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) has the details.
+The automated tests pass, but the changes have had little testing in the game. [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) has the details.
 
 - **Action camera.** The action style now follows the action camera of Guild Wars 2. The enemy at the crosshair is the target, and SWTOR's own rules decide whether an attack hits. The style is off by default ([#143](https://github.com/OpenHeroDev/OpenHero/issues/143)).
 - **Blocking and aiming.** The right mouse button and Q block for melee characters and aim for ranged characters. The middle mouse button locks the target.
 - **Extra rules.** Dodge rolls, blocking, light and heavy attacks, bash, break free, off balance, combat sprint, free aim, an aiming bonus and headshots each have their own switch. Blocking, dodge rolls and free aim are on by default.
 - **Block costs.** A blocked hit costs the class's own resource. Focus and Rage users can borrow up to 3 points.
+- **Dodge rolls.** A roll costs nothing and has a cooldown of 2 seconds. Pressing W, A, S or D twice also rolls. There is no endurance bar any more.
 - **Attacks without a target.** With free aim, attacks go where the crosshair points, also at the sky and the ground. Leaps and pulls need a target.
 - **Crosshair.** The crosshair uses SWTOR's own art and shows only in combat.
 - **Cover spots.** Snipers and Gunslingers roll to the cover spots that SWTOR's areas mark, in every combat style. They use SWTOR's own cover poses, dive rolls, slide sound and dust.
