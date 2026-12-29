@@ -22,7 +22,7 @@ use swtor_story::hydra::{self, Action, Script};
 use swtor_world::elevators::{self, Marker, Package};
 
 use crate::Game;
-use crate::hydra_runner;
+use crate::hydra_runner::{self, EvalContext};
 
 /// How far a floor's panel may stand from the panel used for that floor
 /// to be the one the player is on, in metres.
@@ -494,20 +494,28 @@ pub fn player_is_republic() -> Option<bool> {
     Some(openhero_state::class_info(&class).republic)
 }
 
-/// The first group of `script`'s event `event` whose conditions hold for
-/// the player.
-fn group_for(script: &Script, event: &str, log: &sim::quests::Log) -> Option<hydra::Group> {
-    let republic = player_is_republic();
-    script
-        .event_named(event)?
-        .first_group(|c| hydra_runner::test_for_player(script, c, log, republic))
-        .cloned()
+/// Who a panel's script runs for: the player, on the panel itself.
+fn panel_actors(panel: &Panel) -> hydra_runner::ActorContext {
+    hydra_runner::ActorContext {
+        self_actor: Some(panel.record.clone()),
+        object_self: Some(panel.record.clone()),
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        self_pos: Some(panel.at),
+        ..Default::default()
+    }
+}
+
+/// The group of `script`'s event `event` that runs for the player, picked as
+/// the script runner picks it.
+fn group_for(script: &Script, event: &str, ctx: &EvalContext) -> Option<hydra::Group> {
+    hydra_runner::select_group_with_ctx(script, script.event_named(event)?, ctx).cloned()
 }
 
 /// The floors (from 1) the panel's "On Use" turns off with
 /// "Disable Wnkavator".
-fn disabled_floors(script: &Script, log: &sim::quests::Log) -> HashSet<usize> {
-    group_for(script, "On Use", log)
+fn disabled_floors(script: &Script, ctx: &EvalContext) -> HashSet<usize> {
+    group_for(script, "On Use", ctx)
         .map(|g| floors_disabled_by(&g).into_iter().collect())
         .unwrap_or_default()
 }
@@ -553,7 +561,7 @@ fn floor_reachable_with(
 fn rows_for(
     panel: &Panel,
     here: &str,
-    log: &sim::quests::Log,
+    ctx: &EvalContext,
     missions: Option<&swtor_story::quests::Missions>,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
@@ -568,7 +576,7 @@ fn rows_for(
         .filter(|(_, d)| *d < SAME_PANEL_M)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(0, |(n, _)| n);
-    let mut disabled = disabled_floors(&panel.script, log);
+    let mut disabled = disabled_floors(&panel.script, ctx);
     disabled.extend(turned_off(&panel.script, &panel.record));
     let rows = panel
         .floors
@@ -576,7 +584,7 @@ fn rows_for(
         .enumerate()
         .map(|(i, floor)| {
             let number = i + 1;
-            let group = group_for(&panel.script, &elevators::floor_event(number), log);
+            let group = group_for(&panel.script, &elevators::floor_event(number), ctx);
             // A floor leads somewhere when its event's group can run, and
             // its marker or its area is there to arrive at.
             let reachable = group.as_ref().is_some_and(|g| {
@@ -595,7 +603,7 @@ fn rows_for(
                     let missions = missions?;
                     g.sets().into_iter().find_map(|(quest, variable)| {
                         missions
-                            .waits_on_hook(log, &quest, &variable)
+                            .waits_on_hook(&ctx.log, &quest, &variable)
                             .then(|| missions.find(&quest).and_then(|m| m.title.clone()))
                             .flatten()
                     })
@@ -651,11 +659,11 @@ pub fn try_open(
         .lock()
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
-    let log = game.world.quests.clone();
+    let ctx = EvalContext::in_play(game, &area.id, panel_actors(&panel));
     let (rows, current) = rows_for(
         &panel,
         &area.id,
-        &log,
+        &ctx,
         index.loaded(),
         &install.0,
         &catalog.0,
@@ -697,7 +705,7 @@ pub fn try_open(
         Some(n) => {
             game.log
                 .push(format!("{}: going to {}", panel.title, rows[n - 1].name));
-            start_floor(commands, &panel, n, &log, &area.id);
+            start_floor(commands, &panel, n, &ctx, &area.id);
         }
         None => game.log.push(format!("{} goes nowhere now", panel.title)),
     }
@@ -755,14 +763,14 @@ pub fn choose(
             .ok()
             .and_then(|all| all.iter().find(|p| p.id == window.panel).cloned())
     {
-        let log = game.world.quests.clone();
+        let ctx = EvalContext::in_play(&game, &here, panel_actors(&panel));
         info!("elevators: {} to floor {n}", panel.title);
         game.log.push(format!(
             "{}: going to {}",
             panel.title,
             panel.floors[n - 1].name
         ));
-        start_floor(&mut commands, &panel, n, &log, &here);
+        start_floor(&mut commands, &panel, n, &ctx, &here);
         commands.remove_resource::<ElevatorWindow>();
         return;
     }
@@ -772,26 +780,20 @@ pub fn choose(
 }
 
 /// Starts floor `n`'s event of `panel`'s script.
-fn start_floor(
-    _commands: &mut Commands,
-    panel: &Panel,
-    n: usize,
-    log: &sim::quests::Log,
-    here: &str,
-) {
-    let Some(group) = group_for(&panel.script, &elevators::floor_event(n), log) else {
+fn start_floor(_commands: &mut Commands, panel: &Panel, n: usize, ctx: &EvalContext, here: &str) {
+    let Some(group) = group_for(&panel.script, &elevators::floor_event(n), ctx) else {
         info!("elevators: {} floor {n}: no group holds", panel.record);
         return;
     };
-    let ctx = hydra_runner::ActorContext {
-        self_actor: Some(panel.record.clone()),
-        object_self: Some(panel.record.clone()),
-        instigator: Some("player".to_string()),
-        phase_owner: Some("player".to_string()),
-        self_pos: Some(panel.at),
-        ..Default::default()
-    };
-    hydra_runner::enqueue_actions_with_ctx(&panel.title, group.actions, here, true, None, ctx);
+    hydra_runner::enqueue_script_actions(
+        &panel.title,
+        Some(&panel.script.name),
+        group.actions,
+        here,
+        true,
+        None,
+        panel_actors(panel),
+    );
 }
 
 /// Runs the floor's sequence via the shared Hydra runner.
@@ -867,6 +869,91 @@ mod tests {
         );
         install_panels(&mut [], 0, vec![], &[]);
         assert!(turned_off(&script, "plc.test.panel").is_empty());
+    }
+
+    fn panel(script: Script) -> Panel {
+        Panel {
+            id: 1,
+            record: "plc.test.panel".into(),
+            at: [0.0; 3],
+            script: Arc::new(script),
+            title: "Lift".into(),
+            floors: vec![],
+        }
+    }
+
+    #[test]
+    fn a_floors_items_and_level_decide_like_any_script() {
+        let floor = |op: &str, value: &str, floor: &str| hydra::Group {
+            conditions: vec![hydra::Condition {
+                op: op.into(),
+                value: value.into(),
+                ..Default::default()
+            }],
+            actions: vec![Action {
+                name: "Disable Wnkavator".into(),
+                arg: floor.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let script = Script {
+            name: "hyd.test.inst_lift".into(),
+            events: vec![hydra::Event {
+                name: "On Use".into(),
+                groups: vec![
+                    floor("Has Item", "itm.key", "1"),
+                    floor("Is Level", "50", "2"),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut ctx = EvalContext {
+            level: 50,
+            ..Default::default()
+        };
+        assert_eq!(disabled_floors(&script, &ctx), HashSet::from([2usize]));
+        ctx.inventory_items.push("itm.key".into());
+        assert_eq!(disabled_floors(&script, &ctx), HashSet::from([1usize]));
+        ctx = EvalContext::default();
+        assert!(disabled_floors(&script, &ctx).is_empty());
+    }
+
+    #[test]
+    fn a_floors_actions_carry_their_scripts_name() {
+        let _guard = hydra_runner::test_guard();
+        let _ = hydra_runner::take_queued();
+        let script = Script {
+            name: "hyd.test.inst_lift".into(),
+            events: vec![hydra::Event {
+                name: elevators::floor_event(2),
+                groups: vec![hydra::Group {
+                    actions: vec![Action {
+                        name: "Take Quest Item".into(),
+                        arg: "key".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let world = World::new();
+        let mut commands = Commands::new(&mut queue, &world);
+        start_floor(
+            &mut commands,
+            &panel(script),
+            2,
+            &EvalContext::default(),
+            "1",
+        );
+        assert_eq!(
+            hydra_runner::take_queued(),
+            [("hyd.test.inst_lift".to_string(), "key".to_string())]
+        );
     }
 
     #[test]
