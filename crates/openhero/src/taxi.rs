@@ -359,7 +359,11 @@ fn write_locked(
             .filter(|line| line.split_whitespace().next() != Some(LOCK_KEY))
             .map(|line| format!("{line}\n"))
             .collect::<String>(),
-        Err(_) => format!("schema_version = {}\n", swtor_world::save::SCHEMA_VERSION),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            format!("schema_version = {}\n", swtor_world::save::SCHEMA_VERSION)
+        }
+        // Writing now would lose the bind points and terminals in the file.
+        Err(e) => return Err(e),
     };
     let mut records: Vec<&String> = locked.iter().collect();
     records.sort();
