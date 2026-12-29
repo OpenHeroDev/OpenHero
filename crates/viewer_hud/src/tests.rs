@@ -30,6 +30,19 @@ fn the_hud_scales_with_the_window() {
 }
 
 #[test]
+fn the_display_scale_leaves_the_windows_their_room() {
+    // A Steam Deck reports 25/12 or 27/12 for its small screen.
+    assert_eq!(display_scale(25.0 / 12.0, 1280.0, 800.0), 1.0);
+    assert_eq!(display_scale(2.25, 1280.0, 800.0), 1.0);
+    // Screens with the room keep the scale the player chose.
+    assert_eq!(display_scale(1.5, 1920.0, 1080.0), 1.5);
+    assert_eq!(display_scale(2.0, 3840.0, 2160.0), 2.0);
+    assert_eq!(display_scale(1.0, 1920.0, 1080.0), 1.0);
+    // A small window is never scaled down below its real pixels.
+    assert_eq!(display_scale(1.0, 800.0, 600.0), 1.0);
+}
+
+#[test]
 fn a_profile_offset_scales_to_the_layout() {
     // 1920 by 1080 in the profile is 1280 by 720 on the HUD's own grid.
     assert!((profile_scale() - 2.0 / 3.0).abs() < 1e-6);

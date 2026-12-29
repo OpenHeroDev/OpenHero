@@ -113,10 +113,33 @@ pub fn distance(a: [i32; 3], b: [i32; 3]) -> f32 {
     (d as f32).sqrt() / 100.0
 }
 
+/// The display scale to use in place of the system's `base`, for a window of
+/// `width` by `height` real pixels. The windows are laid out for at least
+/// `LAYOUT_SCREEN`, so the scale never leaves them less room than that. A
+/// Steam Deck's small screen reports about 2, which left 614 by 384.
+pub fn display_scale(base: f32, width: f32, height: f32) -> f32 {
+    let room = (width / LAYOUT_SCREEN.0).min(height / LAYOUT_SCREEN.1);
+    base.min(room.max(1.0))
+}
+
 /// Keep the HUD's proportions on any window shape. The layout is drawn for
 /// 1280×720; `UiScale` scales its pixels without touching its anchors.
-pub fn fit_ui(window: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
-    let Ok(window) = window.single() else { return };
+pub fn fit_ui(mut window: Query<&mut Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+    let Ok(mut window) = window.single_mut() else {
+        return;
+    };
+    let base = window.resolution.base_scale_factor();
+    let shown = display_scale(
+        base,
+        window.physical_width() as f32,
+        window.physical_height() as f32,
+    );
+    // Written only when it changes: a write marks the window as changed.
+    let want = (shown < base - 0.001).then_some(shown);
+    if window.resolution.scale_factor_override() != want {
+        info!("display scale: the system's is {base:.2}, using {shown:.2}");
+        window.resolution.set_scale_factor_override(want);
+    }
     let target = hud_scale(window.width(), window.height());
     if (scale.0 - target).abs() > 0.001 {
         scale.0 = target;
