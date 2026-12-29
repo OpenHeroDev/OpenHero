@@ -351,7 +351,7 @@ The ability wheel is an option for every combat style. It is off by default and 
 It is on the Combat page of the Addons tab in Preferences.
 
 - Holding the key opens a ring in the middle of the screen. The mouse or the right stick points at an entry. Letting go uses the lit entry, and letting go in the middle uses nothing.
-- The ring holds the hotbar's abilities first, in the bar's order. An empty place on the bar leaves no gap. The character's other active abilities follow, then the kinds of item in the bag, and then the toggles that are not on the bar. The groups have a small gap between them. Passive abilities are left out.
+- The ring holds the hotbar's abilities first, in the bar's order. An empty place on the bar leaves no gap. The kinds of item in the bag follow, then the toggles that are not on the bar, and then the character's other active abilities. The groups have a small gap between them. Passive abilities are left out.
 - The items and toggles are the same ones that the Tactical style's cards hold. A toggle that is on shows ON.
 - The first two quickbars are hidden while the option is on and the wheel has a key on the device in use. The keys of the bar still work. The bars come back while the Abilities window or the Interface Editor is open.
 - The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.

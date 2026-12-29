@@ -140,9 +140,9 @@ default and has not been tested in the game yet.
 Hold T to open the wheel, or LB and RB together with a gamepad in the Action
 style. Point at an entry with the mouse or the right stick, and let go to use it.
 Letting go in the middle uses nothing. The wheel holds the abilities on your
-bar first, in the bar's order. Your other abilities follow, then the medpacs,
-stims and adrenals in your bag, and then your toggles, such as stances. A toggle
-that is on shows ON. While the wheel is on, the first two quickbars are hidden,
+bar first, in the bar's order. The medpacs, stims and adrenals in your
+bag follow, then your toggles, such as Stealth, and then your other abilities. A
+toggle that is on shows ON. While the wheel is on, the first two quickbars are hidden,
 but their keys still work. They come back while the Abilities window or the
 Interface Editor is open. The mouse wheel turns a long ring, and it also picks
 between several items of one kind. Grenades are not on the wheel. The game runs

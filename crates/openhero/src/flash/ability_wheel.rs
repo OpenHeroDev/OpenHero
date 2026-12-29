@@ -188,13 +188,15 @@ fn worth(g: &crate::Game, inventory: &PlayerInventory, id: u32) -> (i64, u32, u3
 }
 
 impl List {
-    /// The hotbar's abilities in the bar's order, the other abilities the
-    /// character can use, the kinds of item in the bag, and the toggles that
-    /// are not on the hotbar. The items and toggles are the ones on the
-    /// tactical style's cards. An empty place on the hotbar leaves no gap.
+    /// The hotbar's abilities in the bar's order, the kinds of item in the
+    /// bag, the toggles that are not on the hotbar, and the other abilities
+    /// the character can use. The items and toggles are the ones on the
+    /// tactical style's cards. An empty place on the hotbar leaves no gap. The
+    /// other abilities come last, because a long ring shows only its start.
     fn new(g: &crate::Game, inventory: Option<&PlayerInventory>) -> Self {
         let mut abilities: Vec<AbilityId> = Vec::new();
         let mut toggles: Vec<AbilityId> = Vec::new();
+        let mut others: Vec<AbilityId> = Vec::new();
         for id in [dual_bars(g), g.bar.clone()].concat() {
             // A toggle can look like a passive, but the player does use it.
             let used = |d| is_toggle(d) || !is_passive(d);
@@ -211,11 +213,10 @@ impl List {
                 if !toggles.contains(&id) {
                     toggles.push(id);
                 }
-            } else if !is_passive(def) {
-                abilities.push(id);
+            } else if !is_passive(def) && !others.contains(&id) {
+                others.push(id);
             }
         }
-        let others = abilities.len() - on_bar;
 
         let mut entries: Vec<Entry> = abilities.into_iter().map(Entry::Ability).collect();
         let mut kinds = 0;
@@ -235,12 +236,9 @@ impl List {
                 kinds += 1;
             }
         }
-        let switches = toggles.len();
-        entries.extend(toggles.into_iter().map(Entry::Ability));
-        List {
-            groups: vec![on_bar, others, kinds, switches],
-            entries,
-        }
+        let groups = vec![on_bar, kinds, toggles.len(), others.len()];
+        entries.extend(toggles.into_iter().chain(others).map(Entry::Ability));
+        List { groups, entries }
     }
 
     /// How many items each entry holds.
@@ -802,6 +800,17 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
     }
 }
 
+/// The abilities the wheel holds, and how many of them are from the bar.
+#[cfg(test)]
+pub(super) fn held(g: &crate::Game) -> (Vec<AbilityId>, usize) {
+    let list = List::new(g, None);
+    let ids = list.entries.iter().filter_map(|e| match e {
+        Entry::Ability(id) => Some(*id),
+        Entry::Items(..) => None,
+    });
+    (ids.collect(), list.groups[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -898,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_the_bar_then_other_abilities_then_items() {
+    fn the_list_is_the_bar_then_items_then_other_abilities() {
         let list = List::new(&game(), Some(&supplies()));
         assert_eq!(abilities(&list), [PUSH, HIT, SHIELD]);
         assert_eq!(
@@ -908,10 +917,10 @@ mod tests {
                 (ConsumableKind::Adrenal, vec![(1, 1)]),
             ]
         );
-        assert_eq!(list.groups, [2, 1, 2, 0]);
-        assert_eq!(list.rims(), [0, 0, 0, 2, 1]);
+        assert_eq!(list.groups, [2, 2, 0, 1]);
+        assert_eq!(list.rims(), [0, 0, 2, 1, 0]);
         // With no bag there are only abilities.
-        assert_eq!(List::new(&game(), None).groups, [2, 1, 0, 0]);
+        assert_eq!(List::new(&game(), None).groups, [2, 0, 0, 1]);
     }
 
     #[test]
@@ -926,15 +935,15 @@ mod tests {
         g.world.abilities.push(stance);
         g.known.insert(0, STANCE);
         let list = List::new(&g, Some(&supplies()));
-        assert_eq!(list.groups, [2, 1, 2, 1]);
-        assert_eq!(list.entries.last(), Some(&Entry::Ability(STANCE)));
-        assert_eq!(abilities(&list), [PUSH, HIT, SHIELD, STANCE]);
+        assert_eq!(list.groups, [2, 2, 1, 1]);
+        assert_eq!(list.entries[4], Entry::Ability(STANCE));
+        assert_eq!(abilities(&list), [PUSH, HIT, STANCE, SHIELD]);
         assert!(!is_toggle_on(&g, STANCE));
 
         g.bar = vec![PUSH, PASSIVE, STANCE, HIT];
         let list = List::new(&g, None);
         assert_eq!(abilities(&list), [PUSH, STANCE, HIT, SHIELD]);
-        assert_eq!(list.groups, [3, 1, 0, 0]);
+        assert_eq!(list.groups, [3, 0, 0, 1]);
     }
 
     #[test]
@@ -956,26 +965,26 @@ mod tests {
         // The large one is gone, and so is one stack of the small one.
         let left = bag(&[(4, "itm.potion.medpac.small", "Small Medpac", 40, 5)]);
         list.recount(&usable_items(&left));
-        assert_eq!(list.rims(), [0, 0, 0, 2, 1]);
+        assert_eq!(list.rims(), [0, 0, 2, 1, 0]);
         assert_eq!(kinds(&list)[0].1, [(3, 0), (4, 5)]);
-        assert_eq!(list.press((3, Some(1))), Some(Press::Item(4)));
+        assert_eq!(list.press((2, Some(1))), Some(Press::Item(4)));
         let g = game();
-        let Entry::Items(kind, items) = &list.entries[3] else {
+        let Entry::Items(kind, items) = &list.entries[2] else {
             panic!("medpacs");
         };
         assert_eq!(item_state(&g, *kind, items[0].count).why, Some("None left"));
         assert!(!item_state(&g, *kind, items[1].count).dim());
-        assert!(!state_of(&g, &list.entries[3], None).unwrap().dim());
-        assert!(state_of(&g, &list.entries[4], None).unwrap().dim());
+        assert!(!state_of(&g, &list.entries[2], None).unwrap().dim());
+        assert!(state_of(&g, &list.entries[3], None).unwrap().dim());
     }
 
     #[test]
     fn a_choice_is_read_from_the_list() {
         let list = List::new(&game(), Some(&supplies()));
         assert_eq!(list.press((0, None)), Some(Press::Ability(PUSH)));
-        assert_eq!(list.press((3, Some(1))), Some(Press::Item(2)));
-        assert_eq!(list.press((4, Some(0))), Some(Press::Item(1)));
-        assert_eq!(list.press((3, Some(9))), None);
+        assert_eq!(list.press((2, Some(1))), Some(Press::Item(2)));
+        assert_eq!(list.press((3, Some(0))), Some(Press::Item(1)));
+        assert_eq!(list.press((2, Some(9))), None);
         assert_eq!(list.press((9, None)), None);
     }
 
@@ -1112,7 +1121,7 @@ mod tests {
         app.update();
         assert!(root(&mut app).is_some());
         with_game(&mut app, |g| {
-            assert_eq!(g.ability_wheel.groups, [2, 1, 2, 0]);
+            assert_eq!(g.ability_wheel.groups, [2, 2, 0, 1]);
             g.ability_wheel.point(0.0, -0.12);
             assert_eq!(g.ability_wheel.lit, Some(0));
             // The bar changes while the wheel is open.
@@ -1196,7 +1205,7 @@ mod tests {
         app.update();
         let at = with_game(&mut app, |g| {
             let ring = g.ability_wheel.ring();
-            ring.entries.iter().find(|p| p.index == 3).unwrap().centre
+            ring.entries.iter().find(|p| p.index == 2).unwrap().centre
         });
         with_game(&mut app, |g| g.ability_wheel.point(at[0], at[1]));
         app.update();

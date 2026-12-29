@@ -1140,6 +1140,35 @@ mod tests {
                 );
                 let l = lists(&g, |_| false, &[]);
                 assert!(!l[0].is_empty(), "attacks");
+                // The ability wheel starts with the bar, in its order, and
+                // misses nothing from the cards but passives.
+                let (wheel, on_bar) = super::super::ability_wheel::held(&g);
+                let first: Vec<_> = g.bar.iter().filter(|a| wheel.contains(a)).collect();
+                assert_eq!(wheel[..on_bar].iter().collect::<Vec<_>>(), first);
+                for press in &l[TOGGLES] {
+                    let Press::Ability(a) = press else { continue };
+                    assert!(wheel.contains(a), "toggle {a:?}");
+                }
+                let left_out: Vec<_> = l
+                    .concat()
+                    .into_iter()
+                    .filter_map(|p| match p {
+                        Press::Ability(a) if !wheel.contains(&a) => {
+                            Some(crate::armory::effect_text(a).name.to_string())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let me = g.world.unit(PLAYER).unwrap();
+                eprintln!(
+                    "{} wheel: {} entries, {on_bar} from the bar, left out: {}; blocks {}, a hit costs {} of {}",
+                    discipline.key,
+                    wheel.len(),
+                    left_out.join(", "),
+                    !me.ranged_style,
+                    sim::action::block_cost(&me.resource),
+                    me.resource.max,
+                );
                 for (n, card) in ["attacks", "powers", "healing", "items", "toggles"]
                     .iter()
                     .enumerate()

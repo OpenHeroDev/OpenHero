@@ -3,7 +3,6 @@
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
 use play::CoverOrder;
-use play::rotation::View as _;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
