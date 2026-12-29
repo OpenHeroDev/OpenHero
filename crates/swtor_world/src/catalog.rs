@@ -409,6 +409,9 @@ impl PrototypeCatalog {
                         | "cdx"
                         // Conditions that scripts ask for by name.
                         | "cnd"
+                        // Phases, which the walls at story entrances are
+                        // built from.
+                        | "phs"
                         // Map note templates, taxi terminals, and patrol paths
                         // (`crate::taxi`, `crate::patrols`).
                         | "mpn"

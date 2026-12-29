@@ -28,8 +28,6 @@ use phase_walls::{PhaseRecords, PhaseWall, WallEffects};
 /// How near the player must come to the place of a volume the area lacks
 /// (an estimate: a hallway volume's reach).
 const STAND_IN_REACH_M: f32 = 10.0;
-/// `phsConditionalHydraScript` on `phs.*` GOM records.
-const PHS_CONDITIONAL_HYDRA_SCRIPT: u64 = 0x4000_000a_4e63_e81d;
 /// One NPC: its record, which several NPCs can share, and a number that tells
 /// those apart.
 type NpcKey = (String, u64);
@@ -307,17 +305,7 @@ pub fn walk_into_triggers(
         {
             &none
         } else {
-            PHASE_RECORDS.get_or_init(|| {
-                catalog
-                    .0
-                    .fields_starting_with(&install.0, "phs.")
-                    .into_iter()
-                    .filter_map(|(name, f)| {
-                        let name = name.to_ascii_lowercase().strip_prefix("phs.")?.to_string();
-                        Some((name, fmt_swtor::gom::known::PhaseRecord::from_fields(&f)))
-                    })
-                    .collect()
-            })
+            PHASE_RECORDS.get_or_init(|| read_phase_records(&install.0, &catalog.0))
         };
         let mut walls = phase_walls::build(
             &parsed.0.area_id,
@@ -969,9 +957,25 @@ fn play_scene(
     }
 }
 
-/// Discovers area phase scripts (`phsConditionalHydraScript` on matching `phs.*`
-/// records and `hyd.<area_or_phase_prefix>.*` phase controllers / `On Spinup`
-/// scripts) once per loaded area.
+/// Every phase of the install by its name without `phs.`.
+fn read_phase_records(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> PhaseRecords {
+    catalog
+        .fields_starting_with(install, "phs.")
+        .into_iter()
+        .filter_map(|(name, f)| {
+            let name = name.to_ascii_lowercase().strip_prefix("phs.")?.to_string();
+            Some((name, fmt_swtor::gom::known::PhaseRecord::from_fields(&f)))
+        })
+        .collect()
+}
+
+/// Finds the scripts that run while the area is loaded, once for each area:
+/// phase controllers and scripts with an `On Spinup` event. A phase's own
+/// script is not among them, because it runs when the player enters the phase
+/// (`phase_walls`).
 fn discover_area_phase_scripts(
     game: &Game,
     missions: &swtor_story::quests::Missions,
@@ -1043,39 +1047,6 @@ fn discover_area_phase_scripts(
 
     let mut scripts: Vec<Script> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-
-    for (_, phs_name, fields) in catalog.records_starting_with(install, "phs.") {
-        let exit_match = area_u64.is_some_and(|id| {
-            matches!(
-                swtor_world::catalog::field(&fields, fmt_swtor::gom::known::PHS_EXIT_AREA_ID),
-                Some(Value::Ref(r)) if *r == id
-            ) || matches!(
-                swtor_world::catalog::field(
-                    &fields,
-                    fmt_swtor::gom::known::PHS_IMPLICITLY_PHASED_AREA_ID
-                ),
-                Some(Value::Ref(r)) if *r == id
-            )
-        });
-        let prefix_match = phs_name.strip_prefix("phs.").is_some_and(|rest| {
-            prefixes
-                .iter()
-                .any(|p| rest.starts_with(p) && rest.as_bytes().get(p.len()) == Some(&b'.'))
-        });
-        if !(exit_match || prefix_match) {
-            continue;
-        }
-        if let Some(Value::Ref(script_id)) =
-            swtor_world::catalog::field(&fields, PHS_CONDITIONAL_HYDRA_SCRIPT)
-            && *script_id != 0
-            && let Ok((name, sf)) = catalog.fields_and_name_by_id(install, *script_id)
-        {
-            let script = hydra::read(&name, &sf.fields);
-            if seen.insert(script.name.clone()) {
-                scripts.push(script);
-            }
-        }
-    }
 
     for prefix in &prefixes {
         for (name, fields) in catalog.fields_starting_with(install, &format!("hyd.{prefix}.")) {
@@ -1395,6 +1366,75 @@ mod tests {
         assert!(script_has_trigger_actions(&broadcast_only));
         assert!(script_has_trigger_actions(&spinup_only));
         assert!(!script_has_trigger_actions(&empty));
+    }
+
+    /// Builds the phase walls of three starting planets from the installed
+    /// game, and asks Tremel's chamber who may enter.
+    #[test]
+    fn the_installed_story_entrances_have_walls() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let records = read_phase_records(&install, &catalog);
+        assert!(records.len() > 1_000, "{} phases", records.len());
+        let mut tremel = None;
+        for (area_id, phase) in [
+            ("4611686022825732973", "kor_academy_tremel_chamber"),
+            ("4611686019802841877", "hut_bounty_hunter_vexx_safehouse"),
+            ("4611686019869492753", "tyt_knight_the_forge"),
+        ] {
+            let area = swtor_world::areas::ParsedArea::read(&install, area_id).unwrap();
+            let notes = swtor_world::map_notes::load(&install, &catalog, area_id);
+            let walls = phase_walls::build(
+                area_id,
+                &notes,
+                &hydra::phase_triggers(&area),
+                &records,
+                &|id| crate::area_exits::area_exists(&install, id),
+            );
+            let names: Vec<&str> = walls.iter().map(|w| w.name.as_str()).collect();
+            println!("{area_id}: {} walls: {names:?}", walls.len());
+            assert!(
+                names.iter().any(|n| n.to_ascii_lowercase().contains(phase)),
+                "{phase} in {names:?}"
+            );
+            if tremel.is_none() {
+                tremel = walls
+                    .into_iter()
+                    .find(|w| w.name.to_ascii_lowercase().contains(phase));
+            }
+        }
+
+        let mut wall = tremel.unwrap();
+        let access = PhaseAccess::load(&install, &catalog);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        let quest = missions
+            .find("qst.location.korriban.class.sith_warrior.arm_yourself")
+            .unwrap()
+            .id;
+        for (class, step, enters) in [
+            ("sith_warrior", 5, false),
+            ("sith_warrior", 6, true),
+            ("jedi_knight", 6, false),
+        ] {
+            let mut log = sim::quests::Log::default();
+            log.take(quest);
+            log.set_step(quest, step);
+            let entrant = phase_walls::Entrant {
+                level: 5,
+                class: catalog.id_by_name(
+                    &install,
+                    &swtor_combat_data::conditions::class_record(class),
+                ),
+                log: &log,
+                access: Some(&access),
+            };
+            phase_walls::judge(&mut wall, &entrant);
+            assert_eq!(wall.open(), enters, "{class} on step {step}");
+        }
     }
 
     /// The Inquisitor's walk into Harkun's chamber, from Of Mind and
