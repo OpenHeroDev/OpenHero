@@ -20,6 +20,7 @@
 
 use bevy::prelude::*;
 use std::sync::{Arc, Mutex, mpsc};
+use swtor_world::mission_watch::{MissionWatch, Note};
 use swtor_world::story::{self, ClassStart, Event, Story};
 
 use crate::{Game, QuestIndex};
@@ -1137,38 +1138,34 @@ pub(crate) fn follow_conversations(
     mut hooked: Local<Vec<u64>>,
     mut pending_end: Local<PendingConversationEnd>,
     mut last_talk_profile: Local<Option<(String, bool, Vec<(i64, String)>)>>,
-    mut prev_active_quests: Local<std::collections::HashMap<u64, i64>>,
+    mut watch: Local<MissionWatch>,
+    time: Res<Time>,
 ) {
     let install = shared_install.as_deref().map(|s| s.0.clone());
     let catalog = shared_catalog.as_deref().map(|c| c.0.clone());
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     crate::combat_input::set_current_area_id(area_id);
-    // Detect abandoned or failed missions (removed from `At(step)` without completing)
-    // and fire their Hydra failure/abandon hooks. One a reset or a test
-    // command took out was neither.
+    // Whatever changed the log since the last frame starts and ends bonus
+    // missions, runs step timers and calls for scripts. A mission a reset or a
+    // test command took out was neither failed nor given up.
     if index.loaded().is_some() {
-        for q in std::mem::take(&mut index.started_over) {
-            prev_active_quests.remove(&q);
+        let started_over = std::mem::take(&mut index.started_over);
+        // Timers wait while no area is loaded. Whole milliseconds are taken
+        // from the running total, so that no frame's fraction is lost.
+        let before = time.elapsed().saturating_sub(time.delta());
+        let dt_ms = area_play.as_ref().map_or(0, |_| {
+            (time.elapsed().as_millis() - before.as_millis()) as i64
+        });
+        if let Some(missions) = index.loaded() {
+            follow_mission_log(
+                &mut game,
+                missions,
+                &mut watch,
+                &started_over,
+                dt_ms,
+                area_id,
+            );
         }
-    }
-    if let Some(missions) = index.loaded() {
-        let mut current_active = std::collections::HashMap::new();
-        for (q, p) in game.world.quests.iter() {
-            if let sim::quests::Progress::At(step) = p {
-                current_active.insert(q, step);
-            }
-        }
-        for (&q, &prev_step) in prev_active_quests.iter() {
-            if !current_active.contains_key(&q)
-                && !matches!(
-                    game.world.quests.progress(q),
-                    Some(sim::quests::Progress::Done)
-                )
-            {
-                fire_quest_failed_or_abandoned(missions, q, Some(prev_step), area_id);
-            }
-        }
-        *prev_active_quests = current_active;
     }
     // The nodes a conversation passed through in the frame it closed (a
     // fight's silent last nodes) still do what they do, first.
@@ -1432,38 +1429,95 @@ pub(crate) fn follow_conversations(
     }
 }
 
-/// Fires Hydra failure/abandon hooks when a mission is failed or abandoned.
-pub(crate) fn fire_quest_failed_or_abandoned(
+/// Acts on what the mission watcher finds in the quest log: queues the scripts
+/// for failing, giving up and finishing a mission, reports what a timer did,
+/// and tells the player about bonus missions, time limits and failures.
+fn follow_mission_log(
+    game: &mut Game,
     missions: &swtor_world::quests::Missions,
-    quest: u64,
-    step: Option<i64>,
+    watch: &mut MissionWatch,
+    started_over: &[u64],
+    dt_ms: i64,
     area_id: &str,
 ) {
-    let Some(m) = missions.get(quest) else {
-        return;
+    let now = swtor_world::mail::now_secs() as i64;
+    let found = watch.update(missions, &mut game.world.quests, started_over, now, dt_ms);
+    let queue = |quest: u64, script: &str, event: &str| {
+        let ctx = crate::hydra_runner::ActorContext {
+            self_actor: missions.get(quest).map(|m| m.name.clone()),
+            instigator: Some("player".to_string()),
+            phase_owner: Some("player".to_string()),
+            ..Default::default()
+        };
+        crate::hydra_runner::enqueue_event(script, event, area_id, false, ctx);
     };
-    let ctx = crate::hydra_runner::ActorContext {
-        self_actor: Some(m.name.clone()),
-        instigator: Some("player".to_string()),
-        phase_owner: Some("player".to_string()),
-        ..Default::default()
-    };
-    if let Some(s) = step.and_then(|id| m.step(id)) {
-        if let Some((script, _)) = &s.hydra_on_start {
-            crate::hydra_runner::enqueue_event(script, "On Failure", area_id, false, ctx.clone());
-        }
-        for t in &s.tasks {
-            if let Some((script, _)) = &t.hydra_on_start {
-                crate::hydra_runner::enqueue_event(
-                    script,
-                    "On Failure",
-                    area_id,
-                    false,
-                    ctx.clone(),
-                );
+    for (quest, script, event) in &found.scripts {
+        queue(*quest, script, event);
+    }
+    if !found.changes.is_empty() {
+        crate::combat_input::report_mission_changes_in_area(game, missions, found.changes, area_id);
+    }
+    for note in found.notes {
+        let begun = match note {
+            Note::Started { quest, step } => Some((quest, step)),
+            Note::Failed { quest, again } => again.map(|step| (quest, step)),
+            _ => None,
+        };
+        if let Some((quest, step)) = begun {
+            let granted = Event::Granted { quest, step };
+            for (script, event) in collect_quest_lifecycle_hooks(missions, &granted, None) {
+                queue(quest, &script, &event);
             }
         }
+        if let Some((line, sound)) = note_line(missions, note) {
+            if let Some(sound) = sound {
+                crate::ui_sound::request(sound);
+            }
+            info!("story: {line}");
+            game.log.push(line);
+        }
     }
+    if found.save {
+        save_quests(game);
+    }
+}
+
+/// What the player reads and hears of a mission watcher's note. `None` for a
+/// hidden mission, which never shows in the mission log or the tracker.
+fn note_line(
+    missions: &swtor_world::quests::Missions,
+    note: Note,
+) -> Option<(String, Option<&'static str>)> {
+    let (Note::Started { quest, .. }
+    | Note::Ended { quest }
+    | Note::Failed { quest, .. }
+    | Note::TimeLimit { quest, .. }) = note;
+    let title = missions.get(quest).filter(|m| !m.hidden)?.label();
+    Some(match note {
+        Note::Started { step, .. } => (
+            format!(
+                "New bonus mission: {title}: {}",
+                task_line(missions, quest, step)
+            ),
+            Some("play_gui_interface_questgranted"),
+        ),
+        Note::Ended { .. } => (format!("The bonus mission {title} is over."), None),
+        Note::Failed { again, .. } => (
+            if again.is_some() {
+                format!("You failed the mission {title}. It starts over.")
+            } else {
+                format!("You failed the mission {title}.")
+            },
+            Some("play_gui_interface_questabandoned"),
+        ),
+        Note::TimeLimit { seconds, .. } => {
+            let unit = if seconds == 1 { "second" } else { "seconds" };
+            (
+                format!("You have {seconds} {unit} for this part of the mission {title}."),
+                None,
+            )
+        }
+    })
 }
 
 /// Fires the `achRelatedHydraScript` attached to an `ach.*` achievement record
@@ -1982,6 +2036,41 @@ mod tests {
     use super::*;
     use fmt_swtor::cnv::{HydraHook, Keyframe, Node, Timeline, TimelineAction};
     use swtor_world::quests::{Mission, MissionStep, MissionTask, Missions};
+
+    #[test]
+    fn mission_notes_are_told_unless_the_mission_is_hidden() {
+        let missions = Missions::from_list(vec![
+            Mission {
+                id: 7,
+                title: Some("Dead Pulse".into()),
+                ..Default::default()
+            },
+            Mission {
+                id: 8,
+                name: "qst.hidden".into(),
+                hidden: true,
+                ..Default::default()
+            },
+        ]);
+        let line = |note| note_line(&missions, note).map(|(line, _)| line);
+        assert_eq!(
+            line(Note::TimeLimit {
+                quest: 7,
+                seconds: 35
+            })
+            .as_deref(),
+            Some("You have 35 seconds for this part of the mission Dead Pulse.")
+        );
+        assert_eq!(
+            line(Note::Failed {
+                quest: 7,
+                again: None
+            })
+            .as_deref(),
+            Some("You failed the mission Dead Pulse.")
+        );
+        assert_eq!(line(Note::Ended { quest: 8 }), None);
+    }
 
     #[test]
     fn conversation_node_hydra_dispatches_separate_immediate_and_deferred_hooks() {

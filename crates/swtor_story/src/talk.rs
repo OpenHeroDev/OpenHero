@@ -36,9 +36,10 @@ pub fn quests_named(c: &Conversation) -> Vec<u64> {
     out
 }
 
-/// Whether `quest` is known to be repeatable.
-fn is_repeatable(quest: u64, quests: &HashMap<u64, Quest>) -> bool {
-    quests.get(&quest).is_some_and(|q| q.repeatable)
+/// Whether the finished mission `quest` can be taken again now. A daily or
+/// weekly mission can't until it has reset.
+fn is_repeatable(quest: u64, quests: &HashMap<u64, Quest>, log: &sim::quests::Log) -> bool {
+    quests.get(&quest).is_some_and(|q| q.repeatable) && !log.is_held_back(quest)
 }
 
 /// Where the conversation starts for a player of `class` with this quest
@@ -71,7 +72,7 @@ pub fn start(
             // for [verify: the two together].
             sim::quests::Progress::Done => {
                 let mut states = vec![fmt_swtor::qst::FINAL_STATE];
-                if is_repeatable(q, quests) {
+                if is_repeatable(q, quests, log) {
                     states.push(fmt_swtor::qst::UNSTARTED_STATE);
                 }
                 Some(states)
@@ -113,7 +114,7 @@ pub fn offers(
     let holds = |q: &fmt_swtor::cnv::QuestCondition| {
         let states = match log.progress(q.quest) {
             None => None,
-            Some(sim::quests::Progress::Done) if is_repeatable(q.quest, quests) => {
+            Some(sim::quests::Progress::Done) if is_repeatable(q.quest, quests, log) => {
                 Some(vec![fmt_swtor::qst::UNSTARTED_STATE])
             }
             Some(sim::quests::Progress::Done) => Some(vec![]),
@@ -144,7 +145,7 @@ pub fn offers(
             let open = match log.progress(*q) {
                 None => true,
                 Some(sim::quests::Progress::At(_)) => false,
-                Some(sim::quests::Progress::Done) => is_repeatable(*q, quests),
+                Some(sim::quests::Progress::Done) => is_repeatable(*q, quests, log),
             };
             if open && !node.ends.contains(q) && !out.contains(q) {
                 out.push(*q);
@@ -197,7 +198,8 @@ pub fn quest_term(
         QUEST_TERM_COMPLETED => i64::from(log.has_finished(quest)),
         _ => {
             let again = progress == Some(sim::quests::Progress::Done)
-                && record.is_some_and(|q| q.repeatable);
+                && record.is_some_and(|q| q.repeatable)
+                && !log.is_held_back(quest);
             if progress.is_some() && !again {
                 0
             } else {

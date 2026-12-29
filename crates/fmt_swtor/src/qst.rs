@@ -91,10 +91,6 @@ pub const DIFFICULTY: u64 = 0x4000_0000_b0e9_baf2;
 pub const CLASS_QUEST: u64 = 0x4000_0004_fea7_d8f4;
 pub const BONUS_QUEST: u64 = 0x4000_0001_d217_0560;
 pub const REPEATABLE: u64 = 0x4000_0000_2c98_4a81;
-/// Whether the quest can be failed, and how long it has (`qstFailTime`,
-/// whose unit is not known).
-pub const CAN_FAIL: u64 = 0x4000_0000_2b8c_1d8c;
-pub const FAIL_TIME: u64 = 0x4000_0000_2b8c_1d8e;
 pub const ABANDONABLE: u64 = 0x4000_0018_9575_bff1;
 /// The quest's row of the credits table (`qstRewardsCredits`): a key of
 /// `qstrewardscreditsData`, whose row gives the credits by level.
@@ -347,8 +343,6 @@ pub struct Quest {
     pub class_quest: bool,
     pub bonus: bool,
     pub repeatable: bool,
-    pub can_fail: bool,
-    pub fail_time: Option<i64>,
     pub abandonable: bool,
     pub credits: Option<i64>,
     pub category: Option<u64>,
@@ -720,8 +714,6 @@ pub fn read(fields: &Fields) -> Option<Quest> {
         class_quest: flag(get(&fields.fields, CLASS_QUEST)),
         bonus: flag(get(&fields.fields, BONUS_QUEST)),
         repeatable: flag(get(&fields.fields, REPEATABLE)),
-        can_fail: flag(get(&fields.fields, CAN_FAIL)),
-        fail_time: int(get(&fields.fields, FAIL_TIME)),
         abandonable: flag(get(&fields.fields, ABANDONABLE)),
         credits: int(get(&fields.fields, CREDITS)),
         category: string_id(get(&fields.fields, CATEGORY)),

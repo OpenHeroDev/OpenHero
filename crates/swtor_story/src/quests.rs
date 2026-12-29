@@ -11,6 +11,8 @@ use fmt_swtor::stb;
 use sim::quests::{Log, Progress};
 use std::collections::HashMap;
 
+use crate::quest_extras::{Hook, QuestExtras, StepExtras, TIMER_OBJECT};
+use crate::quest_resets::Intervals;
 use swtor_world::catalog::PrototypeCatalog;
 
 /// One task of a step, with its line already resolved.
@@ -970,6 +972,18 @@ pub struct Missions {
     phase_state_objects: HashMap<(u64, i64), Vec<(u64, String)>>,
     /// Reverse lookup from phased record id to its indexed name.
     phase_names_by_id: HashMap<u64, String>,
+    /// How each mission fails, repeats and starts others, by mission id.
+    extras: HashMap<u64, QuestExtras>,
+    /// The scripts the missions name, by record id.
+    script_names: HashMap<u64, String>,
+    /// The repeat intervals of daily and weekly missions.
+    intervals: Intervals,
+    /// The mission steps a record's death fails, by its name and id.
+    fails_by_name: HashMap<String, Vec<(usize, i64)>>,
+    fails_by_id: HashMap<u64, Vec<(usize, i64)>>,
+    /// Drop rolls made so far, and what this run's rolls start from.
+    loot_rolls: std::sync::atomic::AtomicU64,
+    loot_seed: u64,
     /// Records whose fields did not decode, or held no branch list.
     pub unreadable: usize,
     /// Quests whose title the string table did not hold.
@@ -1026,6 +1040,125 @@ impl Missions {
         out.index_objectives_by_id();
         out.link_related_variables();
         out
+    }
+
+    /// What the mission's record says beyond its tasks.
+    pub fn extras(&self, quest: u64) -> Option<&QuestExtras> {
+        self.extras.get(&quest)
+    }
+
+    /// The same for one step, by its number in the quest log.
+    pub fn step_extras(&self, quest: u64, step: i64) -> Option<&StepExtras> {
+        self.extras.get(&quest)?.steps.get(&step)
+    }
+
+    /// Sets a mission's extras, for missions given by [`Missions::from_list`].
+    pub fn set_extras(&mut self, quest: u64, extras: QuestExtras) {
+        self.extras.insert(quest, extras);
+        self.index_failures(&HashMap::new());
+    }
+
+    /// Names a script record, for missions given by [`Missions::from_list`].
+    pub fn set_script_name(&mut self, id: u64, name: &str) {
+        self.script_names.insert(id, name.to_string());
+    }
+
+    /// Sets the repeat intervals, for missions given by
+    /// [`Missions::from_list`].
+    pub fn set_intervals(&mut self, intervals: Intervals) {
+        self.intervals = intervals;
+    }
+
+    /// A hook as the script queue takes it: the script's name and the event.
+    pub fn script_event(&self, hook: &Hook) -> Option<(String, String)> {
+        let script = self.script_names.get(&hook.script)?;
+        Some((script.clone(), hook.event.clone()))
+    }
+
+    /// Indexes the records whose death fails a mission step.
+    fn index_failures(&mut self, names: &HashMap<u64, String>) {
+        self.fails_by_id.clear();
+        self.fails_by_name.clear();
+        for (index, m) in self.missions.iter().enumerate() {
+            let Some(extras) = self.extras.get(&m.id) else {
+                continue;
+            };
+            for (step, s) in &extras.steps {
+                for id in s.fail_objects.iter().filter(|id| **id != TIMER_OBJECT) {
+                    self.fails_by_id
+                        .entry(*id)
+                        .or_default()
+                        .push((index, *step));
+                    if let Some(name) = names.get(id) {
+                        self.fails_by_name
+                            .entry(name.clone())
+                            .or_default()
+                            .push((index, *step));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fails every held mission whose current step is among `steps`.
+    fn fail_steps(&self, log: &mut Log, steps: &[(usize, i64)]) {
+        for (mission, step) in steps {
+            let quest = self.missions[*mission].id;
+            if log.step(quest) == Some(*step) {
+                self.fail(log, quest);
+            }
+        }
+    }
+
+    /// The mission steps `record`'s death fails, a spawner's variant counting
+    /// as the record as for [`Self::kills`].
+    fn failed_by(&self, record: &str) -> &[(usize, i64)] {
+        let mut name = record;
+        loop {
+            if let Some(found) = self.fails_by_name.get(name) {
+                return found;
+            }
+            match strip_variant(name) {
+                Some(shorter) => name = shorter,
+                None => return &[],
+            }
+        }
+    }
+
+    /// Fails a held mission, which takes it out of the log. A class story
+    /// mission goes back to its start instead, because nobody gives it again
+    /// and the story would end there. The mission watcher
+    /// ([`crate::mission_watch`]) runs its failure scripts.
+    pub fn fail(&self, log: &mut Log, quest: u64) -> bool {
+        if !log.fail(quest) {
+            return false;
+        }
+        if let Some(m) = self.get(quest)
+            && m.class_quest
+            && !m.hidden
+        {
+            log.take(quest);
+            log.set_step(quest, m.granted_step());
+        }
+        true
+    }
+
+    /// Whether a mission's daily or weekly limit leaves room for another time
+    /// through. True for a mission without one, and while the log has not been
+    /// told the time.
+    pub fn is_reset(&self, log: &Log, quest: u64) -> bool {
+        let Some(now) = log.clock() else {
+            return true;
+        };
+        let Some(extras) = self.extras.get(&quest) else {
+            return true;
+        };
+        if !self.get(quest).is_some_and(|m| m.repeatable) {
+            return true;
+        }
+        let interval = extras.repeat_interval.and_then(|i| self.intervals.get(i));
+        let amount = usize::try_from(extras.repeat_amount).unwrap_or(1);
+        interval.is_none_or(|i| i.allows(log, quest, amount, now))
     }
 
     /// Indexes what each task asks to kill and use by record id, from the
@@ -1281,15 +1414,26 @@ impl Missions {
     /// player: one of each item a held mission's current step still needs
     /// from it. As SWTOR, a mission item drops only for a player on that
     /// task, and not once they hold the task's count.
+    ///
+    /// A task's drop rarity decides whether a body holds its item, so each
+    /// call rolls again. An object (`plc.`) always holds it, because it stays
+    /// empty until the area is loaded again and a miss would stop the mission.
     pub fn loot_for(&self, log: &Log, record: &str) -> Vec<Drop> {
-        self.loot_from(log, self.drops(record))
+        self.loot_from(log, self.drops(record), record.starts_with("plc."))
     }
 
     pub fn loot_for_id(&self, log: &Log, id: u64) -> Vec<Drop> {
-        self.loot_from(log, self.drops_by_id(id))
+        self.loot_from(log, self.drops_by_id(id), false)
     }
 
-    fn loot_from(&self, log: &Log, objectives: &[Objective]) -> Vec<Drop> {
+    fn rolls_under(&self, chance: u8) -> bool {
+        let n = self
+            .loot_rolls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        percent_roll(self.loot_seed.wrapping_add(n)) <= chance
+    }
+
+    fn loot_from(&self, log: &Log, objectives: &[Objective], always: bool) -> Vec<Drop> {
         let mut out: Vec<Drop> = vec![];
         for o in objectives {
             let m = &self.missions[o.mission];
@@ -1303,6 +1447,12 @@ impl Missions {
                 continue;
             };
             if m.item_count(log, item) >= task.count {
+                continue;
+            }
+            let chance = self
+                .step_extras(m.id, o.step)
+                .and_then(|s| s.tasks.get(&o.key)?.drop_chance);
+            if !always && chance.is_some_and(|c| !self.rolls_under(c)) {
                 continue;
             }
             let drop = Drop {
@@ -1460,9 +1610,40 @@ impl Missions {
             }
         }
         current
+            .or_else(|| self.client_spawner(missions, id, log))
             .or(hidden.then_some(false))
             .or_else(|| self.phase_defaults.get(&id).copied())
             .or_else(|| self.phased_in.contains(&id).then_some(false))
+    }
+
+    /// What the client-only spawner lists of the held missions say of a
+    /// record: those of each current step and of its tasks still open. Hidden
+    /// wins between two.
+    fn client_spawner(&self, missions: &[usize], id: u64, log: &Log) -> Option<bool> {
+        let mut state = None;
+        for &i in missions {
+            let m = &self.missions[i];
+            let Some(step) = log.step(m.id) else {
+                continue;
+            };
+            let Some(extras) = self.step_extras(m.id, step) else {
+                continue;
+            };
+            let open = m
+                .tasks_at(step)
+                .iter()
+                .filter(|t| log.task_count(m.id, t.key) < t.count)
+                .filter_map(|t| extras.tasks.get(&t.key).map(|t| &t.effects));
+            for (record, shown) in std::iter::once(&extras.effects)
+                .chain(open)
+                .flat_map(|e| &e.client_spawners)
+            {
+                if *record == id {
+                    state = Some(state.unwrap_or(true) && *shown);
+                }
+            }
+        }
+        state
     }
 
     /// Sets phased records' own states when no current step names them
@@ -1576,12 +1757,15 @@ impl Missions {
     }
 
     /// Whether the character could be given `quest` now: they don't hold it,
-    /// and have not finished it unless it is repeatable.
+    /// and have not finished it unless it is repeatable. A daily or weekly
+    /// mission also has to have reset ([`Self::is_reset`]).
     pub fn can_take(&self, log: &Log, quest: u64) -> bool {
         match log.progress(quest) {
-            None => true,
+            None => self.is_reset(log, quest),
             Some(Progress::At(_)) => false,
-            Some(Progress::Done) => self.get(quest).is_some_and(|m| m.repeatable),
+            Some(Progress::Done) => {
+                self.get(quest).is_some_and(|m| m.repeatable) && self.is_reset(log, quest)
+            }
         }
     }
 
@@ -1635,7 +1819,7 @@ impl Missions {
                 continue;
             }
             if log.tasks_of(quest).all(|(_, count)| count <= 0) {
-                log.abandon(quest);
+                log.remove(quest);
                 changed.push((quest, None));
                 continue;
             }
@@ -1770,10 +1954,12 @@ impl Missions {
 
     /// A mission's death ticks `record` counts towards.
     pub fn record_kill(&self, log: &mut Log, record: &str) -> Vec<Change> {
+        self.fail_steps(log, self.failed_by(record));
         self.tick(log, self.kills(record))
     }
 
     pub fn record_kill_by_id(&self, log: &mut Log, id: u64) -> Vec<Change> {
+        self.fail_steps(log, self.fails_by_id.get(&id).map_or(&[], Vec::as_slice));
         self.tick(log, self.kills_by_id(id))
     }
 
@@ -2291,6 +2477,31 @@ impl Missions {
         self.tick(log, &objectives)
     }
 
+    /// The step timer of a held mission has run out: its open tasks that wait
+    /// for that are done ([`crate::quest_extras::TIMER_RAN_OUT`]).
+    pub fn record_timer(&self, log: &mut Log, quest: u64) -> Vec<Change> {
+        let (Some(mission), Some(step)) = (self.index_of(quest), log.step(quest)) else {
+            return vec![];
+        };
+        let waits = |t: &&MissionTask| {
+            t.state == Some(crate::quest_extras::TIMER_RAN_OUT)
+                || t.kills.contains(&TIMER_OBJECT)
+                || t.talks.contains(&TIMER_OBJECT)
+        };
+        let objectives: Vec<Objective> = self.missions[mission]
+            .tasks_at(step)
+            .iter()
+            .filter(waits)
+            .map(|t| Objective {
+                mission,
+                step,
+                key: t.key,
+                count: t.count,
+            })
+            .collect();
+        self.tick(log, &objectives)
+    }
+
     /// The holocom calls waiting for the player: every held mission whose
     /// step has a task done by answering a call (`qst::TASK_HOLOCALL`, "Click
     /// On Your Holocom Button") that isn't done yet, with the NPC calling.
@@ -2427,11 +2638,32 @@ impl Missions {
                 .flat_map(|t| t.done_sets.clone())
                 .collect(),
         );
+        let extras = self.step_extras(m.id, step);
+        if let Some(extras) = extras {
+            let given = m
+                .tasks_at(step)
+                .iter()
+                .filter(|t| log.task_count(m.id, t.key) >= t.count)
+                .filter_map(|t| extras.tasks.get(&t.key))
+                .flat_map(|t| t.effects.given.clone())
+                .collect();
+            set_done_variables(log, given);
+        }
         if !self.step_done(log, m, step) {
             return vec![];
         }
         if let Some(s) = m.step(step) {
             set_done_variables(log, s.done_sets.clone());
+        }
+        if let Some(extras) = extras {
+            set_done_variables(log, extras.effects.given.clone());
+            let tasks = extras.tasks.values().map(|t| &t.effects);
+            for &v in tasks
+                .chain(std::iter::once(&extras.effects))
+                .flat_map(|e| &e.taken)
+            {
+                log.set_variable(crate::talk::quest_of_variable(v), v, 0);
+            }
         }
         let intent = choice.flatten().or_else(|| m.choice_intent(log));
         match m.next_step_for_log(step, log, intent, choice.is_some()) {
@@ -2463,6 +2695,7 @@ impl Missions {
                 changes
             }
             None => {
+                self.note_ending(log, m.id, step);
                 log.finish(m.id);
                 // Its mission items leave with it.
                 for i in &m.items {
@@ -2474,6 +2707,22 @@ impl Missions {
                 changes.extend(self.record_finished(log, m.id));
                 changes
             }
+        }
+    }
+
+    /// Keeps that a mission ends at `step` on one of its alternate branches,
+    /// which later conversations ask its ending variable about.
+    pub fn note_ending(&self, log: &mut Log, quest: u64, step: i64) {
+        let Some(m) = self.get(quest) else {
+            return;
+        };
+        let alternate = m.step(step).is_some_and(|s| {
+            m.branches
+                .iter()
+                .any(|b| b.number == s.branch && b.alternate_ending)
+        });
+        if alternate && let Some(v) = self.extras(quest).and_then(|e| e.ending_variable) {
+            log.set_variable(quest, v, 1);
         }
     }
 
@@ -2629,8 +2878,10 @@ impl Missions {
     /// access mission they have finished and may repeat, that is taken
     /// again, so arriving starts a new run
     /// ([`Self::grant_entered_area_quests`]). Nothing changes while the
-    /// flashpoint's mission or a way into it is still held. Answers the
-    /// access mission taken and its step.
+    /// flashpoint's mission or a way into it is still held. When the access
+    /// mission waits for its weekly reset, the flashpoint's own mission is
+    /// taken alone, so the run still has one. Answers the mission taken and
+    /// its step.
     pub fn retake_access(&self, log: &mut Log, area_id: u64) -> Option<(u64, i64)> {
         let mut finished = None;
         for (quest, progress) in log.iter() {
@@ -2646,12 +2897,18 @@ impl Missions {
             if progress != Progress::Done || log.step(inner.id).is_some() {
                 return None;
             }
-            if access.repeatable && finished.is_none() {
-                finished = Some(quest);
+            if access.repeatable
+                && (finished.is_none()
+                    || finished.is_some_and(|(q, _)| !self.can_take(log, q))
+                        && self.can_take(log, quest))
+            {
+                finished = Some((quest, inner.id));
             }
         }
-        let quest = finished?;
-        self.grant(log, quest).map(|step| (quest, step))
+        let (access, inner) = finished?;
+        [access, inner]
+            .into_iter()
+            .find_map(|q| self.grant(log, q).map(|step| (q, step)))
     }
 
     /// Whether every task of `step` has its count. A task's state value is
@@ -2681,6 +2938,9 @@ impl Missions {
             for (step_num, entries) in extract_phase_state_objects(&fields) {
                 out.phase_state_objects.insert((id, step_num), entries);
             }
+            let extras = QuestExtras::read(&fields);
+            hydra_ids.extend(extras.scripts());
+            out.extras.insert(id, extras);
             for (_, step) in quest.steps() {
                 for hook in [
                     &step.hydra_on_start,
@@ -2721,6 +2981,13 @@ impl Missions {
             let mission = out.mission(id, name, quest, &strings, &hydra_names);
             out.missions.push(mission);
         }
+        out.script_names = hydra_names;
+        if let Ok(fields) = catalog.fields_by_name(install, crate::quest_resets::REPEAT_INTERVALS) {
+            out.intervals = Intervals::read(&fields);
+        }
+        out.loot_seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
         out.missions.sort_by(|a, b| a.name.cmp(&b.name));
         for (i, m) in out.missions.iter().enumerate() {
             out.by_name.insert(m.name.clone(), i);
@@ -2917,6 +3184,32 @@ impl Missions {
                 }
             }
         }
+        let fail_objects = catalog.names_by_ids(
+            install,
+            self.extras
+                .values()
+                .flat_map(|e| e.steps.values())
+                .flat_map(|s| s.fail_objects.iter().copied())
+                .filter(|id| *id != TIMER_OBJECT),
+        );
+        self.index_failures(&fail_objects);
+        // The client-only spawners each mission names.
+        let client: HashMap<u64, Vec<(u64, bool)>> = self
+            .extras
+            .iter()
+            .map(|(quest, e)| {
+                let states = e
+                    .steps
+                    .values()
+                    .flat_map(|s| {
+                        std::iter::once(&s.effects).chain(s.tasks.values().map(|t| &t.effects))
+                    })
+                    .flat_map(|e| e.client_spawners.iter().copied())
+                    .collect::<Vec<_>>();
+                (*quest, states)
+            })
+            .filter(|(_, states)| !states.is_empty())
+            .collect();
         let phased = catalog.names_by_ids(
             install,
             self.missions
@@ -2927,7 +3220,8 @@ impl Missions {
                     self.phase_state_objects
                         .values()
                         .flat_map(|entries| entries.iter().map(|(id, _)| *id)),
-                ),
+                )
+                .chain(client.values().flatten().map(|(id, _)| *id)),
         );
         for (id, name) in &phased {
             self.phase_names_by_id
@@ -2935,6 +3229,7 @@ impl Missions {
                 .or_insert_with(|| name.clone());
         }
         for (index, mission) in self.missions.iter().enumerate() {
+            let client = client.get(&mission.id).map_or(&[][..], Vec::as_slice);
             let mut ids: Vec<u64> = mission
                 .steps
                 .iter()
@@ -2946,6 +3241,7 @@ impl Missions {
                         .filter_map(|s| self.phase_state_objects.get(&(mission.id, s.number)))
                         .flat_map(|entries| entries.iter().map(|(id, _)| *id)),
                 )
+                .chain(client.iter().map(|(id, _)| *id))
                 .collect();
             ids.sort_unstable();
             ids.dedup();
@@ -2954,6 +3250,7 @@ impl Missions {
                     .steps
                     .iter()
                     .any(|s| s.phases.iter().any(|&(p, shown)| p == id && shown))
+                    || client.contains(&(id, true))
                 {
                     self.phased_in.insert(id);
                 }
@@ -2998,8 +3295,20 @@ fn set_done_variables(log: &mut Log, ids: Vec<u64>) {
 
 /// `spnAutoStart`: the spawner places its NPC or object by itself.
 const SPAWNER_AUTO_START: u64 = 0x4000_0000_293d_be27;
-/// `plcStateObject` override inside a `qstSpawners` entry.
+/// `plcStateObject` override inside a `qstSpawners` entry: the state the
+/// object takes when the step starts, and the one it has when the area loads
+/// during the step.
 const PLC_STATE_OBJECT: u64 = 0x4000_000d_bd7c_6f8d;
+const PLC_SPIN_UP_STATE: u64 = 0x4000_000d_632d_5101;
+const PLC_STEP_START_STATE: u64 = 0x4000_000d_632d_5102;
+
+/// A number from 1 to 100, spread evenly over the seeds.
+fn percent_roll(seed: u64) -> u8 {
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) % 100) as u8 + 1
+}
 
 fn extract_phase_state_objects(
     fields: &fmt_swtor::gom::fields::Fields,
@@ -3044,11 +3353,17 @@ fn extract_phase_state_objects(
                 let Value::Object(ef) = v else {
                     continue;
                 };
-                if let Some(Value::Str(state)) = get_field(ef, PLC_STATE_OBJECT) {
-                    let trimmed = state.trim();
-                    if !trimmed.is_empty() {
-                        state_objects.push((rec_id, trimmed.to_string()));
-                    }
+                let Some(Value::Object(states)) = get_field(ef, PLC_STATE_OBJECT) else {
+                    continue;
+                };
+                let state = [PLC_STEP_START_STATE, PLC_SPIN_UP_STATE]
+                    .into_iter()
+                    .find_map(|id| match get_field(states, id) {
+                        Some(Value::Str(s)) => Some(s.trim()).filter(|s| !s.is_empty()),
+                        _ => None,
+                    });
+                if let Some(state) = state {
+                    state_objects.push((rec_id, state.to_string()));
                 }
             }
             if !state_objects.is_empty() {
@@ -5229,6 +5544,92 @@ mod tests {
     }
 
     #[test]
+    fn a_rare_mission_item_drops_in_about_a_third_of_the_bodies() {
+        use crate::quest_extras::TaskExtras;
+        let key = task_key(1, 1, 1);
+        let mut missions = Missions::from_list(vec![Mission {
+            id: 5,
+            steps: vec![MissionStep {
+                branch: 1,
+                number: 1,
+                tasks: vec![MissionTask {
+                    key,
+                    count: 1,
+                    item: Some(50),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]);
+        let objective = [Objective {
+            mission: 0,
+            step: 1,
+            key,
+            count: 1,
+        }];
+        let mut log = Log::default();
+        log.take(5);
+        let drops = |missions: &Missions, always: bool| {
+            (0..1000)
+                .filter(|_| !missions.loot_from(&log, &objective, always).is_empty())
+                .count()
+        };
+        assert_eq!(drops(&missions, false), 1000, "no rarity means always");
+        let rare = TaskExtras {
+            drop_chance: Some(31),
+            ..Default::default()
+        };
+        let step = StepExtras {
+            tasks: HashMap::from([(key, rare)]),
+            ..Default::default()
+        };
+        missions.set_extras(
+            5,
+            QuestExtras {
+                steps: HashMap::from([(1, step)]),
+                ..Default::default()
+            },
+        );
+        assert!((250..370).contains(&drops(&missions, false)));
+        assert_eq!(drops(&missions, true), 1000, "a placed object always does");
+    }
+
+    #[test]
+    fn an_alternate_ending_sets_the_mission_s_ending_variable() {
+        const Q: u64 = 0xe000_4af7_7448_ebb0;
+        const ENDING: u64 = 0x4af7_7448_ebb0_0107;
+        let step = |branch: i64| MissionStep {
+            branch,
+            number: step_number(branch, 1),
+            ..Default::default()
+        };
+        let branch = |number: i64, alternate_ending: bool| MissionBranch {
+            number,
+            alternate_ending,
+            ..Default::default()
+        };
+        let mut missions = Missions::from_list(vec![Mission {
+            id: Q,
+            branches: vec![branch(1, false), branch(5, true)],
+            steps: vec![step(1), step(5)],
+            ..Default::default()
+        }]);
+        missions.set_extras(
+            Q,
+            QuestExtras {
+                ending_variable: Some(ENDING),
+                ..Default::default()
+            },
+        );
+        let mut log = Log::default();
+        missions.note_ending(&mut log, Q, 1);
+        assert_eq!(log.variable(Q, ENDING), None);
+        missions.note_ending(&mut log, Q, step_number(5, 1));
+        assert_eq!(log.variable(Q, ENDING), Some(1));
+    }
+
+    #[test]
     fn finishing_a_flashpoint_finishes_its_access_mission_every_run() {
         let missions = flashpoint();
         let weekly_key = task_key(1, 1, 1);
@@ -5689,7 +6090,11 @@ mod tests {
                                         Field {
                                             id: PLC_STATE_OBJECT,
                                             kind: 0,
-                                            value: Value::Str("Open".to_string()),
+                                            value: Value::Object(vec![Field {
+                                                id: PLC_SPIN_UP_STATE,
+                                                kind: 0,
+                                                value: Value::Str("Open".to_string()),
+                                            }]),
                                         },
                                     ]),
                                 )]),

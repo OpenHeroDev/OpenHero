@@ -20,6 +20,13 @@
 //! variable a conversation set (`var <quest> <variable> <value>`, in hex
 //! then decimal), the light and dark side points (`alignment <light>
 //! <dark>`) and each companion's influence (`influence <companion> <points>`).
+//!
+//! Once the log has been told the time ([`Log::set_clock`]) it also keeps when
+//! each quest was finished (`times <quest> <total> <behind or -> <seconds,...>`),
+//! which is what daily and weekly quests are held back by. A running quest
+//! timer (`timer <quest> <step> <milliseconds left>`) and the quest that
+//! started a bonus quest (`bonus <bonus> <parent>`) are kept as well. None of
+//! these lines appears in a log that has none, and older saves still load.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +35,68 @@ pub enum Progress {
     At(i64),
     Done,
 }
+
+/// How long a finish time is kept. The longest reset period in the game data is
+/// a week, so an older one can no longer hold a quest back.
+const KEEP_FINISH_SECS: i64 = 8 * 86_400;
+/// The most finish times kept for one quest. The data's largest limit is 99.
+const KEEP_FINISHES: usize = 128;
+
+/// When a quest was finished, and how often.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Finishes {
+    /// How many times it was finished in all.
+    total: u64,
+    /// The latest finish times, in seconds since 1970, in the order they came.
+    times: Vec<i64>,
+    /// The earliest time the clock has shown since it fell behind one of
+    /// [`Self::times`]. `None` while the clock is ahead of them all.
+    behind: Option<i64>,
+}
+
+/// A quest's running step timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timer {
+    /// The step it was last seen on.
+    pub step: i64,
+    /// What is left of it. It stays at 0 once it has run out, so the step
+    /// does not start it again.
+    pub left_ms: i64,
+}
+
+/// A quest that has just failed, as it stood at that moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub quest: u64,
+    pub step: i64,
+    pub tasks: BTreeMap<u32, i64>,
+}
+
+/// What the log knows only while the game runs. It is never saved, and two
+/// logs that hold the same quests are equal whatever theirs says.
+#[derive(Debug, Clone, Default)]
+struct Session {
+    /// The time now, in seconds since 1970, once something has set it.
+    clock: Option<i64>,
+    /// Whether the mission watcher has seen this log. A log just loaded or
+    /// just made has not been seen.
+    watched: bool,
+    failed: Vec<Failure>,
+    /// Quests taken out without being failed or given up.
+    removed: BTreeSet<u64>,
+    /// Quests finished since the watcher last looked.
+    finished: BTreeSet<u64>,
+    /// Finished quests that can't be taken again before their next reset.
+    held_back: BTreeSet<u64>,
+}
+
+impl PartialEq for Session {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Session {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Log {
@@ -45,6 +114,13 @@ pub struct Log {
     influence: BTreeMap<u64, i64>,
     /// Unlocked companions, their influence, role, active state, and gear.
     companions: crate::companions::CompanionRoster,
+    /// Quest -> when it was finished and how often.
+    finishes: BTreeMap<u64, Finishes>,
+    /// Quest -> its step timer.
+    timers: BTreeMap<u64, Timer>,
+    /// Bonus quest -> the quest that started it, until that quest ends.
+    bonus_parents: BTreeMap<u64, u64>,
+    session: Session,
 }
 
 /// The points each light or dark side tier starts at, tiers I to V
@@ -111,8 +187,13 @@ impl Log {
     }
 
     pub fn finish(&mut self, quest: u64) {
+        if self.progress(quest) != Some(Progress::Done) {
+            self.stamp_finish(quest);
+            self.session.finished.insert(quest);
+        }
         self.quests.insert(quest, Progress::Done);
         self.tasks.remove(&quest);
+        self.timers.remove(&quest);
         self.finished_before.remove(&quest);
     }
 
@@ -122,6 +203,185 @@ impl Log {
         // Its variables go with it: taken again (or reset), it starts
         // clean (the Consular's hologram statues read theirs).
         self.variables.remove(&quest);
+        self.timers.remove(&quest);
+    }
+
+    /// Takes a held quest out because it failed. The mission watcher runs its
+    /// failure scripts from what [`Log::take_failed`] answers.
+    pub fn fail(&mut self, quest: u64) -> bool {
+        let Some(step) = self.step(quest) else {
+            return false;
+        };
+        let tasks = self.tasks.get(&quest).cloned().unwrap_or_default();
+        self.session.failed.push(Failure { quest, step, tasks });
+        self.abandon(quest);
+        true
+    }
+
+    /// Takes a quest out without it having failed or been given up, so that
+    /// neither kind of script runs for it.
+    pub fn remove(&mut self, quest: u64) {
+        if self.step(quest).is_some() {
+            self.session.removed.insert(quest);
+        }
+        self.abandon(quest);
+    }
+
+    /// The quests that failed since the last call.
+    pub fn take_failed(&mut self) -> Vec<Failure> {
+        std::mem::take(&mut self.session.failed)
+    }
+
+    /// The quests [`Log::remove`] took out since the last call.
+    pub fn take_removed(&mut self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.session.removed)
+    }
+
+    /// The quests finished since the last call.
+    pub fn take_finished(&mut self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.session.finished)
+    }
+
+    /// Marks the log as seen by the mission watcher, and answers whether it
+    /// already was. A log that was just loaded answers `false` once.
+    pub fn mark_watched(&mut self) -> bool {
+        std::mem::replace(&mut self.session.watched, true)
+    }
+
+    /// Tells the log the time, in seconds since 1970. Every quest finished
+    /// from now on is stamped with it. Answers whether the log has to be saved
+    /// because the clock was found to have moved backwards, or to have caught
+    /// up again.
+    pub fn set_clock(&mut self, now: i64) -> bool {
+        self.session.clock = Some(now);
+        let mut changed = false;
+        for f in self.finishes.values_mut() {
+            let behind = f
+                .times
+                .iter()
+                .any(|t| *t > now)
+                .then(|| f.behind.map_or(now, |b| b.min(now)));
+            if behind != f.behind {
+                f.behind = behind;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The time last given to [`Log::set_clock`].
+    pub fn clock(&self) -> Option<i64> {
+        self.session.clock
+    }
+
+    fn stamp_finish(&mut self, quest: u64) {
+        let Some(now) = self.session.clock else {
+            return;
+        };
+        let before = self.has_finished(quest);
+        let f = self.finishes.entry(quest).or_insert_with(|| Finishes {
+            // Finished before finish times were kept.
+            total: u64::from(before),
+            ..Default::default()
+        });
+        f.total += 1;
+        f.times.retain(|t| *t >= now - KEEP_FINISH_SECS);
+        f.times.push(now);
+        if f.times.len() > KEEP_FINISHES {
+            f.times.remove(0);
+        }
+    }
+
+    /// How many times the quest was finished. A quest finished only before
+    /// finish times were kept counts once.
+    pub fn times_finished(&self, quest: u64) -> u64 {
+        self.finishes
+            .get(&quest)
+            .map_or(u64::from(self.has_finished(quest)), |f| f.total)
+    }
+
+    /// When the quest was last finished, if that is known.
+    pub fn last_finished(&self, quest: u64) -> Option<i64> {
+        self.finishes.get(&quest)?.times.last().copied()
+    }
+
+    /// Every quest whose finish times are known.
+    pub fn stamped(&self) -> impl Iterator<Item = u64> + '_ {
+        self.finishes.keys().copied()
+    }
+
+    /// How many finishes of `quest` count against the reset period that began
+    /// at `since` and is `length` seconds long.
+    ///
+    /// A finish time ahead of the clock means the clock was moved backwards.
+    /// It counts until one whole period has passed on the clock as it now
+    /// runs, so moving the clock back neither frees the quest early nor holds
+    /// it for longer than one period.
+    pub fn finishes_in(&self, quest: u64, now: i64, since: i64, length: i64) -> usize {
+        let Some(f) = self.finishes.get(&quest) else {
+            return 0;
+        };
+        let waited = now - f.behind.unwrap_or(now);
+        f.times
+            .iter()
+            .filter(|t| {
+                if **t > now {
+                    waited < length
+                } else {
+                    **t >= since
+                }
+            })
+            .count()
+    }
+
+    /// Sets which finished quests can't be taken again before their reset.
+    pub fn set_held_back(&mut self, quests: BTreeSet<u64>) {
+        self.session.held_back = quests;
+    }
+
+    /// Whether `quest` is finished and waits for its next reset, as far as the
+    /// mission watcher last worked out.
+    pub fn is_held_back(&self, quest: u64) -> bool {
+        self.session.held_back.contains(&quest) && self.progress(quest) == Some(Progress::Done)
+    }
+
+    pub fn timer(&self, quest: u64) -> Option<Timer> {
+        self.timers.get(&quest).copied()
+    }
+
+    /// Sets or, with `None`, clears a held quest's step timer.
+    pub fn set_timer(&mut self, quest: u64, timer: Option<Timer>) {
+        match timer {
+            Some(t) if self.step(quest).is_some() => {
+                self.timers.insert(quest, t);
+            }
+            _ => {
+                self.timers.remove(&quest);
+            }
+        }
+    }
+
+    /// The quest that started the bonus quest `bonus` and has not ended yet.
+    pub fn bonus_parent(&self, bonus: u64) -> Option<u64> {
+        self.bonus_parents.get(&bonus).copied()
+    }
+
+    pub fn set_bonus_parent(&mut self, bonus: u64, parent: u64) {
+        self.bonus_parents.insert(bonus, parent);
+    }
+
+    /// The bonus quests `parent` started, held or not.
+    pub fn bonuses_of(&self, parent: u64) -> Vec<u64> {
+        self.bonus_parents
+            .iter()
+            .filter(|(_, p)| **p == parent)
+            .map(|(b, _)| *b)
+            .collect()
+    }
+
+    /// Forgets which bonus quests `parent` started.
+    pub fn clear_bonuses_of(&mut self, parent: u64) {
+        self.bonus_parents.retain(|_, p| *p != parent);
     }
 
     /// Forget a quest altogether, as if it had never been taken: unlike
@@ -133,6 +393,9 @@ impl Log {
             || self.variables.contains_key(&quest);
         self.abandon(quest);
         self.finished_before.remove(&quest);
+        self.finishes.remove(&quest);
+        self.bonus_parents.remove(&quest);
+        self.clear_bonuses_of(quest);
         known
     }
 
@@ -275,6 +538,22 @@ impl Log {
         for (companion, points) in &self.influence {
             out += &format!("influence {companion:016x} {points}\n");
         }
+        for (quest, f) in &self.finishes {
+            let behind = f.behind.map_or("-".to_string(), |b| b.to_string());
+            let times: Vec<String> = f.times.iter().map(i64::to_string).collect();
+            let times = if times.is_empty() {
+                "-".to_string()
+            } else {
+                times.join(",")
+            };
+            out += &format!("times {quest:016x} {} {behind} {times}\n", f.total);
+        }
+        for (quest, t) in &self.timers {
+            out += &format!("timer {quest:016x} {} {}\n", t.step, t.left_ms);
+        }
+        for (bonus, parent) in &self.bonus_parents {
+            out += &format!("bonus {bonus:016x} {parent:016x}\n");
+        }
         out += &self.companions.to_text();
         out
     }
@@ -329,6 +608,33 @@ impl Log {
                     }
                     continue;
                 }
+                Some("times") => {
+                    match finishes_line(line) {
+                        Some((q, f)) => {
+                            log.finishes.insert(q, f);
+                        }
+                        None => bad.push(line.to_string()),
+                    }
+                    continue;
+                }
+                Some("timer") => {
+                    parts.next();
+                    match (hex(parts.next()), num(parts.next()), num(parts.next())) {
+                        (Some(q), Some(step), Some(left_ms)) => {
+                            log.timers.insert(q, Timer { step, left_ms });
+                        }
+                        _ => bad.push(line.to_string()),
+                    }
+                    continue;
+                }
+                Some("bonus") => {
+                    parts.next();
+                    match (hex(parts.next()), hex(parts.next())) {
+                        (Some(bonus), Some(parent)) => log.set_bonus_parent(bonus, parent),
+                        _ => bad.push(line.to_string()),
+                    }
+                    continue;
+                }
                 Some("companion_off") => {
                     if !log.companions.read_off_line(line) {
                         bad.push(line.to_string());
@@ -378,9 +684,90 @@ impl Log {
     }
 }
 
+/// Reads a `times` line of [`Log::to_text`].
+fn finishes_line(line: &str) -> Option<(u64, Finishes)> {
+    let mut parts = line.split_whitespace().skip(1);
+    let quest = u64::from_str_radix(parts.next()?, 16).ok()?;
+    let total = parts.next()?.parse().ok()?;
+    let behind = match parts.next()? {
+        "-" => None,
+        t => Some(t.parse().ok()?),
+    };
+    let times = match parts.next()? {
+        "-" => vec![],
+        list => list
+            .split(',')
+            .map(|t| t.parse().ok())
+            .collect::<Option<Vec<i64>>>()?,
+    };
+    Some((
+        quest,
+        Finishes {
+            total,
+            times,
+            behind,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_times_timers_and_bonuses_survive_a_save() {
+        let mut log = Log::default();
+        log.set_clock(1_000);
+        log.take(Q);
+        log.finish(Q);
+        log.finish(Q);
+        assert_eq!(log.times_finished(Q), 1, "a quest already done counts once");
+        assert!(log.retake(Q));
+        log.set_timer(
+            Q,
+            Some(Timer {
+                step: 1,
+                left_ms: 2_500,
+            }),
+        );
+        log.set_bonus_parent(9, Q);
+        assert!(log.set_clock(900), "the clock fell behind the finish");
+        let (back, bad) = Log::from_text(&log.to_text());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, log);
+        assert_eq!(back.last_finished(Q), Some(1_000));
+        assert_eq!(back.timer(Q).map(|t| t.left_ms), Some(2_500));
+        assert_eq!(back.bonuses_of(Q), [9]);
+        assert_eq!(Log::from_text("times 7 x - -\ntimer 7\nbonus 7").1.len(), 3);
+    }
+
+    #[test]
+    fn a_save_without_finish_times_loads_and_counts_once() {
+        let (mut log, bad) = Log::from_text("0000000000000007 done\n");
+        assert!(bad.is_empty());
+        assert_eq!(log.times_finished(7), 1);
+        assert_eq!(log.last_finished(7), None);
+        assert_eq!(log.finishes_in(7, 1_000, 0, 86_400), 0);
+        log.set_clock(2_000);
+        assert!(log.retake(7));
+        log.finish(7);
+        assert_eq!(log.times_finished(7), 2);
+        assert_eq!(log.finishes_in(7, 2_000, 0, 86_400), 1);
+    }
+
+    #[test]
+    fn a_failed_quest_leaves_what_its_scripts_need() {
+        let mut log = Log::default();
+        log.take(Q);
+        log.set_step(Q, 3);
+        log.add_task(Q, 5, 1);
+        assert!(log.fail(Q));
+        assert!(!log.fail(Q), "no longer held");
+        assert_eq!(log.progress(Q), None);
+        let failed = log.take_failed();
+        assert_eq!((failed[0].step, failed[0].tasks[&5]), (3, 1));
+        assert!(log.take_failed().is_empty());
+    }
 
     #[test]
     fn an_abandoned_quest_forgets_its_variables() {
