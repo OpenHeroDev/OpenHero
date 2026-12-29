@@ -323,6 +323,29 @@ pub fn node_lines(
     (spoken_out, wheel_out)
 }
 
+/// Tells a walk which lines say nothing and which replies have no text for the
+/// wheel, from the texts [`node_lines`] found.
+fn note_missing_texts(
+    walk: &mut viewer::talk::Walk,
+    lines: &std::collections::HashMap<i64, String>,
+    wheel_lines: &std::collections::HashMap<i64, String>,
+) {
+    let nodes = &walk.conversation.nodes;
+    let mute = nodes
+        .iter()
+        .filter(|n| n.line.is_some() && !lines.contains_key(&n.id))
+        .map(|n| n.id)
+        .collect();
+    let unprompted = nodes
+        .iter()
+        .filter(|n| n.speaker.is_none() && n.line.is_some() && n.generic.is_none())
+        .map(|n| n.id)
+        .filter(|id| !wheel_lines.contains_key(id))
+        .collect();
+    walk.mute = mute;
+    walk.unprompted = unprompted;
+}
+
 /// The kind of weapon an `Equip Weapon` name asks for. A name that says
 /// neither is the actor's own weapon, which is whichever one the record gives.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -651,19 +674,7 @@ pub fn open_conversation_with(
                 }
             };
             let mut walk = viewer::talk::Walk::new(c.clone(), id);
-            walk.mute = c
-                .nodes
-                .iter()
-                .filter(|n| n.line.is_some() && !lines.contains_key(&n.id))
-                .map(|n| n.id)
-                .collect();
-            walk.unprompted = c
-                .nodes
-                .iter()
-                .filter(|n| n.speaker.is_none() && n.line.is_some() && n.generic.is_none())
-                .map(|n| n.id)
-                .filter(|id| !wheel_lines.contains_key(id))
-                .collect();
+            note_missing_texts(&mut walk, &lines, &wheel_lines);
             walk.know(&game.world.quests);
             walk.know_starting_values(quests);
             walk.skip_silent_routing(&class, female);
@@ -1219,11 +1230,8 @@ fn pick_spawner_entity(
     let Some(pos) = near else {
         return iter.next().map(|(e, _)| e);
     };
-    iter.min_by(|(_, a), (_, b)| {
-        a.distance_squared(pos)
-            .total_cmp(&b.distance_squared(pos))
-    })
-    .map(|(e, _)| e)
+    iter.min_by(|(_, a), (_, b)| a.distance_squared(pos).total_cmp(&b.distance_squared(pos)))
+        .map(|(e, _)| e)
 }
 
 /// What the area NPC `name` goes by, the surest first: the `npc.…` records its
@@ -1499,9 +1507,7 @@ pub fn film(
             .or_else(|| g.talk.as_ref()?.npc.clone().filter(|_| !holocall_open));
         let led_near = primary_npc
             .and_then(|e| actors.get(e).ok())
-            .map(|(_, _, _, tr, _)| {
-                viewer::from_bevy(tr.translation).map(|x| x.round() as i32)
-            })
+            .map(|(_, _, _, tr, _)| viewer::from_bevy(tr.translation).map(|x| x.round() as i32))
             .or_else(|| g.talk.as_ref()?.npc_position);
         let mut primary_fqn = led_by.as_deref().and_then(|name| {
             let names = npc_names(name, led_near);
@@ -3836,6 +3842,68 @@ mod tests {
         let mut got: Vec<_> = reach.into_iter().collect();
         got.sort();
         assert_eq!(got, ["npc.x.orgus", "npc.x.t7"]);
+    }
+
+    /// The installed game's Relnex and Flesh Raider corpse, walked with the
+    /// texts a real conversation gets.
+    #[test]
+    fn live_single_replies_are_voiced_or_asked_for() {
+        use super::{node_lines, note_missing_texts};
+        use std::collections::HashMap;
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open the install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let read = |name: &str| {
+            let (_, c) = catalog.find_conversation(&install, name).expect(name);
+            let texts = node_lines(&install, &c, false);
+            (c, texts)
+        };
+        type Read = (
+            fmt_swtor::cnv::Conversation,
+            (HashMap<i64, String>, HashMap<i64, String>),
+        );
+        let at = |(c, (lines, wheel_lines)): &Read, node: i64| {
+            let mut walk = viewer::talk::Walk::new(c.clone(), node);
+            note_missing_texts(&mut walk, lines, wheel_lines);
+            walk
+        };
+        // Each silent reply, picked on its menu, goes on by itself to the line
+        // that voices it.
+        let relnex = &read("cnv.location.tython.world.early_lessons.relnex");
+        for (menu, reply, voiced) in [
+            (306, 327, 323),
+            (326, 352, 323),
+            (326, 354, 321),
+            (326, 359, 331),
+        ] {
+            let picked = ["jedi_knight", "jedi_wizard"]
+                .into_iter()
+                .find_map(|class| {
+                    let mut walk = at(relnex, menu);
+                    assert!(walk.is_choice_for(class, false), "{menu} is a menu");
+                    let options = walk.options_for(class, false);
+                    let i = options.iter().position(|o| o.id == reply)?;
+                    walk.pick_for(class, false, i).then_some((walk, class))
+                });
+            let (mut walk, class) = picked.unwrap_or_else(|| panic!("nobody can pick {reply}"));
+            assert!(!walk.says_something(walk.node().unwrap()), "{reply}");
+            walk.skip_silent_routing(class, false);
+            // A silent node with a picture of its own passes by itself.
+            while !walk.says_something(walk.node().expect("not the end")) {
+                assert!(!walk.is_choice_for(class, false), "a menu after {reply}");
+                walk.pick_for(class, false, 0);
+                walk.skip_silent_routing(class, false);
+            }
+            eprintln!("relnex, {class}: {:?}", walk.entered);
+            assert_eq!(walk.at, Some(voiced), "after {reply}");
+        }
+        // A prompt waits for the player.
+        let corpse = read("cnv.location.tython.bronze.flesh_eating_baby.fleshraider_parent_corpse");
+        let walk = at(&corpse, 1);
+        assert!(walk.is_choice_for("jedi_wizard", false));
     }
 
     #[test]
