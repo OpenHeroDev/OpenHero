@@ -6285,7 +6285,13 @@ pub fn step(
     }
     let keep = g.log.len().saturating_sub(6);
     g.log.drain(..keep);
-    let revived = revive_due(&mut g.world, &mut g.respawn, &mut g.foe_died_at, now);
+    let revived = revive_due(
+        &mut g.world,
+        &g.phased_units,
+        &mut g.respawn,
+        &mut g.foe_died_at,
+        now,
+    );
     for who in revived {
         if let Some(ledger) = ledger.as_deref_mut() {
             ledger.revived(who);
@@ -6375,8 +6381,6 @@ fn emit_enemy_combat_barks(
     }
 }
 
-/// Brings back every defeated foe whose time has come, at full health at its
-/// post; the others stay down. Returns the entity ids revived.
 /// Advances `plcDespawnTime` and `plcDisableTime` timers on used placeables
 /// and bumps `PhaseState::dirty_epoch` when a placeable respawns or re-enables.
 pub fn tick_placeable_timers(
@@ -6406,18 +6410,24 @@ pub fn tick_placeable_timers(
     }
 }
 
+/// Brings back every defeated foe whose time has come, at full health at its
+/// post; the others stay down. A foe among the `phased` ones is out of the
+/// world, and comes back once it is in the world again. Returns the entity
+/// ids revived.
 pub fn revive_due(
     world: &mut sim::World,
+    phased: &[sim::Unit],
     respawn: &mut Vec<(EntityId, u64)>,
     died_at: &mut std::collections::HashMap<EntityId, u64>,
     now: u64,
 ) -> Vec<EntityId> {
+    let waits = |who: EntityId, at: u64| at > now || phased.iter().any(|u| u.id == who);
     let due: Vec<EntityId> = respawn
         .iter()
-        .filter(|(_, at)| *at <= now)
+        .filter(|(who, at)| !waits(*who, *at))
         .map(|(w, _)| *w)
         .collect();
-    respawn.retain(|(_, at)| *at > now);
+    respawn.retain(|(who, at)| waits(*who, *at));
     let mut revived = Vec::new();
     for who in due {
         died_at.remove(&who);
@@ -6781,12 +6791,13 @@ mod respawn_tests {
         let mut died_at = std::collections::HashMap::from([(FOE, died)]);
         // Ten seconds on, and a minute on, the corpse is still a corpse.
         for later in [10_000, 60_000] {
-            revive_due(&mut w, &mut respawn, &mut died_at, died + later);
+            revive_due(&mut w, &[], &mut respawn, &mut died_at, died + later);
             assert!(!w.unit(FOE).unwrap().alive(), "back after {later} ms");
             assert_eq!(respawn.len(), 1);
         }
         revive_due(
             &mut w,
+            &[],
             &mut respawn,
             &mut died_at,
             died + WORLD_MOB_RESPAWN_MS,
@@ -6802,15 +6813,32 @@ mod respawn_tests {
         let delay = respawn_delay_ms(true, true, Some(5_000)).unwrap();
         let mut respawn = vec![(FOE, died + delay)];
         let mut died_at = std::collections::HashMap::from([(FOE, died)]);
-        revive_due(&mut w, &mut respawn, &mut died_at, died + 4_999);
+        revive_due(&mut w, &[], &mut respawn, &mut died_at, died + 4_999);
         assert!(!w.unit(FOE).unwrap().alive());
-        revive_due(&mut w, &mut respawn, &mut died_at, died + 5_000);
+        revive_due(&mut w, &[], &mut respawn, &mut died_at, died + 5_000);
         assert!(w.unit(FOE).unwrap().alive());
         // The practice arena keeps its own time.
         assert_eq!(
             respawn_delay_ms(false, true, Some(60_000)),
             Some(PRACTICE_RESPAWN_MS)
         );
+    }
+
+    #[test]
+    fn a_foe_out_of_the_world_comes_back_once_it_is_in_it_again() {
+        let mut w = downed_foe();
+        let phased = std::mem::take(&mut w.units);
+        let mut respawn = vec![(FOE, 5_000)];
+        let mut died_at = std::collections::HashMap::from([(FOE, 0)]);
+        // Its time comes while a mission keeps it out of the world.
+        assert!(revive_due(&mut w, &phased, &mut respawn, &mut died_at, 6_000).is_empty());
+        assert_eq!(respawn, [(FOE, 5_000)]);
+        w.units = phased;
+        // The spawn ledger drops its refilling mark for each one named here.
+        let revived = revive_due(&mut w, &[], &mut respawn, &mut died_at, 7_000);
+        assert_eq!(revived, [FOE]);
+        assert!(w.unit(FOE).unwrap().alive());
+        assert!(respawn.is_empty() && died_at.is_empty());
     }
 
     #[test]
@@ -6881,6 +6909,7 @@ mod respawn_tests {
         let mut respawn = vec![(FOE, respawn_delay_ms(false, false, None).unwrap())];
         revive_due(
             &mut w,
+            &[],
             &mut respawn,
             &mut Default::default(),
             PRACTICE_RESPAWN_MS,
