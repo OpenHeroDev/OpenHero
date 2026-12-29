@@ -1550,6 +1550,8 @@ pub fn prepare_lights(
 
     // OpenHero change: the separate texture of the spot shadow maps. Without any map it is a
     // single texel, which is never drawn into and reads as lit.
+    // Layers that no light uses any more stay for a while.
+    let spot_shadow_layer_count = spot_shadow_attachments.layers_to_keep(spot_shadow_layer_count);
     let spot_shadow_layer_size = if spot_shadow_layer_count == 0 {
         1
     } else {
@@ -1568,7 +1570,10 @@ pub fn prepare_lights(
             dimension: TextureDimension::D2,
             format: CORE_3D_DEPTH_FORMAT,
             label: Some("spot_light_shadow_map_texture"),
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            // `COPY_SRC` lets a debugging tool save the maps.
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         },
     );

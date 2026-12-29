@@ -35,8 +35,6 @@ The setting with 4 ranges needs no change to Bevy.
 
 ## Separate shadow maps for lamps
 
-This change is written. It has not been compiled or tested yet.
-
 SWTOR gives a shadow to every casting lamp near the camera, without a limit on
 their number. It draws the lamps one after another into the same square map.
 The map is twice as wide as the shadow resolution setting, so it is 2048 pixels
@@ -95,9 +93,9 @@ its lamp. Our copy of Bevy now works as follows.
   They used to keep old shadow textures in memory.
 - A layer takes 16 MB at 2048 pixels and 64 MB at 4096. Four lamps that each
   take a quarter share one layer.
-- Bevy still makes the texture again whenever the number of layers changes.
-  This can cost a moment when the player walks past a lamp. The texture could
-  grow in steps and keep its size for a while.
+- Bevy makes the texture again when the number of layers changes. The number
+  grows at once. It falls only after fewer layers were enough for 300 frames,
+  so a turn of the camera does not make a new texture each time.
 
 ## Reuse of lamp shadows
 

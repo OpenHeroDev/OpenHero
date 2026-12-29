@@ -328,9 +328,51 @@ impl SpotShadowMeta {
 pub struct SpotShadowAttachments {
     texture: Option<TextureId>,
     layers: Vec<DepthAttachment>,
+    kept: KeptLayers,
+}
+
+/// How many frames the shadow texture keeps layers that no light uses.
+const SPARE_LAYER_FRAMES: u32 = 300;
+
+/// The number of layers that the shadow texture has. A new number means a new
+/// texture, so the number grows at once and falls only after a while. A turn of
+/// the camera would otherwise make a new texture again and again.
+#[derive(Default)]
+struct KeptLayers {
+    count: usize,
+    /// The most layers used since the spare time began.
+    peak: usize,
+    spare_frames: u32,
+}
+
+impl KeptLayers {
+    fn update(&mut self, needed: usize) -> usize {
+        if needed >= self.count {
+            *self = Self {
+                count: needed,
+                ..Default::default()
+            };
+            return needed;
+        }
+        self.peak = self.peak.max(needed);
+        self.spare_frames += 1;
+        if self.spare_frames >= SPARE_LAYER_FRAMES {
+            *self = Self {
+                count: self.peak,
+                ..Default::default()
+            };
+        }
+        self.count
+    }
 }
 
 impl SpotShadowAttachments {
+    /// How many layers the texture of this frame has when the lights need
+    /// `needed` of them.
+    pub(crate) fn layers_to_keep(&mut self, needed: usize) -> usize {
+        self.kept.update(needed)
+    }
+
     /// Makes the attachments match the texture of this frame, and marks every
     /// layer to be cleared at its first use.
     pub(crate) fn prepare_for_new_frame(&mut self, texture: &Texture, layer_count: usize) {
@@ -370,6 +412,24 @@ mod tests {
 
     fn tile(layer: u32, quarter: Option<u32>) -> SpotShadowTile {
         SpotShadowTile { layer, quarter }
+    }
+
+    #[test]
+    fn spare_layers_stay_for_a_while() {
+        let mut kept = KeptLayers::default();
+        assert_eq!(kept.update(0), 0);
+        assert_eq!(kept.update(5), 5);
+        assert_eq!(kept.update(7), 7);
+        for frame in 1..SPARE_LAYER_FRAMES {
+            // A short need for 6 layers counts as well.
+            let needed = if frame == 10 { 6 } else { 3 };
+            assert_eq!(kept.update(needed), 7);
+        }
+        assert_eq!(kept.update(3), 6);
+        for _ in 1..SPARE_LAYER_FRAMES {
+            assert_eq!(kept.update(0), 6);
+        }
+        assert_eq!(kept.update(0), 0);
     }
 
     #[test]
