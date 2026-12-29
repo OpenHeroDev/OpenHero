@@ -152,8 +152,8 @@ fn leaf_surface(vertex_output: VertexOutput, pbr_input: PbrInput, red: f32) -> S
     leaf.highlight_view = normalize(pbr_input.V);
     leaf.gloss = vec4<f32>(0.0);
     leaf.red = red;
-    leaf.params1 = veg_ext.wind1;
-    leaf.params2 = veg_ext.wind2;
+    leaf.first_params = veg_ext.wind1;
+    leaf.second_params = veg_ext.wind2;
     if leaf.high_quality {
         // Bevy turns the normal around on the back of a two-sided leaf, and
         // the game does not. A normal map never points away from the model's

@@ -72,9 +72,9 @@ struct SwtorLeaf {
     /// shines through the leaf.
     red: f32,
     /// `vegetationParams1`.
-    params1: vec4<f32>,
+    first_params: vec4<f32>,
     /// `vegetationParams2`.
-    params2: vec4<f32>,
+    second_params: vec4<f32>,
 }
 
 /// `x` to the power of 10.
@@ -102,7 +102,7 @@ fn swtor_vegetation_lighting(
     diffuse_srgb: vec3<f32>,
     view_z: f32,
 ) -> vec4<f32> {
-    let t6 = fog.t6;
+    let t6 = fog.t6_row;
     let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
     let n_dir = view_bindings::lights.n_directional_lights;
 
@@ -167,10 +167,10 @@ fn swtor_vegetation_lighting(
                 // How far the ramp's coordinate lies past its middle. A strong
                 // backlight softens the shading, and red darkens the inside of
                 // the plant as far as the first parameter says.
-                let softened = 1.0 - 0.5 * clamp(leaf.params2.z - 1.0, 0.0, 1.0);
+                let softened = 1.0 - 0.5 * clamp(leaf.second_params.z - 1.0, 0.0, 1.0);
                 let past_middle =
                     ((RAMP_SPAN * dot(leaf.vertex_normal, L) - 0.5) * softened + 0.5)
-                    * mix(1.0, leaf.red, leaf.params1.x);
+                    * mix(1.0, leaf.red, leaf.first_params.x);
                 ramp_angle = past_middle / RAMP_SPAN;
                 contrast_angle = 2.0 * past_middle;
                 visible = 1.0;
@@ -189,7 +189,7 @@ fn swtor_vegetation_lighting(
                 back = tenth_power(clamp(dot(-normalize(in.V), L), 0.0, 1.0));
             }
             let sunlit = visible * mask;
-            let backlight = back * leaf.red * leaf.params2.z;
+            let backlight = back * leaf.red * leaf.second_params.z;
 
             var key_col: vec3<f32>;
             var room_ambient = vec3<f32>(0.0);
@@ -239,7 +239,7 @@ fn swtor_vegetation_lighting(
     if t6.y >= 0.5 {
         var fog_val = fog.fog_val;
         if !fog.fog_cached {
-            fog_val = swtor_eval_fog(in.world_position.xyz, fog.t2, fog.t3, fog.t4, fog.t5, t6);
+            fog_val = swtor_eval_fog(in.world_position.xyz, fog.t2_row, fog.t3_row, fog.t4_row, fog.t5_row, t6);
         }
         fogged = vec4<f32>(mix(lit_srgb, fog_val.rgb, fog_val.w), fog_val.w);
     }

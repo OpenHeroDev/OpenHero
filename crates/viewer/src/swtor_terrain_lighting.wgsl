@@ -66,7 +66,7 @@ fn apply_swtor_terrain_lighting(
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
     let has_room = room_params.w > 0.5;
-    let t6 = fog.t6;
+    let t6 = fog.t6_row;
     let n_dir = view_bindings::lights.n_directional_lights;
 
     var lit_srgb = vec3<f32>(0.0);
@@ -178,7 +178,7 @@ fn apply_swtor_terrain_lighting(
     if t6.y >= 0.5 {
         var fog_val = fog.fog_val;
         if !fog.fog_cached {
-            fog_val = swtor_eval_fog(in.world_position.xyz, fog.t2, fog.t3, fog.t4, fog.t5, t6);
+            fog_val = swtor_eval_fog(in.world_position.xyz, fog.t2_row, fog.t3_row, fog.t4_row, fog.t5_row, t6);
         }
         fogged = mix(lit_srgb, fog_val.rgb, fog_val.w);
     }
