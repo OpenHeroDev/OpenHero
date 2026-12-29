@@ -11,6 +11,7 @@
 //! over each other. Conversations, menus and the area picker stay the
 //! viewer's own.
 
+mod ability_wheel;
 mod alignment;
 pub(crate) mod built_saber;
 mod char_stats;
@@ -1114,7 +1115,11 @@ impl Plugin for FlashHudPlugin {
             .add_systems(PostUpdate, apply_game_ui_font)
             .add_systems(
                 Update,
-                (tactical_picker::update, tactical_ui::update)
+                (
+                    tactical_picker::update,
+                    tactical_ui::update,
+                    ability_wheel::update,
+                )
                     .chain()
                     .in_set(viewer::Stage::Hud)
                     .after(FlashSet),

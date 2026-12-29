@@ -110,13 +110,13 @@ pub(super) enum Click {
 
 /// One bag item the third card can show: all of its stacks together.
 #[derive(Debug, Clone, PartialEq)]
-struct Item {
-    id: u32,
-    name: String,
-    icon: String,
-    count: u32,
+pub(super) struct Item {
+    pub(super) id: u32,
+    pub(super) name: String,
+    pub(super) icon: String,
+    pub(super) count: u32,
     /// What kind of item it is; every stack of it has the same.
-    record: Option<String>,
+    pub(super) record: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -235,7 +235,7 @@ fn card_of(def: &sim::AbilityDef) -> usize {
 
 /// The bag's medpacs, stims and adrenals, each kind of item once. Stacks count
 /// as one kind when their records say so, as `PlayerInventory::stack_like` does.
-fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
+pub(super) fn usable_items(inventory: &PlayerInventory) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for it in inventory.bag.iter().flatten().filter(|it| it.is_consumable) {
         let record = inventory.item_records.get(&it.id).map(String::as_str);
