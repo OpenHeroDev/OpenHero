@@ -244,14 +244,12 @@ fn light_box(light: &GpuSwtorLocalLight) -> (Vec3, Vec3) {
         }
         let cone = (1.0 - cos_outer * cos_outer).max(0.0).sqrt() / cos_outer;
         let widest = cone.max(light.proj_up_tan_outer.w);
-        let side = right.abs() * half.x.max(half.z * widest) + up.abs() * half.y.max(half.z * widest);
+        let side =
+            right.abs() * half.x.max(half.z * widest) + up.abs() * half.y.max(half.z * widest);
         let far = at + ahead * half.z;
         (at.min(far - side), at.max(far + side))
     };
-    (
-        (lo - PAD_M).max(ball.0),
-        (hi + PAD_M).min(ball.1),
-    )
+    ((lo - PAD_M).max(ball.0), (hi + PAD_M).min(ball.1))
 }
 
 fn write_spatial_grid(
@@ -1290,8 +1288,7 @@ mod tests {
         let tan_x = if uneven { half.x / half.z } else { tan };
         let tan_y = if uneven { half.y / half.z } else { tan };
         let in_picture = x.abs() <= (z * tan_x).max(0.01) && y.abs() <= (z * tan_y).max(0.01);
-        in_picture
-            || (kind == SWTOR_LIGHT_TYPE_SPOT && z / from.length() > light.dir_cos_outer.w)
+        in_picture || (kind == SWTOR_LIGHT_TYPE_SPOT && z / from.length() > light.dir_cos_outer.w)
     }
 
     #[test]
@@ -1383,7 +1380,12 @@ mod tests {
                         pos_range: Vec4::new(f * 3.0 - 10.0, 1.0, (f * 5.0) % 20.0 - 10.0, 8.0),
                         color_intensity: Vec4::new(1.0, 0.8, 0.6, 1.0),
                         extents_rear: Vec4::new(4.0, 4.0, 4.0, 1.0),
-                        meta: UVec4::new(SWTOR_LIGHT_TYPE_OMNI, SWTOR_LIGHT_FLAG_DO_CHARACTERS, 4, u32::MAX),
+                        meta: UVec4::new(
+                            SWTOR_LIGHT_TYPE_OMNI,
+                            SWTOR_LIGHT_FLAG_DO_CHARACTERS,
+                            4,
+                            u32::MAX,
+                        ),
                         ..default()
                     }
                 })

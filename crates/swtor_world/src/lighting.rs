@@ -2359,14 +2359,8 @@ pub fn visible_rooms_with_pvs(
         return None;
     }
 
-    let mut visible = visible_rooms_through_portals(
-        &active_lower,
-        false,
-        outdoor_rooms,
-        eye,
-        view_proj,
-        portals,
-    );
+    let mut visible =
+        visible_rooms_through_portals(&active_lower, false, outdoor_rooms, eye, view_proj, portals);
     for p in portals {
         if let Some(other) = p.other_room(&active_lower) {
             visible.insert(other.to_ascii_lowercase());
@@ -3761,10 +3755,7 @@ mod tests {
         let eye = [0.0, 1.0, 0.0];
         // Looking away (+Z) from the r0 -> r1 doorway at -Z.
         let backward_proj = test_view_proj(eye, [0.0, 1.0, 10.0]);
-        let outdoor = std::collections::HashSet::from([
-            "out_a".to_string(),
-            "out_b".to_string(),
-        ]);
+        let outdoor = std::collections::HashSet::from(["out_a".to_string(), "out_b".to_string()]);
         let portals = vec![
             make_vertical_portal("out_a", "int_1", [0.0, 1.0, -2.0], 2.0, 2.0),
             make_vertical_portal("out_b", "int_2", [10.0, 1.0, -2.0], 2.0, 2.0),
@@ -3775,31 +3766,16 @@ mod tests {
         // Standing in out_a (outdoor): returns None so no exterior rooms or
         // protruding cliffs/buildings are culled at any viewing angle.
         assert!(
-            visible_rooms_with_pvs(
-                "out_a",
-                false,
-                &outdoor,
-                eye,
-                backward_proj,
-                &portals,
-                &pvs,
-            )
-            .is_none()
+            visible_rooms_with_pvs("out_a", false, &outdoor, eye, backward_proj, &portals, &pvs,)
+                .is_none()
         );
 
         // Standing in an indoor room (int_2) looking away from portals:
         // 1-hop neighbors (out_b, deep_int) stay visible, while unrelated
         // rooms behind closed walls (int_1) stay culled.
-        let vis = visible_rooms_with_pvs(
-            "int_2",
-            false,
-            &outdoor,
-            eye,
-            backward_proj,
-            &portals,
-            &pvs,
-        )
-        .expect("indoor PVS should be active");
+        let vis =
+            visible_rooms_with_pvs("int_2", false, &outdoor, eye, backward_proj, &portals, &pvs)
+                .expect("indoor PVS should be active");
         assert!(vis.contains("int_2"));
         assert!(vis.contains("out_b"));
         assert!(vis.contains("deep_int"));
