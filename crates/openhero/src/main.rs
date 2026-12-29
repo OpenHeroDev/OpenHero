@@ -859,6 +859,12 @@ fn main() {
             .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
     )
     .add_systems(Update, sync.in_set(Stage::World))
+    .add_systems(
+        Update,
+        combat_input::update_interact_target
+            .after(Stage::World)
+            .before(Stage::Hud),
+    )
     .add_systems(Update, graphics::sync_depth_of_field.after(sync))
     .add_systems(
         Update,

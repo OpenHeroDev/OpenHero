@@ -895,6 +895,8 @@ pub fn new_game(scripted: bool) -> Game {
         foe_died_at: std::collections::HashMap::new(),
         corpse_loot: std::collections::HashMap::new(),
         loot_request: None,
+        interact_target: None,
+        answer_call: false,
         player_level: 1,
         player_xp: 0,
         player_xp_needed: 0,

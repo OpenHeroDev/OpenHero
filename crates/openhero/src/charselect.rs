@@ -2411,7 +2411,8 @@ pub(crate) fn script(
             }
             *until = now + 1.0;
         }
-        // `interact`: the Interact action, as its key does.
+        // `interact`: uses what is in reach, as a right click does. The key can
+        // also answer a holocomm call, and `keypress:KeyF` presses it.
         "interact" => {
             if let Some(g) = game.as_mut() {
                 g.interact = true;

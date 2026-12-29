@@ -88,6 +88,19 @@ pub struct ActionTelegraph {
     pub yaw: f32,
 }
 
+/// Something in reach that the Interact key can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractTarget {
+    /// An NPC, by its index in `Game::npcs`: one who talks or trades, or a
+    /// taxi droid.
+    Npc(usize),
+    /// A dead enemy that can be looted.
+    Corpse(EntityId),
+    /// A door, chest, terminal or another object, by its index in
+    /// `Game::interactables`.
+    Object(usize),
+}
+
 #[derive(Resource)]
 pub struct Game {
     pub world: World,
@@ -230,6 +243,12 @@ pub struct Game {
     /// A corpse in reach the player right-clicked to loot, for the loot
     /// window to open on.
     pub loot_request: Option<EntityId>,
+    /// What the Interact key would use now. Set once a frame, so the key and
+    /// the marker over the target always agree.
+    pub interact_target: Option<InteractTarget>,
+    /// The Interact key was pressed with nothing in reach: the holocom
+    /// answers a waiting call, if there is one.
+    pub answer_call: bool,
     /// The character's level in an area or story: their health, ability
     /// damage and weapon follow it. Experience raises it.
     pub player_level: u8,

@@ -12211,6 +12211,8 @@ mod m1_tests {
             foe_died_at: Default::default(),
             corpse_loot: Default::default(),
             loot_request: None,
+            interact_target: None,
+            answer_call: false,
             player_level: 1,
             player_xp: 0,
             player_xp_needed: 0,
