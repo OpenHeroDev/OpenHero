@@ -102,6 +102,8 @@ pub use options::{
 };
 pub use thread::{Frame, HudThread, Status};
 
+pub use draw_quality::gpu_ms_per_second;
+
 use backends::{ClipboardBridge, Log, SwtorFsCommands, SwtorUiBackend};
 use bridge::{Bridge, Game};
 use options::{find_user_profile_path, initial_profile_xml};

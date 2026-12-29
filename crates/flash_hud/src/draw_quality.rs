@@ -3,8 +3,11 @@
 //! Each of the two movies has one [`DrawQuality`]. It lowers the anti-aliasing
 //! while the movie's picture keeps changing and drawing it is slow, brings it
 //! back once the picture rests, and logs every 15 seconds how often the movie
-//! was drawn and how long the GPU took.
+//! was drawn and how long the GPU took. It also keeps count of the GPU time
+//! the movie costs, which [`gpu_ms_per_second`] adds up for the game.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use ruffle_core::Player;
@@ -193,6 +196,127 @@ impl RedrawStats {
     }
 }
 
+/// The GPU time one movie costs, worked out from how often it is redrawn and
+/// how long a recent redraw took.
+#[derive(Debug)]
+struct GpuCost {
+    /// When the current count of redraws began.
+    since: Instant,
+    redraws: u32,
+    /// The redraws per second of the count before.
+    rate: f64,
+    /// The latest measurements, and when each one came back.
+    took: VecDeque<(Instant, Duration)>,
+}
+
+impl GpuCost {
+    /// How long redraws are counted before their rate is worked out.
+    const COUNT_FOR: Duration = Duration::from_secs(1);
+    /// How many measurements are kept. The middle one counts, because the
+    /// game can get its own work in between a measurement's two ends.
+    const SAMPLES: usize = 5;
+    /// A measurement older than this no longer counts.
+    const TOO_OLD: Duration = Duration::from_secs(5);
+
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            redraws: 0,
+            rate: 0.0,
+            took: VecDeque::new(),
+        }
+    }
+
+    /// Starts a new count when the current one is old enough. The reader
+    /// calls this too, so the rate falls to 0 when the movie stops.
+    fn count_up_to(&mut self, now: Instant) {
+        let counted = now.saturating_duration_since(self.since);
+        if counted >= Self::COUNT_FOR {
+            self.rate = f64::from(self.redraws) / counted.as_secs_f64();
+            self.redraws = 0;
+            self.since = now;
+        }
+    }
+
+    fn redrawn(&mut self, now: Instant) {
+        self.count_up_to(now);
+        self.redraws += 1;
+    }
+
+    fn timed(&mut self, now: Instant, took: Duration) {
+        self.took.push_back((now, took));
+        if self.took.len() > Self::SAMPLES {
+            self.took.pop_front();
+        }
+    }
+
+    /// The milliseconds of GPU time the movie takes in a second.
+    fn ms_per_second(&mut self, now: Instant) -> f64 {
+        self.count_up_to(now);
+        self.took
+            .retain(|(at, _)| now.saturating_duration_since(*at) <= Self::TOO_OLD);
+        let mut took: Vec<Duration> = self.took.iter().map(|(_, took)| *took).collect();
+        took.sort();
+        let typical = took.get(took.len() / 2).copied().unwrap_or_default();
+        typical.as_secs_f64() * 1000.0 * self.rate
+    }
+}
+
+/// The costs of every movie that is still there. A movie owns its own cost,
+/// so a movie that goes away takes its cost with it.
+struct GpuCosts(Mutex<Vec<Weak<Mutex<GpuCost>>>>);
+
+impl GpuCosts {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn add(&self, now: Instant) -> Arc<Mutex<GpuCost>> {
+        let cost = Arc::new(Mutex::new(GpuCost::new(now)));
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(&cost));
+        cost
+    }
+
+    fn ms_per_second(&self, now: Instant) -> f64 {
+        let mut sum = 0.0;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|movie| {
+                let Some(cost) = movie.upgrade() else {
+                    return false;
+                };
+                sum += locked(&cost).ms_per_second(now);
+                true
+            });
+        sum
+    }
+}
+
+fn locked(cost: &Mutex<GpuCost>) -> std::sync::MutexGuard<'_, GpuCost> {
+    cost.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+static GPU_COSTS: GpuCosts = GpuCosts::new();
+
+/// The milliseconds of GPU time that drawing the HUD and the nameplates takes
+/// in each second of real time. Any thread may ask, and as often as it likes.
+///
+/// The number is the redraws of the last full second times the middle one of
+/// the latest measured redraws. It falls to 0 within two seconds once a movie
+/// is no longer redrawn, and at once when the movie goes away. It is 0 for a
+/// movie that cannot be measured. That is the case when the GPU has no
+/// timestamps, and when the movie draws on a device of its own.
+///
+/// It covers what Ruffle draws. It leaves out copying the finished picture
+/// into the game's image, and every Flash movie other than those two.
+pub fn gpu_ms_per_second() -> f32 {
+    GPU_COSTS.ms_per_second(Instant::now()) as f32
+}
+
 /// One movie's quality rule, GPU clock and statistics.
 pub(crate) struct DrawQuality {
     name: &'static str,
@@ -206,6 +330,8 @@ pub(crate) struct DrawQuality {
     /// `None` when the GPU cannot tell how long a draw takes.
     clock: Option<GpuClock>,
     stats: RedrawStats,
+    /// The movie's share of [`gpu_ms_per_second`].
+    cost: Arc<Mutex<GpuCost>>,
 }
 
 impl DrawQuality {
@@ -227,6 +353,7 @@ impl DrawQuality {
             motion: MotionQuality::default(),
             clock: blitter.and_then(GpuBlitter::clock),
             stats: RedrawStats::new(Instant::now()),
+            cost: GPU_COSTS.add(Instant::now()),
         }
     }
 
@@ -253,6 +380,7 @@ impl DrawQuality {
         let Some(frame) = renderer.take_drawn_frame() else {
             return false;
         };
+        locked(&self.cost).redrawn(Instant::now());
         let size = renderer.target().size;
         self.stats.redrawn(match frame {
             DrawnFrame::Full => None,
@@ -289,11 +417,13 @@ impl DrawQuality {
         player.set_quality(quality);
     }
 
-    /// Logs the statistics every 15 seconds.
+    /// Takes in the measurements that came back, and logs the statistics every
+    /// 15 seconds.
     pub fn log(&mut self) {
         if let Some(clock) = &mut self.clock {
             for (quality, took) in clock.take_measured() {
                 self.stats.timed(quality, took);
+                locked(&self.cost).timed(Instant::now(), took);
             }
         }
         let now = Instant::now();
@@ -351,6 +481,62 @@ mod tests {
         assert!(!motion.settled(at(low + 900)));
         assert!(!motion.drawn(at(low + 950), true));
         assert!(motion.settled(at(low + 1000)));
+    }
+
+    #[test]
+    fn the_cost_is_the_typical_redraw_times_the_rate() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut cost = GpuCost::new(start);
+        // Thirty redraws a second. The slow one is not typical.
+        for i in 0..60 {
+            cost.redrawn(at(i * 1000 / 30));
+        }
+        assert_eq!(cost.ms_per_second(at(2000)), 0.0, "nothing was measured");
+        for ms in [4, 50, 4, 5, 3] {
+            cost.timed(at(2000), Duration::from_millis(ms));
+        }
+        let ms = cost.ms_per_second(at(2000));
+        assert!((ms - 120.0).abs() < 5.0, "{ms}");
+        // The rate holds until the next second is over. Then it is 0.
+        assert_eq!(cost.ms_per_second(at(2500)), ms);
+        assert_eq!(cost.ms_per_second(at(3100)), 0.0);
+    }
+
+    #[test]
+    fn an_old_measurement_no_longer_counts() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut cost = GpuCost::new(start);
+        cost.timed(start, Duration::from_millis(4));
+        for i in 0..200 {
+            cost.redrawn(at(i * 33));
+        }
+        assert_eq!(cost.ms_per_second(at(6600)), 0.0);
+        cost.timed(at(6600), Duration::from_millis(2));
+        assert!(cost.ms_per_second(at(6600)) > 50.0);
+    }
+
+    #[test]
+    fn the_costs_of_the_movies_add_up_until_they_go_away() {
+        let start = Instant::now();
+        let costs = GpuCosts::new();
+        let movies = [costs.add(start), costs.add(start)];
+        for (movie, ms) in movies.iter().zip([4, 1]) {
+            let mut cost = locked(movie);
+            for _ in 0..10 {
+                cost.redrawn(start);
+            }
+            cost.timed(start, Duration::from_millis(ms));
+        }
+        let now = start + Duration::from_secs(1);
+        assert!((costs.ms_per_second(now) - 50.0).abs() < 1e-6);
+        let [hud, plates] = movies;
+        drop(hud);
+        assert!((costs.ms_per_second(now) - 10.0).abs() < 1e-6);
+        drop(plates);
+        assert_eq!(costs.ms_per_second(now), 0.0);
+        assert!(costs.0.lock().unwrap().is_empty());
     }
 
     #[test]
