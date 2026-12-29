@@ -959,7 +959,7 @@ impl World {
 
     /// The strongest slow an aura puts on `who`, in percent of its speed.
     pub fn aura_slow(&self, who: EntityId) -> Option<u32> {
-        if self.rules.action
+        if self.rules.dodge
             && self
                 .unit(who)
                 .is_some_and(|u| self.now < u.slow_immune_until)
@@ -1936,7 +1936,7 @@ impl World {
         if p > 100 {
             base = base * p as i32 / 100;
         }
-        if self.rules.action && u.action_sprinting {
+        if self.rules.sprint && u.action_sprinting {
             base = base * (100 + crate::action::ACTION_SPRINT_BONUS_PCT) / 100;
         }
         match self.aura_slow(who) {
@@ -2020,6 +2020,7 @@ impl World {
             u.knocked_down_until = until;
             u.blocking = false;
             u.dodge = None;
+            u.aiming = false;
             u.action_sprinting = false;
             u.heavy_charge_started_at = None;
             u.light_recovery_until = 0;

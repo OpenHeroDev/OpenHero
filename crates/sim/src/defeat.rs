@@ -133,7 +133,6 @@ pub fn hurt_by_area(
     let died = !me.alive();
     if died {
         me.blocking = false;
-        me.in_cover = false;
     }
     world.events.push(crate::Event::Hit {
         by: who,
@@ -189,6 +188,7 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
     if world.units[me_idx].alive() {
         return false;
     }
+    world.leave_cover(who);
     let any_other_friendly_alive = world
         .units
         .iter()
@@ -219,7 +219,7 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         me.hp = me.max_hp;
         me.position = at;
         me.target = None;
-        me.blocking = false;
+        me.clear_extra_state();
         me.staggered_until = 0;
         me.stagger_immune_until = 0;
         me.stunned_until = 0;
@@ -623,6 +623,7 @@ mod tests {
             by: FOE,
             ability: ability_id,
             target: ME,
+            shot: Default::default(),
         });
 
         let mut defeat = Some(Defeat::start(ME, 100, [0, 0, 0]));

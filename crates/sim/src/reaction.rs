@@ -692,7 +692,8 @@ impl World {
             return;
         };
         let def = self.take_def_scratch(idx);
-        self.land_with_ground(by, &def, Some(on), None);
+        // Its user did not aim it, so it carries no aim.
+        self.land_with_ground(by, &def, Some(on), None, crate::ShotAim::default());
         self.restore_def_scratch(def);
     }
 

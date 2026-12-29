@@ -155,7 +155,10 @@ pub fn format_event(
             unit_name(by),
             unit_name(who)
         ),
-        Event::Dodged { .. } | Event::ActionStaminaLow { .. } | Event::HeavyImpact { .. } => {
+        Event::Dodged { .. }
+        | Event::ActionStaminaLow { .. }
+        | Event::HeavyImpact { .. }
+        | Event::Headshot { .. } => {
             return None;
         }
         Event::Interrupted { who, ability, by } => format!(
@@ -557,7 +560,10 @@ pub fn format_ui_event(
             0xFFDD55,
             format!("{} sets {} Off-Balance!", unit_name(by), unit_name(who)),
         ),
-        Event::Dodged { .. } | Event::ActionStaminaLow { .. } | Event::HeavyImpact { .. } => {
+        Event::Dodged { .. }
+        | Event::ActionStaminaLow { .. }
+        | Event::HeavyImpact { .. }
+        | Event::Headshot { .. } => {
             return None;
         }
         Event::Interrupted { who, ability, by } => mk(

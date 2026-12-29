@@ -1,15 +1,13 @@
-//! Comprehensive deterministic tests for Action Mode (Phases 2, 3, and 4),
-//! class-resource unified maneuvers (Force, Energy/Ammo, Heat, Focus/Rage
-//! with 4-point baseline), and Classic SWTOR invariance (`Rules::action == false`).
+//! Deterministic tests of the extra combat rules with all of them on, and of
+//! SWTOR's own combat staying untouched with all of them off.
 
 use play::{AbilityId, Aim, EntityId, Intent};
 use swtor_prep::combat::{Activation, Ms, Pool};
 
 use crate::action::{
-    DODGE_DISTANCE_CM, DODGE_DURATION_MS, DODGE_IFRAMES_MS, FOCUS_RAGE_BASELINE,
-    FOCUS_RAGE_BASH_COST, FOCUS_RAGE_BLOCK_HIT_COST, FOCUS_RAGE_BREAK_FREE_COST,
-    FOCUS_RAGE_DODGE_BASE_COST, FOCUS_RAGE_PERFECT_BLOCK_COST, HEAVY_HEAT_VENT,
-    HEAVY_RAGE_FOCUS_RESTORE, LIGHT_ATTACK_COOLDOWN_MS, OFF_BALANCE_DURATION_MS,
+    BASH_COST, BLOCK_HIT_COST, BREAK_FREE_COST, DODGE_COST, DODGE_DISTANCE_CM, DODGE_DURATION_MS,
+    DODGE_IFRAMES_MS, ENDURANCE_MAX, HEAVY_HEAT_VENT, HEAVY_RAGE_FOCUS_RESTORE,
+    LIGHT_ATTACK_COOLDOWN_MS, OFF_BALANCE_DURATION_MS, PERFECT_BLOCK_COST, SPRINT_COST_PER_SEC,
 };
 use crate::aura::AuraDef;
 use crate::resolve::{Attack, DamageType, Stats};
@@ -43,10 +41,11 @@ fn flat_stats() -> Stats {
     }
 }
 
-/// Default Action Mode test arena using an Energy/Ammo pool (max 10_000, regen 500/s).
+/// A test arena with every extra rule on, and an Energy/Ammo pool for the
+/// player (max 10_000, regen 500/s).
 fn action_world() -> World {
     let mut w = World::default();
-    w.rules.action = true;
+    w.rules = Rules::all_extras();
 
     let mut me = Unit::new(ME, 100_000, [0, 0, 0], false);
     me.stats = flat_stats();
@@ -213,174 +212,109 @@ fn action_mode_melee_cleave_hits_up_to_3_with_50_percent_splash() {
     );
 }
 
-// --- Phase 3: Unified Class-Resource Rules (Pool, Force, Heat, Focus/Rage)
+// --- Phase 3: endurance and the defensive maneuvers ----------------------
 
 #[test]
-fn pool_resource_regen_delay_block_pause_and_force_scaling() {
-    let mut w = action_world();
-    // Force pool: max 60_000 (600 Force), regen 800/s (8 Force/s).
-    w.unit_mut(ME).unwrap().resource = Pool::new(60_000, 60_000, 800, 0);
-
-    // Roll Dodge costs 28% of 60_000 = 16_800 Force.
-    w.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 60_000 - 16_800);
-
-    // During 500ms regen delay: no passive Force regen (no catch-up burst either).
-    advance(&mut w, 400);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 60_000 - 16_800);
-
-    // After delay expires, Force regenerates at 800/s (no burst for paused time).
-    advance(&mut w, 100);
-    let after_delay = w.unit(ME).unwrap().resource.current;
-    assert!(
-        (after_delay - (60_000 - 16_800)).abs() <= 40,
-        "no catch-up regen burst after pause, got {after_delay}"
-    );
-    advance(&mut w, 1_000);
-    assert_eq!(w.unit(ME).unwrap().resource.current, after_delay + 800);
-
-    // Holding block pauses Force regen cleanly.
-    w.step(&[(ME, Intent::Block(true))]);
-    let while_blocking = w.unit(ME).unwrap().resource.current;
-    advance(&mut w, 1_000);
-    assert_eq!(w.unit(ME).unwrap().resource.current, while_blocking);
-    w.step(&[(ME, Intent::Block(false))]);
+fn endurance_pays_for_maneuvers_and_class_resources_stay_alone() {
+    // Force, Heat and Focus: a pool that fills, one that vents and one that
+    // only builders fill.
+    let pools = [
+        Pool::new(30_000, 60_000, 800, 0),
+        Pool::new(5_000, 10_000, -500, 0).inverted(),
+        Pool::new(700, 1_200, 0, 0),
+    ];
+    for pool in pools {
+        let mut w = action_world();
+        w.unit_mut(ME).unwrap().resource = pool;
+        let mut idle = w.clone();
+        let script = [
+            Intent::Bash,
+            Intent::Dodge { x: 0.0, y: -1.0 },
+            Intent::Sprint(true),
+            Intent::Sprint(false),
+            Intent::Block(true),
+        ];
+        for intent in script {
+            w.step(&[(ME, intent)]);
+            idle.step(&[]);
+            advance(&mut w, 600);
+            advance(&mut idle, 600);
+        }
+        assert!(w.unit(ME).unwrap().endurance < ENDURANCE_MAX);
+        assert_eq!(
+            w.unit(ME).unwrap().resource,
+            idle.unit(ME).unwrap().resource,
+            "the class resource goes on as if nothing had happened"
+        );
+    }
 }
 
 #[test]
-fn heat_inverted_resource_generates_heat_pauses_venting_and_guard_breaks() {
+fn endurance_waits_then_comes_back_and_stops_when_full() {
     let mut w = action_world();
-    // Bounty Hunter Heat: starts at 0, max 10_000 (100 Heat), vents -500/s.
-    w.unit_mut(ME).unwrap().resource = Pool::new(0, 10_000, -500, 0).inverted();
-
-    // Bash generates 16% Heat = +1_600.
     w.step(&[(ME, Intent::Bash)]);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 1_600);
+    let spent = ENDURANCE_MAX - BASH_COST;
+    assert_eq!(w.unit(ME).unwrap().endurance, spent);
+    advance(&mut w, 475);
+    assert_eq!(w.unit(ME).unwrap().endurance, spent, "held back for 500 ms");
+    advance(&mut w, 1_000);
+    assert_eq!(
+        w.unit(ME).unwrap().endurance,
+        spent + 500,
+        "5 points a second"
+    );
+    advance(&mut w, 10_000);
+    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
+}
 
-    // During 500ms delay: Heat venting is paused.
-    advance(&mut w, 400);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 1_600);
-
-    // After delay: Heat vents at 500/s.
-    advance(&mut w, 1_100);
-    assert!(w.unit(ME).unwrap().resource.current < 1_200);
-
-    // Near max Heat (9_500 / 10_000): blocking a hit (18% = 1_800) would exceed max -> Guard Break!
-    w.unit_mut(ME).unwrap().resource.current = 9_500;
-    w.step(&[(ME, Intent::Block(true))]);
-    advance(&mut w, 300); // past perfect block window so cost is 18% (1_800)
-    w.step(&[(
-        FOE,
-        Intent::Use {
-            ability: ab(10),
-            aim: Aim::Target(ME),
-        },
-    )]);
-    assert!(
+#[test]
+fn too_little_endurance_refuses_a_maneuver() {
+    let low = |w: &World| {
         w.events
             .iter()
-            .any(|e| matches!(e, Event::GuardBroken { who: ME, by: FOE }))
-    );
-    assert!(!w.unit(ME).unwrap().blocking);
-    assert!(w.events.iter().any(|e| matches!(
-        e,
-        Event::Hit {
-            on: ME,
-            amount: 1_000,
-            ..
-        }
-    )));
+            .any(|e| matches!(e, Event::ActionStaminaLow { who: ME }))
+    };
+    let mut w = action_world();
+    w.unit_mut(ME).unwrap().endurance = BASH_COST - 1;
+    w.step(&[(ME, Intent::Bash)]);
+    assert!(low(&w));
+    assert_eq!(w.unit(ME).unwrap().bash_cd_until, 0);
+    w.unit_mut(ME).unwrap().endurance = DODGE_COST - 100;
+    w.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
+    assert!(low(&w));
+    assert!(w.unit(ME).unwrap().dodge.is_none());
+    w.stun(FOE, ME, ab(13), 2_000);
+    w.unit_mut(ME).unwrap().endurance = BREAK_FREE_COST - 100;
+    w.step(&[(ME, Intent::BreakFree)]);
+    assert!(low(&w));
+    assert!(w.unit(ME).unwrap().staggered(w.now));
 }
 
 #[test]
-fn focus_rage_4_point_baseline_regen_cap_ooc_floor_and_scaled_costs() {
+fn respawn_and_revival_fill_endurance() {
     let mut w = action_world();
-    // Sith Warrior Rage / Jedi Knight Focus: max 1_200 (12), per_second 0, OOC drain 40/s.
-    w.unit_mut(ME).unwrap().resource = Pool::new(0, 1_200, 0, 0);
-    w.unit_mut(ME).unwrap().out_of_combat_drain = 40;
+    w.unit_mut(ME).unwrap().endurance = 100;
+    w.reset_unit_for_respawn(ME);
+    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
+    let me = w.unit_mut(ME).unwrap();
+    me.endurance = 100;
+    me.hp = 0;
+    assert!(crate::defeat::revive(&mut w, ME, [0, 0, 0]));
+    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
+}
 
-    // Passively regenerates at 50 centi/s up to 400 (4 points) in Action Mode.
-    advance(&mut w, 2_000);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 100, "+1 Focus per 2s");
-
-    advance(&mut w, 10_000);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        FOCUS_RAGE_BASELINE,
-        "never auto-regenerates above 4-point baseline"
-    );
-
-    // Above 4 points (e.g. 900) out of combat: decays down to 400 and holds at 4 points.
-    w.unit_mut(ME).unwrap().resource.current = 900;
-    w.unit_mut(ME).unwrap().left_combat_at = 0;
-    advance(&mut w, 20_000);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        FOCUS_RAGE_BASELINE,
-        "OOC Focus/Rage decay stops at 4-point baseline in Action Mode"
-    );
-
-    // Scaled Focus/Rage costs: Bash = 100 (1), Dodge = 200 (2), Perfect Block = 100 (1),
-    // Normal Block = 200 (2), Break Free = 300 (3).
-    w.unit_mut(ME).unwrap().resource.current = 1_200;
-    w.step(&[(ME, Intent::Bash)]);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        1_200 - FOCUS_RAGE_BASH_COST
-    );
-    w.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        1_200 - FOCUS_RAGE_BASH_COST - FOCUS_RAGE_DODGE_BASE_COST
-    );
-    advance(&mut w, DODGE_DURATION_MS);
-
-    w.unit_mut(ME).unwrap().position = [0, 0, 0];
-    w.unit_mut(ME).unwrap().resource.current = 1_200;
-    w.step(&[(ME, Intent::Block(true))]);
-    w.step(&[(
-        FOE,
-        Intent::Use {
-            ability: ab(10),
-            aim: Aim::Target(ME),
-        },
-    )]);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        1_200 - FOCUS_RAGE_PERFECT_BLOCK_COST
-    );
-
-    advance(&mut w, 300);
-    w.unit_mut(FOE).unwrap().gcd_until = 0;
-    w.step(&[(
-        FOE,
-        Intent::Use {
-            ability: ab(10),
-            aim: Aim::Target(ME),
-        },
-    )]);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        1_200 - FOCUS_RAGE_PERFECT_BLOCK_COST - FOCUS_RAGE_BLOCK_HIT_COST
-    );
-    w.step(&[(ME, Intent::Block(false))]);
-
-    w.unit_mut(ME).unwrap().resource.current = 400;
-    w.stun(FOE, ME, ab(13), 2_000);
-    w.step(&[(ME, Intent::BreakFree)]);
-    assert_eq!(
-        w.unit(ME).unwrap().resource.current,
-        400 - FOCUS_RAGE_BREAK_FREE_COST
-    );
+#[test]
+fn endurance_is_in_the_hash() {
+    let a = action_world();
+    let mut b = a.clone();
+    b.unit_mut(ME).unwrap().endurance -= 1;
+    assert_ne!(a.hash(), b.hash());
 }
 
 #[test]
 fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
     let mut w = action_world();
-    // Energy pool: max 10_000, regen 0 so exact costs are easy to assert.
-    w.unit_mut(ME).unwrap().resource = Pool::new(10_000, 10_000, 0, 0);
-
-    // 1. Perfect Block (within 250ms): 9% (900), 75% mitigation (1000 -> 250).
+    // 1. Perfect Block (within 250ms): 9 points, 75% mitigation (1000 -> 250).
     w.step(&[(ME, Intent::Block(true))]);
     w.step(&[(
         FOE,
@@ -397,11 +331,14 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             ..
         }
     )));
-    assert_eq!(w.unit(ME).unwrap().resource.current, 10_000 - 900);
+    assert_eq!(
+        w.unit(ME).unwrap().endurance,
+        ENDURANCE_MAX - PERFECT_BLOCK_COST
+    );
 
-    // 2. Internal 250ms block resource cooldown: immediate second hit costs 0 extra.
+    // 2. Internal 250ms block cost cooldown: immediate second hit costs 0 extra.
     w.unit_mut(FOE).unwrap().gcd_until = 0;
-    let res_before = w.unit(ME).unwrap().resource.current;
+    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(
         FOE,
         Intent::Use {
@@ -409,12 +346,12 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             aim: Aim::Target(ME),
         },
     )]);
-    assert_eq!(w.unit(ME).unwrap().resource.current, res_before);
+    assert_eq!(w.unit(ME).unwrap().endurance, res_before);
 
-    // 3. Normal block (after 250ms window): 18% (1800), 50% weapon mitigation (1000 -> 500).
+    // 3. Normal block (after 250ms window): 18 points, 50% weapon mitigation (1000 -> 500).
     advance(&mut w, 300);
     w.unit_mut(FOE).unwrap().gcd_until = 0;
-    let res_before = w.unit(ME).unwrap().resource.current;
+    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(
         FOE,
         Intent::Use {
@@ -430,7 +367,7 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             ..
         }
     )));
-    assert_eq!(w.unit(ME).unwrap().resource.current, res_before - 1_800);
+    assert_eq!(w.unit(ME).unwrap().endurance, res_before - BLOCK_HIT_COST);
 
     // 4. Non-telegraphed Force single-target: 35% mitigation (1000 -> 650).
     advance(&mut w, 300);
@@ -471,9 +408,9 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
         }
     )));
 
-    // 6. Guard Break when resource < 1800: block drops and blow lands unblocked.
+    // 6. Guard Break below 18 points: block drops and blow lands unblocked.
     w.unit_mut(FOE).unwrap().position = [0, 300, 0];
-    w.unit_mut(ME).unwrap().resource.current = 1_000;
+    w.unit_mut(ME).unwrap().endurance = 1_000;
     w.unit_mut(FOE).unwrap().gcd_until = 0;
     w.step(&[(
         FOE,
@@ -501,7 +438,6 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
 #[test]
 fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
     let mut w = action_world();
-    w.unit_mut(ME).unwrap().resource = Pool::new(10_000, 10_000, 0, 0);
 
     // Put a 50% slow aura on ME.
     let mut slow = AuraDef::new(ab(99), 5_000);
@@ -509,7 +445,7 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
     w.apply_aura(FOE, ME, &slow);
     assert_eq!(w.aura_slow(ME), Some(50));
 
-    // Dodge forward (+y) with base cost 28% (2_800).
+    // Dodge forward (+y) with base cost 28 points.
     w.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
     assert!(w.events.iter().any(|e| matches!(
         e,
@@ -519,7 +455,7 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
             ..
         }
     )));
-    assert_eq!(w.unit(ME).unwrap().resource.current, 10_000 - 2_800);
+    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX - DODGE_COST);
     assert_eq!(
         w.aura_slow(ME),
         None,
@@ -557,10 +493,10 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
     const { assert!(DODGE_IFRAMES_MS < DODGE_DURATION_MS) };
 
     // Second roll within 4000ms costs +33% (2800 * 133 / 100 = 3724).
-    let res_before = w.unit(ME).unwrap().resource.current;
+    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(ME, Intent::Dodge { x: 0.0, y: 0.0 })]); // zero input rolls backward (-y)
     assert_eq!(w.unit(ME).unwrap().dodge_fatigue_stacks, 2);
-    assert_eq!(w.unit(ME).unwrap().resource.current, res_before - 3_724);
+    assert_eq!(w.unit(ME).unwrap().endurance, res_before - 3_724);
     advance(&mut w, DODGE_DURATION_MS);
     assert!(
         w.unit(ME).unwrap().position[1] < moved_y - 400,
@@ -571,7 +507,6 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
 #[test]
 fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
     let mut w = action_world();
-    w.unit_mut(ME).unwrap().resource = Pool::new(10_000, 10_000, 0, 0);
 
     // Foe starts interruptible cast -> emits RedSparks telegraph.
     w.step(&[(
@@ -590,9 +525,9 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
         }
     )));
 
-    // Player bashes foe: 16% (1_600), interrupts, applies Off-Balance (5000ms).
+    // Player bashes foe: 16 points, interrupts, applies Off-Balance (5000ms).
     w.step(&[(ME, Intent::Bash)]);
-    assert_eq!(w.unit(ME).unwrap().resource.current, 10_000 - 1_600);
+    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX - BASH_COST);
     assert!(w.events.iter().any(|e| matches!(
         e,
         Event::Bashed {
@@ -614,13 +549,13 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
         w.now + OFF_BALANCE_DURATION_MS
     );
 
-    // Stun player and use Break Free: 40% (4_000), clears stun, grants 4000ms Resolve immunity.
+    // Stun player and use Break Free: 40 points, clears stun, grants 4000ms Resolve immunity.
     w.stun(FOE, ME, ab(13), 3_000);
     assert!(w.unit(ME).unwrap().staggered(w.now));
-    let res_before = w.unit(ME).unwrap().resource.current;
+    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(ME, Intent::BreakFree)]);
     assert!(!w.unit(ME).unwrap().staggered(w.now));
-    assert_eq!(w.unit(ME).unwrap().resource.current, res_before - 4_000);
+    assert_eq!(w.unit(ME).unwrap().endurance, res_before - BREAK_FREE_COST);
     assert!(w.resolve_immune(ME));
     assert!(
         w.events
@@ -630,21 +565,23 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
 }
 
 #[test]
-fn combat_action_sprint_boosts_speed_and_drains_class_resource() {
+fn combat_action_sprint_boosts_speed_and_drains_endurance() {
     let mut w = action_world();
-    w.unit_mut(ME).unwrap().resource = Pool::new(10_000, 10_000, 500, 0);
     let base_speed = w.speed_of(ME);
     w.step(&[(ME, Intent::Sprint(true))]);
     assert!(w.unit(ME).unwrap().action_sprinting);
     assert_eq!(w.speed_of(ME), base_speed * 135 / 100);
 
-    // Drains 11%/s (1_100/s) and pauses passive regen while sprinting.
-    let start_res = w.unit(ME).unwrap().resource.current;
+    // Drains 11 points a second.
+    let start_res = w.unit(ME).unwrap().endurance;
     advance(&mut w, 1_000);
-    assert_eq!(w.unit(ME).unwrap().resource.current, start_res - 1_100);
+    assert_eq!(
+        w.unit(ME).unwrap().endurance,
+        start_res - SPRINT_COST_PER_SEC
+    );
 
-    // Stops automatically when resource hits 0.
-    w.unit_mut(ME).unwrap().resource.current = 50;
+    // Stops automatically when endurance hits 0.
+    w.unit_mut(ME).unwrap().endurance = 50;
     advance(&mut w, 200);
     assert!(!w.unit(ME).unwrap().action_sprinting);
     assert_eq!(w.speed_of(ME), base_speed);
@@ -749,7 +686,6 @@ fn full_heavy_attack_restores_class_resources_and_exploits_off_balance() {
     // Test Rage/Focus restoration (+3 base, +6 on Off-Balance) + +40% dmg + 2000ms knockdown.
     let now = w.now;
     w.unit_mut(ME).unwrap().resource = Pool::new(0, 1_200, 0, now);
-    w.unit_mut(ME).unwrap().action_regen_delay_until = now + 10_000;
     let foe_hp_before = w.unit(FOE).unwrap().hp;
     w.step(&[(
         ME,
@@ -833,13 +769,13 @@ fn telegraph_kinds_emitted_for_ground_cone_yellow_and_red() {
     )));
 }
 
-// --- Classic SWTOR Invariance (`Rules::action == false`) -----------------
+// --- SWTOR's own combat, with every rule off ------------------------------
 
 #[test]
-fn classic_mode_invariance_ignores_all_action_mechanics_and_focus_regen() {
+fn classic_mode_ignores_every_extra_and_keeps_its_focus_rules() {
     let mut classic = action_world();
     classic.rules = Rules::default();
-    assert!(!classic.rules.action);
+    assert!(!classic.rules.any());
 
     // Classic Focus/Rage starts at 0 and MUST NOT passively regenerate.
     classic.unit_mut(ME).unwrap().resource = Pool::new(0, 1_200, 0, 0);
@@ -875,28 +811,26 @@ fn classic_mode_invariance_ignores_all_action_mechanics_and_focus_regen() {
     assert_eq!(
         classic.hash(),
         baseline.hash(),
-        "Classic mode World::hash must be 100% invariant to Action Mode intents"
+        "Classic mode World::hash must not change with the extra rules' intents"
     );
     assert!(!classic.unit(ME).unwrap().blocking);
     assert!(!classic.unit(ME).unwrap().action_sprinting);
     assert_eq!(classic.unit(FOE).unwrap().hp, 100_000);
 
-    // Classic Focus/Rage stays at 0 even after 5 seconds (no Action Mode 4-point baseline regen).
+    // Classic Focus/Rage stays at 0 even after 5 seconds (nothing regenerates it).
     advance(&mut classic, 5_000);
     assert_eq!(classic.unit(ME).unwrap().resource.current, 0);
 
-    // Classic Focus/Rage decays all the way to 0 out of combat (no 4-point floor).
+    // Classic Focus/Rage decays all the way to 0 out of combat (nothing holds it up).
     classic.unit_mut(ME).unwrap().resource.current = 600;
     classic.unit_mut(ME).unwrap().left_combat_at = 0;
     advance(&mut classic, 20_000);
     assert_eq!(classic.unit(ME).unwrap().resource.current, 0);
 
-    // Classic Dodge still performs the original single-tick 400cm step with no resource spend or i-frames.
-    classic.unit_mut(ME).unwrap().out_of_combat_drain = 0;
-    classic.unit_mut(ME).unwrap().resource = Pool::new(10_000, 10_000, 0, 0);
+    // A dodge does nothing at all.
+    let before = classic.unit(ME).unwrap().position;
     classic.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
-    assert_eq!(classic.unit(ME).unwrap().position, [0, 400, 0]);
-    assert_eq!(classic.unit(ME).unwrap().resource.current, 10_000);
+    assert_eq!(classic.unit(ME).unwrap().position, before);
     assert_eq!(classic.unit(ME).unwrap().dodge_iframes_until, 0);
 }
 
@@ -950,10 +884,10 @@ fn action_edge_cases_dodge_busy_followup_scaling_cc_cleanup_and_respawn() {
     assert!(me.heavy_charge_started_at.is_none());
     assert!(!me.action_sprinting);
 
-    // 4. Respawn resets Action Mode timers, fatigue, and Off-Balance state.
+    // 4. Respawn resets endurance, timers, fatigue, and Off-Balance state.
     w.reset_unit_for_respawn(ME);
     let me = w.unit(ME).unwrap();
-    assert_eq!(me.action_regen_delay_until, 0);
+    assert_eq!(me.endurance, ENDURANCE_MAX);
     assert_eq!(me.block_cost_cd_until, 0);
     assert_eq!(me.dodge_fatigue_stacks, 0);
     assert_eq!(me.off_balance_until, 0);

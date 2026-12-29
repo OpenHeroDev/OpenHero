@@ -15,10 +15,9 @@
 //! - **Aimed or targeted.** An ability goes to a target, or (action camera)
 //!   along a direction, striking the first enemy in reach or nothing.
 //! - **Faithful first** (`Rules`): by default the world plays by SWTOR's
-//!   rules. The opt-in action style adds aiming along a direction, and
-//!   block and stagger (`Defence`): blocking cuts weapon damage, and a
-//!   blocked heavy blow staggers its attacker; Force and tech attacks can't
-//!   be blocked, only interrupted or avoided.
+//!   rules. Each extra combat rule has its own switch. One lets an attack go
+//!   along a direction. One lets players block: blocking cuts weapon damage,
+//!   and a blocked heavy blow staggers its attacker (`Defence`).
 //! - **Enemies act through the same rules** (`ai`): their intents go
 //!   through `use_ability` like the player's.
 
@@ -43,13 +42,15 @@ pub mod stealth;
 pub mod tactical;
 pub mod tuning;
 
-pub use action::{DodgeState, TelegraphKind};
+pub use action::{DodgeState, ENDURANCE_MAX, HEADSHOT_CRIT_BONUS, ShotAim, TelegraphKind};
 pub use factions::{FactionEntry, FactionMatrix};
+pub use play::{CoverOrder, CoverPoint};
 pub use pop::{Alignment, PopArchetype, PopBehavior};
 
 use std::fmt;
 use std::sync::Arc;
 
+use action::AimGain;
 use play::{AbilityId, Aim, EntityId, Intent};
 use resolve::{Attack, DamageType, Outcome, Rng, Stats, Strike};
 use swtor_prep::combat::{self, Activation, Buffs, CastEvent, Caster, Centi, Ms, Pool};
@@ -305,15 +306,71 @@ pub fn impact_quadrant(defender_facing_deg: i32, attack_from_deg: i32) -> Impact
 /// changed by an extra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rules {
-    /// The action style: abilities may be aimed along a direction and can
-    /// strike nothing (`Aim::Facing`), and players can block, which
-    /// staggers heavy blows. SWTOR has neither: off by default.
-    pub action: bool,
+    /// Players can roll out of the way (`Intent::Dodge`), and attacks miss
+    /// them during the first part of the roll.
+    pub dodge: bool,
+    /// Players with a melee weapon can block (`Intent::Block`). A blocked
+    /// heavy blow staggers its attacker.
+    pub block: bool,
+    /// Players have light and heavy attacks outside the global cooldown.
+    pub light_heavy: bool,
+    /// Players can bash an enemy to interrupt its cast (`Intent::Bash`).
+    pub bash: bool,
+    /// Players can break out of a stun or a knockdown (`Intent::BreakFree`).
+    pub break_free: bool,
+    /// Interrupted and blocked enemies go off balance, and a full heavy
+    /// attack against one of them deals more damage and knocks it down.
+    pub off_balance: bool,
+    /// Players can sprint in combat (`Intent::Sprint`).
+    pub sprint: bool,
+    /// An attack may go along a direction (`Aim::Facing`) and strike whatever
+    /// is there, or nothing. Without this rule a direction means the current
+    /// target.
+    pub free_aim: bool,
+    /// Aiming a ranged weapon (`Intent::Aim`) raises accuracy and critical
+    /// chance, and halves movement speed.
+    pub aim_bonus: bool,
+    /// An attack made with the crosshair on its target's head has a higher
+    /// critical chance.
+    pub headshots: bool,
 }
 
-/// A line-of-sight test between two sim positions, in centimetres. The
-/// viewer supplies one backed by the area's collision; a world without one
-/// treats every line as clear.
+impl Rules {
+    /// Every extra except headshots.
+    pub const fn all_extras() -> Self {
+        Rules {
+            dodge: true,
+            block: true,
+            light_heavy: true,
+            bash: true,
+            break_free: true,
+            off_balance: true,
+            sprint: true,
+            free_aim: true,
+            aim_bonus: true,
+            headshots: false,
+        }
+    }
+
+    /// Whether any extra rule is on.
+    pub fn any(self) -> bool {
+        self != Rules::default()
+    }
+
+    /// Whether a rule that spends endurance is on.
+    pub fn spends_endurance(self) -> bool {
+        self.dodge || self.block || self.bash || self.break_free || self.sprint
+    }
+}
+
+/// How far above a unit's feet its line of sight runs, in cm. A [`Sight`]
+/// takes positions on the ground and tests the line this far above them.
+pub const SIGHT_EYE_HEIGHT_CM: i32 = 150;
+
+/// A line-of-sight test between two sim positions, in centimetres. Both are
+/// where the units stand, and the test itself raises the line by
+/// [`SIGHT_EYE_HEIGHT_CM`]. The viewer supplies one backed by the area's
+/// collision; a world without one treats every line as clear.
 pub trait Sight: Send + Sync {
     fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool;
 }
@@ -349,7 +406,7 @@ impl SightHook {
     }
 }
 
-/// What blocking does against an ability (action style only).
+/// What blocking does against an ability (`Rules::block` only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Defence {
     /// Force and tech attacks, area effects: blocking does nothing.
@@ -421,7 +478,7 @@ pub struct AbilityDef {
     pub periodic: Option<PeriodicEffect>,
     /// A debuff it leaves on the target: (id, ms).
     pub debuff: Option<(AbilityId, Ms)>,
-    /// Action style only: what a block does against it.
+    /// `Rules::block` only: what a block does against it.
     pub defence: Defence,
     /// How it is resolved (`resolve`): weapon or Force/tech, and which
     /// damage type, for defence, resists and armour.
@@ -601,16 +658,6 @@ pub struct AbilityFlags {
     pub requires_not_in_cover: bool,
 }
 
-/// A natural environment cover point placed in an area: its snap position
-/// in cm, the direction its cover edge faces in degrees (`0..360`, pointing
-/// toward the protected front), and the edge's half-length in cm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CoverPoint {
-    pub position: [i32; 3],
-    pub facing_deg: i32,
-    pub half_length_cm: i32,
-}
-
 /// Maximum search radius for rolling into a nearby natural cover point
 /// (15 m, `[inferred]`).
 pub const COVER_ROLL_RANGE_CM: i32 = 1_500;
@@ -623,6 +670,56 @@ pub const COVER_ROLL_SPEED_CM_S: i64 = 2_000;
 /// Half-angle of natural cover's frontal protection arc in degrees
 /// (`+/-90 deg`, `[inferred]`).
 pub const COVER_ARC_HALF_DEG: i32 = 90;
+/// How far above the ground the way to a cover point must be clear, in cm
+/// (`[inferred]`).
+pub const COVER_PATH_HEIGHT_CM: i32 = 50;
+/// How long after taking cover a unit can take cover again, in ms. It is the
+/// cooldown in the game's own cover ability.
+pub const COVER_COOLDOWN_MS: Ms = 1_000;
+/// The side of one square of the cover points' grid, in cm.
+const COVER_CELL_CM: i32 = 1_000;
+
+/// The place along `pt`'s edge nearest to `from`. The edge runs across the
+/// point's facing and reaches `half_length_cm` to each side of its position.
+pub fn cover_place(pt: &CoverPoint, from: [i32; 3]) -> [i32; 3] {
+    let (fx, fy) = action::facing_vec_1000(pt.facing_deg);
+    let (ex, ey) = (fy, -fx);
+    let dx = i64::from(from[0]) - i64::from(pt.position[0]);
+    let dy = i64::from(from[1]) - i64::from(pt.position[1]);
+    let half = i64::from(pt.half_length_cm.max(0));
+    let along = ((dx * ex + dy * ey) / 1_000).clamp(-half, half);
+    [
+        pt.position[0] + (ex * along / 1_000) as i32,
+        pt.position[1] + (ey * along / 1_000) as i32,
+        pt.position[2],
+    ]
+}
+
+/// Which cover points stand in each square of the ground plane, so a search
+/// near one place does not read the whole area's.
+#[derive(Debug, Clone, Default)]
+struct CoverGrid {
+    cells: std::collections::HashMap<(i32, i32), Vec<u32>>,
+    /// How many points it was built from.
+    len: usize,
+}
+
+impl CoverGrid {
+    fn new(points: &[CoverPoint]) -> Self {
+        let mut cells: std::collections::HashMap<(i32, i32), Vec<u32>> = Default::default();
+        for (i, pt) in points.iter().enumerate() {
+            let cell = (
+                pt.position[0].div_euclid(COVER_CELL_CM),
+                pt.position[1].div_euclid(COVER_CELL_CM),
+            );
+            cells.entry(cell).or_default().push(i as u32);
+        }
+        CoverGrid {
+            cells,
+            len: points.len(),
+        }
+    }
+}
 
 /// A direct change to a threat table (`effAction_ModifyThreat`): a flat
 /// amount (`AmountMin` and `AmountMax`) and a share of the current threat
@@ -661,6 +758,8 @@ pub struct Flight {
     pub by: EntityId,
     pub ability: AbilityId,
     pub target: EntityId,
+    /// How its user was aiming when the attack was made.
+    pub shot: ShotAim,
 }
 
 /// How long a leap takes, in ms. This is our choice ([verify]).
@@ -926,6 +1025,9 @@ pub struct Unit {
     pub cast_origin: Option<[i32; 3]>,
     /// The ground point an aimed cast or channel started at.
     pub cast_ground: Option<[i32; 3]>,
+    /// How the unit was aiming when its cast or channel started. It means
+    /// nothing while the unit casts nothing.
+    pub cast_shot: ShotAim,
     /// How far damage has pushed the active cast back, in ms (at most
     /// [`CAST_PUSHBACK_LIMIT_MS`]).
     pub cast_pushed_ms: Ms,
@@ -986,13 +1088,28 @@ pub struct Unit {
     /// Updated in `apply_aura`, `expire_auras`, and `scrub_unit_combat_state`
     /// so aura queries skip linear scans for unaffected units.
     pub has_active_auras: bool,
-    // --- Action Mode state (active only when `Rules::action` is true) -----
-    /// Timestamp until which passive class-resource regen is delayed after an Action Mode spend.
-    pub action_regen_delay_until: Ms,
-    /// Internal cooldown timestamp between block resource deductions (250 ms).
+    /// The unit's basic attack reaches past [`MELEE_REACH`]. The client sets
+    /// it when the basic attack changes. Such a unit can aim but not block.
+    pub ranged_style: bool,
+    /// The unit may roll to natural cover points (Snipers and Gunslingers).
+    /// The client sets it. Any unit can still crouch where it stands.
+    pub can_take_cover: bool,
+    /// When the unit can take cover again ([`COVER_COOLDOWN_MS`]).
+    pub cover_ready_at: Ms,
+    // --- State of the extra combat rules (`Rules`) -------------------------
+    /// What dodging, blocking, bashing, breaking free and sprinting spend,
+    /// from 0 to [`ENDURANCE_MAX`].
+    pub endurance: Centi,
+    /// Endurance does not come back before this time.
+    pub(crate) endurance_delay_until: Ms,
+    /// Thousandths of endurance carried from one tick to the next.
+    pub(crate) endurance_carry: i64,
+    /// True while the unit aims its ranged weapon.
+    pub aiming: bool,
+    /// Whose head or weak point the player's crosshair is on.
+    pub head_aim: Option<EntityId>,
+    /// Internal cooldown timestamp between block endurance costs (250 ms).
     pub block_cost_cd_until: Ms,
-    /// Fractional accumulator in thousandths for deterministic sprint drain / Focus-Rage regen.
-    pub(crate) action_resource_carry: i64,
     /// Timestamp when the current block began (for Timed Perfect Block window).
     pub block_started_at: Ms,
     /// Active timed Roll Dodge state (`None` when not rolling).
@@ -1001,7 +1118,7 @@ pub struct Unit {
     pub dodge_iframes_until: Ms,
     /// Roll Dodge slow immunity end timestamp.
     pub slow_immune_until: Ms,
-    /// Current Dodge Fatigue stack count (+33% stamina cost per stack).
+    /// Current Dodge Fatigue stack count (+33% endurance cost per stack).
     pub dodge_fatigue_stacks: u8,
     /// Timestamp when Dodge Fatigue stacks expire.
     pub dodge_fatigue_until: Ms,
@@ -1083,6 +1200,7 @@ impl Unit {
             blade: Blade::None,
             cast_origin: None,
             cast_ground: None,
+            cast_shot: ShotAim::default(),
             cast_pushed_ms: 0,
             in_combat: false,
             left_combat_at: 0,
@@ -1104,9 +1222,15 @@ impl Unit {
             adrenal_cooldown_until: 0,
             adrenal_used_in_combat: false,
             has_active_auras: false,
-            action_regen_delay_until: 0,
+            ranged_style: false,
+            can_take_cover: false,
+            cover_ready_at: 0,
+            endurance: ENDURANCE_MAX,
+            endurance_delay_until: 0,
+            endurance_carry: 0,
+            aiming: false,
+            head_aim: None,
             block_cost_cd_until: 0,
-            action_resource_carry: 0,
             block_started_at: 0,
             dodge: None,
             dodge_iframes_until: 0,
@@ -1314,25 +1438,25 @@ pub enum Event {
         amount: Centi,
         perfect: bool,
     },
-    /// An attack avoided by Action Mode invulnerability frames (Roll Dodge).
+    /// An attack avoided by a roll's invulnerability frames.
     Avoided {
         by: EntityId,
         on: EntityId,
         ability: AbilityId,
         why: Avoided,
     },
-    /// A blocker lacked the Action Stamina to pay a blocked hit: guard broke.
+    /// A blocker lacked the endurance to pay for a blocked hit: guard broke.
     GuardBroken {
         who: EntityId,
         by: EntityId,
     },
-    /// A unit performed an Action Mode Roll Dodge.
+    /// A unit rolled out of the way.
     Dodged {
         who: EntityId,
         dir: [i32; 2],
         duration_ms: Ms,
     },
-    /// A unit performed an Action Mode Bash against `on`.
+    /// A unit bashed `on`.
     Bashed {
         by: EntityId,
         on: EntityId,
@@ -1349,7 +1473,7 @@ pub enum Event {
         by: EntityId,
         until: Ms,
     },
-    /// A unit lacked enough Action Stamina for Dodge, Bash, or Break Free.
+    /// A unit lacked the endurance for a dodge, a bash or a break free.
     ActionStaminaLow {
         who: EntityId,
     },
@@ -1360,6 +1484,13 @@ pub enum Event {
         ability: AbilityId,
         full: bool,
         off_balance_exploit: bool,
+    },
+    /// An attack made with the crosshair on `on`'s head landed, with the
+    /// headshot's critical chance. It comes once for each time the attack
+    /// lands, after its first hit.
+    Headshot {
+        by: EntityId,
+        on: EntityId,
     },
     Staggered {
         who: EntityId,
@@ -1597,8 +1728,10 @@ pub struct World {
     stepped: usize,
     /// Strikes in flight (`AbilityDef::travel`).
     pub flights: Vec<Flight>,
-    /// Natural environment cover points in the current area.
+    /// Natural environment cover points in the current area. Fill it only
+    /// through [`World::set_cover_points`], which also builds their grid.
     pub cover_points: Vec<CoverPoint>,
+    cover_grid: CoverGrid,
     unit_index: std::collections::HashMap<EntityId, usize>,
     indexed_units_len: usize,
     indexed_units_ends: Option<(EntityId, EntityId)>,
@@ -2084,21 +2217,11 @@ impl World {
         let now = self.now;
         let mut fired = std::mem::take(&mut self.scratch.fired);
         fired.clear();
-        let rules_action = self.rules.action;
         for i in 0..self.units.len() {
             let id = self.units[i].id;
             let pace = self.effective_pace(id);
             let u = &mut self.units[i];
-            if rules_action
-                && (u.blocking || u.action_sprinting || now < u.action_regen_delay_until)
-            {
-                // Advance the pool's internal timestamp without regenerating while paused.
-                let saved = u.resource.current;
-                u.resource.advance_paced(now, pace);
-                u.resource.current = saved;
-            } else {
-                u.resource.advance_paced(now, pace);
-            }
+            u.resource.advance_paced(now, pace);
             if u.caster.activating.is_some() {
                 u.caster.advance_into(now, &mut fired);
             }
@@ -2128,8 +2251,16 @@ impl World {
                         self.cancel_cast(EntityId(caster));
                         continue;
                     }
-                    let ground_cm = self.unit(EntityId(caster)).and_then(|u| u.cast_ground);
-                    self.launch(EntityId(caster), &def, target.map(EntityId), ground_cm);
+                    let (ground_cm, shot) = self
+                        .unit(EntityId(caster))
+                        .map_or((None, ShotAim::default()), |u| (u.cast_ground, u.cast_shot));
+                    self.launch(
+                        EntityId(caster),
+                        &def,
+                        target.map(EntityId),
+                        ground_cm,
+                        shot,
+                    );
                     if self
                         .unit(EntityId(caster))
                         .is_some_and(|u| u.caster.activating.is_none())
@@ -2269,15 +2400,8 @@ impl World {
                 u.hp = (u.hp + gain.max(1)).min(u.max_hp);
             }
             if u.out_of_combat_drain > 0 && u.resource.current > 0 {
-                let floor = if self.rules.action && action::is_focus_rage(&u.resource) {
-                    action::FOCUS_RAGE_BASELINE.min(u.resource.max)
-                } else {
-                    0
-                };
-                if u.resource.current > floor {
-                    let loss = (u.out_of_combat_drain * TICK as i64 / 1_000).max(1);
-                    u.resource.current = (u.resource.current - loss).max(floor);
-                }
+                let loss = (u.out_of_combat_drain * TICK as i64 / 1_000).max(1);
+                u.resource.current = (u.resource.current - loss).max(0);
             }
         }
         for &who in &left {
@@ -2355,22 +2479,131 @@ impl World {
             .any(|u| u.alive() && me.opposes(u) && u.target == Some(who))
     }
 
+    /// Installs an area's natural cover points and builds their grid. Every
+    /// unit in natural cover leaves it, because its spot belonged to the old
+    /// list. An empty list clears the points.
+    pub fn set_cover_points(&mut self, points: Vec<CoverPoint>) {
+        self.cover_grid = CoverGrid::new(&points);
+        self.cover_points = points;
+        for i in 0..self.units.len() {
+            if self.units[i].cover_point.is_some() {
+                let id = self.units[i].id;
+                self.leave_cover(id);
+            }
+        }
+    }
+
+    /// The natural cover points whose position is within `range_cm` of
+    /// `pos`, each with its index in [`World::cover_points`]. The order is
+    /// always the same for the same points and place.
+    pub fn cover_points_near(
+        &self,
+        pos: [i32; 3],
+        range_cm: i32,
+    ) -> impl Iterator<Item = (usize, CoverPoint)> + '_ {
+        let range = range_cm.max(0);
+        let max_d2 = i64::from(range).pow(2);
+        let cell = |v: i32| v.div_euclid(COVER_CELL_CM);
+        let (x0, x1) = (
+            cell(pos[0].saturating_sub(range)),
+            cell(pos[0].saturating_add(range)),
+        );
+        let (y0, y1) = (
+            cell(pos[1].saturating_sub(range)),
+            cell(pos[1].saturating_add(range)),
+        );
+        let squares = (i64::from(x1 - x0) + 1) * (i64::from(y1 - y0) + 1);
+        // A search wider than the area reads the list itself.
+        let gridded = self.cover_grid.len == self.cover_points.len()
+            && squares <= self.cover_points.len() as i64;
+        let listed = (!gridded).then_some(0..self.cover_points.len());
+        let squares = gridded.then_some(x0..=x1);
+        let from_grid = squares
+            .into_iter()
+            .flatten()
+            .flat_map(move |x| (y0..=y1).map(move |y| (x, y)))
+            .filter_map(move |c| self.cover_grid.cells.get(&c))
+            .flatten()
+            .map(|&i| i as usize);
+        listed
+            .into_iter()
+            .flatten()
+            .chain(from_grid)
+            .filter_map(move |i| {
+                let pt = *self.cover_points.get(i)?;
+                (dist2(pos, pt.position) <= max_d2).then_some((i, pt))
+            })
+    }
+
     /// Finds the closest natural cover point within `max_range_cm` of `pos`.
+    /// The range is measured to a point's position, and the closest is the
+    /// one whose edge is nearest.
     pub fn nearest_cover_point(
         &self,
         pos: [i32; 3],
         max_range_cm: i32,
     ) -> Option<(usize, CoverPoint)> {
-        let max_d2 = i64::from(max_range_cm.max(0)).pow(2);
-        self.cover_points
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &pt)| {
-                let d2 = dist2(pos, pt.position);
-                (d2 <= max_d2).then_some((d2, idx, pt))
-            })
-            .min_by_key(|&(d2, idx, _)| (d2, idx))
-            .map(|(_, idx, pt)| (idx, pt))
+        self.cover_points_near(pos, max_range_cm)
+            .min_by_key(|(idx, pt)| (dist2(pos, cover_place(pt, pos)), *idx))
+    }
+
+    /// Whether `u` could take cover of some kind now. A dead, stunned or
+    /// knocked down unit cannot, nor can one that took cover less than
+    /// [`COVER_COOLDOWN_MS`] ago.
+    fn may_take_cover(&self, u: &Unit) -> bool {
+        u.alive() && !u.staggered(self.now) && self.now >= u.cover_ready_at
+    }
+
+    /// Whether `who` could roll to the natural cover point at `idx` now. The
+    /// unit must be able to use natural cover, be alive and free to move, not have
+    /// taken cover in the last second, and stand within
+    /// [`COVER_ROLL_RANGE_CM`]. Nothing may block the way.
+    pub fn can_reach_cover(&self, who: EntityId, idx: usize) -> bool {
+        let (Some(u), Some(pt)) = (self.unit(who), self.cover_points.get(idx)) else {
+            return false;
+        };
+        if !u.can_take_cover
+            || !self.may_take_cover(u)
+            || u.leaping.is_some()
+            || u.dodge.is_some()
+            || dist2(u.position, pt.position) > i64::from(COVER_ROLL_RANGE_CM).pow(2)
+            || self.rooted(who)
+        {
+            return false;
+        }
+        // The sight test raises its line to eye height, so the difference
+        // comes off first.
+        let low = |p: [i32; 3]| {
+            [
+                p[0],
+                p[1],
+                p[2] + COVER_PATH_HEIGHT_CM - SIGHT_EYE_HEIGHT_CM,
+            ]
+        };
+        let to = cover_place(pt, u.position);
+        !self
+            .sight
+            .as_ref()
+            .is_some_and(|s| s.blocked(low(u.position), low(to)))
+    }
+
+    /// The natural cover point `who` would roll to with the plain cover key:
+    /// the one with the nearest edge among those it can reach.
+    fn nearest_reachable_cover(&self, who: EntityId) -> Option<usize> {
+        let u = self.unit(who)?;
+        if !u.can_take_cover {
+            return None;
+        }
+        let pos = u.position;
+        let mut near: Vec<(i64, usize)> = self
+            .cover_points_near(pos, COVER_ROLL_RANGE_CM)
+            .map(|(idx, pt)| (dist2(pos, cover_place(&pt, pos)), idx))
+            .collect();
+        near.sort_unstable();
+        // The sight line is the slow part, so only the nearest ones pay it.
+        near.into_iter()
+            .map(|(_, idx)| idx)
+            .find(|&idx| self.can_reach_cover(who, idx))
     }
 
     /// Whether `defender`'s cover protects against an attack from `attacker`.
@@ -2408,55 +2641,117 @@ impl World {
         angular_diff <= COVER_ARC_HALF_DEG
     }
 
-    /// Toggles cover state on `who`. When entering cover, rolls to the nearest
-    /// natural [`CoverPoint`] within [`COVER_ROLL_RANGE_CM`] if one exists and
-    /// the unit is not rooted; otherwise crouches in portable cover in place.
-    pub fn toggle_cover(&mut self, who: EntityId) {
-        let now = self.now;
-        let Some((alive, was_in_cover, pos)) =
-            self.unit(who).map(|u| (u.alive(), u.in_cover, u.position))
-        else {
-            return;
-        };
-        if !alive {
-            return;
-        }
-        if was_in_cover {
-            if let Some(u) = self.unit_mut(who) {
-                u.in_cover = false;
-                u.cover_point = None;
-                u.cover_facing_deg = None;
-            }
-            self.cover_changed(who, false);
-            return;
-        }
-        let rooted = self.rooted(who);
-        let natural = (!rooted)
-            .then(|| self.nearest_cover_point(pos, COVER_ROLL_RANGE_CM))
-            .flatten();
-        if let Some(u) = self.unit_mut(who) {
-            u.in_cover = true;
-            if let Some((idx, pt)) = natural {
-                u.cover_point = Some(idx);
-                u.cover_facing_deg = Some(pt.facing_deg.rem_euclid(360));
-                u.facing_deg = pt.facing_deg.rem_euclid(360);
-                let dist = isqrt(dist2(pos, pt.position));
-                if dist > 0 {
-                    let ms = ((dist * 1_000 / COVER_ROLL_SPEED_CM_S) as Ms)
-                        .clamp(COVER_ROLL_MIN_MS, COVER_ROLL_MAX_MS);
-                    u.leaping = Some(Leap {
-                        from: pos,
-                        to: pt.position,
-                        start: now,
-                        end: now + ms,
-                    });
+    /// Carries out a cover order (`Intent::Cover`).
+    pub fn order_cover(&mut self, who: EntityId, order: CoverOrder) {
+        match order {
+            CoverOrder::Toggle => self.toggle_cover(who),
+            CoverOrder::Take(idx) => {
+                let there = self
+                    .unit(who)
+                    .is_some_and(|u| u.in_cover && u.cover_point == Some(idx));
+                if !there && self.can_reach_cover(who, idx) {
+                    // From one spot to another the unit leaves the first.
+                    self.leave_cover(who);
+                    self.enter_cover(who, Some(idx));
                 }
-            } else {
-                u.cover_point = None;
-                u.cover_facing_deg = None;
+            }
+            CoverOrder::Crouch => {
+                if self
+                    .unit(who)
+                    .is_some_and(|u| !u.in_cover && self.may_take_cover(u))
+                {
+                    self.enter_cover(who, None);
+                }
+            }
+            CoverOrder::Leave => self.leave_cover(who),
+        }
+    }
+
+    /// Toggles cover state on `who`. A unit in cover leaves it. Otherwise it
+    /// rolls to the nearest natural [`CoverPoint`] it can reach
+    /// ([`World::can_reach_cover`]), or crouches where it stands when there
+    /// is none.
+    pub fn toggle_cover(&mut self, who: EntityId) {
+        let Some(u) = self.unit(who) else { return };
+        if !u.alive() {
+            return;
+        }
+        if u.in_cover {
+            self.leave_cover(who);
+            return;
+        }
+        if !self.may_take_cover(u) {
+            return;
+        }
+        let spot = self.nearest_reachable_cover(who);
+        self.enter_cover(who, spot);
+    }
+
+    /// Takes `who` out of cover, if it is in cover.
+    fn leave_cover(&mut self, who: EntityId) {
+        if let Some(u) = self.unit_mut(who)
+            && u.in_cover
+        {
+            u.in_cover = false;
+            self.cover_changed(who, false);
+        }
+    }
+
+    /// Puts `who` in cover: at the natural cover point `spot`, rolling to
+    /// the nearest place along its edge, or crouched where it stands. The
+    /// roll is movement, so it breaks a cast that moving breaks. Taking cover
+    /// ends stealth, as the game's own cover ability does.
+    fn enter_cover(&mut self, who: EntityId, spot: Option<usize>) {
+        let now = self.now;
+        let spot = spot.and_then(|i| self.cover_points.get(i).map(|pt| (i, *pt)));
+        let keeps_going = self.casts_while_moving(who);
+        let Some(u) = self.unit_mut(who) else { return };
+        let mut broken = None;
+        u.in_cover = true;
+        u.cover_ready_at = now + COVER_COOLDOWN_MS;
+        u.action_sprinting = false;
+        u.cover_point = None;
+        u.cover_facing_deg = None;
+        if let Some((idx, pt)) = spot {
+            let from = u.position;
+            let to = cover_place(&pt, from);
+            let facing = pt.facing_deg.rem_euclid(360);
+            u.cover_point = Some(idx);
+            u.cover_facing_deg = Some(facing);
+            u.facing_deg = facing;
+            let dist = isqrt(dist2(from, to));
+            if dist > 0 {
+                let ms = ((dist * 1_000 / COVER_ROLL_SPEED_CM_S) as Ms)
+                    .clamp(COVER_ROLL_MIN_MS, COVER_ROLL_MAX_MS);
+                u.leaping = Some(Leap {
+                    from,
+                    to,
+                    start: now,
+                    end: now + ms,
+                });
+            }
+            if dist > i64::from(CHANNEL_MOVE_TOLERANCE_CM) && !keeps_going {
+                let was_channel = matches!(
+                    u.caster.activating.map(|a| a.activation),
+                    Some(Activation::Channel { .. })
+                );
+                broken = u.caster.break_off(now, combat::Break::Moved);
+                if broken.is_some() {
+                    u.cast_origin = None;
+                    u.cast_ground = None;
+                    u.cast_pushed_ms = 0;
+                    if was_channel {
+                        u.gcd_until = u.gcd_until.min(now);
+                    }
+                }
             }
         }
+        self.set_stealth(who, false);
         self.cover_changed(who, true);
+        if let Some(CastEvent::Broken { ability, .. }) = broken {
+            let ability = self.abilities[ability as usize].id;
+            self.events.push(Event::CastBroken { by: who, ability });
+        }
     }
 
     /// Tells the world `who` entered or left cover: the event, and the
@@ -2797,7 +3092,6 @@ impl World {
             let died = !tu.alive();
             if died {
                 tu.blocking = false;
-                tu.in_cover = false;
             }
             self.events.push(Event::Hit {
                 by: inst.source,
@@ -3002,28 +3296,14 @@ impl World {
 
     /// Resets a defeated unit back to its post for respawn.
     pub fn reset_unit_for_respawn(&mut self, who: EntityId) {
+        self.leave_cover(who);
         self.scrub_unit_combat_state(who, false);
         if let Some(u) = self.unit_mut(who) {
             u.hp = u.max_hp;
             u.blocking = false;
             u.engaged_by_player = false;
             u.evading = false;
-            u.action_regen_delay_until = 0;
-            u.block_cost_cd_until = 0;
-            u.action_resource_carry = 0;
-            u.block_started_at = 0;
-            u.dodge = None;
-            u.dodge_iframes_until = 0;
-            u.slow_immune_until = 0;
-            u.dodge_fatigue_stacks = 0;
-            u.dodge_fatigue_until = 0;
-            u.bash_cd_until = 0;
-            u.action_sprinting = false;
-            u.light_attack_cd_until = 0;
-            u.light_recovery_until = 0;
-            u.heavy_charge_started_at = None;
-            u.off_balance_until = 0;
-            u.off_balance_immune_until = 0;
+            u.clear_extra_state();
             if let Some(b) = &mut u.brain {
                 b.pull_anchor = None;
                 u.position = b.home;
@@ -3178,14 +3458,14 @@ impl World {
             }
             Intent::Move { x, y } => {
                 let Some(u) = self.unit(who) else { return };
-                if self.rules.action && u.dodge.is_some() {
+                if self.rules.dodge && u.dodge.is_some() {
                     return;
                 }
-                // A root holds even a dodge; a slow from an aura counts too.
+                // A slow from an aura counts too.
                 let speed = self.speed_of(who);
                 let step = if self.rooted(who) {
                     0
-                } else if u.blocking {
+                } else if u.blocking || (self.rules.aim_bonus && u.aiming) {
                     speed / 2
                 } else {
                     speed
@@ -3206,33 +3486,19 @@ impl World {
                 self.move_by(who, dx, dy);
             }
             Intent::Dodge { x, y } => {
-                if self.rules.action {
+                if self.rules.dodge {
                     self.start_action_dodge(who, *x, *y);
-                    return;
                 }
-                let Some(_u) = self.unit(who) else { return };
-                let step = if self.rooted(who) { 0 } else { 400 };
-                let (dx, dy) = (
-                    (x * step as f32).round() as i32,
-                    (y * step as f32).round() as i32,
-                );
-                if (dx, dy) != (0, 0)
-                    && let Some(u) = self.unit_mut(who)
-                {
-                    u.cast_origin = None;
-                    u.cast_ground = None;
-                }
-                self.move_by(who, dx, dy);
             }
-            // SWTOR has no player block: only the action style raises one.
-            // Lowering one still works, so a block held when the player
-            // switches back to SWTOR's own combat comes down.
-            Intent::Block(true) if !self.rules.action => {}
+            // SWTOR has no player block: only the block rule raises one.
+            // Lowering one always works.
+            Intent::Block(true) if !self.rules.block => {}
             Intent::Block(on) => {
                 let now = self.now;
                 if *on {
                     let Some(u) = self.unit(who) else { return };
-                    if !u.alive() || u.staggered(now) {
+                    // A ranged weapon aims instead of blocking.
+                    if !u.alive() || u.staggered(now) || u.ranged_style {
                         return;
                     }
                     let already = u.blocking;
@@ -3248,7 +3514,7 @@ impl World {
                 }
             }
             Intent::Sprint(on) => {
-                if !self.rules.action {
+                if !self.rules.sprint {
                     if !*on && let Some(u) = self.unit_mut(who) {
                         u.action_sprinting = false;
                     }
@@ -3261,13 +3527,16 @@ impl World {
                             && !u.staggered(now)
                             && !u.blocking
                             && u.dodge.is_none()
-                            && action::can_action_sprint(&u.resource)
+                            && u.endurance > 0
+                            && !u.action_sprinting
                         {
                             u.action_sprinting = true;
+                            u.endurance_carry = 0;
+                            u.aiming = false;
                         }
-                    } else {
+                    } else if u.action_sprinting {
                         u.action_sprinting = false;
-                        u.action_resource_carry = 0;
+                        u.endurance_carry = 0;
                     }
                 }
             }
@@ -3281,7 +3550,7 @@ impl World {
                 self.perform_light_attack(who, *ability, *aim);
             }
             Intent::HeavyChargeStart => {
-                if !self.rules.action {
+                if !self.rules.light_heavy {
                     return;
                 }
                 let now = self.now;
@@ -3347,6 +3616,25 @@ impl World {
                     self.events.push(Event::CastBroken { by: who, ability });
                 }
             }
+            Intent::Aim(on) => {
+                let now = self.now;
+                if let Some(u) = self.unit_mut(who) {
+                    if !*on {
+                        u.aiming = false;
+                    } else if u.ranged_style && u.alive() && !u.staggered(now) && u.dodge.is_none()
+                    {
+                        u.aiming = true;
+                        // Nobody aims and sprints at once.
+                        u.action_sprinting = false;
+                    }
+                }
+            }
+            Intent::HeadAim(on) => {
+                if let Some(u) = self.unit_mut(who) {
+                    u.head_aim = *on;
+                }
+            }
+            Intent::Cover(order) => self.order_cover(who, *order),
             Intent::Interact(_) => {}
         }
     }
@@ -3528,7 +3816,7 @@ impl World {
         if u.blocking {
             return Err(Refusal::Blocking);
         }
-        if self.rules.action && u.dodge.is_some() {
+        if self.rules.dodge && u.dodge.is_some() {
             return Err(Refusal::Busy);
         }
         let idx = slot(self, ability).unwrap();
@@ -3745,10 +4033,10 @@ impl World {
                 .unwrap_or(who);
             return self.check(who, ability, Some(t)).map(|_| Some(t));
         }
-        // Aiming along a direction is the action style's; SWTOR always
+        // Aiming along a direction is the free aim rule's; SWTOR always
         // needs a target, so without it a direction means the target.
         let aim = match aim {
-            Aim::Facing(_) if !self.rules.action => Aim::None,
+            Aim::Facing(_) if !self.rules.free_aim => Aim::None,
             other => other,
         };
         match aim {
@@ -3903,6 +4191,7 @@ impl World {
             ]),
             _ => None,
         };
+        let shot = self.shot_of(who);
         let Some(idx) = self.ability_idx_mut(ability) else {
             return Err(Refusal::UnknownAbility);
         };
@@ -3978,11 +4267,11 @@ impl World {
             def.activation = None;
         }
         let eff_pace = self.effective_pace(who);
-        let rules_action = self.rules.action;
+        let light_heavy = self.rules.light_heavy;
         let u = self.unit_mut(who).unwrap();
-        // Action Mode Light Attack weaving: using a GCD ability cleanly cancels
+        // Light attack weaving: using a GCD ability cleanly cancels
         // Light Attack follow-through recovery and heavy charging on the same tick.
-        if rules_action {
+        if light_heavy {
             u.light_recovery_until = 0;
             u.heavy_charge_started_at = None;
         }
@@ -4005,6 +4294,7 @@ impl World {
             }
             u.cast_origin = Some(u.position);
             u.cast_ground = ground_cm;
+            u.cast_shot = shot;
             u.cast_pushed_ms = 0;
             cast_until = u.caster.activating.map(|a| a.ends);
         }
@@ -4086,13 +4376,13 @@ impl World {
             }
         }
         if def.activation.is_none() && !toggled_off {
-            if self.rules.action && World::is_action_melee_cleave(&def, aim) {
+            if self.rules.free_aim && World::is_action_melee_cleave(&def, aim) {
                 if let Aim::Facing(dir) = aim {
                     let reach = self.reach_of(who, &def);
                     let (targets, count) =
                         self.melee_cleave_targets(who, reach, def.min_range, dir);
                     if count == 0 {
-                        self.land_inner_scaled(who, &def, None, true, 100);
+                        self.land_inner_scaled(who, &def, None, true, 100, shot);
                     } else {
                         for i in 0..count {
                             let scale = if i == 0 {
@@ -4100,12 +4390,14 @@ impl World {
                             } else {
                                 action::MELEE_CLEAVE_SECONDARY_PCT
                             };
-                            self.land_inner_scaled(who, &def, targets[i], i == 0, scale);
+                            // Only the first target can be a headshot.
+                            let shot = if i == 0 { shot } else { shot.without_head() };
+                            self.land_inner_scaled(who, &def, targets[i], i == 0, scale, shot);
                         }
                     }
                 }
             } else {
-                self.launch(who, &def, target, ground_cm);
+                self.launch(who, &def, target, ground_cm, shot);
             }
         }
         if let Some(until) = cast_until {
@@ -4150,22 +4442,22 @@ impl World {
                     radius_cm,
                     until,
                 });
-            } else if self.rules.action {
-                let center = self.unit(who).map_or([0, 0, 0], |u| u.position);
-                if def.defence == Defence::Staggers {
+            } else {
+                // Yellow sparks tell the player to block, and red sparks to
+                // bash, so each needs its own rule.
+                let kind = if self.rules.block && def.defence == Defence::Staggers {
+                    Some(TelegraphKind::YellowSparks)
+                } else if self.rules.bash && def.interruptible {
+                    Some(TelegraphKind::RedSparks)
+                } else {
+                    None
+                };
+                if let Some(kind) = kind {
+                    let center = self.unit(who).map_or([0, 0, 0], |u| u.position);
                     self.events.push(Event::Telegraph {
                         by: who,
                         ability,
-                        kind: TelegraphKind::YellowSparks,
-                        center,
-                        radius_cm: def.range,
-                        until,
-                    });
-                } else if def.interruptible {
-                    self.events.push(Event::Telegraph {
-                        by: who,
-                        ability,
-                        kind: TelegraphKind::RedSparks,
+                        kind,
                         center,
                         radius_cm: def.range,
                         until,
@@ -4344,6 +4636,7 @@ impl World {
         def: &AbilityDef,
         target: Option<EntityId>,
         ground_cm: Option<[i32; 3]>,
+        shot: ShotAim,
     ) {
         if let (Some(travel), Some(t)) = (def.travel, target)
             && t != by
@@ -4359,11 +4652,12 @@ impl World {
                     by,
                     ability: def.id,
                     target: t,
+                    shot,
                 });
                 return;
             }
         }
-        self.land_with_ground(by, def, target, ground_cm);
+        self.land_with_ground(by, def, target, ground_cm, shot);
     }
 
     /// Strikes in flight that have arrived land, in the order they were
@@ -4388,7 +4682,7 @@ impl World {
             }
             if let Some(idx) = self.ability_idx_mut(f.ability) {
                 let def = self.take_def_scratch(idx);
-                self.land_with_ground(f.by, &def, Some(f.target), None);
+                self.land_with_ground(f.by, &def, Some(f.target), None, f.shot);
                 self.restore_def_scratch(def);
             }
         }
@@ -4524,6 +4818,7 @@ impl World {
         def: &AbilityDef,
         target: Option<EntityId>,
         ground_cm: Option<[i32; 3]>,
+        shot: ShotAim,
     ) {
         if def.target_rule == TargetRule::PersistentGround
             && let AoE::GroundCircle {
@@ -4595,7 +4890,7 @@ impl World {
                 } else {
                     let mut targets = std::mem::take(&mut self.scratch.aoe_targets);
                     for (i, &t) in targets.iter().enumerate() {
-                        self.land_inner(by, def, Some(t), i == 0);
+                        self.land_inner(by, def, Some(t), i == 0, shot);
                     }
                     targets.clear();
                     if targets.capacity() >= self.scratch.aoe_targets.capacity() {
@@ -4633,7 +4928,7 @@ impl World {
             }
             let mut targets = std::mem::take(&mut self.scratch.aoe_targets);
             for (i, &t) in targets.iter().enumerate() {
-                self.land_inner(by, def, Some(t), i == 0);
+                self.land_inner(by, def, Some(t), i == 0, shot);
             }
             targets.clear();
             if targets.capacity() >= self.scratch.aoe_targets.capacity() {
@@ -4641,7 +4936,7 @@ impl World {
             }
             return;
         }
-        self.land(by, def, target);
+        self.land_inner(by, def, target, true, shot);
     }
 
     /// An ability's strikes after its first (`AbilityDef::follow_ups`), on
@@ -4654,8 +4949,10 @@ impl World {
         t: EntityId,
         def: &AbilityDef,
         damage_scale_pct: i64,
+        gain: AimGain,
     ) {
-        let attacker = self.effective_stats(by, def.attack);
+        let mut attacker = self.effective_stats(by, def.attack);
+        gain.apply(&mut attacker);
         for (i, &follow_up) in def.follow_ups.iter().enumerate() {
             if !self.unit(t).is_some_and(|u| u.alive()) {
                 return;
@@ -4666,42 +4963,80 @@ impl World {
             }
             self.extra_strike(by, t, def, &attacker, damage);
         }
-        self.off_hand_strikes(by, t, def, damage_scale_pct);
+        self.off_hand_strikes(by, t, def, damage_scale_pct, gain);
     }
 
     /// A dual-wielder's off-hand strikes: each rolls to hit on its own, at
     /// the off-hand accuracy penalty, whether the main hand hit or not.
+    /// Answers whether any of them landed.
     fn off_hand_strikes(
         &mut self,
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
         damage_scale_pct: i64,
-    ) {
+        gain: AimGain,
+    ) -> bool {
+        let mut landed = false;
         if def.off_hand.is_empty() {
-            return;
+            return landed;
         }
         let mut attacker = self.effective_stats(by, def.attack);
         attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
+        gain.apply(&mut attacker);
         let off_hand = Stats {
             accuracy: attacker.accuracy - OFF_HAND_ACCURACY_CUT,
             ..attacker
         };
         for f in &def.off_hand {
             if !self.unit(t).is_some_and(|u| u.alive()) {
-                return;
+                return landed;
             }
             let roll = (self.rng.next_u64() % 1001) as i32;
             let mut damage = f.amount(0, roll);
             if damage_scale_pct != 100 {
                 damage = damage * damage_scale_pct / 100;
             }
-            self.extra_strike(by, t, def, &off_hand, damage);
+            landed |= self.extra_strike(by, t, def, &off_hand, damage);
+        }
+        landed
+    }
+
+    /// The off-hand strikes of an attack whose main hand did not land. One
+    /// of them can still be the headshot, or defeat the target.
+    fn off_hand_after_a_miss(
+        &mut self,
+        by: EntityId,
+        t: EntityId,
+        def: &AbilityDef,
+        damage_scale_pct: i64,
+        gain: AimGain,
+    ) {
+        let landed = self.off_hand_strikes(by, t, def, damage_scale_pct, gain);
+        if landed && gain.headshot {
+            self.events.push(Event::Headshot { by, on: t });
+        }
+        if landed && !self.unit(t).is_some_and(|u| u.alive()) {
+            self.falls(t, by);
         }
     }
 
+    /// What `t`'s cover adds to its defense against `by`'s `def`. Natural
+    /// cover defends against ranged attacks from its front. Crouched cover
+    /// defends against them from every side, unless the unit's own cover
+    /// aura carries its defense. `effIgnoresCover` bypasses cover completely.
+    fn cover_defence(&self, by: EntityId, t: EntityId, def: &AbilityDef) -> i32 {
+        let counts = def.attack == Attack::Ranged
+            && self.cover_protects_against(by, t, def.flags.ignores_cover)
+            && self
+                .unit(t)
+                .is_some_and(|u| u.cover_aura.is_none() || u.cover_facing_deg.is_some());
+        if counts { COVER_RANGED_DEFENCE } else { 0 }
+    }
+
     /// One strike after an ability's first hit on the same target (a
-    /// follow-up or an off-hand strike), rolled on its own.
+    /// follow-up or an off-hand strike), rolled on its own. Answers whether
+    /// it landed.
     fn extra_strike(
         &mut self,
         by: EntityId,
@@ -4709,9 +5044,10 @@ impl World {
         def: &AbilityDef,
         attacker: &Stats,
         damage: Centi,
-    ) {
+    ) -> bool {
         self.rouse(t);
         let mut target = self.effective_stats(t, def.attack);
+        target.defence += self.cover_defence(by, t, def);
         let pen = self
             .meta(by, def.id, aura::MetaStat::ArmorPen)
             .clamp(0, 1_000);
@@ -4739,7 +5075,7 @@ impl World {
                         ability: def.id,
                         how: self.avoided_how(t, def.attack, missed),
                     });
-                    return;
+                    return false;
                 }
                 Outcome::Resisted => {
                     self.events.push(Event::Resisted {
@@ -4747,7 +5083,7 @@ impl World {
                         on: t,
                         ability: def.id,
                     });
-                    return;
+                    return false;
                 }
             };
         let now = self.now;
@@ -4765,7 +5101,6 @@ impl World {
         }
         if !tu.alive() {
             tu.blocking = false;
-            tu.in_cover = false;
         }
         self.record_damage_threat(by, t, amount, self.threat_multiplier_of(by, def));
         self.events.push(Event::Hit {
@@ -4780,6 +5115,7 @@ impl World {
         let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
         self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
+        true
     }
 
     /// What `by` strikes `def`'s first hit for now, with the unit: its own
@@ -4841,18 +5177,15 @@ impl World {
         }
     }
 
-    fn land(&mut self, by: EntityId, def: &AbilityDef, target: Option<EntityId>) {
-        self.land_inner(by, def, target, true);
-    }
-
     fn land_inner(
         &mut self,
         by: EntityId,
         def: &AbilityDef,
         target: Option<EntityId>,
         primary_caster_effects: bool,
+        shot: ShotAim,
     ) {
-        self.land_inner_scaled(by, def, target, primary_caster_effects, 100);
+        self.land_inner_scaled(by, def, target, primary_caster_effects, 100, shot);
     }
 
     pub(crate) fn land_inner_scaled(
@@ -4862,6 +5195,7 @@ impl World {
         target: Option<EntityId>,
         primary_caster_effects: bool,
         damage_scale_pct: i64,
+        shot: ShotAim,
     ) {
         let now = self.now;
         let regen = if primary_caster_effects { def.regen } else { 0 };
@@ -4940,6 +5274,8 @@ impl World {
                 let end: [i32; 3] = std::array::from_fn(|i| {
                     from[i] + (d[i] as i64 * keep as i64 / length as i64) as i32
                 });
+                // Being moved ends cover, as moving does.
+                self.leave_cover(t);
                 if let Some(u) = self.unit_mut(t) {
                     u.leaping = Some(Leap {
                         from,
@@ -4964,6 +5300,7 @@ impl World {
                 let end: [i32; 3] = std::array::from_fn(|i| {
                     from[i] + (d[i] as i64 * keep as i64 / length as i64) as i32
                 });
+                self.leave_cover(by);
                 if let Some(u) = self.unit_mut(by) {
                     u.leaping = Some(Leap {
                         from,
@@ -5071,8 +5408,8 @@ impl World {
             });
             return;
         }
-        // Action Mode Roll Dodge invulnerability frames avoid direct attacks.
-        if self.rules.action
+        // A roll's invulnerability frames avoid direct attacks.
+        if self.rules.dodge
             && self
                 .unit(t)
                 .is_some_and(|u| self.now < u.dodge_iframes_until)
@@ -5153,14 +5490,9 @@ impl World {
             + self.cond_stat(by, t, aura::Stat::Critical(def.attack));
         attacker.accuracy += self.meta(by, def.id, aura::MetaStat::Accuracy);
         attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
-        // Natural cover grants directional frontal ranged defense; portable
-        // cover grants omnidirectional ranged defense when the unit has no
-        // cover aura carrying its own talent defense. `effIgnoresCover`
-        // bypasses cover completely.
-        let target_in_cover = self.cover_protects_against(by, t, def.flags.ignores_cover)
-            && self
-                .unit(t)
-                .is_some_and(|u| u.cover_aura.is_none() || u.cover_facing_deg.is_some());
+        let gain = self.aim_gain(by, t, def, shot);
+        gain.apply(&mut attacker);
+        let cover = self.cover_defence(by, t, def);
         self.rouse(t);
         let mut target = self.effective_stats(t, def.attack);
         let pen = self
@@ -5169,9 +5501,7 @@ impl World {
         if pen > 0 {
             target.armour = target.armour * (1_000 - pen) / 1_000;
         }
-        if target_in_cover && def.attack == Attack::Ranged {
-            target.defence += COVER_RANGED_DEFENCE;
-        }
+        target.defence += cover;
         let (mut amount, critical, shielded) =
             match resolve::resolve(strike, &attacker, &target, &mut self.rng) {
                 Outcome::Defended { missed } => {
@@ -5183,7 +5513,7 @@ impl World {
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
-                    self.off_hand_strikes(by, t, def, damage_scale_pct);
+                    self.off_hand_after_a_miss(by, t, def, damage_scale_pct, gain);
                     return;
                 }
                 Outcome::Resisted => {
@@ -5194,7 +5524,7 @@ impl World {
                     });
                     self.after_avoided(by, t, def.id);
                     // The off hand rolls on its own, hit or miss.
-                    self.off_hand_strikes(by, t, def, damage_scale_pct);
+                    self.off_hand_after_a_miss(by, t, def, damage_scale_pct, gain);
                     return;
                 }
                 Outcome::Hit {
@@ -5206,10 +5536,10 @@ impl World {
         // Both sides' buffs and debuffs: damage done and taken, reductions.
         // A defensive cooldown's cut is one of the target's auras.
         amount = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
-        // Action Mode directional block & Timed Perfect Block.
+        // Directional block and Timed Perfect Block.
         let mut blocked = false;
         let mut perfect_block = false;
-        if self.rules.action
+        if self.rules.block
             && self.unit(t).is_some_and(|u| u.blocking)
             && let Some(is_weapon) = self.action_blockable(def)
         {
@@ -5225,18 +5555,21 @@ impl World {
                     .is_some_and(|u| action::is_perfect_block(u, now));
                 let paid = {
                     let tu = self.unit_mut(t).unwrap();
-                    let cost = action::block_hit_cost(&tu.resource, perfect);
+                    let cost = if perfect {
+                        action::PERFECT_BLOCK_COST
+                    } else {
+                        action::BLOCK_HIT_COST
+                    };
                     if now < tu.block_cost_cd_until {
                         true
-                    } else if action::spend_action_resource(tu, cost, now) {
+                    } else if tu.spend_endurance(cost, now) {
                         tu.block_cost_cd_until = now + action::BLOCK_COST_COOLDOWN_MS;
                         true
                     } else {
-                        // Guard Break: insufficient class resource drops block and blow lands unblocked.
+                        // Too little endurance breaks the guard: the block
+                        // drops and the blow lands in full.
                         tu.blocking = false;
-                        tu.action_regen_delay_until = tu
-                            .action_regen_delay_until
-                            .max(now + action::ACTION_REGEN_DELAY_MS);
+                        tu.delay_endurance(now);
                         false
                     }
                 };
@@ -5282,7 +5615,6 @@ impl World {
         let died = !tu.alive();
         if died {
             tu.blocking = false;
-            tu.in_cover = false;
         }
         if amount > 0 && !died {
             self.set_stealth(t, false);
@@ -5308,6 +5640,9 @@ impl World {
                 absorbed,
             }
         });
+        if gain.headshot {
+            self.events.push(Event::Headshot { by, on: t });
+        }
         if blocked && def.defence == Defence::Staggers {
             self.stagger(by);
             self.apply_off_balance(by, t);
@@ -5316,7 +5651,7 @@ impl World {
         self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
         if !blocked && !died {
-            self.follow_up_strikes(by, t, def, damage_scale_pct);
+            self.follow_up_strikes(by, t, def, damage_scale_pct, gain);
         }
         let died = died || !self.unit(t).is_some_and(|u| u.alive());
         if def.stun > 0 && !died {
@@ -5391,10 +5726,12 @@ impl World {
                 ..Default::default()
             },
         );
+        self.leave_cover(who);
         self.scrub_unit_combat_state(who, true);
         if let Some(u) = self.unit_mut(who) {
             u.evading = false;
             u.dodge = None;
+            u.aiming = false;
             u.action_sprinting = false;
             u.heavy_charge_started_at = None;
             u.light_recovery_until = 0;
@@ -5552,6 +5889,7 @@ impl World {
         u.stunned_until = until;
         u.blocking = false;
         u.dodge = None;
+        u.aiming = false;
         u.action_sprinting = false;
         u.heavy_charge_started_at = None;
         u.light_recovery_until = 0;
@@ -5618,6 +5956,7 @@ impl World {
         u.stagger_immune_until = now + STAGGER_IMMUNITY;
         u.blocking = false;
         u.dodge = None;
+        u.aiming = false;
         u.action_sprinting = false;
         u.heavy_charge_started_at = None;
         u.light_recovery_until = 0;
@@ -5698,28 +6037,38 @@ impl World {
             for &(a, n, next) in &u.charges {
                 eat(i64::from(a) ^ (i64::from(n) << 32) ^ next as i64);
             }
-            if self.rules.action {
-                eat(u.action_regen_delay_until as i64);
-                eat(u.block_cost_cd_until as i64);
-                eat(u.block_started_at as i64);
-                eat(u
-                    .dodge
-                    .map_or(-1, |d| (d.end as i64) ^ (i64::from(d.moved_cm) << 20)));
-                eat(u.dodge_iframes_until as i64);
-                eat(u.slow_immune_until as i64);
-                eat(i64::from(u.dodge_fatigue_stacks));
-                eat(u.dodge_fatigue_until as i64);
-                eat(u.bash_cd_until as i64);
-                eat(u.action_sprinting as i64);
-                eat(u.light_attack_cd_until as i64);
-                eat(u.light_recovery_until as i64);
-                eat(u.heavy_charge_started_at.map_or(-1, |t| t as i64));
-                eat(u.off_balance_until as i64);
-                eat(u.off_balance_immune_until as i64);
+            // The extra rules' state counts whichever rules are on. It stays
+            // at rest while they are off.
+            eat(u.endurance);
+            eat(u.endurance_delay_until as i64);
+            eat(u.endurance_carry);
+            eat(u.aiming as i64);
+            eat(u.head_aim.map_or(-1, |t| i64::from(t.0)));
+            eat(u.cover_point.map_or(-1, |i| i as i64));
+            eat(u.cover_ready_at as i64);
+            if u.caster.activating.is_some() {
+                eat(u.cast_shot.bits());
             }
+            eat(u.block_cost_cd_until as i64);
+            eat(u.block_started_at as i64);
+            eat(u
+                .dodge
+                .map_or(-1, |d| (d.end as i64) ^ (i64::from(d.moved_cm) << 20)));
+            eat(u.dodge_iframes_until as i64);
+            eat(u.slow_immune_until as i64);
+            eat(i64::from(u.dodge_fatigue_stacks));
+            eat(u.dodge_fatigue_until as i64);
+            eat(u.bash_cd_until as i64);
+            eat(u.action_sprinting as i64);
+            eat(u.light_attack_cd_until as i64);
+            eat(u.light_recovery_until as i64);
+            eat(u.heavy_charge_started_at.map_or(-1, |t| t as i64));
+            eat(u.off_balance_until as i64);
+            eat(u.off_balance_immune_until as i64);
         }
         for f in &self.flights {
             eat(f.at as i64 ^ f.ability.0 as i64 ^ (f.target.0 as i64) << 40);
+            eat(f.shot.bits());
         }
         for z in &self.ground_zones {
             eat(z.ability.0 as i64);
@@ -5913,6 +6262,8 @@ mod avoided_tests {
 
 #[cfg(test)]
 mod action_tests;
+#[cfg(test)]
+mod rules_tests;
 #[cfg(test)]
 mod tests;
 

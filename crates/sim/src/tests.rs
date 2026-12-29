@@ -224,12 +224,10 @@ fn same_intents_same_world() {
 
 // --- Free aim, block, stagger, interrupts, enemies ---------------------
 
-/// The opt-in action style: aiming, block and stagger.
+/// A world with every extra rule on: aiming, block and stagger.
 fn arena() -> World {
     let mut w = world();
-    w.rules.action = true;
-    // Start at the 4-point Action Mode Focus/Rage baseline so immediate blocks can pay cost.
-    w.units[0].resource.current = crate::action::FOCUS_RAGE_BASELINE;
+    w.rules = Rules::all_extras();
     // ME at the origin facing +y; FOE 3 m ahead.
     let mut heavy = AbilityDef::instant(ability("foe.heavy"), 4_000, 400);
     heavy.activation = Some(Activation::Cast { ms: 1_000 });
@@ -1196,10 +1194,10 @@ fn single_target_arc_check() {
 }
 
 #[test]
-fn action_facing_honors_range_and_min_range() {
+fn free_aim_honors_range_and_min_range() {
     use crate::aura::{AuraDef, MetaMod, MetaStat, PERMANENT};
     let mut w = world();
-    w.rules.action = true;
+    w.rules.free_aim = true;
     let mut jab = AbilityDef::instant(ability("t.jab"), 1_000, 400);
     jab.min_range = 200;
     w.abilities.push(jab);
@@ -1403,7 +1401,7 @@ fn enemy_ground_cast_emits_telegraph_until_cast_ends() {
 #[test]
 fn enemy_cone_and_sphere_casts_emit_telegraphs_in_classic_mode() {
     let mut w = world();
-    assert!(!w.rules.action);
+    assert!(!w.rules.any());
 
     let mut cone = AbilityDef::instant(ability("t.flame_cone"), 0, 1_000);
     cone.aoe = AoE::Cone {
@@ -1487,11 +1485,13 @@ fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
     w.unit_mut(ME).unwrap().position = [0, 0, 0];
     w.unit_mut(FOE).unwrap().position = [1_200, 0, 0];
     // Natural cover point 6 m east (+X = 90 deg bearing), facing east toward FOE.
-    w.cover_points.push(CoverPoint {
+    w.unit_mut(ME).unwrap().can_take_cover = true;
+    w.set_cover_points(vec![CoverPoint {
         position: [600, 0, 0],
         facing_deg: 90,
         half_length_cm: 150,
-    });
+        height_cm: 100,
+    }]);
 
     w.toggle_cover(ME);
     let me = w.unit(ME).unwrap();
@@ -2050,12 +2050,11 @@ fn cast_while_moving_flag() {
 }
 
 #[test]
-fn a_block_comes_down_when_the_action_style_is_switched_off() {
+fn a_block_comes_down_when_the_block_rule_is_switched_off() {
     let mut w = arena();
     w.step(&[(ME, Intent::Block(true))]);
     assert!(w.unit(ME).unwrap().blocking);
-    w.rules.action = false;
-    w.step(&[(ME, Intent::Block(false))]);
+    w.set_rules(Rules::default());
     assert!(!w.unit(ME).unwrap().blocking, "the block comes down");
     w.step(&[(ME, Intent::Block(true))]);
     assert!(
