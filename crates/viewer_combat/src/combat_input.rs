@@ -2187,6 +2187,41 @@ fn encounter_refills(
     })
 }
 
+/// Fails the missions that name `who` as someone who must not die. A mission
+/// that names the encounter fails when the last of it falls. This counts no
+/// kill and gives no experience.
+fn fail_missions_for_death(
+    g: &mut Game,
+    index: &mut QuestIndex,
+    pending_npcs: &[viewer::model::Spawner],
+    pending_enemies: Option<&crate::armory::PendingAreaEnemies>,
+    ledger: Option<&SpawnLedger>,
+    who: EntityId,
+) {
+    let (Some(record), Some(missions)) = (g.foe_records.get(&who).cloned(), index.loaded()) else {
+        return;
+    };
+    let mut failed = missions.fail_for_death(&mut g.world.quests, &record);
+    let encounter = g.foe_spawners.get(&who).and_then(|(_, e)| e.clone());
+    if let Some(encounter) = encounter {
+        let group = g
+            .world
+            .unit(who)
+            .and_then(|u| u.brain.as_ref())
+            .and_then(|b| b.aggro_group);
+        let name = Some(encounter.as_str());
+        if !encounter_still_stands(g, pending_npcs, pending_enemies, who, name, group)
+            && !encounter_refills(g, ledger, name, group)
+        {
+            failed |= missions.fail_for_death(&mut g.world.quests, &encounter);
+        }
+    }
+    if failed {
+        info!("missions: the death of {record} failed a mission");
+        (openhero_state::hooks().save_quests)(g);
+    }
+}
+
 /// [`encounter_has_remaining_members`] without those the player's missions
 /// keep out of the world: whether anyone of the encounter is left to defeat.
 fn encounter_still_stands(
@@ -5665,6 +5700,20 @@ pub fn step(
                     who == PLAYER || g.world.unit(who).is_some_and(|u| u.engaged_by_player);
                 if who != PLAYER && tagged {
                     (openhero_state::hooks().grant_for_kill)(g, &mut index, who);
+                }
+                // A mission can also name someone who must not die, such as an
+                // ally the player never fought.
+                if who != PLAYER && !tagged {
+                    fail_missions_for_death(
+                        g,
+                        &mut index,
+                        pending_npcs
+                            .as_deref()
+                            .map_or(&[], |p| p.pending.as_slice()),
+                        pending_enemies.as_deref(),
+                        ledger.as_deref(),
+                        who,
+                    );
                 }
                 // A foe that a mission names advances the player's log.
                 if who != PLAYER
