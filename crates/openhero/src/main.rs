@@ -213,9 +213,9 @@ mod ccs_ui;
 mod charselect;
 mod companions;
 mod config;
+mod dynamic_resolution;
 #[cfg(feature = "flash_hud")]
 mod flash;
-mod dynamic_resolution;
 mod graphics;
 mod harness;
 mod hover_glow;
@@ -1117,6 +1117,11 @@ fn main() {
                 .in_set(Stage::World)
                 .before(sync),
         );
+    #[cfg(target_os = "linux")]
+    app.add_systems(
+        Update,
+        graphics::finish_dlss_shutdown.before(graphics::sync_upscaler),
+    );
     #[cfg(unix)]
     if let Some(socket_path) = control::socket_path_from_env() {
         app.add_plugins(control::ControlPlugin { socket_path });

@@ -98,7 +98,6 @@ impl Plugin for Fsr1Plugin {
                         .before(prepare_view_targets),
                     drop_stale_background_motion_vectors.in_set(RenderSystems::PrepareViews),
                     report_upscaling.in_set(RenderSystems::Prepare),
-                    prepare_easu_pipelines.in_set(RenderSystems::Prepare),
                 ),
             )
             .add_systems(Core3d, fsr_easu.in_set(Core3dSystems::EarlyPostProcess));
@@ -144,24 +143,27 @@ fn extract_fsr(
 
 /// Sets each FSR view's main pass size from its viewport and scale.
 ///
-/// A view keeps its full size until the upscale pipeline has compiled.
-/// Without the upscale, the smaller picture would show in the top left
-/// corner of the window.
+/// A view keeps its full size until the upscale pipeline for its picture
+/// format has compiled. Without the upscale, the smaller picture would show
+/// in the top left corner of the window. A size that DLSS left behind is
+/// removed as well.
 fn prepare_fsr_resolution(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
+    pipeline: Res<EasuPipeline>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<EasuPipeline>>,
     views: Query<(
         Entity,
         &ExtractedView,
         &Fsr1Upscale,
-        Option<&ViewEasuPipeline>,
         Option<&MainPassResolutionOverride>,
-        Has<FsrOwnsResolution>,
     )>,
 ) {
-    for (entity, view, fsr, pipeline, current, owns) in &views {
-        if !pipeline.is_some_and(|p| pipeline_cache.get_render_pipeline(p.0).is_some()) {
-            if owns {
+    for (entity, view, fsr, current) in &views {
+        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
+        commands.entity(entity).insert(ViewEasuPipeline(id));
+        if pipeline_cache.get_render_pipeline(id).is_none() {
+            if current.is_some() {
                 commands
                     .entity(entity)
                     .remove::<(FsrOwnsResolution, MainPassResolutionOverride)>();
@@ -320,19 +322,6 @@ impl SpecializedRenderPipeline for EasuPipeline {
 
 #[derive(Component)]
 struct ViewEasuPipeline(CachedRenderPipelineId);
-
-fn prepare_easu_pipelines(
-    mut commands: Commands,
-    pipeline_cache: Res<PipelineCache>,
-    pipeline: Res<EasuPipeline>,
-    mut pipelines: ResMut<SpecializedRenderPipelines<EasuPipeline>>,
-    views: Query<(Entity, &ExtractedView), With<Fsr1Upscale>>,
-) {
-    for (entity, view) in &views {
-        let id = pipelines.specialize(&pipeline_cache, &pipeline, view.target_format);
-        commands.entity(entity).insert(ViewEasuPipeline(id));
-    }
-}
 
 /// Upscales the main pass's corner of the view's texture to the full size.
 fn fsr_easu(

@@ -107,13 +107,11 @@ fn mip_bias(upscaler: Upscaler) -> Option<f32> {
     }
 }
 
-/// The DLSS components, including the ones `Dlss` requires and adds by
-/// itself: high dynamic range, the motion vector prepass and the jitter.
-/// They all come off together when DLSS is turned off. The depth prepass
-/// stays, because `scene_setup::sync_shadow_settings` manages it.
+/// The components `Dlss` requires and adds by itself: high dynamic range,
+/// the motion vector prepass and the jitter. The depth prepass is not one of
+/// them here, because `scene_setup::sync_shadow_settings` manages it.
 #[cfg(target_os = "linux")]
-type DlssBundle = (
-    Dlss,
+type DlssNeeds = (
     bevy::camera::Hdr,
     bevy::core_pipeline::prepass::MotionVectorPrepass,
     bevy::render::camera::TemporalJitter,
@@ -208,6 +206,33 @@ type UpscalerDlssQuery = Option<&'static Dlss>;
 #[cfg(not(target_os = "linux"))]
 type UpscalerDlssQuery = ();
 
+/// Marks a camera that lost `Dlss` a frame ago and still has
+/// [`DlssNeeds`].
+#[cfg(target_os = "linux")]
+#[derive(Component)]
+pub(crate) struct DlssEnding;
+
+/// Takes [`DlssNeeds`] off a camera one frame after `Dlss`. It runs before
+/// [`sync_upscaler`].
+///
+/// Bevy removes its own DLSS state, and the smaller size DLSS drew at, only
+/// from cameras with high dynamic range. If everything came off together,
+/// the 3D world would stay small in the top left corner of the window.
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_dlss_shutdown(
+    mut commands: Commands,
+    cameras: Query<(Entity, Has<Dlss>), With<DlssEnding>>,
+) {
+    for (camera, dlss) in &cameras {
+        let mut camera = commands.entity(camera);
+        camera.remove::<DlssEnding>();
+        // The player may have turned DLSS on again since.
+        if !dlss {
+            camera.remove::<DlssNeeds>();
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn sync_dlss(entity: &mut EntityCommands, upscaler: Upscaler, dlss: Option<&Dlss>) {
     match (upscaler, dlss) {
@@ -221,7 +246,7 @@ fn sync_dlss(entity: &mut EntityCommands, upscaler: Upscaler, dlss: Option<&Dlss
             }
         }
         (_, Some(_)) => {
-            entity.remove::<DlssBundle>();
+            entity.remove::<Dlss>().insert(DlssEnding);
         }
         (_, None) => {}
     }
@@ -250,7 +275,10 @@ pub(crate) fn settings_camera_components(world: &World) -> Vec<bevy::ecs::compon
         components.component_id::<bevy::render::camera::TemporalJitter>(),
     ];
     #[cfg(target_os = "linux")]
-    ids.push(components.component_id::<Dlss>());
+    ids.extend([
+        components.component_id::<Dlss>(),
+        components.component_id::<DlssEnding>(),
+    ]);
     ids.into_iter().flatten().collect()
 }
 
@@ -616,6 +644,41 @@ mod tests {
             let sharpening = camera.get::<ContrastAdaptiveSharpening>();
             assert_eq!(sharpening.map(|c| c.sharpening_strength), Some(0.4));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dlss_ends_one_frame_before_the_components_it_needs() {
+        use bevy::camera::Hdr;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_systems(Update, finish_dlss_shutdown);
+        let camera = app.world_mut().spawn((Hdr, DlssEnding)).id();
+        app.update();
+        assert!(!app.world().entity(camera).contains::<Hdr>());
+        assert!(!app.world().entity(camera).contains::<DlssEnding>());
+
+        // DLSS that was turned on again keeps what it needs.
+        app.world_mut()
+            .entity_mut(camera)
+            .insert((Dlss::default(), DlssEnding));
+        app.update();
+        assert!(app.world().entity(camera).contains::<Hdr>());
+        assert!(!app.world().entity(camera).contains::<DlssEnding>());
+
+        app.world_mut().commands().queue(move |world: &mut World| {
+            let current = world.get::<Dlss>(camera).cloned();
+            let mut commands = world.commands();
+            sync_dlss(
+                &mut commands.entity(camera),
+                Upscaler::Off,
+                current.as_ref(),
+            );
+        });
+        app.world_mut().flush();
+        let entity = app.world().entity(camera);
+        assert!(!entity.contains::<Dlss>());
+        assert!(entity.contains::<Hdr>() && entity.contains::<DlssEnding>());
     }
 
     #[test]
