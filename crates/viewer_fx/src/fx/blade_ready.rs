@@ -25,8 +25,9 @@ pub struct ReadyShape;
 /// The weapon effects that are ready.
 #[derive(Resource, Default)]
 pub struct ReadyBlades {
-    /// Each effect's name, and whether its blade has a colour of its own.
-    done: HashSet<(String, bool)>,
+    /// Each effect's name, the weapon's colour, and whether its blade has a
+    /// hue of its own.
+    done: HashSet<(String, String, bool)>,
 }
 
 /// Makes the effect of one new weapon ready in a frame.
@@ -52,16 +53,17 @@ pub fn ready_blades(
         state.done.clear();
     }
     let Some(anchor) = anchors.iter().find(|a| {
-        !state
-            .done
-            .iter()
-            .any(|(fx, hued)| *fx == a.fx_spec && *hued == a.hue_name.is_some())
+        !state.done.iter().any(|(fx, colour, hued)| {
+            *fx == a.fx_spec && *colour == a.weapon_color && *hued == a.hue_name.is_some()
+        })
     }) else {
         return;
     };
-    state
-        .done
-        .insert((anchor.fx_spec.clone(), anchor.hue_name.is_some()));
+    state.done.insert((
+        anchor.fx_spec.clone(),
+        anchor.weapon_color.clone(),
+        anchor.hue_name.is_some(),
+    ));
     let mut shape = commands.spawn_empty();
     // The first shape is there even for an effect without layers, so that the
     // effect is not read again in the next frame.

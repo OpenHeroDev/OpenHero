@@ -2674,7 +2674,10 @@ impl Driven {
         };
         let bank = std::cell::RefCell::new(bank);
         let known = |name: &str| bank.borrow_mut().length(install, folder, skeleton, name);
-        if self.id == viewer::PLAYER.0 && is_ability_or_use {
+        if self.id == viewer::PLAYER.0
+            && is_ability_or_use
+            && !matches!(request, Request::EnterCombat)
+        {
             self.overlay = None;
         }
         self.driver.request(request, &self.sets, &known);
