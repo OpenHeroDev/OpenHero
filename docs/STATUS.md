@@ -33,11 +33,13 @@ These changes are on a branch and are not in `main` yet. The automated tests pas
 
 - **Action camera.** The action style now follows the action camera of Guild Wars 2. The enemy at the crosshair is the target, and SWTOR's own rules decide whether an attack hits. The style is off by default ([#143](https://github.com/OpenHeroDev/OpenHero/issues/143)).
 - **Blocking and aiming.** The right mouse button and Q block for melee characters and aim for ranged characters. The middle mouse button locks the target.
-- **Extra rules.** Dodge rolls, blocking, light and heavy attacks, bash, break free, off balance, combat sprint, free aim, an aiming bonus and headshots each have their own switch. Only blocking is on by default.
+- **Extra rules.** Dodge rolls, blocking, light and heavy attacks, bash, break free, off balance, combat sprint, free aim, an aiming bonus and headshots each have their own switch. Blocking, dodge rolls and free aim are on by default.
+- **Block costs.** A blocked hit costs the class's own resource. Focus and Rage users can borrow up to 3 points.
+- **Attacks without a target.** With free aim, attacks go where the crosshair points, also at the sky and the ground. Leaps and pulls need a target.
 - **Crosshair.** The crosshair uses SWTOR's own art and shows only in combat.
 - **Cover spots.** Snipers and Gunslingers roll to the cover spots that SWTOR's areas mark, in every combat style. They use SWTOR's own cover poses, dive rolls, slide sound and dust.
 - **Low cover.** An enemy cannot see or attack a character who crouches in cover behind a crate or a low wall.
-- **Ability wheel.** A wheel holds the hotbar's abilities, the other abilities, and the medpacs, stims and adrenals in the bag. It works in every combat style and is off by default.
+- **Ability wheel.** A wheel holds the hotbar's abilities, the other abilities, the medpacs, stims and adrenals in the bag, and the toggles. It works in every combat style and is off by default. While it is on, the first two quickbars are hidden.
 - **Dodging.** The Classic and Tactical styles no longer have a free 4 m dodge.
 
 ## Added on 26 December 2026

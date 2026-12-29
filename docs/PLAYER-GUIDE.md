@@ -83,20 +83,25 @@ key takes that spot.
 
 SWTOR has none of these rules. Each has its own checkbox on the Action Style
 page of the Addons tab in Preferences. The page also has two presets. **Action
-camera** turns on Blocking and nothing else, and is the default. **Action camera
+camera** turns on Blocking, Dodge Rolls and Free Aim, and is the default. **Action camera
 with all extras** turns on every rule except Headshots.
 
 Some rules spend endurance. Endurance is a separate bar of 100 points, and it
-comes back at 5 points a second. Your class's own resource is never spent on it.
+comes back at 5 points a second. Only Blocking
+uses your class's own resource instead.
 
 - **Dodge Rolls:** a roll covers 4.5 metres and costs 28 endurance. Direct
   attacks miss you for the first 0.4 seconds. Rolling again within 4 seconds
-  costs more.
+  costs more. Press the dodge key, or press W, A, S or D twice quickly.
 - **Blocking:** a melee character who blocks takes 50% of the damage of weapon
   attacks from the front. They take 65% of the damage of instant Force and tech
   attacks aimed at them alone. Blocking within 0.25 seconds before the hit
-  lowers either to 25%. A blocked hit costs 18 endurance, or 9 if you blocked
-  that quickly. Force and tech attacks with a cast time, their area attacks, and
+  lowers either to 25%. A blocked hit costs 10 Force for a Shadow or Assassin,
+  30 Force for a Sage or Sorcerer, and 1 Focus or Rage for the other melee
+  classes. A hit blocked that quickly costs nothing, and it builds 1 Focus or
+  Rage. If you have no Focus or Rage left, you can borrow up to 3 points. The
+  next points you gain pay them back. Your block breaks when you can neither pay
+  nor borrow. Force and tech attacks with a cast time, their area attacks, and
   attacks on the ground cannot be blocked. Blocking an enemy's heavy blow
   staggers that enemy for 1.5 seconds, unless it is a boss or a champion.
 - **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
@@ -112,15 +117,19 @@ comes back at 5 points a second. Your class's own resource is never spent on it.
   Blocking or Bash.
 - **Combat Sprint:** you run 35% faster while you hold the key, for 11 endurance a
   second.
-- **Free Aim:** you can attack along your crosshair without a target. Such an
-  attack can hit another enemy or nobody.
+- **Free Aim:** you can attack along your crosshair without a target, or when your
+  target is too far away. You can shoot at the sky or the ground. Such an attack
+  can hit another enemy or nobody. It still costs its resource and starts its
+  cooldown, but it builds nothing when it hits nobody. Leaps and pulls still need
+  a target.
 - **Aiming Bonus:** ranged and tech attacks get 5% accuracy and 10% critical chance
   while you aim. You move at half speed while aiming.
 - **Headshots:** a single-target attack made with the crosshair on the enemy's head
   gets 40% critical chance. Enemies without a head cannot be hit this way.
 
 If you already used the Action style before these checkboxes existed, all the
-extras except Headshots stay on for you.
+extras except Headshots stay on for you. If you had only Blocking on, Dodge Rolls,
+Free Aim and the double tap are turned on once.
 
 ### Ability wheel
 
@@ -131,8 +140,11 @@ default and has not been tested in the game yet.
 Hold T to open the wheel, or LB and RB together with a gamepad in the Action
 style. Point at an entry with the mouse or the right stick, and let go to use it.
 Letting go in the middle uses nothing. The wheel holds the abilities on your
-hotbar first, then your other abilities, and then the medpacs, stims and
-adrenals in your bag. The mouse wheel turns a long ring, and it also picks
+bar first, in the bar's order. Your other abilities follow, then the medpacs,
+stims and adrenals in your bag, and then your toggles, such as stances. A toggle
+that is on shows ON. While the wheel is on, the first two quickbars are hidden,
+but their keys still work. They come back while the Abilities window or the
+Interface Editor is open. The mouse wheel turns a long ring, and it also picks
 between several items of one kind. Grenades are not on the wheel. The game runs
 at 25% speed while the wheel is open, and you can turn that off.
 

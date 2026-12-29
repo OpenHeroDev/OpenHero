@@ -34,7 +34,7 @@ The Action Style page on the Addons tab in Preferences has a preset list and one
 
 | Preset | Rules that are on |
 |---|---|
-| Action camera (default) | Blocking |
+| Action camera (default) | Blocking, Dodge rolls and Free aim |
 | Action camera with all extras | Every rule except Headshots |
 | Custom | Any other combination |
 
@@ -47,19 +47,20 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 | Switch | Setting name | Numbers |
 |---|---|---|
 | Dodge rolls | `action_dodge` | A roll covers 4.5 m in 0.5 s and costs 28 endurance. Direct attacks miss for the first 0.4 s. |
-| Blocking | `action_block` | A block lets 50% of weapon damage through. A hit costs 18 endurance. |
+| Blocking | `action_block` | A block lets 50% of weapon damage through. A blocked hit costs the class's own resource. |
 | Light and heavy attacks | `action_light_heavy` | A tap makes a light attack at 100% damage. A full heavy attack deals 160% damage. |
 | Bash | `action_bash` | A bash reaches 3.5 m, costs 16 endurance and interrupts a cast. |
 | Break free | `action_break_free` | Breaking free costs 40 endurance and gives 4 s of immunity to crowd control. |
 | Off balance | `action_off_balance` | An enemy stays off balance for 5 s. A full heavy attack then deals 40% more damage. |
 | Combat sprint | `action_sprint` | The character moves 35% faster for 11 endurance a second. |
-| Free aim | `action_free_aim` | Attacks go along the crosshair's direction and can hit nothing. |
+| Free aim | `action_free_aim` | Attacks go along the crosshair's direction, up and down too. They need no target and can hit nothing. |
 | Aiming bonus | `action_aim_bonus` | Aimed attacks get 5% accuracy and 10% critical chance. The character moves at 50% speed while aiming. |
 | Headshots | `action_headshots` | A headshot adds 40% critical chance. |
 
 ### Dodge rolls
 
-- The character rolls the way they are moving. A character who stands still rolls backward.
+- The dodge key starts a roll. Pressing W, A, S or D twice within 0.25 seconds also rolls the character that way, as the camera sees it. The "Double-Tap Roll Dodge" setting turns this off, and it is on by default.
+- With the dodge key, the character rolls the way they are moving. A character who stands still rolls backward.
 - Each roll adds one stack of Dodge Fatigue, which lasts 4 seconds. Each stack makes the next roll cost 33% more than the first one. The first roll costs 28 endurance, the second about 37 and the third about 46.
 - A roll ends slows and stops new slows for 1 second.
 - A roll breaks the character's own cast and ends blocking, aiming and sprinting.
@@ -71,11 +72,23 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 - A block covers the front half circle, which is 90 degrees to each side.
 - A block lets 50% of the damage of a weapon attack through.
 - A block lets 65% of the damage of an instant single-target Force or tech attack through. It does nothing against Force and tech attacks with a cast time, against Force and tech area attacks, or against attacks on a patch of ground.
-- A hit in the first 0.25 seconds of a block is a Perfect Block. It lets 25% through and costs 9 endurance.
+- A hit in the first 0.25 seconds of a block is a Perfect Block. It lets 25% through and costs nothing. It also builds 1 point for a class that uses Focus or Rage.
 - The character pays for at most one hit every 0.25 seconds, so a flurry does not empty the bar at once.
-- A block breaks when the character cannot pay for a hit. The full damage then lands, and the block stays down until the player presses the button again.
+- The table below shows what a blocked hit costs.
+- Focus and Rage start at 0 and are built by attacks. A character with too few points can therefore borrow up to 3 points for blocked hits. The next points the character gains pay those back first. The debt also ends when combat ends, when the character dies or is revived, and when Blocking is turned off.
+- A block breaks when the character can neither pay nor borrow. The full damage then lands, and the block stays down until the player presses the button again.
 - Blocking halves movement speed and stops the player from using abilities.
 - Blocking an enemy's heavy blow staggers that enemy for 1.5 seconds. The enemy cannot be staggered again until 10 seconds after the stagger began. Bosses and champions cannot be staggered.
+
+| Resource | Cost of a blocked hit |
+|---|---|
+| Force of a Shadow or Assassin | 10 of 100 |
+| Force of a Sage or Sorcerer | 30 of 600 |
+| Focus or Rage | 1 point |
+| Energy or energy cells | 10 of 100 |
+| Heat | adds 10 |
+
+Only the first three rows matter today, because every class with energy, energy cells or heat has a ranged basic attack and cannot block.
 
 ### Light and heavy attacks
 
@@ -112,21 +125,28 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 
 ### Free aim
 
-- An attack goes to the crosshair's target if that enemy is in reach, or to the locked target. Otherwise it goes straight ahead.
-- An attack that goes straight ahead strikes an enemy in its path, or nothing. An attack that strikes nothing still costs its resource and starts its cooldown.
+- An attack goes to the current target if the attack can strike it. If there is no target, or it is dead, out of reach or behind a wall, the attack goes along the crosshair.
+- Every ability that does damage can be used this way. Leaps, pulls and abilities that do no damage still need a target.
+- An attack along the crosshair strikes an enemy in its path, or nothing. An attack that strikes nothing still costs its resource and starts its cooldown. It builds no Focus, Rage or other resource.
+- A ranged attack follows the crosshair up and down. Its line starts at the character's eyes, and it strikes an enemy within 8 degrees or within 50 cm of that line.
+- A bolt that strikes nobody flies to the wall or the ground under the crosshair. If nothing is there, it disappears at the end of the ability's range.
+- A melee attack ignores how far up or down the camera looks. It strikes enemies up to 2.5 m higher or lower.
+- An area that needs a target, such as a grenade thrown at an enemy, hurts nobody when no enemy is in its path. This is also so when it lands on the floor beside an enemy.
 - A melee attack aimed this way hits up to three enemies within 45 degrees of its direction. The second and third take 50% of the damage and must be within 4 m.
 
 ## Endurance
 
 Endurance is a bar of 100 points that every class shares.
-It pays for dodging, blocking, bashing, breaking free and sprinting.
-These rules never spend or hold back a class's own resource.
+It pays for dodging, bashing, breaking free and sprinting.
+Blocked hits are the exception. They cost the class's own resource, as described under Blocking.
 
 - Endurance starts full and comes back at 5 points a second.
 - It starts to come back 0.5 seconds after it was last spent.
 - It does not come back while the character blocks or sprints.
 - It fills up when the character is revived, and when no switched-on rule spends it.
 - The bar appears whenever a switched-on rule spends endurance. It fades to 18% opacity when it is full and the character is out of combat. It flashes for 0.5 seconds when the player has too little endurance.
+
+Two more marks belong to blocking. Up to three violet diamonds to the right of the crosshair show the Focus or Rage points that the player has borrowed. The words "Block broken" show above the crosshair for 0.9 seconds when a block breaks.
 
 ## Controls
 
@@ -330,7 +350,9 @@ The ability wheel is an option for every combat style. It is off by default and 
 It is on the Combat page of the Addons tab in Preferences.
 
 - Holding the key opens a ring in the middle of the screen. The mouse or the right stick points at an entry. Letting go uses the lit entry, and letting go in the middle uses nothing.
-- The ring holds the hotbar's abilities first, in the bar's order. The character's other active abilities follow, and then the kinds of item in the bag. The groups have a small gap between them. Passive abilities are left out.
+- The ring holds the hotbar's abilities first, in the bar's order. An empty place on the bar leaves no gap. The character's other active abilities follow, then the kinds of item in the bag, and then the toggles that are not on the bar. The groups have a small gap between them. Passive abilities are left out.
+- The items and toggles are the same ones that the Tactical style's cards hold. A toggle that is on shows ON.
+- The first two quickbars are hidden while the option is on and the wheel has a key. The keys of the bar still work. The bars come back while the Abilities window or the Interface Editor is open.
 - The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.
 - Items of one kind share one entry. An outer rim lists each of them, best first. Pushing further out or turning the mouse wheel picks one.
 - An entry does not show how many charges an ability has left.
@@ -349,6 +371,7 @@ The other new names are `action_ground_on_target`, `ability_wheel` and `ability_
 
 - **A player who already used the action style** had all of its rules before the switches existed. When the saved style is Action and the file names none of the ten rules, OpenHero turns on "Action camera with all extras".
 - **Every other player** gets the "Action camera" preset. Switching style saves the play settings before the style, so a player who tries the action style for the first time is not mistaken for an older one.
+- **A player with the older "Action camera" preset** had only Blocking on. They get the present preset and the dodge on a double tap once. The line `action_defaults 2` in the file marks that this was done, so a player who turns one of these off later keeps that choice. Any other combination of rules stays as it was.
 
 Saved controls of the action style are updated once. The line `action_controls 1` in the file marks that this was done.
 Only keys and buttons that still have their old default change.
@@ -374,7 +397,7 @@ An older OpenHero build cannot read the updated control files of the action styl
 | Targeting, cover marking, weapon feel, aim zoom and wheel logic | `targeting.rs`, `cover.rs`, `weapon_feel.rs`, `camera.rs` and `wheel.rs` in `crates/play/src` |
 | Switches turned into rules | `action_rules` in `crates/openhero_state/src/lib.rs` |
 | Input, aiming, headshot test and recoil | `crates/viewer_combat/src/combat_input.rs` |
-| Crosshair, endurance bar and cover marker | `crates/openhero/src/action_hud.rs` |
+| Crosshair, endurance bar, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
 | Wheel drawing and use | `crates/openhero/src/flash/ability_wheel.rs` |
 | Cover poses | `crates/viewer_bodies/src/cover_anim.rs` |
 | Cover sound and dust | `crates/viewer_fx/src/fx/cover_fx.rs` |

@@ -206,13 +206,14 @@ math decides the result. The model is the action camera of Guild Wars 2.
 **The extra rules** each have their own switch in `sim::Rules`. They are dodge
 rolls, blocking, light and heavy attacks, bash, break free, off balance,
 combat sprint, free aim, an aiming bonus and headshots. The default preset
-turns on blocking and nothing else. In the Classic and Tactical styles all ten
+turns on blocking, dodge rolls and free aim. In the Classic and Tactical styles all ten
 are off, whatever the player has saved.
 
 **Free aim** is one of those switches. With it on, an ability with no target in
 reach goes straight ahead (`Aim::Facing`). The sim strikes the first enemy in
 reach along that line (`World::along`), or nothing (`Event::Whiffed`). An
-attack at nothing still costs its resource and starts its cooldown. With the
+attack at nothing still costs its resource and starts its cooldown, but it
+builds nothing. Leaps, pulls and abilities that do no damage need a target. With the
 switch off, an ability aimed in a direction goes to the target, as in SWTOR.
 
 **Blocking** is for melee characters. Ranged characters aim with the same
@@ -228,8 +229,8 @@ button. A block covers the front half circle.
 | Any attack from a boss or champion (`staggerable: false`) | works as above, but never staggers | |
 
 - A block raised less than 0.25 seconds before the hit lets 25% through.
-- Blocked hits cost endurance. Endurance is a bar of its own, and class
-  resources are never spent on these rules.
+- Blocked hits cost the class's own resource. Focus and Rage users can borrow up
+  to 3 points. The other rules spend endurance, which is a bar of its own.
 - A stagger stops the attacker for 1.5 s and breaks its cast. The attacker
   can't be staggered again until 10 s after the stagger began.
 - Blocking halves movement speed, breaks off a cast and allows no abilities
