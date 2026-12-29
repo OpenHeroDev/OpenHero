@@ -186,9 +186,9 @@ pub fn active_lang() -> String {
 }
 
 /// What a player's kit is read for: the advanced class, the discipline, the
-/// character's own level and the one they fight at, the utilities picked and
-/// the main hand weapon's record.
-pub type KitKey = (&'static str, String, (u8, u8), [u8; 8], Option<String>);
+/// character's own level and the one they fight at, the utilities picked, the
+/// main hand weapon's record and the kind of place (`place_key`).
+pub type KitKey = (&'static str, String, (u8, u8), [u8; 8], Option<String>, u8);
 
 /// The player's kits read so far.
 pub type PlayerKits =
@@ -231,6 +231,9 @@ pub struct Armory {
     pub attitudes: std::sync::Mutex<std::collections::HashMap<(String, bool), (bool, bool)>>,
     /// The levels characters fight at in each area visited, by its id.
     fight_levels: std::sync::Mutex<std::collections::HashMap<String, FightLevels>>,
+    /// The area the player's kit is read for. Some abilities do more in a
+    /// flashpoint or an operation. `None` is the practice arena.
+    area: std::sync::Mutex<Option<u64>>,
 }
 
 /// Whether the player is on the Empire's side: their origin story's
@@ -349,6 +352,7 @@ impl Armory {
             keys: self.keys.clone(),
             actions: self.actions.clone(),
             catalog: self.catalog.clone(),
+            area: self.area.lock().ok().and_then(|area| *area),
         }
     }
 }
@@ -362,6 +366,7 @@ pub struct KitReader {
     keys: std::sync::Arc<swtor_combat_data::combat::Keys>,
     actions: Option<std::sync::Arc<fmt_swtor::aam::ActionTable>>,
     catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
+    area: Option<u64>,
 }
 
 impl KitReader {
@@ -379,7 +384,7 @@ impl KitReader {
         combat_level: u8,
         utilities: Option<[u8; 8]>,
     ) -> Option<std::sync::Arc<swtor_combat_data::arsenal::Kit>> {
-        let key = kit_key(class, discipline, level, combat_level, utilities);
+        let key = kit_key(class, discipline, level, combat_level, utilities, self.area);
         let equipped_mainhand = key.4.clone();
         if let Ok(kits) = self.player.lock()
             && let Some(kit) = kits.get(&key)
@@ -404,6 +409,7 @@ impl KitReader {
             combat_level,
             utilities.as_ref(),
             mainhand_weapon,
+            self.area,
         ));
         register_aura_texts(install, &kit.aura_texts);
         let refs: Vec<_> = kit.name_refs.to_vec();
@@ -436,6 +442,17 @@ impl KitReader {
     }
 }
 
+/// The kind of place a kit is read for. The abilities ask whether the player
+/// is in a flashpoint or an operation, and never which planet they are on, so
+/// all open planets share one kit.
+fn place_key(area: Option<u64>) -> u8 {
+    use swtor_combat_data::conditions::Place;
+    match area {
+        None => 0,
+        Some(id) => Place::of(id).map_or(1, |place| 2 + place as u8),
+    }
+}
+
 /// The key of the kit a character would fight with now.
 fn kit_key(
     class: swtor_combat_data::arsenal::ClassKit,
@@ -443,6 +460,7 @@ fn kit_key(
     level: u8,
     combat_level: u8,
     utilities: Option<[u8; 8]>,
+    area: Option<u64>,
 ) -> KitKey {
     let mainhand = EQUIPPED_MAINHAND_RECORD
         .lock()
@@ -456,6 +474,7 @@ fn kit_key(
         // they share one cache entry rather than colliding with a picked set.
         utilities.unwrap_or([255; 8]),
         mainhand,
+        place_key(area),
     )
 }
 
@@ -986,6 +1005,7 @@ pub fn prepare_arm(
         encounter_music: std::sync::Mutex::new(std::collections::HashMap::new()),
         attitudes: std::sync::Mutex::new(std::collections::HashMap::new()),
         fight_levels: Default::default(),
+        area: std::sync::Mutex::new(area.and_then(|id| id.trim().parse().ok())),
     };
     // The player's own kit, read now: the fight it is armed for starts before
     // any options screen is opened. An area arms the player at the
@@ -1204,7 +1224,8 @@ pub fn arm(
 
 /// Sets the levels characters fight at in the area in play: its limit, and
 /// the level a flashpoint raises them to. The practice arena has neither. The
-/// character's own level is not touched, so the next area gives it back.
+/// character's own level is not touched, so the next area gives it back. The
+/// player's kit is read for the same area from then on.
 fn set_area_levels(
     game: &mut Game,
     armory: &Armory,
@@ -1214,6 +1235,9 @@ fn set_area_levels(
     let levels = armory.fight_levels(install, area.map(|area| area.id.as_str()));
     game.area_level_floor = levels.floor;
     game.area_level_cap = levels.cap;
+    if let Ok(mut place) = armory.area.lock() {
+        *place = area.and_then(|area| area.id.trim().parse().ok());
+    }
 }
 
 /// Finds the seconds into a caster animation clip when `trigger_id` fires,
@@ -5573,7 +5597,15 @@ pub fn follow_player_level(
         let combat_level = game.synced_level(level);
         let utilities = Some(game.menu.gameplay.utilities);
         let reader = armory.kit_reader();
-        if !reader.has(&kit_key(class, &discipline, level, combat_level, utilities)) {
+        let key = kit_key(
+            class,
+            &discipline,
+            level,
+            combat_level,
+            utilities,
+            reader.area,
+        );
+        if !reader.has(&key) {
             let (install, discipline) = (install.0.clone(), discipline.clone());
             *reading = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                 tor_vfs::priority::background();

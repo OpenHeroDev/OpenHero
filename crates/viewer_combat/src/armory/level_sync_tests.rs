@@ -5,8 +5,11 @@
 
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
+use fmt_swtor::gom::fields::{Field, Fields, Value};
 use fmt_swtor::gom::known::{self, ItemGrade};
+use fmt_swtor::gom::phase_modes;
 use std::sync::Arc;
+use swtor_world::catalog::PrototypeSource;
 
 /// Areas without a limit and with one of level 10.
 const HOME: &str = "1";
@@ -15,6 +18,46 @@ const LIMIT: u8 = 10;
 /// Kaon Under Siege, whose story mode is for level 50.
 const FLASHPOINT: &str = "4611686059528731402";
 const RAISED: u8 = 50;
+
+/// The two records that give Kaon Under Siege its levels: the table that names
+/// each area's phase, and the phase itself.
+struct PhaseRecords;
+
+const PHASE: u64 = 0xe000_0000_0000_0001;
+
+fn record(fields: Vec<(u64, Value)>) -> Fields {
+    Fields {
+        header_ids: vec![],
+        class: 0,
+        fields: fields
+            .into_iter()
+            .map(|(id, value)| Field { id, kind: 0, value })
+            .collect(),
+    }
+}
+
+impl PrototypeSource for PhaseRecords {
+    fn fields_by_name(&self, name: &str) -> Result<Fields, String> {
+        assert_eq!(name, phase_modes::PHASE_INSTANCES);
+        let area = FLASHPOINT.parse().unwrap();
+        let rows = vec![(Value::Ref(area), Value::Ref(PHASE))];
+        Ok(record(vec![(phase_modes::PHASE_BY_AREA, Value::Map(rows))]))
+    }
+
+    fn fields_and_name_by_id(&self, id: u64) -> Result<(String, Fields), String> {
+        assert_eq!(id, PHASE);
+        let fields = record(vec![
+            (phase_modes::STORY_BOLSTER, Value::Int(i64::from(RAISED))),
+            // The sync entry for level 50.
+            (
+                phase_modes::SOLO_LEVEL_SYNC,
+                Value::Int(4215506814188615784),
+            ),
+            (phase_modes::NORMAL_BOLSTER, Value::Int(65)),
+        ]);
+        Ok(("phs.test".into(), fields))
+    }
+}
 
 /// Premium items rate four times their level, and a rating buys as many
 /// points of a stat as its own number.
@@ -89,14 +132,30 @@ struct Run {
 impl Run {
     /// A saved character of `level` in `gear`, loaded into `area`.
     fn load(level: u8, gear: PlayerGear, area: &str) -> Run {
+        let dir = std::env::temp_dir().join("openhero_level_sync_test");
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = Arc::new(tor_vfs::Install::open(&dir).expect("empty test install"));
+        // The empty install has no phase records, so the levels are read from
+        // the made-up ones.
+        let levels = FightLevels::of(&PhaseRecords, &tables().areas, FLASHPOINT);
+        let known = [(FLASHPOINT.to_string(), levels)].into();
+        Run::load_with(install, known, level, gear, area)
+    }
+
+    /// [`Run::load`] with another install, and the areas whose levels are
+    /// known before it is asked.
+    fn load_with(
+        install: Arc<tor_vfs::Install>,
+        known: std::collections::HashMap<String, FightLevels>,
+        level: u8,
+        gear: PlayerGear,
+        area: &str,
+    ) -> Run {
         let turn = GEAR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         *PLAYER_GEAR.lock().unwrap() = Some(gear);
         *PLAYER_WEAPON.lock().unwrap() = None;
         set_equipped_mainhand_record(None);
 
-        let dir = std::env::temp_dir().join("openhero_level_sync_test");
-        std::fs::create_dir_all(dir.join("Assets")).unwrap();
-        let install = Arc::new(tor_vfs::Install::open(&dir).expect("empty test install"));
         let mut game = crate::new_game(false);
         game.player_level = level;
 
@@ -111,8 +170,17 @@ impl Run {
         let utilities = game.menu.gameplay.utilities;
         let kits = (1..=80)
             .flat_map(|own| [(own, own), (own, own.min(LIMIT)), (own, RAISED)])
-            .map(|levels| {
-                let key = (class.advanced, discipline.clone(), levels, utilities, None);
+            .flat_map(|levels| [HOME, FLASHPOINT].map(|area| (levels, area)))
+            .map(|(levels, area)| {
+                let place = place_key(area.parse().ok());
+                let key = (
+                    class.advanced,
+                    discipline.clone(),
+                    levels,
+                    utilities,
+                    None,
+                    place,
+                );
                 (key, kit.clone())
             })
             .collect();
@@ -129,17 +197,8 @@ impl Run {
             encounter_delays: Default::default(),
             encounter_music: Default::default(),
             attitudes: Default::default(),
-            // The empty install has no phase records to read this from.
-            fight_levels: std::sync::Mutex::new(
-                [(
-                    FLASHPOINT.to_string(),
-                    FightLevels {
-                        floor: Some(RAISED),
-                        cap: Some(RAISED),
-                    },
-                )]
-                .into(),
-            ),
+            fight_levels: std::sync::Mutex::new(known),
+            area: Default::default(),
         };
         let sounds = PendingSounds {
             install: install.clone(),
@@ -319,6 +378,22 @@ fn a_flashpoint_raises_a_low_character_until_they_leave() {
     run.travel(HOME);
     assert_eq!(run.now(), (10, own), "their own numbers again");
     assert_eq!(saved(&run), before);
+}
+
+/// The same journey with the levels read from the installed game's own phase
+/// record. Skipped when the game is not installed.
+#[test]
+fn live_a_flashpoints_own_record_raises_a_low_character() {
+    let Some(root) = tor_vfs::Install::find() else {
+        return;
+    };
+    let install = Arc::new(tor_vfs::Install::open(&root).expect("open install"));
+    let mut run = Run::load_with(install, Default::default(), 10, chest(10), HOME);
+    assert_eq!(run.now().0, 10);
+    run.travel(FLASHPOINT);
+    assert_eq!(run.now().0, RAISED);
+    run.travel(HOME);
+    assert_eq!(run.now().0, 10);
 }
 
 #[test]

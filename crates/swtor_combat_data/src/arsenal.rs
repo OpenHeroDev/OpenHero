@@ -936,7 +936,32 @@ pub fn player_kit_with_utilities(
         level,
         utility_slots,
         None,
+        None,
     )
+}
+
+/// What a kit's conditions are asked about: a character of `level` who fights
+/// at `combat_level` in the area `area_id` and has `abilities`.
+fn condition_context(
+    source: &dyn PrototypeSource,
+    kit: ClassKit,
+    discipline_id: Option<u64>,
+    (level, combat_level): (u8, u8),
+    abilities: &std::collections::BTreeSet<u64>,
+    area_id: Option<u64>,
+) -> crate::conditions::PlayerContext {
+    crate::conditions::PlayerContext {
+        filled: vec![crate::conditions::Fact::Abilities],
+        class_id: source.id_by_name(&crate::conditions::class_record(kit.class)),
+        advanced_class_id: source.id_by_name(&crate::conditions::style_record(kit.advanced)),
+        discipline_id,
+        faction: Some(crate::conditions::faction_id(!kit.is_empire())),
+        level,
+        level_lowered: Some(combat_level < level),
+        area_id,
+        abilities: abilities.iter().copied().collect(),
+        ..Default::default()
+    }
 }
 
 /// [`player_kit_with_utilities`], optionally overriding the mainhand weapon
@@ -944,7 +969,9 @@ pub fn player_kit_with_utilities(
 ///
 /// `level` is the character's own level, which decides what they have
 /// learned. `combat_level` is the level they fight at: the same, or lower
-/// where an area holds them down (`crate::level_sync`).
+/// where an area holds them down (`crate::level_sync`). `area_id` is the area
+/// they are in, because some abilities do more in a flashpoint or an
+/// operation. Without one, a condition that asks for the area is not met.
 #[allow(clippy::too_many_arguments)]
 pub fn player_kit_with_weapon(
     source: &dyn PrototypeSource,
@@ -956,6 +983,7 @@ pub fn player_kit_with_weapon(
     combat_level: u8,
     utility_slots: Option<&[u8; 8]>,
     mainhand_weapon: Option<known::WeaponDamage>,
+    area_id: Option<u64>,
 ) -> Kit {
     let mut out = Kit::default();
     let mut packages = vec![];
@@ -1078,17 +1106,14 @@ pub fn player_kit_with_weapon(
         .filter_map(|c| c.conditional)
         .collect();
     if !conditionals.is_empty() {
-        let ctx = crate::conditions::PlayerContext {
-            filled: vec![crate::conditions::Fact::Abilities],
-            class_id: source.id_by_name(&crate::conditions::class_record(kit.class)),
-            advanced_class_id: source.id_by_name(&crate::conditions::style_record(kit.advanced)),
+        let ctx = condition_context(
+            source,
+            kit,
             discipline_id,
-            faction: Some(crate::conditions::faction_id(!kit.is_empire())),
-            level,
-            level_lowered: Some(combat_level < level),
-            abilities: known_set.iter().copied().collect(),
-            ..Default::default()
-        };
+            (level, combat_level),
+            &known_set,
+            area_id,
+        );
         for id in conditionals {
             // A bonus the character may not have is left off, and the kit's
             // problems name the condition.
@@ -2582,6 +2607,7 @@ mod tests {
                 combat_level,
                 None,
                 None,
+                None,
             )
         };
         let (own, held) = (at(60), at(20));
@@ -2993,11 +3019,88 @@ mod tests {
             20,
             None,
             Some(custom),
+            None,
         );
         let w = kit.weapon.expect("equipped weapon applied");
         assert_eq!(w.min, 420.0);
         assert_eq!(w.max, 680.0);
         assert_eq!(w.force_power, 1_500.0);
+    }
+
+    /// Kaon Under Siege, which is a flashpoint, and an open planet.
+    const FLASHPOINT: u64 = 4611686059528731402;
+    const PLANET: u64 = 4611686022825732973;
+
+    #[test]
+    fn a_kits_conditions_know_the_area() {
+        const CONDITION: u64 = 0xe000_0000_0000_0077;
+        const PHASE_TYPE: u64 = 0x4000_004f_2fb0_c048;
+        let field = |id, value| Field { id, kind: 0, value };
+        // Kind 46 asks for the kind of phase, and 4 is a flashpoint.
+        let in_flashpoint = Value::Object(vec![
+            field(known::CND_CONDITION_TYPE, Value::Enum(46)),
+            field(PHASE_TYPE, Value::Enum(4)),
+        ]);
+        let record = ability_fields(vec![field(
+            known::CND_CONDITIONS,
+            Value::List(vec![in_flashpoint]),
+        )]);
+        let src = KitSource {
+            by_name: Default::default(),
+            by_id: [(CONDITION, ("cnd.test.in_flashpoint".to_string(), record))].into(),
+        };
+        let met = |area| {
+            let kit = class_kit("jedi_knight");
+            let ctx = condition_context(&src, kit, None, (20, 20), &Default::default(), area);
+            crate::conditions::evaluate_known_in(&src, CONDITION, &ctx)
+        };
+        assert_eq!(met(Some(FLASHPOINT)), Ok(true));
+        assert_eq!(met(Some(PLANET)), Ok(false));
+        assert!(met(None).is_err());
+    }
+
+    /// The cloak of these four styles does more in a flashpoint or an
+    /// operation. Its condition can only be answered with the area.
+    #[test]
+    fn live_a_kit_read_with_its_area_answers_the_flashpoint_condition() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let (tables, _) = crate::combat::Tables::read(&source);
+        for (class, advanced) in [
+            ("jedi_consular", "shadow"),
+            ("sith_inquisitor", "assassin"),
+            ("smuggler", "scoundrel"),
+            ("agent", "operative"),
+        ] {
+            let kit = advanced_kit(class, advanced);
+            let unanswered = |area| {
+                player_kit_with_weapon(
+                    &source,
+                    &tables,
+                    &Keys::default(),
+                    kit,
+                    None,
+                    80,
+                    80,
+                    None,
+                    None,
+                    area,
+                )
+                .problems
+                .iter()
+                .any(|p| p.contains("cnd.global.is_in_flashpoint_operation"))
+            };
+            assert!(unanswered(None), "{advanced} asks for the area");
+            assert!(!unanswered(Some(FLASHPOINT)), "{advanced}");
+            assert!(!unanswered(Some(PLANET)), "{advanced}");
+        }
     }
 
     #[test]
