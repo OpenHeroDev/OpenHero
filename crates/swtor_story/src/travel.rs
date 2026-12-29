@@ -242,7 +242,10 @@ pub fn parse_travel_state(text: &str) -> TravelState {
                 .map_or((line, ""), |(k, v)| (k.trim(), v.trim()))
         };
         match key {
-            "bind" if !val.is_empty() => {
+            // An earlier version wrote map note numbers here. Nothing is
+            // found by a number, so these lines are dropped.
+            "bind" if val.bytes().all(|b| b.is_ascii_digit()) => {}
+            "bind" => {
                 state.mark_discovered(val);
             }
             "qt_cooldown_until" => {
@@ -313,6 +316,13 @@ pub fn save_travel_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bind_line_with_only_a_number_is_dropped() {
+        let text = "schema_version = 1\nbind 4611686019869492753\nbind mpn.tython.bind_2\nbind\n";
+        let binds = parse_travel_state(text).discovered_binds;
+        assert_eq!(binds, HashSet::from(["mpn.tython.bind_2".to_string()]));
+    }
 
     fn note(id: u64, record: &str, icon: &str, text: Option<&str>, at: [f32; 3]) -> AreaNote {
         AreaNote {
