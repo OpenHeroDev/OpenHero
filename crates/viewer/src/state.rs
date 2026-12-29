@@ -336,6 +336,8 @@ pub struct Game {
     pub reticle_bloom: f32,
     /// The cover spot under the crosshair, by its index in the world's list.
     pub cover_mark: Option<usize>,
+    /// The ring of hotbar abilities and items shown while its key is held.
+    pub ability_wheel: play::wheel::Wheel,
     /// Damped micro-camera shake amplitude in degrees (1.5° kick on Perfect Block, Bash interrupt, Full Heavy on Off-Balance).
     pub action_camera_shake: f32,
     /// Phase accumulator for the damped camera kick oscillation.

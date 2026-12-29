@@ -727,7 +727,7 @@ pub fn new_game(scripted: bool) -> Game {
         .map_or([0, 0, 0], |u| u.position);
     let (keys, pad) = viewer::options::defaults(style);
     let defaults = [keys, pad];
-    let profiles = if let Some(dir) = input::settings_dir() {
+    let mut profiles: Vec<input::Profile> = if let Some(dir) = input::settings_dir() {
         let paths = style.profile_files().map(|f| dir.join(f));
         paths
             .iter()
@@ -787,6 +787,16 @@ pub fn new_game(scripted: bool) -> Game {
         gameplay.discipline = i;
     }
     world.set_rules(action_rules(style, &gameplay));
+    // A saved profile from before the ability wheel has no key for it.
+    if gameplay.ability_wheel
+        && let Some(dir) = input::settings_dir()
+    {
+        for (profile, file) in profiles.iter_mut().zip(style.profile_files()) {
+            if profile.add_wheel_key() {
+                let _ = profile.save(&dir.join(file));
+            }
+        }
+    }
     let hud_scale = std::env::var("OPENHERO_HUD_SCALE")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
@@ -936,6 +946,7 @@ pub fn new_game(scripted: bool) -> Game {
         weapon_feel: play::weapon_feel::WeaponFeel::default(),
         reticle_bloom: 0.0,
         cover_mark: None,
+        ability_wheel: play::wheel::Wheel::default(),
         action_camera_shake: 0.0,
         action_camera_shake_phase: 0.0,
         action_hitstop_secs: 0.0,
